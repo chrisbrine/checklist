@@ -30,5 +30,7 @@ if [[ -n "$swift_findings" ]]; then
 fi
 echo "Swift quality check passed"
 
-python3 "$app/scripts/bounded.py" 900 nice -n 15 \
-    swift build --package-path "$app" --scratch-path "$app/.build" -Xswiftc -warnings-as-errors
+# An audit export may link to the warm lane. Keep SwiftPM's input paths stable.
+lane="$(cd "$app" && pwd -P)"
+python3 "$lane/scripts/bounded.py" 900 nice -n 15 \
+    swift build --package-path "$lane" --scratch-path "$lane/.build" -Xswiftc -warnings-as-errors

@@ -212,7 +212,7 @@ struct MediaReview: Sendable {
     }
 }
 
-struct MediaInlineOriginal: Hashable, Sendable {
+package struct MediaInlineOriginal: Hashable, Sendable {
     private struct Slot: Hashable {
         let candidate: OpaqueID
         let id: OpaqueID
@@ -256,8 +256,8 @@ struct MediaInlineOriginal: Hashable, Sendable {
     }
 }
 
-enum MediaOriginal: OwnerInspectionTarget {
-    struct Target: Hashable, Sendable {
+package enum MediaOriginal: OwnerInspectionTarget {
+    package struct Target: Hashable, Sendable {
         let project: OpaqueID
         let round: OpaqueID
         let item: OpaqueID
@@ -274,7 +274,7 @@ enum MediaOriginal: OwnerInspectionTarget {
         return true
     }
 
-    var name: String {
+    package var name: String {
         switch self {
         case .attachment(_, let target): target.name
         case .unversionedAttachment(_, let name, _), .managed(_, _, let name, _, _, _): name
@@ -282,7 +282,7 @@ enum MediaOriginal: OwnerInspectionTarget {
         }
     }
 
-    var objectVersion: Int64? {
+    package var objectVersion: Int64? {
         switch self {
         case .attachment(_, let target): target.version
         case .unversionedAttachment, .inline: nil
@@ -290,7 +290,7 @@ enum MediaOriginal: OwnerInspectionTarget {
         }
     }
 
-    var sha256: String? {
+    package var sha256: String? {
         switch self {
         case .attachment(_, let target): target.sha256
         case .unversionedAttachment(_, _, let digest), .managed(_, _, _, _, let digest, _): digest
@@ -298,12 +298,12 @@ enum MediaOriginal: OwnerInspectionTarget {
         }
     }
 
-    var inlineText: String? {
+    package var inlineText: String? {
         guard case .inline(let original) = self else { return nil }
         return String(decoding: original.bytes, as: UTF8.self)
     }
 
-    func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile {
+    package func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile {
         let reader = EvidenceReader(client: client)
         switch self {
         case .unversionedAttachment:

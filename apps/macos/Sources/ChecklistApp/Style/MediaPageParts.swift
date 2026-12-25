@@ -8,6 +8,11 @@ package struct MediaReviewLink: Equatable, Sendable {
     package init(take: String) { self.take = take }
 }
 
+package struct CurrentMediaTake: PreferenceKey {
+    package static var defaultValue: String? { nil }
+    package static func reduce(value: inout String?, nextValue: () -> String?) { value = nextValue() ?? value }
+}
+
 package extension EnvironmentValues {
     @Entry var mediaReviewLink: MediaReviewLink? = nil
     /// The controls above a round. The card page scrolls them away with its cards.

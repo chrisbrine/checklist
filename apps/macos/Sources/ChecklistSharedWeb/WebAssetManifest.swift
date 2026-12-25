@@ -65,7 +65,7 @@ struct WebAsset: Sendable {
     }
 
     /// Check the open descriptor, then hash the same unmapped bytes that will reach WebKit.
-    private static func read(_ name: String, at root: URL, limit: Int) -> Data? {
+    static func read(_ name: String, at root: URL, limit: Int) -> Data? {
         let folder = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard folder >= 0 else { return nil }
         defer { close(folder) }

@@ -72,6 +72,11 @@ fi
 # The driver and its lane sync come from the commit. Older commits' drivers sync the Swift
 # lane with rsync --delete, which deletes for real on adama (CL-703), so they get this one.
 tools="$tmp_export/source/apps/macos/scripts"
+if [[ -f "$tools/web_assets.py" ]]; then
+    digest="$(cat "$tmp_export/source/apps/macos/Bundle/WebApp.sha256")"
+    web="${CHECKLIST_WEB_APP_DIR:-$repo_root/server/target/wasm32-unknown-unknown/web-packages/$digest}"
+    python3 -B "$tools/web_assets.py" "$web" "$tmp_export/source/apps/macos/WebApp"
+fi
 if [[ ! -f "$tools/lane_sync.py" ]]; then
     tools="$script_dir"
 fi

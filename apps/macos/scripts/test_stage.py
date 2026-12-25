@@ -16,6 +16,10 @@ import stage
 
 
 class StageTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(stage.web_assets, "stage", return_value="a" * 64))
+        self.enterContext(patch.object(stage.web_assets, "verify"))
+
     def test_production_stages_cli_without_profile_or_entitlements(self):
         fixture = Path(tempfile.mkdtemp(prefix="stage-test-", dir=stage.LANE))
         self.addCleanup(self.retire, fixture)

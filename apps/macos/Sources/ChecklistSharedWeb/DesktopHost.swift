@@ -1,0 +1,270 @@
+import ChecklistTransport
+import Foundation
+import WebKit
+
+enum DesktopFailure: String, Error {
+    case assets = "The shared page is missing or has changed."
+    case timeout = "The shared page took too long to open."
+    case handshake = "The shared page couldn’t start."
+    case terminated = "The shared page stopped responding."
+    case revoked = "Access to this project changed."
+}
+
+@MainActor
+final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+    let view = UUID()
+    let scheme: WebBundleSchemeHandler
+    let stream: DesktopStream
+    let project: DesktopProject
+    var selection: String
+    var onFailure: (DesktopFailure) -> Void = { _ in }
+    var sheet: (MediaSheet) -> Void = { _ in }
+    var showNative: () -> Void = {}
+    var select: (String) -> Void = { _ in }
+    var trace: (Wire) -> Void = { _ in }
+    weak var page: WKWebView?
+    private var lastNumber = 0
+    private var pending: [Int: Task<Void, Never>] = [:]
+    private var watchdog: Task<Void, Never>?
+    private var clock: Task<Void, Never>?
+    private var teardown: () -> Void = {}
+    private var navigating = false
+    private(set) var closed = false
+    private(set) var ready = false
+    private var decoding = false
+
+    init(bundle: WebBundle, project: DesktopProject, selection: String = "",
+         fetch: @escaping @Sendable (ProjectionQuery) async throws -> (Data, String?),
+         load: @escaping DesktopFiles.Loader) {
+        self.project = project
+        self.selection = selection
+        let reads = DesktopReads(project: project, view: view.uuidString, fetch: fetch)
+        scheme = WebBundleSchemeHandler(bundle: bundle, files: DesktopFiles(reads: reads, load: load))
+        stream = DesktopStream(project: project.id)
+        super.init()
+        stream.send = { [weak self] in self?.push($0) }
+        stream.revoke = { [weak self] in self?.fail(.revoked) }
+        scheme.failed = { [weak self] in self?.fail(.assets) }
+    }
+
+    func connect(_ events: DesktopEvents, client: ChecklistClient) {
+        let key = events.add(stream, client: client)
+        teardown = { events.remove(key) }
+    }
+
+    func start(pin: String, timeout: Duration = .seconds(15)) -> WKWebView? {
+        guard scheme.bundle.verified(against: pin) else { fail(.assets); return nil }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.mediaTypesRequiringUserActionForPlayback = [.audio]
+        config.setURLSchemeHandler(scheme, forURLScheme: WebBundle.scheme)
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "desktop")
+        config.userContentController.addUserScript(.init(source: DesktopAdapter.source(view: view),
+                                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let page = WKWebView(frame: .zero, configuration: config)
+        self.page = page
+        scheme.page = page
+        page.navigationDelegate = self
+        page.setAccessibilityLabel("Media review, read only")
+        watchdog = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            if !Task.isCancelled { self?.fail(.timeout) }
+        }
+        page.load(URLRequest(url: WebBundle.start))
+        return page
+    }
+
+    nonisolated static func document(_ url: URL) -> Bool {
+        url.absoluteString.split(separator: "#", maxSplits: 1).first == Substring(WebBundle.start.absoluteString)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard !closed, webView === page, !navigating, action.targetFrame?.isMainFrame == true,
+              action.request.url == WebBundle.start, action.navigationType == .other, !action.shouldPerformDownload else {
+            decisionHandler(.cancel)
+            return
+        }
+        navigating = true
+        decisionHandler(.allow)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === page { fail(.terminated) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(.handshake) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(.handshake) }
+
+    private func authorized(_ message: WKScriptMessage) -> Bool {
+        guard !closed, let page, message.webView === page, let current = page.url else { return false }
+        return Self.document(current) && trusted(message.frameInfo)
+    }
+
+    private func trusted(_ frame: WKFrameInfo) -> Bool {
+        guard frame.isMainFrame, let url = frame.request.url, Self.document(url) else { return false }
+        return matchesOrigin(frame.securityOrigin)
+    }
+
+    private func matchesOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        origin.protocol == WebBundle.scheme && origin.host == WebBundle.host && origin.port == 0
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard authorized(message), let request = try? DesktopRequest(message.body, view: view.uuidString, after: lastNumber),
+              pending.count < 32 else {
+            replyHandler(nil, "Request refused")
+            if !ready { fail(.handshake) }
+            return
+        }
+        enqueue(request, reply: replyHandler)
+    }
+
+    private typealias Reply = @MainActor @Sendable (Any?, String?) -> Void
+
+    private func enqueue(_ request: DesktopRequest, reply replyHandler: @escaping Reply) {
+        lastNumber = request.number
+        pending[request.number] = Task { [weak self] in
+            guard let self, !self.closed, !Task.isCancelled else { replyHandler(nil, "Page closed"); return }
+            defer { pending[request.number] = nil }
+            do {
+                var result = try await answer(request)
+                guard !closed, !Task.isCancelled else { throw WatchIssue.denied }
+                result["view"] = view.uuidString
+                result["version"] = "1"
+                result["number"] = String(request.number)
+                trace(result)
+                replyHandler(result, nil)
+            } catch {
+                replyHandler(nil, "Request refused")
+                if !ready { fail(.handshake) }
+            }
+        }
+    }
+
+    private func answer(_ request: DesktopRequest) async throws -> Wire {
+        if request.operation == .open, !scheme.adapterReady {
+            scheme.adapterReady = true
+            return project.capabilities(view: view.uuidString, selection: selection)
+        }
+        guard scheme.adapterReady else { throw WatchIssue.denied }
+        return try await dispatch(request)
+    }
+
+    private func dispatch(_ request: DesktopRequest) async throws -> Wire {
+        let fields = request.fields
+        switch request.operation {
+        case .read: return try await read(fields)
+        case .native: showNative()
+        case .subscribe:
+            try stream.subscribe(after: fields["after"] ?? "")
+            startClock()
+        case .unsubscribe: stream.unsubscribe()
+        case .sheet:
+            guard let name = MediaSheet(rawValue: fields["sheet"] ?? "") else { throw WatchIssue.denied }
+            sheet(name)
+        case .select: try await changeSelection(fields["item"] ?? "")
+        case .failed: fail(.handshake)
+        default: return try await binary(request)
+        }
+        return [:]
+    }
+
+    private func read(_ fields: [String: String]) async throws -> Wire {
+        guard let path = fields["path"] else { throw WatchIssue.denied }
+        if path == "/v1/projects" { return try project.bootstrap(sequence: nil) }
+        if path == "/v1/workspace/bootstrap" { return try project.bootstrap(sequence: stream.sequence) }
+        do {
+            return try await scheme.files.reads.read(path, validator: fields["validator"] ?? "")
+        } catch {
+            if WatchIssue(error) == .denied { fail(.revoked) }
+            throw error
+        }
+    }
+
+    private func changeSelection(_ key: String) async throws {
+        guard key.hasPrefix("request:"), let pair = try JSONSerialization.jsonObject(with: Data(key.dropFirst(8).utf8)) as? [String],
+              pair.count == 2, pair[0].opaqueID == project.id.opaqueID, pair[1].utf8.count <= 512 else { throw WatchIssue.denied }
+        guard await scheme.files.reads.visible(pair[1]), !closed else { throw WatchIssue.denied }
+        selection = pair[1]
+        select(selection)
+    }
+
+    private func startClock() {
+        guard !ready else { return }
+        ready = true
+        watchdog?.cancel()
+        clock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(DesktopStream.interval))
+                guard let self, !Task.isCancelled else { return }
+                scheme.files.expire()
+                stream.heartbeat()
+            }
+        }
+    }
+
+    private func push(_ event: Wire) {
+        guard !closed, let page else { return }
+        var frame = event
+        frame["view"] = view.uuidString
+        trace(frame)
+        page.callAsyncJavaScript("globalThis.checklistDesktop.event(frame)", arguments: ["frame": frame],
+                                 in: nil, in: .page) { [weak self] result in
+            if case .failure = result { self?.fail(.terminated) }
+        }
+    }
+
+    func fail(_ reason: DesktopFailure) {
+        guard !closed else { return }
+        close()
+        onFailure(reason)
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        watchdog?.cancel()
+        clock?.cancel()
+        pending.values.forEach { $0.cancel() }
+        stream.unsubscribe()
+        scheme.close()
+        teardown()
+        page?.isHidden = true
+        page?.configuration.userContentController.removeScriptMessageHandler(forName: "desktop", contentWorld: .page)
+        page?.navigationDelegate = nil
+        page?.stopLoading()
+        page = nil
+    }
+}
+
+extension DesktopHost {
+    private func binary(_ request: DesktopRequest) async throws -> Wire {
+        let files = scheme.files, handle = request.fields["handle"] ?? ""
+        switch request.operation {
+        case .openOriginal:
+            guard let path = request.fields["path"], path.hasPrefix("/v1/web/"),
+                  let url = URL(string: "checklist-app://localhost" + path, encodingInvalidCharacters: false) else { throw WatchIssue.denied }
+            let id = try await files.open(url)
+            return ["handle": id, "bytes": try files.asset(id).bytes.count]
+        case .release: files.release(handle); return [:]
+        case .range:
+            let asset = try files.asset(handle)
+            let offset = try request.integer("offset", through: asset.bytes.count)
+            let count = try request.integer("length", through: VerifiedAsset.rangeLimit)
+            guard count > 0, count <= asset.bytes.count - offset else { throw WatchIssue.denied }
+            return ["bytes": asset.bytes[offset..<(offset + count)].base64EncodedString()]
+        case .frame:
+            guard !decoding else { throw WatchIssue.denied }
+            decoding = true
+            defer { decoding = false }
+            let asset = try files.asset(handle)
+            let frame = try await DesktopFrame.decode(asset, at: request.integer("timeUs", through: DesktopFrame.maxTime))
+            guard try files.asset(handle) === asset else { throw WatchIssue.denied }
+            return frame
+        default: throw WatchIssue.denied
+        }
+    }
+}

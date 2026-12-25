@@ -6,16 +6,19 @@ import SwiftUI
 package struct ProjectMediaConfiguration: Sendable {
     let types: [MediaRow]
     package private(set) var waiting: MediaWaiting?
-    /// Why the number of waiting takes is unknown.
     private(set) var waitingIssue: String?
     let observation = UUID()
-
     var enabledTypes: [MediaRow] { types.filter { $0.record["enabled"].bool == true } }
     package var isEnabled: Bool { !enabledTypes.isEmpty }
-    /// The types are known, but the count could not be read.
     package var lacksCount: Bool { isEnabled && waiting == nil }
 
     init(types: [MediaRow]) { self.types = types }
+    package var roundTypes: [(id: String, title: String)] { enabledTypes.map { ($0.id, $0.title) } }
+    @MainActor @ViewBuilder package func newRound(_ id: String, project: String, client: ChecklistClient, created: @escaping () -> Void) -> some View {
+        if let type = enabledTypes.first(where: { $0.id == id }) {
+            MediaCreateRound(api: .init(client: client, project: project), typeID: type.id) { _ in created() }
+        }
+    }
 
     package static func read(project: String, client: ChecklistClient, namespace: String,
                              countingTakes: Bool = false) async throws -> Self {
@@ -53,8 +56,7 @@ package struct MediaWorkspace: View {
         openTicket: @escaping (WatchID) -> Void
     ) {
         api = MediaClient(client: client, project: project, sendChunk: sendChunk)
-        self.configuration = configuration
-        self.openTicket = openTicket
+        (self.configuration, self.openTicket) = (configuration, openTicket)
     }
 
     package var body: some View {
@@ -100,8 +102,7 @@ package struct MediaWorkspace: View {
     }
 
     private func chooseType(_ type: String?) {
-        selectedType = type
-        location = nil
+        (selectedType, location) = (type, nil)
     }
 
     /// Open the round of the alert's take or of the first waiting take. Without one, start on Open rounds.
@@ -110,9 +111,8 @@ package struct MediaWorkspace: View {
         do {
             let found = try await MediaTakeSearch(api: api, configuration: configuration).find(take)
             try Task.checkCancellation()
-            location = found.location
+            (location, notice) = (found.location, found.notice)
             selectedType = found.location?.type ?? selectedType
-            notice = found.notice
         } catch {
             if !Task.isCancelled { notice = ownerIssue(error) }
         }

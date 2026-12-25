@@ -21,7 +21,6 @@ struct MediaRoundWorkspace: View {
     @State private var materialRefresh = UUID()
     @State private var desk: MediaRoundDesk? // Kept for the visit, also while every card is out of view.
     @State private var selected: MediaRow?
-    /// The item that the owner chose last.
     @State private var chosen: String?
     @State private var sheet: MediaRoundSheet?
     @State private var inspection: MediaGroupAction?
@@ -41,6 +40,7 @@ struct MediaRoundWorkspace: View {
             VStack(alignment: .leading, spacing: Spacing.control) {
                 if let header { round(header) } else { controls; waiting }
             }
+            .preference(key: CurrentMediaTake.self, value: chosen ?? selected?.id ?? take)
             .task(id: [access.refresh, refresh]) { await loadRound() }
             .sheet(item: $sheet) { option in if let header, access.allows(option) { present(option, header: header) } }
         }

@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "ChecklistApp", targets: ["ChecklistApp"])],
     targets: [
-        .target(name: "ChecklistTransport", path: "Sources/ChecklistApp/Transport"),
+        .target(name: "ChecklistTransferQueue"),
+        .target(name: "ChecklistTransport", dependencies: ["ChecklistTransferQueue"], path: "Sources/ChecklistApp/Transport"),
         .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
         .target(
             name: "ChecklistEvidence",
@@ -99,23 +100,21 @@ let package = Package(
                            "ChecklistWatchCore", "ChecklistCapture", "ChecklistOverview", "ChecklistQuickCapture",
                            "ChecklistNativeHandoff", "ChecklistGroups", "ChecklistTicketActions", "ChecklistListOptions",
                            "ChecklistWorkReview", "ChecklistDetailFeatures", "ChecklistProjectSettings",
-                           "ChecklistPreferences", "ChecklistMedia"],
+                           "ChecklistPreferences", "ChecklistMedia", "ChecklistSharedWeb"],
             path: "Sources/ChecklistApp",
             exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
                       "Activity", "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions",
                       "Tickets/ListOptions", "Tickets/WorkReview", "Tickets/DetailFeatures",
                       "ProjectSettings", "Settings", "Storage", "Media"]
         ),
-        .target(name: "ChecklistWebBridge", dependencies: ["ChecklistTransport"], path: "Sources/ChecklistWebShell/Bridge"),
-        .executableTarget(
-            name: "ChecklistWebShell",
-            dependencies: ["ChecklistWebBridge", "ChecklistTransport"],
-            path: "Sources/ChecklistWebShell/App"
+        .target(
+            name: "ChecklistSharedWeb",
+            dependencies: ["ChecklistTransport", "ChecklistEvidence", "ChecklistOwner", "ChecklistProjectSettings",
+                           "ChecklistStyle", "ChecklistWatchCore", "ChecklistMedia"]
         ),
         .testTarget(
-            name: "ChecklistWebShellTests",
-            dependencies: ["ChecklistWebBridge", "ChecklistTransport"],
-            path: "Tests/ChecklistWebShellTests"
+            name: "ChecklistSharedWebTests",
+            dependencies: ["ChecklistSharedWeb", "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestViews"]
         ),
         .testTarget(
             name: "ChecklistWatchTests",

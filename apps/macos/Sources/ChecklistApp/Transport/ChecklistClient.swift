@@ -1,3 +1,4 @@
+import ChecklistTransferQueue
 import Foundation
 
 public struct ConnectionProbe: Sendable {
@@ -274,6 +275,7 @@ public actor ChecklistClient {
     }
 
     // These records exist only for active transfers and are removed as each call exits.
+    let transferQueue = TransferQueue()
     var transfers: [UUID: ActiveTransfer] = [:]
     var commandFlights: Set<OpaqueID> = [], retiredExpired: Set<OpaqueID> = []
 }

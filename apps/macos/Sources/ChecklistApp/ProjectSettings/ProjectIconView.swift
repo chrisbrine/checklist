@@ -154,3 +154,13 @@ struct IconReadKey: Hashable {
         hasher.combine(scopeRevision)
     }
 }
+
+extension ProjectIconReader {
+    package func verifiedIcon(object: String, version: Int64, digest: String) async throws -> Data {
+        let asset: WatchValue = .object(["availability": .string("available"), "object_id": .string(object),
+                                         "object_version": .integer(version), "sha256": .string(digest)])
+        guard let key = IconReadKey(project: .object(["id": .string(project), "icon_asset": asset]), reader: self)
+        else { throw ClientError.invalidRequest }
+        return try await load(key)
+    }
+}

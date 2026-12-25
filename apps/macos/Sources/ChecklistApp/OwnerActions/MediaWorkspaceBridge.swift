@@ -37,7 +37,7 @@ public struct MediaRetainedInspection: View {
         (self.item, self.client, self.schema) = (item, client, schema)
         originals = try? Self.originals(for: item)
     }
-    private static func originals(for item: WatchValue) throws -> [MediaOriginal] {
+    nonisolated package static func originals(for item: WatchValue) throws -> [MediaOriginal] {
         let scope = try MediaOriginal.Target(project: item.requiredText("project_id").opaqueID,
             round: item.requiredText("round_id").opaqueID, item: item.requiredText("id").opaqueID,
             target: item["target"].requiredText("id").opaqueID)

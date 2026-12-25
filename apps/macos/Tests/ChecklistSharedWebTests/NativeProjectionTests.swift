@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 @testable import ChecklistTransport
-@testable import ChecklistWebBridge
+@testable import ChecklistSharedWeb
 
 /// The closed browser read set and its raw, pre-decode selector checks before the shell forwards a read to
 /// the native `/v1/owner/web` browser projections.

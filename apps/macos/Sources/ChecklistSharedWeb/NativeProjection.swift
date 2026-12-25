@@ -82,7 +82,7 @@ enum NativeProjection {
 
     /// A ticket, request or session segment, decoded once under the browser gateway's path-ID rule: only `%20`
     /// and uppercase escapes of non-ASCII bytes, never an escaped separator or dot segment.
-    private static func object(_ raw: String) throws -> String {
+    static func object(_ raw: String) throws -> String {
         guard raw.utf8.allSatisfy(objectBytes.contains) else { throw notFound }
         let escapes = Array(raw.utf8).split(separator: UInt8(ascii: "%"), omittingEmptySubsequences: false).dropFirst()
         guard escapes.allSatisfy(allowedEscape), let decoded = raw.removingPercentEncoding,

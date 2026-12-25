@@ -1,3 +1,4 @@
+import ChecklistTransferQueue
 import CryptoKit
 import Foundation
 
@@ -132,15 +133,10 @@ public struct TransferGrant: Sendable {
     }
 }
 
-struct ActiveTransfer {
-    let project: String
-    let cancel: @Sendable () -> Void
-}
-
 extension ChecklistClient {
     public func downloadPreview(_ grant: TransferGrant) async throws -> Data {
         guard grant.bytes <= 8 * 1024 * 1024 else { throw ClientError.responseTooLarge }
-        return try await runTransfer(grant) { http, origin in
+        return try await queuedTransfer(grant) { http, origin in
             var data = Data()
             for try await chunk in try await Self.downloadChunks(grant, http: http, at: origin) {
                 data.append(chunk)
@@ -151,7 +147,7 @@ extension ChecklistClient {
 
     /// Supply an open file in private staging. Publish it only if this call returns successfully.
     public func download(_ grant: TransferGrant, toStagingFile file: FileHandle) async throws {
-        try await runTransfer(grant) { http, origin in
+        try await queuedTransfer(grant) { http, origin in
             guard try file.seekToEnd() == 0 else { throw ClientError.invalidRequest }
             for try await chunk in try await Self.downloadChunks(grant, http: http, at: origin) {
                 try file.write(contentsOf: chunk)
@@ -162,7 +158,7 @@ extension ChecklistClient {
 
     /// The caller supplies the inspected private staging file for the exact grant.
     public func upload(_ file: URL, with grant: TransferGrant) async throws {
-        try await runTransfer(grant) { http, origin in
+        try await queuedTransfer(grant) { http, origin in
             let request = try grant.request("PUT")
             let handle = try FileHandle(forReadingFrom: file)
             defer { try? handle.close() }
@@ -197,11 +193,19 @@ extension ChecklistClient {
         return AsyncThrowingStream(unfolding: { try await reader.next() })
     }
 
-    private func runTransfer<T: Sendable>(
+    private func queuedTransfer<T: Sendable>(
         _ grant: TransferGrant, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T
     ) async throws -> T {
+        let stamp = authorityStamp
+        return try await transferQueue.run { try await self.runTransfer(grant, stamp: stamp, work: work) }
+    }
+
+    private func runTransfer<T: Sendable>(
+        _ grant: TransferGrant, stamp: UUID, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T
+    ) async throws -> T {
         try await verifyCurrentAuthority()
-        guard live, transfers.count < 2, !deniedProjects.contains(grant.projectID.opaqueID) else { throw ClientError.stale }
+        try checkStamp(stamp)
+        guard live, !deniedProjects.contains(grant.projectID.opaqueID) else { throw ClientError.stale }
         guard grant.scope == binding?.scope else { throw ClientError.invalidOrigin }
         let advertised = service?.transferOrigin
         let transferOrigin: ServerOrigin
@@ -212,7 +216,6 @@ extension ChecklistClient {
             guard let advertised else { throw ClientError.invalidOrigin }
             transferOrigin = advertised
         }
-        let stamp = authorityStamp
         let id = UUID()
         let client = http
         let transfer = Task.detached {
@@ -245,10 +248,7 @@ extension ChecklistClient {
     }
 
     func cancelTransfers(project: String? = nil) {
-        for (id, transfer) in transfers where project == nil || transfer.project.opaqueID == project.opaqueID {
-            transfer.cancel()
-            transfers[id] = nil
-        }
+        transfers.cancel(project: project)
     }
 }
 

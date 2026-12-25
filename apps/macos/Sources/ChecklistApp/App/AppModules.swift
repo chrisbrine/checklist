@@ -13,3 +13,4 @@
 @_exported import ChecklistProjectSettings
 @_exported import ChecklistPreferences
 @_exported import ChecklistMedia
+@_exported import ChecklistSharedWeb

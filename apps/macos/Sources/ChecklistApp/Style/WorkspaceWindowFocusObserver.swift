@@ -1,29 +1,31 @@
 import AppKit
 import SwiftUI
 
-struct WorkspaceWindowFocusObserver: NSViewRepresentable {
+package struct WorkspaceWindowFocusObserver: NSViewRepresentable {
     let didFocus: () -> Void
 
-    func makeNSView(context: Context) -> WorkspaceWindowFocusView {
+    package init(didFocus: @escaping () -> Void) { self.didFocus = didFocus }
+
+    package func makeNSView(context: Context) -> WorkspaceWindowFocusView {
         WorkspaceWindowFocusView(didFocus: didFocus)
     }
 
-    func updateNSView(_ view: WorkspaceWindowFocusView, context: Context) {
+    package func updateNSView(_ view: WorkspaceWindowFocusView, context: Context) {
         view.didFocus = didFocus
     }
 }
 
-final class WorkspaceWindowFocusView: NSView {
+package final class WorkspaceWindowFocusView: NSView {
     var didFocus: () -> Void
 
-    init(didFocus: @escaping () -> Void) {
+    package init(didFocus: @escaping () -> Void) {
         self.didFocus = didFocus
         super.init(frame: .zero)
     }
 
-    required init?(coder: NSCoder) { return nil }
+    package required init?(coder: NSCoder) { return nil }
 
-    override func viewDidMoveToWindow() {
+    package override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         guard let window else { return }

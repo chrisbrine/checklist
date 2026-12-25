@@ -13,6 +13,8 @@ import sys
 import tempfile
 import uuid
 
+import web_assets
+
 from bounded import LANE, run_bounded, swift_lane
 from bundle_icon import include_icon_source, stage_icon
 
@@ -190,9 +192,27 @@ def bundle_version(bundle_id):
     return str(int(version.split(".")[0]) + 1)
 
 
+def bundle_resources(contents, capture, identity, permits, cli_sha, app_arches):
+    bundle_id, name = identity
+    info = plistlib.loads((PACKAGE / "Bundle/Info.plist").read_bytes())
+    info.update({"CFBundleIdentifier": bundle_id, "CFBundleName": name, "CFBundleDisplayName": name,
+                 "CFBundleVersion": bundle_version(bundle_id), "ChecklistSourceFingerprint": capture["source_sha256"]})
+    info.update(permits)
+    resources = contents / "Resources"
+    resources.mkdir()
+    info["ChecklistWebManifestSHA256"] = web_assets.stage(resources)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    icon_sha = stage_icon(ROOT, resources, info, sha)
+    (resources / "BuildManifest.plist").write_bytes(plistlib.dumps({
+        **capture, "icon_input_sha256": icon_sha, "cli_input_sha256": cli_sha or "",
+        "architectures": app_arches, "bundle_id": bundle_id,
+    }))
+    return resources
+
+
 def stage(args):
     identity = signing_identity()
-    installed_team = team(INSTALLED) if INSTALLED.is_dir() else None
+    installed_team = team(INSTALLED) if not args.window_smoke and INSTALLED.is_dir() else None
     bundle_id = PROD_ID if args.production else DEV_ID
     name = "Checklist" if args.production else "Checklist Remote (Development)"
     if args.window_smoke:
@@ -271,18 +291,7 @@ def stage(args):
                 raise ValueError("App and CLI signing teams differ")
             verify_signed(nested, app_arches, cli_requirement)
 
-        info = plistlib.loads((PACKAGE / "Bundle/Info.plist").read_bytes())
-        info.update({"CFBundleIdentifier": bundle_id, "CFBundleName": name, "CFBundleDisplayName": name,
-                     "CFBundleVersion": bundle_version(bundle_id), "ChecklistSourceFingerprint": capture["source_sha256"]})
-        info.update(permits)
-        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-        resources = contents / "Resources"
-        resources.mkdir()
-        icon_sha = stage_icon(ROOT, resources, info, sha)
-        (resources / "BuildManifest.plist").write_bytes(plistlib.dumps({
-            **capture, "icon_input_sha256": icon_sha, "cli_input_sha256": cli_sha or "",
-            "architectures": app_arches, "bundle_id": bundle_id,
-        }))
+        resources = bundle_resources(contents, capture, (bundle_id, name), permits, cli_sha, app_arches)
         if before != sources():
             raise ValueError("The stage inputs changed before signing; repeat staging")
         requirement = production_requirement(bundle_id) if args.production else None
@@ -291,6 +300,7 @@ def stage(args):
         if team(bundle) != selected_team:
             raise ValueError("The final app signing team differs")
         verify_signed(bundle, app_arches, requirement)
+        web_assets.verify(resources / "WebApp")
         digest = signed_digest(bundle)
         (assembly / "signed-bundle.sha256").write_text(digest + "\n")
         print(f"Stage: {bundle}")

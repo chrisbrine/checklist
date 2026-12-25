@@ -10,6 +10,7 @@ import Observation
 final class WorkspaceWindowState {
     let windowID: UUID?
     let preferences: UserDefaults
+    let sharedMedia: PagePreference
     let watcher: WatchModel
     let inbox: OwnerInboxModel
     let agents: AgentsModel
@@ -27,6 +28,7 @@ final class WorkspaceWindowState {
     init(windowID: UUID?, preferences: UserDefaults) {
         self.windowID = windowID
         self.preferences = preferences
+        sharedMedia = PagePreference(window: windowID, defaults: preferences)
         watcher = WatchModel(windowID: windowID)
         inbox = OwnerInboxModel(windowID: windowID)
         agents = AgentsModel(windowID: windowID)

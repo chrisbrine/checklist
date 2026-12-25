@@ -1,7 +1,7 @@
 import ChecklistTransport
 import Foundation
 import XCTest
-@testable import ChecklistWebBridge
+@testable import ChecklistSharedWeb
 
 final class WebBundleTests: XCTestCase {
     private var root: URL!

@@ -7,6 +7,7 @@ import ChecklistPreferences
 
 @MainActor @Observable
 final class ConnectionModel {
+    let desktopEvents = DesktopEvents()
     var originText: String { didSet { if originText != oldValue { stopAutomaticRetries() } } }
     var status = "Enter a server origin to connect."
     var identity: ServiceIdentity?
@@ -170,7 +171,10 @@ final class ConnectionModel {
         if bootstrap != nil || !changes.isEmpty {
             let scope = changes.contains(where: { $0.delivery != nil }) ? (try? await client.currentScope()) : nil
             guard self.client === client else { throw CancellationError() }
-            try generation.publish { refreshDesktopAlerts(using: client, changes: changes, scope: scope) }
+            try generation.publish {
+                refreshDesktopAlerts(using: client, changes: changes, scope: scope)
+                desktopEvents.publish(changes, reset: bootstrap != nil, client: client)
+            }
         }
         schedulePendingReconcile(for: client, changes: changes)
     }

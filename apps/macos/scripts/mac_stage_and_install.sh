@@ -107,6 +107,7 @@ fi
 ditto "$staged_bundle" "$incoming"
 [[ -f "$incoming/Contents/Resources/AppIcon.icns" ]] || { echo "staged bundle missing AppIcon.icns" >&2; exit 1; }
 codesign --verify --deep --strict "$incoming"
+python3 -B "$repo/apps/macos/scripts/web_assets.py" "$incoming/Contents/Resources/WebApp"
 PYTHONPATH="$repo/apps/macos/scripts" python3 -c \
     'import pathlib, sys, stage; stage.verify_no_keychain_imports(pathlib.Path(sys.argv[1]))' \
     "$incoming/Contents/MacOS/ChecklistApp"

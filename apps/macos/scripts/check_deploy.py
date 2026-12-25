@@ -39,6 +39,7 @@ AFFECTED_TESTS = "affected_tests"
 HEX_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 PYTHON_TEST_MODULES = (
     "test_stage.py",
+    "test_web_assets.py",
     "test_owner_confirmation.py",
     "test_affected_checks.py",
     "test_lane_sync.py",

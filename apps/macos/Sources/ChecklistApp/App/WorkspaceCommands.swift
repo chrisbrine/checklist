@@ -3,6 +3,7 @@ import SwiftUI
 struct WorkspaceCommands: Commands {
     let runtime: ChecklistRuntime
     @FocusedValue(\.checklistWorkspaceWindow) private var focused
+    @FocusedValue(\.sharedPage) private var page
     @FocusedValue(\.checklistTicketTraversal) private var traversal
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -30,13 +31,18 @@ struct WorkspaceCommands: Commands {
             Button("Overview") { navigate(.overview) }.keyboardShortcut("1")
             Button("Needs You") { navigate(.needsYou) }.keyboardShortcut("2")
             Divider()
-            Button("Back", action: active.watcher.back).disabled(active.watcher.navigation.current == nil)
+            if let page {
+                Button("Find…", action: page.find).keyboardShortcut("f")
+                Button("Back", action: page.back).keyboardShortcut("[")
+            } else {
+                Button("Back", action: active.watcher.back).disabled(active.watcher.navigation.current == nil)
+            }
             Button("Previous Ticket") { moveTicket(-1) }.keyboardShortcut(.upArrow, modifiers: [.option, .command])
                 .disabled(!canMove)
             Button("Next Ticket") { moveTicket(1) }.keyboardShortcut(.downArrow, modifiers: [.option, .command])
                 .disabled(!canMove)
             Button("Refresh", action: refresh).keyboardShortcut("r")
-                .disabled(active.watcher.status == .current && !active.watcher.canRefresh)
+                .disabled(page == nil && active.watcher.status == .current && !active.watcher.canRefresh)
         }
     }
 
@@ -72,6 +78,7 @@ struct WorkspaceCommands: Commands {
     }
 
     private func refresh() {
+        if let page { page.refresh(); return }
         if active.watcher.status == .current { active.watcher.refresh(); active.inbox.invalidate() }
         else { runtime.reconnect() }
     }
