@@ -22,6 +22,7 @@ pub use checklist_client_transport::reply_write::write_replies;
 use checklist_client_transport::{
     command::COMMAND_ADMISSION,
     file_scopes,
+    source::failure::{failure_reply, invalid_field},
     mcp::intent::{COMMAND_ID, ToolIntent, existing_id, intent_digest, place_id},
     transfer_commit::{self, finalize_replay_reply, finalize_write_reply},
 };
@@ -38,6 +39,7 @@ use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
 
 const MAX_PENDING: usize = 32;
+const UNRESOLVED: Error = Error::Invalid("recover an unresolved command before submitting more");
 
 fn finish_exchange(id: Value, method: &str, outcome: Result<Value, Error>) -> Value {
     use StatusCode as S;
@@ -45,6 +47,7 @@ fn finish_exchange(id: Value, method: &str, outcome: Result<Value, Error>) -> Va
         Ok(reply) if method == "tools/call" => decorate_client_reply(reply, None),
         Ok(reply) => reply,
         Err(Error::Unknown(command)) => unknown_outcome(id, command),
+        Err(UNRESOLVED) => failure_reply(id, invalid_field("command_id", "the ID of one of the 32 unresolved commands, to recover it before a new command")),
         Err(error) if method == "tools/call" => tool_error(
             id,
             match error {

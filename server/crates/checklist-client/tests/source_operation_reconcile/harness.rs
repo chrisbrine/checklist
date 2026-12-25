@@ -1,11 +1,8 @@
 //! Shared mock server and enrolled `SharedEnrollment` driver for source-operation integration tests.
 
 use checklist_client::commands::{
-    Attestor, BrokerBinding, Digest, FRAME_BYTES, Installation, Machine, Server, encode_secret,
-    mcp::channel::{
-        BrokerIo, Disposition, SharedEnrollment, SourceCapture, StagedFile, decode_frame,
-        dispatch_acknowledgment, read_frame, write_frame,
-    },
+    Attestor, BrokerBinding, Digest, Installation, Machine, Server, encode_secret,
+    mcp::channel::{SharedEnrollment, SourceCapture, StagedFile},
 };
 use serde_json::{Value, json};
 use std::{
@@ -15,11 +12,13 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, duplex, split},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     time::{Instant, timeout},
 };
 use uuid::Uuid;
+
+pub(crate) use crate::driver::{call_shared, exchange_shared};
 
 pub(crate) const ATTEMPT: Uuid = uuid::uuid!("42d2043a-895a-4976-8d60-b0811409e105");
 pub(crate) const ARCHIVE: &[u8] =
@@ -36,6 +35,8 @@ pub(crate) struct HttpReq {
 pub(crate) enum MockReply {
     Json(&'static str, Value),
     Check(Handler),
+    /// Never answer; end when the client gives up.
+    Hold,
 }
 
 pub(crate) struct MockHost {
@@ -53,11 +54,8 @@ impl MockHost {
 
     fn take_gate(&self) -> Option<mpsc::Receiver<()>> {
         let mut gates = self.gates.lock().unwrap();
-        if gates.is_empty() {
-            None
-        } else {
-            gates.remove(0)
-        }
+        let first = gates.len().min(1);
+        gates.drain(..first).next().flatten()
     }
 }
 
@@ -306,6 +304,7 @@ async fn serve_one(reply: MockReply, mut stream: BufReader<tokio::net::TcpStream
     let (status, body) = match reply {
         MockReply::Json(status, body) => (status, body),
         MockReply::Check(check) => check(req),
+        MockReply::Hold => return drop(stream.read_to_end(&mut Vec::new()).await),
     };
     write_http(stream.get_mut(), status, &body).await;
 }
@@ -342,43 +341,6 @@ pub(crate) async fn write_http(sock: &mut tokio::net::TcpStream, status: &str, b
         wire.len()
     );
     sock.write_all(head.as_bytes()).await.unwrap();
-}
-
-pub(crate) async fn call_shared(
-    machine: &mut Machine,
-    session: &mut SharedEnrollment,
-    request: Value,
-    budget: Duration,
-) -> Value {
-    let (broker, shim) = duplex(4096);
-    let mut shim = BufReader::new(shim);
-    let run = async move {
-        let (reader, mut writer) = split(broker);
-        let mut reader = BufReader::new(reader);
-        let mut io = BrokerIo::new(&mut reader, &mut writer);
-        session
-            .exchange(
-                machine,
-                &mut io,
-                async |_| Ok(None),
-                request,
-                Instant::now() + budget,
-            )
-            .await
-    };
-    let ack = async {
-        if let Some(frame) = read_frame(&mut shim, FRAME_BYTES).await.unwrap() {
-            let notice = decode_frame(&frame).unwrap();
-            let cmd = serde_json::from_value(notice["dispatch_command_id"].clone()).unwrap();
-            write_frame(&mut shim, &dispatch_acknowledgment(&notice["id"], cmd))
-                .await
-                .unwrap();
-        }
-    };
-    let (reply, ()) = tokio::join!(run, ack);
-    let (reply, disposition) = reply.unwrap().unwrap();
-    assert!(disposition == Disposition::Continue);
-    reply
 }
 
 pub(crate) fn capture_call() -> Value {

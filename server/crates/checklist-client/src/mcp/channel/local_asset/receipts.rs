@@ -14,6 +14,11 @@ use uuid::Uuid;
 const RECEIPTS: usize = 64;
 const REPLAY_WINDOW: Duration = Duration::from_secs(300);
 
+/// A command ID that belongs to a call with other arguments.
+pub(in crate::commands::mcp::channel) fn other_call() -> CaptureFailure {
+    invalid_field("command_id", "the ID of this exact call, or omit it for a new command")
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct StageReceipts(Arc<Mutex<VecDeque<StageReceipt>>>);
 
@@ -77,7 +82,7 @@ impl StageReceipts {
             .find(|stage| stage.command == command)
             .ok_or(Error::Unknown(command))?;
         if record.basis != basis {
-            return Err(invalid_field("command_id", "the ID of this exact call, or omit it for a new command"));
+            return Err(other_call());
         }
         Ok(record.args.clone())
     }

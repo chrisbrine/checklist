@@ -269,6 +269,7 @@ mod tests {
                 "provider_thread_binding_changed",
             ),
             ("CODEX_ROLLOUT_UNPROVEN", "provider_thread_binding_changed"),
+            ("TRANSCRIPT_LIMIT", "provider_thread_binding_changed"),
             ("FILE_ACCESS_REQUIRED", "signing_unavailable"),
             ("unexpected-io-error", "attestation_signing_failed"),
         ] {

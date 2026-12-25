@@ -133,7 +133,7 @@ impl Mcp {
             return Err(Error::Unknown(*command));
         }
         if self.pending.len() == MAX_PENDING {
-            return Err(Error::Invalid("recover an unresolved command before submitting more"));
+            return Err(UNRESOLVED);
         }
         let admission = if scoped || lookup.is_some() {
             check.send(self.session.admit_file_scopes(lookup)).await?

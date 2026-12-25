@@ -180,3 +180,17 @@ fn outside_scope_source_failure_carries_recovery() {
         )
     );
 }
+
+#[tokio::test]
+async fn noncurrent_attempt_is_refused_before_capture() {
+    let (session, requests) = scripted_server(vec![capture_ticket(Uuid::new_v4())]).await;
+    let mut mcp = Mcp::new(session);
+    let (reply, announced) = exchange(&mut mcp, None, Duration::from_secs(2)).await;
+    assert_eq!(structured(&reply)["error"]["code"], "STALE_CLAIM");
+    assert!(announced.is_none());
+    let requests = requests.await.unwrap();
+    assert_eq!(
+        requests[0].path,
+        "/v1/projects/project/tickets/task?source_attempt=true"
+    );
+}
