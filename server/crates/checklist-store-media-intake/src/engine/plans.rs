@@ -190,7 +190,7 @@ async fn freeze(
         if first {
             media::insert_record(db, &row, auth.proof).await?;
             if row.body["object_project_id"] == project && row.body["media_kind"].is_string() {
-                files::reference(db, &row, ROW).await?;
+                media::targets::link_original(db, &row, &row.body).await?;
             }
         } else {
             media::replace_head(db, &mut row).await?;

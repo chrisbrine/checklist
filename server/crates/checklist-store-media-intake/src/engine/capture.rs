@@ -65,15 +65,8 @@ pub(super) async fn save_target(
     auth: &Admission,
 ) -> Result<Record, Fault> {
     let target = media::targets::save_target(db, item, shape, previous, auth).await?;
-    files::attach_target(db, &target, &slots(candidates)).await?;
+    media::targets::attach_target(db, &target, candidates).await?;
     Ok(target)
-}
-
-pub(super) fn slots(candidates: &[Record]) -> Vec<&Value> {
-    candidates
-        .iter()
-        .flat_map(|candidate| array(&candidate.body["slots"]))
-        .collect()
 }
 
 pub(super) async fn effective_signature(
@@ -373,7 +366,7 @@ async fn item_target(
     })?;
     let target = save_target(db, item, shape, candidates, previous, auth).await?;
     if let Some(previous) = previous {
-        files::release(db, previous).await?;
+        media::targets::release_originals(db, previous).await?;
     }
     item.body["draft_target_id"] = json!(target.id());
     item.append_reference(&target)?;
@@ -438,7 +431,7 @@ async fn commit_row(
     .execute(&mut *db)
     .await?;
     media::replace_head(db, row).await?;
-    files::release(db, row).await?;
+    media::targets::release_originals(db, row).await?;
     Ok(row.id().to_owned())
 }
 

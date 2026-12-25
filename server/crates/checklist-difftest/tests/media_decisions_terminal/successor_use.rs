@@ -156,7 +156,7 @@ async fn withdrawal(h: &RoundFixture, round: &Value, item: &Value) -> Value {
 }
 
 /// The owner's edit of an item. Its code when it is refused.
-async fn update(h: &RoundFixture, item: &Value, change: Value) -> Result<Value, String> {
+pub(crate) async fn update(h: &RoundFixture, item: &Value, change: Value) -> Result<Value, String> {
     let mut args = json!({"item_id":item["id"],"expected_revision":item["revision"]});
     let more = change.as_object().unwrap().clone();
     args.as_object_mut().unwrap().extend(more);
@@ -243,4 +243,79 @@ async fn a_foreign_take_is_refused() {
         let refused = service.read_media(access, A::ItemGet, PROJECT, &args).await;
         assert_eq!(fault(refused.err().expect("a refusal")), "NOT_FOUND");
     }
+}
+
+async fn assert_item_not_found(h: &RoundFixture, round: &Value, item: &Value) {
+    let args = json!({"round_id":round,"item_id":item});
+    let (service, access) = (&h.fixture.service, &h.fixture.owner.access_token);
+    let refused = service.read_media(access, A::ItemGet, PROJECT, &args).await;
+    assert_eq!(fault(refused.err().expect("a refusal")), "NOT_FOUND");
+}
+
+async fn trigger(db: &mut sqlx::PgConnection, word: &str) {
+    let guard = format!("ALTER TABLE checklist.media_records {word} TRIGGER keep_media_evidence");
+    sqlx::query(sqlx::AssertSqlSafe(guard))
+        .execute(&mut *db)
+        .await
+        .unwrap();
+}
+
+async fn rewrite_round(worker: &Deletions, id: &Value, round: &Value) {
+    let mut db = worker.pool().begin().await.unwrap();
+    trigger(&mut db, "DISABLE").await;
+    let sql = "UPDATE checklist.media_records
+        SET round_id=$3, details=jsonb_set(details,'{round_id}',to_jsonb($3::text))
+        WHERE project_id=$1 AND id=$2";
+    let changed = sqlx::query(sql)
+        .bind(PROJECT)
+        .bind(id.as_str())
+        .bind(round.as_str())
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    trigger(&mut db, "ENABLE").await;
+    db.commit().await.unwrap();
+}
+
+async fn check_forged_round(
+    worker: &Deletions,
+    rounds: (&Value, &Value),
+    items: (&Value, &Value),
+    record: &Value,
+    swap: (bool, bool),
+) {
+    let (first, second) = rounds;
+    let (forge_to_first, check_first) = swap;
+    let (forged, original) = if forge_to_first {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    rewrite_round(worker, record, forged).await;
+    if check_first {
+        assert_item_not_found(&worker.h, first, items.0).await;
+    }
+    assert_item_not_found(&worker.h, second, items.1).await;
+    rewrite_round(worker, record, original).await;
+}
+
+/// Forged round_id mismatches on a target, candidate, or predecessor kept target are refused.
+#[tokio::test]
+async fn forged_round_id_in_target_or_candidate_is_refused() {
+    let worker = worker().await;
+    let h = &worker.h;
+    let (first, first_item) = published(&worker, &["Take"]).await;
+    let (second, second_item) = succeed(&worker, (&first, &first_item), None).await;
+    let first_seen = read(h, &first, &first_item).await;
+    let second_seen = read(h, &second, &second_item).await;
+    let (rounds, items) = ((&first, &second), (&first_item, &second_item));
+
+    let draft = &second_seen["draft_target_id"];
+    check_forged_round(&worker, rounds, items, draft, (true, false)).await;
+    let kept = &first_seen["target"]["id"];
+    check_forged_round(&worker, rounds, items, kept, (false, false)).await;
+    let take = &first_seen["candidates"][0]["id"];
+    check_forged_round(&worker, rounds, items, take, (false, true)).await;
+    assert_eq!(shown(h, &second, &second_item).await, ["Take"]);
 }

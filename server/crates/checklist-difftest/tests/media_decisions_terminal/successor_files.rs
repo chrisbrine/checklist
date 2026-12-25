@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// A type whose takes have a picture and a picture to compare it with.
-async fn seed_pictures(worker: &Deletions) {
+pub(crate) async fn seed_pictures(worker: &Deletions) {
     let schema = json!({"schema_version":1,"id":"pictures","name":"Pictures","fields":[],
         "slots":[{"id":"picture","kind":"image","required":true},{"id":"reference","kind":"image"},
             {"id":"text","kind":"text"}],
@@ -59,21 +59,13 @@ async fn store(worker: &Deletions, target: &Value, ticket: Option<&str>) -> Uuid
     id
 }
 
-/// A published round whose take has two pictures, as the intake of selected files leaves it.
-async fn pictures(worker: &Deletions, ticket: Option<&str>) -> (Value, Value, [Uuid; 2]) {
-    let h = &worker.h;
-    let mut round = json!({"type_id":"pictures","title":"Pictures"});
-    if let Some(ticket) = ticket {
-        round["task_id"] = json!(ticket);
-    }
-    let round = h.author(A::RoundCreate, &round).await["id"].clone();
-    let item = json!({"round_id":round,"title":"Take",
-        "candidates":[{"slots":[{"slot_id":"text","text":"To be a picture"}]}]});
-    let item = h.author(A::ItemCreate, &item).await;
-    let (target, candidate) = (
-        &item["draft_target_id"],
-        &item["draft_target"]["candidate_ids"][0],
-    );
+/// Populate a candidate with a picture and reference picture attached to `target`.
+pub(crate) async fn attach_picture_slots(
+    worker: &Deletions,
+    candidate: &Value,
+    target: &Value,
+    ticket: Option<&str>,
+) -> [Uuid; 2] {
     let files = [
         store(worker, target, ticket).await,
         store(worker, target, ticket).await,
@@ -90,12 +82,34 @@ async fn pictures(worker: &Deletions, ticket: Option<&str>) -> (Value, Value, [U
     let captured =
         "details || jsonb_build_object('slots',$3::jsonb,'content_signature','pictures')";
     rewrite(worker, candidate, captured, slots).await;
+    files
+}
+
+/// A published round whose take has two pictures, as the intake of selected files leaves it.
+pub(crate) async fn pictures(
+    worker: &Deletions,
+    ticket: Option<&str>,
+) -> (Value, Value, [Uuid; 2]) {
+    let h = &worker.h;
+    let mut round = json!({"type_id":"pictures","title":"Pictures"});
+    if let Some(ticket) = ticket {
+        round["task_id"] = json!(ticket);
+    }
+    let round = h.author(A::RoundCreate, &round).await["id"].clone();
+    let item = json!({"round_id":round,"title":"Take",
+        "candidates":[{"slots":[{"slot_id":"text","text":"To be a picture"}]}]});
+    let item = h.author(A::ItemCreate, &item).await;
+    let (target, candidate) = (
+        &item["draft_target_id"],
+        &item["draft_target"]["candidate_ids"][0],
+    );
+    let files = attach_picture_slots(worker, candidate, target, ticket).await;
     publish(worker, &round).await;
     (round, item["id"].clone(), files)
 }
 
 /// The owner can open both pictures of the item.
-async fn shows(worker: &Deletions, round: &Value, item: &Value, files: &[Uuid]) {
+pub(crate) async fn shows(worker: &Deletions, round: &Value, item: &Value, files: &[Uuid]) {
     let seen = read(&worker.h, round, item).await;
     let originals = seen["originals"].as_array().unwrap();
     let mut open: Vec<&str> = Vec::new();
@@ -158,7 +172,7 @@ async fn waits_for(worker: &Deletions, round: &Value, successor: &Value) {
     assert_eq!(delete(worker, round).await, Err(refused));
 }
 
-async fn deletes(worker: &Deletions, round: &Value, files: &[Uuid], each: [&str; 2]) {
+pub(crate) async fn deletes(worker: &Deletions, round: &Value, files: &[Uuid], each: [&str; 2]) {
     assert_eq!(delete(worker, round).await, Ok(all(files, each)));
 }
 

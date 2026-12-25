@@ -10428,9 +10428,9 @@
       "sql": "UPDATE checklist.object_references SET active=false WHERE project_id=$1 AND ref_kind=$2 AND ref_id=$3 AND representation='original' AND active",
       "sites": [
         {
-          "crate": "checklist-store-media-intake",
-          "file": "server/crates/checklist-store-media-intake/src/engine/files.rs",
-          "function": "release",
+          "crate": "checklist-store-media-authoring",
+          "file": "server/crates/checklist-store-media-authoring/src/targets.rs",
+          "function": "release_originals",
           "kind": "query"
         }
       ]
@@ -11966,9 +11966,9 @@
       "sql": "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active) VALUES($1,$2,$3,'original',$4,$5,true) ON CONFLICT(object_id,ref_kind,ref_id,representation) DO NOTHING",
       "sites": [
         {
-          "crate": "checklist-store-media-intake",
-          "file": "server/crates/checklist-store-media-intake/src/engine/files.rs",
-          "function": "insert_link",
+          "crate": "checklist-store-media-authoring",
+          "file": "server/crates/checklist-store-media-authoring/src/targets.rs",
+          "function": "link_original",
           "kind": "query"
         }
       ]
@@ -12131,18 +12131,6 @@
           "crate": "checklist-store-communication",
           "file": "server/crates/checklist-store-communication/src/messages/disposition.rs",
           "function": "direction_evidence",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "757e354dd6ff",
-      "sql": "SELECT 1 FROM checklist.objects o JOIN checklist.object_references r ON r.object_id=o.id WHERE o.id=$1 AND o.project_id=$2 AND o.ticket_id IS NOT DISTINCT FROM $3 AND o.kind='media' AND o.bucket_role='managed' AND o.state='available' AND o.object_version=$4 AND o.size=$5 AND encode(o.sha256,'hex')=$6 AND r.project_id=$2 AND r.ref_kind='media_item_target' AND r.ref_id=$7 AND r.representation='original' AND r.active AND NOT EXISTS (SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id=o.id AND d.state='admitted') FOR SHARE OF o,r",
-      "sites": [
-        {
-          "crate": "checklist-store-media-intake",
-          "file": "server/crates/checklist-store-media-intake/src/engine/files.rs",
-          "function": "check_target",
           "kind": "query_scalar"
         }
       ]

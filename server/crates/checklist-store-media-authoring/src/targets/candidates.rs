@@ -72,7 +72,8 @@ async fn chosen(
         return Ok(kept.clone());
     }
     let candidate = get_record(db, item.project(), CANDIDATE, candidate).await?;
-    if candidate.body["item_id"] != item.id() {
+    if candidate.body["item_id"] != item.id() || candidate.body["round_id"] != item.body["round_id"]
+    {
         return Err(Fault::rule("FORBIDDEN"));
     }
     Ok(candidate)
@@ -112,7 +113,10 @@ pub async fn target_candidates(
     target: &Record,
 ) -> Result<Vec<Record>, Fault> {
     let project = item.project();
-    if target.project() != project || target.body["item_id"] != item.id() {
+    if target.project() != project
+        || target.body["item_id"] != item.id()
+        || target.body["round_id"] != item.body["round_id"]
+    {
         return Err(Error::NotFound.into());
     }
     let mut candidates = Vec::new();
@@ -129,9 +133,11 @@ async fn prove(
     item: &Record,
     mut candidates: Vec<&Record>,
 ) -> Result<(), Fault> {
-    let (mut current, mut seen) = (item.clone(), BTreeSet::new());
+    let (mut current, mut seen) = (item.clone(), BTreeSet::from([item.id().to_owned()]));
     loop {
-        candidates.retain(|candidate| candidate.body["item_id"] != current.id());
+        candidates.retain(|c| {
+            c.body["item_id"] != current.id() || c.body["round_id"] != current.body["round_id"]
+        });
         if candidates.is_empty() {
             return Ok(());
         }
@@ -139,11 +145,15 @@ async fn prove(
             .map(|field| current.body[field].as_str().ok_or(Error::NotFound));
         let (old, kept) = (old?, kept?);
         let kept = child(db, item.project(), TARGET, kept, "item_id", old).await?;
+        let predecessor = get_record(db, item.project(), ITEM, old).await?;
         let proven = array(&kept.body["candidate_ids"]);
         let proven = |candidate: &&Record| proven.iter().any(|id| id == candidate.id());
-        if !seen.insert(old.to_owned()) || !candidates.iter().all(proven) {
+        if !seen.insert(old.to_owned())
+            || kept.body["round_id"] != predecessor.body["round_id"]
+            || !candidates.iter().all(proven)
+        {
             return Err(Error::NotFound.into());
         }
-        current = get_record(db, item.project(), ITEM, old).await?;
+        current = predecessor;
     }
 }

@@ -247,14 +247,14 @@ impl Publication<'_> {
         if let Some(hash) = &mut self.ready_hash {
             hash.push(item.id(), item.revision(), old.id(), old.revision())?;
         }
-        files::check_target(db, &old, &capture::slots(&candidates)).await?;
+        files::check_target(db, &old, &candidates).await?;
         shape["published_from_target_id"] = json!(old.id());
         shape["manifest_id"] = json!(self.manifest_id);
         let target =
             capture::save_target(db, &item, shape, &candidates, Some(&old), self.auth).await?;
         // Previously published targets retain an independent original reference.
         if !old.body["published_from_target_id"].is_string() {
-            files::release(db, &old).await?;
+            media::targets::release_originals(db, &old).await?;
         }
         item.body["draft_target_id"] = json!(target.id());
         item.append_reference(&target)?;

@@ -51,29 +51,23 @@ fn text_slot(slot: &Value) -> bool {
         return slot["text"].is_string();
     }
     let object = slot["object_id"].as_str();
+    let valid_id =
+        |id: &str| uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id);
+    let hex = |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     slot.as_object().is_some_and(|fields| fields.len() == 9)
         && slot.get("text").is_none()
         && slot["media_kind"] == "text"
         && slot["encoding"] == "utf-8-exact-v1"
-        && object.is_some_and(|id| {
-            uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
-        })
+        && object.is_some_and(valid_id)
         && slot["attachment_id"].as_str() == object
-        && slot["object_version"]
-            .as_i64()
-            .is_some_and(|version| version > 0)
+        && slot["object_version"].as_i64().is_some_and(|v| v > 0)
         && slot
             .get("object_ticket_id")
-            .is_some_and(|value| value.is_null() || value.as_str().is_some_and(identifier_valid))
+            .is_some_and(|v| v.is_null() || v.as_str().is_some_and(identifier_valid))
         && slot["size"]
             .as_u64()
-            .is_some_and(|size| size <= MAX_INLINE_TEXT_BYTES as u64)
-        && slot["sha256"].as_str().is_some_and(|sha| {
-            sha.len() == 64
-                && sha
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
+            .is_some_and(|n| n <= MAX_INLINE_TEXT_BYTES as u64)
+        && slot["sha256"].as_str().is_some_and(hex)
 }
 
 fn shape(input: ShapeInput<'_>, historical: bool) -> Result<Value, Fault> {
@@ -87,19 +81,12 @@ fn shape(input: ShapeInput<'_>, historical: bool) -> Result<Value, Fault> {
         context_signature,
         references,
     } = input;
-    let schema = Definition::parse(
-        &definition.body["schema"],
-        required(&definition.body, "type_id")?,
-    )?;
-    let metadata = metadata
-        .as_object()
-        .ok_or_else(|| Fault::rule("INVALID_INPUT"))?;
-    if serde_json::to_vec(metadata)
-        .map_err(|_| Fault::rule("INVALID_INPUT"))?
-        .len()
-        > 32768
-    {
-        return Err(Fault::rule("INVALID_INPUT"));
+    let invalid = || Fault::rule("INVALID_INPUT");
+    let tid = required(&definition.body, "type_id")?;
+    let schema = Definition::parse(&definition.body["schema"], tid)?;
+    let metadata = metadata.as_object().ok_or_else(invalid)?;
+    if serde_json::to_vec(metadata).map_err(|_| invalid())?.len() > 32768 {
+        return Err(invalid());
     }
     let mut ready = !candidates.is_empty()
         && candidates.len() <= schema.max_candidates
@@ -239,15 +226,40 @@ pub async fn save_target(
             .iter()
             .map(|id| json!({"type":"storage_hold","id":id})),
     );
-    for reference in array(&shape["material_references"]) {
-        refs.push(json!({"type":TARGET,"id":reference["target_id"],"revision":1}));
-        refs.push(
-            json!({"type":"media_owner_decision","id":reference["decision_id"],"revision":1}),
-        );
+    for r in array(&shape["material_references"]) {
+        refs.push(json!({"type":TARGET,"id":r["target_id"],"revision":1}));
+        refs.push(json!({"type":"media_owner_decision","id":r["decision_id"],"revision":1}));
     }
     let target = new_record(TARGET, item.project(), shape, refs, auth);
     insert_record(db, &target, auth.proof).await?;
     Ok(target)
+}
+
+pub async fn link_original(db: &mut PgConnection, rec: &Record, slot: &Value) -> Result<(), Fault> {
+    let bad = |_| Fault::rule("CANONICAL_RECORD_INVALID");
+    let id: uuid::Uuid = required(slot, "object_id")?.parse().map_err(bad)?;
+    let q = sqlx::query(include_str!("targets/link_original.sql"))
+        .bind(id)
+        .bind(rec.family);
+    q.bind(rec.id())
+        .bind(rec.project())
+        .bind(slot["object_ticket_id"].as_str())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn attach_target(db: &mut PgConnection, t: &Record, c: &[Record]) -> Result<(), Fault> {
+    for slot in crate::reads::managed_slots(c) {
+        link_original(db, t, slot).await?;
+    }
+    Ok(())
+}
+
+pub async fn release_originals(db: &mut PgConnection, rec: &Record) -> Result<(), Fault> {
+    let q = sqlx::query(include_str!("targets/release_originals.sql")).bind(rec.project());
+    q.bind(rec.family).bind(rec.id()).execute(db).await?;
+    Ok(())
 }
 
 #[cfg(test)]
