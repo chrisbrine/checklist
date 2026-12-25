@@ -198,13 +198,13 @@ Inside the native window the host can draw the rail and the tabs itself. It then
 - Single keys work only while no text field has the focus. **Single-key shortcuts** under Options turns them off (WCAG 2.1.4).
 - A held key counts once.
 
-**Who hears a decision key.** CL-857 accepts only a press on the native control or a key on the *focused* native control. So on the desktop the strip has the keyboard when the page opens, and the page never handles `1` to `8`, `K`, `S`, `A`, `C`, `L` or `N`. The strip passes the harmless keys on to the page as requests to move. A pointer press on a picture leaves the keyboard with the strip. Tab, VoiceOver and a text field move it away. Decision keys then do nothing until the strip has it again. CL-861's independent audit must accept this route. If it does not, the click counts below still hold, and a key only moves the focus to its button.
+**Who hears a decision key.** CL-857 accepts a press on a native control, or a fresh key on the *focused* native control, and automatic focus never goes to a decision button. So when the page opens and after each decision, the keyboard rests at the **neutral place** of the strip: the name of the item. It reads the item aloud and decides nothing. A decision key there moves the focus to its button, and after the [settle time](#safe-speed) Space or Return on that button decides. Whether the key may decide at once from the neutral place is a proposal for CL-861's independent audit, and until it agrees the answer is no. Until then `⌘Return` moves the focus to the waiting choice in the same way. Menu commands go through the same rules. The page never handles `1` to `8`, `K`, `S`, `A`, `C`, `L` or `N`. The strip passes the harmless keys on to the page as requests to move. A pointer press on a picture leaves the keyboard with the strip. Tab, VoiceOver and a text field move it away. The click counts below hold in either case.
 
 ### Click budget
 
 Counted from the present Mac code and this design. Scrolling counts as an action.
 
-| Everyday task | Mac app today | Shared page | Keys only |
+| Everyday task | Mac app today | Shared page | Keys, if the audit agrees |
 | --- | --- | --- | --- |
 | Open the first item that waits | 1 click | 1 click | |
 | See all its pictures | 0 | 0 | |
@@ -225,7 +225,14 @@ A round of 20 stills therefore takes 20 clicks and no scrolling. The Mac app nee
 
 No everyday action opens a dialog. A confirmation appears only where the native app has one today, plus where CL-857 requires one.
 
-**Safe speed.** After it moves to another item the strip takes no press until that item's own pictures were seen: one full second for a still, one full loop for a take. A double click can therefore never decide two items.
+#### Safe speed
+
+Two rules of CL-857 protect against a press that comes too early. Both always apply.
+
+1. **Seen.** The strip takes no decision until the pictures of *that* item were seen: a still for one full second, a take for one complete loop with the time of its last frame **and** at least 1,000 ms of visible playback without a break. A short clip goes on looping until then. A video that does not loop counts only after the owner played it.
+2. **Settled.** After every change of what the strip shows, the host takes no press for 400 ms, and every key and button must be released first. Changes are the next item, another suggestion, a live update, buttons that become active, a new receipt, Withdraw and a moved focus. Every further click of a double or multiple click is refused, also after the 400 ms.
+
+Only the second rule stops a double click when the next item was seen before, or when Withdraw appears under the pointer. The strip shows no countdown. A still can be decided about 1.4 seconds after it appears: one second to see it, then the settle time of the buttons that became active.
 
 ## Accessibility
 
@@ -242,7 +249,7 @@ No everyday action opens a dialog. A confirmation appears only where the native 
 | Filters | Buttons with `aria-pressed` and their count |
 | Live region | One polite region. It says results only: "Brazier accepted with Painted theater. Hanging lantern, 2 of 6." Loading speaks after two seconds. Nothing speaks on each loop |
 | Errors | `role="alert"` only for a decision that failed. Other failures stay in their place as text |
-| Focus | Moves only on the reader's own action. After a decision on the strip it stays on the strip. A closed popover returns it to its button. A refresh keeps it by item and part, as `replace()` in `dom.js` does |
+| Focus | Moves only on the reader's own action, with one exception: when the strip moves on or the focused part goes away, the host puts it on the neutral place of the strip, the name of the item. Never on a decision button, the receipt or Withdraw. A closed popover returns it to its button. A refresh keeps it by item and part, as `replace()` in `dom.js` does |
 | Zoom | 200 percent browser zoom and 180 percent app text: no lost function, no sideways scrolling |
 | Forced colors | Shapes, borders and `Highlight` outlines carry selection and state |
 | Moving pictures | Pause for one card and for all, always visible (WCAG 2.2.2). No sound without a press |
@@ -313,7 +320,7 @@ The name of a take is "Character · Action · Direction · Take", made only from
 | Mixed and general types | Pictures first, then text, then other files by name | Download, or Open in on the desktop |
 
 - **Candidate names** follow `TakeKind.names`: plain file names when they tell all of them apart, else "Candidate 1". The number in the caption is the key on the desktop. The browser shows no key.
-- **Watched loop.** A 3 px line runs along the foot of the new take. When one full loop was seen, the strip says "Watched one full loop". There is no ring, no percentage and no badge.
+- **Watched loop.** A 3 px line runs along the foot of the new take. When one full loop and at least one second were seen, the strip says "Watched one full loop". A clip under one second goes on looping, and the line starts again. There is no ring, no percentage and no badge.
 - **Takes load** when their card comes near, at most two files at once, and give their memory back when they leave.
 
 ### Directions
@@ -333,8 +340,8 @@ A table: picture, item, state, suggestion, note, ticket, and up to eight columns
 | First line | Verified picture of the take (takes), name, what was seen, note, **More decisions** |
 | Second line | The decisions, see [below](#suggestions-and-the-owners-own-choice) |
 
-- **The note is shown whole.** A suggestion's note stands in the field in quieter ink with the advice mark. What the owner types replaces it and becomes the owner's. The field grows to four lines and then scrolls.
-- **Changes requested needs a note.** Without one, the press goes to the field and the strip says "Write what should change, then press ⌘Return." With several candidates it means that none fits.
+- **The note is shown whole.** A suggestion's note stands in the field in quieter ink with the advice mark. What the owner types replaces it and becomes the owner's. The field grows to four lines and then scrolls. While any part is out of sight, **More note text** stands below the field. It is always visible then, VoiceOver and Narrator read it, and a press shows the rest in the strip. What is signed is the whole note.
+- **Changes requested needs a note.** Without one, the press goes to the field and the strip says "Write what should change, then press Changes requested again." With several candidates it means that none fits.
 - **More decisions** holds Exclude (needs a note), Link item ticket and Withdraw.
 - **After a press** the page goes on at once, and the receipt says "Sending…" and then what was recorded. **Withdraw** takes the decision back with one more press. The receipt stays eight seconds, longer under the pointer or with focus. Pressing the checked choice of a decided item withdraws it too. The receipt is a native control of its own: it is bound to the decision that it names, not to the current item, and shows its item, choice and note. If CL-861's audit wants more, the press opens the native confirmation.
 - **A refusal** never moves the page away. The receipt says why and offers **Go back**.
@@ -397,8 +404,8 @@ Each entry opens the present native sheet. The menu shows the entries of the rou
 
 **A closed round cannot send its result.** `round_state` in `checklist-store-media-decisions/src/engine.rs` refuses it with `MEDIA_ROUND_CLOSED`. The Mac menu offers it today for closed rounds and always gets that refusal. The shared page does three things instead:
 
-1. **Before closing** it says what would be lost. The close sheet begins with "3 decisions were not sent to LAN-388. A closed round cannot send them." and offers **Send result first**. The numbers are `result.unsent` and `result.without_ticket` of the header. Decisions without a linked ticket reach nobody, and the sheet says that too.
-2. **After closing** the place of the command shows the receipt: "Result sent · 24 December", with its tickets. The receipt is readable in the browser too.
+1. **Before closing** it says what would be lost. The close sheet begins with "3 decisions were not sent to LAN-388. A closed round cannot send them." (without a key when the round has several destinations) and offers **Send result first**. The numbers are `result.unsent` and `result.without_ticket` of the header. Decisions without a linked ticket reach nobody, and the sheet says that too.
+2. **After closing** the place of the command shows the receipt: "Result sent · 24 December · LAN-388", or "· 51 tickets". It opens the list of those tickets, 50 at a time with **More tickets** at its end. The receipt is readable in the browser too.
 3. **When nothing was sent,** it says "The result was not sent before this round closed" and points to Create follow-up round… and to the linked ticket, where a note can be written.
 
 ### When something is missing
@@ -477,7 +484,7 @@ The number is the row's place in the table "Media review and decision recovery".
 | 13 | Latest advice with reason, author, note, not a decision | Reason line in plum. Older current ones open below it |
 | 14 | Advice fills only empty fields and leaves again | Note of the strip (N) |
 | 15 | Keep only for unchanged advice, else the owner's own choice | Strip (N) |
-| 16 | Seen after one full visible loop, reset on interruption | Line on the take, strip (N) |
+| 16 | Seen after one full visible loop, reset on interruption | Line on the take, strip (N). At least one second, see [safe speed](#safe-speed) |
 | 17 | Size, verification and playback failures explained | In the place of the picture |
 | 18 | The take keeps its slot, missing files named | In the place of the picture |
 | 19 | Inspect an unavailable original before deciding | Closer look… |
@@ -532,7 +539,7 @@ The browser uses these paths through the gateway. The desktop host uses the same
 | --- | --- | --- | --- | --- |
 | `media_navigation` | `/types` | `MediaTypes` | `limit`, `cursor` | `Page<MediaType>` |
 | `media_round_page` | `/rounds` | `MediaRounds` | `type_id`, `state`, `limit`, `cursor` | `Page<MediaRound>` |
-| `media_round_header` | `/rounds/{r}` | `MediaRoundHeader` | | `Detail<MediaRoundDetail>` |
+| `media_round_header` | `/rounds/{r}` | `MediaRoundHeader` | `directions` or `tickets`, each a cursor | `Detail<MediaRoundDetail>` |
 | `media_item_page` | `/rounds/{r}/items` | `MediaItems` | `filter`, `limit`, `cursor` | `MediaItemPage` |
 | `media_item_counts` | `/rounds/{r}/counts` | `MediaItemCounts` | `filter`, `item_id` | `Detail<MediaCountsDetail>` |
 | `media_item_get` | `/rounds/{r}/items/{i}` | `MediaItemRead` | | `Detail<MediaItemDetail>` |
@@ -541,11 +548,13 @@ The browser uses these paths through the gateway. The desktop host uses the same
 - `{p}` is the `p1_` selector. `{r}` and `{i}` follow `path_id`.
 - Every page has **at most 50 rows** (`MAX_ROWS`), 25 without `limit`. Examples: at most 8, 4 without `limit`. The native limits of 100 stay native.
 - `state`: `live` (draft and open, the default), `earlier` (closed, canceled, archived), or one exact state. A round that is being deleted (`deleting`, `tombstone`) is never listed and answers 404.
-- Replies are at most `PAGE_BYTES` (4 MiB) for items, one item and the header, and `SMALL_PAGE_BYTES` (256 KiB) for the rest. A page that is too large returns fewer rows and a cursor, as `fitting_rows` does.
+- Replies are at most `PAGE_BYTES` (4 MiB) for items, one item, the header and the examples, and `SMALL_PAGE_BYTES` (256 KiB) for the rest. A page that is too large returns fewer rows and a cursor, as `fitting_rows` does.
 - Rights: `ProjectsRead` and `MediaRead`. No new right and no change of a grant. The linked ticket needs `TicketsRead` as well, see [linked tickets](#linked-tickets).
 - Refusals: 400 for a bad name or value, 403 `CAPABILITY_FORBIDDEN`, 404 for another project, a missing round or an item of another round, 409 `CURSOR_RESET`, 413 `RESULT_TOO_LARGE`. The page shows them in its own words.
 
 **Two IDs in one path.** `ReadPath` has one `object` today. Add `item: Option<&str>`, and put it into `Scope::selector()` and into the cursor's fence. Without that, two items of a round share one ETag. `ReadKind::paged()` lists what is *not* paged, so the header, the counts and the item must join that list.
+
+**Two lists in the header.** Directions and the destinations of the receipt have no upper limit in the service. The header brings the first 50 of each, their number, and a cursor when more follow. `/rounds/{r}?tickets=…` or `?directions=…` returns the same header with the next 50 of that one list. Directions are also shortened by bytes, like any page. Only one of the two names is allowed at a time, and their values pass `cursor_valid`. `without_cursor()` drops them as well, and the binding of each cursor names its list instead, so a cursor of one list is refused for the other. A header that carries a cursor takes the hourly ETag (`bucketed`), as pages with a cursor do.
 
 ### The `filter` value
 
@@ -588,11 +597,12 @@ Compact JSON as unpadded base64url, like the ticket filter. Closed struct `Media
 | Counts with an `item_id` of 512 bytes | 15,086 | 1,298 |
 | Examples with `match` and cursor | 6,299 | 10,085 |
 | Rounds with `type_id` and cursor | 2,702 | 13,682 |
+| Header with a cursor for one of its lists | 2,674 | 13,710 |
 
 - `limit` and the length of the cursor are part of the sum from the start. **A first page that is accepted can always go on.**
-- The constant `MEDIA_FILTER_BYTES` stands beside `TARGET_BYTES`. Page, gateway and server use the same one. A test builds the four addresses above with the owner prefix and fails when one of them passes the limit. `TARGET_BYTES` itself does not change.
+- The constant `MEDIA_FILTER_BYTES` stands beside `TARGET_BYTES`. Page, gateway and server use the same one. A test builds the five addresses above with the owner prefix and fails when one of them passes the limit. `TARGET_BYTES` itself does not change.
 - **The page checks before it sends.** Ordinary settings with field IDs of 16 characters take about 700 bytes. Only very long field IDs come near the limit. Then the last setting is not taken, and the page says "Too many columns for this list. Remove one first."
-- **Unsent notes.** Beside ordinary settings 191 notes with UUIDs fit, and 93 beside the longest legal ones. The host adds them in list order while they fit. When some are left out, the list says "12 more items with unsent notes are not listed here" with **Show in the native page**. Nothing is left out in silence.
+- **Unsent notes.** The byte limit decides how many fit, not a number of notes. For orientation: 191 UUIDs beside ordinary settings, and 93 beside field IDs of 256 plain characters. Quotes, backslashes and control characters in an ID take more room, because JSON escapes them. The host adds them in list order while they fit. When some are left out, the list says "12 more items with unsent notes are not listed here" with **Show in the native page**. Nothing is left out in silence.
 
 ### Shapes
 
@@ -608,14 +618,16 @@ record!(MediaRound { id: String, project_id: String, revision: String, type_id: 
 record!(MediaTask { id: String, key: Option<String>, title: Option<String>, status_name: Option<String> });
 
 record!(MediaRoundDetail { summary: MediaRound, layout: MediaLayout, fields: Vec<MediaField>, slots: Vec<MediaSlot>,
-    rubric: String, directions: Vec<MediaDirection>, context_changed: bool, cancel_reason: Option<String>,
-    predecessor_round_id: Option<String>, result: MediaResult });
-record!(MediaResult { sent_at: Option<String>, tickets: Vec<MediaTask>, unsent: String, without_ticket: String });
+    rubric: String, direction_count: String, directions: Vec<MediaDirection>, more_directions: Option<String> /* cursor */,
+    context_changed: bool, cancel_reason: Option<String>, predecessor_round_id: Option<String>, result: MediaResult });
+record!(MediaResult { sent_at: Option<String>, ticket_count: String, tickets: Vec<MediaTask>,
+    more_tickets: Option<String> /* cursor */, unsent: String, without_ticket: String });
 record!(MediaLayout { kind: String, loops: bool, review_in_draft: bool, frame_rate: Option<f64>,
     frame_rate_field_id: Option<String>, primary_slot_id: Option<String>, reference_slot_ids: Vec<String> });
 record!(MediaField { id: String, label: String, kind: String, choices: Vec<String> });
 record!(MediaSlot { id: String, label: String, kind: String });
-record!(MediaDirection { id: String, kind: String /* rubric, direction, project */, text: String, created_at: String });
+record!(MediaDirection { id: String, kind: String /* rubric, direction, project */, text: String, truncated: bool,
+    created_at: String });
 
 pub struct MediaItemPage { #[serde(flatten)] pub page: Page<MediaItem>, pub counts: MediaCounts, pub marks: Vec<MediaMark> }
 record!(MediaCounts { total: String, shown: String, pending: String, accepted: String, changes_requested: String,
@@ -682,10 +694,10 @@ Turned-on types come first, then by title, then by ID. At most eight are turned 
 | `type_revision.schema.layout` | `layout`. A plain text layout becomes `kind`. `reference_slot_id` joins `reference_slot_ids` at its end, as the Mac card orders them |
 | `type_revision.schema.fields[]`, `slots[]` | `fields`, `slots`. `required`, `material` and `max_candidates` are left out. A missing label is made from the ID, as in `review.sql` |
 | `type_revision.rubric` | `rubric` |
-| `context_sources[]` | `directions`: `kind` from `instruction_kind`, or `project`. `text` from `body`, or the readable project context. At most 100 |
+| `context_sources[]` | `directions`: `kind` from `instruction_kind`, or `project`. `text` from `body`, or the readable project context, cut at 16,000 characters with `truncated`. All of them in the order of `source_ids`, 50 in one reply, with `direction_count` and `more_directions` |
 | `context_attention` | `context_changed` |
 | `cancellation_reason`, `predecessor_round_id` | `cancel_reason`, `predecessor_round_id` |
-| `last_result_sent.at`, `last_result_sent.sends[].task_id` | `result.sent_at`, `result.tickets` |
+| `last_result_sent.at`, `last_result_sent.sends[].task_id` | `result.sent_at`, `result.tickets`, see [the receipt](#the-receipt-has-no-upper-limit). An old receipt without `sends` has one destination, the ticket of the round, as `previous` in `results.rs` reads it |
 | | New: `result.unsent`, the decisions that Send would send now, and `result.without_ticket`, those that have no ticket to go to. `unsent` follows `gather_member` and `changed` in `results.rs`: a changed or withdrawn decision counts again |
 | **`observed_context_token`** | Left out. It is part of what a decision signs |
 | `manifest` (`id`, `digest`, `items`, pages), `context` (signature, source IDs), `attention[]`, `attention_sources[]` | Left out |
@@ -728,7 +740,7 @@ Turned-on types come first, then by title, then by ID. At most eight are turned 
 | `target.candidate_ids[]`, `candidates[].slots[]` | `review.candidates`, and place, slot and label of each file. Candidate IDs are left out |
 | `originals[]` with a file | `originals`: `reference_id`, `version`, `sha256`, `filename`, `size`, and `candidate`, `reference`, `take` |
 | `originals[]` with `availability: unavailable` | `missing`: `reason` is `missing` or `unavailable` |
-| `candidates[].slots[].text`, `inline_evidence[]` | `texts`, whole here, at most 256 KiB each. Without digest and slot ID |
+| `candidates[].slots[].text`, `inline_evidence[]` | `texts`, whole here, at most 256 KiB each. Without digest and slot ID. When all texts together take more than 3 MiB of the reply, the longest are cut until they fit, with `truncated`, and the page says "Cut. The whole text is in Closer look on the desktop" |
 | `decision` | `summary.decision`. `candidate` is the place of `winner_id`. `current` is false when the take changed since. A withdrawn decision gives `null` |
 | `suggestions[]` | `advice`, newest first, at most 100 as in the native read. `id` names the record. `candidate` is the place of `winner_id` in **that suggestion's own** `candidate_ids`. `state` is `current`, `dismissed` or `outdated`. The choice can be any of the four that the service accepts, `excluded` too |
 | `agent_suggestions[]` | The entries with the state `current`. **Any number can be current, also with the same choice** |
@@ -748,9 +760,9 @@ Turned-on types come first, then by title, then by ID. At most eight are turned 
 | `examples[].decision_id` | `id` |
 | `target_id`, `item_id`, `round_id`, `title`, `round_title`, `source_name` | The same names |
 | `decision_created_at` | `decided_at` |
-| `slots[]`, `original_references[]` | `originals`, `texts` |
+| `slots[]`, `original_references[]` | `originals`, `texts`, of the winner only, so at most 8. `texts[].text` has at most 2,048 characters here. The whole text comes from the item read of the example's own `round_id` and `item_id` |
 | `metadata`, `type_id`, `winner_id`, `review_basis_signature`, `context_id`, `type_revision_id`, `decision_origin`, `decision_author_session_id` | Left out |
-| `historical_context_label`, `display_only`, `grants_current_approval`, `candidate_cap`, `capped`, `collapsed` | Left out. The page says "For comparison only", and no reply can approve anything |
+| `historical_context_label`, `display_only`, `grants_current_approval`, `candidate_cap`, `capped`, `collapsed` | Left out. The page says "For comparison only", and no reply can approve anything. The window of 64 stays as the service and the Mac app have it. `match` narrows what falls into it |
 
 ### Linked tickets
 
@@ -763,9 +775,17 @@ Turned-on types come first, then by title, then by ID. At most eight are turned 
 | The ticket is in the Trash or purged. The waiting list hides it by the same rule | `null` |
 | Else | ID, key, title and the name of its status |
 
-The reply does not say which of the first three applies, and the page shows no link and no hint. `result.tickets` and `follow_up.task` follow the same rule. A result that went only to hidden tickets shows its date alone.
+The reply does not say which of the first three applies, and the page shows no link and no hint. `result.tickets` and `follow_up.task` follow the same rule. A result that went only to hidden tickets has `ticket_count` 0 and shows its date alone.
 
-**Staying current.** Rights: grant and generation are part of the ETag and of the cursor (`BrowserRead::binding`), so a changed right gives a new reply. Ticket: the ETag of a reply with links also covers a fingerprint of those tickets (ID, revision, Trash and purge state) and the taxonomy revision, which changes with a renamed status. They are the tickets that the asked round and its items link, and for the round list those that its rounds link. A ticket that was renamed, moved to the Trash or restored therefore never comes back as 304. The cursor does **not** cover it, so work on tickets does not restart a long round. The page rereads the header and the rows with that ticket when a `tickets` change names a ticket that it shows, or names none. A ticket that comes *back* from the Trash is unknown to the page, so its link returns with the next media change or Refresh. Nothing hidden is shown in the meantime.
+**Staying current.** Rights: grant and generation are part of the ETag and of the cursor (`BrowserRead::binding`), so a changed right gives a new reply. Ticket: the ETag of a reply with links also covers a fingerprint of those tickets (ID, revision, Trash and purge state) and the taxonomy revision, which changes with a renamed status. They are the tickets that the asked round and its items link, for the header also **every** destination of its receipt, and for the round list those that its rounds link. A ticket that was renamed, moved to the Trash or restored therefore never comes back as 304. The cursor does **not** cover it, so work on tickets does not restart a long round. The page rereads the header and the rows with that ticket when a `tickets` change names a ticket that it shows, or names none. A ticket that comes *back* from the Trash is unknown to the page, so its link returns with the next media change or Refresh. Nothing hidden is shown in the meantime.
+
+#### The receipt has no upper limit
+
+Every item of a round can have its own ticket (`link_item` in `rounds/changes.rs`), and `finish` in `results.rs` keeps one entry for each destination. So a receipt can name more than 50 tickets, and a decoder limit alone would refuse a valid round. Therefore:
+
+- **Hidden first, then counted, then paged.** The server takes away the destinations that the reader may not see. `ticket_count` is the number that is left, and `tickets` are the next 50 of those. Neither tells that others exist.
+- **The receipt stays as it was sent.** It names the tickets that hold the results, also from earlier sendings. When an item gets another ticket later, the receipt still names the old one. The next sending puts the new one in its place. So the list comes from `sends` and never from the present links.
+- **The cursor marks a place in the stored `sends` list,** hidden ones included, and it is sealed. A ticket that is hidden or comes back between two pages moves no other one. A new sending changes the round, answers `CURSOR_RESET`, and the page reads the header again.
 
 ### What never leaves the server
 
@@ -781,16 +801,24 @@ One exported decoder for each read: `decodeMediaTypes`, `decodeMediaRounds`, `de
 
 **Every reply proves whose it is.** Pages carry `project_id` and `parent_id`. The header, the item and the counts carry their own IDs. The decoder compares them with what was asked, and the loader compares the generation of the request, so a late reply of another round or item is dropped.
 
+**A limit never refuses or hides what the service accepts.** The server keeps every reply inside the limits below, so the decoder only finds faults:
+
+| What | How |
+| --- | --- |
+| Texts that can be longer | The server cuts them, as `left(…)` in `review.sql` does today: titles and file names at 512 characters (a round title may have 2,000), labels at 120 (they may have 256 bytes), authors at 120. `MediaText` and `MediaDirection` say it with `truncated` |
+| Lists with a limit in the service | The same limit here: 20 fields, 64 choices, 8 slots, 8 candidates, so 64 files. 100 suggestions, the window of the native read |
+| Lists without one | A cursor to the rest: types, rounds, items, examples, directions, destinations of the receipt |
+
 | Record | Rules beside the shared page rules (`page_valid`: version 1, project, parent, at most 50 unique rows, cursor only with more rows) |
 | --- | --- |
 | All | IDs pass `id_valid`. Revisions are positive decimals and counts are decimals. Titles have at most 512 characters. Labels have at most 120 |
 | `MediaType` | `state` is one of three. `enabled` only with `adopted` |
 | `MediaRound` | `state` is one of five. `waiting_count` ≤ `item_count`. Waiting is 0 unless the state is draft or open |
-| `MediaRoundDetail` | `summary.id` is the asked round. At most 20 fields and 8 slots with unique IDs. Every slot that the layout names exists. A rate is 1 to 240. `rubric` and `text` have at most 16,000 characters. A `cancel_reason` only in a canceled or archived round |
+| `MediaRoundDetail` | `summary.id` is the asked round. At most 20 fields and 8 slots with unique IDs. Every slot that the layout names exists. A rate is 1 to 240. `rubric` and `text` have at most 16,000 characters. At most 50 directions with unique IDs. `direction_count` is at least their number, and equal to it when a header without a query has no `more_directions`. A `cancel_reason` only in a canceled or archived round |
 | `MediaItem` | `round_id` is the parent. `disposition` is one of six. At most 64 originals and 64 missing with the present `originals_valid`. `candidate` ≤ `review.candidates` ≤ 8. `advised_candidates` are unique and ≤ `review.candidates`. `advice_count` ≤ 100, and 0 exactly without `review.suggestion`. At most 2 groups. `published` needs `target_id`. A current decision agrees with `disposition` |
 | `MediaCounts` | The six states add up to `total`. `shown` ≤ `total` |
 | `MediaCountsDetail` | `project_id` and `round_id` are the asked ones. `item` is present exactly when an item was asked for, with that ID |
-| `MediaResult` | `tickets` only with `sent_at`. At most 50 tickets, unique |
+| `MediaResult` | `tickets` only with `sent_at`. At most 50 in one reply, unique, and none twice when the page joins the parts. `ticket_count` is at least their number, and equal to it when a header without a query has no `more_tickets`. `more_tickets` only with at least one ticket |
 | `MediaMark` | At most 200, unique, and as many as `total`, or none |
 | `MediaValue` | Text has at most 65,536 characters. A number is finite |
 | `MediaItemDetail` | `summary.id` is `object_id`. At most 100 pieces of advice with unique IDs, newest first. The number of current ones is `summary.advice_count`, and the first current one is `summary.review.suggestion`. **Several current ones with the same choice are valid** |
@@ -828,13 +856,13 @@ Plain names, rates, order of pieces and reasons are computed here too, from the 
 | Fence, grant, fingerprint of linked tickets | 3 | The third only for replies with links |
 | Types | 1 | By `(project_id, family)` |
 | Rounds | 1 | 51 rounds first, then counts for those only, by `(project_id, family, round_id)` |
-| Header | 3 | Round, definition and context by key. Directions in one set. Result: members, their decisions and the sent ones in one set |
+| Header | 4 | Round, definition and context by key. Directions in one set, 51 from the place of the cursor, with their number. Result: members, their decisions and the sent ones in one set. Destinations: `sends` with their places, joined to the visible tickets, 51 from the place of the cursor, with their number |
 | Items | 3 | Members and filters as in `listed_items.sql`, with counts, `LIMIT 51` and marks. Then `review.sql` extended to the page's rows, as one set. Then `originals.sql`, as one set |
 | Counts | 1 | The first statement without rows |
 | Item | 4 | The same two sets for one row, then advice, then follow-up |
 | Examples | At most 7, whatever they contain | [Below](#past-approved-examples-in-one-set) |
 
-- **The number of statements never depends on the number of items, candidates, files or manifest pages.** A test counts them for the smallest and the largest case and expects the same number.
+- **The number of statements never grows with the number of items, candidates, files, manifest pages, directions or destinations.** The table gives upper limits. A test counts the statements of each read for one row and for the largest case and expects the same number.
 - Do not call `owner_items` in a loop, and do not raise its limits.
 - Large records keep part of their text in `payloads`. Read them inside the set with `retention_receipt_payload`, as `review.sql` does.
 - Every statement is a file under `include_str!` or has `sql_variants()`. Run `server/scripts/update-sql-catalog.sh`, then the `sql_plans` gate. Add nothing to the allow list.
@@ -843,31 +871,34 @@ Plain names, rates, order of pieces and reasons are computed here too, from the 
 
 #### Past approved examples in one set
 
-`approved_example` proves one example record by record. That is right for a lease of one file and too dear for a page. Counted from its code, one example costs **8 + candidates + files + 2 for each predecessor**, and with a paged manifest also **pages + ⌈pages ÷ 16⌉ + 2**. Records whose text is in `payloads` add a read each.
+`approved_example` proves one example record by record. That is right for a lease of one file and too dear for a page. Counted from its code, one example costs **8 + candidates + files + 2 for each predecessor**, and with a paged manifest also **pages + ⌈pages ÷ 16⌉ + 2**. Records whose text is in `payloads` add a read each. Four cases, counted without such extra reads. They show the size of the problem and are no upper limit:
 
 | One example with | Statements |
 | --- | --- |
 | 1 candidate, 1 file | 10 |
 | 8 candidates with 1 file each | 24 |
 | 8 candidates with 8 files each | 80 |
-| The same, manifest of 64 pages (2,048 items), 3 predecessors | 156. A page of 8 such examples: 1,248 |
+| The same, manifest of 64 pages (2,048 items) with the item on the last page, 3 predecessors | 156. A page of 8 such examples: 1,248 |
 
-The page therefore proves its examples **together**, in at most seven statements:
+The page therefore proves its examples **together**, in at most seven statements. A page with at least one candidate always takes all seven:
 
 | | Statement | Proves |
 | --- | --- | --- |
 | 1 | The asked round, the item and its shown target, with the values for `match` | The reader's place |
-| 2 | The present candidate query: one row for each accepted head in another round of the type, `LIMIT 65`, then this page's 8 | Order and the window of 64 |
+| 2 | The present candidate query: one row for each accepted head in another round of the type, `LIMIT 65`, each with its **place** from 1 to 64, then the places of this page, at most 8 | Order and the window of 64 |
 | 3 | For these: target, source round, item, decision, owner proof (`examples_owner_proof.sql`) and both manifest roots, joined by key | `source_eligible`, everything in `decision_matches`, digest of the review basis, manifest of the decision |
 | 4 | Pages of those manifests, ordered by manifest and ordinal, **read as a stream of rows** | Digest of each manifest (`ManifestDigest`), and membership in the decision's and in the current manifest |
 | 5 | Candidates and current targets, by a list of IDs | The winner is a candidate, and the take has the same review basis today |
-| 6 | Predecessors of borrowed candidates, one recursive query with a cycle guard. Only when a candidate is borrowed | `prove`, item by item back to its owner |
+| 6 | Predecessors of borrowed candidates, one recursive query with a cycle guard. It also runs when nothing is borrowed, and then starts from an empty list | `prove`, item by item back to its owner |
 | 7 | All files, as one set joined as in `managed_original.sql` | Each file is held by that target, available, and has the exact version, size and digest |
 
 - **No proof is dropped and none is weakened.** Take the conditions out of `approved_example`, `decision_matches`, `source_eligible`, `verify`, `contains`, `prove` and `managed_original` as pure functions over loaded records. The lease keeps its record-by-record reading and the page uses the set, and both call the same functions. So no rule exists twice.
 - Statement 7 does not lock, because the page only shows. The picture route proves the file again under its lock before a byte leaves.
-- One failed proof removes that example alone, as today. A page can therefore be **short or empty and still have a cursor**, because the cursor counts places in the window of 64. The page then reads on by itself, at most eight reads for the whole window.
-- **Gate.** One fixture with 8 examples of 8 candidates with 8 files each (512 files), manifests of 64 pages and three predecessors. The number of statements must equal that of one example with one file. Four such examples, which is what the page asks for, must take at most 250 ms at the 95th percentile on the production-shaped database, and the seven plans must pass `sql_plans`. When time fails, lower the page to two examples before anything else changes.
+- One failed proof removes that example alone, as today. A page can therefore be **short or empty and still have a cursor**.
+- **The cursor counts places, not rows.** A place is *done* when its example is in the reply or a proof refused it. The next cursor stands behind the last place that is done, and there is a cursor as long as a place of the window is left. When bytes shorten a page, the first example that did not fit is not done and begins the next page. `page()` in `browser/rich/pages.rs` cannot be used as it is: it adds the number of *rows* to the offset and ends at an empty page, so it would repeat places and stop too early.
+- **The page reads on until it has something to show or the window ends.** One press on Past approved follows the cursors until at least four examples are there or no cursor is left. **More** goes on from that cursor in the same way. No number of reads ends the run, because each read finishes at least one place. The window therefore ends after at most 64 reads: 16 at four places a read, 32 at two, 8 at eight, and more only when bytes shorten pages. Meanwhile the page says "Looking through earlier rounds…". "No past approved example yet" appears only when no cursor is left. A cursor that comes back unchanged is an error and ends the run. Closing the examples ends it too.
+- **One example always fits,** because it has only the winner's files and short texts. So no example can block the places behind it.
+- **Gate.** One fixture with 8 examples of 8 candidates with 8 files each (512 files), manifests of 64 pages and three predecessors. The number of statements must equal that of one example with one file: seven. Four such examples, which is what one read asks for, must take at most 250 ms at the 95th percentile on the production-shaped database, and the seven plans must pass `sql_plans`. When time fails, lower the page to two examples before anything else changes.
 - **Parity.** For each condition, one fixture that breaks only that condition. The lease and the page must both refuse it, and both accept the unbroken one.
 
 ### Edge rules
@@ -880,13 +911,13 @@ The edge refuses what it does not know with its own 404, and no server log shows
 | --- | --- | --- |
 | Types | `/types` | `limit=[1-9][0-9]{0,2}`, `cursor=[A-Za-z0-9_-]+` |
 | Rounds | `/rounds` | `type_id=[^&]*`, `state=(live\|earlier\|draft\|open\|closed\|canceled\|archived)`, `limit`, `cursor` |
-| Header | `/rounds/SEG$` | None |
+| Header | `/rounds/SEG` | `(directions\|tickets)=[A-Za-z0-9_-]+` |
 | Items | `/rounds/SEG/items` | `filter=[A-Za-z0-9_-]+`, `limit`, `cursor` |
 | Counts | `/rounds/SEG/counts` | `filter`, `item_id=[^&]*` |
 | Item | `/rounds/SEG/items/SEG$` | None |
 | Examples | `/rounds/SEG/items/SEG/examples` | `match=[A-Za-z0-9_-]+`, `limit`, `cursor` |
 
-The complete expressions passed 9 allowed and 12 refused paths (`edge-rules.mjs`, attached). `@cacheable` already covers them. The diagnostic probe login gets none of them.
+The complete expressions let 11 good paths pass and refuse 15 bad ones (`edge-rules.mjs`, attached). `@cacheable` already covers them. The diagnostic probe login gets none of them.
 
 ### What CL-860 must prove
 
@@ -900,9 +931,11 @@ The complete expressions passed 9 allowed and 12 refused paths (`edge-rules.mjs`
 8. The page runs through a real Caddy with the changed template, not only against `edge.js`.
 9. **Suggestions.** Two current Accept suggestions for candidates A and B, an older flag behind them and one that suggests Exclude: all four arrive, both marks show, and each can be kept by its own ID. A note of one is never signed with the candidate of the other. Clearing the older flag takes every flag and leaves the others. (The keeping is part of CL-861.)
 10. **Addresses.** The longest legal filter works through gateway and owner prefix, for the first and the next page. One byte more is refused by the page, the gateway and the server alike.
-11. **Examples.** The gate and the parity cases above.
+11. **Examples.** The gate and the parity cases above. Then the window: places 1 to 32 fail and 33 is valid. Only place 64 is valid. All 64 fail. Each with 4 and with 2 places a read, and once with pages that bytes shorten in the middle. Every valid example appears once, no place is skipped or repeated, and the run ends.
 12. **Linked tickets.** Without `TicketsRead`, and after the ticket goes to the Trash, no reply and no 304 brings its key, title or status.
 13. **A closed round** shows its receipt and offers no Send. `result.unsent` equals the number of lines that the service would send.
+14. **The receipt.** 50 and 51 items, each sent to its own ticket: one reply, then two, and every ticket once. With 51 destinations of which two are in the Trash, `ticket_count` is 49 and there is no cursor. Without `TicketsRead` it is 0. An item that is linked to another ticket after sending keeps the old one in the receipt. A destination that no item links any more goes to the Trash: the next read is no 304 and does not name it. The same 50 and 51 for directions.
+15. **Limits.** A round title of 2,000 characters, a label of 256 bytes and a type with 8 candidates of 8 files pass every decoder.
 
 ## Order of work
 
@@ -921,7 +954,7 @@ Any part can ship alone. New tokens can go live with the present page.
 
 | Point | Why it is open | Default |
 | --- | --- | --- |
-| Decision keys through a strip that holds the keyboard | CL-861's audit decides whether this meets CL-857's rule on focused controls | Clicks only |
+| Decision keys through a strip that holds the keyboard | CL-861's audit decides whether a key may decide from the neutral place, because CL-857 asks for a key on the focused control | A key moves the focus to its button. Space or Return there decides |
 | Moving on at once, before the server answers | It is faster, and a refusal then speaks about an earlier item | On, with a switch |
 | One press to withdraw | The Mac app asks for a confirmation today | One press on the receipt. The confirmation stays in Closer look |
 | Windows | Neither host nor audit exists | No decisions |
