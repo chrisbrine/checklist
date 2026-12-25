@@ -7,6 +7,10 @@
 
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "identity_support/owner_scope.rs"]
+pub mod owner_scope;
+#[path = "identity_support/permit.rs"]
+pub mod permit;
 #[path = "retention_records/s3_loopback.rs"]
 pub mod s3_loopback;
 

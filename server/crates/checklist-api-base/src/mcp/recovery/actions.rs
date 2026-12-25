@@ -5,8 +5,6 @@ pub(super) mod media_round;
 mod policy;
 mod templates;
 mod triage;
-use filters::copy_cursor_filters;
-use policy::policy_ack_next_action;
 use super::{
     CallHint,
     builders::{
@@ -16,8 +14,10 @@ use super::{
     reads::{receipt_resource_read, resource_read, task_or_batch_read},
     targets::{is_auth_denied, is_missing_scope, is_unscoped_tool, safe_id, safe_uuid},
 };
-use templates::claim_next_action;
+use filters::copy_cursor_filters;
+use policy::policy_ack_next_action;
 use serde_json::{Map, Value, json};
+use templates::claim_next_action;
 
 pub(super) fn accepted_next_action(hint: &CallHint<'_>, data: &Value) -> Option<Value> {
     let op = safe_uuid(&data["operation_id"]).or_else(|| safe_uuid(&data["data"]["id"]))?;
@@ -179,7 +179,8 @@ fn operation_next_action(
         return Some(operation_get_action(op, project));
     }
     let can_reconcile = code == "OPERATION_INTERRUPTED"
-        && (details["recoverable"] == true || data["command_outcome"] == "unknown");
+        && (details["recoverable"] == true
+            || matches!(data["command_outcome"].as_str(), None | Some("unknown")));
     if can_reconcile {
         if let Some(cmd) =
             safe_uuid(&data["command_id"]).or_else(|| safe_uuid(&hint.args["command_id"]))

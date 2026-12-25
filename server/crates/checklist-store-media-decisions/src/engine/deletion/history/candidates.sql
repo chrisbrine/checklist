@@ -64,7 +64,7 @@ WITH members AS MATERIALIZED (
        o.intent_payload_id AS payload_id,sha256(convert_to(to_jsonb(o)::text,'UTF8')) AS witness,
        COALESCE(p.bytes,octet_length(o.intent::text),0)::bigint AS bytes
     FROM related_operations o LEFT JOIN checklist.payloads p ON p.id=o.intent_payload_id
-    WHERE o.state IN ('succeeded','failed') OR o.method NOT IN ('media_intake_preview','media_round_delete')
+    WHERE o.state IN ('succeeded','failed') OR o.method<>'media_round_delete'
     ORDER BY o.id::text LIMIT $6
 ), matched_events AS (
     SELECT e.occurred_at,e.seq

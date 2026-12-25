@@ -343,21 +343,14 @@ async fn retire_operations(
              WHERE o.id=ANY($1::text[]::uuid[]) AND o.interruption_code IS NOT NULL
                AND o.method<>'media_round_delete' AND (c.principal,c.command_id)=(o.principal,o.command_id)",
         )
-        .bind(operations)
-        .bind(receipt_id)
-        .execute(&mut *db)
-        .await?;
+        .bind(operations).bind(receipt_id).execute(&mut *db).await?;
     }
-    sqlx::query(
-        "UPDATE checklist.operations SET intent=NULL,intent_payload_id=NULL,recoverable=false,
-            interruption_replay_until=CASE WHEN interruption_code IS NOT NULL AND method<>'media_round_delete' AND $2::text IS NULL
-                THEN LEAST(interruption_replay_until,clock_timestamp()) ELSE interruption_replay_until END,revision=revision+1
-         WHERE id=ANY($1::text[]::uuid[]) AND state IN ('succeeded','failed')",
-    )
-    .bind(operations)
-    .bind(receipt_id)
-    .execute(db)
-    .await?;
+    sqlx::query(include_str!("history/retire_preview_commands.sql"))
+        .bind(operations).execute(&mut *db).await?;
+    sqlx::query(include_str!("history/retire_preview_jobs.sql"))
+        .bind(operations).execute(&mut *db).await?;
+    sqlx::query(include_str!("history/retire_operations.sql"))
+        .bind(operations).bind(receipt_id).execute(db).await?;
     Ok(())
 }
 

@@ -4,8 +4,7 @@ pub(crate) use crate::round_fixture::{fault, success};
 use checklist_domain::identity::{Audience, Permission, encode_secret};
 use checklist_store_admission::queues::{Lease, WorkerLane};
 use checklist_store_admission::{
-    Access, Authorize, Caller, IssuerKind, OperationRun, Receipt, ReceiptBody, ReceiptOutcome,
-    Scope,
+    Caller, IssuerKind, OperationRun, Receipt, ReceiptBody, ReceiptOutcome, Scope,
 };
 use checklist_store_core::Error;
 use checklist_store_media_decisions::Method;
@@ -17,9 +16,12 @@ use checklist_store_runtime::identity::Mutation;
 use checklist_store_runtime::media_decisions::MediaDecisions;
 use checklist_store_runtime::media_intake::{MediaIntake, OperationInput};
 use serde_json::{Value, json};
-use sqlx::PgConnection;
 use std::time::Duration;
 use uuid::Uuid;
+
+#[path = "../identity_support/permit.rs"]
+mod permit;
+pub(crate) use permit::Permit;
 
 pub(crate) struct Harness {
     round: RoundFixture,
@@ -616,18 +618,5 @@ pub(crate) fn scope() -> Scope<'static> {
     Scope::Project {
         id: PROJECT,
         grant_generation: 1,
-    }
-}
-
-pub(crate) struct Permit;
-impl Authorize for Permit {
-    async fn authorize(
-        &self,
-        _: &mut PgConnection,
-        _: Caller<'_>,
-        _: Scope<'_>,
-        _: Access<'_>,
-    ) -> Result<(), Error> {
-        Ok(())
     }
 }

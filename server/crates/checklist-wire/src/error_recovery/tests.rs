@@ -103,6 +103,14 @@ fn distinguishes_interrupted_and_unavailable_receipt_outcomes() {
 }
 
 #[test]
+fn bare_operation_interrupted_classifies_as_unknown() {
+    assert_eq!(
+        write_outcome(Some("OPERATION_INTERRUPTED"), None, &json!({}), true),
+        WriteOutcome::Unknown
+    );
+}
+
+#[test]
 fn intent_policy_separates_reuse_reconcile_and_new_intent() {
     assert_eq!(
         intent_policy(

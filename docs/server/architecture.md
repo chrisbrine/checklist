@@ -392,16 +392,18 @@ neither delays a job nor hides a lost primary.
 A removal check covers a run from its start to its receipt
 ([contract](../mcp-contract.md)), so an operation stores the removal epoch when it
 starts. It has read nothing before. A purge or round deletion while it waits ends it
-only when its intent names a removed record; the purge does that itself. A removal
+only when its intent names a removed record; the purge or round deletion does that
+itself (retiring queued or running previews and refusing open writes). A removal
 during the run drops the result, because it can hold removed data:
 
 - An operation that writes only in the transaction that finishes it is queued again and
   reads the records that remain. This does not count as an attempt.
 - An operation started with `start_resumable_operation` can have committed a part. It
   fails with `OPERATION_INTERRUPTED` and an unknown outcome, readable for 30 days.
-  Reports, batch verdicts, prunes and restores are recoverable by a replay. After
-  `media_round_delete`, read `media_round_deletion_get`; after `backup_create`, read the
-  backup.
+  Reports, batch verdicts, exports and prunes are recoverable by a replay. After
+  `media_round_delete`, read `media_round_deletion_get`; after `backup_create`,
+  `restore_preview` or `restore_create`, inspect the backup or restore state before
+  starting a new command.
 
 Media round deletion (CL-828): the search for the stored command answers that name
 the round reads every finished answer of the project once, before any fence

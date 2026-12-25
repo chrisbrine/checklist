@@ -1,48 +1,22 @@
 //! CL-886: a purge ends the operations that name what it removes, and no other. An
 //! operation that waits goes on, and one that runs starts again on the records that remain.
 
-use super::identity_fixture::{Fixture, OWNER_ID, OWNER_PRINCIPAL, PROJECT};
+use super::identity_fixture::{Fixture, PROJECT};
+use crate::owner_scope::{OWNER_CALLER, PROJECT_SCOPE};
+use crate::permit::Permit;
 use checklist_domain::identity::Audience;
 use checklist_store_admission::{
-    Access, Authorize, Caller, Command, CommandDigest, CommandOutcome, IssuerKind, Operation,
-    OperationRun, OperationState, ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal,
-    TransactionWork, queues::Lease, queues::WorkerLane,
+    Command, CommandDigest, CommandOutcome, Operation, OperationRun, OperationState, ReceiptBody,
+    ReceiptOutcome, RemovalScope, Terminal, TransactionWork, queues::Lease, queues::WorkerLane,
 };
 use checklist_store_core::Error;
 use checklist_store_runtime::retention_records::closed_turn;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
 use uuid::Uuid;
 
 const DOOMED: &str = "doomed-ticket";
 const NOTE: &str = "doomed-note";
 const PREVIEW: &str = "media_intake_preview";
-const CALLER: Caller<'static> = Caller::Issuer {
-    principal: OWNER_PRINCIPAL,
-    id: OWNER_ID,
-    kind: IssuerKind::OwnerDevice,
-    generation: 1,
-    authority_epoch: 1,
-};
-const SCOPE: Scope<'static> = Scope::Project {
-    id: PROJECT,
-    grant_generation: 1,
-};
-
-/// The fixture submits synthetic operations; the purge is the real one.
-struct Permit;
-
-impl Authorize for Permit {
-    async fn authorize(
-        &self,
-        _: &mut PgConnection,
-        _: Caller<'_>,
-        _: Scope<'_>,
-        _: Access<'_>,
-    ) -> Result<(), Error> {
-        Ok(())
-    }
-}
 
 #[tokio::test]
 async fn a_purge_ends_only_the_operations_that_name_its_records() {
@@ -109,8 +83,8 @@ async fn submit(f: &Fixture, method: &str, intent: Value) -> Uuid {
     let proof = f.service.mint(token, Audience::Owner).await.unwrap();
     let wire_id = proof.command_id.to_string();
     let command = Command {
-        caller: CALLER,
-        scope: SCOPE,
+        caller: OWNER_CALLER,
+        scope: PROJECT_SCOPE,
         method,
         wire_id: &wire_id,
         proof: Some(proof.proof()),
@@ -151,7 +125,9 @@ async fn start(f: &Fixture, id: Uuid) -> (Lease, OperationRun) {
     };
     let lease = f.store.claim_jobs(&lane, 1).await.unwrap().remove(0);
     assert_eq!(lease.target_id, id.to_string());
-    let run = f.store.start_operation(CALLER, SCOPE, id, &lease, &Permit);
+    let run = f
+        .store
+        .start_operation(OWNER_CALLER, PROJECT_SCOPE, id, &lease, &Permit);
     let run = run.await.unwrap();
     (lease, run)
 }
@@ -159,9 +135,13 @@ async fn start(f: &Fixture, id: Uuid) -> (Lease, OperationRun) {
 async fn finish(f: &Fixture, (lease, run): &(Lease, OperationRun)) -> Result<(), Error> {
     let done = ReceiptBody::Inline(json!({"published":true}));
     f.store
-        .finish_operation((CALLER, SCOPE), run, lease, &Permit, async |_| {
-            Ok(TransactionWork::new(Terminal::Success(done)))
-        })
+        .finish_operation(
+            (OWNER_CALLER, PROJECT_SCOPE),
+            run,
+            lease,
+            &Permit,
+            async |_| Ok(TransactionWork::new(Terminal::Success(done))),
+        )
         .await
 }
 
@@ -173,5 +153,7 @@ async fn assert_finishes(f: &Fixture, id: Uuid) {
 }
 
 async fn observe(f: &Fixture, id: Uuid) -> Result<Operation, Error> {
-    f.store.operation_get(CALLER, SCOPE, id, &Permit).await
+    f.store
+        .operation_get(OWNER_CALLER, PROJECT_SCOPE, id, &Permit)
+        .await
 }

@@ -80,12 +80,17 @@ impl BatchSubmission<'_> {
         {
             return Err(Error::Conflict.into());
         }
-        self.identity
+        if let Err(error) = self
+            .identity
             .store
             .finish_operation((caller, scope), &run, &lease, &policy, async |db| {
                 self.apply(db).await
             })
-            .await?;
+            .await
+            && !matches!(error, Error::Interrupted)
+        {
+            return Err(error.into());
+        }
         Ok(self
             .identity
             .agent_receipt(
