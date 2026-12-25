@@ -11,8 +11,14 @@ from pathlib import Path, PurePosixPath
 SCRIPTS = "scripts"
 SERVER = Path(__file__).resolve().parent.parent
 SERVICE_GATE_TESTS = (
-    "test_service_gates", "test_service_gates_caps", "test_service_gates_inventory", "test_service_gates_pg_tools",
+    "test_service_gates",
+    "test_service_gates_audit",
+    "test_service_gates_audit_safety",
+    "test_service_gates_caps",
+    "test_service_gates_inventory",
+    "test_service_gates_pg_tools",
 )
+AUDIT_TESTS = ("test_service_gates_audit", "test_service_gates_audit_safety")
 HEAVY_TESTS = ("test_heavy_job",)
 BUDGET_TESTS = ("test_heavy_job", "test_disposable_caps")
 # Scripts whose tests are not named test_<stem>.py, or that more tests read.
@@ -27,6 +33,9 @@ SCRIPT_TESTS = {
     "fixture_db_cleanup.py": ("test_fixture_db_cleanup", "test_service_gates_caps"),
     "service-gates-remote.sh": (*SERVICE_GATE_TESTS, "test_affected_service_gates"),
     "service-gates.sh": (*SERVICE_GATE_TESTS, "test_affected_service_gates"),
+    "service-gates-rust.Dockerfile": AUDIT_TESTS,
+    "service_gates_audit.py": AUDIT_TESTS,
+    "service_gates_audit_io.py": AUDIT_TESTS,
     "service_gates_trash.py": (
         *SERVICE_GATE_TESTS,
         "test_affected_inputs",

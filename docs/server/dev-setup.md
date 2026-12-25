@@ -129,6 +129,20 @@ removal of its containers on exit, including failure and Ctrl-C. The remote
 Cargo target and downloaded dependencies stay warm between runs. Local
 `check.sh` prints the command to run skipped service gates.
 
+Repeated gate runs reuse passed quality-audit receipts (`server/scripts/service_gates_audit.py`)
+on both the caller side (`server/target/checklist-quality-receipts/`) and the Nalgrove
+gate root (`/srv/scratch/checklist-gates/audit-receipts/`, shared across slots 1–4).
+Each receipt is keyed fail-closed by the SHA-256 digests of every audited file,
+`server/` sources, the quality checker and scripts, the Rust/Clippy toolchain and
+container image ID, and the exact audit flags and environment. A 1-byte change in any
+input forces a full audit, and failed or interrupted audits never write a receipt.
+Gate and `--linux-audit` containers run a content-addressed local image built from
+`server/scripts/service-gates-rust.Dockerfile` with `clippy` and `rustfmt` preinstalled
+and rustup network endpoints disabled so no container downloads Rust components at
+runtime. Pre-commit, the Stop hook, `server/scripts/check.sh`, and
+`./scripts/service-gates.sh --linux-audit` always run full audits with receipt reuse
+disabled.
+
 To add a service gate, register it in `affected.py` or an `affected_*.py` module and
 give it a label in `configure_gates` of `service-gates-remote.sh`.
 `test_affected_service_gates.py` fails until both lists match. The launcher refuses a

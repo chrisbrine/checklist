@@ -100,6 +100,7 @@ check_gate_quality() {
         "${external_mounts[@]}" -v "$lane/server:/scratch/server" \
         -v "$lane/cargo:/scratch/cargo" -w /scratch/server --user "$(id -u):$(id -g)" \
         -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never \
+        -e RUSTUP_DIST_SERVER=http://127.0.0.1:1 -e RUSTUP_UPDATE_ROOT=http://127.0.0.1:1 \
         "$rust_image" sh scripts/check-quality.sh "${flags[@]}"
     timeout -k 5 600 docker start --attach "$checker" </dev/null &
     wait "$!"
@@ -123,7 +124,8 @@ build_selected_gates() {
         -v "$lane/cargo:/scratch/cargo" \
         -v "$work:/build-run" -w /scratch/server --user "$(id -u):$(id -g)" \
         -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never \
-        -e SQLX_OFFLINE=true -e RUSTUP_TOOLCHAIN=1.96.0 "$rust_image" bash -euc '
+        -e RUSTUP_DIST_SERVER=http://127.0.0.1:1 -e RUSTUP_UPDATE_ROOT=http://127.0.0.1:1 \
+        -e SQLX_OFFLINE=true -e "RUSTUP_TOOLCHAIN=${rust_toolchain:-1.96.0}" "$rust_image" bash -euc '
             record_build_peak() {
                 local peak
                 if read -r peak < /sys/fs/cgroup/memory.peak; then
@@ -1102,7 +1104,7 @@ references = {"reference/manifest.json", "reference/3A-result.json", "reference/
 source = ("server/", "quality/", "apps/macos/Sources/", "apps/macos/Tests/",
           "Sources/", "Tests/", "Packages/ChecklistShared/")
 audit_files = {"docs/server/architecture.md", "apps/macos/Package.swift", "Package.swift", "Package.resolved"}
-reserved = {"cargo", "runs", "slots", "lease", ".Trash", "source-files", "reference", ".git"}
+reserved = {"cargo", "runs", "slots", "lease", ".Trash", "source-files", "reference", ".git", "audit-receipts"}
 quality = archive.with_name("quality.tar")
 marker = ".gate-build-inputs.json"
 
@@ -1299,10 +1301,13 @@ while IFS= read -r top; do
     external_mounts+=(-v "$lane/$top:/scratch/$top:ro")
 done <<< "$mount_tops"
 echo "Service gate slot $slot synchronized source (run $run)."
-for helper in disposable_caps.py heavy_budget.py heavy_budget.json fixture_db_cleanup.py; do
+for helper in disposable_caps.py heavy_budget.py heavy_budget.json fixture_db_cleanup.py \
+    service_gates_audit.py service_gates_audit_io.py service-gates-rust.Dockerfile; do
     check_host_input "server/scripts/$helper" ||
         { echo "Unsafe service-gate host input: server/scripts/$helper" >&2; exit 1; }
 done
+check_host_input "server/rust-toolchain.toml" ||
+    { echo 'Unsafe service-gate host input: server/rust-toolchain.toml' >&2; exit 1; }
 
 # Cargo never removes output from an earlier configuration (other features,
 # flags, toolchain or lockfile), so a lane's target folder grows with every run.
@@ -1419,12 +1424,77 @@ ensure_image() {
     timeout 10 docker image inspect "$1" >/dev/null 2>&1 ||
         timeout 180 docker pull "$1" >/dev/null
 }
+ensure_rust_image() {
+    local base_rust_image base_rust_image_id lock_dir=$root/audit-receipts
+    rust_toolchain=$(python3 -B "$lane/server/scripts/service_gates_audit.py" toolchain-channel \
+        "$lane/server/rust-toolchain.toml")
+    base_rust_image=rust:${rust_toolchain}-bookworm
+    ensure_image "$base_rust_image"
+    base_rust_image_id=$(timeout 10 docker image inspect --format '{{.Id}}' "$base_rust_image")
+    [[ $base_rust_image_id =~ ^sha256:[0-9a-f]{64}$ ]]
+    rust_image=$(python3 -B "$lane/server/scripts/service_gates_audit.py" image-tag \
+        "$base_rust_image_id" "$lane/server/scripts/service-gates-rust.Dockerfile" \
+        "$lane/server/rust-toolchain.toml")
+    if ! timeout 10 docker image inspect "$rust_image" >/dev/null 2>&1; then
+        [[ ! -L $lock_dir ]] || { echo "Linked audit receipt directory: $lock_dir" >&2; return 1; }
+        mkdir -p -m 0700 "$lock_dir"
+        [[ ! -L $lock_dir/rust-image.lock ]] || { echo "Linked rust image lock: $lock_dir/rust-image.lock" >&2; return 1; }
+        (
+            flock -x 8
+            if ! timeout 10 docker image inspect "$rust_image" >/dev/null 2>&1; then
+                ctx=$work/rust-image-ctx
+                trap 'if [[ -d $ctx ]]; then mkdir -p "$root/.Trash/$run" && mv -- "$ctx" "$root/.Trash/$run/rust-image-ctx"; fi' EXIT
+                mkdir -p -m 0700 "$ctx"
+                cp -- "$lane/server/scripts/service-gates-rust.Dockerfile" "$ctx/Dockerfile"
+                cp -- "$lane/server/rust-toolchain.toml" "$ctx/rust-toolchain.toml"
+                timeout -k 5 300 docker build --pull=false \
+                    --build-arg "BASE_IMAGE=$base_rust_image" \
+                    --build-arg "RUST_TOOLCHAIN=$rust_toolchain" \
+                    -t "$rust_image" -f "$ctx/Dockerfile" "$ctx"
+            fi
+        ) 8>"$lock_dir/rust-image.lock"
+    fi
+    rust_image_id=$(timeout 10 docker image inspect --format '{{.Id}}' "$rust_image")
+    [[ $rust_image_id =~ ^sha256:[0-9a-f]{64}$ ]]
+}
+
+run_gate_quality() {
+    if [[ $role == audit ]]; then
+        echo 'Running full Linux quality audit (receipt reuse disabled for --linux-audit).'
+        check_gate_quality
+        return
+    fi
+    local receipt_dir=$root/audit-receipts pre_key top
+    local -a audit_args=(
+        --scope linux-gate-clippy
+        --root "$lane"
+        --receipt-dir "$receipt_dir"
+        --cargo-home "$lane/cargo"
+        --rust-image "$rust_image"
+        --rust-image-id "$rust_image_id"
+        --flag=--clippy-assembled
+    )
+    if [[ ${CHECKLIST_GATE_STRICT:-false} == true ]]; then
+        audit_args+=(--flag=--strict-clippy)
+    fi
+    while IFS= read -r top; do
+        [[ -n $top ]] && audit_args+=(--mount-top "$top")
+    done <<< "$mount_tops"
+    if python3 -B "$lane/server/scripts/service_gates_audit.py" verify "${audit_args[@]}"; then
+        return 0
+    fi
+    pre_key=$(python3 -B "$lane/server/scripts/service_gates_audit.py" key "${audit_args[@]}")
+    check_gate_quality
+    python3 -B "$lane/server/scripts/service_gates_audit.py" record \
+        "${audit_args[@]}" --run-id "$run" --expected-key "$pre_key" \
+        --trash-dir "$root/.Trash/$run/retired-audit-receipts"
+}
+
 pg_image=postgres:19.0-alpine
 garage_image=dxflrs/garage:v2.6.0
-rust_image=rust:1.96.0-bookworm
-ensure_image "$rust_image"
+ensure_rust_image
 if [[ $role == build ]]; then configure_gates "${all_gates[@]}"; fi
-if [[ $role != test ]]; then check_gate_quality; fi
+if [[ $role != test ]]; then run_gate_quality; fi
 if [[ $role == audit ]]; then exit 0; fi
 if [[ $role == build ]]; then
     build_selected_gates
@@ -1448,7 +1518,8 @@ echo "Service gate slot $slot loopback ports: PostgreSQL $pg_port, S3 $s3_port, 
 
 cargo_env=(
     -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never
-    -e SQLX_OFFLINE=true -e RUSTUP_TOOLCHAIN=1.96.0
+    -e RUSTUP_DIST_SERVER=http://127.0.0.1:1 -e RUSTUP_UPDATE_ROOT=http://127.0.0.1:1
+    -e SQLX_OFFLINE=true -e "RUSTUP_TOOLCHAIN=${rust_toolchain:-1.96.0}"
 )
 if [[ -n ${CHECKLIST_3I_PARITY_SCOPE:-} ]]; then
     cargo_env+=(-e "CHECKLIST_3I_PARITY_SCOPE=$CHECKLIST_3I_PARITY_SCOPE")
