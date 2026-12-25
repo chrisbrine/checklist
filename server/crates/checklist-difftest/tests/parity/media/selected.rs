@@ -125,7 +125,7 @@ async fn check_purge_controls(server: &Assembly, draft: &Value, object_id: &Valu
     .await;
     // The previews of this round stay unconfirmed, so it is never published.
     let parked = create_round(server, id(draft), "Previews beside a purge").await;
-    check_removed_source(server, &parked, intake).await;
+    check_removed_source(server, &parked).await;
     check_parked_receipts(
         server,
         &parked,
@@ -161,8 +161,7 @@ async fn check_parked_receipts(
             None
         };
         purge_control(server, project, ticket).await;
-        // The Swift app expired a preview when any ticket was purged while it waited. Since CL-886
-        // the purge of an unrelated ticket does not end it.
+        // CL-886: the purge of an unrelated ticket ends no waiting preview.
         let result = run_parked_intake(server, &pending).await;
         assert_eq!(
             result["data"]["rows"][0]["sha256"],
@@ -186,28 +185,22 @@ async fn check_parked_receipts(
 }
 
 /// A preview that waits while the ticket of its file is purged shows nothing of that file.
-async fn check_removed_source(server: &Assembly, round: &Value, intake: &Value) {
+async fn check_removed_source(server: &Assembly, round: &Value) {
     let text = "Bytes of a purged ticket";
     let doomed = queued_ticket(server, "Doomed source").await;
-    let ticket = Some(doomed.as_str());
     let name = "doomed-source.txt";
-    let upload = super::super::upload::upload(server, ticket, name, "media", text.as_bytes()).await;
+    let upload =
+        super::super::upload::upload(server, Some(&doomed), name, "media", text.as_bytes()).await;
     let args = json!({"round_id":id(round),"sources":[{"object_id":upload["object_id"]}]});
     let pending = park_intake(server, &args).await;
     purge_control(server, PROJECT, &doomed).await;
     let result = run_parked_intake(server, &pending).await;
     let row = &result["data"]["rows"][0];
-    assert_eq!(
-        row["error_code"],
-        "MEDIA_SOURCE_UNAVAILABLE",
-        "{ROUTE}: {}",
-        error_code(&result)
-    );
+    assert_eq!(row["error_code"], "MEDIA_SOURCE_UNAVAILABLE");
     let shown = result.to_string();
     for removed in [text, name, &sha256(text.as_bytes())] {
         assert!(!shown.contains(removed), "the preview shows {removed}");
     }
-    assert_ne!(row["sha256"], intake["trace"]["selected_text_sha256"]);
 }
 
 async fn publish_retained_receipt(

@@ -23,9 +23,9 @@ use uuid::Uuid;
 #[path = "reviewed_purge.rs"]
 mod reviewed_purge;
 use reviewed_purge::{paired_preview_graph, purge};
-#[path = "waiting_operations.rs"]
-pub(crate) mod waiting_operations;
-use waiting_operations::{background, background_with, publish};
+#[path = "background.rs"]
+mod background;
+use background::{background, background_with, publish};
 #[path = "archive.rs"]
 mod archive;
 use archive::{archive, archive_admission_ready, archive_original};

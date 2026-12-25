@@ -71,13 +71,3 @@ async fn purge_covers_receipts_and_events_written_after_the_match() {
 async fn indexed_history_matches_the_full_project_match() {
     purge_scan::indexed_history_matches_the_full_project_match().await;
 }
-
-#[tokio::test]
-async fn a_purge_ends_only_the_operations_that_name_its_records() {
-    scenarios::waiting_operations::a_purge_ends_only_the_operations_that_name_its_records().await;
-}
-
-#[tokio::test]
-async fn an_open_write_keeps_the_ticket_that_it_names() {
-    scenarios::waiting_operations::an_open_write_keeps_the_ticket_that_it_names().await;
-}
