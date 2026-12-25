@@ -3,6 +3,7 @@
 
 use crate::deletions::Deletions;
 use crate::identity_fixture::{OTHER_PROJECT, PROJECT, sign_command};
+use crate::only_candidate::refusal;
 use crate::round_fixture::{RoundFixture, fault, success};
 use crate::round_states::{arguments, command};
 use crate::round_worker::send;
@@ -116,6 +117,42 @@ async fn a_successor_is_read_published_decided_and_finished() {
     finish(h, &round, &item).await;
     use_successor(&worker, (&round, &item), None).await;
     use_successor(&worker, (&round, &item), Some(&decision)).await;
+}
+
+/// CL-883: a refusal on a closed round names the successor, and this step leads to a usable round.
+/// A Draft with a carried decision asks to publish it before the decision can be withdrawn.
+#[tokio::test]
+async fn the_steps_of_the_refusals_lead_to_a_usable_round() {
+    let worker = worker().await;
+    let h = &worker.h;
+    let (round, item) = published(&worker, &["Left", "Middle", "Right"]).await;
+    let decision = decide(h, &round, &item).await;
+    finish(h, &round, &item).await;
+    let again = arguments(h, M::Decide, &round, &item).await;
+    let (_, details) = refusal(command(h, M::Decide, &again).await);
+    let step = details["next_step"].as_str().unwrap();
+    assert!(step.contains("media_round_successor"), "{step}");
+    use_successor(&worker, (&round, &item), None).await;
+
+    let (draft, copy) = succeed(&worker, (&round, &item), Some(&decision)).await;
+    let early = withdrawal(h, &draft, &copy).await;
+    let (code, details) = refusal(command(h, M::Withdraw, &early).await);
+    assert_eq!(code, "MEDIA_ROUND_CLOSED");
+    let step = details["next_step"].as_str().unwrap();
+    assert!(step.contains("media_round_publish"), "{step}");
+    publish(&worker, &draft).await;
+    let now = withdrawal(h, &draft, &copy).await;
+    success(command(h, M::Withdraw, &now).await).unwrap();
+    assert_eq!(read(h, &draft, &copy).await["disposition"], "pending");
+}
+
+async fn withdrawal(h: &RoundFixture, round: &Value, item: &Value) -> Value {
+    let mut args = arguments(h, M::Decide, round, item).await;
+    args.as_object_mut().unwrap().remove("disposition");
+    let last = read(h, round, item).await["last_decision_id"].clone();
+    let revision = args["items"][0]["expected_revision"].clone();
+    args["items"] = json!([{"item_id":item,"expected_revision":revision,"decision_id":last}]);
+    args
 }
 
 /// The owner's edit of an item. Its code when it is refused.

@@ -66,7 +66,7 @@ const STEPS: [(Call, [Step; 4]); 19] = [
     ),
     (
         Call::Decision(M::Withdraw),
-        [Nothing, SUCCESSOR, NEW_ROUND, NEW_ROUND],
+        [PUBLISH, SUCCESSOR, NEW_ROUND, NEW_ROUND],
     ),
     (
         Call::Decision(M::DismissSuggestion),

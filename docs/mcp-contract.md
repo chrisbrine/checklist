@@ -1353,14 +1353,14 @@ A media command that meets one of these refusals writes nothing and names the re
 | --- | --- | --- | --- |
 | Decide, adopt a suggestion, prepare a group decision | Publish it | Successor | New round |
 | Suggest, create or edit an item, intake, publish | Works | Successor | New round |
-| Withdraw a decision | Nothing | Successor | New round |
+| Withdraw a decision (a Draft successor can have a carried one) | Publish it | Successor | New round |
 | Preview or create rework | Publish it | Ordinary ticket | Ordinary ticket |
 | Record a follow-up, finish the round | Publish it | Nothing | Nothing |
 | Dismiss a suggestion, link a ticket, cancel the round | Works | Nothing | Nothing |
 | Send the results | Works | Read the decisions and report them in a note | The same |
 | Create a successor | Publish it | Works | New round |
 
-An Open round that has lost its manifest is refused with the step to cancel it and create a new round. `recovery.retry.advice` repeats the step, or says that nothing is left to do, and `recovery.next_action` reads that round with `media_round_get`, also in the reply of `operation_wait`. A direct command does not repeat the round's ID in its refusal: a stored answer that names the round is part of its history, and a new one would stop a deletion of that round that is under way.
+An Open round that has lost its manifest is refused with the step to cancel it and create a new round. `recovery.retry.advice` repeats the step, or says that nothing is left to do, and `recovery.next_action` reads that round with `media_round_get`, also in the reply of `operation_wait`. Two commands name no round: for the owner's `media_item_update` the next read is `media_round_list`, and for `media_intake_revise` it is `media_intake_get`. A direct command does not repeat the round's ID in its refusal: a stored answer that names the round is part of its history, and a new one would stop a deletion of that round that is under way.
 
 Decisions, suggestions, withdrawal, rework, follow-up, finish and a successor check in this order: the round's state, the context token (`MEDIA_CONTEXT_CHANGED`), open attention (`MEDIA_CONTEXT_ATTENTION`), the round revision (`REVISION_CONFLICT`), then the manifest. So a round that has ended names its state also when it has open attention, and an Open round with open attention still refuses because of it. Canceling, ticket links and item edits check the revision before the state. A chunk of `media_bulk_apply` that meets such a round is recorded as failed, so the owner can retry it. The Mac app keeps the owner's note and pick after every refusal.
 

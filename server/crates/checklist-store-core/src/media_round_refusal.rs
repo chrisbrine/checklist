@@ -41,8 +41,6 @@ pub fn details(command: &str, round: &Value, allowed: &[&str]) -> Value {
 fn next_step(command: &str, state: &str) -> Option<&'static str> {
     match (command, state) {
         (_, "open") => Some(DAMAGED),
-        // A Draft has no decision.
-        ("media_decision_withdraw", "draft") => None,
         (_, "draft") => Some(PUBLISH),
         // The round has ended, and the command would only end it or change its records.
         (

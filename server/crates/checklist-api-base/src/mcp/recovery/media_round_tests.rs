@@ -82,3 +82,18 @@ fn media_round_refusals_advise_their_own_step_and_read_the_round() {
         assert_eq!(reply["structuredContent"]["error"]["details"], details);
     }
 }
+
+/// A direct command that names only its item or its intake gets the read that it can still name.
+#[test]
+fn a_refusal_without_a_round_id_names_another_read() {
+    let details = json!({"state": "closed", "next_step": Value::Null});
+    for (tool, named, next) in [
+        ("media_item_update", "item_id", "media_round_list"),
+        ("media_intake_revise", "intake_id", "media_intake_get"),
+    ] {
+        let args = json!({"project_id": "proj-1", named: "named-1"});
+        let reply = refused(tool, &args, "MEDIA_ROUND_CLOSED", &details);
+        let read = &reply["structuredContent"]["recovery"]["next_action"];
+        assert_eq!(read["tool"], next, "{tool}: {read}");
+    }
+}
