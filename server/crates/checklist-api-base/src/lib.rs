@@ -1,21 +1,30 @@
 //! Limits and framing shared by Checklist transports.
 
+pub mod communication_input;
 pub mod framing;
+pub mod headers;
 pub mod limits;
 pub mod mcp;
 pub mod read_errors;
 pub mod receipt;
 pub mod stream;
+mod strict_json;
 pub mod target;
+
+pub use strict_json::StrictJson;
 
 use axum::{
     Json,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::marker::PhantomData;
+
+/// The composition root supplies its bounded response projection for the
+/// current request, using the ordinary 2A frame budget.
+pub type ProjectResponse = fn(&Extensions, &Value) -> Response;
 
 pub type ReserveOutput =
     fn(&axum::http::Extensions, usize) -> Option<tokio::sync::OwnedSemaphorePermit>;

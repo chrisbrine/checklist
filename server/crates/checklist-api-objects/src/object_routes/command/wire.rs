@@ -1,5 +1,5 @@
 use super::{Action, Failure, Read, scalar_header};
-use crate::identity::StrictJson;
+use crate::base::StrictJson;
 use axum::{
     body::{Body, to_bytes},
     http::{StatusCode, header, request::Parts},

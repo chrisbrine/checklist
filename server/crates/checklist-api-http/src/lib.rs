@@ -1,16 +1,14 @@
 //! HTTP response types shared by Checklist routes.
 
 pub mod agents;
-pub use checklist_api_identity::{browser, browser_media, desktop_observations, host_attestation};
 
-pub mod identity {
-    pub use checklist_api_identity::identity::{
-        ProjectResponse, StrictJson, owner_headers, post_paths, router,
+pub(crate) mod identity {
+    pub(crate) use checklist_api_base::{
+        ProjectResponse, StrictJson,
+        headers::{bearer, field, owner_headers},
     };
-    pub(crate) use checklist_api_identity::identity::{bearer, field};
 }
 pub mod native_handoff;
-pub mod owner_inbox;
 pub mod owner_settings_slice;
 pub mod source_capture;
 
@@ -60,5 +58,4 @@ pub mod project_transfer;
 pub mod retention_records;
 pub mod review;
 
-pub use checklist_api_objects::{object_retention, object_routes};
 pub use checklist_store_native::upload_reconcile;

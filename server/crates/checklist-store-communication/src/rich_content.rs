@@ -1,7 +1,6 @@
 use checklist_domain::identity::Digest;
-use checklist_store_core::Error;
 use checklist_store_projects::Fault;
-use serde_json::{Map, Value, json, value::RawValue};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 mod html;
@@ -264,10 +263,6 @@ fn media_ref<'a>(block: &Fields<'a>, id: &'a str) -> Result<Media<'a>, Fault> {
 
 fn invalid(path: &str, reason: &str) -> Fault {
     Fault::Rule("INVALID_CONTENT", json!({"path":path,"reason":reason}))
-}
-
-pub fn canonical_content(value: &RawValue) -> Result<String, Error> {
-    Ok(checklist_domain::communication::rich_content::canonical_content(value)?)
 }
 
 fn html_block(

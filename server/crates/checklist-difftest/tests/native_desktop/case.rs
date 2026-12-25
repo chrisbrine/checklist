@@ -4,10 +4,8 @@ use axum::{
     http::Extensions,
     response::{IntoResponse, Response},
 };
-use checklist_api::{
-    communication,
-    desktop_observations::{self as api, DesktopProvider, Target},
-};
+use checklist_api::communication;
+use checklist_api_identity::desktop_observations::{self as api, DesktopProvider, Target};
 use checklist_domain::identity::{Audience, BrokerBinding, Permission};
 use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_identity::Credentials;

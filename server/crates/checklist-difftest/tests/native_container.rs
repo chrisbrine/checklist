@@ -9,7 +9,7 @@ pub mod loopback;
 #[path = "browser_reader/reader.rs"]
 pub mod reader;
 
-use checklist_api::host_attestation;
+use checklist_api_identity::host_attestation;
 use checklist_domain::identity::{
     BrokerBinding, ConversationProofTarget, Digest, Permission, encode_secret,
 };

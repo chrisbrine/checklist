@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, upload: &Upload) {
     use axum::{Json, response::IntoResponse as _};
-    use checklist_api::object_routes::{ATTACHMENT_METADATA_PATH, router};
+    use checklist_api_objects::object_routes::{ATTACHMENT_METADATA_PATH, router};
 
     let maintenance = Arc::new(fixture.service.maintenance().clone());
     let app = router(

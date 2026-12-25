@@ -22,8 +22,8 @@ pub use routes::{Access, Route, deployment_routes};
 use checklist_api::{
     activity::Events,
     base::{BoundedRawOutput, ReserveOutput},
-    identity::ProjectResponse,
 };
+use checklist_api_base::ProjectResponse;
 use checklist_domain::identity::Origin;
 use checklist_object_operations::{backend::Maintenance, versions::Objects};
 
@@ -96,7 +96,7 @@ struct Services {
     intake: MediaIntake,
     decisions: MediaDecisions,
     t3: T3,
-    object_retention: Option<checklist_api::object_retention::Routes>,
+    object_retention: Option<checklist_api_objects::object_retention::Routes>,
     mcp: mcp::Sessions,
     wait_slots: Semaphore,
 }
@@ -163,7 +163,7 @@ impl Registry {
             config.key_version,
         );
         let object_retention = config.objects.as_ref().map(|services| {
-            checklist_api::object_retention::Routes::new(
+            checklist_api_objects::object_retention::Routes::new(
                 identity.clone(),
                 config.pool.clone(),
                 store.identity().incarnation,

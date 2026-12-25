@@ -33,7 +33,8 @@ impl Fixture {
         let a = agent(&identity, CASE_A).await;
         let b = agent(&identity, CASE_B).await;
         seed_work(&identity, &a.issuer_id).await;
-        let router = checklist_api::identity::router(identity.service.clone(), project, |_| true)
+        let router =
+            checklist_api_identity::identity::router(identity.service.clone(), project, |_| true)
             .merge(checklist_api::agents::router(
                 identity.service.clone(),
                 [54; 32],

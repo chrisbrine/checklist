@@ -108,7 +108,7 @@ pub(super) fn metadata_representation(args: &Value) -> bool {
 }
 
 fn attachment_failure(
-    error: checklist_api::object_routes::AttachmentCommandFailure,
+    error: checklist_api_objects::object_routes::AttachmentCommandFailure,
     command_id: Option<&str>,
     output: &mut ToolOutput,
 ) -> Value {
@@ -134,7 +134,7 @@ fn attachment_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use checklist_api::object_routes::AttachmentCommandFailure;
+    use checklist_api_objects::object_routes::AttachmentCommandFailure;
 
     #[test]
     fn attachment_metadata_uses_no_command_admission() {

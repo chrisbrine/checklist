@@ -83,7 +83,7 @@ async fn seed_request_statuses(fixture: &Fixture) {
 async fn serve_inbox(
     fixture: &Fixture,
 ) -> (reqwest::Client, reqwest::Url, tokio::task::JoinHandle<()>) {
-    let routes = checklist_api::owner_inbox::router(
+    let routes = checklist_api_identity::owner_workspace::router(
         fixture.store.clone(),
         fixture.service.clone(),
         WorkspaceCursorKey::new(1, &[1; 32]),

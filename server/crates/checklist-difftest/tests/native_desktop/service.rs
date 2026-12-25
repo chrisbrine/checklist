@@ -1,5 +1,5 @@
 use crate::identity_fixture::PROJECT;
-use checklist_api::desktop_observations::DesktopProvider;
+use checklist_api_identity::desktop_observations::DesktopProvider;
 use checklist_domain::identity::Digest;
 use serde_json::{Value, json};
 use uuid::Uuid;

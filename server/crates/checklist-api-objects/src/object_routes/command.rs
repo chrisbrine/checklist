@@ -12,7 +12,7 @@ use super::{
     AttachmentCommandFailure, Caller, Failure, ObjectCommands, Routes, append_transfer,
     failure::ReadSelector, missing::Settlement, scalar_header,
 };
-use crate::identity::owner_headers;
+use crate::base::headers::owner_headers;
 use axum::{body::Body, extract::Request, http::{Extensions, request::Parts}, response::Response};
 use checklist_object_operations::{
     backend::Maintenance, reads::Read, uploads::{Reserve, commit_proof_digest},

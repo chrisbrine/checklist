@@ -189,7 +189,7 @@ STORE_GATE_SPECS = {
     "project_transfer": ("registry", (), (
         "project-transfer", "project-access", "records", "activity-service",
     )),
-    "object_lifecycle": ("api", ("object_operations", "edge"), ()),
+    "object_lifecycle": ("registry", ("checklist-api-objects", "object_operations", "edge"), ()),
     "upload_reconcile": ("registry", ("object_operations", "edge"), ("native", "admission", "projects", "events", "activity", "activity-service", "communication")),
     **dict.fromkeys(("object_retention", "backup_capture"), ("registry", (
         "object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
@@ -197,7 +197,7 @@ STORE_GATE_SPECS = {
     "incremental_backups": ("registry", ("object_operations", "object_recovery", "checklist-object-delta"), (
         "activity-service", "backup-records", "records-service", "retention", "retention-effects",
     )),
-    "attachment_read_replay": ("api", ("object_operations",), ("records-service", "retention-effects")),
+    "attachment_read_replay": ("api", ("checklist-api-objects", "object_operations"), ("records-service", "retention-effects")),
     "upload_reissue_parity": ("registry", ("object_operations",), ("media-intake", "media-service")),
     "move_import": ("identity", ("checklist-api-registry", "checklist-cli", "cli_move"), ("records", "activity", "activity-service", "media-decisions")),
     "move_verify": ("identity", ("checklist-cli", "cli_move"), ("records",)),

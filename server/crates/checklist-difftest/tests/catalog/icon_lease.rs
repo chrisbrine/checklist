@@ -73,7 +73,7 @@ async fn icon_lease_issuance_fences_exact_reference_and_grant() {
 async fn start_component(fixture: &Fixture) -> (SocketAddr, JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = checklist_api::object_routes::router(
+    let router = checklist_api_objects::object_routes::router(
         fixture.service.clone(),
         fixture.pool.clone(),
         component_objects(fixture),

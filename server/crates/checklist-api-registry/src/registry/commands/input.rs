@@ -114,7 +114,7 @@ impl Input {
 
 fn parse_strict_object(raw: &[u8]) -> Result<Map<String, Value>, Error> {
     let text = std::str::from_utf8(raw).map_err(|_| Error::InvalidInput)?;
-    let checklist_api::identity::StrictJson(Value::Object(args)) =
+    let checklist_api_base::StrictJson(Value::Object(args)) =
         serde_json::from_str(text).map_err(|_| Error::InvalidInput)?
     else {
         return Err(Error::InvalidInput);

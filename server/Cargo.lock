@@ -862,8 +862,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "checklist-api-base",
- "checklist-api-identity",
- "checklist-api-objects",
  "checklist-domain",
  "checklist-store-activity-service",
  "checklist-store-admission",
@@ -890,11 +888,14 @@ name = "checklist-api-base"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "checklist-domain",
+ "checklist-store-core",
  "checklist-wire",
  "futures-util",
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -921,7 +922,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "checklist-api-base",
- "checklist-api-identity",
  "checklist-domain",
  "checklist-object-operations",
  "checklist-object-recovery",
@@ -945,6 +945,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "checklist-api",
+ "checklist-api-base",
+ "checklist-api-identity",
+ "checklist-api-objects",
  "checklist-domain",
  "checklist-object-operations",
  "checklist-object-recovery",
@@ -1212,6 +1215,9 @@ dependencies = [
  "axum",
  "axum-server",
  "checklist-api",
+ "checklist-api-base",
+ "checklist-api-identity",
+ "checklist-api-objects",
  "checklist-api-registry",
  "checklist-client",
  "checklist-client-transport",
@@ -1393,6 +1399,7 @@ dependencies = [
  "axum",
  "axum-server",
  "checklist-api",
+ "checklist-api-identity",
  "checklist-api-registry",
  "checklist-domain",
  "checklist-object-delta",

@@ -20,10 +20,8 @@ pub(crate) use round_files::deleted_round_moves_its_files;
 pub(crate) mod incremental_async;
 
 use crate::identity_fixture::{Fixture, PROJECT, sign_command};
-use checklist_api::{
-    backup_records as backup_api,
-    object_retention::{self as api},
-};
+use checklist_api::backup_records as backup_api;
+use checklist_api_objects::object_retention as api;
 use checklist_domain::backup_records::Method;
 use checklist_object_recovery::{
     backups::{CaptureFiles, Captures, SnapshotWriter},

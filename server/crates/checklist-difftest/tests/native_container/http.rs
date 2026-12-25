@@ -251,7 +251,7 @@ impl Drop for Http {
 }
 
 fn upload_routes(fixture: &Fixture, objects: (Arc<Objects>, Arc<Maintenance>)) -> axum::Router {
-    checklist_api::object_routes::router(
+    checklist_api_objects::object_routes::router(
         fixture.service.clone(),
         fixture.pool.clone(),
         objects,

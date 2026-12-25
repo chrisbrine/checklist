@@ -3,7 +3,7 @@ use axum::{
     http::{Method, StatusCode},
     response::IntoResponse,
 };
-use checklist_api::browser::{Observation, reject};
+use checklist_api_identity::browser::{Observation, reject};
 use checklist_store_core::{AuthError, Error};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};

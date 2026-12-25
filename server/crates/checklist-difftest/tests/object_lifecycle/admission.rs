@@ -1,6 +1,6 @@
 use crate::identity_fixture::{Key, Signed, pair, service, sign_command_as};
 use axum::{body::Body, http::Request};
-use checklist_api::object_routes::admit_commit;
+use checklist_api_objects::object_routes::admit_commit;
 use checklist_domain::identity::{Audience, KeyPurpose, encode_secret};
 use checklist_object_operations::{
     uploads::{CommitOperation, commit_proof_digest},

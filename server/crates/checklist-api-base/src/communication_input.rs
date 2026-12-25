@@ -1,6 +1,6 @@
-use crate::identity::StrictJson;
+use crate::StrictJson;
+use checklist_domain::communication::rich_content::canonical_content;
 use checklist_store_core::Error;
-use checklist_store_runtime::communication::canonical_content;
 use serde_json::{Value, value::RawValue};
 use std::collections::BTreeMap;
 

@@ -3,10 +3,8 @@ use crate::{
     backup_identity,
     identity_fixture::{Fixture, OWNER_ID, OWNER_PRINCIPAL, PROJECT, sign_command},
 };
-use checklist_api::{
-    backup_records as backup_api,
-    object_retention as api,
-};
+use checklist_api::backup_records as backup_api;
+use checklist_api_objects::object_retention as api;
 use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};
 use checklist_domain::backup_records::Method;
 use checklist_object_delta::incremental::WalSnapshotConfig;

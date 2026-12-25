@@ -25,7 +25,7 @@ impl OwnerRoute {
             listener.local_addr().unwrap()
         );
         let router =
-            checklist_api::identity::router(fixture.service.clone(), json_projection, |name| {
+            checklist_api_identity::identity::router(fixture.service.clone(), json_projection, |name| {
                 matches!(name, "settings_read" | "settings_write")
             });
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

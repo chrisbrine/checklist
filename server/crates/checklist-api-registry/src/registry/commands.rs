@@ -68,7 +68,7 @@ async fn run_command(
     let input = decode_command_input(method, parts, body).await?;
     *command_id = Some(input.id.clone());
     scope_info.0 = input.project.clone();
-    let signature = checklist_api::identity::owner_headers(&parts.headers)?;
+    let signature = checklist_api_base::headers::owner_headers(&parts.headers)?;
     let mutation = Mutation {
         command_id: &input.id, admission: single(&parts.headers, "checklist-command-admission")?, signature: signature.as_ref(),
     };

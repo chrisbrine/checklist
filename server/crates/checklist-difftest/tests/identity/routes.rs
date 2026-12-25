@@ -328,7 +328,7 @@ async fn serve(f: &Fixture) -> (String, reqwest::Client, tokio::task::JoinHandle
         .await
         .expect("test-only loopback listener");
     let base = format!("http://{}", listener.local_addr().expect("test listener"));
-    let router = checklist_api::identity::router(f.service.clone(), json_projection, |name| {
+    let router = checklist_api_identity::identity::router(f.service.clone(), json_projection, |name| {
         matches!(
             name,
             "settings_read" | "settings_write" | "human_request_answer"

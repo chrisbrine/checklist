@@ -1,7 +1,5 @@
 //! The owner-device Agents reads. Application composition lives in the registry.
 
-pub use checklist_api_identity::t3_host as t3;
-
 use crate::{
     base::limits::PART_BYTES,
     base::{BoundedRawOutput, ReserveOutput},
@@ -15,7 +13,7 @@ use axum::{
     response::Response,
     routing::get,
 };
-use checklist_api_identity::identity::{agent_bearer as bearer, agent_error_status, no_store};
+use checklist_api_base::headers::{agent_bearer as bearer, agent_error_status, no_store};
 use checklist_store_agent_service::agents::{
     self, GroupedRosterQuery, OverviewQuery, ReceivedQuery, RosterQuery,
 };

@@ -11,7 +11,7 @@ mod offline_objects;
 #[path = "attachment_read_replay/range_digest.rs"]
 mod range_digest;
 
-use checklist_api::object_routes::{AttachmentCommand, AttachmentCommandFailure, ObjectCommands};
+use checklist_api_objects::object_routes::{AttachmentCommand, AttachmentCommandFailure, ObjectCommands};
 use identity_fixture::{Fixture, PROJECT, Signed, sign_command};
 use offline_objects::{objects_at, offline_objects};
 use serde_json::{Value, json};

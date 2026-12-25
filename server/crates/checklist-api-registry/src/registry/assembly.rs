@@ -85,7 +85,7 @@ impl Registry {
     }
 
     fn owner_web_routes(&self) -> Router {
-        checklist_api::browser::owner_web_router(
+        checklist_api_identity::browser::owner_web_router(
             self.0.config.identity.clone(),
             self.0.cursor.clone(),
             self.0.respond,
@@ -103,7 +103,8 @@ impl Registry {
         } = self.0.as_ref();
         let identity = config.identity.clone();
         let known = mcp::known_agent_capability;
-        let mut ordinary = checklist_api::identity::router(identity.clone(), *respond, known)
+        let mut ordinary =
+            checklist_api_identity::identity::router(identity.clone(), *respond, known)
             .merge(host::router(self.clone()))
             .merge(self.owner_web_routes())
             .merge(checklist_api::projects::application_router(
@@ -114,7 +115,7 @@ impl Registry {
                 identity.clone(),
                 *respond,
             ))
-            .merge(checklist_api::owner_inbox::router(
+            .merge(checklist_api_identity::owner_workspace::router(
                 config.store.clone(),
                 identity.clone(),
                 checklist_store_owner_service::owner_inbox::WorkspaceCursorKey::new(
@@ -139,7 +140,7 @@ impl Registry {
             .merge(commands::router(self.clone()))
             .merge(objects::router(self.clone()));
         if let Some(object) = &config.objects {
-            ordinary = ordinary.merge(checklist_api::object_routes::router(
+            ordinary = ordinary.merge(checklist_api_objects::object_routes::router(
                 identity.clone(),
                 config.pool.clone(),
                 (object.objects.clone(), object.maintenance.clone()),

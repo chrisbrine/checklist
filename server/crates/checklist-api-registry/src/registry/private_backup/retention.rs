@@ -48,7 +48,7 @@ impl BackupWorker {
                     .await?;
                 operation
                     .stage(async move |db| {
-                        checklist_api::object_retention::finish_prune(db, proof).await?;
+                        checklist_api_objects::object_retention::finish_prune(db, proof).await?;
                         complete_prune_member(db, id, generation).await
                     })
                     .await?;
@@ -88,7 +88,7 @@ impl BackupWorker {
                     .await?;
                 store
                     .backup_retention_step(&lease, async move |db| {
-                        checklist_api::object_retention::finish_prune(db, proof).await?;
+                        checklist_api_objects::object_retention::finish_prune(db, proof).await?;
                         complete_prune_member(db, key, generation).await
                     })
                     .await?;

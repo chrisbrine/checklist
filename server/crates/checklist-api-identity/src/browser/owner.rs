@@ -3,8 +3,8 @@
 mod receipt;
 
 use crate::{
+    base::communication_input::decode_command_args,
     browser::{BrowserApi, reject},
-    communication_input::decode_command_args,
     identity::field,
 };
 use axum::{

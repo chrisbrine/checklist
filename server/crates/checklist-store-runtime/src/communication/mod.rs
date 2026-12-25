@@ -15,7 +15,6 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 pub use service::{
     Designation, InboxBudget, InboxQuery, InspectedAttachment, ReceivedPage, ReceivedQuery,
-    canonical_content,
 };
 pub(crate) use service::{InboxPageInput, InboxSelection, owner_note_destination};
 use sqlx::PgConnection;

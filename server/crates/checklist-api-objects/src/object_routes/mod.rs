@@ -16,7 +16,7 @@ pub use missing::{
 };
 pub use project_icon::PROJECT_ICON_LEASE_PATH;
 
-use crate::identity::ProjectResponse;
+use crate::base::ProjectResponse;
 use axum::{
     Router,
     extract::{Path, Request, State},

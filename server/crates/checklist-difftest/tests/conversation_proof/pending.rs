@@ -1,4 +1,4 @@
-use checklist_api::identity::StrictJson;
+use checklist_api_base::StrictJson;
 use checklist_client::commands::mcp::channel::{CONVERSATION_PROOF_TOOL, read_frame};
 use checklist_domain::identity::{Envelope, InvalidIdentity, decode_secret};
 use serde_json::Value;

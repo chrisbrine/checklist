@@ -1,4 +1,4 @@
-use checklist_api::object_routes::AttachmentCommand;
+use checklist_api_objects::object_routes::AttachmentCommand;
 use checklist_api_registry::registry::catalog_capabilities;
 use checklist_object_operations::versions::Issuer;
 use serde_json::json;

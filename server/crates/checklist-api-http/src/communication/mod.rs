@@ -42,8 +42,8 @@ pub const OWNER_COMMANDS: &[&str] = &[
     "checklist_orchestrator_set",
 ];
 
-use checklist_api_identity::communication_input::check_command_args;
-pub use checklist_api_identity::communication_input::{CommandArgs, decode_command_args};
+use checklist_api_base::communication_input::check_command_args;
+pub use checklist_api_base::communication_input::{CommandArgs, decode_command_args};
 
 pub async fn worker_write_composed<'a>(
     identity: &'a IdentityService,
