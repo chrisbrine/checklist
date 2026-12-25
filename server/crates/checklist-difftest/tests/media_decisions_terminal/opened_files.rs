@@ -291,7 +291,7 @@ async fn unblock(worker: &Deletions) {
 }
 
 /// The details of the error receipt of an operation.
-async fn refusal(worker: &Deletions, operation: Uuid) -> Option<Value> {
+pub(crate) async fn refusal(worker: &Deletions, operation: Uuid) -> Option<Value> {
     sqlx::query_scalar(
         "SELECT c.result::jsonb FROM checklist.operations o
          JOIN checklist.commands c ON (c.principal,c.command_id)=(o.principal,o.error_command_id)

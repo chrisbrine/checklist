@@ -20,5 +20,7 @@ mod round_worker;
 mod scenarios;
 #[path = "media_decisions_terminal/settlement.rs"]
 mod settlement;
+#[path = "media_decisions_terminal/successor_state.rs"]
+mod successor_state;
 #[path = "media_decisions_terminal/suggestions.rs"]
 mod suggestions;
