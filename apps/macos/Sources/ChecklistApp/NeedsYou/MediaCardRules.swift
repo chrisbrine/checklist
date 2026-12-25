@@ -160,7 +160,7 @@ struct MediaPieces {
         // The server lists candidates by their ID. By name, the same choices stand in the same order on every card.
         let isStill = originals.allSatisfy { TakeKind(name: $0.name) == .image }
         let arranged = TakeArrangement((isStill ? files.sorted { $0.name < $1.name } : files).map(\.0))
-        (main, others, self.names, hasPlayer) = (arranged.main, arranged.others, names, layout["loop"].bool != true)
+        (main, others, self.names, hasPlayer) = (arranged.main, arranged.others, names, layout["loop"].bool != true && originals.contains { TakeKind(name: $0.name) == .movie })
     }
 
     /// The place and the label of a slot that the layout lists for references.

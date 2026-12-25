@@ -107,11 +107,32 @@ final class MediaPageStillTests: MediaPageCase {
             XCTAssertEqual(players().filter(\.isMuted).count, 2, "Only the new video of each card has sound")
             XCTAssertFalse(view.isEnabled("Accept, Item 0"))
             try await view.wait("the reason") { view.shows("Playback is paused. Press Play, then watch “New take”.") }
+            try await view.wait("the ready card") { view.isEnabled("Play") }
             try await view.press("Play")
             try await view.wait("the played videos") { view.isEnabled("Accept, Item 0") }
             XCTAssertFalse(view.isEnabled("Accept, Item 1"), "The other card did not play")
             try await view.press("Accept, Item 0")
             try await view.wait("the decision") { network.decisions.values.count == 1 }
+        }
+    }
+
+    func testAVideoThatLeftTheScreenWaitsForANewPress() async throws {
+        let video = MediaPageNetwork.Take(files: [("front", "trailer.mp4"), ("approved", "earlier.mp4")])
+        try await open([video, video]) { view, _, fixture in
+            fixture.device.permit(4)
+            @MainActor func running() -> Bool { view.views(AVPlayerView.self).contains { ($0.player?.rate ?? 0) != 0 } }
+            try await view.wait("the ready card") { view.isEnabled("Play") }
+            XCTAssertGreaterThanOrEqual(view.views(AVPlayerView.self).filter { $0.player != nil }.count, 2, "Play waits for both videos")
+            try await view.press("Play")
+            try await view.wait("the running videos", until: running)
+            view.leave()
+            try await Task.sleep(for: .milliseconds(200))
+            view.comeBack()
+            try await view.wait("the ready card again") { view.isEnabled("Play") }
+            for _ in 0..<20 {
+                XCTAssertFalse(running(), "A video starts without a press")
+                try await Task.sleep(for: .milliseconds(25))
+            }
         }
     }
 

@@ -32,6 +32,7 @@ package struct TakeStage<Panel: View>: View {
 
     @Environment(\.checklistTextScale) private var scale
     @State private var clock = TakeClock()
+    @State private var players = TakePlayers()
     @State private var loads: [AnyHashable: Loaded] = [:]
     @State private var sizes: [AnyHashable: CGSize] = [:]
     @State private var stills: Set<AnyHashable> = []
@@ -57,7 +58,10 @@ package struct TakeStage<Panel: View>: View {
             decision(plan)
         }
         .onChange(of: reason, initial: true) { _, reason in missing = reason }
-        .onChange(of: page.paused) { _, _ in plays = nil }
+        .onChange(of: page.paused) { _, isPaused in
+            plays = nil
+            if isPaused { players.pause() }
+        }
     }
 
     private func pictures(_ plan: TakePlan) -> some View {
@@ -81,7 +85,7 @@ package struct TakeStage<Panel: View>: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
     }
 
-    private var isPaused: Bool { self.set.hasPlayer ? plays != true : !(plays ?? !page.paused) }
+    private var isPaused: Bool { !(plays ?? !page.paused) }
 
     private func picture(_ piece: TakePiece, box: CGSize, in limit: CGSize) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -100,17 +104,25 @@ package struct TakeStage<Panel: View>: View {
         piece.gap == nil && (piece.kind == .movie || (sizes[piece.id] != nil && !stills.contains(piece.id)))
     }
 
-    private var playButton: some View {
-        Button(isPaused ? "Play" : "Pause") { plays = isPaused }
-            .buttonStyle(.link).checklistFont(.caption)
+    @ViewBuilder private var playButton: some View {
+        if videos.isEmpty {
+            Button(isPaused ? "Play" : "Pause") { plays = isPaused }.buttonStyle(.link).checklistFont(.caption)
+        } else {
+            Button(players.isPlaying ? "Pause" : "Play") { players.isPlaying ? players.pause() : players.play() }
+                .buttonStyle(.link).checklistFont(.caption).disabled(!areReady)
+        }
     }
+
+    private var videos: [TakePiece] { self.set.hasPlayer ? set.main.filter { $0.gap == nil && $0.kind == .movie } : [] }
+    /// The videos start together, so Play waits for all of them that can play.
+    private var areReady: Bool { videos.allSatisfy { players[$0.id] != nil || loaded($0)?.issue != nil } && videos.contains { players[$0.id] != nil } }
 
     @ViewBuilder private func screen(_ piece: TakePiece, limit: CGSize) -> some View {
         if let issue = loaded(piece)?.issue {
             fault(issue, of: piece)
         } else if let url = loaded(piece)?.url, set.hasPlayer, piece.kind == .movie {
             let size = TakePlan.fit(sizes[piece.id] ?? limit, in: limit)
-            TakePlayer(url: url, playing: !isPaused, muted: piece.id != set.main.first?.id, sized: { sizes[piece.id] = $0 },
+            TakePlayer(url: url, id: piece.id, players: players, muted: piece.id != videos.first?.id, sized: { sizes[piece.id] = $0 },
                        changed: { follow(piece, isPlaying: $0) }, failed: { fail(piece, $0) })
                 .frame(width: size.width, height: size.height)
                 .accessibilityElement(children: .contain).accessibilityLabel("\(piece.label), \(piece.name)")
@@ -130,11 +142,10 @@ package struct TakeStage<Panel: View>: View {
         } else { ProgressView("Loading…").controlSize(.small) }
     }
 
-    /// The owner can use the card's button or the controls of a video. Both mean the same, and a video that played counts.
+    /// A video that played counts.
     private func follow(_ piece: TakePiece, isPlaying: Bool) {
         watches[piece.id] = isPlaying ? .running : .paused
         if isPlaying { set.see(piece.id) }
-        plays = watches.values.contains(.running)
     }
 
     private func fault(_ issue: TakeIssue, of piece: TakePiece) -> some View {

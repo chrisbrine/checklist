@@ -114,6 +114,17 @@ final class MediaCardRuleTests: XCTestCase {
         XCTAssertTrue(long.count < 130 && long.contains("end.bin”"), long)
     }
 
+    /// An animated picture moves by itself. Only a card with a video has a player.
+    func testOnlyACardWithAVideoHasAPlayer() throws {
+        let scope = MediaOriginal.Target(project: "p".opaqueID, round: "r".opaqueID, item: "i".opaqueID, target: "t".opaqueID)
+        func hasPlayer(_ name: String, loop: Bool?) throws -> Bool {
+            let schema = try wire(["layout": loop.map { ["loop": $0] } ?? [:]])
+            return MediaPieces([.managed("file".opaqueID, scope, name, 1, fixtureDigest, 1)], item: .null, schema: schema).hasPlayer
+        }
+        XCTAssertEqual(try [hasPlayer("walk.gif", loop: nil), hasPlayer("card.png", loop: false), hasPlayer("take.mp4", loop: true)], [false, false, false])
+        XCTAssertEqual(try [hasPlayer("trailer.mp4", loop: nil), hasPlayer("trailer.mov", loop: false)], [true, true])
+    }
+
     func testStillPicturesStandInOneRowWhileTheyFit() {
         func columns(_ width: CGFloat, _ pictures: Int, still: Bool = true) -> Int {
             TakePlan(room: CGSize(width: width, height: 700), pictures: pictures, panelHeight: 120, scale: 1, inOneRow: still).columns

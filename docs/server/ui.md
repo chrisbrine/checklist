@@ -324,9 +324,10 @@ the animation fields have the Cards layout below.
 - When another review waits, Next review opens the one after the review on the screen.
 - The page shows every item. A saved filter counts only while the options are open. There
   the page says that a filter is on and offers Show all.
-- Videos that do not loop have a player with sound, up to 500 MB, 4K and ten minutes. One
-  Play starts the videos of a card together, and only the new one has sound. A video that
-  played counts as seen.
+- Videos that do not loop have a player with sound, up to 500 MB, 4K and ten minutes. Play
+  waits until all videos of the card are ready and starts them together from one place.
+  Only the first one has sound, and only one card plays at a time. A video that left the
+  screen waits for a new press. A video that played counts as seen. GIFs move by themselves.
 - The page starts at its title. An alert for one item brings that item into view.
 - Items are in the order of their titles, unless the owner chose another one.
 - A still picture never pauses, so Reduce Motion does not hold up its decision. The card
