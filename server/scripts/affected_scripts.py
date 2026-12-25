@@ -16,8 +16,12 @@ SERVICE_GATE_TESTS = (
     "test_service_gates_audit",
     "test_service_gates_audit_safety",
     "test_service_gates_caps",
+    "test_service_gates_cleanup",
     "test_service_gates_inventory",
     "test_service_gates_pg_tools",
+    "test_service_gates_plan",
+    "test_service_gates_slow_cleanup",
+    "test_service_gates_trash",
 )
 AUDIT_TESTS = ("test_service_gates_audit", "test_service_gates_audit_safety")
 OWNERSHIP_TEST = "test_affected_store"
@@ -38,11 +42,11 @@ SCRIPT_TESTS = {
     "service-gates-rust.Dockerfile": AUDIT_TESTS,
     "service_gates_audit.py": AUDIT_TESTS,
     "service_gates_audit_io.py": AUDIT_TESTS,
+    "service_gates_plan.py": ("test_service_gates_plan", "test_service_gates_slow_cleanup"),
     "service_gates_trash.py": (
         *SERVICE_GATE_TESTS,
         "test_affected_inputs",
         "test_retire_test_builds",
-        "test_service_gates_trash",
         "test_sqlx_watch",
     ),
 }

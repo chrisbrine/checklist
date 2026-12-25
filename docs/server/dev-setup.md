@@ -132,6 +132,13 @@ removal of its containers on exit, including failure and Ctrl-C. The remote
 Cargo target and downloaded dependencies stay warm between runs. Local
 `check.sh` prints the command to run skipped service gates.
 
+Docker can need half a minute to remove a container on a busy computer. The cleanup waits up to
+60 seconds for the containers and 60 for the network, and goes on as soon as they are gone. Each
+group says how its tests and its cleanup ended, and the summary repeats it. A failed test keeps its
+exit code. A cleanup that is not confirmed never ends with 0, and names each container, network and
+folder that it left. The next gate run finishes it: `runs/<run>/worker.lock` stays, and nobody holds
+it any more once the worker and its children are gone.
+
 Repeated gate runs reuse passed quality-audit receipts (`server/scripts/service_gates_audit.py`)
 on both the caller side (`server/target/checklist-quality-receipts/`) and the Nalgrove
 gate root (`/srv/scratch/checklist-gates/audit-receipts/`, shared across slots 1–4).

@@ -574,16 +574,17 @@ printf -v remote_command 'CHECKLIST_3I_PARITY_SCOPE=%q CHECKLIST_3I_CASES=%q CHE
     "$parity_scope" "$assembly_cases" "$candidate" "$slots" "$lease_wait" "$strict" "$(cat scripts/service_gates_plan.py)" "$dispatcher" "$root" "$run" "$(cat scripts/service-gates-remote.sh)"
 for gate in "${gates[@]}"; do printf -v remote_command '%s %q' "$remote_command" "$gate"; done
 status=0
-budget=$((2040 + lease_wait))
+# Each wave has 1050 s for its tests and 120 s for a slow cleanup.
+budget=$((2160 + lease_wait))
 if [[ $selection != --linux-audit ]] && (( ${#gates[@]} > 1 )); then
     waves=$(python3 -B scripts/service_gates_plan.py waves --slots "$slots" -- "${gates[@]}")
     if (( waves > 1 || slots > 1 )); then
-        budget=$((budget + waves * 1050))
+        budget=$((budget + waves * 1170))
     fi
 fi
 if [[ " ${gates[*]} " == *" scenarios "* && $assembly_cases != s5::s5_move_and_catalog
     && ,${assembly_cases:-s5::s5_move_and_catalog}, == *,s5::s5_move_and_catalog,* ]]; then
-    budget=$((budget + 1050 + 2 * lease_wait))
+    budget=$((budget + 1170 + 2 * lease_wait))
 fi
 bounded "$budget" "${remote[@]}" -tt Nalgrove "$remote_command" || status=$?
 echo "Service gates wall time (including upload): $((SECONDS - started))s"

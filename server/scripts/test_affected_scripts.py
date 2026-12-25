@@ -18,8 +18,12 @@ SERVICE_GATE_TESTS = [
     "test_service_gates_audit",
     "test_service_gates_audit_safety",
     "test_service_gates_caps",
+    "test_service_gates_cleanup",
     "test_service_gates_inventory",
     "test_service_gates_pg_tools",
+    "test_service_gates_plan",
+    "test_service_gates_slow_cleanup",
+    "test_service_gates_trash",
 ]
 
 
@@ -48,7 +52,6 @@ class ScriptRuleTests(unittest.TestCase):
                 *SERVICE_GATE_TESTS,
                 "test_affected_inputs",
                 "test_retire_test_builds",
-                "test_service_gates_trash",
                 "test_sqlx_watch",
             ]),
             "test_heavy_job.py": ["test_heavy_job"],
@@ -57,6 +60,10 @@ class ScriptRuleTests(unittest.TestCase):
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(script_tests(SERVER, {f"scripts/{name}"}), expected)
+
+    def test_the_launcher_selects_every_test_of_its_own(self):
+        existing = sorted(path.stem for path in (SERVER / "scripts").glob("test_service_gates*.py"))
+        self.assertEqual(existing, SERVICE_GATE_TESTS, "a change of the launcher would not run these")
 
     def test_affected_modules_select_every_affected_test(self):
         expected = sorted(path.stem for path in (SERVER / "scripts").glob("test_affected*.py"))

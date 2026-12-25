@@ -137,7 +137,7 @@ class WatcherExitTests(unittest.TestCase):
         for name in files:
             (work / name).write_text("partial")
         failed = run_lifecycle("timeout", header + "owned=false; create_container 6g --name cargo")
-        self.assertEqual(failed.returncode, 1, failed.stdout)
+        self.assertEqual(failed.returncode, 124, failed.stdout)
         self.assertFalse(list(dest.iterdir()))
         result = run_lifecycle("retry", header + "exit 42")
         self.assertEqual(result.returncode, 42, result.stdout)
@@ -147,7 +147,7 @@ class WatcherExitTests(unittest.TestCase):
         (work / files[0]).write_text("again")
         refused = run_lifecycle("retry", header + "exit 0")
         self.assertEqual(refused.returncode, 1, refused.stdout)
-        self.assertIn("Could not retire gate batch files", refused.stdout)
+        self.assertIn("  - gate batch files in ", refused.stdout)
         self.assertEqual((work / files[0]).read_text(), "again")
         self.assertEqual((dest / files[0]).read_text(), "partial")
 

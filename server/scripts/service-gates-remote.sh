@@ -405,6 +405,10 @@ slot=0
 started=$SECONDS
 test_started=
 test_elapsed=
+# Docker can need half a minute to remove a container on a busy computer. Each
+# wait ends as soon as the containers or the network are gone (CL-887).
+cleanup_wait=60
+cleanup_issues=()
 pg_storage=none
 pg_durability=none
 creating=
@@ -456,10 +460,10 @@ create_container() {
         --label "checklist.service-gates.slot=$slot" "${passed[@]}"
 }
 remove_containers() {
-    timeout -k 1 4 docker stop -t 2 "$@" >/dev/null 2>&1 || true
+    timeout -k 1 10 docker stop -t 2 "$@" >/dev/null 2>&1 || true
     # Auto-remove handles started containers. Remove any remaining stopped
     # containers and let Docker remove their anonymous volumes.
-    timeout -k 1 3 docker container rm --volumes "$@" >/dev/null 2>&1 || true
+    timeout -k 1 10 docker container rm --volumes "$@" >/dev/null 2>&1 || true
 }
 check_host_input() {
     local path=$lane relative=$1
@@ -529,7 +533,7 @@ remove_move_files() (
 containers_removed() {
     local remaining
     local -a containers
-    remaining=$(timeout -k 1 3 docker ps -aq --no-trunc \
+    remaining=$(timeout -k 1 10 docker ps -aq --no-trunc \
         --filter "label=checklist.service-gates.run=$name") || return 1
     [[ -n $remaining ]] || return 0
     read -r -a containers <<< "${remaining//$'\n'/ }"
@@ -539,11 +543,11 @@ containers_removed() {
 network_removed() {
     local remaining
     local -a networks
-    remaining=$(timeout -k 1 3 docker network ls -q --no-trunc \
+    remaining=$(timeout -k 1 10 docker network ls -q --no-trunc \
         --filter "label=checklist.service-gates.run=$name") || return 1
     [[ -n $remaining ]] || return 0
     read -r -a networks <<< "${remaining//$'\n'/ }"
-    timeout -k 1 3 docker network rm "${networks[@]}" >/dev/null 2>&1 || true
+    timeout -k 1 10 docker network rm "${networks[@]}" >/dev/null 2>&1 || true
     return 1
 }
 container_memory_path() {
@@ -683,9 +687,14 @@ payload = {
     "pg_durability": pg_durability,
     "gates": gates,
     "gate_timings": timings,
+    "cleanup": "not finished",
 }
 Path(dest).write_text(json.dumps(payload, sort_keys=True) + "\n")
 PY
+}
+release_worker_lock() {
+    [[ -n ${work:-} && -f $work/worker.lock ]] || return 0
+    mv -T -- "$work/worker.lock" "$root/.Trash/$run/worker.lock"
 }
 retire_batch_files() {
     # Builders can leave partial Cargo output even before publishing ready.
@@ -701,8 +710,81 @@ retire_batch_files() {
     done
     return 0
 }
+# Move the files of a run whose containers are gone to the Trash. What stays is an issue of the cleanup.
+retire_run_files() {
+    retire_batch_files || cleanup_issues+=("gate batch files in $work")
+    remove_move_files || cleanup_issues+=("move admin files in $work")
+    remove_s5_scratch || cleanup_issues+=("S5 scratch $work-s5")
+    if [[ -n ${pg_tools:-} && -d $pg_tools ]] && ! mv "$pg_tools" "$root/.Trash/$run/pg19"; then
+        cleanup_issues+=("PostgreSQL tools $pg_tools")
+    fi
+    if [[ -n ${pgdata:-} && -d $pgdata ]] && ! retire_pgdata; then
+        cleanup_issues+=("PostgreSQL data $pgdata")
+    fi
+}
+volumes_removed() {
+    timeout -k 2 "$cleanup_wait" docker compose -p "$name" -f - down -v --remove-orphans \
+        <<< 'services: {cleanup: {image: scratch}}'
+}
+# Usage: left_behind container|network. Names what Docker still has of this run.
+left_behind() {
+    local names
+    local -a list=(ps -a --format '{{.Names}}')
+    if [[ $1 == network ]]; then list=(network ls --format '{{.Name}}'); fi
+    if names=$(timeout -k 1 10 docker "${list[@]}" --filter "label=checklist.service-gates.run=$name"); then
+        names=${names//$'\n'/ }
+        echo "$1 ${names:-of $name, not listed any more}"
+    else
+        echo "$1 of $name (Docker did not answer)"
+    fi
+}
+note_left_files() {
+    local path
+    for path in "${pgdata:-}" "${pg_tools:-}"; do
+        if [[ -n $path && -d $path ]]; then cleanup_issues+=("data $path"); fi
+    done
+}
+# Add how the cleanup ended to the report that the summary reads.
+report_cleanup() {
+    local report=${shared:-}/group-reports/${run:-}.json
+    [[ -f $report ]] || return 0
+    python3 -B - "$report" "$((SECONDS - started))" "$@" <<'PY' ||
+import json
+import os
+from pathlib import Path
+import sys
+
+dest, elapsed_s, cleanup_s, *issues = sys.argv[1:]
+report = json.loads(Path(dest).read_text())
+report.update(elapsed_s=int(elapsed_s), cleanup="not confirmed" if issues else "ok", cleanup_s=int(cleanup_s), cleanup_issues=issues)
+fresh = Path(dest + ".new")
+fresh.write_text(json.dumps(report, sort_keys=True) + "\n")
+os.replace(fresh, dest)
+PY
+        echo "Could not add the cleanup of $name to the summary." >&2
+}
+# Say how the tests and the cleanup ended, each for itself. A cleanup that is not confirmed never ends with 0.
+finish_worker() {
+    local status=$1 cleanup_s=$2 tests issue
+    # The launcher reads 75 as a busy slot and would start the group again.
+    if (( status == 75 )); then status=1; fi
+    tests="ended with exit $status"
+    if (( status == 0 )); then tests=ok; elif [[ -z ${test_started:-} ]]; then tests="not started, exit $status"; fi
+    report_cleanup "$cleanup_s" ${cleanup_issues[@]+"${cleanup_issues[@]}"}
+    if (( ${#cleanup_issues[@]} == 0 )); then
+        release_worker_lock || echo "Could not retire the lock of $name." >&2
+        echo "Result of $name: tests $tests, cleanup ok (${cleanup_s}s)."
+    else
+        echo "Result of $name: tests $tests, cleanup NOT CONFIRMED (${cleanup_s}s). Left behind, the next gate run tries again:"
+        for issue in "${cleanup_issues[@]}"; do echo "  - $issue"; done
+        if (( status == 0 )); then status=1; fi
+    fi
+    echo "Nalgrove service gates and cleanup: $((SECONDS - started))s"
+    exit "$status"
+}
 cleanup() {
-    local status=$? pending launch_verified=true watch_status=0
+    local status=$? pending launch_verified=true watch_status=0 cleanup_started=$SECONDS
+    cleanup_issues=()
     trap - EXIT
     trap '' HUP INT TERM
     if [[ -n $creating ]]; then
@@ -713,69 +795,91 @@ cleanup() {
         set -u
         if [[ -n $pending ]] && ! wait "$pending"; then
             echo "Could not verify $creating creation for $name." >&2
+            cleanup_issues+=("creation of a $creating of $name, not verified")
             launch_verified=false
         fi
     fi
     if [[ -n $fixture_watch ]]; then
         if ! kill -USR1 "$fixture_watch" 2>/dev/null; then
             echo "Fixture cleanup watcher for $name was not running at shutdown." >&2
-            status=1
+            cleanup_issues+=("fixture databases (the watcher was gone)")
         fi
         wait "$fixture_watch" || watch_status=$?
         if (( watch_status != 0 )); then
             echo "Fixture cleanup watcher failed for $name (exit $watch_status)." >&2
-            status=1
+            cleanup_issues+=("fixture databases (the watcher ended with exit $watch_status)")
         fi
     fi
     report_memory || true
     if [[ -n ${pgdata:-} ]]; then report_postgres_memory || true; fi
     if [[ -n $s5_helper ]]; then
         # Let any in-flight Docker create finish before scanning its run label.
-        if kill -0 "$s5_helper" 2>/dev/null; then : > "$work/s5-garage.stop" || status=1; fi
+        if kill -0 "$s5_helper" 2>/dev/null; then : > "$work/s5-garage.stop" || cleanup_issues+=("stop request for the S5 helper"); fi
         wait "$s5_helper" || true
     fi
     record_group_report "$status"
-    if until_ready 10 containers_removed && $launch_verified; then
-        if ! retire_batch_files; then
-            echo "Could not retire gate batch files for $name." >&2
-            status=1
-        fi
-        if ! remove_move_files; then
-            echo 'Could not retire disposable move admin files.' >&2
-            status=1
-        fi
-        if ! remove_s5_scratch; then
-            echo 'Could not retire disposable S5 scratch.' >&2
-            status=1
-        fi
-        if [[ -n $pg_tools && -d $pg_tools ]] &&
-            ! mv "$pg_tools" "$root/.Trash/$run/pg19"; then
-            echo 'Could not retire the disposable PostgreSQL tool directory.' >&2
-            status=1
-        fi
-        if [[ -n ${pgdata:-} ]] && ! retire_pgdata; then
-            echo 'Could not retire disposable PostgreSQL data.' >&2
-            status=1
-        fi
+    if until_ready "$cleanup_wait" containers_removed && $launch_verified; then
+        retire_run_files
         echo 'Disposable containers removed.'
-        if until_ready 10 network_removed; then
+        if until_ready "$cleanup_wait" network_removed; then
             echo 'Disposable network removed.'
         else
-            echo "Could not verify network cleanup for $name." >&2
-            status=1
+            cleanup_issues+=("$(left_behind network)")
         fi
     else
-        echo "Could not verify container cleanup for $name." >&2
-        status=1
+        cleanup_issues+=("$(left_behind container)" "$(left_behind network)")
+        note_left_files
     fi
-    if ! timeout -k 2 20 docker compose -p "$name" -f - down -v --remove-orphans \
-        <<< 'services: {cleanup: {image: scratch}}'; then
-        echo "Could not confirm disposable volume cleanup for $name." >&2
-        status=1
-    fi
-    echo "Nalgrove service gates and cleanup: $((SECONDS - started))s"
-    exit "$status"
+    volumes_removed || cleanup_issues+=("volumes of $name")
+    finish_worker "$status" "$((SECONDS - cleanup_started))"
 }
+# This worker and its children hold the lock as long as one of them lives. A
+# later run proves with it that an unfinished cleanup has no owner any more.
+# The file gets its name only when it is locked, so nobody can take it before.
+hold_worker_lock() {
+    mkdir -p "$work" || return
+    exec 7>"$work/worker.lock.new" || return
+    flock -n 7 && mv -T -- "$work/worker.lock.new" "$work/worker.lock"
+}
+
+# Finish the cleanup of one ended run. Its lock is ours, so its worker is gone.
+finish_left_cleanup() {
+    run=$1 work=$root/runs/$1 name=checklist-gates-$1 pg_tools=$root/runs/$1/pg19 pgdata='' pgdata_bulk='' cleanup_issues=()
+    read -r pgdata < "$work/worker.lock" || true
+    if [[ $pgdata == /*/runs/"$run"/pgdata ]]; then
+        if [[ $pgdata != "$work/pgdata" ]]; then pgdata_bulk=${pgdata%/runs/"$run"/pgdata}; fi
+    else
+        pgdata=
+    fi
+    if ! { until_ready 15 containers_removed && until_ready 15 network_removed && volumes_removed; }; then return 1; fi
+    mkdir -p "$root/.Trash/$run" || return 1
+    retire_run_files
+    if (( ${#cleanup_issues[@]} )); then
+        printf '  - %s\n' "${cleanup_issues[@]}" >&2
+        return 1
+    fi
+    release_worker_lock || return 1
+    echo "Finished the cleanup of the ended gate run $run."
+}
+
+finish_left_cleanups() {
+    local lock other status
+    local id_pattern='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-(s5|[1-9][0-9]*)(-retry)?)?$'
+    for lock in "$root"/runs/*/worker.lock; do
+        other=${lock%/worker.lock}
+        [[ -f $lock && ! -L $lock && ! -L $other ]] || continue
+        other=${other##*/}
+        [[ $other != "$run" && $other =~ $id_pattern ]] || continue
+        status=0
+        (flock -n -E 75 8 || exit; finish_left_cleanup "$other") 8<"$lock" || status=$?
+        if (( status != 0 && status != 75 )); then
+            # Docker is slow or something is in use. The next run tries again.
+            echo "Could not finish the cleanup of the ended gate run $other." >&2
+            return 0
+        fi
+    done
+}
+
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -1073,7 +1177,11 @@ retire_stopped_containers() {
     done
 }
 
-if [[ $role != audit ]]; then retire_stopped_containers; fi
+if [[ $role != audit ]]; then
+    hold_worker_lock || { echo "Could not lock $work." >&2; exit 1; }
+    retire_stopped_containers
+    finish_left_cleanups
+fi
 lease_started=$SECONDS
 acquire_slot || {
     status=$?
@@ -1574,6 +1682,7 @@ if $has_db; then
         pgdata=$work/pgdata
         pg_storage=ssd-scratch
     fi
+    if ! printf '%s\n' "$pgdata" >&7; then echo "Could not note the PostgreSQL data of $name." >&2; exit 1; fi
     mkdir -m 0755 "$pgdata"
     if ! $has_durable_pg; then
         pg_text=$(python3 -B "$lane/server/scripts/disposable_caps.py" pg-args)

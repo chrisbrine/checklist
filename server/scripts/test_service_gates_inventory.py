@@ -170,6 +170,8 @@ class ServiceGateInventoryTests(unittest.TestCase):
     def run_acquisition(self, scenario):
         runner = ACQUISITION.replace('<>"$lane/lease"', '<>/dev/null')
         runner = runner.replace('8<"$lease"', '8</dev/null')
+        # test_service_gates_slow_cleanup.py covers the lock and the cleanup of ended runs.
+        runner = runner.replace('\n    hold_worker_lock ||', '\n    true ||').replace('\n    finish_left_cleanups\n', '\n')
         runner = runner.replace('[[ -f $lease ]]', '[[ $candidate_slot != 4 ]]')
         result = subprocess.run(
             ["bash", "-c", f"inventory_shim={quote(INVENTORY_SHIM)}\n{ACQUISITION_STUB}"
