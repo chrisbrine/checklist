@@ -115,7 +115,7 @@ function workspace(url, state) {
 
 const emptyList = {data: {schema_version: 1, project_id: project, parent_id: null, has_more: false, next_cursor: null, rows: []}};
 
-/** Serves the page. `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
+/** Serves the page. `state.change()` tells it that a review of the project changed, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
  * `state.limit` how many answers may run at a time, `state.full` how many were refused for that, and `state.probes` counts reads of the projects.
  * `state.speed` and `state.stall` slow the answers down. Nothing from the byte `state.broken` on is ever sent, and `state.late` counts the requests
  * for that part. `state.isSignedOut` ends the session. */
@@ -152,7 +152,10 @@ export async function servePage(packageFolder, clips) {
       state.probes += 1;
       json(response, {data: {projects, has_more: false}});
     },
-    "/v1/events": response => { response.writeHead(200, {"content-type": "text/event-stream"}).write("event: ready\nid: r\ndata: {}\n\n"); },
+    "/v1/events": response => {
+      response.writeHead(200, {"content-type": "text/event-stream"}).write("event: ready\nid: r\ndata: {}\n\n");
+      state.change = () => response.write(`event: change\nid: c\ndata: ${JSON.stringify({project_id: project, projection: "needs_you"})}\n\n`);
+    },
     "/v1/workspace": (response, url) => json(response, workspace(url, state)),
     [`/v1/projects/${projectSelector(project)}/epics`]: response => json(response, emptyList),
   };

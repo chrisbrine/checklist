@@ -87,6 +87,25 @@ test("the tab counts reviews, not items, and is there only in a project with rev
   await tab.until("no tab", () => ![...document.querySelectorAll("#tabs button")].some(node => node.textContent.startsWith("Media review")));
 });
 
+test("the tab follows a round that is published or decided while another tab is open", {skip}, async () => {
+  await page.open([], phone);
+  await page.press("#tabs button", "Epics");
+  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  const shows = (what, label) => tab.until(what, wanted => [...document.querySelectorAll("#tabs button")].some(node => node.textContent === wanted), label);
+  state.rows = cards();
+  state.change();
+  await shows("the count", "Media review (1)");
+  state.rows = [];
+  state.change();
+  await shows("no count", "Media review");
+});
+
+test("an older server that does not count reviews still gives the tab and its number", {skip}, async () => {
+  state.types = null;
+  await page.open([...cards(), card("Wizard", [0, 1], "second")], phone);
+  assert.deepEqual([await page.texts("#tabs button"), await page.texts("#status")], [["Tickets", "Epics", "Media review (2)", "Info"], ["2 reviews · 7 items"]]);
+});
+
 test("the tabs of a project are gone in the general places", {skip}, async () => {
   await page.open(cards(), phone);
   assert.deepEqual(await page.texts("#workspace-nav button"), ["All Tickets", "Needs You", "Agents"]);

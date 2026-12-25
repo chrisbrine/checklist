@@ -23,9 +23,11 @@ WEB_TESTS = [
     "../apps/web/host.test.js",
     "../apps/web/write.test.js",
     "../apps/web/request-pane.test.js",
+    "../apps/web/edge.test.js",
     "../apps/web/takes.test.js",
     "../apps/web/takes-browser.test.js",
     "../apps/web/takes-loading.test.js",
+    "../apps/web/stills-browser.test.js",
 ]
 
 
