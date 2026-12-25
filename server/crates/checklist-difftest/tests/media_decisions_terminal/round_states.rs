@@ -12,7 +12,6 @@ use checklist_store_admission::Receipt;
 use checklist_store_identity::owner::OwnerHeaders;
 use checklist_store_media_authoring::Method as A;
 use checklist_store_media_decisions::Method as M;
-use checklist_store_runtime::identity::Mutation;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -67,7 +66,7 @@ async fn apply_chunk(h: &RoundFixture, id: &str, args: &Value) -> Receipt {
         challenge_id: envelope.challenge_id,
         signature: fixture.owner_key.sign(&envelope),
     };
-    let mutation = Mutation {
+    let mutation = checklist_store_runtime::identity::Mutation {
         command_id: id,
         admission: None,
         signature: Some(&headers),
