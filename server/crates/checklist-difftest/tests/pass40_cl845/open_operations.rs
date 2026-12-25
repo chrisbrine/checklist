@@ -1,9 +1,7 @@
-//! Pass 43 (CL-886): a purge ends the operations that name what it removes, and no other. An
+//! CL-886: a purge ends the operations that name what it removes, and no other. An
 //! operation that waits goes on, and one that runs starts again on the records that remain.
 
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
-
+use super::identity_fixture::{Fixture, OWNER_ID, OWNER_PRINCIPAL, PROJECT};
 use checklist_domain::identity::Audience;
 use checklist_store_admission::{
     Access, Authorize, Caller, Command, CommandDigest, CommandOutcome, IssuerKind, Operation,
@@ -12,7 +10,6 @@ use checklist_store_admission::{
 };
 use checklist_store_core::Error;
 use checklist_store_runtime::retention_records::closed_turn;
-use identity_fixture::{Fixture, OWNER_ID, OWNER_PRINCIPAL, PROJECT};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -100,7 +97,7 @@ async fn an_open_write_keeps_the_ticket_that_it_names() {
 async fn doomed_fixture() -> Fixture {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
-    sqlx::raw_sql(include_str!("pass43_cl886.sql"))
+    sqlx::raw_sql(include_str!("open_operations.sql"))
         .execute(&f.pool)
         .await
         .unwrap();

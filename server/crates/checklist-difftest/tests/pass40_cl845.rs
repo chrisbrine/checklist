@@ -14,6 +14,8 @@ pub mod s3_loopback;
 mod cancel_guards;
 #[path = "pass40_cl845/checks.rs"]
 mod checks;
+#[path = "pass40_cl845/open_operations.rs"]
+mod open_operations;
 #[path = "pass40_cl845/role.rs"]
 mod role;
 #[path = "pass40_cl845/s3.rs"]
