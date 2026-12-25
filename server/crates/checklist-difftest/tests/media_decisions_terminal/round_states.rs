@@ -94,7 +94,11 @@ async fn refuses(h: &RoundFixture, round: &Value, item: &Value, state: &str, rou
         let (code, details) = refusal(command(h, method, &args).await);
         assert_eq!(code, "MEDIA_ROUND_CLOSED", "{name} {state}: {details}");
         assert_eq!(details["state"], state, "{name}: {details}");
-        assert_eq!(&details["round_id"], round);
+        let named = details.to_string().contains(round.as_str().unwrap());
+        assert!(
+            !named,
+            "the stored refusal would stop a deletion: {details}"
+        );
         let suggests = method == M::Suggest;
         let allowed: &[&str] = if suggests {
             &["draft", "open"]

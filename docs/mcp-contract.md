@@ -1343,7 +1343,7 @@ A media command that meets one of these refusals writes nothing and names the re
 
 | Code | When | Details |
 | --- | --- | --- |
-| `MEDIA_ROUND_CLOSED` | The round is not Open for `media_decide`, `media_adopt_suggestion`, `media_bulk_prepare`, `media_decision_withdraw`, `media_rework_preview`, `media_rework_create`, `media_follow_up_record` and `media_round_finish`; or neither Draft nor Open for `media_suggest`, `media_suggestion_dismiss`, `media_round_send_result`, `media_round_cancel`, `media_round_link_task`, `media_item_link_task`, item creation and edits, media intake and `media_round_publish`. | `round_id,state,manifest_id,allowed_states,next_step` |
+| `MEDIA_ROUND_CLOSED` | The round is not Open for `media_decide`, `media_adopt_suggestion`, `media_bulk_prepare`, `media_decision_withdraw`, `media_rework_preview`, `media_rework_create`, `media_follow_up_record` and `media_round_finish`; or neither Draft nor Open for `media_suggest`, `media_suggestion_dismiss`, `media_round_send_result`, `media_round_cancel`, `media_round_link_task`, `media_item_link_task`, item creation and edits, media intake and `media_round_publish`. | `state,allowed_states,next_step`; commands that run as an operation (intake preview, confirm and capture, publish) add `round_id,manifest_id` |
 | `MEDIA_ROUND_NO_SUCCESSOR` | `media_round_successor` names a round that is neither Open nor closed, or has no manifest. | `round_id,state,manifest_id,allowed_states,next_step` |
 | `MEDIA_MANIFEST_CHANGED` | The caller names another manifest ID or digest than the current one, or names one for a Draft. | `round_id,current_manifest_id,current_manifest_digest,next_step` (both null for a Draft) |
 
@@ -1360,7 +1360,7 @@ A media command that meets one of these refusals writes nothing and names the re
 | Send the results | Works | Read the decisions and report them in a note | The same |
 | Create a successor | Publish it | Works | New round |
 
-An Open round that has lost its manifest is refused with the step to cancel it and create a new round. `recovery.retry.advice` repeats the step, or says that nothing is left to do, and `recovery.next_action` reads that round with `media_round_get`, also in the reply of `operation_wait`.
+An Open round that has lost its manifest is refused with the step to cancel it and create a new round. `recovery.retry.advice` repeats the step, or says that nothing is left to do, and `recovery.next_action` reads that round with `media_round_get`, also in the reply of `operation_wait`. A direct command does not repeat the round's ID in its refusal: a stored answer that names the round is part of its history, and a new one would stop a deletion of that round that is under way.
 
 Decisions, suggestions, withdrawal, rework, follow-up, finish and a successor check in this order: the round's state, the context token (`MEDIA_CONTEXT_CHANGED`), open attention (`MEDIA_CONTEXT_ATTENTION`), the round revision (`REVISION_CONFLICT`), then the manifest. So a round that has ended names its state also when it has open attention, and an Open round with open attention still refuses because of it. Canceling, ticket links and item edits check the revision before the state. A chunk of `media_bulk_apply` that meets such a round is recorded as failed, so the owner can retry it. The Mac app keeps the owner's note and pick after every refusal.
 

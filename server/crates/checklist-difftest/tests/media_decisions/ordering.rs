@@ -91,7 +91,8 @@ async fn worker_delete(h: &Harness, closed: &Value, decision: &Value) {
         panic!("worker replay result");
     };
     assert_eq!(replayed.id, operation.id);
-    assert!(matches!(replayed.state, OperationState::Succeeded(_)));
+    let state = replayed.state;
+    assert!(matches!(state, OperationState::Succeeded(_)), "{state:?}");
     assert_eq!(counts(h, &closed["id"]).await, (0, 0));
 }
 

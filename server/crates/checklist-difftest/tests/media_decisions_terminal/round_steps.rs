@@ -274,11 +274,14 @@ async fn differences(worker: &Deletions, round: &Value, item: &Value, state: &st
             Call::Decision(M::RoundSuccessor) => "MEDIA_ROUND_NO_SUCCESSOR",
             _ => "MEDIA_ROUND_CLOSED",
         };
+        // Only an operation names its round. See `media_round_refusal::details`.
+        let runs = matches!(call, Call::Intake(_) | Call::Decision(M::RoundSuccessor));
+        let named = if runs { round } else { &Value::Null };
         let before = written(&worker.h).await;
         let (code, details) = send(worker, call, round, item).await;
         let same = code == expected_code
             && details["state"] == state
-            && details["round_id"] == *round
+            && details["round_id"] == *named
             && details["allowed_states"] == allowed(call)
             && details.get("next_step") == Some(&step)
             && written(&worker.h).await == before;

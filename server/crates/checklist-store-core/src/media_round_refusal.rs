@@ -11,12 +11,30 @@ const TICKET: &str = "If the change is still needed, create an ordinary ticket w
 const REPORT: &str =
     "Read the decisions with media_decision_list and report them in an ordinary note.";
 
-/// The details of the refusal: the round, its state and manifest, the states that `command`
-/// accepts, and the step that helps. The step is null when nothing is left to do.
+/// The commands that run as an operation. The reply of `operation_wait` needs the round's ID.
+const OPERATIONS: [&str; 5] = [
+    "media_round_successor",
+    "media_round_publish",
+    "media_intake_preview",
+    "media_intake_confirm",
+    "media_intake_capture",
+];
+
+/// The details of the refusal: the state of the round, the states that `command` accepts, and the
+/// step that helps. The step is null when nothing is left to do.
+///
+/// A stored answer that names a round counts as its history, and a new one stops a deletion that
+/// is under way. So only an operation, whose request names the round anyway, gives the IDs. The
+/// caller of any other command has sent the round's ID itself.
 pub fn details(command: &str, round: &Value, allowed: &[&str]) -> Value {
     let state = round["state"].as_str().unwrap_or_default();
-    json!({"round_id":round["id"],"state":state,"manifest_id":round["manifest_id"],
-        "allowed_states":allowed,"next_step":next_step(command, state)})
+    let mut details =
+        json!({"state":state,"allowed_states":allowed,"next_step":next_step(command, state)});
+    if OPERATIONS.contains(&command) {
+        details["round_id"] = round["id"].clone();
+        details["manifest_id"] = round["manifest_id"].clone();
+    }
+    details
 }
 
 /// An Open round is refused only when it has lost its manifest.

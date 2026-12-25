@@ -66,7 +66,10 @@ fn media_round_refusals_advise_their_own_step_and_read_the_round() {
             nothing,
         ),
     ] {
-        let details = json!({"round_id": "round-1", "state": "archived", "next_step": step});
+        let mut details = json!({"state": "archived", "next_step": step});
+        if tool == "operation_wait" {
+            details["round_id"] = json!("round-1");
+        }
         let reply = refused(tool, args, code, &details);
         let recovery = &reply["structuredContent"]["recovery"];
         assert_eq!(recovery["retry"]["advice"], advice, "{tool} {code}");
