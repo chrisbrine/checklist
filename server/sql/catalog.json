@@ -24166,6 +24166,18 @@
       ]
     },
     {
+      "id": "eeab541f861d",
+      "sql": "WITH terminal AS (SELECT clock_timestamp() AS now) UPDATE checklist.operations SET state='failed',revision=revision+1,recoverable=false, interruption_code='OPERATION_INTERRUPTED',terminal_at=terminal.now, interruption_replay_until=terminal.now+interval '30 days' FROM terminal WHERE id=$1",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operations/terminal.rs",
+          "function": "end_removed_run",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "eed5b7046028",
       "sql": "SELECT id::text, to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), parent_id::text, details FROM checklist.workflow_records WHERE project_id=$1 AND family='checkpoint' AND task_id=$2 ORDER BY created_at DESC, id DESC LIMIT 1",
       "sites": [

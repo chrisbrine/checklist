@@ -34,7 +34,16 @@ async fn a_removal_during_the_run_prevents_publication_and_says_why() {
     let refused = finish(&fixture, &run, &worker).await;
     error(refused, "OPERATION_INTERRUPTED");
     assert_eq!(job_state(&fixture, op.id).await, "complete");
-    // Every way to read the receipt gives the same settled failure, and none runs it again.
+    // Every way to read the receipt gives the same settled failure, also after the next purge,
+    // which expires each error receipt of the project. None runs the operation again.
+    remove_records(&fixture).await;
+    let private: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.commands WHERE receipt_kind='operation_error'",
+    )
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(private, 0);
     let read = store.operation_get(caller(1), PROJECT_SCOPE, op.id, &Policy);
     assert_removed_during_run(read.await.unwrap());
     let status = store.command_status(caller(1), PROJECT_SCOPE, &id, &Policy);
@@ -83,14 +92,6 @@ async fn remove_records(fixture: &Fixture) {
 
 fn assert_removed_during_run(operation: crate::admission::Operation) {
     assert!(!operation.recoverable && !operation.outcome_unknown);
-    let OperationState::Failed(Terminal::Failure { code, body }) = operation.state else {
-        panic!("expected a failure, got {:?}", operation.state);
-    };
-    assert_eq!(code, "OPERATION_INTERRUPTED");
-    let Some(ReceiptBody::Inline(details)) = body else {
-        panic!("the failure has no details");
-    };
-    assert_eq!(details["reason"], "records_removed_during_run");
-    let next = details["next_step"].as_str().unwrap();
-    assert!(next.contains("without command_id"), "{next}");
+    let interrupted = OperationState::Interrupted(Interruption::Interrupted);
+    assert_eq!(operation.state, interrupted);
 }

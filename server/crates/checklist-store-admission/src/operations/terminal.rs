@@ -3,7 +3,6 @@ use crate::ReceiptBody;
 use crate::base::Error;
 use crate::commands::CommandRow;
 use crate::queues::{Lease, finish_lease};
-use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -47,8 +46,9 @@ pub(crate) async fn save_failure(
 }
 
 /// End a run that a removal of records overtook, and return the refusal for its worker. A command
-/// that the removal retired stays expired. Any other run may have read what was removed: its result
-/// is dropped before it wrote anything, and its receipt names no record, so it stays readable.
+/// that the removal retired stays expired. Any other run may have read what was removed, so its
+/// result is dropped before it wrote anything. The interruption names no record and has no private
+/// error receipt, which the next purge in the project would expire with all the others.
 pub(super) async fn end_removed_run(
     mut tx: Transaction<'static, Postgres>,
     command: &CommandRow,
@@ -59,14 +59,17 @@ pub(super) async fn end_removed_run(
         retire_publication(&mut tx, command, operation.id).await?;
         Error::ResultExpired
     } else {
-        let refusal = Error::Interrupted;
-        let body = ReceiptBody::Inline(json!({
-            "recoverable": false,
-            "reason": "records_removed_during_run",
-            "next_step": "Nothing was written. Send the command again without command_id.",
-        }));
-        save_failure(&mut tx, command, operation, refusal.code(), Some(&body)).await?;
-        refusal
+        sqlx::query(
+            "WITH terminal AS (SELECT clock_timestamp() AS now)
+             UPDATE checklist.operations SET state='failed',revision=revision+1,recoverable=false,
+                 interruption_code='OPERATION_INTERRUPTED',terminal_at=terminal.now,
+                 interruption_replay_until=terminal.now+interval '30 days'
+             FROM terminal WHERE id=$1",
+        )
+        .bind(operation.id)
+        .execute(&mut *tx)
+        .await?;
+        Error::Interrupted
     };
     finish_lease(&mut tx, lease).await?;
     finish_operation_tx(tx, Vec::new(), true).await?;

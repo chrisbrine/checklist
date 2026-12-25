@@ -392,8 +392,8 @@ neither delays a job nor hides a lost primary.
 An operation compares the removal epoch of its own start, not of its admission: it has
 read nothing before. A ticket purge or round deletion while it waits does not end it. One
 that commits during the run drops the result, and the operation fails with
-`OPERATION_INTERRUPTED`, `recoverable:false` and
-`reason:"records_removed_during_run"`. Nothing was written; the caller sends a new command.
+`OPERATION_INTERRUPTED` and `recoverable:false`, readable for 30 days. Nothing was
+written; the caller sends a new command without `command_id`.
 
 Media round deletion (CL-828): the search for the stored command answers that name
 the round reads every finished answer of the project once, before any fence
