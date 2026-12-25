@@ -89,7 +89,7 @@ final class WebShellWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
 
     /// Only the bundled page may load in this view; every other navigation is refused.
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-        navigationAction.request.url.flatMap(WebBundle.assetName(for:)) == "index.html" ? .allow : .cancel
+        navigationAction.request.url.map(WebBundle.isIndex) == true ? .allow : .cancel
     }
 
     private func deliver(_ message: [String: any Sendable]) async {

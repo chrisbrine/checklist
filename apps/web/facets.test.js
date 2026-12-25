@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {deleteFacetEntries, facetChanged, mergeBatch, rowDeltaPayload} from "./cache.js";
-import {LiveFrontier} from "./live.js";
+import {deleteFacetEntries, rowDeltaPayload} from "./cache.js";
+import {LiveFrontier, facetChanged, mergeBatch} from "./live-frontier.js";
 import {paths} from "./routes.js";
 import {emptyFacets, makeFacets, makeLiveHarness, makeTicket, makeTicketPage, okJson, optionTexts, otherProject, otherSelector, project, selector, skip, ui, waitFor} from "./testing/facets-fixture.js";
 

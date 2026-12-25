@@ -7,7 +7,7 @@ import {installDom} from "./testing/fake-dom.js";
 /* CL-825: which pictures a Media review card shows and what stands beside them. takes-browser.test.js looks at the drawn frames,
  * and takes-loading.test.js at how the files load. */
 installDom();
-const {clipStep} = await import("./dom.js");
+const {clipStep} = await import("./take-stage.js");
 const {mediaPage} = await import("./project-view.js");
 const {takePieces} = await import("./media-view.js");
 

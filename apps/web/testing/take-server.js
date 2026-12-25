@@ -1,12 +1,12 @@
 /* Test-only server for the real page: its files with the live content policy, the reads that it starts with, and H.264 clips. */
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {existsSync, mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {mkdtempSync, readFileSync, rmSync} from "node:fs";
 import http from "node:http";
 import {tmpdir} from "node:os";
 import {extname, join} from "node:path";
 import {setTimeout as pause} from "node:timers/promises";
-import {fileURLToPath, pathToFileURL} from "node:url";
+import {fileURLToPath} from "node:url";
 import {projectSelector} from "../routes.js";
 import {passesEdge} from "./edge.js";
 
@@ -15,8 +15,7 @@ export const project = "project-one";
 /** The policy of docs/server/web-client.md. A page that needs more than this fails here. */
 const policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; "
   + "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'; frame-ancestors 'none'; worker-src 'none'";
-const types = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".webmanifest": "application/manifest+json",
-  ".mp4": "video/mp4", ".png": "image/png"};
+const types = {".mp4": "video/mp4", ".png": "image/png"};
 
 /** Whether ffmpeg can write the clips. */
 export function encoder() {
@@ -75,17 +74,15 @@ export function row(id, files, clips, fields = {}) {
       filename: file.name, size: String(clips.get(file.name)?.length ?? 9), candidate: file.candidate ?? null, reference: file.reference ?? null})), ...fields};
 }
 
-/** The built core. One that was built before a row had a review drops it, so then the rows pass as they are. */
-async function coreFiles(packageFolder) {
-  const built = readFileSync(join(packageFolder, "checklist_web_core.js")), core = await import(pathToFileURL(join(packageFolder, "checklist_web_core.js")).href);
-  core.initSync({module: readFileSync(join(packageFolder, "checklist_web_core_bg.wasm"))});
-  const sample = {...row("a", [], new Map()), review: {frame_rate: 8, suggestion: null}};
-  const page = JSON.stringify({data: {schema_version: 1, project_id: null, parent_id: null, has_more: false, next_cursor: null, rows: [sample],
-    open_count: "1", snoozed_count: "0", answered_count: "0"}});
-  if (JSON.parse(core.decodeNeedsYou(page, JSON.stringify({allowed_projects: [project]}))).rows[0].review) return {isCurrent: true, files: new Map([["checklist_web_core.js", built]])};
-  const older = 'import start, * as built from "./built_core.js";\nexport * from "./built_core.js";\nexport default start;\n'
-    + "export function decodeNeedsYou(text) { return JSON.stringify(JSON.parse(text).data); }\nvoid built;\n";
-  return {isCurrent: false, files: new Map([["checklist_web_core.js", Buffer.from(older)], ["built_core.js", built]])};
+/** Pin the verified package before opening the test server. No request path reaches the filesystem. */
+function releaseAssets(folder, source) {
+  execFileSync("python3", ["-B", join(app, "asset_manifest.py"), "--verify", folder, "--source", source]);
+  const manifest = JSON.parse(readFileSync(join(folder, "asset-manifest.json")));
+  return new Map(manifest.files.map(({path, media_type, sha256}) => {
+    const bytes = readFileSync(join(folder, path));
+    if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new Error(`Changed web asset: ${path}`);
+    return [path, {bytes, type: media_type}];
+  }));
 }
 
 /** Like the gateway: at most 8 MiB for a range. `speed` is in bytes for each millisecond, and nothing more comes after `stall` bytes of the file. */
@@ -140,8 +137,8 @@ function ticketPage(url, state) {
  * `state.limit` how many answers may run at a time, `state.full` how many were refused for that, and `state.probes` counts reads of the projects.
  * `state.speed` and `state.stall` slow the answers down. Nothing from the byte `state.broken` on is ever sent, and `state.late` counts the requests
  * for that part. `state.isSignedOut` ends the session. */
-export async function servePage(packageFolder, clips) {
-  const core = await coreFiles(packageFolder), state = {...calm(), active: 0, isCurrent: core.isCurrent};
+export async function servePage(packageFolder, clips, source = app) {
+  const assets = releaseAssets(packageFolder, source), state = {...calm(), active: 0};
   const json = (response, body) => response.writeHead(200, {"content-type": "application/json", "cache-control": "no-store"}).end(JSON.stringify(body));
   const projects = [{id: project, selector: projectSelector(project), name: "Project one", tickets_readable: true, revision: "1"}];
   const media = (request, response, id) => {
@@ -186,10 +183,10 @@ export async function servePage(packageFolder, clips) {
     "/v1/tickets": tickets,
   };
   const asset = (response, name) => {
-    const file = core.files.get(name) ?? [app, packageFolder].map(folder => join(folder, name)).filter(existsSync).map(path => readFileSync(path))[0];
-    if (!file || name.includes("/")) return response.writeHead(404).end();
-    return response.writeHead(200, {"content-type": types[extname(name)] ?? "application/octet-stream", "cache-control": "no-store", "content-security-policy": policy,
-      "x-content-type-options": "nosniff"}).end(file);
+    const file = assets.get(name);
+    if (!file) return response.writeHead(404).end();
+    return response.writeHead(200, {"content-type": file.type, "cache-control": "no-store", "content-security-policy": policy,
+      "x-content-type-options": "nosniff"}).end(file.bytes);
   };
   const answer = (request, response) => {
     const url = new URL(request.url, "http://localhost"), path = url.pathname, original = path.startsWith(`/v1/web/projects/${projectSelector(project)}/media/`);

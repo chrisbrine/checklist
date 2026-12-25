@@ -37,46 +37,11 @@ products="$build_target/wasm32-unknown-unknown/release"
 packages="$build_target/wasm32-unknown-unknown/web-packages"
 mkdir -p "$packages"
 staging="$(mktemp -d "$packages/.incoming.XXXXXX")"
-trap 'if [[ -d "$staging" ]]; then mv "$staging" "$server/../../.trash/"; fi' EXIT
+trash="$server/../../.trash"
+if [[ "$OSTYPE" == darwin* ]]; then trash="$HOME/.Trash"; fi
+trap 'if [[ -d "$staging" ]]; then mv "$staging" "$trash/"; fi' EXIT
 "$bindgen" --target web --no-typescript --out-dir "$staging" "$products/checklist_web_core.wasm"
-runtime=()
-for file in "$app"/*.html "$app"/*.js "$app"/*.css "$app"/*.webmanifest; do
-    [[ "$file" == *.test.js ]] || runtime+=("$file")
-done
-install -m 644 "${runtime[@]}" "$staging/"
-
-package="$(python3 -B - "$staging" "$packages" <<'PY'
-import hashlib
-from pathlib import Path
-import sys
-
-staging, packages = map(Path, sys.argv[1:])
-# The exact Milestone 4 release inventory; Fleet web_release.py refuses any other file set.
-EXPECTED = {
-    "index.html", "style.css", "manifest.webmanifest", "checklist_web_core.js", "checklist_web_core_bg.wasm",
-    *(name + ".js" for name in (
-        "main", "read", "events", "app", "layout", "main-pane", "detail-pane", "cache", "loader", "routes", "live",
-        "dom", "tickets-view", "filters-view", "detail-view", "inbox-view", "agents-view", "project-view",
-        "media-view", "host", "write-view")),
-}
-
-def manifest(directory):
-    return [(file.name, hashlib.sha256(file.read_bytes()).hexdigest()) for file in sorted(directory.iterdir())]
-
-names = {file.name for file in staging.iterdir()}
-if names != EXPECTED:
-    sys.exit(f"unexpected web asset inventory: missing {sorted(EXPECTED - names)}, extra {sorted(names - EXPECTED)}")
-files = manifest(staging)
-digest = hashlib.sha256(repr(files).encode()).hexdigest()
-destination = packages / digest
-try:
-    staging.rename(destination)
-except OSError:
-    if not destination.is_dir() or manifest(destination) != files:
-        raise
-print(destination)
-PY
-)"
+package="$(python3 -B "$app/asset_manifest.py" --package "$app" "$staging" "$packages")"
 
 if [[ "$target" == web ]]; then
     echo "$package"
@@ -87,10 +52,15 @@ shell="${CHECKLIST_WEB_APP_DIR:-$repository/.local/build/macos-web-shell/WebApp}
 if [[ "$shell" != /* ]]; then
     shell="$PWD/$shell"
 fi
+if [[ -L "$shell" ]]; then
+    echo "The macOS WebApp directory cannot be a symlink: $shell" >&2
+    exit 1
+fi
 if [[ "$shell" == "$repository"/* ]] && ! git -C "$repository" check-ignore -q "$shell/index.html"; then
     echo "The macOS WebApp directory must be outside tracked git paths: $shell" >&2
     exit 1
 fi
 mkdir -p "$shell"
-rsync -rlc --delete --chmod=F644,D755 "$package/" "$shell/"
+rsync -rlc --chmod=F644,D755 "$package/" "$shell/"
+python3 -B "$app/asset_manifest.py" --verify "$shell"
 echo "$shell"

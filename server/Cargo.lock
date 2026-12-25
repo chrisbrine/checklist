@@ -2437,9 +2437,18 @@ name = "checklist-wire"
 version = "0.1.0"
 dependencies = [
  "checklist-council",
+ "checklist-wire-communication",
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "checklist-wire-communication"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ rust-version.workspace = true
 browser-media-wire = ["dep:uuid"]
 
 [dependencies]
+checklist-wire-communication = { path = "../checklist-wire-communication" }
 checklist-council = { path = "../checklist-council" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }

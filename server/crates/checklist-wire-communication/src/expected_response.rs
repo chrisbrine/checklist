@@ -79,10 +79,7 @@ pub fn apply_response_transition(
     ctx: (&str, &str, Option<&str>, &str, &str),
 ) -> &'static str {
     let (reply_id, actor_session, action, reason, now) = ctx;
-    if matches!(
-        expected["state"].as_str(),
-        Some("withdrawn" | "resolved")
-    ) {
+    if matches!(expected["state"].as_str(), Some("withdrawn" | "resolved")) {
         let kind = if action == Some("resolve") {
             ExpectedResponseState::Resolved.wire()
         } else {
@@ -158,7 +155,13 @@ fn record_handoff_answer(
     responsible_role: Option<&str>,
     (actor_session, reply_id, target_state, now): (&str, &str, &str, &str),
 ) {
-    let normalized_actor = actor_role.map(|r| if r == "registered_child" { "handler" } else { r });
+    let normalized_actor = actor_role.map(|r| {
+        if r == "registered_child" {
+            "handler"
+        } else {
+            r
+        }
+    });
     let role = normalized_actor
         .or_else(|| responsible_role.filter(|r| *r != "all_recipients"))
         .unwrap_or("handler");
@@ -272,7 +275,11 @@ fn role_slot_pending(entry: &Value, role: &str, caller_roles: &[&str]) -> bool {
         return true;
     }
     caller_roles.iter().any(|cr| {
-        let norm = if *cr == "registered_child" { "handler" } else { *cr };
+        let norm = if *cr == "registered_child" {
+            "handler"
+        } else {
+            *cr
+        };
         entry["role"] == norm
     })
 }

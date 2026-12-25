@@ -152,62 +152,6 @@ function current(cache, generation) {
   if (cache.sessionGeneration !== generation) throw new DOMException("The browser session changed", "AbortError");
 }
 
-function parseRawObject(data) {
-  if (typeof data !== "string") return null;
-  try {
-    const parsed = JSON.parse(data);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function addTicketDelta(target, id, revision) {
-  if (typeof id !== "string" || !id || id.length > 512) return;
-  const rev = typeof revision === "number" || typeof revision === "string" ? revision : null;
-  target.set(id, rev);
-}
-
-function collectTicketEntry(deltas, item) {
-  if (typeof item === "string") addTicketDelta(deltas, item, null);
-  else if (item && typeof item === "object") addTicketDelta(deltas, item.id ?? item.ticket_id, item.revision);
-}
-
-function collectSourceDeltas(deltas, source) {
-  if (Array.isArray(source.tickets)) source.tickets.forEach(item => collectTicketEntry(deltas, item));
-  if (Array.isArray(source.ticket_ids)) source.ticket_ids.forEach(id => addTicketDelta(deltas, id, null));
-  if (typeof source.ticket_id === "string") addTicketDelta(deltas, source.ticket_id, source.revision);
-  const isTicket = source.entity_kind === "task" || source.entity_kind === "ticket";
-  if (isTicket && typeof source.entity_id === "string") {
-    addTicketDelta(deltas, source.entity_id, source.revision ?? source.entity_revision);
-  }
-}
-
-/** Extract optional row-level ticket IDs/revisions from a validated SSE change frame. */
-export function extractTicketDeltas(change, rawData = null) {
-  const deltas = new Map();
-  collectSourceDeltas(deltas, change);
-  const raw = parseRawObject(rawData);
-  if (raw) collectSourceDeltas(deltas, raw);
-  return deltas;
-}
-
-function mergeNested(targetMap, sourceMap, makeEmpty, addEntry) {
-  if (!sourceMap) return;
-  for (const [project, entries] of sourceMap) {
-    const known = targetMap.get(project) ?? makeEmpty();
-    for (const item of entries) addEntry(known, item);
-    targetMap.set(project, known);
-  }
-}
-
-/** True when a decoded SSE change modifies project statuses, tags, epics, triages or project list. */
-export function facetChanged(change, deltas = null) {
-  const raw = [change.projection, ...(change.projections ?? [])];
-  if (raw.includes("taxonomy") || raw.includes("projects")) return true;
-  return !(deltas?.size) && (raw.includes("epics") || raw.includes("triages"));
-}
-
 /** Invalidate cached facets for every project affected by a batch; returns true if anything cleared. */
 export function invalidateBatchFacets(main, batch) {
   if (batch.all) { main.invalidateFacets?.(null); return true; }
@@ -237,23 +181,6 @@ export function deleteFacetEntries(cache, projectId = null) {
   cache.delete("__all__");
   for (const key of [...cache.keys()]) {
     if (key !== "__all__" && projectSelector(key) === projectId) cache.delete(key);
-  }
-}
-
-/** Merge two coalesced SSE invalidation batches without dropping scope completeness guarantees. */
-export function mergeBatch(target, source) {
-  target.all ||= source.all;
-  mergeNested(target.changes, source.changes, () => new Set(), (set, value) => set.add(value));
-  if (source.facets?.size) { target.facets ??= new Set(); for (const s of source.facets) target.facets.add(s); }
-  if (source.tickets) {
-    target.tickets ??= new Map();
-    mergeNested(target.tickets, source.tickets, () => new Map(), (map, [id, rev]) => map.set(id, rev));
-  }
-  if (!source.ticketScopeComplete) return;
-  target.ticketScopeComplete ??= new Map();
-  for (const [project, complete] of source.ticketScopeComplete) {
-    const prev = target.ticketScopeComplete.get(project);
-    target.ticketScopeComplete.set(project, prev === undefined ? complete : prev && complete);
   }
 }
 

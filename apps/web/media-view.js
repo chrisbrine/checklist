@@ -1,5 +1,6 @@
 /* Milestone 3 media: verified same-origin thumbnails, downloads, project icons and the media inspector. */
 import {blankMedia, button, el, facts, released, releaseMedia} from "./dom.js";
+import {InspectorModel} from "./inspector-model.js";
 import {mediaPaths} from "./routes.js";
 
 const inlineTypes = {
@@ -189,54 +190,6 @@ export function mediaCard(item, viewable, media) {
 export function mediaCards(items, media) {
   const viewable = items.filter(item => item.kind);
   return items.map(item => mediaCard(item, viewable, media));
-}
-
-/** Inspector state: closed, a single item, or two items side by side. Pure, so it is testable without a DOM. */
-export class InspectorModel {
-  items = [];
-  mode = "closed";
-  left = 0;
-  right = 0;
-
-  get comparable() { return this.items.length > 1; }
-  get current() { return this.items[this.left] ?? null; }
-
-  open(items, index, mode = "single") {
-    if (!Array.isArray(items) || !items.length || !items.every(item => item?.kind && item.src)) {
-      throw new Error("Only inline media can open in the inspector");
-    }
-    this.items = items;
-    this.left = Number.isInteger(index) && index >= 0 && index < items.length ? index : 0;
-    this.right = (this.left + 1) % items.length;
-    this.mode = "single";
-    if (mode === "compare") this.compare();
-  }
-
-  compare() {
-    if (this.mode !== "closed" && this.comparable) this.mode = "compare";
-  }
-
-  single() {
-    if (this.mode !== "closed") this.mode = "single";
-  }
-
-  step(delta) {
-    if (this.mode === "closed") return;
-    const count = this.items.length;
-    this.left = (((this.left + delta) % count) + count) % count;
-  }
-
-  pick(side, index) {
-    if (this.mode === "closed" || !["left", "right"].includes(side)) return;
-    if (Number.isInteger(index) && index >= 0 && index < this.items.length) this[side] = index;
-  }
-
-  close() {
-    this.items = [];
-    this.mode = "closed";
-    this.left = 0;
-    this.right = 0;
-  }
 }
 
 function fitToggle(stage) {

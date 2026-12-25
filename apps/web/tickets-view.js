@@ -1,16 +1,11 @@
 import {badge, button, disclosure, el, heading, note} from "./dom.js";
 import {scopedKey} from "./routes.js";
+import {aliases, arrange, categoryLabels, categoryOrder, displayCategory, facetOf} from "./ticket-groups.js";
 
-const rank = ["active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"];
-const aliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
+export {arrange, categoryLabels, displayCategory};
 export const virtualThreshold = 80;
 export const defaultRowHeight = 46;
 const sectionHeaderPx = 36, triageItemPx = 56, triageStatusHeadPx = 32, triageControlPx = 36, dividerPx = 24;
-export const categoryLabels = {
-  active: "Active", review: "Review", ready: "Ready", queued: "Queued", blocked: "Blocked",
-  parked: "Parked", draft: "Draft", done: "Done", canceled: "Canceled", unknown: "Other",
-};
-
 /** Compute the visible slice `[start, end)` and spacer heights for one ticket section. */
 export function virtualRange(total, offsetTop, scrollTop, viewportHeight, rowHeight = defaultRowHeight, overscan = 10) {
   if (!viewportHeight || viewportHeight <= 0 || total <= 0) return {start: 0, end: total, topPx: 0, bottomPx: 0, virtualized: false};
@@ -21,114 +16,6 @@ export function virtualRange(total, offsetTop, scrollTop, viewportHeight, rowHei
   const start = Math.max(0, Math.floor(relTop / rowHeight) - overscan);
   const end = Math.min(total, start + Math.ceil(viewportHeight / rowHeight) + overscan * 2);
   return {start, end, topPx: start * rowHeight, bottomPx: Math.max(0, total - end) * rowHeight, virtualized: true};
-}
-
-export function displayCategory(ticket) {
-  const category = aliases[ticket.status_category] ?? ticket.status_category;
-  return ticket.readiness === "draft" && category === "queued" ? "draft" : category;
-}
-
-function categoryOrder(category) {
-  const order = rank.indexOf(category);
-  return order < 0 ? 99 : order;
-}
-
-/** The facet with this project and ID; IDs alone repeat across projects in All Tickets. */
-export function facetOf(items, projectId, id) {
-  return id ? items.find(item => item.project_id === projectId && item.id === id) ?? null : null;
-}
-
-function sectionOf(ticket, group, facets) {
-  if (group === "epic") {
-    if (!ticket.epic_id) return {key: "epic:none", label: "No Epic", order: 1};
-    const epic = facetOf(facets.epics, ticket.project_id, ticket.epic_id);
-    return {key: `epic:${scopedKey(ticket.project_id, ticket.epic_id)}`, label: epic?.name ?? "Epic", order: 0};
-  }
-  if (group === "none") return {key: "all", label: "Tickets", order: 0};
-  const category = displayCategory(ticket);
-  return {key: category, label: categoryLabels[category] ?? category, order: categoryOrder(category)};
-}
-
-function groupByStatus(tickets) {
-  const groups = new Map();
-  for (const ticket of tickets) {
-    const category = displayCategory(ticket);
-    let group = groups.get(category);
-    if (!group) {
-      group = {category, label: categoryLabels[category] ?? category, order: categoryOrder(category), tickets: []};
-      groups.set(category, group);
-    }
-    group.tickets.push(ticket);
-  }
-  return [...groups.values()].sort((a, b) => a.order - b.order);
-}
-
-function ensureTriage(triages, ticket, facets) {
-  const key = scopedKey(ticket.project_id, ticket.triage_id);
-  let entry = triages.get(key);
-  if (!entry) {
-    const name = facetOf(facets.triages, ticket.project_id, ticket.triage_id)?.name ?? "Triage";
-    entry = {triage: {id: ticket.triage_id, project_id: ticket.project_id, name, partial: true}, members: [], seen: new Set()};
-    triages.set(key, entry);
-  }
-  return entry;
-}
-
-function indexTriages(units) {
-  const triages = new Map();
-  for (const unit of units) {
-    if (unit.kind !== "triage") continue;
-    const key = scopedKey(unit.triage.project_id, unit.triage.id);
-    if (!triages.has(key)) triages.set(key, {triage: unit.triage, members: [], seen: new Set()});
-    else triages.get(key).triage = unit.triage;
-  }
-  return triages;
-}
-
-function appendExtraMembers(triages, extraMembers, seenTickets) {
-  if (!extraMembers) return;
-  for (const [key, entry] of triages) {
-    for (const ticket of extraMembers.get(key)?.rows ?? []) {
-      const idKey = scopedKey(ticket.project_id, ticket.id);
-      if (entry.seen.has(idKey)) continue;
-      entry.seen.add(idKey);
-      seenTickets.add(idKey);
-      entry.members.push(ticket);
-    }
-  }
-}
-
-/**
- * Arrange accumulated units into unified top-level Triages (each shown once, matching the Mac app)
- * followed by ordinary ungrouped tickets in their status/Epic/flat sections.
- */
-export function arrange(window, group, extraMembers = null) {
-  const triages = indexTriages(window.units);
-  const sections = new Map();
-  const seenTickets = new Set();
-  for (const unit of window.units) {
-    if (unit.kind !== "ticket") continue;
-    const {ticket} = unit;
-    const idKey = scopedKey(ticket.project_id, ticket.id);
-    if (seenTickets.has(idKey)) continue;
-    seenTickets.add(idKey);
-    if (ticket.triage_id) {
-      const entry = ensureTriage(triages, ticket, window.facets);
-      entry.seen.add(idKey);
-      entry.members.push(ticket);
-      continue;
-    }
-    const meta = sectionOf(ticket, group, window.facets);
-    const section = sections.get(meta.key) ?? {...meta, entries: []};
-    sections.set(meta.key, section);
-    section.entries.push(ticket);
-  }
-  appendExtraMembers(triages, extraMembers, seenTickets);
-  return {
-    triages: [...triages.values()].map(({triage, members}) => ({triage, members, statusGroups: groupByStatus(members)})),
-    sections: [...sections.values()].sort((a, b) => a.order - b.order),
-    loadedTickets: seenTickets.size,
-  };
 }
 
 export const triageDisclosureKey = triage => `triage:${scopedKey(triage.project_id, triage.id)}`;

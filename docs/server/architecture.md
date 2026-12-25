@@ -93,7 +93,8 @@ store or routes the action to a different server.
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-delta, checklist-object-operations |
 | checklist-object-delta | CL-697/CL-704 incremental object sealing, WAL checkpoints, delta manifests, and retirement planning | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
-| checklist-wire | Portable JSON admission and browser read, media and write wire types. | checklist-council |
+| checklist-wire | Portable JSON admission, MCP catalog and recovery, evidence contracts and browser read, media and write wire types. Re-exports the communication modules for existing consumers. | checklist-council, checklist-wire-communication |
+| checklist-wire-communication | Message purposes, expected responses, inbox projections, delivery receipts and wake context. |  |
 | checklist-web-core | Portable WebAssembly decoding for scoped browser projections | checklist-domain |
 | checklist-web-gateway | CL-552 private browser sessions, route mapping and bounded gateway proxy | checklist-domain |
 | checklist-quality | Source analysis, quality policy and the baseline ratchet | checklist-quality-compiler, checklist-quality-sql |
@@ -149,7 +150,25 @@ for the HTTP `data` envelopes. The browser transport handles authorization and r
 status before passing a bounded successful response to this module.
 Run `bash apps/web/build.sh` with `wasm-bindgen-cli` 0.2.130 to prepare the static web
 assets under `server/target/wasm32-unknown-unknown/web-packages` and print the immutable
-package path. The page uses same-origin project and ticket GETs and a bounded streaming
+package path. The build writes internal `asset-manifest.json` metadata at that root.
+Its only keys are `schema_version` (1) and `files`, a strictly path-sorted list of up to
+256 records with `path`, `media_type`, `bytes` and lowercase hex `sha256`. The build and
+Fleet verify the complete inventory. The Mac scheme handler pins that list when the page
+opens and checks each requested file against it before serving the bytes. Neither client
+serves the metadata. Only regular files with flat ASCII names are admitted. The six
+required files are `index.html`, `style.css`, `manifest.webmanifest`, `main.js`,
+`checklist_web_core.js` and `checklist_web_core_bg.wasm`. Other runtime modules may use
+`.js`, `.css` or `.wasm`. Keep test scripts under `testing/` or name them `*.test.js`.
+Fleet retains the four fixed inventories for verifying releases built before this format.
+
+Run the shared page in a windowless Mac web view by setting `CHECKLIST_WEB_APP_DIR`
+to the directory printed by `bash apps/web/build.sh --target macos` and running
+`swift test --package-path apps/macos --filter ChecklistWebShellTests` on the Mac.
+The scripted native backend supplies a project and an empty ticket list. The test
+checks the rendered text and the actual pixels of the project name. Without a staged
+page the Swift-only checks skip this integration test.
+
+The page uses same-origin project and ticket GETs and a bounded streaming
 read of `/v1/events`. It coalesces invalidations during an active read, reconciles
 the visible project and ticket page before advancing its replay cursor, and keeps
 that page visible during a live refresh timeout, overload response or server error.

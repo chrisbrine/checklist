@@ -3,37 +3,24 @@ import {DetailPane} from "./detail-pane.js";
 import {releaseMedia} from "./dom.js";
 import {
   announce, clearStoredNav, focusMain, readStoredNav, renderRail, renderTabs,
-  setHeadingIcon, setMode, setPager, setStatus, TakeDeck, ui, writeStoredNav,
+  setHeadingIcon, setMode, setPager, setStatus, ui, writeStoredNav,
 } from "./layout.js";
 import {Lane, Reader, interrupted, settledFailure} from "./loader.js";
+import {listContext} from "./list-page.js";
 import {MainPane} from "./main-pane.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
 import {MediaShelf, waitingReviews} from "./project-view.js";
 import {BrowserSession, ReadRefused, readPage} from "./read.js";
 import {
   applySavedNav, defaultFilters, extractNav, isUnfilteredTickets,
-  parseNavHash, paths, scopedKey, scopedParts,
+  paths, scopedKey, scopedParts,
 } from "./routes.js";
+import {changedLocation, initialState} from "./navigation.js";
+import {TakeDeck} from "./take-deck.js";
 import {OwnerWrites} from "./write-view.js";
 
 const decoderVersion = "checklist-web-core/3";
 const probeInterval = 5000;
-
-export function initialState() {
-  return {
-    projects: [],
-    surface: "all",
-    project: null,
-    tab: "tickets",
-    filters: defaultFilters(),
-    inbox: {status: "open", project: "", text: ""},
-    selected: null,
-    expanded: new Set(),
-    sessions: new Map(),
-    icons: new Map(),
-    reviews: new Map(),
-  };
-}
 
 function quiet(promise) {
   return promise?.catch(error => { if (!interrupted(error)) throw error; });
@@ -84,14 +71,9 @@ export class App {
   persistNav() { writeStoredNav(extractNav(this.state)); }
   forgetNav() { clearStoredNav(); }
 
-  /** Respond to a browser hash change (Back/Forward or edited URL fragment). */
   syncFromHash() {
-    const parsed = parseNavHash(globalThis.window?.location?.hash ?? "");
-    if (!parsed || !this.state.projects.length) return;
-    const prev = JSON.stringify(extractNav(this.state));
-    const next = initialState();
-    applySavedNav(next, parsed, this.state.projects);
-    if (JSON.stringify(extractNav(next)) === prev) return;
+    const next = changedLocation(this.state, globalThis.window?.location?.hash ?? "");
+    if (!next) return;
     this.state.inbox = next.inbox;
     void this.go({surface: next.surface, project: next.project, tab: next.tab, filters: next.filters});
   }
@@ -240,30 +222,7 @@ export class App {
     return facets.find(facet => facet.project_id === projectId && facet.id === id)?.name ?? id;
   }
 
-  /** Callbacks and display state for list renderers. */
-  listContext() {
-    const {state} = this;
-    const unfiltered = isUnfilteredTickets(state.filters);
-    return {
-      selected: state.selected,
-      expanded: state.expanded,
-      sessions: state.sessions,
-      triageLoads: this.main.triageLoads,
-      group: state.filters.group,
-      statusFilter: state.filters.status || "all",
-      showProject: state.surface !== "project",
-      projectName: id => this.projectName(id),
-      onSelect: (row, trigger) => this.select(row, trigger),
-      onToggle: (key, open, triage) => this.toggle(key, open, triage),
-      onTriage: triage => this.filter({...state.filters, triage: scopedKey(triage.project_id, triage.id)}),
-      onLoadTriage: unfiltered ? triage => quiet(this.main.loadTriageMembers(triage)) : null,
-      onCategory: category => this.filter({...state.filters, status: category}),
-      onEpic: epic => this.go({surface: "project", project: state.project, tab: "tickets",
-        filters: {epic: scopedKey(epic.project_id, epic.id)}}),
-      onMachine: computer => quiet(this.main.roster.toggle(computer)),
-      onSession: (agent, trigger) => this.open({kind: "session", project: agent.project_id, id: agent.id, title: agent.label, row: agent}, trigger),
-    };
-  }
+  listContext() { return listContext(this, quiet); }
 
   select(row, trigger) {
     if (row.form_revision) {

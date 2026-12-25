@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {releaseMedia} from "./dom.js";
-import {InspectorModel, MediaInspector, attachmentItem, inlineKind, originalItem, typeFromName} from "./media-view.js";
+import {InspectorModel} from "./inspector-model.js";
+import {MediaInspector, attachmentItem, inlineKind, originalItem, typeFromName} from "./media-view.js";
 import {applySavedNav, canonicalSelector, describe, extractNav, mediaPaths, navToHash, parseNavHash, paths, projectSelector} from "./routes.js";
 
 const selector = projectSelector("project.one");

@@ -1,74 +1,13 @@
-import {affects, cachedAuxRead, extractTicketDeltas, facetChanged, invalidateBatchFacets, mergeBatch, rowDeltaPayload} from "./cache.js";
+import {affects, cachedAuxRead, invalidateBatchFacets, rowDeltaPayload} from "./cache.js";
 import {Backoff, changeClasses, minimumDelay, readEvents} from "./events.js";
 import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
-import {describe, normalize, projectSelector} from "./routes.js";
+import {describe, normalize} from "./routes.js";
+import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
 
-export {Backoff, affects, changeClasses, extractTicketDeltas};
+export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
 
 const projectsInfo = {project: null, classes: ["projects"], capability: "projects_read"};
-
-function emptyBatch(generation) {
-  return {cursor: null, generation, all: false, changes: new Map(), facets: new Set(), tickets: new Map(), ticketScopeComplete: new Map()};
-}
-
-/** One applied and one pending SSE frontier with coalesced invalidations. */
-export class LiveFrontier {
-  applied = null;
-  pending = null;
-  generation = 0;
-
-  /** Record a frame. `decode(data)` returns a decoded change or throws for unknown scope. */
-  receive(frame, data, decode) {
-    const batch = this.pending ?? emptyBatch(this.generation);
-    batch.cursor = frame.cursor;
-    if (frame.type === "change") mergeBatch(batch, this.#change(data, decode));
-    this.pending = batch;
-  }
-
-  #change(data, decode) {
-    const batch = emptyBatch(this.generation);
-    try {
-      const change = decode(data);
-      const selector = projectSelector(change.project_id);
-      const classes = changeClasses(change);
-      batch.changes.set(selector, classes);
-      const deltas = classes.has("tickets") || classes.has("history") ? extractTicketDeltas(change, data) : null;
-      if (deltas?.size) batch.tickets.set(selector, deltas);
-      if (deltas) batch.ticketScopeComplete.set(selector, deltas.size > 0);
-      if (facetChanged(change, deltas)) batch.facets.add(selector);
-    } catch {
-      batch.all = true;
-    }
-    return batch;
-  }
-
-  take() {
-    const batch = this.pending;
-    this.pending = null;
-    return batch;
-  }
-
-  /** Put an unfinished batch back under any newer frames without losing invalidations. */
-  restore(batch) {
-    if (batch.generation !== this.generation) return;
-    if (!this.pending) {
-      this.pending = batch;
-      return;
-    }
-    mergeBatch(this.pending, batch);
-  }
-
-  complete(batch) {
-    if (batch.generation === this.generation) this.applied = batch.cursor;
-  }
-
-  reset(cursor = null) {
-    this.applied = cursor;
-    this.pending = null;
-    this.generation += 1;
-  }
-}
 
 function projectsChanged(batch) {
   return batch.all || [...batch.changes.values()].some(classes => classes.has("projects"));

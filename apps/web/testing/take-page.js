@@ -39,7 +39,7 @@ export class TakePage {
     tab.problems.length = 0;
     await tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : ""}]});
     await tab.send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor: isPhone ? 3 : 1, mobile: isPhone});
-    const source = `if (location.protocol === "http:") { ${script}; import("/dom.js").then(({patience}) => Object.assign(patience, ${JSON.stringify(patience ?? {})})); }`;
+    const source = `if (location.protocol === "http:") { ${script}; import("/take-stage.js").then(({patience}) => Object.assign(patience, ${JSON.stringify(patience ?? {})})); }`;
     const {identifier} = await tab.send("Page.addScriptToEvaluateOnNewDocument", {source});
     await tab.send("Page.navigate", {url: `${server.origin}/#project=project-one&tab=media`});
     await tab.until("the page", () => document.querySelector(".take-card, #list .note, #list .warning"));

@@ -9,22 +9,7 @@ public struct WebBundle: Sendable {
     public static let start = URL(string: "checklist-app://localhost/")!
     static let byteLimit = 32 * 1024 * 1024
 
-    /// Exactly the Milestone 4 web release inventory that `apps/web/build.sh --target macos` stages.
-    public static let assets: [String: String] = {
-        let script = "text/javascript; charset=utf-8"
-        var assets = [
-            "index.html": "text/html; charset=utf-8",
-            "style.css": "text/css; charset=utf-8",
-            "manifest.webmanifest": "application/manifest+json; charset=utf-8",
-            "checklist_web_core.js": script,
-            "checklist_web_core_bg.wasm": "application/wasm",
-        ]
-        let modules = ["main", "read", "events", "app", "layout", "main-pane", "detail-pane", "cache", "loader", "routes", "live",
-                       "dom", "tickets-view", "filters-view", "detail-view", "inbox-view", "agents-view", "project-view",
-                       "media-view", "host", "write-view"]
-        for name in modules { assets[name + ".js"] = script }
-        return assets
-    }()
+    private let assets: [String: WebAsset]
 
     public static let contentSecurityPolicy = [
         "default-src 'self' checklist-app:", "script-src 'self' 'wasm-unsafe-eval' checklist-app:",
@@ -43,15 +28,17 @@ public struct WebBundle: Sendable {
 
     public init(root: URL) {
         self.root = root.standardizedFileURL
+        assets = WebAsset.inventory(at: self.root) ?? [:]
     }
 
-    /// The allowlisted file name for `url`, or nil for any other scheme, host, path, query or encoding.
-    public static func assetName(for url: URL) -> String? {
+    public static func isIndex(_ url: URL) -> Bool { assetName(for: url) == "index.html" }
+
+    private static func assetName(for url: URL) -> String? {
         guard isBundleOrigin(url), url.query == nil, url.fragment == nil else { return nil }
         let path = url.path(percentEncoded: true)
         if path == "/" || path.isEmpty { return "index.html" }
         let name = String(path.dropFirst())
-        guard path.first == "/", !name.contains("/"), !name.contains("%"), assets[name] != nil else { return nil }
+        guard path.first == "/", !name.contains("/"), !name.contains("%") else { return nil }
         return name
     }
 
@@ -61,13 +48,9 @@ public struct WebBundle: Sendable {
 
     /// The full response for one request, read from a regular, non-symlink file inside `root`.
     public func reply(for url: URL) -> Reply {
-        guard let name = Self.assetName(for: url), let mime = Self.assets[name] else { return refusal(404) }
-        let file = root.appendingPathComponent(name, isDirectory: false).standardizedFileURL
-        guard file.deletingLastPathComponent().path == root.path,
-              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? .max) <= Self.byteLimit,
-              let body = try? Data(contentsOf: file, options: .mappedIfSafe) else { return refusal(404) }
-        return Reply(status: 200, headers: headers(mime), body: body)
+        guard let name = Self.assetName(for: url), let asset = assets[name],
+              let body = asset.verifiedData(name, at: root) else { return refusal(404) }
+        return Reply(status: 200, headers: headers(asset.mediaType), body: body)
     }
 
     private func refusal(_ status: Int) -> Reply {

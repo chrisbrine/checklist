@@ -240,7 +240,10 @@ fn build_next_actions(message: &Value, deliveries: &[Value], reasons: &[String])
 }
 
 fn is_actionable_reason(r: &str) -> bool {
-    matches!(r, "unread" | "expects_reply" | "owner_direction" | "human_answer")
+    matches!(
+        r,
+        "unread" | "expects_reply" | "owner_direction" | "human_answer"
+    )
 }
 
 pub fn matches_filters(

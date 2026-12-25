@@ -6,7 +6,8 @@ import {announce, showDetail, showList, ui} from "./layout.js";
 import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
 import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
-import {composer, requestArgs, requestLeftInbox} from "./write-view.js";
+import {requestLeftInbox} from "./write-view.js";
+import {DetailActions} from "./detail-actions.js";
 
 const placeholder = "Select a ticket, request or agent to see its details.";
 
@@ -29,6 +30,7 @@ export class DetailPane {
 
   constructor(app) {
     this.app = app;
+    this.actions = new DetailActions(this, () => this.#repaint());
   }
 
   abort() {
@@ -161,7 +163,7 @@ export class DetailPane {
       media: this.app.media(this.view.project),
       onSection: id => this.toggleSection(id),
       onMore: id => this.loadSection(id, true),
-      composer: () => this.#noteComposer(),
+      composer: () => this.actions.noteComposer(),
     });
   }
 
@@ -206,7 +208,7 @@ export class DetailPane {
     const result = await this.app.reader.json(paths.request(project, id), "decodeRequestDetail", {project_id: project, parent_id: id}, signal);
     this.request = result.data.item;
     this.missing = null;
-    return requestDetail(this.request, this.#requestContext());
+    return requestDetail(this.request, this.actions.requestContext());
   }
 
   /** Record a request detail that answers 404 as settled; true when `error` is that refusal. */
@@ -218,8 +220,7 @@ export class DetailPane {
   }
 
   #missingNodes() {
-    const writes = this.app.writes;
-    const ctx = {writes, render: () => this.#repaint(), retry: formKey => this.#commit(formKey, render => writes.retry(formKey, render))};
+    const ctx = this.actions.formContext();
     return [note(this.missing, "warning"), ...missingRequestNotices(this.view.project, this.view.id, ctx)];
   }
 
@@ -227,62 +228,9 @@ export class DetailPane {
   #repaint() {
     const kind = this.view?.kind;
     if (kind === "ticket" && this.data) this.#render(this.#ticketNodes(), "passive");
-    if (kind === "request" && this.request) this.#render(requestDetail(this.request, this.#requestContext()), "passive");
+    if (kind === "request" && this.request) this.#render(requestDetail(this.request, this.actions.requestContext()), "passive");
     else if (kind === "request" && this.missing) this.#render(this.#missingNodes(), "passive");
     if (kind === "session") this.#render(this.#sessionNodes(), "passive");
-  }
-
-  /** Submit one owner command for the open selection, announce its outcome and re-read what it changed. */
-  #write(key, method, args) {
-    return this.#commit(key, render => this.app.writes.submit(key, method, this.view.project, args, render));
-  }
-
-  /** Run `send(render)` for form `key`, announce its outcome and re-read what a confirmed write changed. */
-  async #commit(key, send) {
-    const view = this.view;
-    const writes = this.app.writes;
-    const receipt = await send(() => { if (this.view === view) this.#repaint(); });
-    const message = writes.form(key).message;
-    if (message) this.app.notify(message);
-    if (receipt && this.view === view) {
-      const left = requestLeftInbox(this.app, view, receipt.result?.state, Boolean(receipt.result?.owner_snoozed));
-      if (left) this.close();
-      const reads = [left ? null : this.load("passive"), view.kind === "request" ? this.app.main.load("passive") : null];
-      await Promise.allSettled(reads.filter(Boolean));
-    }
-    return receipt;
-  }
-
-  #requestContext() {
-    const summary = this.request.summary;
-    const key = `request:${summary.project_id}:${summary.id}`;
-    return {
-      projectName: id => this.app.projectName(id),
-      writes: this.app.writes,
-      can: action => this.app.writes.allowed(summary.project_id, action),
-      render: () => this.#repaint(),
-      retry: formKey => this.#commit(formKey, render => this.app.writes.retry(formKey, render)),
-      answer: args => this.#write(`${key}:answer`, "human_request_answer", args),
-      snooze: snoozed => this.#write(`${key}:manage`, "human_request_snooze", requestArgs(summary, {snoozed})),
-      cancel: reason => this.#write(`${key}:manage`, "human_request_cancel", requestArgs(summary, reason ? {reason} : {})),
-    };
-  }
-
-  #noteComposer() {
-    const {project, id} = this.view;
-    if (!this.app.writes.allowed(project, "message_send")) return null;
-    const key = `note:${scopedKey(project, id)}`;
-    return composer({key, label: "Owner note", action: "Post note", writes: this.app.writes, render: () => this.#repaint(),
-      send: body => this.#write(key, "message_send", {task_id: id, body})});
-  }
-
-  #messageComposer() {
-    const {project, id} = this.view;
-    if (!this.app.writes.allowed(project, "message_send")) return null;
-    const key = `message:${scopedKey(project, id)}`;
-    return composer({key, label: "Message to this agent", action: "Send message", writes: this.app.writes,
-      render: () => this.#repaint(),
-      send: body => this.#write(key, "message_send", {recipient: {kind: "session", session_id: id}, body})});
   }
 
   async #session(signal) {
@@ -297,7 +245,7 @@ export class DetailPane {
     return receivedView(this.view.row, this.received ?? emptyPage(), {
       projectName: id => this.app.projectName(id),
       message: this.message,
-      composer: this.#messageComposer(),
+      composer: this.actions.messageComposer(),
       onMessage: row => this.openMessage(row),
       onCloseMessage: () => this.closeMessage(),
       onMore: () => this.moreReceived(),
