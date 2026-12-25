@@ -74,12 +74,10 @@ async fn an_oversized_call_names_its_arguments() {
 #[tokio::test]
 async fn a_round_that_takes_no_files_names_round_id() {
     for (state, ticket) in [("published", json!(null)), ("draft", json!(7))] {
-        let script = |_: &str| {
-            let round = json!({"id":"round","project_id":"project","state":state,"task_id":ticket});
-            vec![MockReply::Json("200 OK", json!({"data":round}))]
-        };
+        let round = json!({"id":"round","project_id":"project","state":state,"task_id":ticket});
+        let read = MockReply::Json("200 OK", json!({"data":round}));
         let request = call("media_intake_preview", media(json!([{"path":"a.wav"}])));
-        assert_field(&send_one(request, script).await.0, "round_id");
+        assert_field(&send_one(request, |_| vec![read]).await.0, "round_id");
     }
 }
 

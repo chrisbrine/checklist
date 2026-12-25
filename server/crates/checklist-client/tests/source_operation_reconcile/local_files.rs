@@ -122,15 +122,18 @@ async fn an_internal_id_attaches_without_a_ticket_read() {
 
 #[tokio::test]
 async fn a_claim_folder_of_another_ticket_refuses_before_any_upload() {
-    for given in ["T-8", OTHER] {
-        for arguments in [by_selector(given), by_path(given)] {
-            let script = |_: &str| vec![ticket(OTHER, "T-8")];
-            let (data, requests) = send_one(call("attachment_add", arguments), script).await;
-            assert_field(&data, "task_id");
-            let expected = data["error"]["details"]["expected"].as_str().unwrap();
-            assert!(expected.contains(TICKET), "{expected}");
-            assert_eq!(requests.len(), 1, "only the ticket read may be sent");
-        }
+    let other_ticket = |_: &str| vec![ticket(OTHER, "T-8")];
+    for arguments in [
+        by_selector("T-8"),
+        by_path("T-8"),
+        by_selector(OTHER),
+        by_path(OTHER),
+    ] {
+        let (data, requests) = send_one(call("attachment_add", arguments), other_ticket).await;
+        assert_field(&data, "task_id");
+        let expected = data["error"]["details"]["expected"].as_str().unwrap();
+        assert!(expected.contains(TICKET), "{expected}");
+        assert_eq!(requests.len(), 1, "only the ticket read may be sent");
     }
     let unknown = |_: &str| vec![MockReply::Json("404 Not Found", json!({}))];
     let (data, _) = send_one(call("attachment_add", by_path("T-9")), unknown).await;
