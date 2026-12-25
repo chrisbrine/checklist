@@ -16,6 +16,7 @@ WEB_TESTS = (
     "write.test.js",
     "request-pane.test.js",
     "edge.test.js",
+    "places.test.js",
     "takes.test.js",
     "takes-browser.test.js",
     "takes-loading.test.js",

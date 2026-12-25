@@ -88,10 +88,10 @@ export const settledFailure = error => error instanceof Unavailable;
 
 const refusedList = "The server refused this list, so this page cannot show what waits. Try Refresh, or look in the Mac app.";
 
-/** Plain-language status for a failed read. A list is no item that went away, and an empty page would say that nothing waits. */
-export function failureText(error, isList = false) {
+/** Plain-language status for a failed read. `isShown` says whether the page still shows earlier data. A list is no item that went away, and an empty page would say that nothing waits. */
+export function failureText(error, isList = false, isShown = true) {
   if (error instanceof Unavailable) return error.message;
-  if (error instanceof TemporaryReadFailure) return "Checklist is temporarily unavailable. Showing earlier data; retrying.";
+  if (error instanceof TemporaryReadFailure) return `Checklist is temporarily unavailable. ${isShown ? "Showing earlier data; retrying." : "Retrying…"}`;
   if (error instanceof ReadRefused && error.status === 404) return isList ? refusedList : "This item is no longer available.";
   if (error instanceof ReadRefused && error.code) return `Checklist could not load this view (${error.code}).`;
   return "Checklist could not load this view. Try Refresh.";

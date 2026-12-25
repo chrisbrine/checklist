@@ -49,8 +49,7 @@ export class MainPane {
     this.loadingMore = false; this.autoFills = 0; this.triageLoads = new Map();
   }
   #facetCache = new Map();
-  #raf = null;
-  #scrollRaf = null;
+  #raf = null; #scrollRaf = null;
   #lastVirtualBand = null;
   /** The place whose content the list shows. While another one loads, the list still has the old one. */
   #listed = null;
@@ -126,6 +125,8 @@ export class MainPane {
     const current = this.#currentSpec();
     ui.mainHeading.textContent = current.title;
     renderTabs(this.app.state, nav => this.app.go(nav));
+    // The list still shows the place before. Its pages are no start for a background read, a live change or more rows of this one.
+    if (this.#listed && this.#listed !== placeOf(this.app.state)) this.page = this.next = null;
     if (mode !== "passive") this.#resetBeforeLoad();
     const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
       || this.app.state.projects.find(p => p.id === this.app.state.project)?.tickets_readable;
@@ -252,7 +253,7 @@ export class MainPane {
     if (isPassive && this.#listed === place) { setStatus(failureText(error, true), true); throw error; }
     this.clear(place);
     if (this.app.state.surface === "project" && this.app.state.tab === "media") this.app.countReviews(null);
-    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true), "warning"));
+    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true, false), "warning"));
     setPager({hasMore: false}); setStatus("");
     if (mode === "enter") ui.mainHeading.focus();
     if (isPassive) throw error;
