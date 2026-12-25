@@ -27,6 +27,7 @@ use checklist_client_transport::{
     transfer_commit::{self, finalize_replay_reply, finalize_write_reply},
 };
 use checklist_domain::error_recovery::decorate_client_reply;
+use checklist_client_session::open_command::{leaves_command_open, no_replay_settles};
 use http::post;
 pub use request_limits::{
     MAX_MCP_REQUEST_BYTES, MCP_JSON_NODE_BYTES, MESSAGE_MCP_REQUEST_BYTES,
@@ -172,15 +173,11 @@ impl Mcp {
         } else {
             reply
         };
+        let ended = reply.as_ref().is_ok_and(no_replay_settles);
         let reply = finalize_write_reply(reply, command, lost || replay);
-        let keep = matches!(&reply, Err(Error::Unknown(_)))
-            || reply.as_ref().is_ok_and(|v| {
-                matches!(
-                    v["result"]["structuredContent"]["command_outcome"].as_str(),
-                    Some("accepted" | "unknown")
-                )
-            });
-        if !keep {
+        let open = matches!(&reply, Err(Error::Unknown(_)))
+            || reply.as_ref().is_ok_and(leaves_command_open);
+        if ended || !open {
             self.pending.remove(&command);
         }
         reply

@@ -4,6 +4,7 @@
 
 pub mod broker_catalog;
 pub mod events;
+pub mod open_command;
 mod projection;
 pub mod shim_protocol;
 

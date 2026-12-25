@@ -4,6 +4,7 @@
 mod driver;
 mod edge_cases;
 mod harness;
+mod interrupted;
 mod local_files;
 mod refresh_before_capture;
 
