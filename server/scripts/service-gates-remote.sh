@@ -409,6 +409,7 @@ test_elapsed=
 # wait ends as soon as the containers or the network are gone (CL-887).
 cleanup_wait=60
 cleanup_issues=()
+slot_cleanup_unverified=false
 pg_storage=none
 pg_durability=none
 creating=
@@ -694,7 +695,9 @@ PY
 }
 release_worker_lock() {
     [[ -n ${work:-} && -f $work/worker.lock ]] || return 0
-    mv -T -- "$work/worker.lock" "$root/.Trash/$run/worker.lock"
+    [[ ! -L $root/.Trash && ! -L $root/.Trash/$run ]] &&
+        mkdir -p "$root/.Trash/$run" &&
+        mv -T -- "$work/worker.lock" "$root/.Trash/$run/worker.lock"
 }
 retire_batch_files() {
     # Builders can leave partial Cargo output even before publishing ready.
@@ -743,6 +746,7 @@ note_left_files() {
     for path in "${pgdata:-}" "${pg_tools:-}"; do
         if [[ -n $path && -d $path ]]; then cleanup_issues+=("data $path"); fi
     done
+    if [[ -n ${work:-} && -d $work-s5 ]]; then cleanup_issues+=("S5 scratch $work-s5"); fi
 }
 # Add how the cleanup ended to the report that the summary reads.
 report_cleanup() {
@@ -765,7 +769,7 @@ PY
 }
 # Say how the tests and the cleanup ended, each for itself. A cleanup that is not confirmed never ends with 0.
 finish_worker() {
-    local status=$1 cleanup_s=$2 tests issue
+    local status=$1 cleanup_s=$2 tests issue note
     # The launcher reads 75 as a busy slot and would start the group again.
     if (( status == 75 )); then status=1; fi
     tests="ended with exit $status"
@@ -775,7 +779,11 @@ finish_worker() {
         release_worker_lock || echo "Could not retire the lock of $name." >&2
         echo "Result of $name: tests $tests, cleanup ok (${cleanup_s}s)."
     else
-        echo "Result of $name: tests $tests, cleanup NOT CONFIRMED (${cleanup_s}s). Left behind, the next gate run tries again:"
+        note="Left behind:"
+        if [[ ${role:-single} != audit && -n ${work:-} && -f $work/worker.lock ]]; then
+            note="Left behind, the next gate run tries again:"
+        fi
+        echo "Result of $name: tests $tests, cleanup NOT CONFIRMED (${cleanup_s}s). $note"
         for issue in "${cleanup_issues[@]}"; do echo "  - $issue"; done
         if (( status == 0 )); then status=1; fi
     fi
@@ -842,11 +850,25 @@ hold_worker_lock() {
     flock -n 7 && mv -T -- "$work/worker.lock.new" "$work/worker.lock"
 }
 
+valid_left_pgdata() {
+    local path=$1 base dir= part
+    local -a parts
+    [[ $path == /*/runs/"$run"/pgdata && $path != */../* && $path != */./* && $path != *//* ]] || return 1
+    [[ -d $path && ! -L $path ]] || return 1
+    base=${path%/runs/"$run"/pgdata}
+    [[ ! -L $base/.Trash && ! -L $base/.Trash/$run ]] || return 1
+    IFS=/ read -r -a parts <<< "${path#/}"
+    for part in "${parts[@]}"; do
+        dir+=/$part
+        [[ ! -L $dir ]] || return 1
+    done
+}
+
 # Finish the cleanup of one ended run. Its lock is ours, so its worker is gone.
 finish_left_cleanup() {
     run=$1 work=$root/runs/$1 name=checklist-gates-$1 pg_tools=$root/runs/$1/pg19 pgdata='' pgdata_bulk='' cleanup_issues=()
-    read -r pgdata < "$work/worker.lock" || true
-    if [[ $pgdata == /*/runs/"$run"/pgdata ]]; then
+    IFS= read -r pgdata < "$work/worker.lock" || true
+    if valid_left_pgdata "$pgdata"; then
         if [[ $pgdata != "$work/pgdata" ]]; then pgdata_bulk=${pgdata%/runs/"$run"/pgdata}; fi
     else
         pgdata=
@@ -863,21 +885,37 @@ finish_left_cleanup() {
 }
 
 finish_left_cleanups() {
-    local lock other status
+    local lock other status deadline=$((SECONDS + 60))
     local id_pattern='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-(s5|[1-9][0-9]*)(-retry)?)?$'
     for lock in "$root"/runs/*/worker.lock; do
         other=${lock%/worker.lock}
         [[ -f $lock && ! -L $lock && ! -L $other ]] || continue
         other=${other##*/}
         [[ $other != "$run" && $other =~ $id_pattern ]] || continue
+        if (( SECONDS >= deadline )); then
+            echo "Stopped leftover cleanup scan after 60s; remaining runs wait for the next gate run." >&2
+            break
+        fi
         status=0
-        (flock -n -E 75 8 || exit; finish_left_cleanup "$other") 8<"$lock" || status=$?
-        if (( status != 0 && status != 75 )); then
-            # Docker is slow or something is in use. The next run tries again.
+        (
+            opened=false
+            rc=0
+            {
+                exec 2>&9 9>&-
+                opened=true
+                flock -n -E 75 8 || exit
+                [[ -f $lock && ! -L $lock && $lock -ef /dev/fd/8 ]] || exit 76
+                finish_left_cleanup "$other"
+            } 8<"$lock" || rc=$?
+            if ! $opened && [[ ! -e $lock && ! -L $lock ]]; then exit 76; fi
+            exit "$rc"
+        ) 9>&2 2>/dev/null || status=$?
+        if (( status != 0 && status != 75 && status != 76 )); then
+            # Docker is slow or something is in use. Continue so later runs are not starved.
             echo "Could not finish the cleanup of the ended gate run $other." >&2
-            return 0
         fi
     done
+    return 0
 }
 
 trap cleanup EXIT
@@ -1054,6 +1092,7 @@ reserve_slot() {
     echo "Could not reserve the bridge for service gate slot $slot." >&2
     if ! { until_ready 10 containers_removed && until_ready 10 network_removed; }; then
         echo "Could not verify network cleanup after allocation failed for $name." >&2
+        slot_cleanup_unverified=true
     fi
     creating=
     return 1
@@ -1186,6 +1225,9 @@ lease_started=$SECONDS
 acquire_slot || {
     status=$?
     trap - EXIT
+    if ! $slot_cleanup_unverified; then
+        release_worker_lock || echo "Could not retire the lock of $name." >&2
+    fi
     exit "$status"
 }
 echo "Service gate slot $slot acquired after $((SECONDS - lease_started))s (run $run)."

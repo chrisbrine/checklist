@@ -14,7 +14,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import service_gates_plan as plan
 from service_gates_trash import make_fixture_dir
-from test_service_gates import LIFECYCLE, LOCAL
+from test_service_gates import LIFECYCLE, LOCAL, REMOTE
+
+ACQUISITION = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index("\n# Preserve unchanged source")]
 
 RUN = "11111111-1111-4111-8111-111111111111-2"
 NAME = f"checklist-gates-{RUN}"
@@ -64,7 +66,7 @@ class SlowCleanupTests(unittest.TestCase):
     def shell(self, command, *, containers=0, network=0, docker=True):
         if docker:
             (self.root / "has-docker").touch()
-        else:
+        elif (self.root / "has-docker").exists():
             (self.root / "has-docker").rename(self.root / "no-docker")
         return subprocess.run(
             ["bash", "-c", f"{SLOW_DOCKER}\n{LIFECYCLE}\n{command}", "--", str(self.root), RUN, str(containers), str(network)],
@@ -155,6 +157,16 @@ class SlowCleanupTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, ""))
         self.assertTrue((self.data / "rows").is_file() and lock.is_file())
 
+    def seed_leftover(self, run_id):
+        work = self.root / "runs" / run_id
+        data = self.root / "bulk/runs" / run_id / "pgdata"
+        (work / "pg19").mkdir(parents=True)
+        data.mkdir(parents=True)
+        (data / "rows").write_text("rows")
+        lock = work / "worker.lock"
+        lock.write_text(f"{data}\n")
+        return work, data, lock
+
     def test_a_noted_path_outside_the_run_is_never_moved(self):
         (self.root / "has-docker").touch()
         other = self.root / "bulk/runs/33333333-3333-4333-8333-333333333333-1/pgdata"
@@ -163,6 +175,150 @@ class SlowCleanupTests(unittest.TestCase):
         result = self.shell("run=22222222-2222-4222-8222-222222222222-1\nfinish_left_cleanups\ntrap - EXIT", docker=False)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertTrue(other.is_dir() and self.data.is_dir(), result.stdout)
+
+    def test_a_stuck_leftover_run_does_not_starve_later_runs(self):
+        stuck = "00000000-0000-4000-8000-000000000000-1"
+        clean = "ffffffff-ffff-4fff-8fff-ffffffffffff-1"
+        _, stuck_data, stuck_lock = self.seed_leftover(stuck)
+        _, clean_data, clean_lock = self.seed_leftover(clean)
+        script = (
+            f'timeout() {{ while [[ $1 != docker ]]; do shift; done; shift; '
+            f'case "$1 $2" in "ps -aq") if [[ $* == *checklist-gates-{stuck}* ]]; then echo stuck-id; fi ;; '
+            f'"stop -t"|"container rm"|"network ls"|"compose -p") return 0 ;; esac; }}\n'
+            "run=22222222-2222-4222-8222-222222222222-1\nfinish_left_cleanups\ntrap - EXIT"
+        )
+        result = self.shell(script)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"Could not finish the cleanup of the ended gate run {stuck}.", result.stdout)
+        self.assertIn(f"Finished the cleanup of the ended gate run {clean}.", result.stdout)
+        self.assertTrue((stuck_data / "rows").is_file() and stuck_lock.is_file(), result.stdout)
+        self.assertFalse(clean_data.exists() or clean_lock.exists(), result.stdout)
+        self.assertEqual((self.root / "bulk/.Trash" / clean / "pgdata/rows").read_text(), "rows")
+        self.assertTrue((self.root / ".Trash" / clean / "worker.lock").is_file())
+
+    def test_leftover_cleanup_scan_stops_at_wall_time_budget(self):
+        ids = [f"00000000-0000-4000-8000-00000000000{i}-1" for i in range(1, 6)]
+        for run_id in ids:
+            self.seed_leftover(run_id)
+        clock = self.root / "clock"
+        clock.write_text("0\n")
+        script = (
+            f'sleep() {{ local t; read -r t < {quote(str(clock))}; t=$((t + ${{1%.*}})); '
+            f'printf "%s\\n" "$t" > {quote(str(clock))}; SECONDS=$t; }}\n'
+            f'set -T\ntrap \'read -r SECONDS < {quote(str(clock))}\' DEBUG\n'
+            'timeout() { while [[ $1 != docker ]]; do shift; done; shift; '
+            'if [[ $1 == ps && $2 == -aq ]]; then echo stuck-id; fi; }\n'
+            "run=22222222-2222-4222-8222-222222222222-1\nfinish_left_cleanups\ntrap - EXIT"
+        )
+        result = self.shell(script)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout.count("Could not finish the cleanup of the ended gate run "), 4, result.stdout)
+        self.assertIn("Stopped leftover cleanup scan after 60s", result.stdout)
+
+    def test_vanished_or_retired_lock_is_skipped_without_blocking_later_runs(self):
+        vanishing = "00000000-0000-4000-8000-000000000000-1"
+        later_run = "ffffffff-ffff-4fff-8fff-ffffffffffff-1"
+        for mode in ("before-open", "after-open"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                _, v_data, v_lock = self.seed_leftover(vanishing)
+                _, l_data, l_lock = self.seed_leftover(later_run)
+                (self.root / ".Trash" / vanishing).mkdir(parents=True)
+                dest = self.root / ".Trash" / vanishing / "worker.lock"
+                if mode == "before-open":
+                    hook = (
+                        f'set -T\ntrap \'if [[ ${{lock:-}} == {quote(str(v_lock))} && -f $lock '
+                        f'&& $BASH_COMMAND == "status=0" ]]; then '
+                        f'mv -T -- "$lock" {quote(str(dest))}; fi\' DEBUG\n'
+                    )
+                else:
+                    hook = (
+                        f'flock() {{ if [[ ${{other:-}} == {vanishing} && -f {quote(str(v_lock))} ]]; then '
+                        f'mv -T -- {quote(str(v_lock))} {quote(str(dest))}; fi; command flock "$@"; }}\n'
+                    )
+                script = f"{hook}run=22222222-2222-4222-8222-222222222222-1\nfinish_left_cleanups\ntrap - EXIT"
+                result = self.shell(script, docker=False)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("Could not finish the cleanup", result.stdout)
+                self.assertNotIn("No such file or directory", result.stdout)
+                self.assertNotIn(f"Finished the cleanup of the ended gate run {vanishing}", result.stdout)
+                self.assertIn(f"Finished the cleanup of the ended gate run {later_run}.", result.stdout)
+                self.assertTrue((v_data / "rows").is_file(), result.stdout)
+                self.assertFalse(l_data.exists() or l_lock.exists(), result.stdout)
+
+    def test_early_exit_retires_worker_lock_before_source_sync(self):
+        early_run = "44444444-4444-4444-8444-444444444444-1"
+        early_work = self.root / "runs" / early_run
+        early_work.mkdir(parents=True)
+        cmd = f"run={early_run} work={quote(str(early_work))} name=checklist-gates-{early_run}\nhold_worker_lock\nexit 143"
+        result = self.shell(cmd, docker=False)
+        self.assertEqual(result.returncode, 143, result.stdout)
+        self.assertNotIn("Could not retire the lock", result.stdout)
+        self.assertFalse((early_work / "worker.lock").exists(), result.stdout)
+        self.assertTrue((self.root / ".Trash" / early_run / "worker.lock").is_file(), result.stdout)
+
+    def test_busy_slot_exit_75_retires_unused_worker_lock(self):
+        busy_run = "55555555-5555-4555-8555-555555555555-2"
+        busy_work = self.root / "runs" / busy_run
+        busy_work.mkdir(parents=True)
+        lease = self.root / "lease"
+        lease.touch()
+        stub = (
+            f"set -euo pipefail\nroot={quote(str(self.root))} run={busy_run} shared={quote(str(self.root / 'runs/parent'))}\n"
+            f"work={quote(str(busy_work))} role=test slots=1 lease_wait=0 slot=0\n"
+            f"name=checklist-gates-{busy_run} network=$name-net\n"
+            "retire_stopped_containers() { :; }\nfinish_left_cleanups() { :; }\n"
+        )
+        with lease.open() as held:
+            subprocess.run(["flock", "-n", str(held.fileno())], pass_fds=(held.fileno(),), check=True)
+            result = subprocess.run(
+                ["bash", "-c", f"{stub}{ACQUISITION}"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15, check=False,
+            )
+        self.assertEqual(result.returncode, 75, result.stdout)
+        self.assertFalse((busy_work / "worker.lock").exists(), result.stdout)
+        self.assertTrue((self.root / ".Trash" / busy_run / "worker.lock").is_file(), result.stdout)
+
+    def test_traversal_and_symlink_pgdata_paths_are_never_moved(self):
+        for case in ("dotdot", "symlink-leaf", "symlink-ancestor"):
+            with self.subTest(case=case):
+                self.setUp()
+                victim = self.root / "victim/runs" / RUN / "pgdata"
+                victim.mkdir(parents=True)
+                (victim / "keep").write_text("keep")
+                if case == "dotdot":
+                    noted = f"{self.root}/bulk/../victim/runs/{RUN}/pgdata"
+                elif case == "symlink-leaf":
+                    link = self.root / "bulk2/runs" / RUN / "pgdata"
+                    link.parent.mkdir(parents=True)
+                    link.symlink_to(victim)
+                    noted = str(link)
+                else:
+                    alias = self.root / "alias"
+                    alias.symlink_to(self.root / "victim")
+                    noted = f"{alias}/runs/{RUN}/pgdata"
+                (self.work / "worker.lock").write_text(f"{noted}\n")
+                result = self.shell("run=22222222-2222-4222-8222-222222222222-1\nfinish_left_cleanups\ntrap - EXIT", docker=False)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertTrue((victim / "keep").is_file(), result.stdout)
+                if case == "symlink-leaf":
+                    self.assertTrue(link.is_symlink(), result.stdout)
+
+    def test_left_s5_scratch_is_named_and_audit_does_not_promise_retry(self):
+        with self.subTest(case="s5-scratch"):
+            s5_dir = self.root / "runs" / f"{RUN}-s5"
+            s5_dir.mkdir()
+            result = self.worker(0, containers=NEVER, network=NEVER)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(f"  - S5 scratch {s5_dir}\n", result.stdout)
+            self.assertIn("Left behind, the next gate run tries again:", result.stdout)
+        with self.subTest(case="audit-role"):
+            self.setUp()
+            audit = self.shell("role=audit\nexit 0", containers=NEVER, network=NEVER)
+            self.assertEqual(audit.returncode, 1, audit.stdout)
+            self.assertIn("cleanup NOT CONFIRMED (", audit.stdout)
+            self.assertIn("Left behind:\n", audit.stdout)
+            self.assertNotIn("the next gate run tries again", audit.stdout)
 
 
 class CleanupSummaryTests(unittest.TestCase):
@@ -199,19 +355,41 @@ class CleanupSummaryTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("result: tests ok, cleanup not reported", text)
 
-    def test_the_launcher_does_not_end_with_0_when_a_report_says_otherwise(self):
+    def launch(self, worker, *gates):
         dispatcher = LOCAL[LOCAL.index("\ngate_groups() {"):LOCAL.index('\nif [[ ${1:-} == --help')].replace('[[ ! -f $ready ]]', 'false')
-        worker = (
-            'mkdir -p "$3/group-reports"\nstate=ok; if [[ $2 == *-2 ]]; then state="not confirmed"; fi\n'
-            'printf \'{"run":"%s","status":0,"cleanup":"%s"}\' "$2" "$state" > "$3/group-reports/$2.json"\n')
         root = make_fixture_dir(self, "gate-launch-")
         (root / "runs/fixture").mkdir(parents=True)
         planner = Path(plan.__file__).read_text()
-        result = subprocess.run(
+        return subprocess.run(
             ["bash", "-c", f"set -euo pipefail\nexport CHECKLIST_GATE_PLANNER={quote(planner)}\n{dispatcher}\nrun_gate_groups \"$@\"",
-             "--", str(root), "fixture", worker, "activity", "s3_backend"], capture_output=True, text=True, timeout=20, check=False)
+             "--", str(root), "fixture", worker, *gates], capture_output=True, text=True, timeout=20, check=False)
+
+    def test_the_launcher_does_not_end_with_0_when_a_report_says_otherwise(self):
+        worker = (
+            'mkdir -p "$3/group-reports"\nstate=ok; if [[ $2 == *-2 ]]; then state="not confirmed"; fi\n'
+            'printf \'{"run":"%s","status":0,"cleanup":"%s"}\' "$2" "$state" > "$3/group-reports/$2.json"\n')
+        result = self.launch(worker, "activity", "s3_backend")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("cleanup: NOT CONFIRMED in fixture-2", result.stdout)
+
+    def test_isolated_s5_test_failure_keeps_its_exit_code(self):
+        for code in (101, 124):
+            with self.subTest(code=code):
+                worker = (
+                    'mkdir -p "$3/group-reports"\n'
+                    f'code=0; if [[ $2 == *-s5* ]]; then code={code}; fi\n'
+                    'printf \'{"run":"%s","status":%d,"cleanup":"ok"}\' "$2" "$code" > "$3/group-reports/$2.json"\n'
+                    'exit "$code"\n')
+                result = self.launch(worker, "scenarios")
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn("tests: FAILED in fixture-s5", result.stdout)
+        worker = (
+            'mkdir -p "$3/group-reports"\n'
+            'state=ok; if [[ $2 == *-s5* ]]; then state="not confirmed"; fi\n'
+            'printf \'{"run":"%s","status":0,"cleanup":"%s"}\' "$2" "$state" > "$3/group-reports/$2.json"\n')
+        result = self.launch(worker, "scenarios")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cleanup: NOT CONFIRMED in fixture-s5", result.stdout)
 
 
 if __name__ == "__main__":

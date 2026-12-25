@@ -411,10 +411,10 @@ run_gate_groups() {
             s5_status=0
             run_isolated_s5 -retry || s5_status=$?
         fi
+        if (( status == 0 )); then status=$s5_status; fi
     fi
     print_group_summary || { if (( status == 0 )); then status=1; fi; }
-    if (( status != 0 )); then return "$status"; fi
-    return "$s5_status"
+    return "$status"
 }
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
