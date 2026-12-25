@@ -6,7 +6,7 @@ use super::{
     Admission, Fault, Record, array, capture, child, exact_revision, files, get, media, page,
     parts, rule, stored, write_round,
 };
-use checklist_domain::media_intake::MAX_PAGE;
+use checklist_domain::media_intake::{MAX_PAGE, Method};
 use checklist_store_media_authoring::rounds::{ReadySet, ReadySetHash};
 use ring::digest;
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ pub(super) async fn apply(
     auth: &Admission,
     key: &ring::aead::LessSafeKey,
 ) -> Result<Value, Fault> {
-    let (round, _) = write_round(db, project, &args["round_id"], auth, true).await?;
+    let (round, _) = write_round(db, project, &args["round_id"], auth, Method::Publish).await?;
     exact_revision(args, &round)?;
     let (observed, ready) = compact_round(db, &round, auth).await?;
     if args["observed_context_token"] != observed["observed_context_token"] {

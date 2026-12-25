@@ -1,5 +1,5 @@
 use super::{
-    CLOSED, DECISION, Fault, array, exact_revision, get, item, media, round, round_state, rule,
+    DECISION, Fault, Method, array, exact_revision, get, item, media, round, round_state, rule,
     string,
 };
 use checklist_store_core::Error;
@@ -105,7 +105,7 @@ pub async fn send(
     events: &mut Vec<EventDraft>,
 ) -> Result<Value, Fault> {
     let mut round = round(db, project, args).await?;
-    round_state(&round, CLOSED, &["draft", "open"])?;
+    round_state(&round, Method::RoundSendResult)?;
     exact_revision(args, &round)?;
     let fallback = round.body["task_id"].as_str();
     let Start {

@@ -1,6 +1,6 @@
 use super::{
-    Admission, CLOSED, DECISION, Fault, LINK, Method, Record, actor, exact_revision, get, item,
-    media, new_record, observe, observed_manifest, round, round_state, rule, string,
+    Admission, DECISION, Fault, LINK, Method, Record, actor, exact_revision, get, item, media,
+    new_record, observe, observed_manifest, round, round_state, rule, string,
 };
 use checklist_domain::media_decisions::{entity, text};
 use checklist_store_events::EventDraft;
@@ -137,7 +137,7 @@ pub(super) async fn preview(
     auth: &Admission,
 ) -> Result<Value, Fault> {
     let round = round(db, project, args).await?;
-    round_state(&round, CLOSED, &["open"])?;
+    round_state(&round, Method::ReworkPreview)?;
     let manifest = get(db, project, media::MANIFEST, &round.body["manifest_id"]).await?;
     let epic = epic(db, project, args).await?;
     let entries = entries(db, args, &round, false).await?;
@@ -193,7 +193,7 @@ pub async fn apply(
         auth,
     } = request;
     let mut round = round(db, project, args).await?;
-    round_state(&round, CLOSED, &["open"])?;
+    round_state(&round, method)?;
     observe(db, args, &round, auth, false).await?;
     let manifest = observed_manifest(db, args, &round).await?;
     if method == Method::RoundFinish {

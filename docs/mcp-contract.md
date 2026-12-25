@@ -1339,15 +1339,30 @@ Decision (owner, 3 November 2026, for CL-419 and CL-420): agents may do any of t
 
 #### Media round refusals (CL-882, CL-883)
 
-A media command whose round has another state or manifest than it needs writes nothing and names the real reason:
+A media command that meets one of these refusals writes nothing and names the real reason:
 
 | Code | When | Details |
 | --- | --- | --- |
-| `MEDIA_ROUND_CLOSED` | The round is not Open for `media_decide`, `media_suggest`, `media_adopt_suggestion`, `media_bulk_prepare`, `media_decision_withdraw`, `media_rework_preview`, `media_rework_create` and `media_round_finish`; or neither Draft nor Open for `media_suggestion_dismiss` and `media_round_send_result`. | `round_id,state,manifest_id,allowed_states,next_step` |
+| `MEDIA_ROUND_CLOSED` | The round is not Open for `media_decide`, `media_adopt_suggestion`, `media_bulk_prepare`, `media_decision_withdraw`, `media_rework_preview`, `media_rework_create`, `media_follow_up_record` and `media_round_finish`; or neither Draft nor Open for `media_suggest`, `media_suggestion_dismiss`, `media_round_send_result`, `media_round_cancel`, `media_round_link_task`, `media_item_link_task`, item creation and edits, media intake and `media_round_publish`. | `round_id,state,manifest_id,allowed_states,next_step` |
 | `MEDIA_ROUND_NO_SUCCESSOR` | `media_round_successor` names a round that is neither Open nor closed, or has no manifest. | `round_id,state,manifest_id,allowed_states,next_step` |
 | `MEDIA_MANIFEST_CHANGED` | The caller names another manifest ID or digest than the current one, or names one for a Draft. | `round_id,current_manifest_id,current_manifest_digest,next_step` (both null for a Draft) |
 
-`next_step` names the route that works: publish a Draft, create a successor of a closed round, or create a new round. `recovery.retry.advice` repeats it, and `recovery.next_action` reads that round with `media_round_get`, also in the reply of `operation_wait`. A changed revision or context token is refused before the state (`REVISION_CONFLICT`, `MEDIA_CONTEXT_CHANGED`), except for withdrawal, dismissal, rework, finish and a successor. A chunk of `media_bulk_apply` that meets such a round is recorded as failed, so the owner can retry it. The Mac app keeps the owner's note and pick after every refusal.
+`next_step` depends on the command and the state. It is null when nothing is left to do:
+
+| Command | Draft | Closed | Canceled or archived |
+| --- | --- | --- | --- |
+| Decide, adopt a suggestion, prepare a group decision | Publish it | Successor | New round |
+| Suggest, create or edit an item, intake, publish | Works | Successor | New round |
+| Withdraw a decision | Nothing | Successor | New round |
+| Preview or create rework | Publish it | Ordinary ticket | Ordinary ticket |
+| Record a follow-up, finish the round | Publish it | Nothing | Nothing |
+| Dismiss a suggestion, link a ticket, cancel the round | Works | Nothing | Nothing |
+| Send the results | Works | Read the decisions and report them in a note | The same |
+| Create a successor | Publish it | Works | New round |
+
+An Open round that has lost its manifest is refused with the step to cancel it and create a new round. `recovery.retry.advice` repeats the step, or says that nothing is left to do, and `recovery.next_action` reads that round with `media_round_get`, also in the reply of `operation_wait`.
+
+Decisions, suggestions, withdrawal, rework, follow-up, finish and a successor check in this order: the round's state, the context token (`MEDIA_CONTEXT_CHANGED`), open attention (`MEDIA_CONTEXT_ATTENTION`), the round revision (`REVISION_CONFLICT`), then the manifest. So a round that has ended names its state also when it has open attention, and an Open round with open attention still refuses because of it. Canceling, ticket links and item edits check the revision before the state. A chunk of `media_bulk_apply` that meets such a round is recorded as failed, so the owner can retry it. The Mac app keeps the owner's note and pick after every refusal.
 
 Round pages return `items` (also `rows`), counts and an opaque `next_cursor`/`has_more`; repeat the same round and page limit to continue. Each item's `disposition` is its snapshot state, including Pending or Stale, and the sanitized `decision` plus flattened `decision_id,decided_at,winner_id,note` identify its latest recorded owner action. Decision pages retain reusable opaque `cursor` and `next_cursor` even at the end, so a later call returns decisions appended since that position, including owner reversals and withdrawals as new immutable records. A withdrawal retains its exact prior decision reference, while current item disposition becomes Pending. Cursors bind the caller, project grant scope/generation, workspace, round and store incarnation; binding changes, tampering or expiry require `CURSOR_RESET`. They expose no global sequence. A history row's action/time remain immutable and do not assert current applicability; read a fresh `media_round_get` item disposition for the current state. Workers may copy the decision ID and time into their own records, with no task gate or owner approval implied beyond that exact media decision.
 

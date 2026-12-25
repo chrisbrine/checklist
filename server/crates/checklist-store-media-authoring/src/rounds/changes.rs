@@ -11,7 +11,7 @@ use crate::{
     targets::{ShapeInput, candidates, save_target, target_candidates, target_shape},
     text, types,
 };
-use checklist_store_core::Error;
+use checklist_store_core::{Error, media_round_refusal};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -102,7 +102,7 @@ async fn link_item(
     )
     .await?;
     revision(args, &item.body)?;
-    require_open(&round)?;
+    require_open(&round, Method::ItemLinkTask)?;
     set_task(
         db,
         &mut item,
@@ -135,7 +135,7 @@ async fn edit_round(
     revision(args, &round.body)?;
     match method {
         RoundLinkTask => {
-            require_open(&round)?;
+            require_open(&round, method)?;
             set_task(
                 db,
                 &mut round,
@@ -150,7 +150,7 @@ async fn edit_round(
             }
         }
         RoundCancel => {
-            require_open(&round)?;
+            require_open(&round, method)?;
             round.body["state"] = json!("canceled");
             round.body["cancellation_reason"] = json!(text(&args["reason"], 4000)?);
             if !auth.owner {
@@ -208,14 +208,13 @@ async fn round_change(
     Ok(result)
 }
 
-fn require_open(round: &Record) -> Result<(), Fault> {
-    if !round.body["state"]
-        .as_str()
-        .is_some_and(checklist_domain::media_authoring::draft_or_open)
-    {
-        return Err(Fault::rule("MEDIA_ROUND_CLOSED"));
+fn require_open(round: &Record, method: Method) -> Result<(), Fault> {
+    let allowed = ["draft", "open"];
+    if allowed.iter().any(|state| round.body["state"] == *state) {
+        return Ok(());
     }
-    Ok(())
+    let details = media_round_refusal::details(method.name(), &round.body, &allowed);
+    Err(Fault::Rule("MEDIA_ROUND_CLOSED", details))
 }
 
 async fn set_task(db: &mut PgConnection, record: &mut Record, value: &Value) -> Result<(), Fault> {
@@ -297,7 +296,7 @@ async fn edit_item(
     auth: &Admission,
 ) -> Result<Value, Fault> {
     let (mut item, mut round, previous) = edit_target(db, method, project, args, auth).await?;
-    require_open(&round)?;
+    require_open(&round, method)?;
     if let Some(title) = args.get("title") {
         item.body["title"] = json!(text(title, 2000)?);
     }

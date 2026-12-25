@@ -4,11 +4,25 @@ use super::super::{CallHint, builders::action, targets::safe_id};
 use serde_json::{Map, Value, json};
 
 /// The round has another state or manifest than the caller expects.
-pub(in crate::mcp::recovery) fn refused(code: &str) -> bool {
+fn refused(code: &str) -> bool {
     matches!(
         code,
         "MEDIA_MANIFEST_CHANGED" | "MEDIA_ROUND_CLOSED" | "MEDIA_ROUND_NO_SUCCESSOR"
     )
+}
+
+/// The refusal's own step. Without one, nothing is left to do for the round in its state.
+pub(in crate::mcp::recovery) fn advice(code: &str, details: &Value) -> Option<String> {
+    let state = details["state"].as_str();
+    match details["next_step"].as_str().filter(|step| !step.is_empty()) {
+        _ if !refused(code) => None,
+        Some(step) => Some(format!(
+            "The write did not apply. {step} Omit command_id for the new command."
+        )),
+        None => state.map(|state| {
+            format!("The write did not apply, and nothing is left to do: the round is {state}. Do not send this command again.")
+        }),
+    }
 }
 
 /// Read that round. After `operation_wait` only the details name it.

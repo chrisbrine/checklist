@@ -16,6 +16,8 @@ mod receipts;
 mod round_fixture;
 #[path = "media_decisions_terminal/round_states.rs"]
 mod round_states;
+#[path = "media_decisions_terminal/round_steps.rs"]
+mod round_steps;
 #[path = "media_decisions_terminal/round_worker.rs"]
 mod round_worker;
 #[path = "media_decisions/terminal.rs"]

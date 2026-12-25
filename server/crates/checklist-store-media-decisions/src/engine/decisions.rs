@@ -1,7 +1,7 @@
 mod write;
 use super::{
-    Admission, CLOSED, DECISION, Fault, LINK, Method, Record, array, exact_revision, get, item,
-    media, new_record, observe, pinned_manifest, round, round_state, rule, string, timestamp,
+    Admission, DECISION, Fault, LINK, Method, Record, array, exact_revision, get, item, media,
+    new_record, observe, pinned_manifest, round, round_state, rule, string, timestamp,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use checklist_domain::media_decisions::{Choice, entity, selected};
@@ -44,15 +44,13 @@ pub(super) async fn decide(
         _ => Method::Decide,
     };
     let mut round = round(db, project, args).await?;
+    round_state(&round, method)?;
     if method == Method::DismissSuggestion {
         return dismiss(db, &mut round, args).await;
     }
-    if method == Method::Withdraw {
-        round_state(&round, CLOSED, &["open"])?;
-    }
     observe(db, args, &round, auth, false).await?;
-    let draft = method == Method::Suggest && round.body["state"] == "draft";
-    let manifest = pinned_manifest(db, args, &round, draft).await?;
+    let draft = round.body["state"] == "draft";
+    let manifest = pinned_manifest(db, args, &round).await?;
     let entries = if method == Method::Withdraw {
         withdrawal_entries(args)?
     } else {
@@ -227,7 +225,6 @@ fn dismissed(suggestion: &Record, target: &Record, round: &Record) -> bool {
 }
 
 async fn dismiss(db: &mut PgConnection, round: &mut Record, args: &Value) -> Result<Value, Fault> {
-    round_state(round, CLOSED, &["draft", "open"])?;
     let mut suggestion = get(
         db,
         round.project(),

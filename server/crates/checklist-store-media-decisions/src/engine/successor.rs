@@ -1,8 +1,8 @@
 mod preparation;
 mod write;
 use super::{
-    Admission, DECISION, Fault, Record, array, get, media, new_record, observe, observed_manifest,
-    round, round_state, rule, string,
+    Admission, DECISION, Fault, Method, Record, array, get, media, new_record, observe,
+    observed_manifest, round, round_state, rule, string,
 };
 use checklist_domain::media_decisions::text;
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ pub async fn apply(
     auth: &Admission,
 ) -> Result<Value, Fault> {
     let source = round(db, project, &json!({"round_id":args["source_round_id"]})).await?;
-    round_state(&source, "MEDIA_ROUND_NO_SUCCESSOR", &["open", "closed"])?;
+    round_state(&source, Method::RoundSuccessor)?;
     observe(db, args, &source, auth, false).await?;
     let manifest = observed_manifest(db, args, &source).await?;
     let included = preparation::included(db, project, &source, args).await?;

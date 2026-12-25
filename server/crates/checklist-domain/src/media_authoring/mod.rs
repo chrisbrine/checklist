@@ -18,10 +18,6 @@ pub fn canonical_query_filter(value: &impl serde::Serialize) -> Option<Vec<u8>> 
     serde_jcs::to_vec(value).ok()
 }
 
-pub fn draft_or_open(state: &str) -> bool {
-    matches!(state, "draft" | "open")
-}
-
 pub fn sha256(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(64);
     for byte in digest(&SHA256, bytes).as_ref() {

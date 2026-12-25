@@ -19,7 +19,7 @@ use uuid::Uuid;
 const COMMANDS: [M; 4] = [M::Decide, M::AdoptSuggestion, M::BulkPrepare, M::Suggest];
 
 /// The exact arguments of the command for the round and its item as they are now.
-async fn arguments(h: &RoundFixture, method: M, round: &Value, item: &Value) -> Value {
+pub(crate) async fn arguments(h: &RoundFixture, method: M, round: &Value, item: &Value) -> Value {
     let header = h.header(round, method == M::Suggest).await;
     let item = read(h, round, item).await;
     let target = [&item["target"], &item["draft_target"]];
@@ -42,10 +42,10 @@ async fn arguments(h: &RoundFixture, method: M, round: &Value, item: &Value) -> 
     args
 }
 
-/// Send the command as the agent when it suggests, and as the owner otherwise.
-async fn command(h: &RoundFixture, method: M, args: &Value) -> Receipt {
+/// Send the command as the agent when only an agent may, and as the owner otherwise.
+pub(crate) async fn command(h: &RoundFixture, method: M, args: &Value) -> Receipt {
     let decisions = decisions(h);
-    if method == M::Suggest {
+    if !method.owner() {
         return send(h, &decisions, method, args).await;
     }
     let signed = sign_command(&h.fixture, method.name(), Some(PROJECT), args).await;
@@ -78,7 +78,7 @@ async fn apply_chunk(h: &RoundFixture, id: &str, args: &Value) -> Receipt {
 }
 
 /// Everything that a media command can write: records and their revisions.
-async fn written(h: &RoundFixture) -> (i64, i64) {
+pub(crate) async fn written(h: &RoundFixture) -> (i64, i64) {
     let sum = "SELECT count(*),coalesce(sum(revision),0)::bigint FROM checklist.media_records
         WHERE project_id=$1";
     let sum = sqlx::query_as(sum).bind(PROJECT);
@@ -95,7 +95,13 @@ async fn refuses(h: &RoundFixture, round: &Value, item: &Value, state: &str, rou
         assert_eq!(code, "MEDIA_ROUND_CLOSED", "{name} {state}: {details}");
         assert_eq!(details["state"], state, "{name}: {details}");
         assert_eq!(&details["round_id"], round);
-        assert_eq!(details["allowed_states"], json!(["open"]));
+        let suggests = method == M::Suggest;
+        let allowed: &[&str] = if suggests {
+            &["draft", "open"]
+        } else {
+            &["open"]
+        };
+        assert_eq!(details["allowed_states"], json!(allowed));
         let step = details["next_step"].as_str().unwrap();
         assert!(step.contains(route), "{name} {state}: {step}");
         assert_eq!(written(h).await, before, "{name} {state} wrote");
@@ -125,6 +131,53 @@ async fn each_command_on_a_round_that_is_not_open_names_the_state_and_the_step()
     refuses(h, &round, &item, "closed", "media_round_successor").await;
 }
 
+/// The owner approves a new direction for the item, which leaves open attention.
+async fn attention(h: &RoundFixture, round: &Value, item: &Value) {
+    let direction = json!({"kind":"direction","body":"Look again","round_id":round,
+        "item_ids":[item]});
+    success(command(h, M::ContextApprove, &direction).await).unwrap();
+    let ids = &h.header(round, false).await["attention_ids"];
+    assert!(!ids.as_array().unwrap().is_empty(), "no attention: {ids}");
+}
+
+/// No caller can clear the attention of a round that has ended, so the state comes first. An Open
+/// round still refuses because of the attention.
+#[tokio::test]
+async fn a_round_with_open_attention_names_its_state_unless_it_is_open() {
+    let worker = Deletions::new(SLICE).await;
+    let h = &worker.h;
+    let (draft, item) = draft_round(&worker, "Draft").await;
+    attention(h, &draft, &item).await;
+    refuses(h, &draft, &item, "draft", "media_round_publish").await;
+
+    let (round, item) = open_round(&worker, "Canceled, then archived").await;
+    attention(h, &round, &item).await;
+    for method in COMMANDS {
+        let (args, before) = (arguments(h, method, &round, &item).await, written(h).await);
+        let refused = success(command(h, method, &args).await).unwrap_err();
+        assert_eq!(refused, "MEDIA_CONTEXT_ATTENTION", "{}", method.name());
+        assert_eq!(written(h).await, before);
+    }
+    change(&worker, A::RoundCancel, &round).await;
+    refuses(h, &round, &item, "canceled", "media_round_create").await;
+
+    let (args, decisions) = (arguments(h, M::Decide, &round, &item).await, decisions(h));
+    let signed = sign_command(&h.fixture, M::Decide.name(), Some(PROJECT), &args).await;
+    let access = &h.fixture.owner.access_token;
+    let send = || decisions.write(access, M::Decide, PROJECT, &args, signed.mutation());
+    let first = refusal(send().await.map_err(fault).unwrap());
+    change(&worker, A::RoundArchive, &round).await;
+    let retried = refusal(send().await.map_err(fault).unwrap());
+    assert_eq!(retried, first, "a retry gives the first answer");
+    refuses(h, &round, &item, "archived", "media_round_create").await;
+
+    // A finish needs a round without attention, so a closed round has it only from elsewhere.
+    let (closed, item) = open_round(&worker, "Closed").await;
+    attention(h, &closed, &item).await;
+    set_state(h, &closed, "closed").await;
+    refuses(h, &closed, &item, "closed", "media_round_successor").await;
+}
+
 async fn refuses_other_manifests(h: &RoundFixture, method: M, round: &Value, item: &Value) {
     let exact = arguments(h, method, round, item).await;
     let before = written(h).await;
@@ -144,6 +197,14 @@ async fn a_changed_manifest_names_the_current_one_for_each_command() {
     }
 }
 
+/// End the round without a command, which would also change its revision or need other records.
+async fn set_state(h: &RoundFixture, round: &Value, state: &str) {
+    let ended = "UPDATE checklist.media_records
+        SET state=$3,details=details || jsonb_build_object('state',$3) WHERE project_id=$1 AND id=$2";
+    let ended = sqlx::query(ended).bind(PROJECT).bind(round.as_str());
+    ended.bind(state).execute(&h.fixture.pool).await.unwrap();
+}
+
 /// The owner prepares a group decision and the round ends before it is sent. The group stays
 /// failed, so the owner can retry it, and is not left as unsent.
 #[tokio::test]
@@ -154,11 +215,7 @@ async fn a_group_decision_that_meets_an_ended_round_is_recorded_as_failed() {
     let args = arguments(h, M::BulkPrepare, &round, &item).await;
     let operation = success(command(h, M::BulkPrepare, &args).await).unwrap();
     // A command also changes the revision, which is refused first. Only the state counts here.
-    let ended = "UPDATE checklist.media_records
-        SET state='canceled',details=details || '{\"state\":\"canceled\"}'::jsonb
-        WHERE project_id=$1 AND id=$2";
-    let ended = sqlx::query(ended).bind(PROJECT).bind(round.as_str());
-    ended.execute(&h.fixture.pool).await.unwrap();
+    set_state(h, &round, "canceled").await;
     let chunk = &operation["chunks"][0];
     let apply = json!({"operation_id":operation["id"],"chunk_id":chunk["id"]});
     let sent = apply_chunk(h, chunk["command_id"].as_str().unwrap(), &apply).await;

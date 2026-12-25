@@ -25,7 +25,7 @@ pub(super) async fn write(
     let mut intake = get(db, project, INTAKE, &args["intake_id"]).await?;
     exact_revision(args, &intake)?;
     author(&intake, auth)?;
-    let (round, _) = write_round(db, project, &intake.body["round_id"], auth, false).await?;
+    let (round, _) = write_round(db, project, &intake.body["round_id"], auth, method).await?;
     let (definition, context) = parts(db, &round).await?;
     let mut rows = load_rows(db, &intake).await?;
     let schema = &definition.body["schema"];
@@ -65,7 +65,7 @@ async fn preview(
     auth: &Admission,
     selected: Option<&files::SelectionRows>,
 ) -> Result<Record, Fault> {
-    let (round, _) = write_round(db, project, &args["round_id"], auth, false).await?;
+    let (round, _) = write_round(db, project, &args["round_id"], auth, Method::Preview).await?;
     let (definition, _) = parts(db, &round).await?;
     let schema = &definition.body["schema"];
     let input = Input::of(args).map_err(rule)?;

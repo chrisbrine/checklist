@@ -19,6 +19,7 @@ mod warning_dispatch;
 
 pub use bulk::{apply as apply_bulk, prepare as prepare_bulk, reserved_chunk_command};
 use checklist_domain::media_decisions::{entity, revision};
+use checklist_store_core::media_round_refusal;
 pub use checklist_store_media_authoring::Fault;
 use checklist_store_media_authoring::{self as media, Admission, Record, get_record};
 pub use checklist_store_retention_effects::ReceiptScan;
@@ -117,20 +118,21 @@ async fn observe(
     exact_revision(args, round)
 }
 
-/// Refuse a round outside the `allowed` states, or a published one without its manifest.
-/// The details name the state and the step that works.
-fn round_state(round: &Record, code: &'static str, allowed: &[&str]) -> Result<(), Fault> {
+/// Refuse a round in a state that the command does not accept, or a published one without its
+/// manifest.
+fn round_state(round: &Record, method: Method) -> Result<(), Fault> {
+    let (code, allowed) = match method {
+        Method::RoundSuccessor => ("MEDIA_ROUND_NO_SUCCESSOR", ["open", "closed"].as_slice()),
+        Method::Suggest | Method::DismissSuggestion | Method::RoundSendResult => {
+            (CLOSED, ["draft", "open"].as_slice())
+        }
+        _ => (CLOSED, ["open"].as_slice()),
+    };
     let (state, manifest) = (&round.body["state"], &round.body["manifest_id"]);
     if allowed.iter().any(|name| state == name) && (state == "draft" || manifest.is_string()) {
         return Ok(());
     }
-    let step = match state.as_str() {
-        Some("draft") => "Publish this Draft with media_round_publish.",
-        Some("closed") => "Create a Draft successor with media_round_successor.",
-        _ => "Create a new round with media_round_create and add its files with media intake.",
-    };
-    let details = json!({"round_id":round.id(),"state":state,"manifest_id":manifest,
-        "allowed_states":allowed,"next_step":step});
+    let details = media_round_refusal::details(method.name(), &round.body, allowed);
     Err(Fault::Rule(code, details))
 }
 
@@ -158,10 +160,8 @@ async fn pinned_manifest(
     db: &mut PgConnection,
     args: &Value,
     round: &Record,
-    draft: bool,
 ) -> Result<Option<Record>, Fault> {
-    if !draft {
-        round_state(round, CLOSED, &["open"])?;
+    if round.body["state"] != "draft" {
         return observed_manifest(db, args, round).await.map(Some);
     }
     if args.get("manifest_id").is_none() && args.get("manifest_digest").is_none() {
