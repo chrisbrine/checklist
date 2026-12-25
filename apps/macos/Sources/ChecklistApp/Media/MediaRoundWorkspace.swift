@@ -30,6 +30,8 @@ struct MediaRoundWorkspace: View {
     @State private var optionsKey: String?
     @State private var page = MediaItemsModel()
     @State private var comparing = false
+    /// The simple page of still pictures shows its pickers and settings only when the owner asks.
+    @State private var showsOptions = false
     /// The saved options whose filter hides the take. They stay saved, and this visit shows every item.
     @State private var setAside: MediaListOptions?
     @State private var checkedFilter = false
@@ -59,17 +61,19 @@ struct MediaRoundWorkspace: View {
 
     /// The card page scrolls everything above the cards away, so that a take and its decision fit on the screen.
     @ViewBuilder private func top(_ header: WatchValue) -> some View {
-        controls
-        toolbar(header)
+        if presentation(header) == .pictures { heading(header) }
+        controls.environment(\.hidesMediaPickers, isSimple(header)).environment(\.mediaRound, roundID)
+        if !isSimple(header) { toolbar(header) }
+        if presentation(header) == .pictures, options(header).hasFilter { MediaFilteredNotice { listing = listing.filtered(like: .init()) } }
         if let setAside { MediaFilterNotice { listing = listing.filtered(like: setAside) } }
     }
 
     private func round(_ header: WatchValue) -> some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
-            if presentation(header) == .cards, !comparing { cards(header) }
+            if presentation(header).showsCards, !comparing { cards(header) }
             else { top(header); itemComparison(header) }
         }
-        .task(id: MediaRoundItemsRead(options: listing, observation: materialRefresh)) { await loadItems() }
+        .task(id: MediaRoundItemsRead(options: options(header), observation: materialRefresh)) { await loadItems() }
         .onChange(of: listing) { old, value in
             selected = nil
             if value.filter != old.filter { checkedFilter = true }
@@ -80,6 +84,27 @@ struct MediaRoundWorkspace: View {
     }
 
     private func presentation(_ header: WatchValue) -> MediaRoundPresentation { .init(schema: header["type_revision"]["schema"]) }
+
+    private func isSimple(_ header: WatchValue) -> Bool { presentation(header) == .pictures && !showsOptions && !comparing }
+
+    /// The simple page shows every item. Filters belong to the options.
+    private func options(_ header: WatchValue) -> MediaListOptions { isSimple(header) ? listing.filtered(like: .init()) : listing }
+
+    /// All that the owner needs above still pictures: what the review is about and the way to everything else.
+    private func heading(_ header: WatchValue) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            if isSimple(header) { Text(header.text("title") ?? "Media round").checklistFont(.sectionTitle).lineLimit(2) }
+            Spacer()
+            if !comparing { Button(showsOptions ? "Hide options" : "Options") { showsOptions.toggle() }.buttonStyle(.link) }
+        }
+    }
+
+    /// Why a round shows nothing. An agent creates a round first and adds its files a moment later.
+    private func emptyNotice(_ header: WatchValue) -> String? {
+        guard page.isEmpty else { return nil }
+        if options(header).hasFilter { return "No item matches this filter" }
+        return header["state"].string == "draft" ? "Nothing to review yet. The agent is still adding files" : "This review has no items"
+    }
 
     private func itemComparison(_ header: WatchValue) -> some View {
         HSplitView {
@@ -94,11 +119,13 @@ struct MediaRoundWorkspace: View {
     private func cards(_ header: WatchValue) -> some View {
         let above = VStack(alignment: .leading, spacing: Spacing.control) {
             top(header)
-            dispositionPicker
+            if !isSimple(header) { dispositionPicker }
             if let issue = page.issue { MediaError(message: issue) }
+            if let notice = emptyNotice(header) { ContentUnavailableView(notice, systemImage: "photo.on.rectangle").frame(maxWidth: .infinity) }
         }
-        return MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload, presentation: .cards(listing),
-                                access: materialAccess, selected: selection, above: AnyView(above), below: AnyView(more), inspect: { inspection = $0 })
+        return MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload, presentation: .cards(options(header)),
+                                access: materialAccess, selected: selection, above: AnyView(above), below: AnyView(more),
+                                showsControls: !isSimple(header), inspect: { inspection = $0 })
             .accessibilityIdentifier("media-simple-review")
     }
 
@@ -125,7 +152,7 @@ struct MediaRoundWorkspace: View {
         HStack {
             Text(header.text("title") ?? "Media round").checklistFont(.sectionTitle).lineLimit(2)
             Spacer()
-            if presentation(header) == .cards {
+            if presentation(header).showsCards {
                 Button(comparing ? "Back to cards" : "Item comparison") { comparing.toggle() }
             }
             Button("Refresh round", systemImage: "arrow.clockwise", action: reload)
@@ -185,7 +212,7 @@ struct MediaRoundWorkspace: View {
                             access: materialAccess)
                 .id("\(selected.id):\(selected.record["target_id"].string ?? "")")
         } else {
-            ContentUnavailableView("Choose an item", systemImage: "photo.on.rectangle")
+            ContentUnavailableView(emptyNotice(header) ?? "Choose an item", systemImage: "photo.on.rectangle")
         }
     }
 
@@ -263,9 +290,11 @@ private extension MediaRoundWorkspace {
     }
 
     func loadItems(more: Bool = false) async {
-        let schema = header?["type_revision"]["schema"] ?? .null
-        let options = MediaRoundPresentation(schema: schema) == .cards
-            ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
+        let schema = header?["type_revision"]["schema"] ?? .null, listing = header.map(options) ?? listing
+        let shown = MediaRoundPresentation(schema: schema)
+        var options = shown == .cards ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
+        // Pictures of one subject share the start of their title, so this order puts them next to each other.
+        if shown == .pictures, options.sort.isEmpty { options.sort = MediaSort.title.rawValue }
         guard await page.load(api: api, round: roundID, options: options, more: more, drafts: MediaRoundDesk.notes) else { return }
         if !more, !checkedFilter, let take {
             let hidden = await page.hides(take, api: api, round: roundID)

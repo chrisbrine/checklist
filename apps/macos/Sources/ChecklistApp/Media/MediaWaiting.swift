@@ -7,14 +7,27 @@ import SwiftUI
 package struct MediaWaiting: Sendable {
     let takes: [InboxEntry]
 
-    /// What the project tab shows.
-    package var tab: (count: Int, summary: String) { (takes.count, summary) }
+    /// What the project tab shows: the reviews that wait, however many items each one has.
+    package var tab: (count: Int, summary: String) { (reviews, summary) }
+
+    private var reviews: Int { Set(takes.map { $0.record["round_id"].string.opaqueID }).count }
+
+    /// The first take of the review after this one, when another review waits.
+    func next(after round: String?) -> String? {
+        let firsts = takes.reduce(into: [(round: OpaqueID?, take: String)]()) { list, take in
+            let round = take.record["round_id"].string.opaqueID
+            if !list.contains(where: { $0.round == round }) { list.append((round, take.id.id)) }
+        }
+        let place = firsts.firstIndex { $0.round == round.opaqueID }
+        return firsts.count > (place == nil ? 0 : 1) ? firsts[((place ?? -1) + 1) % firsts.count].take : nil
+    }
 
     var summary: String {
-        switch takes.count {
-        case 0: "No take waits for your decision"
-        case 1: "1 take waits for your decision"
-        default: "\(takes.count) takes wait for your decision"
+        let items = takes.count > reviews ? ", with \(takes.count) items" : ""
+        return switch reviews {
+        case 0: "No review waits for your decision"
+        case 1: "1 review waits for your decision\(items)"
+        default: "\(reviews) reviews wait for your decision\(items)"
         }
     }
 
@@ -49,18 +62,6 @@ package struct MediaWaiting: Sendable {
         guard page.entries.allSatisfy({ $0.id.kind == .media }) else { throw ClientError.invalidResponse }
         return page
     }
-}
-
-/// One click on a media alert.
-package struct MediaReviewLink: Equatable, Sendable {
-    let take: String
-    private let activation = UUID()
-
-    package init(take: String) { self.take = take }
-}
-
-package extension EnvironmentValues {
-    @Entry var mediaReviewLink: MediaReviewLink? = nil
 }
 
 /// The type, round and item of one waiting take.
@@ -120,19 +121,6 @@ struct MediaTakeSearch: Sendable {
         let (location, obstacle) = try await MediaTakeLocation.first(of: takes, types: configuration.enabledTypes, api: api)
         if wanted != nil || location == nil { notice = notice ?? obstacle?.notice(alert: wanted != nil) }
         return (location, notice)
-    }
-}
-
-/// Says that this visit does not use the saved filter.
-struct MediaFilterNotice: View {
-    let restore: () -> Void
-
-    var body: some View {
-        HStack {
-            Text("Your saved filter hides the waiting take, so the list shows every item for now. The filter stays saved.")
-                .foregroundStyle(.secondary)
-            Button("Use saved filter", action: restore).buttonStyle(.link)
-        }.checklistFont(.caption)
     }
 }
 

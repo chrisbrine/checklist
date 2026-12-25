@@ -1,5 +1,6 @@
 import ChecklistMedia
 import ChecklistOwner
+import ChecklistStyle
 import ChecklistTransport
 import ChecklistWatchCore
 import Foundation

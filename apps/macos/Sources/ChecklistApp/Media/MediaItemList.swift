@@ -107,11 +107,6 @@ struct MediaItemList: View {
     }
 }
 
-enum MediaListMode: String, CaseIterable, Identifiable {
-    case list = "List", cards = "Cards", directions = "Directions"
-    var id: String { rawValue }
-}
-
 struct MediaListSettings: View {
     @Binding var options: MediaListOptions
     let fields: [WatchValue]

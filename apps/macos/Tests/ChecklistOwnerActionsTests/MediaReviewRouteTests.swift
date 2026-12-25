@@ -3,6 +3,7 @@ import XCTest
 @testable import ChecklistApp
 @testable import ChecklistMedia
 @testable import ChecklistOwner
+import ChecklistStyle
 @testable import ChecklistTransport
 
 /// CL-811, CL-814, CL-817: pending takes live in Media review, which opens the type and round of a waiting take.
@@ -44,9 +45,11 @@ final class MediaReviewRouteTests: XCTestCase {
             let waiting = try await MediaWaiting.read(api)
             XCTAssertEqual(waiting.takes.map(\.id.id), ["old-take", "video-take", "draft-take"])
             XCTAssertEqual(waiting.tab.count, 3)
-            XCTAssertEqual(waiting.summary, "3 takes wait for your decision")
+            XCTAssertEqual(waiting.summary, "3 reviews wait for your decision")
             let empty = try await MediaWaiting.read(MediaClient(client: api.client, project: "empty"))
-            XCTAssertEqual(empty.summary, "No take waits for your decision")
+            XCTAssertEqual(empty.summary, "No review waits for your decision")
+            XCTAssertEqual(["retired-round", "story-round", "decided-round"].map(waiting.next), ["video-take", "old-take", "old-take"])
+            XCTAssertNil(MediaWaiting(takes: Array(waiting.takes.prefix(1))).next(after: "retired-round"), "The only review has no next one")
         }
         XCTAssertEqual(network.queries.count, 4)
         XCTAssertTrue(network.queries.allSatisfy { $0.contains("owner_inbox_kind=media") && $0.contains("owner_inbox_status=open") })
@@ -93,8 +96,8 @@ final class MediaReviewRouteTests: XCTestCase {
             defer { view.close() }
             try await view.wait("the \(round) round") { view.shows("\(round) scene") }
             try await view.wait("the waiting item") { network.items.contains { $0.contains("item_id=\(take)") } }
-            XCTAssertEqual(view.value(of: "Media review"), "3 takes wait for your decision")
-            XCTAssertTrue(view.isEnabled("3 takes wait for your decision"))
+            XCTAssertEqual(view.value(of: "Media review"), "3 reviews wait for your decision")
+            XCTAssertTrue(view.isEnabled("3 reviews wait for your decision"))
         }
         XCTAssertFalse(network.rounds.isEmpty)
         XCTAssertTrue(network.rounds.allSatisfy { $0.contains("type_id=\(round)") }, "\(network.rounds)")

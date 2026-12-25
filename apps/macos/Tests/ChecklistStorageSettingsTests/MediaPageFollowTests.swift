@@ -102,7 +102,7 @@ final class MediaPageFollowTests: MediaPageCase {
         (window.contentView, scroll.documentView) = (scroll, document)
         document.addSubview(card)
         card.addSubview(canvas)
-        canvas.show(TakePicture(url: url, clock: TakeClock(), framesPerSecond: nil, paused: false, watched: false, sized: { _ in }, watch: { _ in },
+        canvas.show(TakePicture(url: url, clock: TakeClock(), framesPerSecond: nil, paused: false, watched: false, sized: { _, _ in }, watch: { _ in },
                                 finished: {}, failed: { XCTFail("\($0)") }))
         XCTAssertNil(canvas.shown)
         card.setFrameOrigin(NSPoint(x: 0, y: 50))

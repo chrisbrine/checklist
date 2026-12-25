@@ -46,8 +46,8 @@ final class MediaNeedsYouTests: MediaPageCase {
 
     /// Both candidates, with and without a suggestion, each with the words that the agent also used.
     func testTheFormSignsTheCandidateAndTheWordsThatItShows() async throws {
-        try await signs("accepted", "Approve", pick: "Candidate 1 · candidate-0", winner: "candidate-0")
-        try await signs("accepted", "Approve", pick: "Candidate 2 · candidate-0-b", winner: "candidate-0-b")
+        try await signs("accepted", "Approve", pick: "Candidate 1", winner: "candidate-0")
+        try await signs("accepted", "Approve", pick: "Candidate 2", winner: "candidate-0-b")
         try await signs("changes_requested", "Changes Requested", pick: nil, winner: "")
     }
 
@@ -143,7 +143,7 @@ final class MediaNeedsYouTests: MediaPageCase {
         try await open([pair, alone]) { view, model, network, _ in
             try await view.pressEach("Inspect original", until: "Inspected")
             try await view.pick("Approve", from: "Choose…")
-            try await view.pick("Candidate 1 · candidate-0", from: "Choose…")
+            try await view.pick("Candidate 1", from: "Choose…")
             type("Fine.", into: try box(view))
             network.replaced.add(0)
             try await view.press(sign)

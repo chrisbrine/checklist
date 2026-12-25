@@ -56,7 +56,7 @@ struct MediaTypeWorkspace: View {
     @ViewBuilder private var above: some View {
         controls
         if let issue { MediaError(message: issue) }
-        roundList.disabled(loading)
+        MediaPickers { roundList.disabled(loading) }
     }
 
     private var roundList: some View {

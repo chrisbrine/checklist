@@ -136,20 +136,31 @@ struct MediaPieces {
     let others: [Piece]
     /// Originals that the page cannot draw, such as a sound or a document.
     let rest: [MediaOriginal]
+    /// The names of the candidates by their place.
+    let names: [String]
+    let hasPlayer: Bool
 
     init(_ originals: [MediaOriginal], item: WatchValue, schema: WatchValue) {
         rest = originals.filter { $0.canInspect && ($0.inlineText != nil || TakeKind(name: $0.name) == nil) }
         let layout = schema["layout"], one = layout["reference_slot_id"].string.map { [$0] } ?? []
         let order = layout["reference_slot_ids"].array.compactMap(\.string) + one
         let slots = Self.slots(item), own = layout["primary_slot_id"].string
-        let arranged = TakeArrangement(originals.filter { $0.inlineText == nil }.map { original in
-            let uses = slots[original.reference] ?? [], reference = uses.last.flatMap { Self.reference($0, in: order, schema) }
-            var file = TakeFile(original, name: original.name, reference: reference, candidate: Self.candidate(of: original.reference, in: item).map(MediaReview.candidate),
+        let known = originals.filter { $0.inlineText == nil }.map { original in
+            let uses = slots[original.reference] ?? []
+            return (original, uses, reference: uses.last.flatMap { Self.reference($0, in: order, schema) }, place: Self.candidate(of: original.reference, in: item))
+        }
+        let names = TakeKind.names(of: item["target"]["candidate_ids"].array.count, known.filter { $0.reference == nil }.map { ($0.place, $0.0.name) })
+        let files = known.map { original, uses, reference, place -> (TakeFile<MediaOriginal>, name: String) in
+            let name = place.map { names[$0] }
+            var file = TakeFile(original, name: original.name, reference: reference, candidate: name,
                                 issue: original.canInspect ? nil : ownerIssue(MediaInspectionIssue.heldVersionMissing))
             file.isOwn = own.map(uses.contains)
-            return file
-        })
-        (main, others) = (arranged.main, arranged.others)
+            return (file, name: name ?? "")
+        }
+        // The server lists candidates by their ID. By name, the same choices stand in the same order on every card.
+        let isStill = originals.allSatisfy { TakeKind(name: $0.name) == .image }
+        let arranged = TakeArrangement((isStill ? files.sorted { $0.name < $1.name } : files).map(\.0))
+        (main, others, self.names, hasPlayer) = (arranged.main, arranged.others, names, layout["loop"].bool != true && originals.contains { TakeKind(name: $0.name) == .movie })
     }
 
     /// The place and the label of a slot that the layout lists for references.

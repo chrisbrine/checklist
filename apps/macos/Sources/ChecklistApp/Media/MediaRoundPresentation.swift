@@ -2,7 +2,8 @@ import ChecklistOwner
 import Foundation
 
 enum MediaRoundPresentation: Equatable {
-    case cards, comparison
+    /// Looping takes with their direction groups, a simple page of pictures or videos (CL-876), or a list with one open item.
+    case cards, pictures, comparison
 
     static let takeFields = ["character", "animation_label", "direction", "take"]
 
@@ -11,8 +12,20 @@ enum MediaRoundPresentation: Equatable {
         if layout["kind"].string == "video_compare", layout["loop"].bool == true,
            Set(Self.columns(schema)).isSuperset(of: ["character", "animation_label", "direction"]) {
             self = .cards
+        } else if Self.hasPictures(schema) {
+            self = .pictures
         } else {
             self = .comparison
+        }
+    }
+
+    var showsCards: Bool { self != .comparison }
+
+    private static func hasPictures(_ schema: WatchValue) -> Bool {
+        switch schema["layout"]["kind"].string {
+        case "image_compare", "video_compare": true
+        case "generic", nil: schema["slots"].array.contains { $0["kind"].string == "image" }
+        default: false
         }
     }
 
@@ -24,19 +37,4 @@ enum MediaRoundPresentation: Equatable {
 
 enum MediaTakeTitle {
     static func make(_ row: MediaRow) -> String { MediaTakeLabel.text(row.record["metadata"]) ?? row.title }
-}
-
-struct MediaRoundAccess {
-    var refresh: UUID?
-    var historyOnly = false
-
-    var allowsWrites: Bool { !historyOnly }
-
-    func allows(_ sheet: MediaRoundSheet) -> Bool { allowsWrites || sheet == .group }
-}
-
-enum MediaRoundSheet: String, Identifiable {
-    case item, link, intake, publication, bulk, cancel, close, group, archive, send, rework, successor, delete
-
-    var id: String { rawValue }
 }

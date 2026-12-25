@@ -29,7 +29,7 @@ package struct MediaPlayback: View {
         }
         .task(id: refresh) { await load() }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { _ in
-            if playing, players.allSatisfy(ended) { playing = false }
+            if playing, players.allSatisfy(Self.ended) { playing = false }
         }
         .onDisappear(perform: unload)
     }
@@ -80,13 +80,13 @@ package struct MediaPlayback: View {
             throw MediaPlaybackBudget.Refusal.capacity
         }
         var ready: [AVPlayer] = []
-        for take in takes { ready.append(try await player(take)) }
+        for take in takes { ready.append(try await Self.player(take)) }
         players = ready
     }
 
     /// A start at one host time raises an exception while the player waits by itself, and also before the player is ready.
     /// The button would swallow it and do nothing at all.
-    private func player(_ take: MediaPlaybackBudget.Take) async throws -> AVPlayer {
+    static func player(_ take: MediaPlaybackBudget.Take) async throws -> AVPlayer {
         let item = AVPlayerItem(asset: take.asset), player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = false
         while player.status == .unknown || item.status == .unknown { try await Task.sleep(for: .milliseconds(20)) }
@@ -94,7 +94,7 @@ package struct MediaPlayback: View {
         return player
     }
 
-    private func ended(_ player: AVPlayer) -> Bool {
+    static func ended(_ player: AVPlayer) -> Bool {
         guard let item = player.currentItem else { return true }
         return item.duration.isNumeric && player.currentTime() >= item.duration
     }
@@ -103,7 +103,7 @@ package struct MediaPlayback: View {
         if playing { players.forEach { $0.pause() } }
         else {
             let start = CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.15, preferredTimescale: 600)
-            let position = players.allSatisfy(ended) ? .zero : players.first?.currentTime() ?? .zero
+            let position = players.allSatisfy(Self.ended) ? .zero : players.first?.currentTime() ?? .zero
             players.forEach { $0.setRate(1, time: position, atHostTime: start) }
         }
         playing.toggle()

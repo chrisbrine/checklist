@@ -114,6 +114,39 @@ final class MediaCardRuleTests: XCTestCase {
         XCTAssertTrue(long.count < 130 && long.contains("end.bin”"), long)
     }
 
+    /// An animated picture moves by itself. Only a card with a video has a player.
+    func testOnlyACardWithAVideoHasAPlayer() throws {
+        let scope = MediaOriginal.Target(project: "p".opaqueID, round: "r".opaqueID, item: "i".opaqueID, target: "t".opaqueID)
+        func hasPlayer(_ name: String, loop: Bool?) throws -> Bool {
+            let schema = try wire(["layout": loop.map { ["loop": $0] } ?? [:]])
+            return MediaPieces([.managed("file".opaqueID, scope, name, 1, fixtureDigest, 1)], item: .null, schema: schema).hasPlayer
+        }
+        XCTAssertEqual(try [hasPlayer("walk.gif", loop: nil), hasPlayer("card.png", loop: false), hasPlayer("take.mp4", loop: true)], [false, false, false])
+        XCTAssertEqual(try [hasPlayer("trailer.mp4", loop: nil), hasPlayer("trailer.mov", loop: false)], [true, true])
+    }
+
+    func testStillPicturesStandInOneRowWhileTheyFit() {
+        func columns(_ width: CGFloat, _ pictures: Int, still: Bool = true) -> Int {
+            TakePlan(room: CGSize(width: width, height: 700), pictures: pictures, panelHeight: 120, scale: 1, inOneRow: still).columns
+        }
+        XCTAssertEqual([columns(828, 1), columns(828, 2), columns(828, 3), columns(828, 4)], [1, 2, 3, 4])
+        XCTAssertEqual([columns(600, 4), columns(1_300, 8), columns(828, 0)], [2, 2, 1])
+        XCTAssertEqual(columns(1_300, 4, still: false), 2, "Moving takes keep two columns")
+    }
+
+    /// Two choices with one name would let the owner approve another picture than the one that the button names.
+    func testCandidatesGoByTheirFileNamesOnlyWhenThoseTellThemApart() {
+        let numbers = ["Candidate 1", "Candidate 2"], oils = "Old master oils.png"
+        func names(_ files: String...) -> [String] { TakeKind.names(of: 2, files.enumerated().map { ($0, $1) }) }
+        XCTAssertEqual(names(oils, "Painted theater.png"), ["Old master oils", "Painted theater"])
+        XCTAssertEqual(TakeKind.names(of: 2, [(1, "Painted theater.png"), (0, oils)]), ["Old master oils", "Painted theater"])
+        for other in [oils, "old Master oils.jpg", "goblin-oils-qwen-s2_00001_.png", "front.png", "Painted theater.mp4", "Look 2.png"] {
+            XCTAssertEqual(names(oils, other), numbers, other)
+        }
+        XCTAssertEqual(names(oils), numbers, "A candidate without a picture")
+        XCTAssertEqual(TakeKind.names(of: 2, [(0, oils), (1, "Painted theater.png"), (1, "Second page.png")]), numbers, "A candidate with two pictures")
+    }
+
     func testThePicturesShrinkBeforeTheDecisionLeavesTheScreen() {
         func plan(_ width: CGFloat, _ height: CGFloat, _ pictures: Int, panel: CGFloat = 130, scale: CGFloat = 1) -> TakePlan {
             TakePlan(room: CGSize(width: width, height: height), pictures: pictures, panelHeight: panel, scale: scale)

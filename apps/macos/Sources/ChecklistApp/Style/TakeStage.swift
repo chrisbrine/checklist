@@ -5,13 +5,19 @@ package struct TakeSet {
     let main: [TakePiece]
     let others: [TakePiece]
     let seen: Set<AnyHashable>
-    let framesPerSecond: Double?
+    let playback: Playback
     let see: (AnyHashable) -> Void
 
-    package init(main: [TakePiece], others: [TakePiece], seen: Set<AnyHashable>, framesPerSecond: Double?, see: @escaping (AnyHashable) -> Void) {
+    /// Takes loop by themselves, at the rate that the item states. Other videos have sound and controls, and wait for Play.
+    package enum Playback: Equatable { case loop(framesPerSecond: Double?), player }
+
+    package init(main: [TakePiece], others: [TakePiece], seen: Set<AnyHashable>, playback: Playback, see: @escaping (AnyHashable) -> Void) {
         (self.main, self.others, self.seen) = (main, others, seen)
-        (self.framesPerSecond, self.see) = (framesPerSecond, see)
+        (self.playback, self.see) = (playback, see)
     }
+
+    var hasPlayer: Bool { playback == .player }
+    var framesPerSecond: Double? { if case .loop(let rate) = playback { rate } else { nil } }
 }
 
 /// The pictures of one card at one size, with their decision beside or below them. The card fits the visible part of the page:
@@ -26,8 +32,10 @@ package struct TakeStage<Panel: View>: View {
 
     @Environment(\.checklistTextScale) private var scale
     @State private var clock = TakeClock()
+    @State private var players = TakePlayers()
     @State private var loads: [AnyHashable: Loaded] = [:]
     @State private var sizes: [AnyHashable: CGSize] = [:]
+    @State private var stills: Set<AnyHashable> = []
     @State private var watches: [AnyHashable: TakeWatch] = [:]
     @State private var tries = 0
     /// The owner's own play or pause of this card, until the page's button changes them all.
@@ -41,7 +49,8 @@ package struct TakeStage<Panel: View>: View {
     }
 
     package var body: some View {
-        let plan = TakePlan(room: page.room, pictures: set.main.count, panelHeight: panelHeight, scale: scale)
+        let plan = TakePlan(room: page.room, pictures: set.main.count, panelHeight: panelHeight, scale: scale,
+                            inOneRow: set.main.allSatisfy { $0.gap != nil || $0.kind == .image })
         let layout = plan.beside ? AnyLayout(HStackLayout(alignment: .top, spacing: TakePlan.gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.small))
         layout {
@@ -49,14 +58,17 @@ package struct TakeStage<Panel: View>: View {
             decision(plan)
         }
         .onChange(of: reason, initial: true) { _, reason in missing = reason }
-        .onChange(of: page.paused) { _, _ in plays = nil }
+        .onChange(of: page.paused) { _, isPaused in
+            plays = nil
+            if isPaused { players.pause() }
+        }
     }
 
     private func pictures(_ plan: TakePlan) -> some View {
         let drawn = set.main.filter { $0.gap == nil }
         // Without any picture a place needs only room for its words.
         let box = drawn.isEmpty ? CGSize(width: plan.side, height: Self.small.height) : plan.box(drawn.map { sizes[$0.id] })
-        return LazyVGrid(columns: Array(repeating: GridItem(.fixed(plan.side), spacing: TakePlan.gap, alignment: .top), count: min(max(set.main.count, 1), 2)),
+        return LazyVGrid(columns: Array(repeating: GridItem(.fixed(plan.side), spacing: TakePlan.gap, alignment: .top), count: plan.columns),
                          alignment: .leading, spacing: Spacing.small) {
             ForEach(set.main) { picture($0, box: box, in: plan.limit) }
         }.fixedSize()
@@ -81,31 +93,59 @@ package struct TakeStage<Panel: View>: View {
             else { screen(piece, limit: limit).frame(width: box.width, height: box.height).background(Card.background) }
             HStack(spacing: Spacing.small) {
                 Text(piece.label).checklistFont(.captionStrong).lineLimit(1).help(piece.name)
-                if piece.id == set.main.first(where: { $0.gap == nil })?.id, loaded(piece)?.issue == nil { playButton }
+                if piece.id == set.main.first(where: { $0.gap == nil })?.id, loaded(piece)?.issue == nil, set.main.contains(where: moves) { playButton }
             }
         }
         .task(id: Load(piece: piece.id, attempt: tries, visit: page.visit)) { await load(piece) }
     }
 
-    private var playButton: some View {
-        Button(isPaused ? "Play" : "Pause") { plays = isPaused }
-            .buttonStyle(.link).checklistFont(.caption)
+    /// An image can be an animation. That is known once it is open.
+    private func moves(_ piece: TakePiece) -> Bool {
+        piece.gap == nil && (piece.kind == .movie || (sizes[piece.id] != nil && !stills.contains(piece.id)))
     }
+
+    @ViewBuilder private var playButton: some View {
+        if videos.isEmpty {
+            Button(isPaused ? "Play" : "Pause") { plays = isPaused }.buttonStyle(.link).checklistFont(.caption)
+        } else {
+            Button(players.isPlaying ? "Pause" : "Play") { players.isPlaying ? players.pause() : players.play() }
+                .buttonStyle(.link).checklistFont(.caption).disabled(!areReady)
+        }
+    }
+
+    private var videos: [TakePiece] { self.set.hasPlayer ? set.main.filter { $0.gap == nil && $0.kind == .movie } : [] }
+    /// The videos start together, so Play waits for all of them that can play.
+    private var areReady: Bool { videos.allSatisfy { players[$0.id] != nil || loaded($0)?.issue != nil } && videos.contains { players[$0.id] != nil } }
 
     @ViewBuilder private func screen(_ piece: TakePiece, limit: CGSize) -> some View {
         if let issue = loaded(piece)?.issue {
             fault(issue, of: piece)
+        } else if let url = loaded(piece)?.url, set.hasPlayer, piece.kind == .movie {
+            let size = TakePlan.fit(sizes[piece.id] ?? limit, in: limit)
+            TakePlayer(url: url, id: piece.id, players: players, muted: piece.id != videos.first?.id, sized: { sizes[piece.id] = $0 },
+                       changed: { follow(piece, isPlaying: $0) }, failed: { fail(piece, $0) })
+                .frame(width: size.width, height: size.height)
+                .accessibilityElement(children: .contain).accessibilityLabel("\(piece.label), \(piece.name)")
         } else if let url = loaded(piece)?.url {
             let size = TakePlan.fit(sizes[piece.id] ?? limit, in: limit)
             TakePicture(url: url, clock: clock, framesPerSecond: piece.kind == .movie ? set.framesPerSecond : nil, paused: isPaused,
                         watched: set.seen.contains(piece.id),
-                        sized: { sizes[piece.id] = $0 }, watch: { watches[piece.id] = $0 },
+                        sized: { size, isStill in
+                            if isStill { stills.insert(piece.id) }
+                            sizes[piece.id] = size
+                        }, watch: { watches[piece.id] = $0 },
                         finished: { set.see(piece.id) }, failed: { fail(piece, $0) })
                 .frame(width: size.width, height: size.height)
                 .overlay { if (watches[piece.id] ?? .loading) == .loading { ProgressView().controlSize(.small) } }
                 .accessibilityElement().accessibilityAddTraits(.isImage)
                 .accessibilityLabel("\(piece.label)\(isPaused && piece.kind == .movie ? ", paused" : ""), \(piece.name)")
         } else { ProgressView("Loading…").controlSize(.small) }
+    }
+
+    /// A video that played counts.
+    private func follow(_ piece: TakePiece, isPlaying: Bool) {
+        watches[piece.id] = isPlaying ? .running : .paused
+        if isPlaying { set.see(piece.id) }
     }
 
     private func fault(_ issue: TakeIssue, of piece: TakePiece) -> some View {
@@ -152,11 +192,16 @@ package struct TakeStage<Panel: View>: View {
         tries += 1
     }
 
+    private func task(for piece: TakePiece) -> String {
+        guard piece.kind == .movie else { return "look at “\(piece.label)” for a second" }
+        return set.hasPlayer ? "watch “\(piece.label)”" : "watch one full loop of “\(piece.label)”"
+    }
+
     /// What the first picture that still counts is waiting for, in plain words.
     private var reason: String? {
         guard let piece = (set.main + set.others).first(where: { !set.seen.contains($0.id) && $0.canBeSeen }) else { return nil }
         if let step = piece.gap?.step { return "“\(piece.label)” has no picture here. \(step)" }
-        let task = piece.kind == .movie ? "watch one full loop of “\(piece.label)”" : "look at “\(piece.label)” for a second"
+        let task = task(for: piece)
         if let issue = loaded(piece)?.issue {
             return issue.canRetry ? "“\(piece.label)” did not load. Press Retry." : "“\(piece.label)” cannot play here. Open it with Closer look."
         }
@@ -177,15 +222,20 @@ struct TakePlan {
     private static let largest: CGFloat = 512
     private static let wanted: CGFloat = 400
     private static let smallest: CGFloat = 200
+    /// Still pictures stand side by side down to this width, because the owner compares them at one glance.
+    private static let narrowest: CGFloat = 180
 
     let beside: Bool
+    let columns: Int
     /// The width of each picture's place.
     let side: CGFloat
     let limit: CGSize
 
-    init(room: CGSize, pictures: Int, panelHeight: CGFloat, scale: CGFloat) {
-        let columns = CGFloat(min(max(pictures, 1), 2)), gaps = (columns - 1) * Self.gap
-        let width = max(room.width - 2 * Self.padding, 120), panel = 270 * scale
+    init(room: CGSize, pictures: Int, panelHeight: CGFloat, scale: CGFloat, inOneRow: Bool = false) {
+        let width = max(room.width - 2 * Self.padding, 120), all = CGFloat(pictures)
+        let fits = inOneRow && (width - (all - 1) * Self.gap) / all >= Self.narrowest
+        self.columns = fits ? max(pictures, 1) : min(max(pictures, 1), 2)
+        let columns = CGFloat(self.columns), gaps = (columns - 1) * Self.gap, panel = 270 * scale
         let left = (width - panel - Self.gap - gaps) / columns
         beside = left >= Self.wanted
         let widest = min(Self.largest, beside ? left : (width - gaps) / columns)

@@ -86,7 +86,8 @@ final class MediaCountTests: XCTestCase {
 
     private func assertCount(_ count: Int, in windows: [LiveWindow]) async throws {
         for view in windows.map(\.view) {
-            try await view.wait("\(count) waiting takes") { view.value(of: "Media review")?.hasPrefix("\(count) take") == true }
+            let summary = "1 review waits for your decision" + (count > 1 ? ", with \(count) items" : "")
+            try await view.wait("\(count) waiting items") { view.value(of: "Media review") == summary }
         }
     }
 

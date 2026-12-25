@@ -3,11 +3,6 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-extension EnvironmentValues {
-    /// The controls above a round. The card page scrolls them away with its cards.
-    @Entry var mediaHeader = AnyView(EmptyView())
-}
-
 /// One take of the round page. Its pictures play beside its decision, and no other screen comes first.
 struct MediaTakeCard: View {
     let api: MediaClient

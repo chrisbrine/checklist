@@ -1,4 +1,5 @@
 import ChecklistMedia
+import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 #if canImport(ChecklistPreferences)

@@ -12,8 +12,10 @@ extension MediaReview {
             .filter(["accepted", "changes_requested", "needs_look", "excluded"].contains)
     }
 
-    /// How the pictures and the picker name one of several candidates.
-    static func candidate(_ place: Int) -> String { "Candidate \(place + 1)" }
+    /// The candidates with the names that their pictures have, in the order of the pictures.
+    var choices: [(id: String, name: String)] {
+        zip(candidates, MediaPieces(evidence, item: item, schema: round["type_revision"]["schema"]).names).map { ($0, $1) }.sorted { $0.name < $1.name }
+    }
 
     /// The candidate that an approval signs.
     func approved(_ winner: String?) -> String? {
@@ -108,8 +110,8 @@ struct MediaCandidatePicker: View {
     var body: some View {
         Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
             Text("Choose…").tag("".opaqueID)
-            ForEach(Array(review.candidates.enumerated()), id: \.element.opaqueID) { place, id in
-                Text("\(MediaReview.candidate(place)) · \(id)").tag(id.opaqueID)
+            ForEach(review.choices, id: \.id.opaqueID) { choice in
+                Text(choice.name).tag(choice.id.opaqueID)
             }
         }
     }

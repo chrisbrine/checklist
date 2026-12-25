@@ -76,14 +76,14 @@ final class MediaPageNoteTests: MediaPageCase {
     /// The agent named the second candidate. The owner keeps it with one press, or picks the other one and decides alone.
     func testAPickThatDiffersIsTheOwnersOwnDecision() async throws {
         let pair = MediaPageNetwork.Take(files: [("take", "take.mp4"), ("take", "earlier.mp4")], isPair: true)
-        for pick in [nil, "Candidate 1 · candidate-0"] {
+        for pick in [nil, "Candidate 1"] {
             let network = try await MediaPageNetwork([pair, alone])
             network.advice.add(.init(item: 0, disposition: "accepted", note: "Take the second.", winner: "candidate-0-b"))
             try await network.open { views, fixture in
                 let view = views[0]
                 fixture.device.permit(4)
                 try await view.wait("both candidates") { view.isEnabled(self.keep(0)) && view.shows("Candidate 1") && view.shows("Candidate 2") }
-                if let pick { try await view.pick(pick, from: "Candidate 2 · candidate-0-b") }
+                if let pick { try await view.pick(pick, from: "Candidate 2") }
                 try await view.press(keep(0))
                 try await view.wait("the decision") { network.decisions.values.count == 1 }
                 let sent = try XCTUnwrap(network.decisions.values.first)

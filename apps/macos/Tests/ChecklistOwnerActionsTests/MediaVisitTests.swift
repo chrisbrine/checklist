@@ -98,7 +98,7 @@ final class MediaVisitTests: XCTestCase {
             try await view.press("other")
             stage.network.takes.add(2)
             stage.network.send(family: "media_round")
-            try await view.wait("the new count") { view.value(of: "Media review") == "2 takes wait for your decision" }
+            try await view.wait("the new count") { view.value(of: "Media review") == "1 review waits for your decision, with 2 items" }
             try await stage.leaveAndReturn()
             try await stage.expect(Visit(setAside: true, marked: "video-take"), after: "another round and back")
             try await view.pick("Still", from: "Video")
@@ -229,7 +229,7 @@ final class MediaVisitTests: XCTestCase {
             network.decided.add("video-take")
             network.takes.add(0)
             network.send(family: "media_round")
-            try await view.wait("the new count") { view.value(of: "Media review") == "No take waits for your decision" }
+            try await view.wait("the new count") { view.value(of: "Media review") == "No review waits for your decision" }
         }
 
         func leaveAndReturn() async throws {

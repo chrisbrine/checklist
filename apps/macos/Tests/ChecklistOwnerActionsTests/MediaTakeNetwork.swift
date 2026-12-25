@@ -55,7 +55,7 @@ final class MediaTakeNetwork: @unchecked Sendable {
         let fields = quirks.contains(.cards) ? ["character", "animation_label", "direction"] : ["direction"]
         return ["id": "\(type)-round", "project_id": "p", "type_id": type, "title": "\(type) scene",
                 "state": type == "story" ? "draft" : "open",
-                "type_revision": ["schema": ["layout": ["kind": "video_compare", "loop": true], "fields": fields.map { ["id": $0] }]]]
+                "type_revision": ["schema": ["layout": ["kind": quirks.contains(.cards) ? "video_compare" : "audio_compare", "loop": true], "fields": fields.map { ["id": $0] }]]]
     }
 
     /// Two pending items and an accepted one. A long list has one item on each page.

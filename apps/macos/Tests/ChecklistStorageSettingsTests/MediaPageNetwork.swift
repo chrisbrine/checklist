@@ -96,6 +96,8 @@ final class MediaPageNetwork: @unchecked Sendable {
     enum Loss { case request, late, reply }
 
     let takes: [Take]
+    /// A round of still pictures, with its state. Nil means animation takes.
+    let stills: String?
     /// Every decision command with its fields.
     let decisions = Record<(method: String, fields: [String: String])>()
     /// An item whose target changed, a path that fails now, and one that answers late.
@@ -115,8 +117,8 @@ final class MediaPageNetwork: @unchecked Sendable {
     private let clips: [Data], sheet: Data
     private let grant = UUID().uuidString.lowercased()
 
-    init(_ takes: [Take], sheet: (width: Int, height: Int) = (1_600, 600)) async throws {
-        self.takes = takes
+    init(_ takes: [Take], sheet: (width: Int, height: Int) = (1_600, 600), stills: String? = nil) async throws {
+        (self.takes, self.stills) = (takes, stills)
         var clips: [Data] = []
         for clip in 0..<4 { clips.append(try await PageClip.movie(clip)) }
         self.clips = clips
@@ -170,7 +172,9 @@ final class MediaPageNetwork: @unchecked Sendable {
         case "/v1/queries/media_navigation":
             OwnerFixture.respond(reply, data: ["types": [["id": "video", "title": "Animation takes", "project_id": "p", "enabled": true]]])
         case "/v1/queries/media_round_header": roundHeader(reply)
-        case "/v1/queries/media_round_page": OwnerFixture.respond(reply, data: ["rows": [round], "offset": 0, "has_more": false])
+        case "/v1/queries/media_round_page":
+            let isListed = request.query?.contains("state=\(stills ?? "open")") == true
+            OwnerFixture.respond(reply, data: ["rows": isListed ? [round] : [], "offset": 0, "has_more": false])
         case "/v1/queries/media_item_page":
             OwnerFixture.respond(reply, data: ["round_id": "round", "has_more": false, "next_cursor": NSNull(), "counts": [:],
                                                "rows": takes.indices.map(row)])
@@ -216,7 +220,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     private func metadata(_ index: Int) -> [String: Any] {
-        ["character": "Grub", "animation_label": "gather", "direction": "SE", "take": "take \(index + 1)", "frame_rate": 8, "hint": Self.hint]
+        stills != nil ? ["card": "Card \(index)"] : ["character": "Grub", "animation_label": "gather", "direction": "SE", "take": "take \(index + 1)", "frame_rate": 8, "hint": Self.hint]
     }
 
     /// What the item says about a file, and what the server sends for it.
@@ -230,6 +234,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     private var round: [String: Any] {
+        if let stills { return Self.stillRound(stills, isVideo: takes.contains { $0.files.contains { $0.slot == "front" && $0.name.hasSuffix(".mp4") } }) }
         let slots = [("take", "Take"), ("model_sheet", "Model sheet"), ("concept_art", "Concept art"), ("reference", "Earlier take")]
         return ["id": "round", "project_id": "p", "type_id": "video", "title": "Chapter 1 quests, part A: Posy reach, Grub gather, Scamper set down",
                 "state": "open", "revision": 2 + dismissed.values.count, "observed_context_token": contexts.values.last ?? "context", "attention": [[String: Any]](),
@@ -247,7 +252,8 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     private func detail(_ index: Int) -> [String: Any] {
-        let take = takes[index], candidate = "candidate-\(index)", candidates = take.isPair ? [candidate, candidate + "-b"] : [candidate]
+        let take = takes[index], candidate = "candidate-\(index)", fronts = take.files.count { $0.slot == "front" }
+        let candidates = fronts > 1 ? (0..<fronts).map { "\(candidate)-\($0)" } : take.isPair ? [candidate, candidate + "-b"] : [candidate]
         let originals = take.files.enumerated().map { slot, file -> [String: Any] in
             let data = bytes(index, file.name, sent: false)
             return ["reference_id": reference(index, slot), "object_id": reference(index, slot), "object_version": 1, "name": file.name,
@@ -258,7 +264,7 @@ final class MediaPageNetwork: @unchecked Sendable {
             "id": item(index), "project_id": "p", "round_id": "round", "revision": revision(index), "published": true, "publication_ready": true,
             "disposition": disposition(index), "owner_dispositions": ["accepted", "changes_requested", "needs_look", "excluded"],
             "originals": originals,
-            "candidates": candidates.enumerated().map { ["id": $1, "slots": take.isPair ? [slots[$0]] : slots] },
+            "candidates": candidates.enumerated().map { ["id": $1, "slots": take.isPair ? [slots[$0]] : fronts > 1 ? [slots[$0]] + ($0 == 0 ? Array(slots.dropFirst(fronts)) : []) : slots] },
             "target": ["id": target(index), "title": "Item \(index)", "revision": 1, "review_basis_signature": Data(target(index).utf8).ownerDigest,
                        "candidate_ids": candidates, "attachment_reference_ids": [String](), "manifest_id": "manifest", "metadata": metadata(index)],
         ]
