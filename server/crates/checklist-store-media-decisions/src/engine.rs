@@ -38,6 +38,17 @@ pub use successor::apply as apply_successor;
 pub use terminal::{JOB_KIND as TERMINAL_JOB_KIND, PAGE_SIZE as TERMINAL_PAGE_SIZE, Trigger};
 use uuid::Uuid;
 
+const CLOSED: &str = "MEDIA_ROUND_CLOSED";
+/// The refusals of a group decision's chunk that are recorded, so that the owner can retry it.
+const RECORDED: [&str; 7] = [
+    "REVISION_CONFLICT",
+    "MEDIA_CONTEXT_CHANGED",
+    "MEDIA_CONTEXT_ATTENTION",
+    "MEDIA_MANIFEST_CHANGED",
+    CLOSED,
+    "MEDIA_BASIS_CHANGED",
+    "MEDIA_UNRESOLVED",
+];
 const DECISION: &str = "media_owner_decision";
 const LINK: &str = "media_rework_link";
 
@@ -106,28 +117,59 @@ async fn observe(
     exact_revision(args, round)
 }
 
+/// Refuse a round outside the `allowed` states, or a published one without its manifest.
+/// The details name the state and the step that works.
+fn round_state(round: &Record, code: &'static str, allowed: &[&str]) -> Result<(), Fault> {
+    let (state, manifest) = (&round.body["state"], &round.body["manifest_id"]);
+    if allowed.iter().any(|name| state == name) && (state == "draft" || manifest.is_string()) {
+        return Ok(());
+    }
+    let step = match state.as_str() {
+        Some("draft") => "Publish this Draft with media_round_publish.",
+        Some("closed") => "Create a Draft successor with media_round_successor.",
+        _ => "Create a new round with media_round_create and add its files with media intake.",
+    };
+    let details = json!({"round_id":round.id(),"state":state,"manifest_id":manifest,
+        "allowed_states":allowed,"next_step":step});
+    Err(Fault::Rule(code, details))
+}
+
+/// The manifest of the round, which the caller must name exactly.
 async fn observed_manifest(
     db: &mut PgConnection,
     args: &Value,
     round: &Record,
 ) -> Result<Record, Fault> {
-    if round.body["state"] != "open" || round.body["manifest_id"].is_null() {
-        return Err(rule("MEDIA_MANIFEST_CHANGED"));
-    }
-    let manifest = get(
-        db,
-        round.project(),
-        media::MANIFEST,
-        &round.body["manifest_id"],
-    )
-    .await?;
-    if manifest.body["round_id"] != round.id()
-        || args["manifest_id"] != manifest.id()
-        || args["manifest_digest"] != manifest.body["digest"]
-    {
-        return Err(rule("MEDIA_MANIFEST_CHANGED"));
+    let id = &round.body["manifest_id"];
+    let manifest = get(db, round.project(), media::MANIFEST, id).await?;
+    let digest = &manifest.body["digest"];
+    let named = args["manifest_id"] == *id && args["manifest_digest"] == *digest;
+    if !named || manifest.body["round_id"] != round.id() {
+        let current = json!({"round_id":round.id(),"current_manifest_id":id,
+            "current_manifest_digest":digest,
+            "next_step":"Read the round and check its items, then send the current manifest."});
+        return Err(Fault::Rule("MEDIA_MANIFEST_CHANGED", current));
     }
     Ok(manifest)
+}
+
+/// The manifest that a decision or suggestion names. A Draft has none, so naming one is refused.
+async fn pinned_manifest(
+    db: &mut PgConnection,
+    args: &Value,
+    round: &Record,
+    draft: bool,
+) -> Result<Option<Record>, Fault> {
+    if !draft {
+        round_state(round, CLOSED, &["open"])?;
+        return observed_manifest(db, args, round).await.map(Some);
+    }
+    if args.get("manifest_id").is_none() && args.get("manifest_digest").is_none() {
+        return Ok(None);
+    }
+    let none = json!({"round_id":round.id(),"current_manifest_id":null,"current_manifest_digest":null,
+        "next_step":"A Draft has no manifest: leave out manifest_id and manifest_digest."});
+    Err(Fault::Rule("MEDIA_MANIFEST_CHANGED", none))
 }
 
 fn actor(auth: &Admission) -> Value {

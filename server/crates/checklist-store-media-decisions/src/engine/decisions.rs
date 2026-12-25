@@ -1,7 +1,7 @@
 mod write;
 use super::{
-    Admission, DECISION, Fault, LINK, Method, Record, array, exact_revision, get, item, media,
-    new_record, observe, observed_manifest, round, rule, string, timestamp,
+    Admission, CLOSED, DECISION, Fault, LINK, Method, Record, array, exact_revision, get, item,
+    media, new_record, observe, pinned_manifest, round, round_state, rule, string, timestamp,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use checklist_domain::media_decisions::{Choice, entity, selected};
@@ -47,19 +47,12 @@ pub(super) async fn decide(
     if method == Method::DismissSuggestion {
         return dismiss(db, &mut round, args).await;
     }
-    if method == Method::Withdraw && round.body["state"] != "open" {
-        return Err(rule("MEDIA_ROUND_CLOSED"));
+    if method == Method::Withdraw {
+        round_state(&round, CLOSED, &["open"])?;
     }
     observe(db, args, &round, auth, false).await?;
     let draft = method == Method::Suggest && round.body["state"] == "draft";
-    let manifest = if draft {
-        if args.get("manifest_id").is_some() || args.get("manifest_digest").is_some() {
-            return Err(rule("MEDIA_MANIFEST_CHANGED"));
-        }
-        None
-    } else {
-        Some(observed_manifest(db, args, &round).await?)
-    };
+    let manifest = pinned_manifest(db, args, &round, draft).await?;
     let entries = if method == Method::Withdraw {
         withdrawal_entries(args)?
     } else {
@@ -234,9 +227,7 @@ fn dismissed(suggestion: &Record, target: &Record, round: &Record) -> bool {
 }
 
 async fn dismiss(db: &mut PgConnection, round: &mut Record, args: &Value) -> Result<Value, Fault> {
-    if !matches!(round.body["state"].as_str(), Some("draft" | "open")) {
-        return Err(rule("MEDIA_ROUND_CLOSED"));
-    }
+    round_state(round, CLOSED, &["draft", "open"])?;
     let mut suggestion = get(
         db,
         round.project(),

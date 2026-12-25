@@ -1,6 +1,7 @@
 //! Safe scoped next-action builders with strict argument allowlists (CL-636).
 
 mod filters;
+pub(super) mod media_round;
 mod policy;
 mod templates;
 mod triage;
@@ -77,6 +78,7 @@ pub(super) fn next_action(
         "COMMAND_RESULT_EXPIRED" => Some(scoped_project_list_or_tasks(hint.args)),
         "NOT_FOUND" => Some(not_found_next_action(hint, details)),
         _ => triage::next_action(hint, code, details)
+            .or_else(|| media_round::next_action(hint, code, details))
             .or_else(|| Some(resource_read(hint, code, details, data))),
     }
 }

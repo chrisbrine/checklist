@@ -14,6 +14,8 @@ import XCTest
 
     /// What happens to a decision that arrives at the server.
     enum Fate: CaseIterable { case recorded, replyLost, late, lost, refusedLater, refused, ended, offline }
+    /// How the server refuses a decision under `Fate.refused`.
+    var refusal = ClientError.refused(status: 403, code: "FORBIDDEN")
 
     struct Signed: Equatable {
         let item: String, target: String
@@ -182,7 +184,7 @@ import XCTest
         let current = try self.review(item)
         guard current.version == review.version, inspected == review.inspection, choice.suggestion == nil || current.suggestion == review.suggestion
         else { throw WatchIssue.changed }
-        if fate == .refused { throw ClientError.refused(status: 403, code: "FORBIDDEN") }
+        if fate == .refused { throw refusal }
         let decision = Signed(item: item, target: review.targetID, choice: choice), sent = accept(decision, fate)
         await gate()
         return fate == .recorded ? reply(decision, sent.id) : .pending(sent.id)

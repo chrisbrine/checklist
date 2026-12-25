@@ -95,6 +95,31 @@ final class MediaDeskModelTests: XCTestCase {
         XCTAssertTrue(world.signed.isEmpty)
     }
 
+    /// CL-883: the round closed or changed before the decision arrived. The owner reads why, and the note and the pick stay.
+    func testARefusedRoundSaysWhyAndKeepsTheNoteAndThePick() async throws {
+        let sentences = [
+            "MEDIA_ROUND_CLOSED": "This review round is not open, so your last press changed nothing. Refresh to see the round.",
+            "MEDIA_MANIFEST_CHANGED": "The target changed. Refresh and inspect the current version.",
+        ]
+        for (code, sentence) in sentences {
+            let world = MediaDeskWorld(), desk = MediaRoundDesk(world), state = desk.state(try MediaDeskWorld.entry("a"))
+            (world.isOpen, world.fate, world.refusal) = (true, .refused, .refused(status: 409, code: code))
+            desk.open(state, isCard: false)
+            try await desk.refresh(state)
+            desk.typeOwn("Look.", in: state)
+            desk.chooseOwn("c1-a", in: state)
+            await rest()
+            let review = try XCTUnwrap(state.review), choice = MediaDecisionConfirmation(disposition: "accepted", note: "Look.", winner: "c1-a")
+            await desk.decide(choice, on: review, Set(review.evidence), in: state)
+            XCTAssertEqual(state.problems, [sentence], code)
+            XCTAssertEqual(state.decision, .none, code)
+            XCTAssertEqual([state.note.own, state.pick.own], ["Look.", "c1-a"], code)
+            XCTAssertEqual(world.kept[state.id]?["note"].string, "Look.", code)
+            XCTAssertEqual(world.kept[state.id]?["winner_id"].string, "c1-a", code)
+            XCTAssertTrue(world.signed.isEmpty, code)
+        }
+    }
+
     /// Opens an item in a world where the first decision is lost and keeps the owner's note.
     private func openLostItem() async throws -> (MediaDeskWorld, MediaRoundDesk, MediaCardState, MediaReview) {
         let world = MediaDeskWorld(), desk = MediaRoundDesk(world), state = desk.state(try MediaDeskWorld.entry("a"))

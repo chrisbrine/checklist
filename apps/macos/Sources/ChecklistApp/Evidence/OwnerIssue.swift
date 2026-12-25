@@ -14,7 +14,17 @@ public func ownerIssue(_ error: any Error) -> String {
     case MediaInspectionIssue.inlineEvidenceMissing: "Not checked. The server did not supply the inline evidence for this target."
     case let issue as MediaDecisionIssue: issue.message
     case WatchIssue.changed, ClientError.refused(412, _): "The target changed. Refresh and inspect the current version."
-    case ClientError.refused(_, let code): code.map { "Request refused · \($0)" } ?? "Request refused."
+    case ClientError.refused(_, let code): refusal(code)
     default: WatchIssue(error).title
+    }
+}
+
+/// What the owner reads for a code that needs its own words.
+private func refusal(_ code: String?) -> String {
+    switch code {
+    case "MEDIA_ROUND_CLOSED": "This review round is not open, so your last press changed nothing. Refresh to see the round."
+    case "MEDIA_MANIFEST_CHANGED": ownerIssue(WatchIssue.changed)
+    case let code?: "Request refused · \(code)"
+    case nil: "Request refused."
     }
 }

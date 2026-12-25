@@ -69,7 +69,7 @@ async fn suggest(h: &RoundFixture, round: &Value, item: &Value, winner: Option<&
     send(h, &decisions(h), M::Suggest, &args).await
 }
 
-fn refusal(receipt: Receipt) -> (String, Value) {
+pub(crate) fn refusal(receipt: Receipt) -> (String, Value) {
     let ReceiptOutcome::Terminal(Terminal::Failure {
         code,
         body: Some(ReceiptBody::Inline(details)),

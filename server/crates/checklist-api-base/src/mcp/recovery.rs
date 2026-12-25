@@ -201,7 +201,13 @@ fn advice_for_accepted() -> &'static str {
     "Operation is accepted and in flight. Call operation_wait or operation_get with operation_id; reuse the original command_id only with identical arguments to recover this intent, and omit command_id for a different write."
 }
 fn retry_advice(code: &str, outcome: &str, details: &Value, has_id: bool) -> String {
+    let step = details["next_step"].as_str().filter(|s| !s.is_empty());
     match outcome {
+        "terminal_failure"
+            if let Some(step) = step.filter(|_| actions::media_round::refused(code)) =>
+        {
+            format!("The write did not apply. {step} Omit command_id for the new command.")
+        }
         "applied" => applied_advice(code).into(),
         "accepted" => advice_for_accepted().into(),
         "unknown" => unknown_advice(code, details).into(),
@@ -309,5 +315,7 @@ fn terminal_advice(code: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod media_round_tests;
 #[cfg(test)]
 mod tests;
