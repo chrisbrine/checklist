@@ -1373,6 +1373,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-dev-features"
+version = "0.1.0"
+dependencies = [
+ "checklist-api-catalog",
+ "checklist-api-registry",
+ "checklist-api-registry-core",
+ "checklist-client-session",
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-object-recovery",
+ "checklist-server",
+ "checklist-store-project-service",
+ "checklist-store-runtime",
+ "checklist-transfer-edge",
+ "hashbrown 0.17.2",
+ "num-traits",
+ "proc-macro2",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
+
+[[package]]
 name = "checklist-difftest"
 version = "0.1.0"
 dependencies = [

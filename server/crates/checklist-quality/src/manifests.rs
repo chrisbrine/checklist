@@ -1,4 +1,5 @@
 mod crate_map;
+mod feature_unification;
 mod gates;
 mod paths;
 mod swift_targets;
@@ -39,6 +40,8 @@ struct Dependency {
     rename: Option<String>,
     kind: Option<String>,
     path: Option<String>,
+    #[serde(default)]
+    optional: bool,
     features: Vec<String>,
 }
 
@@ -180,6 +183,8 @@ fn dependency_findings(
     let dev_ids = identifiers(tree, &paths.testing);
     let build_ids = identifiers(tree, &paths.build);
     let mut findings = fixture_feature_findings(package);
+    findings.extend(feature_unification::findings(package));
+    let skip_unused = feature_unification::allows_unused_dependencies(package);
     if !map.owns(&package.name) {
         findings.push(Finding::new("unmapped-crate", &package.name, 1, 0));
     }
@@ -193,6 +198,9 @@ fn dependency_findings(
                 1,
                 0,
             ));
+        }
+        if skip_unused {
+            continue;
         }
         let ids = match dep.kind.as_deref() {
             Some("dev") => &dev_ids,
@@ -348,6 +356,7 @@ mod tests {
             rename: None,
             kind: None,
             path: Some(name.into()),
+            optional: false,
             features: vec![],
         };
         let mut package = Package {

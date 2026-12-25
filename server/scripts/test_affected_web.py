@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from affected import WorkspaceRoutes, plan
-from test_affected import PACKAGES, ROOT, package
+from test_affected import PACKAGES, ROOT, UNI, package
 
 WEB_TESTS = [
     "node",
@@ -93,7 +93,7 @@ class AffectedWebTests(unittest.TestCase):
         self.assertIn("browser_reader_m2", gates)
         self.assertIn("browser_reader_m3", gates)
         self.assertIn("browser_owner_writes", gates)
-        self.assertIn(["cargo", "test", "--locked", "-p", "checklist-web-gateway"], commands)
+        self.assertIn(["cargo", "test", "--locked", "-p", "checklist-web-gateway", *UNI], commands)
 
     def test_transfer_edge_inputs_trigger_the_m3_gate(self):
         _, commands, gates = plan(
@@ -112,7 +112,7 @@ class AffectedWebTests(unittest.TestCase):
         )
         self.assertIn("browser_reader_m2", gates)
         self.assertIn(
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "browser_reader_m2"],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "browser_reader_m2", *UNI],
             commands,
         )
 

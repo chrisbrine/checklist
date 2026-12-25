@@ -261,11 +261,7 @@ WEB_GATE_STORE_AREAS = {
 
 
 def is_store_area(package):
-    return (
-        bool(package)
-        and package.startswith(STORE_PREFIX)
-        and package not in STORE_GATE_UMBRELLAS
-    )
+    return bool(package) and package.startswith(STORE_PREFIX) and package not in STORE_GATE_UMBRELLAS
 
 
 def reverse_dependents(changed, dependencies):
@@ -317,7 +313,8 @@ def register_store_gates(gate_packages, packages):
     # rule_gate_inventory reads every server crate's production source (source.rs).
     crates = Path(__file__).resolve().parents[1] / "crates"
     gate_packages["rule_gate_inventory"].update(
-        p.name for p in crates.iterdir() if (p / "Cargo.toml").is_file() and p.name != "checklist-difftest")
+        p.name for p in crates.iterdir()
+        if (p / "Cargo.toml").is_file() and p.name not in {"checklist-difftest", "checklist-dev-features"})
     for gate, (extras, areas) in WEB_GATE_STORE_AREAS.items():
         gate_packages[gate].update(_expand_tokens(extras, groups))
         gate_packages[gate].update(f"{STORE_PREFIX}{area}" for area in areas)

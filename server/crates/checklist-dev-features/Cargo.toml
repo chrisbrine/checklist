@@ -1,0 +1,86 @@
+[package]
+name = "checklist-dev-features"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Opt-in workspace feature unification for debug/test/check/gate commands (CL-850).
+# Every dependency is optional and default features are empty so release builds
+# (including server/Dockerfile without -p) activate zero dependencies or features.
+[[example]]
+name = "unify"
+path = "examples/unify.rs"
+test = false
+doc = false
+required-features = ["unify-example"]
+
+[features]
+default = []
+unify-example = []
+difftest-fixture = [
+    # Workspace difftest-fixture roots (transitively covers all 18 workspace crates)
+    "checklist-api-catalog/difftest-fixture",
+    "checklist-api-registry/difftest-fixture",
+    "checklist-api-registry-core/difftest-fixture",
+    "checklist-client-session/difftest-fixture",
+    "checklist-domain/difftest-fixture",
+    "checklist-object-operations/difftest-fixture",
+    "checklist-object-recovery/difftest-fixture",
+    "checklist-server/difftest-fixture",
+    "checklist-store-project-service/difftest-fixture",
+    "checklist-store-runtime/difftest-fixture",
+    "checklist-transfer-edge/difftest-fixture",
+    # External dev, quality, gateway and client feature roots not covered above
+    "hashbrown/allocator-api2",
+    "hashbrown/default",
+    "hashbrown/equivalent",
+    "hashbrown/raw-entry",
+    "num-traits/default",
+    "num-traits/i128",
+    "num-traits/std",
+    "proc-macro2/span-locations",
+    "regex-automata/default",
+    "regex-automata/dfa-build",
+    "regex-automata/dfa-search",
+    "regex-syntax/default",
+    "reqwest/rustls",
+    "reqwest/stream",
+    "tokio/fs",
+    "tokio/io-std",
+    "tokio/macros",
+    "tokio/process",
+    "tokio/signal",
+    "tokio/test-util",
+    "tokio-rustls/ring",
+    "tokio-util/codec",
+    "tokio-util/default",
+    "tokio-util/futures-util",
+    "tokio-util/io",
+    "tokio-util/rt",
+]
+
+[dependencies]
+checklist-api-catalog = { path = "../checklist-api-catalog", optional = true }
+checklist-api-registry = { path = "../checklist-api-registry", optional = true }
+checklist-api-registry-core = { path = "../checklist-api-registry-core", optional = true }
+checklist-client-session = { path = "../checklist-client-session", optional = true }
+checklist-domain = { path = "../checklist-domain", optional = true }
+checklist-object-operations = { path = "../checklist-object-operations", optional = true }
+checklist-object-recovery = { path = "../checklist-object-recovery", optional = true }
+checklist-server = { path = "../checklist-server", optional = true }
+checklist-store-project-service = { path = "../checklist-store-project-service", optional = true }
+checklist-store-runtime = { path = "../checklist-store-runtime", optional = true }
+checklist-transfer-edge = { path = "../checklist-transfer-edge", optional = true }
+hashbrown = { version = "=0.17.2", optional = true }
+num-traits = { version = "=0.2.19", optional = true }
+proc-macro2 = { version = "=1.0.107", optional = true }
+regex-automata = { version = "=0.4.19", optional = true }
+regex-syntax = { version = "=0.8.12", optional = true }
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-rustls = { version = "=0.26.6", default-features = false, optional = true }
+tokio-util = { version = "=0.7.20", optional = true }
+
+[lints]
+workspace = true

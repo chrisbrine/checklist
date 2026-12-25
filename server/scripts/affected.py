@@ -15,13 +15,14 @@ from affected_store import (
     gate_dependents, is_store_area, register_store_gates, reverse_dependents,
 )
 from affected_sql import register_sql_gates, sql_plan_gates
-from affected_web import WEB_APP_ROOT, add_web_paths, cargo_command, register_web_gates, web_commands
+from affected_web import DEV_FEATURES_FLAG, DEV_FEATURES_PKG, WEB_APP_ROOT, add_web_paths, register_web_gates, unified_cargo_command, web_commands
 
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_INPUTS = {
     "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
     ".cargo/config", ".cargo/config.toml", "scripts/watch-sqlx.rs",
+    f"crates/{DEV_FEATURES_PKG}/Cargo.toml", f"crates/{DEV_FEATURES_PKG}/examples/unify.rs",
 }
 DIFFTEST = "checklist-difftest"
 DIFFTEST_FIXTURES = "crates/checklist-difftest/fixtures"
@@ -210,6 +211,7 @@ class WorkspaceRoutes:
         # Cargo metadata supplies all target tables, including inactive
         # target-specific, dev and build dependencies. Keep their union.
         self.dependencies = {p["name"]: self.dependency_names(p["dependencies"]) for p in packages}
+        self.dependencies.pop(DEV_FEATURES_PKG, None)
         self.target_difftest_dependencies = self.dependency_names(
             d for p in packages if p["name"] == DIFFTEST for d in p["dependencies"]
             if d.get("target")
@@ -265,7 +267,7 @@ class WorkspaceRoutes:
         # Linux transfer qualification includes this raw SQL without a Cargo edge.
         if EDGE_PACKAGE in self.dependencies and path in EDGE_QUALIFICATION_SQL:
             packages.add(EDGE_PACKAGE)
-        return (packages & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
+        return (packages & self.dependencies.keys()) - {DIFFTEST, DEV_FEATURES_PKG}, changed == DIFFTEST, gates
 
     def gates_for_package(self, changed, full_affected):
         if changed == DIFFTEST:
@@ -339,9 +341,9 @@ def source_input(path):
                 and PurePosixPath(path).suffix.lower() not in {".md", ".rst", ".adoc"}))
 
 
-def difftest_command(op, gates, library=False, extra=()):
+def difftest_command(op, gates, library=False, extra=(), extra_features=()):
     targets = [item for gate in sorted(gates) for item in ("--test", gate)]
-    return cargo_command(op, ["-p", DIFFTEST, *(["--lib"] if library else []), *targets, *extra])
+    return unified_cargo_command(op, ["-p", DIFFTEST, *(["--lib"] if library else []), *targets, *extra], extra_features=extra_features)
 
 
 class Selection:
@@ -367,11 +369,11 @@ class Selection:
     def add_paths(self, routes, paths):
         build_only = self.mode == "build"
         if build_only and any(routes.is_edge_qualification_source(path, include_shared=True) for path in paths):
-            self.prerequisite_builds.append(cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
+            self.prerequisite_builds.append(unified_cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
         for path in add_web_paths(self, routes, add_script_paths(self, paths), within):
             self.add(*routes.for_path(path, build_only=build_only))
 
-    def test_commands(self, whole_assembled, assembled_flags):
+    def test_commands(self, whole_assembled, assembled_features):
         ready = self.gates & self.ready
         missing = (self.gates & ASSEMBLED_SERVICE_GATES) - self.ready
         # Adding a ready service gate cannot move an existing target out of
@@ -382,42 +384,34 @@ class Selection:
             yield difftest_command("test", default, self.library)
         assembled = self.gates - missing if ready else set()
         if self.workspace and not whole_assembled:
-            # A workspace feature run also enables native test cases outside
-            # the assembled service group. Keep those whose inputs are ready.
             assembled |= self.ready
             if self.ready:
-                assembled.update(gate for gate in NATIVE_FEATURE_TESTS
-                                 if not missing_service_input(gate))
+                assembled.update(g for g in NATIVE_FEATURE_TESTS if not missing_service_input(g))
         if assembled:
-            yield difftest_command("test", assembled, self.library and bool(ready),
-                                   extra=assembled_flags)
+            yield difftest_command("test", assembled, self.library and bool(ready), extra_features=assembled_features)
 
     def commands(self):
         yield from self.prerequisite_builds
         operations = ("clippy", "test") if self.mode == "check" else (self.mode,)
         package_flags = [arg for name in sorted(self.packages) for arg in ("-p", name)]
-        assembled_flags = ("--features", "assembled-3i")
+        assembled_features = (f"{DIFFTEST}/assembled-3i",)
         for op in operations:
             if op == "test" and (self.workspace or "client_protocol" in self.gates):
-                yield cargo_command("build", [
-                    "-p", "checklist-cli", "-p", "checklist-cli-host",
-                    "--bin", "checklist", "--example", "checklist-stdio-fixture",
-                ])
+                yield unified_cargo_command("build", ["-p", "checklist-cli", "-p", "checklist-cli-host", "--bin", "checklist", "--example", "checklist-stdio-fixture"])
             elif op == "test" and self.gates & {"move_export", "move_import", "move_verify"}:
-                yield cargo_command("build", ["-p", "checklist-cli", "--bin", "checklist"])
+                yield unified_cargo_command("build", ["-p", "checklist-cli", "--bin", "checklist"])
             all_targets = ["--all-targets"] if op == "clippy" else []
             whole_assembled = op == "test" and self.ready == ASSEMBLED_SERVICE_GATES
             if self.workspace:
-                features = assembled_flags if whole_assembled else ()
-                yield cargo_command(op, ["--workspace", *all_targets, *features])
+                yield unified_cargo_command(op, ["--workspace", *all_targets], workspace=True, extra_features=assembled_features if whole_assembled else ())
             if package_flags:
-                yield cargo_command(op, [*package_flags, *all_targets])
+                yield unified_cargo_command(op, [*package_flags, *all_targets])
             if op == "build" and self.gates:
                 yield difftest_command("test", self.gates, extra=("--no-run",))
             if op == "clippy" and (self.library or self.gates):
                 yield difftest_command(op, self.gates, self.library)
             if op == "test":
-                yield from self.test_commands(whole_assembled, assembled_flags)
+                yield from self.test_commands(whole_assembled, assembled_features)
         yield from web_commands(self)
         yield from script_commands(self)
 

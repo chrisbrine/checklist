@@ -2,6 +2,14 @@
 
 pub mod invocation;
 
+/// Shared dev/test feature-unification Cargo flags (CL-850).
+pub const DEV_FEATURES_ARGS: [&str; 4] = [
+    "-p",
+    "checklist-dev-features",
+    "--features",
+    "checklist-dev-features/difftest-fixture",
+];
+
 pub mod comparison {
     /// Compares operation sequences without treating reordered operations as equal.
     pub fn matches<T: PartialEq>(expected: &[T], actual: &[T]) -> bool {

@@ -53,10 +53,10 @@ PACKAGES = [
 DIFF_ROOT = "crates/checklist-difftest"
 FIXTURE_TARGETS = set(SERVICE_GATES) | {"harness"}
 PARITY_FLAGS = [flag for name in sorted(PARITY_GATES) for flag in ("--test", name)]
-CLIENT_FIXTURE_BUILD = [
-    "cargo", "build", "--locked", "-p", "checklist-cli", "-p", "checklist-cli-host",
-    "--bin", "checklist", "--example", "checklist-stdio-fixture",
-]
+UNI = ["-p", "checklist-dev-features", "--features", "checklist-dev-features/difftest-fixture"]
+UNI_WS = ["--features", "checklist-dev-features/difftest-fixture"]
+UNI_ASM = ["-p", "checklist-dev-features", "--features", "checklist-dev-features/difftest-fixture,checklist-difftest/assembled-3i"]
+CLIENT_FIXTURE_BUILD = ["cargo", "build", "--locked", "-p", "checklist-cli", "-p", "checklist-cli-host", "--bin", "checklist", "--example", "checklist-stdio-fixture", *UNI]
 
 
 class AffectedTests(unittest.TestCase):
@@ -152,10 +152,7 @@ class AffectedTests(unittest.TestCase):
             with self.subTest(path=path):
                 reason, commands, gates = plan(ROOT, {path}, "test")
                 self.assertIn(path, reason)
-                self.assertEqual(commands, [
-                    CLIENT_FIXTURE_BUILD,
-                    ["cargo", "test", "--locked", "--workspace"],
-                ])
+                self.assertEqual(commands, [CLIENT_FIXTURE_BUILD, ["cargo", "test", "--locked", "--workspace", *UNI_WS]])
                 self.assertEqual(gates, set(SERVICE_GATES))
 
     def test_departed_member_manifest_selects_workspace_and_keeps_named_inputs(self):
@@ -163,9 +160,9 @@ class AffectedTests(unittest.TestCase):
         routes = WorkspaceRoutes(ROOT, PACKAGES)
         reason, commands, gates = plan(ROOT, paths, "build", routes=routes)
         self.assertIn("crates/departed/Cargo.toml", reason)
-        self.assertIn(["cargo", "build", "--locked", "--workspace"], commands)
+        self.assertIn(["cargo", "build", "--locked", "--workspace", *UNI_WS], commands)
         self.assertIn(["cargo", "test", "--locked", "-p", "checklist-difftest",
-                       "--test", "server_base", "--no-run"], commands)
+                       "--test", "server_base", "--no-run", *UNI], commands)
         self.assertEqual(gates, set(SERVICE_GATES))
 
     def test_docs_only_skips_cargo_metadata(self):
@@ -185,12 +182,12 @@ class AffectedTests(unittest.TestCase):
         commands = self.planned("crates/checklist-domain/src/lib.rs")
         self.assertEqual(commands, [
             ["cargo", "test", "--locked", "-p", "checklist-domain", "-p", "checklist-server",
-             "-p", "checklist-store", "-p", "checklist-store-core", "-p", "checklist-store-runtime"],
+             "-p", "checklist-store", "-p", "checklist-store-core", "-p", "checklist-store-runtime", *UNI],
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
              "--test", "extra", "--test", "harness", "--test", "identity", "--test", "media_decisions_terminal",
              "--test", "object_lifecycle", "--test", "owner_slice", *PARITY_FLAGS,
              "--test", "retention_records", "--test", "server_base",
-             "--test", "store_admission"],
+             "--test", "store_admission", *UNI],
         ])
 
     def test_target_gated_package_dependencies_keep_consumers_on_any_host(self):
@@ -355,7 +352,7 @@ class AffectedTests(unittest.TestCase):
             self.assertEqual(self.fixture_targets(path, "build"), expected)
             self.assertEqual(self.fixture_targets(path), expected)
             compiled, _ = self.fixture_plan(path, "build")
-        self.assertEqual(compiled, ["cargo", "test", "--locked", "-p", "checklist-transfer-edge", "--lib", "--no-run"])
+        self.assertEqual(compiled, ["cargo", "test", "--locked", "-p", "checklist-transfer-edge", "--lib", "--no-run", *UNI])
         self.assertEqual(self.fixture_targets(f"{directory}/mod.rs"), broad)
 
     def test_native_and_client_fixtures_keep_the_prior_targets(self):
@@ -384,7 +381,7 @@ class AffectedTests(unittest.TestCase):
                      "tests/store_admission/input.md"):
             with self.subTest(path=path):
                 commands = self.planned(f"{DIFF_ROOT}/{path}", "check")
-                flags = ["--locked", "-p", "checklist-difftest", "--test", "store_admission"]
+                flags = ["--locked", "-p", "checklist-difftest", "--test", "store_admission", *UNI]
                 self.assertEqual(commands, [
                     ["./scripts/check-quality.sh", "--source-only"],
                     ["cargo", "clippy", *flags, "--", "-D", "warnings"],
@@ -396,7 +393,7 @@ class AffectedTests(unittest.TestCase):
                      "fixtures/schema.json", "fixtures/input.md"):
             with self.subTest(path=path):
                 [command] = self.planned(f"{DIFF_ROOT}/{path}")
-                self.assertEqual(command[command.index("--test") + 1::2],
+                self.assertEqual([t for f, t in zip(command, command[1:]) if f == "--test"],
                                  ["catalog", "extra", "harness", "identity", "media_decisions_terminal",
                                   "object_lifecycle", "owner_slice", *sorted(PARITY_GATES),
                                   "retention_records", "s3_backend",
@@ -410,8 +407,8 @@ class AffectedTests(unittest.TestCase):
             _, commands, gates = plan(ROOT, {f"{DIFF_ROOT}/fixtures/7Aa/source.sql"}, "test")
         self.assertEqual(gates, {"move_export"})
         self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist"],
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_export"],
+            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist", *UNI],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_export", *UNI],
         ])
 
     def test_client_stdio_gate_prebuilds_the_real_and_synthetic_shims(self):
@@ -423,7 +420,7 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(gates, {"client_protocol"})
         self.assertEqual(commands, [
             CLIENT_FIXTURE_BUILD,
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "client_protocol"],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "client_protocol", *UNI],
         ])
 
     def test_move_verifier_fixture_selects_its_destination_gate(self):
@@ -434,8 +431,8 @@ class AffectedTests(unittest.TestCase):
             _, commands, gates = plan(ROOT, {f"{DIFF_ROOT}/fixtures/7Ac/test_verify.py"}, "test")
         self.assertEqual(gates, {"move_verify"})
         self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist"],
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_verify"],
+            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist", *UNI],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_verify", *UNI],
         ])
 
     def test_identity_fixture_selects_consuming_gates(self):
@@ -443,19 +440,19 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
              "--test", "catalog", "--test", "harness", "--test", "identity", "--test", "media_decisions_terminal",
              "--test", "object_lifecycle", "--test", "owner_slice", *PARITY_FLAGS,
-             "--test", "retention_records"],
+             "--test", "retention_records", *UNI],
         ])
 
     def test_shared_parity_fixture_selects_all_parity_targets(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/parity/tickets.rs"), [
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS, *UNI],
         ])
 
     def test_parity_modules_keep_every_reference_parity_target(self):
         for path in ("storage/restore.rs", "communication/worker.rs"):
             with self.subTest(path=path):
                 self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/parity/{path}"), [
-                    ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS],
+                    ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS, *UNI],
                 ])
 
     def test_terminal_shared_fixture_selects_both_media_targets(self):
@@ -471,23 +468,23 @@ class AffectedTests(unittest.TestCase):
     def test_edge_uses_its_named_gate(self):
         self.assertEqual(self.planned("edge/caddy_guard/main.go"), [
             ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS,
-             "--test", "s3_backend"],
+             "--test", "s3_backend", *UNI],
         ])
 
     def test_build_compiles_gate_without_running_it(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/server_base/input.md", "build"), [
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
-             "--test", "server_base", "--no-run"],
+             "--test", "server_base", "--no-run", *UNI],
         ])
 
     def test_production_build_skips_differential_gates(self):
         self.assertEqual(self.planned("crates/checklist-store/src/lib.rs", "build"), [
-            ["cargo", "build", "--locked", "-p", "checklist-server", "-p", "checklist-store"],
+            ["cargo", "build", "--locked", "-p", "checklist-server", "-p", "checklist-store", *UNI],
         ])
 
     def test_build_includes_an_edited_differential_library(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/src/lib.rs", "build"), [
-            ["cargo", "build", "--locked", "-p", "checklist-difftest"],
+            ["cargo", "build", "--locked", "-p", "checklist-difftest", *UNI],
         ])
 
     def test_build_keeps_library_and_gates_from_the_same_path(self):
@@ -496,9 +493,9 @@ class AffectedTests(unittest.TestCase):
         with patch("affected.workspace_packages", return_value=[difftest]):
             _, commands, _ = plan(ROOT, paths, "build")
         self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-difftest"],
+            ["cargo", "build", "--locked", "-p", "checklist-difftest", *UNI],
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
-             "--test", "move_verify", "--no-run"],
+             "--test", "move_verify", "--no-run", *UNI],
         ])
 
     def test_build_keeps_the_differential_library_and_named_test_selections(self):
@@ -506,9 +503,9 @@ class AffectedTests(unittest.TestCase):
         with patch("affected.workspace_packages", return_value=PACKAGES):
             _, commands, _ = plan(ROOT, paths, "build")
         self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-difftest"],
+            ["cargo", "build", "--locked", "-p", "checklist-difftest", *UNI],
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
-             "--test", "server_base", "--no-run"],
+             "--test", "server_base", "--no-run", *UNI],
         ])
 
     def test_local_assembled_gates_enable_feature_or_report_pending_delegation(self):
@@ -528,12 +525,12 @@ class AffectedTests(unittest.TestCase):
                           patch("sys.argv", ["affected.py", "--mode", "test", "--run"]),
                           redirect_stdout(output)):
                         self.assertEqual(main(), 0 if ready else 2)
-                    expected = ["cargo", "test", "--locked", "-p", "checklist-difftest",
-                                "--test", gate]
+                    expected = ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", gate]
                     if ready:
-                        expected.extend(["--features", "assembled-3i"])
+                        expected.extend(UNI_ASM)
                         self.assertNotIn("delegated", output.getvalue())
                     else:
+                        expected.extend(UNI)
                         self.assertIn(f"{gate} assembled cases delegated", output.getvalue())
                         self.assertIn("still pending", output.getvalue())
                     self.assertEqual(run.call_args.args, (expected,))
@@ -555,9 +552,8 @@ class AffectedTests(unittest.TestCase):
         self.assertNotIn("catalog assembled cases delegated", output.getvalue())
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
-             "--test", "parity_storage"],
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
-             "--features", "assembled-3i"],
+             "--test", "parity_storage", *UNI],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog", *UNI_ASM],
         ])
 
     def test_workspace_runs_ready_assembled_gates_with_partial_inputs(self):
@@ -566,11 +562,11 @@ class AffectedTests(unittest.TestCase):
             _, commands, _ = plan(ROOT, {"Cargo.lock"}, "test")
         self.assertEqual(commands, [
             CLIENT_FIXTURE_BUILD,
-            ["cargo", "test", "--locked", "--workspace"],
+            ["cargo", "test", "--locked", "--workspace", *UNI_WS],
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
              "--test", "catalog_scoped",
              "--test", "native_desktop", "--test", "native_handoff", "--test", "parity_projects",
-             "--features", "assembled-3i"],
+             *UNI_ASM],
         ])
 
 

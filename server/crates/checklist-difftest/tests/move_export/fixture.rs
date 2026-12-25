@@ -294,7 +294,9 @@ fn sibling_build_command(profile_dir: &Path, target_dir: &Path) -> Command {
         .arg("--target-dir")
         .arg(target_dir);
     let profile = profile_dir.file_name().unwrap();
-    if profile != "debug" {
+    if profile == "debug" {
+        cargo.args(checklist_difftest::DEV_FEATURES_ARGS);
+    } else {
         cargo.arg("--profile").arg(profile);
     }
     cargo
@@ -339,5 +341,14 @@ fn move_export_cargo_command_strips_package_and_manifest_env() {
     assert!(
         cmd.get_envs()
             .all(|(k, v)| v.is_none() || !checklist_quality_compiler::is_package_cargo_env(k))
+    );
+    let debug_args: Vec<_> = cmd.get_args().collect();
+    assert!(debug_args.windows(4).any(|w| w == checklist_difftest::DEV_FEATURES_ARGS));
+    let release_cmd = sibling_build_command(Path::new("target/release"), Path::new("target"));
+    let release_args: Vec<_> = release_cmd.get_args().collect();
+    assert!(
+        !release_args
+            .iter()
+            .any(|arg| *arg == checklist_difftest::DEV_FEATURES_ARGS[1] || *arg == checklist_difftest::DEV_FEATURES_ARGS[3])
     );
 }
