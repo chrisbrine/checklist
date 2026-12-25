@@ -73,7 +73,9 @@ async fn import_and_promote(root: &Path) -> Assembly {
     let endpoint = disposable_endpoint();
     let database = create_disposable_database(&endpoint).await;
     let (pool, _) = counted_pool(endpoint.clone().database(&database)).await;
-    Store::migrate(&pool).await.unwrap();
+    Store::migrate(&pool, checklist_store_migrations::migrator())
+        .await
+        .unwrap();
     let identity = Identity {
         server_id: Uuid::new_v4(),
         incarnation: Uuid::new_v4(),

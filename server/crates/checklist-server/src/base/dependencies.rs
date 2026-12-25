@@ -14,13 +14,11 @@ use object_store::{
 use reqwest::{Certificate, Client, Url, redirect::Policy};
 use sqlx::{
     PgConnection, PgPool,
-    migrate::Migrator,
     postgres::{PgConnectOptions, PgSslMode},
 };
 use std::{env, io, sync::Arc, time::Duration};
 
 const S3_PROBE_BYTES: usize = 16 * 1024;
-static MIGRATIONS: Migrator = sqlx::migrate!("../checklist-store-core/migrations");
 type MigrationRow = (i64, Vec<u8>, bool);
 
 pub(super) async fn database(settings: &Settings) -> Result<Arc<PgPool>, &'static str> {
@@ -124,7 +122,7 @@ async fn check_database(pool: &PgPool) -> Result<DatabaseReadiness, sqlx::Error>
 pub(super) async fn migration_ledger(
     connection: &mut PgConnection,
 ) -> Result<Option<Vec<MigrationRow>>, sqlx::Error> {
-    let expected = MIGRATIONS
+    let expected = checklist_store_migrations::migrator()
         .iter()
         .filter(|migration| !migration.migration_type.is_down_migration());
     let found = sqlx::query_as::<_, MigrationRow>(

@@ -6,10 +6,8 @@ pub(crate) type RefRow = (String, String, Option<String>, String);
 pub(crate) type Snapshot = (Vec<RefRow>, Vec<RefRow>);
 
 pub(crate) async fn migrate_to(pool: &PgPool, version: i64) {
-    let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
-    migrator.dangerous_set_table_name("public._sqlx_migrations");
     let mut conn = pool.acquire().await.unwrap();
-    migrator
+    checklist_store_migrations::migrator()
         .run_direct(Some(version), &mut *conn, false)
         .await
         .expect("migrate through version");
@@ -19,7 +17,9 @@ pub(crate) async fn open_db_at(up_to: Option<i64>) -> PgPool {
     let pool = disposable_pool("epic-ref").await;
     match up_to {
         Some(v) => migrate_to(&pool, v).await,
-        None => checklist_store_core::migrate(&pool).await.expect("migrate"),
+        None => checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
+            .await
+            .expect("migrate"),
     }
     pool
 }

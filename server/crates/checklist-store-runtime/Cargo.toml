@@ -54,6 +54,7 @@ uuid.workspace = true
 [dev-dependencies]
 checklist-store-admission = { path = "../checklist-store-admission", features = ["difftest-fixture"] }
 checklist-store-activity-service = { path = "../checklist-store-activity-service", features = ["difftest-fixture"] }
+checklist-store-migrations.workspace = true
 
 [lints]
 workspace = true

@@ -52,9 +52,9 @@ impl Store {
         self.identity
     }
 
-    /// Run the embedded forward migration ledger in numeric order.
-    pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
-        checklist_store_core::migrate(pool).await
+    /// Run the supplied forward migration ledger in numeric order.
+    pub async fn migrate(pool: &PgPool, migrator: &sqlx::migrate::Migrator) -> Result<(), Error> {
+        checklist_store_core::migrate(pool, migrator).await
     }
 
     /// Initialize only a store with no installation.

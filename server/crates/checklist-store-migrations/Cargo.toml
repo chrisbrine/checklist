@@ -1,0 +1,15 @@
+[package]
+name = "checklist-store-migrations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-store-core = { path = "../checklist-store-core" }
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+
+[dev-dependencies]
+ring.workspace = true
+
+[lints]
+workspace = true

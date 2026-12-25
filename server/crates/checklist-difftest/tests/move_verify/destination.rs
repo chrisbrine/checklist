@@ -97,7 +97,9 @@ pub(crate) async fn run_destination(case: &str, source: &str) {
         server_id: Uuid::new_v4(),
         incarnation: Uuid::new_v4(),
     };
-    Store::migrate(&pool).await.unwrap();
+    Store::migrate(&pool, checklist_store_migrations::migrator())
+        .await
+        .unwrap();
     Store::initialize(&pool, identity, InitialMode::Importing)
         .await
         .unwrap();

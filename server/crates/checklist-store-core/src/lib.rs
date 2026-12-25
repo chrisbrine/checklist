@@ -11,7 +11,8 @@ pub use fence::{
     try_lock_project_work,
 };
 pub use installation::{
-    Identity, InitialMode, Installation, Lane, check_identity, initialize, migrate,
+    Identity, InitialMode, Installation, Lane, check_identity, configure_migrator, initialize,
+    migrate,
 };
 
 mod primary;

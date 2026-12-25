@@ -86,7 +86,7 @@ async fn create_migrated_db(endpoint: &PgConnectOptions) -> String {
         .connect_with(endpoint.clone().database(&db))
         .await
         .expect("connect new sql_plans database");
-    checklist_store_core::migrate(&pool)
+    checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
         .await
         .expect("migrate sql_plans database");
     pool.close().await;

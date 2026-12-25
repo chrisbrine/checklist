@@ -4,7 +4,9 @@ use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
 async fn missing_inventory_seeks_global_catalog_receipts(pool: PgPool) {
-    migrate(&pool).await.unwrap();
+    migrate(&pool, checklist_store_migrations::migrator())
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("catalogs.sql"))
         .execute(&pool)
         .await

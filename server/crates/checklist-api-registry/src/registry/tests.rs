@@ -97,7 +97,9 @@ impl Fixture {
             .connect_with(options.database(&database))
             .await
             .unwrap();
-        Store::migrate(&pool).await.unwrap();
+        Store::migrate(&pool, checklist_store_migrations::migrator())
+            .await
+            .unwrap();
         let identity = Identity {
             server_id: Uuid::new_v4(),
             incarnation: Uuid::new_v4(),

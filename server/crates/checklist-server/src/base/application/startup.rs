@@ -94,7 +94,7 @@ async fn store_identity(
 ) -> Result<Identity, &'static str> {
     if settings.migrate_on_start {
         let identity = configured.ok_or("new assembly migration requires pinned store identity")?;
-        Store::migrate(pool)
+        Store::migrate(pool, checklist_store_migrations::migrator())
             .await
             .map_err(|_| "application migration failed")?;
         Store::initialize(pool, identity, InitialMode::Writable)

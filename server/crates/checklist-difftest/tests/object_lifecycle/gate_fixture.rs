@@ -366,7 +366,7 @@ async fn initialize_fixture_schema(pool: &PgPool) -> (Uuid, Uuid) {
         .await
         .unwrap();
     assert!(postgres.starts_with("19"), "fixture requires PostgreSQL 19");
-    migrate(pool)
+    migrate(pool, checklist_store_migrations::migrator())
         .await
         .expect("apply the store migration ledger");
     let server = Uuid::new_v4();

@@ -227,7 +227,7 @@ async fn build_template(ep: &PgConnectOptions) -> String {
         .unwrap();
     let opts = PgPoolOptions::new().max_connections(1);
     let pool = opts.connect_with(ep.clone().database(&tpl)).await.unwrap();
-    Store::migrate(&pool).await.expect("identity migrations");
+    Store::migrate(&pool, checklist_store_migrations::migrator()).await.expect("identity migrations");
     pool.close().await;
     let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = $1";
     for _ in 0..200 {

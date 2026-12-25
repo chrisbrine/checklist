@@ -42,7 +42,9 @@ impl Fixture {
             server_id: Uuid::new_v4(),
             incarnation: Uuid::new_v4(),
         };
-        migrate(&db).await.unwrap();
+        migrate(&db, checklist_store_migrations::migrator())
+            .await
+            .unwrap();
         initialize(&db, identity, InitialMode::Writable)
             .await
             .unwrap();

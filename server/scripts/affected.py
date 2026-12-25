@@ -11,7 +11,7 @@ from affected_inputs import TestInputs
 from affected_paths import git_changed_paths, owns_test_path, within, workspace_packages
 from affected_scripts import add_script_paths, only_script_commands, script_commands
 from affected_store import (
-    FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_RUNTIME,
+    FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_MIGRATIONS, STORE_RUNTIME,
     gate_dependents, is_store_area, register_store_gates, reverse_dependents,
 )
 from affected_sql import register_sql_gates, sql_plan_gates
@@ -188,7 +188,7 @@ SERVICE_GATES = {
     "triages": (DATABASE_URL,),
 }
 register_web_gates(ASSEMBLED_PACKAGES, DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)
-register_sql_gates(STORE_CORE, DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)
+register_sql_gates((STORE_CORE, STORE_MIGRATIONS), DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)
 register_store_gates(GATE_PACKAGES, {
     "identity": IDENTITY_PACKAGES,
     "api": API_FIXTURE_PACKAGES,

@@ -282,7 +282,7 @@ async fn init_store(pool: &PgPool, reader_pool: &PgPool) -> (Identity, Arc<Store
         server_id: Uuid::new_v4(),
         incarnation: Uuid::new_v4(),
     };
-    Store::migrate(pool).await.unwrap();
+    Store::migrate(pool, checklist_store_migrations::migrator()).await.unwrap();
     Store::initialize(pool, id, InitialMode::Writable)
         .await
         .unwrap();
