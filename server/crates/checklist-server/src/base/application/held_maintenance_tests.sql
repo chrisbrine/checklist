@@ -24,22 +24,39 @@ VALUES
      clock_timestamp());
 INSERT INTO checklist.epics(project_id,id,key,revision,name) VALUES ('held-project','epic','EP-1',1,'Held');
 INSERT INTO checklist.statuses(project_id,id,name,category,revision,sort_order)
-VALUES ('held-project','done','Done','done',1,1);
+VALUES ('held-project','open','Open','queued',1,1),('held-project','done','Done','done',1,2);
 INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness,
     created_at,updated_at,closed_at,close_activity_at)
 SELECT 'held-project','held-ticket','HP-1',1,'epic','done','Held','ready',at,at,at,at
 FROM (SELECT clock_timestamp()-interval '10 days' AS at) aged;
-INSERT INTO checklist.commands(principal,command_id,project_id,method,legacy_digest,state,result,
-    semantic_committed)
-SELECT 'fixture','receipt-'||lpad(n::text,6,'0'),'held-project','task_get','hash','succeeded',
-       CASE WHEN n%1500=0 THEN '{"hold":true}'::jsonb ELSE '{}' END,true
-FROM generate_series(1,60000) n;
-ANALYZE checklist.commands;
-CREATE OR REPLACE FUNCTION checklist.retention_references(doc jsonb, keys text[])
-RETURNS boolean LANGUAGE plpgsql STRICT AS $$
+INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness,
+    created_at,updated_at)
+VALUES ('held-project','other-ticket','HP-2',1,'epic','open','Other','ready',
+    clock_timestamp(),clock_timestamp());
+INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
+    settings_revision,plan_fingerprint,created_at,historical,details)
+SELECT 'held-project',
+       'prev-' || lpad(n::text,6,'0') || CASE WHEN n%64=0 THEN '-hold' ELSE '' END,
+       'tok-'||lpad(n::text,6,'0'),'other-ticket',1,1,1,'fp',clock_timestamp(),true,'{}'::jsonb
+FROM generate_series(1,2560) n;
+ANALYZE checklist.cleanup_previews;
+CREATE OR REPLACE FUNCTION checklist.epic_reference_source_id(family text, kind text, doc jsonb)
+RETURNS checklist.entity_id LANGUAGE plpgsql IMMUTABLE STRICT
+SET search_path = checklist, pg_catalog AS $$
 BEGIN
-    IF doc ? 'hold' THEN PERFORM pg_sleep(1); END IF;
-    RETURN false;
+    IF family = 'cleanup_previews' AND (doc->>'id') LIKE '%-hold' THEN
+        PERFORM pg_sleep(1);
+    END IF;
+    RETURN CASE
+        WHEN family='epics' OR kind='event' THEN doc->>'id'
+        ELSE 'source:' || encode(sha256(convert_to(
+            jsonb_build_array(family,CASE family
+                WHEN 'batch_members' THEN jsonb_build_array(doc->'batch_id',doc->'ordinal')
+                WHEN 'ticket_tags' THEN jsonb_build_array(doc->'ticket_id',doc->'tag_id')
+                WHEN 'object_references' THEN jsonb_build_array(doc->'object_id',doc->'ref_kind',doc->'ref_id',doc->'representation')
+                WHEN 'conversation_participants' THEN jsonb_build_array(doc->'conversation_id',doc->'session_id')
+                ELSE doc->'id' END)::text,'UTF8')),'hex')
+    END;
 END
 $$;
 CREATE TABLE checklist.held_lease_renewals (

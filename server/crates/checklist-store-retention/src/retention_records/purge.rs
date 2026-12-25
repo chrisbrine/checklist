@@ -7,8 +7,10 @@ mod removal;
 
 pub(super) use graph::{references, target_tokens};
 use history::{History, event_history};
+pub use ownership::PurgePrecheck;
 pub(super) use ownership::{
-    Exclusive, PurgePrescan, exclusive, owned_rows, prescan, prescan_ticket_previews,
+    Exclusive, PurgePrescan, exclusive, narrow_overflow, owned_rows, precheck, precheck_settled,
+    prescan, prescan_ticket_previews,
 };
 use removal::remove_records;
 
@@ -112,7 +114,7 @@ pub(super) async fn plan(
     })
 }
 
-async fn require_settled_work(
+pub(super) async fn require_settled_work(
     db: &mut PgConnection,
     project: &str,
     task: &str,

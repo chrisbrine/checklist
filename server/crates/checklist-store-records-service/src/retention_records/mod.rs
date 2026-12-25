@@ -3,7 +3,10 @@ mod lifecycle;
 mod queued;
 mod reads;
 pub use lifecycle::{
-    closed_turn, closed_turn_bound, due_tickets, requeue_backup_waiters, retire_cleanup_previews,
+    ClosedScan, PURGE_LIMIT, PrecheckedBatch, PurgeReceiptScan, ReadyPurgeTicket, SharedPreviews,
+    TicketTarget, closed_turn, closed_turn_bound, closed_turn_prepared, due_tickets,
+    narrow_shared_overflow, precheck_purge_batch, prescan_shared_previews, purge_lookahead_tickets,
+    requeue_backup_waiters, retire_cleanup_previews,
 };
 pub use queued::Queued;
 pub use reads::{ReadContext, grant_generation, read};

@@ -1,3 +1,4 @@
+use super::retention_sweep::{RetentionSweep, scan_due_tickets};
 use checklist_store_admission::{
     AdmissionStore,
     queues::{FailureDisposition, WorkerLane, lock_lease},
@@ -7,9 +8,8 @@ use checklist_store_operations::maintenance::{
     Sweep, automatic_clear, load_sweep, newest_backup_proof, save_sweep,
 };
 use checklist_store_records_service::retention_records::{
-    closed_turn, closed_turn_bound, due_tickets, requeue_backup_waiters, retire_cleanup_previews,
+    closed_turn_bound, requeue_backup_waiters, retire_cleanup_previews,
 };
-use std::ops::ControlFlow;
 use uuid::Uuid;
 
 pub const CLOSED_EVIDENCE: &str = "closed_evidence";
@@ -149,11 +149,12 @@ pub async fn closed_evidence_turn(
 /// inspected position so a retained item does not starve later projects.
 pub fn retention_scan_turn<'a>(
     primary: &'a Primary,
+    sweep: &'a RetentionSweep,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> {
-    Box::pin(retention_scan_turn_inner(primary))
+    Box::pin(retention_scan_turn_inner(primary, sweep))
 }
 
-async fn retention_scan_turn_inner(primary: &Primary) -> Result<(), Error> {
+async fn retention_scan_turn_inner(primary: &Primary, sweep: &RetentionSweep) -> Result<(), Error> {
     let (mut read, _) = primary.begin(Lane::Snapshot).await?;
     let mut next = load_sweep(&mut read).await?;
     let Some(project) = next.project.clone() else {
@@ -161,7 +162,10 @@ async fn retention_scan_turn_inner(primary: &Primary) -> Result<(), Error> {
     };
     read.commit().await?;
     let (finished_project, failure) = if !next.tickets_complete {
-        (false, scan_due_tickets(primary, &project, &mut next).await?)
+        (
+            false,
+            scan_due_tickets(primary, sweep, &project, &mut next).await?,
+        )
     } else {
         scan_previews(primary, &project, &mut next).await
     };
@@ -182,43 +186,6 @@ async fn retention_scan_turn_inner(primary: &Primary) -> Result<(), Error> {
 /// hold back the rest of the sweep.
 fn retry_in_place(error: &Error) -> bool {
     error.sqlstate() == Some("55P03")
-}
-
-async fn scan_due_tickets(
-    primary: &Primary,
-    project: &str,
-    next: &mut Sweep,
-) -> Result<Option<Error>, Error> {
-    let due = due_tickets(primary, project, next.ticket.as_deref()).await?;
-    next.tickets_complete = due.len() <= 4;
-    let mut failure = None;
-    for ticket in due.into_iter().take(4) {
-        let outcome = closed_turn(primary, project, &ticket.id).await.err();
-        match settle_ticket(next, ticket.id, outcome) {
-            ControlFlow::Break(error) => return Ok(Some(error)),
-            ControlFlow::Continue(error) => failure = error.or(failure),
-        }
-    }
-    Ok(failure)
-}
-
-/// Record one ticket's turn in the sweep. `Break` leaves the cursor before the
-/// ticket so the next turn retries it.
-fn settle_ticket(
-    next: &mut Sweep,
-    ticket: String,
-    error: Option<Error>,
-) -> ControlFlow<Error, Option<Error>> {
-    match error {
-        Some(error) if retry_in_place(&error) => {
-            next.tickets_complete = false;
-            ControlFlow::Break(error)
-        }
-        error => {
-            next.ticket = Some(ticket);
-            ControlFlow::Continue(error)
-        }
-    }
 }
 
 async fn scan_previews(
@@ -251,9 +218,10 @@ fn settle_previews(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use sqlx::error::{DatabaseError, ErrorKind};
+    use std::ops::ControlFlow;
     use std::{borrow::Cow, error::Error as StdError, fmt};
 
     /// A PostgreSQL refusal that carries one SQLSTATE.
@@ -297,7 +265,24 @@ mod tests {
     const LOCK_TIMEOUT: &str = "55P03";
     const STATEMENT_TIMEOUT: &str = "57014";
 
-    fn refused(code: &'static str) -> Error {
+    fn settle_ticket(
+        next: &mut Sweep,
+        ticket: String,
+        error: Option<Error>,
+    ) -> ControlFlow<Error, Option<Error>> {
+        match error {
+            Some(error) if retry_in_place(&error) => {
+                next.tickets_complete = false;
+                ControlFlow::Break(error)
+            }
+            error => {
+                next.ticket = Some(ticket);
+                ControlFlow::Continue(error)
+            }
+        }
+    }
+
+    pub(in super::super) fn refused(code: &'static str) -> Error {
         Error::from(sqlx::Error::Database(Box::new(Refusal(code))))
     }
 

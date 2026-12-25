@@ -1,14 +1,29 @@
 use checklist_store_core::{Error, Lane, Primary, mark_semantic};
 use checklist_store_events::finish_transaction;
+pub use checklist_store_retention::retention_records::LIMIT as PURGE_LIMIT;
+pub use checklist_store_retention::retention_records::lifecycle::{ClosedScan, SharedPreviews};
 use checklist_store_retention::retention_records::{
     bytes,
-    lifecycle::{self, ClosedScan, ClosedTurn, PreviewCheck},
+    lifecycle::{self, ClosedTurn, PreviewCheck, PurgePrecheck},
     lock_plan_inputs,
 };
+pub use checklist_store_retention_effects::purge_scan::{PurgeReceiptScan, TicketTarget};
 use checklist_store_retention_effects::{
-    DueTicket, due_ticket_page, lock_project_removal, lock_removal,
+    DueTicket, due_ticket_page, lock_project_removal, lock_removal, purge_lookahead_ids,
 };
 use serde_json::{Value, json};
+use std::collections::HashSet;
+
+pub struct ReadyPurgeTicket {
+    pub task_id: String,
+    pub keys: Vec<String>,
+    pub preview_targets: HashSet<String>,
+}
+
+pub struct PrecheckedBatch {
+    pub blocked: HashSet<String>,
+    pub ready: Vec<ReadyPurgeTicket>,
+}
 
 /// Cursor used by the existing project round. Failed or held tickets never
 /// prevent the caller from scanning the next page.
@@ -21,6 +36,75 @@ pub async fn due_tickets(
     let found = due_ticket_page(&mut tx, project, after).await?;
     tx.commit().await?;
     Ok(found)
+}
+
+pub async fn purge_lookahead_tickets(
+    store: &Primary,
+    project: &str,
+    lookahead_secs: i64,
+    limit: i64,
+) -> Result<Vec<String>, Error> {
+    let (mut tx, _) = store.begin(Lane::Snapshot).await?;
+    let found = purge_lookahead_ids(&mut tx, project, lookahead_secs, limit).await?;
+    tx.commit().await?;
+    Ok(found)
+}
+
+pub async fn precheck_purge_batch(
+    store: &Primary,
+    project: &str,
+    task_ids: &[String],
+    max_ready: usize,
+    max_keys: usize,
+) -> Result<PrecheckedBatch, Error> {
+    let (mut tx, _) = store.begin(Lane::Snapshot).await?;
+    let mut blocked = HashSet::new();
+    let mut ready = Vec::new();
+    let mut total_keys = 0_usize;
+    for task_id in task_ids {
+        let PurgePrecheck::Ready {
+            keys,
+            preview_targets,
+        } = lifecycle::precheck_purge_ticket(&mut tx, project, task_id).await?
+        else {
+            blocked.insert(task_id.clone());
+            continue;
+        };
+        let over_cap = ready.len() >= max_ready || total_keys.saturating_add(keys.len()) > max_keys;
+        if !ready.is_empty() && over_cap {
+            break;
+        }
+        total_keys = total_keys.saturating_add(keys.len());
+        ready.push(ReadyPurgeTicket {
+            task_id: task_id.clone(),
+            keys,
+            preview_targets,
+        });
+    }
+    tx.commit().await?;
+    Ok(PrecheckedBatch { blocked, ready })
+}
+
+pub async fn prescan_shared_previews(
+    store: &Primary,
+    targets: HashSet<String>,
+) -> Result<Option<SharedPreviews>, Error> {
+    let (mut tx, _) = store.begin(Lane::Snapshot).await?;
+    let scan = lifecycle::prescan_shared_previews(&mut tx, targets).await?;
+    tx.commit().await?;
+    Ok(scan)
+}
+
+pub async fn narrow_shared_overflow(
+    store: &Primary,
+    project: &str,
+    task: &str,
+    scan: &mut ClosedScan,
+) -> Result<(), Error> {
+    let (mut tx, _) = store.begin(Lane::Snapshot).await?;
+    scan.narrow_overflow(&mut tx, project, task).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn retire_cleanup_previews(
@@ -58,12 +142,45 @@ pub async fn closed_turn_bound(
     task: &str,
     lease: Option<&checklist_store_admission::queues::Lease>,
 ) -> Result<Value, Error> {
-    let Some(scan) = due(store, project, task, lease).await? else {
-        return Ok(json!({"state":"skipped"}));
-    };
+    for attempt in 0..2 {
+        let Some(scan) = due(store, project, task, lease).await? else {
+            return Ok(json!({"state":"skipped"}));
+        };
+        if let Some(value) = execute_closed_turn(store, project, task, lease, &scan).await? {
+            return Ok(value);
+        }
+        if attempt == 1 {
+            return Ok(json!({"state":"skipped"}));
+        }
+    }
+    Ok(json!({"state":"skipped"}))
+}
+
+/// Run one due ticket with a prebuilt `ClosedScan` (shared sweep scan or
+/// blocked precheck). If a prechecked blocker cleared before the fence, drops
+/// the fences and falls back to one clean unfenced prescan.
+pub async fn closed_turn_prepared(
+    store: &Primary,
+    project: &str,
+    task: &str,
+    scan: ClosedScan,
+) -> Result<Value, Error> {
+    if let Some(value) = execute_closed_turn(store, project, task, None, &scan).await? {
+        return Ok(value);
+    }
+    closed_turn_bound(store, project, task, None).await
+}
+
+async fn execute_closed_turn(
+    store: &Primary,
+    project: &str,
+    task: &str,
+    lease: Option<&checklist_store_admission::queues::Lease>,
+    scan: &ClosedScan,
+) -> Result<Option<Value>, Error> {
     let (mut db, _) = store.begin(Lane::Write).await?;
     // Done evidence only needs the project removal fence; full purges also fence store removal.
-    if scan.done_evidence {
+    if scan.done_evidence() {
         lock_project_removal(&mut db, project).await?;
     } else {
         lock_removal(&mut db, project).await?;
@@ -71,8 +188,11 @@ pub async fn closed_turn_bound(
     let ready = lock_plan_inputs(&mut db, project).await?;
     validate_closed_lease(&mut db, store.identity(), project, task, lease).await?;
     let incarnation = store.identity().incarnation;
-    let turn = lifecycle::closed_turn(&mut db, project, task, incarnation, ready, &scan).await?;
-    finish_closed_turn(db, turn, lease).await
+    let turn = lifecycle::closed_turn(&mut db, project, task, incarnation, ready, scan).await?;
+    if matches!(turn, ClosedTurn::NeedsPrescan) {
+        return Ok(None);
+    }
+    finish_closed_turn(db, turn, lease).await.map(Some)
 }
 
 /// Check at a snapshot, before the removal and corpus fences, that the ticket
@@ -101,7 +221,7 @@ async fn finish_closed_turn(
     lease: Option<&checklist_store_admission::queues::Lease>,
 ) -> Result<Value, Error> {
     match turn {
-        ClosedTurn::Skip => {
+        ClosedTurn::Skip | ClosedTurn::NeedsPrescan => {
             db.commit().await?;
             Ok(json!({"state":"skipped"}))
         }
