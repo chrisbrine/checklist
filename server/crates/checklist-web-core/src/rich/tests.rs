@@ -221,20 +221,37 @@ fn media_rows_accept_older_and_newer_servers_and_refuse_wrong_reviews() {
         serde_json::from_str(&decode_needs_you(&page(row), &scope).unwrap()).unwrap()
     };
     assert!(decoded(&old)["rows"][0].get("review").is_none());
+    assert!(decoded(&old)["review_count"].is_null());
+    let counted = |count: &str| {
+        let mut counted: serde_json::Value = serde_json::from_str(&page(&old)).unwrap();
+        counted["data"]["review_count"] = json!(count);
+        counted["data"]["review_type_count"] = json!("2");
+        decode_needs_you(&counted.to_string(), &scope)
+    };
+    let shown: serde_json::Value = serde_json::from_str(&counted("1").unwrap()).unwrap();
+    assert_eq!(
+        (&shown["review_count"], &shown["review_type_count"]),
+        (&json!("1"), &json!("2"))
+    );
+    assert!(counted("-1").is_err());
     let mut new = old.clone();
-    new["review"] = json!({"frame_rate":8.0,"later_field":1,"suggestion":{
+    new["review"] = json!({"round_title":"Card fronts","candidates":3,"frame_rate":8.0,"later_field":1,"suggestion":{
         "disposition":"needs_look","note":"<b>Hands</b>","source":"agent","later_field":true}});
     new["originals"][0]["candidate"] = json!(2);
     new["originals"][0]["take"] = json!(true);
     new["originals"][0]["reference"] = json!({"place":3,"label":"Earlier take"});
     let row = &decoded(&new)["rows"][0];
     assert_eq!(row["review"]["frame_rate"], 8.0);
+    assert_eq!(row["review"]["round_title"], "Card fronts");
+    assert_eq!(row["review"]["candidates"], 3);
     assert_eq!(row["review"]["suggestion"]["note"], "<b>Hands</b>");
     assert_eq!(row["originals"][0]["candidate"], 2);
     assert_eq!(row["originals"][0]["take"], true);
     assert_eq!(row["originals"][0]["reference"]["label"], "Earlier take");
     for (path, wrong) in [
         ("/review/frame_rate", json!(0.5)),
+        ("/review/round_title", json!("t".repeat(513))),
+        ("/review/candidates", json!(9)),
         ("/review/suggestion/disposition", json!("excluded")),
         ("/review/suggestion/source", json!("owner")),
         ("/review/suggestion/note", json!("n".repeat(4001))),

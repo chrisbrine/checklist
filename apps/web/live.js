@@ -241,13 +241,14 @@ export class Workspace {
   /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */
   async #refreshVisible(batch) {
     const facets = invalidateBatchFacets(this.app.main, batch);
-    const listed = this.app.main.paths(), detailed = this.app.detail.paths();
-    const keep = new Set([...listed, ...detailed].map(normalize));
+    const listed = this.app.main.paths(), detailed = this.app.detail.paths(), counted = this.app.reviewPaths?.() ?? [];
+    const keep = new Set([...listed, ...detailed, ...counted].map(normalize));
     if (projectsChanged(batch)) keep.add("/v1/projects");
     this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
     const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
     const mainHit = hit(listed), detailHit = hit(detailed), work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
+    if (hit(counted)) work.push(this.app.loadReviews());
     if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));
     if (facets && mainHit && detailHit) { await allCurrent(work); return allCurrent([this.app.detail.load("passive")]); }
     if (detailHit) work.push(this.app.detail.load("passive"));

@@ -1,5 +1,7 @@
-import {badge, el, facts, note, paragraphs, released, releaseMedia} from "./dom.js";
-import {projectIcon} from "./media-view.js";
+import {badge, button, el, facts, note, paragraphs, released, releaseMedia} from "./dom.js";
+import {requestKey} from "./inbox-view.js";
+import {nextCursor} from "./loader.js";
+import {downloadLink, isStill, projectIcon, takePieces, typeFromName, unavailableText} from "./media-view.js";
 import {scopedKey} from "./routes.js";
 import {categoryLabels} from "./tickets-view.js";
 
@@ -80,6 +82,78 @@ export function epicRows(page, ctx) {
     el("span", {className: "title", text: epic.title}),
     badge(epic.archived ? `Archived · ${epic.status}` : epic.status, "neutral"),
     el("span", {className: "meta", text: [`${epic.ticket_count} tickets`, epic.summary].filter(Boolean).join(" · ")})))))];
+}
+
+const suggested = {accepted: "Accept", changes_requested: "Changes requested", needs_look: "Needs look"};
+
+/** What an agent suggests. It is free text and advice, never a decision. */
+function suggestion(given) {
+  if (!given) return null;
+  return el("div", {className: "take-advice"},
+    el("p", {}, badge(`Suggested: ${suggested[given.disposition] ?? given.disposition}`, given.disposition === "accepted" ? "ready" : "review"),
+      el("span", {className: "hint", text: ` ${given.source === "check" ? "From checks by" : "By"} the agent that prepared this round. This is advice, not a decision.`})),
+    given.note ? el("p", {className: "take-note", text: given.note}) : null);
+}
+
+/** The pictures of a take, each in its own place or why it has none, and the files that only the details have. */
+function pictures(row, key, app) {
+  const {main, others, rest} = takePieces(row, app.media(row.project_id).selector), more = [...others, ...rest].map(file => file.label), rate = row.review?.frame_rate;
+  if (!main.length && !more.length) return [note(row.originals ? "No originals are available for this review target." : unavailableText, "warning")];
+  const pieces = main.map(({file, label}) => ({label, name: file.label, src: file.reason ? null : file.src, reason: file.reason, video: file.kind === "video",
+    help: () => downloadLink(file)}));
+  // Alone, an earlier take would look like the new one.
+  if (row.review && main.every(({file}) => file.reference)) pieces.unshift({label: "New take", name: "", src: null, reason: "This item came without a separate file of the new take."});
+  const slot = [key, row.target_id, rate, ...pieces.flatMap(piece => [piece.label, piece.src ?? piece.name])].join("|");
+  return [app.deck.slot(slot, pieces, {rate, name: row.title}),
+    more.length ? note(`More in the details: ${more.join(", ")}`, "hint") : null];
+}
+
+function takeCard(row, app, ctx) {
+  const key = requestKey(row);
+  return el("li", {className: "take-card"},
+    el("div", {className: "take-head"},
+      button(row.title, event => ctx.onSelect(row, event.currentTarget), {className: "link title", data: {key},
+        attrs: {"aria-current": ctx.selected === key ? "true" : null}})),
+    ...pictures(row, key, app), suggestion(row.review?.suggestion));
+}
+
+/** Stops or plays every take of the page. A card has its own button too. */
+function takesToolbar(deck) {
+  const words = () => (deck.paused ? "Play all takes" : "Pause all takes");
+  return el("div", {className: "toolbar"}, button(words(), event => {
+    deck.pause(!deck.paused);
+    event.currentTarget.textContent = words();
+  }, {data: {key: "takes:pause"}}));
+}
+
+/** The rounds of a page with their items. Still pictures stand in the order of their titles, as in the Mac app, and takes as the server lists them. */
+function rounds(rows) {
+  const found = new Map(), byTitle = new Intl.Collator(undefined, {numeric: true});
+  for (const row of rows) found.set(row.round_id, [...(found.get(row.round_id) ?? []), row]);
+  return [...found.values()].map(items => (items.every(isStill) ? items.sort((a, b) => byTitle.compare(a.title, b.title)) : items));
+}
+
+/** What the tab of the project shows: the reviews that wait, however many items each has. An older server does not count them or name the review types. */
+export function waitingReviews(data) {
+  const count = Number(data.review_count ?? new Set(data.rows.map(row => row.round_id)).size);
+  return {count, isShown: count > 0 || data.review_type_count !== "0"};
+}
+
+function waitingText(data) {
+  const {count} = waitingReviews(data), some = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
+  return count ? `${some(count, "review")} · ${some(Number(data.open_count), "item")}` : "";
+}
+
+/** The Media review page of a project: every item that waits for an owner decision, with its pictures side by side. */
+export function mediaPage(data, app) {
+  const ctx = app.listContext(), {rows} = data, moves = rows.some(row => row.originals?.some(file => typeFromName(file.filename)?.startsWith("video/")));
+  return {
+    toolbar: moves ? takesToolbar(app.deck) : null,
+    nodes: rows.length ? [note("To decide, open Media review in the Checklist Mac app.", "hint"), ...rounds(rows).map(items => el("section", {className: "round"},
+      el("h3", {text: items[0].review?.round_title || "Review"}), el("ul", {className: "takes"}, ...items.map(row => takeCard(row, app, ctx)))))]
+      : [note("No review waits for your decision.")],
+    next: nextCursor("media", data), status: waitingText(data),
+  };
 }
 
 /** Page-memory thumbnails and icons: one reusable element per stable key and one passive load at a time. */

@@ -2,10 +2,10 @@ import {rosterView, machineKey} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
 import {ticketToolbar} from "./filters-view.js";
-import {inboxPage, mediaPage} from "./inbox-view.js";
+import {inboxPage} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
-import {epicRows, infoView} from "./project-view.js";
+import {epicRows, infoView, mediaPage} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
 import {defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
@@ -21,9 +21,9 @@ function spec(app, ticketOptions = null) {
   const refreshFacets = ticketOptions?.facets !== "none";
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope: state.inbox.project ? {project_id: state.inbox.project} : all};
-  if (state.surface === "media") return {kind: "media", title: "Media review", build: c => paths.mediaReviews(c), decoder: "decodeNeedsYou", scope: all};
   if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
   if (state.tab === "epics") return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
+  if (state.tab === "media") return {kind: "media", title: `${name} · Media review`, build: c => paths.mediaReviews(state.project, c), decoder: "decodeNeedsYou", scope: local};
   if (state.tab === "info") return {kind: "info", title: `${name} · Info`};
   return {kind: "tickets", title: `${name} · Tickets`, build: c => paths.tickets(state.project, state.filters, c, ticketOptions), decoder: "decodeRichTickets", scope: local, refreshFacets};
 }
@@ -171,6 +171,7 @@ export class MainPane {
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
       this.page = this.#applyCachedFacets(next);
       this.next = this.page.next; this.loadMoreError = null;
+      if (current.kind === "media") this.app.countReviews(this.page.data);
       if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
       this.render(mode);
@@ -248,7 +249,7 @@ export class MainPane {
     if (mode === "passive" && !settledFailure(error)) { setStatus(failureText(error), true); throw error; }
     this.clear();
     ui.toolbar.replaceChildren();
-    ui.list.replaceChildren(note(failureText(error), "warning"));
+    ui.list.replaceChildren(note(failureText(error, true), "warning"));
     setPager({hasMore: false});
     setStatus("");
     if (mode === "enter") ui.mainHeading.focus();
@@ -276,7 +277,7 @@ export class MainPane {
     }
     this.clear();
     ui.toolbar.replaceChildren();
-    replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce});
+    replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce, placed: () => this.app.deck.place()});
     setPager({hasMore: false});
     setStatus(failure ? failureText(failure) : "", Boolean(failure));
     if (mode === "enter") ui.mainHeading.focus();

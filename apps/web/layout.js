@@ -1,4 +1,4 @@
-import {TakeStage, el} from "./dom.js";
+import {TakeStage, el, replace} from "./dom.js";
 import {navToHash, parseNavHash} from "./routes.js";
 
 const navStorageKey = "checklist.nav.v1";
@@ -88,7 +88,7 @@ export function setHeadingIcon(node) {
 
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
-  const surfaces = [["all", "All Tickets"], ["inbox", "Needs You"], ["media", "Media review"], ["agents", "Agents"]];
+  const surfaces = [["all", "All Tickets"], ["inbox", "Needs You"], ["agents", "Agents"]];
   ui.workspaceNav.replaceChildren(...surfaces.map(([surface, label]) =>
     navButton(label, state.surface === surface, () => go({surface}), `nav:${surface}`)));
   if (!state.projects.length) {
@@ -100,19 +100,20 @@ export function renderRail(state, go, icon = () => null) {
       () => go({surface: "project", project: project.id, tab: "tickets"}), `project:${project.id}`, icon(project.id))));
 }
 
-/** Project tabs: Tickets, Epics and Info. */
+/** Project tabs: Tickets, Epics, Media review in a project with review types, and Info. */
 export function renderTabs(state, go) {
-  ui.shell.dataset.surface = state.surface;
-  ui.tabs.hidden = state.surface !== "project";
-  if (ui.tabs.hidden) return;
-  const tabs = [["tickets", "Tickets"], ["epics", "Epics"], ["info", "Info"]];
-  ui.tabs.replaceChildren(...tabs.map(([tab, label]) => el("button", {
+  const isProject = state.surface === "project", isMedia = isProject && state.tab === "media", reviews = state.reviews.get(state.project);
+  ui.shell.dataset.surface = isMedia ? "media" : state.surface;
+  ui.tabs.hidden = !isProject;
+  const label = reviews?.count ? `Media review (${reviews.count})` : "Media review";
+  const tabs = !isProject ? [] : [["tickets", "Tickets"], ["epics", "Epics"], ...(isMedia || reviews?.isShown ? [["media", label]] : []), ["info", "Info"]];
+  replace(ui.tabs, tabs.map(([tab, label]) => el("button", {
     className: "tab",
     text: label,
     attrs: {type: "button", "aria-current": state.tab === tab ? "page" : null},
     data: {key: `tab:${tab}`},
     on: {click: () => go({surface: "project", project: state.project, tab})},
-  })));
+  })), {passive: true, announce});
 }
 
 function pagerSummary(state) {

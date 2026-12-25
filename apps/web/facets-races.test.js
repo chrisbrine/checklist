@@ -11,6 +11,7 @@ test("CL-694/CL-695 F1 B1: SSE reset refreshes main facets before open detail pa
       order.push("detail");
       return okJson({schema_version: 1, item: {summary: row, brief: "", acceptance: [], evidence: null}});
     }
+    if (path.startsWith("/v1/workspace")) return new Response("", {status: 404}); // The count of the Media review tab.
     if (delayList) await new Promise(resolve => setTimeout(resolve, 40));
     order.push("list");
     return okJson(makeTicketPage([{kind: "ticket", ticket: row}], {facets: path.includes("facets=none") ? emptyFacets : facets}));

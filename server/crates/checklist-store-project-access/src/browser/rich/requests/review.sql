@@ -1,11 +1,12 @@
 -- CL-825: what the Media review page draws for the takes of one page besides their files: which files are
--- references and their place in the layout, the item's frame rate, and the current suggestion.
+-- references and their place in the layout, the round's title, the number of candidates, the item's frame rate
+-- and the current suggestion.
 -- $1 holds the media rows of that page whose media the reader may read. Every record is found by its own key.
 WITH shown AS MATERIALIZED (
     SELECT r.place,r.project_id,r.round_id,r.id AS item_id,r.target_id
     FROM jsonb_to_recordset($1) AS r(place integer,project_id text,round_id text,id text,target_id text)
 ), rounds AS MATERIALIZED (
-    SELECT r.project_id,r.id,type.schema->'layout' AS layout,
+    SELECT r.project_id,r.id,type.schema->'layout' AS layout,left(round.body->>'title',512) AS title,
         jsonb_path_query_array(round.body,'$.dismissed_suggestions.*.target_id') AS dismissed,
         -- The order of the Mac card: the slots of the layout's list, then the older single slot.
         (SELECT jsonb_object_agg(o.slot,jsonb_build_object('place',o.place,'label',left(COALESCE((
@@ -25,7 +26,9 @@ WITH shown AS MATERIALIZED (
     CROSS JOIN LATERAL (SELECT COALESCE(checklist.retention_receipt_payload(d.payload_id),d.details::jsonb)
         ->'schema' AS schema) type
 )
-SELECT s.place,jsonb_build_object('frame_rate',rate.value,'suggestion',advice.value),COALESCE(files.value,'{}')
+SELECT s.place,jsonb_build_object('round_title',r.title,'candidates',
+    jsonb_array_length(jsonb_path_query_array(target.body,'$.candidate_ids[*]')),
+    'frame_rate',rate.value,'suggestion',advice.value),COALESCE(files.value,'{}')
 FROM shown s JOIN rounds r ON r.project_id=s.project_id AND r.id=s.round_id
 JOIN checklist.media_records t ON t.project_id=s.project_id AND t.id=s.target_id AND t.item_id=s.item_id
     AND t.family='media_item_target'

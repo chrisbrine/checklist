@@ -8,6 +8,7 @@ import {extname, join} from "node:path";
 import {setTimeout as pause} from "node:timers/promises";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {projectSelector} from "../routes.js";
+import {passesEdge} from "./edge.js";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 export const project = "project-one";
@@ -53,6 +54,19 @@ export function makeClips() {
   return files.set("damaged.mp4", Buffer.concat([take.subarray(0, pictures), Buffer.alloc(take.length - pictures, 0x65)]));
 }
 
+/** Still pictures of 1024 x 1024 pixels and more than one megabyte, like the ones that agents hand in. Each has its own shade. */
+export function makeStills(names) {
+  const folder = mkdtempSync(join(tmpdir(), "checklist-stills-"));
+  const files = new Map(names.map((name, at) => {
+    const file = join(folder, `${at}.png`), color = ["0x7a3b2e", "0x2e5a7a", "0x3f7a2e", "0x7a6a2e", "0x5a2e7a"][at % 5];
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=1024x1024`, "-vf", `drawgrid=w=128:h=128:t=6:c=white@0.4,noise=alls=${14 + at}:allf=u`,
+      "-frames:v", "1", file]);
+    return [name, readFileSync(file)];
+  }));
+  rmSync(folder, {recursive: true});
+  return files;
+}
+
 /** One row of the page. `files` holds `{name, candidate, reference}`. */
 export function row(id, files, clips, fields = {}) {
   return {id, project_id: project, task_id: null, revision: "1", form_revision: "1", kind: "media", target_id: `target-${id}`, round_id: "round",
@@ -89,9 +103,19 @@ async function sendRange(request, response, bytes, type, {speed, stall}) {
 }
 
 /** The state of a server that answers at once. */
-export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0});
+export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false});
 
-/** Serves the page. `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
+/** The lists of the page: Needs You is empty, and Media review has the rows. `state.types` null is a server that does not count reviews yet. */
+function workspace(url, state) {
+  const rows = url.searchParams.get("owner_inbox_kind") === "media" ? state.rows : [], counts = rows === state.rows && state.types !== null
+    ? {review_count: String(new Set(rows.map(item => item.round_id)).size), review_type_count: state.types} : {};
+  return {data: {schema_version: 1, project_id: url.searchParams.has("project_id") ? project : null, parent_id: null, has_more: false, next_cursor: null, rows,
+    open_count: String(rows.length), snoozed_count: "0", answered_count: "0", ...counts}};
+}
+
+const emptyList = {data: {schema_version: 1, project_id: project, parent_id: null, has_more: false, next_cursor: null, rows: []}};
+
+/** Serves the page. `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
  * `state.limit` how many answers may run at a time, `state.full` how many were refused for that, and `state.probes` counts reads of the projects.
  * `state.speed` and `state.stall` slow the answers down. Nothing from the byte `state.broken` on is ever sent, and `state.late` counts the requests
  * for that part. `state.isSignedOut` ends the session. */
@@ -129,8 +153,8 @@ export async function servePage(packageFolder, clips) {
       json(response, {data: {projects, has_more: false}});
     },
     "/v1/events": response => { response.writeHead(200, {"content-type": "text/event-stream"}).write("event: ready\nid: r\ndata: {}\n\n"); },
-    "/v1/workspace": response => json(response, {data: {schema_version: 1, project_id: null, parent_id: null, has_more: false, next_cursor: null, rows: state.rows,
-      open_count: String(state.rows.length), snoozed_count: "0", answered_count: "0"}}),
+    "/v1/workspace": (response, url) => json(response, workspace(url, state)),
+    [`/v1/projects/${projectSelector(project)}/epics`]: response => json(response, emptyList),
   };
   const asset = (response, name) => {
     const file = core.files.get(name) ?? [app, packageFolder].map(folder => join(folder, name)).filter(existsSync).map(path => readFileSync(path))[0];
@@ -139,10 +163,14 @@ export async function servePage(packageFolder, clips) {
       "x-content-type-options": "nosniff"}).end(file);
   };
   const server = http.createServer((request, response) => {
-    const path = new URL(request.url, "http://localhost").pathname, original = path.startsWith(`/v1/web/projects/${projectSelector(project)}/media/`);
+    const url = new URL(request.url, "http://localhost"), path = url.pathname, original = path.startsWith(`/v1/web/projects/${projectSelector(project)}/media/`);
     if (original) return media(request, response, path.split("/").at(-1));
     if (state.isSignedOut && path.startsWith("/v1/")) return response.writeHead(401, {"content-type": "application/json"}).end('{"error":{"code":"UNAUTHENTICATED"}}');
-    if (answers[path]) return answers[path](response);
+    if (path.startsWith("/v1/") && (!passesEdge(request.url) || (state.isListRefused && url.searchParams.has("owner_inbox_kind")))) {
+      state.refused.push(request.url);
+      return response.writeHead(404).end();
+    }
+    if (answers[path]) return answers[path](response, url);
     return path.startsWith("/v1/") ? response.writeHead(404, {"content-type": "application/json"}).end('{"error":{"code":"NOT_FOUND"}}') : asset(response, path.slice(1) || "index.html");
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));

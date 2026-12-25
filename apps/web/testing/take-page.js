@@ -30,19 +30,19 @@ export class TakePage {
   calm() { Object.assign(this.state, calm()); }
 
   /** Opens Media review as a new visit. `patience` replaces waiting times of the page, and `script` runs before it. */
-  async open(rows, {width = 1280, height = 900, reducedMotion = false, patience = null, script = ""} = {}) {
+  async open(rows, {width = 1280, height = 900, isPhone = false, reducedMotion = false, patience = null, script = ""} = {}) {
     const {tab, state, server} = this;
     // The old page goes first. It would load what a larger window shows of it.
     await tab.send("Page.navigate", {url: "about:blank"});
     await tab.until("an empty page", () => location.href === "about:blank" && document.readyState === "complete");
-    Object.assign(state, {rows, media: []});
+    Object.assign(state, {rows, media: [], refused: []});
     tab.problems.length = 0;
     await tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : ""}]});
-    await tab.send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor: 1, mobile: false});
+    await tab.send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor: isPhone ? 3 : 1, mobile: isPhone});
     const source = `if (location.protocol === "http:") { ${script}; import("/dom.js").then(({patience}) => Object.assign(patience, ${JSON.stringify(patience ?? {})})); }`;
     const {identifier} = await tab.send("Page.addScriptToEvaluateOnNewDocument", {source});
-    await tab.send("Page.navigate", {url: `${server.origin}/#surface=media`});
-    await tab.until("the page", () => document.querySelector(".take-card, #list .note"));
+    await tab.send("Page.navigate", {url: `${server.origin}/#project=project-one&tab=media`});
+    await tab.until("the page", () => document.querySelector(".take-card, #list .note, #list .warning"));
     await tab.send("Page.removeScriptToEvaluateOnNewDocument", {identifier});
     await tab.run(() => {
       const canvas = Object.assign(document.createElement("canvas"), {width: 64, height: 1}), pen = canvas.getContext("2d", {willReadFrequently: true});

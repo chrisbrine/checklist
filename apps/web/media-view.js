@@ -79,6 +79,22 @@ function reason(file) {
     : "This browser does not show files of this format. Download it, or look at it in the Mac app.";
 }
 
+/** Whether an item has only still pictures. */
+export const isStill = row => Boolean(row.originals?.length) && row.originals.every(file => pictureKind({kind: inlineKind(typeFromName(file.filename)), label: file.filename}) === "image");
+
+/** A file name of two or more plain words, such as "Painted theater.png", without its ending. */
+function plainName(file) {
+  const name = (file.label ?? "").replace(/\.[^.]*$/, "").normalize("NFC");
+  return pictureKind(file) === "image" && name.includes(" ") && /^[\p{L} ]{1,40}$/u.test(name) ? name : null;
+}
+
+/** The files with the names of their candidates, by the rule of the Mac app (TakeKind.names): the file name when plain words tell all of them apart, else a number. */
+function withNames(files, count) {
+  const takes = files.filter(file => !file.reference).sort((a, b) => (a.candidate ?? 0) - (b.candidate ?? 0)), names = takes.map(plainName);
+  const isClear = takes.length === count && takes.every((file, at) => file.candidate === at + 1 && names[at]) && new Set(names.map(name => name.toLowerCase())).size === count;
+  return files.map(file => ({...file, name: !file.candidate ? "" : isClear ? names[file.candidate - 1] : `Candidate ${file.candidate}`}));
+}
+
 /**
  * The pictures of a waiting take, by the rule of the Mac card (TakeArrangement): its takes, then one comparison piece beside them.
  * That is the first video reference, else the first picture, in the order of the layout. Otherwise the server's order
@@ -87,6 +103,7 @@ function reason(file) {
  * and an earlier take in another format, so that the new one does not look as if there was nothing to compare.
  * Any other file without a picture, such as the sound of a clip, takes no place. When the layout does not name the slot of the take,
  * a file has a place without a picture only when nothing else of its candidate can be drawn.
+ * The server lists candidates by their ID. By name, the same choices of still pictures stand in the same order on every card.
  * An older server names no references. Then the files stand there under their own names.
  */
 export function takePieces(row, selector) {
@@ -99,13 +116,14 @@ export function takePieces(row, selector) {
     const main = [...named.slice(0, 2), ...files.filter(file => file.reason)].map(file => ({file, label: file.label}));
     return {main, others: named.slice(2), rest: []};
   }
+  files = withNames(files, row.review.candidates ?? Math.max(0, ...files.map(file => file.candidate ?? 0))).sort((a, b) => (isStill(row) && a.name !== b.name ? (a.name < b.name ? -1 : 1) : 0));
   // One file can stand in the slot of the take and in that of a reference. It is the take when no other file is.
   if (!files.some(file => file.own && !file.reference)) files = files.map(file => (file.own ? {...file, reference: null} : file));
   const references = files.filter(file => file.reference && pictureKind(file)).sort((a, b) => a.reference.place - b.reference.place);
   const compared = references.find(file => pictureKind(file) === "video") ?? references[0], shown = files.filter(file => !file.reference && !file.reason);
   const hasPlace = file => !file.reason || (file.own ?? !shown.some(other => other.candidate === file.candidate));
   const takes = files.filter(file => !file.reference && hasPlace(file));
-  const main = takes.map(file => ({file, label: file.candidate ? `Candidate ${file.candidate}` : compared ? "New take" : "Take"}));
+  const main = takes.map(file => ({file, label: file.name || (compared ? "New take" : "Take")}));
   if (compared) main.push({file: compared, label: compared.reference.label});
   return {main, others: references.filter(file => file !== compared), rest: files.filter(file => !takes.includes(file) && !references.includes(file))};
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 /// Adds what the Media review page draws beside the files of each take: which file is a reference, the
-/// frame rate and the current suggestion. It lists the files in the order of the Mac card. As with the files themselves, a row gets it only when the reader
+/// title of its round, how many candidates it has, the frame rate and the current suggestion. It lists the files in the order of the Mac card. As with the files themselves, a row gets it only when the reader
 /// may read the media of its project. A row whose records cannot be read keeps its files alone.
 pub(super) async fn add(
     db: &mut PgConnection,
@@ -36,6 +36,15 @@ pub(super) async fn add(
         row["review"] = review;
     }
     Ok(())
+}
+
+/// How many review types are turned on. A project with one has a Media review tab, also when nothing waits (CL-877).
+pub(super) async fn types(db: &mut PgConnection, scope: &Scope<'_>) -> Result<i64, Error> {
+    let count = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.media_records WHERE project_id=ANY($1::text[])
+           AND family='media_review_type' AND details->'enabled'='true'",
+    );
+    Ok(count.bind(&scope.ids).fetch_one(db).await?)
 }
 
 /// Puts the files of a take in the order of the Mac card and says of each one what it is. `files` has the answers by file.

@@ -122,6 +122,8 @@ pub(super) fn needs_you(body: &str, selected: &str) -> Decoded {
                 &page.answered_count,
             ]
             .into_iter()
+            .chain(page.review_count.as_deref())
+            .chain(page.review_type_count.as_deref())
             .all(decimal)
             && unique(page.rows.iter().map(Row::key), MAX_ROWS)
             && page.rows.iter().all(|row| row.valid(scope))

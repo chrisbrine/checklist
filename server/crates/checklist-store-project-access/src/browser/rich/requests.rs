@@ -62,9 +62,11 @@ pub(super) async fn page(
            ORDER BY created_at DESC,row->>'project_id',row->>'kind',row->>'id' LIMIT $4 OFFSET $5)
          SELECT count(*) FILTER (WHERE row->>'status'='open'),
            count(*) FILTER (WHERE row->>'status'='snoozed'),count(*) FILTER (WHERE row->>'status'='answered'),
+           count(DISTINCT (row->>'project_id',row->>'round_id')) FILTER (WHERE row->>'status'='open'),
            COALESCE((SELECT jsonb_agg(({originals}) ORDER BY created_at DESC,row->>'project_id',row->>'kind',row->>'id')
              FROM selected),'[]'::jsonb) FROM filtered");
-    let (open, snoozed, answered, selected): (i64, i64, i64, sqlx::types::Json<Vec<Value>>) =
+    type Counted = (i64, i64, i64, i64, sqlx::types::Json<Vec<Value>>);
+    let (open, snoozed, answered, rounds, selected): Counted =
         sqlx::query_as(sqlx::AssertSqlSafe(statement))
             .bind(&scope.ids)
             .bind(text)
@@ -76,15 +78,17 @@ pub(super) async fn page(
             .fetch_one(&mut *db)
             .await?;
     let mut selected = selected.0;
+    let mut metadata = json!({"open_count":open.to_string(),"snoozed_count":snoozed.to_string(),
+        "answered_count":answered.to_string()});
     if media {
         review::add(db, scope, &mut selected).await?;
+        metadata["review_count"] = json!(rounds.to_string());
+        metadata["review_type_count"] = json!(review::types(db, scope).await?.to_string());
     }
     let rows = selected
         .into_iter()
         .map(|row| typed!(RequestSummary, row))
         .collect::<Result<_, _>>()?;
-    let metadata = json!({"open_count":open.to_string(),"snoozed_count":snoozed.to_string(),
-        "answered_count":answered.to_string()});
     Ok(Rows {
         rows,
         metadata,
