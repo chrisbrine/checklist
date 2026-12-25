@@ -237,10 +237,7 @@ async fn assert_cancellation_order(
         assert!(outcome.is_ok());
         assert_eq!(counts(h, &round["id"]).await, (1, 0));
     } else {
-        assert!(matches!(
-            outcome.unwrap_err().as_str(),
-            "REVISION_CONFLICT" | "MEDIA_MANIFEST_CHANGED" | "MEDIA_CONTEXT_CHANGED"
-        ));
+        assert_eq!(outcome.unwrap_err(), "MEDIA_ROUND_CLOSED");
         assert_eq!(counts(h, &round["id"]).await, (0, 0));
     }
 }
