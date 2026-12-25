@@ -10,6 +10,8 @@ use selected_cases::{
     assert_publish_arbitrary_text, assert_publish_relinks_audio, prepare_arbitrary_text,
     preview_binary, resume_combined_capture,
 };
+#[path = "selected_removal.rs"]
+mod selected_removal;
 #[path = "../identity/fixtures.rs"]
 pub mod identity_fixture;
 

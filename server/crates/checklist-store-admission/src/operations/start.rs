@@ -1,8 +1,5 @@
 use super::super::operation_binding;
-use super::{
-    Address, OperationRow, OperationRun, check_operation_lease, resolve, row_by_command,
-    run_authority,
-};
+use super::{Address, OperationRow, check_operation_lease, resolve, row_by_command, run_authority};
 use crate::AdmissionStore;
 use crate::base::{Error, Identity, Lane};
 use crate::commands::command_row;
@@ -10,6 +7,21 @@ use crate::queues::{Lease, finish_lease, require_live_lease};
 use crate::{Authorize, Caller, ReceiptBody, Scope};
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+pub struct OperationRun {
+    pub(crate) id: Uuid,
+    pub(crate) revision: i64,
+    pub(crate) lease_epoch: i64,
+    /// Its handler can commit a part of its work before it finishes.
+    pub(super) commits_early: bool,
+    pub intent: ReceiptBody,
+}
+
+impl OperationRun {
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+}
 
 struct StartOperation<'a> {
     id: Uuid,
@@ -93,20 +105,16 @@ impl AdmissionStore {
             return Err(Error::EffectRequiresReconciliation);
         }
         let intent = operation_intent(row.intent, row.intent_payload_id)?;
-        let revision = record_operation_start(
-            &mut tx,
-            lease,
-            resuming,
-            removal_epoch,
-            (id, row.revision),
-        )
-        .await?;
+        let revision =
+            record_operation_start(&mut tx, lease, resuming, removal_epoch, (id, row.revision))
+                .await?;
         require_live_lease(&mut tx, lease).await?;
         tx.commit().await?;
         Ok(OperationRun {
             id,
             revision,
             lease_epoch: lease.epoch,
+            commits_early: reconcile_original,
             intent,
         })
     }
@@ -188,7 +196,7 @@ async fn capture_removal_epoch(db: &mut PgConnection, id: Uuid, epoch: i64) -> R
     Ok(())
 }
 
-async fn interrupt_reclaimed_run(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
+pub(super) async fn interrupt_reclaimed_run(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
     sqlx::query!(
         "WITH terminal AS (SELECT clock_timestamp() AS now)
          UPDATE checklist.operations SET state = 'failed', revision = revision + 1,

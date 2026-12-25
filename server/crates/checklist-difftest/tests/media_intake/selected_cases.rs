@@ -1,4 +1,4 @@
-use super::*;
+use super::{selected_removal::assert_selected_removal, *};
 
 pub(super) async fn assert_epoch_trace(
     h: &Harness,
@@ -16,7 +16,7 @@ pub(super) async fn assert_epoch_trace(
             .unwrap_err(),
         "INVALID_INPUT"
     );
-    // The Swift app expired the receipt of a run that a removal overtook. Since CL-886 it says why.
+    // The Swift app expired the receipt of a run that a removal overtook. Since CL-886 it runs again.
     for project in [PROJECT, OTHER_PROJECT] {
         assert_selected_removal(h, transfers, &round, text, project).await;
     }
@@ -35,35 +35,12 @@ pub(super) async fn assert_epoch_trace(
     );
 }
 
-async fn assert_selected_removal(
+pub(super) async fn assert_preview_operation(
     h: &Harness,
-    transfers: &Transfers<'_>,
-    round: &Value,
+    operation: Uuid,
+    args: &Value,
     text: &str,
-    project: &str,
 ) {
-    let owner = User::Owner;
-    let id = transfers
-        .upload(project, "Selected.txt", text.as_bytes())
-        .await;
-    let args = json!({"round_id":round["id"],"sources":[{"object_id":id}]});
-    let proof = h.sign(owner, Method::Preview, &args).await;
-    let first = h.send(owner, Method::Preview, &args, &proof).await.unwrap();
-    let operation = Uuid::parse_str(first["operation_id"].as_str().unwrap()).unwrap();
-    assert_preview_operation(h, operation, &args, text).await;
-    let pending = h.start(owner, Method::Preview, &first).await;
-    advance_removal(h, project).await;
-    let error = h.finish(Method::Preview, pending).await.unwrap_err();
-    assert!(matches!(error, Error::Interrupted));
-    let replay = h.send(owner, Method::Preview, &args, &proof).await;
-    assert_eq!(replay.unwrap_err(), "OPERATION_INTERRUPTED");
-    let records: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM checklist.media_records WHERE family IN ('media_intake','media_intake_plan','media_intake_row')",
-    ).fetch_one(&h.fixture.pool).await.unwrap();
-    assert_eq!(records, 0);
-}
-
-async fn assert_preview_operation(h: &Harness, operation: Uuid, args: &Value, text: &str) {
     let scope: String =
         sqlx::query_scalar("SELECT removal_scope FROM checklist.operations WHERE id=$1")
             .bind(operation)

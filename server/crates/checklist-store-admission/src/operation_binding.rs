@@ -107,6 +107,26 @@ pub(super) async fn record_start(
     Ok(())
 }
 
+/// The run that this lease started wrote nothing, so the operation can start once more.
+pub(super) async fn forget_start(
+    db: &mut PgConnection,
+    operation: Uuid,
+    lease_epoch: i64,
+) -> Result<(), Error> {
+    let updated = sqlx::query(
+        "UPDATE checklist.internal_receipts SET state=NULL,revision=revision+1
+         WHERE id=$1 AND family='operation_authority' AND state=$2",
+    )
+    .bind(key(operation))
+    .bind(lease_epoch.to_string())
+    .execute(db)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
 pub(super) async fn started_under(
     db: &mut PgConnection,
     operation: Uuid,

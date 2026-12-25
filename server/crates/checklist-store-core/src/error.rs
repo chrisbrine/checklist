@@ -21,7 +21,7 @@ pub enum Error {
     RetentionUnproved,
     CleanupBackupRequired,
     LeaseLost,
-    /// A removal of records ended this run before it wrote anything. Its receipt says so.
+    /// A removal of records ended this run. It is queued again, or its receipt says why it ended.
     Interrupted,
     EffectRequiresReconciliation,
     Conflict,

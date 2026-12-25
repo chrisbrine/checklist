@@ -389,11 +389,19 @@ time. Every pass and turn checks the primary first. The loop that finds it lost 
 the stores, and all three end with whatever they were doing, so a long ticket clean-up
 neither delays a job nor hides a lost primary.
 
-An operation compares the removal epoch of its own start, not of its admission: it has
-read nothing before. A ticket purge or round deletion while it waits does not end it. One
-that commits during the run drops the result, and the operation fails with
-`OPERATION_INTERRUPTED` and `recoverable:false`, readable for 30 days. Nothing was
-written; the caller sends a new command without `command_id`.
+A removal check covers a run from its start to its receipt
+([contract](../mcp-contract.md)), so an operation stores the removal epoch when it
+starts. It has read nothing before. A purge or round deletion while it waits ends it
+only when its intent names a removed record; the purge does that itself. A removal
+during the run drops the result, because it can hold removed data:
+
+- An operation that writes only in the transaction that finishes it is queued again and
+  reads the records that remain. This does not count as an attempt.
+- An operation started with `start_resumable_operation` can have committed a part. It
+  fails with `OPERATION_INTERRUPTED` and an unknown outcome, readable for 30 days.
+  Reports, batch verdicts, prunes and restores are recoverable by a replay. After
+  `media_round_delete`, read `media_round_deletion_get`; after `backup_create`, read the
+  backup.
 
 Media round deletion (CL-828): the search for the stored command answers that name
 the round reads every finished answer of the project once, before any fence

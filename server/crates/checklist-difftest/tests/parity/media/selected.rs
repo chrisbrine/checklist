@@ -3,6 +3,7 @@ use super::{
     json_response, owner_data, queued_failure, queued_ticket, scoped_owner_data, seed_project,
 };
 use crate::assembly::operation_wait::{ROUTE, error_code};
+use checklist_domain::media_authoring::sha256;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -23,7 +24,7 @@ pub(super) async fn run() {
     let round = create_round(&server, id(&draft), title).await;
     let selected_receipt = preview_selected_bytes(&server, &round, &uploaded, &intake).await;
     park_worker_jobs(&server.db.pool).await;
-    check_purge_controls(&server, &round, &draft, &uploaded["object_id"], &intake).await;
+    check_purge_controls(&server, &draft, &uploaded["object_id"], &intake).await;
     publish_retained_receipt(&server, &round, &intake, &selected_receipt).await;
 }
 
@@ -103,13 +104,7 @@ async fn park_worker_jobs(pool: &sqlx::PgPool) {
     .unwrap();
 }
 
-async fn check_purge_controls(
-    server: &Assembly,
-    round: &Value,
-    draft: &Value,
-    object_id: &Value,
-    intake: &Value,
-) {
+async fn check_purge_controls(server: &Assembly, draft: &Value, object_id: &Value, intake: &Value) {
     let same = queued_ticket(server, "Unrelated purge control").await;
     let foreign = scoped_owner_data(
         server,
@@ -128,9 +123,12 @@ async fn check_purge_controls(
         }),
     )
     .await;
+    // The previews of this round stay unconfirmed, so it is never published.
+    let parked = create_round(server, id(draft), "Previews beside a purge").await;
+    check_removed_source(server, &parked, intake).await;
     check_parked_receipts(
         server,
-        round,
+        &parked,
         object_id,
         intake,
         &literal_round,
@@ -185,6 +183,31 @@ async fn check_parked_receipts(
             );
         }
     }
+}
+
+/// A preview that waits while the ticket of its file is purged shows nothing of that file.
+async fn check_removed_source(server: &Assembly, round: &Value, intake: &Value) {
+    let text = "Bytes of a purged ticket";
+    let doomed = queued_ticket(server, "Doomed source").await;
+    let ticket = Some(doomed.as_str());
+    let name = "doomed-source.txt";
+    let upload = super::super::upload::upload(server, ticket, name, "media", text.as_bytes()).await;
+    let args = json!({"round_id":id(round),"sources":[{"object_id":upload["object_id"]}]});
+    let pending = park_intake(server, &args).await;
+    purge_control(server, PROJECT, &doomed).await;
+    let result = run_parked_intake(server, &pending).await;
+    let row = &result["data"]["rows"][0];
+    assert_eq!(
+        row["error_code"],
+        "MEDIA_SOURCE_UNAVAILABLE",
+        "{ROUTE}: {}",
+        error_code(&result)
+    );
+    let shown = result.to_string();
+    for removed in [text, name, &sha256(text.as_bytes())] {
+        assert!(!shown.contains(removed), "the preview shows {removed}");
+    }
+    assert_ne!(row["sha256"], intake["trace"]["selected_text_sha256"]);
 }
 
 async fn publish_retained_receipt(

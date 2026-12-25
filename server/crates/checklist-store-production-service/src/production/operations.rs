@@ -76,7 +76,7 @@ pub async fn operation_lane_turn(
     let results = futures_util::future::join_all(jobs.into_iter().map(|mut job| async move {
         admission.renew_job(&mut job).await?;
         if let Err(error) = runner.run_bound_operation(&mut job).await {
-            // An interrupted run has already ended its job.
+            // An interrupted run has already ended its job or queued it again.
             if !matches!(error, Error::LeaseLost | Error::Interrupted) {
                 admission
                     .fail_job(&job, error.code(), FailureDisposition::SafeRetry)

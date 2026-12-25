@@ -12,12 +12,14 @@ use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
 mod projection;
+mod removal;
 pub(crate) mod restart;
 mod start;
 mod terminal;
 
 pub(super) use projection::project;
-use terminal::end_removed_run;
+use removal::end_removed_run;
+pub use start::OperationRun;
 pub(crate) use terminal::{finish_operation_tx, retire_publication, save_failure, set_succeeded};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,19 +44,6 @@ pub struct Operation {
     pub state: OperationState,
     pub outcome_unknown: bool,
     pub recoverable: bool,
-}
-
-pub struct OperationRun {
-    pub(crate) id: Uuid,
-    pub(crate) revision: i64,
-    pub(crate) lease_epoch: i64,
-    pub intent: ReceiptBody,
-}
-
-impl OperationRun {
-    pub fn id(&self) -> Uuid {
-        self.id
-    }
 }
 
 pub(crate) struct OperationRow {
@@ -363,7 +352,7 @@ impl AdmissionStore {
         }
         check_operation_lease(&mut tx, self.identity, lease, run.id).await?;
         if command.expired || row.captured_removal_epoch != Some(epoch) {
-            return Err(end_removed_run(tx, &command, &row, lease).await?);
+            return Err(end_removed_run(tx, &command, run, lease).await?);
         }
         Ok((tx, command, row))
     }

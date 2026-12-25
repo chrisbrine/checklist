@@ -5568,6 +5568,18 @@
       ]
     },
     {
+      "id": "32ac89026381",
+      "sql": "UPDATE checklist.operations SET state='queued',revision=revision+1,started_at=NULL WHERE id=$1 AND state='running'",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operations/removal.rs",
+          "function": "queue_again",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "32ced8af7500",
       "sql": "SELECT details || jsonb_build_object('id',id,'project_id',project_id,'revision',revision, 'created_at',created_at) FROM checklist.workflow_records WHERE project_id=$1 AND family=$2 AND parent_id=$3 ORDER BY id LIMIT 1",
       "sites": [
@@ -7147,6 +7159,18 @@
           "crate": "checklist-store-authority",
           "file": "server/crates/checklist-store-authority/src/work/transfers/acceptance.rs",
           "function": "publish",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "4396d8bcd38f",
+      "sql": "UPDATE checklist.worker_jobs SET state='ready',lease_owner=NULL,lease_until=NULL, available_at=clock_timestamp(),attempt_count=GREATEST(attempt_count-1,0) WHERE id=$1 AND state='leased' AND lease_epoch=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operations/removal.rs",
+          "function": "queue_again",
           "kind": "query"
         }
       ]
@@ -17242,6 +17266,18 @@
       ]
     },
     {
+      "id": "a785983715c3",
+      "sql": "UPDATE checklist.internal_receipts SET state=NULL,revision=revision+1 WHERE id=$1 AND family='operation_authority' AND state=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operation_binding.rs",
+          "function": "forget_start",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "a786a581ac27",
       "sql": "UPDATE checklist.commands SET replay_until=$1 WHERE legacy_digest IS NOT NULL AND state IN ('succeeded','failed') AND replay_until IS NULL",
       "sites": [
@@ -24162,18 +24198,6 @@
           "file": "server/crates/checklist-store-project-service/src/projects/taxonomy.rs",
           "function": "write_value",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "eeab541f861d",
-      "sql": "WITH terminal AS (SELECT clock_timestamp() AS now) UPDATE checklist.operations SET state='failed',revision=revision+1,recoverable=false, interruption_code='OPERATION_INTERRUPTED',terminal_at=terminal.now, interruption_replay_until=terminal.now+interval '30 days' FROM terminal WHERE id=$1",
-      "sites": [
-        {
-          "crate": "checklist-store-admission",
-          "file": "server/crates/checklist-store-admission/src/operations/terminal.rs",
-          "function": "end_removed_run",
-          "kind": "query"
         }
       ]
     },
