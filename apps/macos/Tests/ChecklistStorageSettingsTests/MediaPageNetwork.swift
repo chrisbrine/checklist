@@ -234,7 +234,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     private var round: [String: Any] {
-        if let stills { return Self.stillRound(stills) }
+        if let stills { return Self.stillRound(stills, isVideo: takes.contains { $0.files.contains { $0.slot == "front" && $0.name.hasSuffix(".mp4") } }) }
         let slots = [("take", "Take"), ("model_sheet", "Model sheet"), ("concept_art", "Concept art"), ("reference", "Earlier take")]
         return ["id": "round", "project_id": "p", "type_id": "video", "title": "Chapter 1 quests, part A: Posy reach, Grub gather, Scamper set down",
                 "state": "open", "revision": 2 + dismissed.values.count, "observed_context_token": contexts.values.last ?? "context", "attention": [[String: Any]](),

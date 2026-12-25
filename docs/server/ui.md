@@ -309,7 +309,8 @@ the tab stays without a count and Media review names the failed read.
 
 A round of still pictures opens on its own simple page (owner, 24 December 2026:
 "It should be easy quick and minimal and simple"; CL-876). It covers `image_compare`
-layouts and `generic` types with an image slot:
+and `video_compare` layouts and `generic` types with an image slot. Looping takes with
+the animation fields have the Cards layout below.
 
 - The pictures of an item show at once, without a press. All takes and the approved
   picture stand in one row while each is at least 180 points wide, else in two columns.
@@ -320,15 +321,19 @@ layouts and `generic` types with an image slot:
 - Candidates go by their file names when those are plain words, such as
   `Painted theater.png`, and tell all of them apart. Else every candidate has its number.
   The order of names is the same on every card. The suggested one says so.
-- When another review waits, Next review opens it. When a filter leaves items out, the
-  page says so and offers Show all.
+- When another review waits, Next review opens the one after the review on the screen.
+- The page shows every item. A saved filter counts only while the options are open. There
+  the page says that a filter is on and offers Show all.
+- Videos that do not loop have a player with sound, up to 500 MB, 4K and ten minutes. One
+  Play starts the videos of a card together, and only the new one has sound. A video that
+  played counts as seen.
 - The page starts at its title. An alert for one item brings that item into view.
 - Items are in the order of their titles, unless the owner chose another one.
 - A still picture never pauses, so Reduce Motion does not hold up its decision. The card
   has no Play button and no Keep button: the suggested choice does the same as Keep.
 - A round without items says so. An agent creates a round before it adds the files.
 
-Text, audio and videos that do not loop keep the item list.
+Text and audio keep the item list.
 
 The Cards layout is the page where the owner decides a round by scrolling (CL-824).
 It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428):

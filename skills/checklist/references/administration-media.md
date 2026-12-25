@@ -20,7 +20,7 @@ An agent sets up Media review through the MCP when asked; the owner need not add
    - Map every metadata column, or the rows stay unresolved (`MEDIA_MAPPING_REQUIRED`): `"mapping":{"input":"selected_files","assignments":[{"field_id":"character","source":{"kind":"column","column_id":"character"}}]}`, with one such assignment for each field. `group`, `slot` and `title` need none.
    - Correct a plan with `media_intake_revise`, not a new preview: a plan that stays unconfirmed blocks the whole round (`MEDIA_PLAN_REQUIRED`). Name each unresolved row in `resolutions` with `"disposition":"include"`; the mapping alone does not include it.
    - Then `media_intake_confirm` and `media_intake_capture`.
-   - Several pictures to pick one from are one item (CL-876): files with the same `group`, `title`, `slot` and metadata become its candidates. Add the approved picture once in the reference slot. Name files in plain words (`Painted theater.png`): the card shows them.
+   - Several pictures to pick one from are one item (CL-876): files with the same `group`, `title`, `slot` and metadata become its candidates. Add the approved picture once in the reference slot. File names: two or more plain words, all different (`Painted theater.png`).
    - Create the round when its files are ready: the owner sees an empty Draft at once.
 3. Record one honest suggestion for each item with `media_suggest`, on the Draft before you publish. Use the item's own `target_id`, `review_basis_signature` and `expected_revision` from `media_round_get`. Send one call per item, because a call has one `note`. The note gives a short reason from what you saw.
    - No fault: `accepted` with `winner_id`, also with one take.

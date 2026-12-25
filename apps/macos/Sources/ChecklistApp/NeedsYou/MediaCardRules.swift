@@ -138,6 +138,7 @@ struct MediaPieces {
     let rest: [MediaOriginal]
     /// The names of the candidates by their place.
     let names: [String]
+    let hasPlayer: Bool
 
     init(_ originals: [MediaOriginal], item: WatchValue, schema: WatchValue) {
         rest = originals.filter { $0.canInspect && ($0.inlineText != nil || TakeKind(name: $0.name) == nil) }
@@ -159,7 +160,7 @@ struct MediaPieces {
         // The server lists candidates by their ID. By name, the same choices stand in the same order on every card.
         let isStill = originals.allSatisfy { TakeKind(name: $0.name) == .image }
         let arranged = TakeArrangement((isStill ? files.sorted { $0.name < $1.name } : files).map(\.0))
-        (main, others, self.names) = (arranged.main, arranged.others, names)
+        (main, others, self.names, hasPlayer) = (arranged.main, arranged.others, names, layout["loop"].bool != true)
     }
 
     /// The place and the label of a slot that the layout lists for references.

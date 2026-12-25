@@ -2,7 +2,7 @@ import ChecklistOwner
 import Foundation
 
 enum MediaRoundPresentation: Equatable {
-    /// Moving takes with their direction groups, still pictures side by side (CL-876), or a list with one open item.
+    /// Looping takes with their direction groups, a simple page of pictures or videos (CL-876), or a list with one open item.
     case cards, pictures, comparison
 
     static let takeFields = ["character", "animation_label", "direction", "take"]
@@ -12,7 +12,7 @@ enum MediaRoundPresentation: Equatable {
         if layout["kind"].string == "video_compare", layout["loop"].bool == true,
            Set(Self.columns(schema)).isSuperset(of: ["character", "animation_label", "direction"]) {
             self = .cards
-        } else if Self.showsStills(schema) {
+        } else if Self.hasPictures(schema) {
             self = .pictures
         } else {
             self = .comparison
@@ -21,9 +21,9 @@ enum MediaRoundPresentation: Equatable {
 
     var showsCards: Bool { self != .comparison }
 
-    private static func showsStills(_ schema: WatchValue) -> Bool {
+    private static func hasPictures(_ schema: WatchValue) -> Bool {
         switch schema["layout"]["kind"].string {
-        case "image_compare": true
+        case "image_compare", "video_compare": true
         case "generic", nil: schema["slots"].array.contains { $0["kind"].string == "image" }
         default: false
         }

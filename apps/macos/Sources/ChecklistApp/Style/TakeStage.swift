@@ -5,13 +5,19 @@ package struct TakeSet {
     let main: [TakePiece]
     let others: [TakePiece]
     let seen: Set<AnyHashable>
-    let framesPerSecond: Double?
+    let playback: Playback
     let see: (AnyHashable) -> Void
 
-    package init(main: [TakePiece], others: [TakePiece], seen: Set<AnyHashable>, framesPerSecond: Double?, see: @escaping (AnyHashable) -> Void) {
+    /// Takes loop by themselves, at the rate that the item states. Other videos have sound and controls, and wait for Play.
+    package enum Playback: Equatable { case loop(framesPerSecond: Double?), player }
+
+    package init(main: [TakePiece], others: [TakePiece], seen: Set<AnyHashable>, playback: Playback, see: @escaping (AnyHashable) -> Void) {
         (self.main, self.others, self.seen) = (main, others, seen)
-        (self.framesPerSecond, self.see) = (framesPerSecond, see)
+        (self.playback, self.see) = (playback, see)
     }
+
+    var hasPlayer: Bool { playback == .player }
+    var framesPerSecond: Double? { if case .loop(let rate) = playback { rate } else { nil } }
 }
 
 /// The pictures of one card at one size, with their decision beside or below them. The card fits the visible part of the page:
@@ -75,7 +81,7 @@ package struct TakeStage<Panel: View>: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
     }
 
-    private var isPaused: Bool { !(plays ?? !page.paused) }
+    private var isPaused: Bool { self.set.hasPlayer ? plays != true : !(plays ?? !page.paused) }
 
     private func picture(_ piece: TakePiece, box: CGSize, in limit: CGSize) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -102,6 +108,12 @@ package struct TakeStage<Panel: View>: View {
     @ViewBuilder private func screen(_ piece: TakePiece, limit: CGSize) -> some View {
         if let issue = loaded(piece)?.issue {
             fault(issue, of: piece)
+        } else if let url = loaded(piece)?.url, set.hasPlayer, piece.kind == .movie {
+            let size = TakePlan.fit(sizes[piece.id] ?? limit, in: limit)
+            TakePlayer(url: url, playing: !isPaused, muted: piece.id != set.main.first?.id, sized: { sizes[piece.id] = $0 },
+                       changed: { follow(piece, isPlaying: $0) }, failed: { fail(piece, $0) })
+                .frame(width: size.width, height: size.height)
+                .accessibilityElement(children: .contain).accessibilityLabel("\(piece.label), \(piece.name)")
         } else if let url = loaded(piece)?.url {
             let size = TakePlan.fit(sizes[piece.id] ?? limit, in: limit)
             TakePicture(url: url, clock: clock, framesPerSecond: piece.kind == .movie ? set.framesPerSecond : nil, paused: isPaused,
@@ -116,6 +128,13 @@ package struct TakeStage<Panel: View>: View {
                 .accessibilityElement().accessibilityAddTraits(.isImage)
                 .accessibilityLabel("\(piece.label)\(isPaused && piece.kind == .movie ? ", paused" : ""), \(piece.name)")
         } else { ProgressView("Loading…").controlSize(.small) }
+    }
+
+    /// The owner can use the card's button or the controls of a video. Both mean the same, and a video that played counts.
+    private func follow(_ piece: TakePiece, isPlaying: Bool) {
+        watches[piece.id] = isPlaying ? .running : .paused
+        if isPlaying { set.see(piece.id) }
+        plays = watches.values.contains(.running)
     }
 
     private func fault(_ issue: TakeIssue, of piece: TakePiece) -> some View {
@@ -162,11 +181,16 @@ package struct TakeStage<Panel: View>: View {
         tries += 1
     }
 
+    private func task(for piece: TakePiece) -> String {
+        guard piece.kind == .movie else { return "look at “\(piece.label)” for a second" }
+        return set.hasPlayer ? "watch “\(piece.label)”" : "watch one full loop of “\(piece.label)”"
+    }
+
     /// What the first picture that still counts is waiting for, in plain words.
     private var reason: String? {
         guard let piece = (set.main + set.others).first(where: { !set.seen.contains($0.id) && $0.canBeSeen }) else { return nil }
         if let step = piece.gap?.step { return "“\(piece.label)” has no picture here. \(step)" }
-        let task = piece.kind == .movie ? "watch one full loop of “\(piece.label)”" : "look at “\(piece.label)” for a second"
+        let task = task(for: piece)
         if let issue = loaded(piece)?.issue {
             return issue.canRetry ? "“\(piece.label)” did not load. Press Retry." : "“\(piece.label)” cannot play here. Open it with Closer look."
         }

@@ -1,4 +1,4 @@
-import AppKit
+import AVKit
 import XCTest
 @testable import ChecklistMedia
 @testable import ChecklistOwner
@@ -95,6 +95,46 @@ final class MediaPageStillTests: MediaPageCase {
         XCTAssertEqual(isStill, true)
     }
 
+    /// A video of its own length has sound, so it waits for one press that starts it together with the one beside it.
+    func testVideosWaitForOnePressAndPlayTogether() async throws {
+        let video = MediaPageNetwork.Take(files: [("front", "trailer.mp4"), ("approved", "earlier.mp4")])
+        try await open([video, video]) { view, network, fixture in
+            fixture.device.permit(4)
+            @MainActor func players() -> [AVPlayer] { view.views(AVPlayerView.self).sorted { view.place($0).minX < view.place($1).minX }.compactMap(\.player) }
+            try await view.wait("four videos") { players().count == 4 }
+            XCTAssertTrue(playing(view).isEmpty, "A video with sound does not loop by itself")
+            XCTAssertTrue(players().allSatisfy { $0.rate == 0 })
+            XCTAssertEqual(players().filter(\.isMuted).count, 2, "Only the new video of each card has sound")
+            XCTAssertFalse(view.isEnabled("Accept, Item 0"))
+            try await view.wait("the reason") { view.shows("Playback is paused. Press Play, then watch “New take”.") }
+            try await view.press("Play")
+            try await view.wait("the played videos") { view.isEnabled("Accept, Item 0") }
+            XCTAssertFalse(view.isEnabled("Accept, Item 1"), "The other card did not play")
+            try await view.press("Accept, Item 0")
+            try await view.wait("the decision") { network.decisions.values.count == 1 }
+        }
+    }
+
+    /// Filters are set under Options. The simple page never leaves an item out.
+    func testASavedFilterHidesNothingOnTheSimplePage() async throws {
+        var saved = MediaListOptions()
+        saved.suggestions = .has
+        UserDefaults.standard.set(try JSONEncoder().encode(saved), forKey: "media-list:p:video")
+        defer { UserDefaults.standard.removeObject(forKey: "media-list:p:video") }
+        try await open([single, single]) { view, _, fixture in
+            try await view.wait("the pictures") { self.playing(view).count >= 4 }
+            let filter = { URLComponents(string: "?" + (fixture.requests("/v1/queries/media_item_page").last?.query ?? ""))?.queryItems?.first { $0.name == "filter" }?.value }
+            let none = filter()
+            XCTAssertFalse(view.shows("A filter is on."))
+            let text = none.flatMap { Data(base64Encoded: $0.padding(toLength: ($0.count + 3) / 4 * 4, withPad: "=", startingAt: 0)) }.map { String(decoding: $0, as: UTF8.self) }
+            XCTAssertEqual(text?.contains("has_agent_suggestion"), false, text ?? "no filter value")
+            try await view.press("Options")
+            try await view.wait("the filter") { view.shows("A filter is on.") && filter() != none }
+            try await view.press("Show all")
+            try await view.wait("no filter") { !view.shows("A filter is on.") && filter() == none }
+        }
+    }
+
     func testARoundWithoutItemsSaysWhy() async throws {
         for (state, notice) in [("draft", "Nothing to review yet. The agent is still adding files"), ("open", "This review has no items")] {
             try await open([], state: state) { view, _, _ in
@@ -107,11 +147,11 @@ final class MediaPageStillTests: MediaPageCase {
 
 extension MediaPageNetwork {
     /// Like the round of the card fronts in HEIR-1137.
-    static func stillRound(_ state: String) -> [String: Any] {
+    static func stillRound(_ state: String, isVideo: Bool) -> [String: Any] {
         ["id": "round", "project_id": "p", "type_id": "video", "title": "Pick a look", "state": state, "revision": 2,
          "observed_context_token": "context", "attention": [[String: Any]](), "manifest": ["id": "manifest", "digest": fixtureDigest],
          "type_revision": ["schema": [
-            "layout": ["kind": "image_compare", "review_in_draft": true, "primary_slot_id": "front", "reference_slot_ids": ["approved"]],
+            "layout": ["kind": isVideo ? "video_compare" : "image_compare", "review_in_draft": true, "primary_slot_id": "front", "reference_slot_ids": ["approved"]],
             "slots": [["id": "front", "label": "Card front", "kind": "image"], ["id": "approved", "label": "Approved image", "kind": "image"]],
             "fields": [["id": "card"]],
          ]]]

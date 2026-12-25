@@ -19,7 +19,7 @@ struct MediaCardPictures<Panel: View>: View {
 
     var body: some View {
         TakeStage(page: page, set: .init(main: pieces.main.map(take), others: pieces.others.map(take), seen: Set(inspected.map(AnyHashable.init)),
-                                         framesPerSecond: framesPerSecond, see: see), missing: $missing) {
+                                         playback: pieces.hasPlayer ? .player : .loop(framesPerSecond: framesPerSecond), see: see), missing: $missing) {
             panel()
             OwnerInspectionView(targets: pieces.rest, client: client, inspected: $inspected, openingInspects: true)
         }

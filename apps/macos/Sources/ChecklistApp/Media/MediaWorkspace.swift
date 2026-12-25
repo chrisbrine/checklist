@@ -79,8 +79,7 @@ package struct MediaWorkspace: View {
     }
 
     @ViewBuilder private var top: some View {
-        let next = configuration.waiting?.next(after: location?.round.id)
-        MediaPickers(next: next.map { take in { Task { await locate(take) } } }) { header }
+        MediaPickers(next: next) { header }
         ForEach([configuration.waitingIssue, notice].compactMap { $0 }, id: \.self) { MediaError(message: $0) }
     }
 
@@ -93,6 +92,11 @@ package struct MediaWorkspace: View {
         if let waiting = configuration.waiting, !waiting.takes.isEmpty {
             Button(waiting.summary) { Task { await locate(nil) } }.buttonStyle(.link).help("Open the first waiting take")
         }
+    }
+
+    private func next(after round: String?) -> (() -> Void)? {
+        guard let take = configuration.waiting?.next(after: round) else { return nil }
+        return { Task { await locate(take) } }
     }
 
     private func chooseType(_ type: String?) {

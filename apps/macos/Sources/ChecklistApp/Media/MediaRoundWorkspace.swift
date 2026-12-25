@@ -62,9 +62,9 @@ struct MediaRoundWorkspace: View {
     /// The card page scrolls everything above the cards away, so that a take and its decision fit on the screen.
     @ViewBuilder private func top(_ header: WatchValue) -> some View {
         if presentation(header) == .pictures { heading(header) }
-        controls.environment(\.hidesMediaPickers, isSimple(header))
+        controls.environment(\.hidesMediaPickers, isSimple(header)).environment(\.mediaRound, roundID)
         if !isSimple(header) { toolbar(header) }
-        if isSimple(header), listing.hasFilter, !page.isEmpty { MediaFilteredNotice { listing = listing.filtered(like: .init()) } }
+        if presentation(header) == .pictures, options(header).hasFilter { MediaFilteredNotice { listing = listing.filtered(like: .init()) } }
         if let setAside { MediaFilterNotice { listing = listing.filtered(like: setAside) } }
     }
 
@@ -73,7 +73,7 @@ struct MediaRoundWorkspace: View {
             if presentation(header).showsCards, !comparing { cards(header) }
             else { top(header); itemComparison(header) }
         }
-        .task(id: MediaRoundItemsRead(options: listing, observation: materialRefresh)) { await loadItems() }
+        .task(id: MediaRoundItemsRead(options: options(header), observation: materialRefresh)) { await loadItems() }
         .onChange(of: listing) { old, value in
             selected = nil
             if value.filter != old.filter { checkedFilter = true }
@@ -87,6 +87,9 @@ struct MediaRoundWorkspace: View {
 
     private func isSimple(_ header: WatchValue) -> Bool { presentation(header) == .pictures && !showsOptions && !comparing }
 
+    /// The simple page shows every item. Filters belong to the options.
+    private func options(_ header: WatchValue) -> MediaListOptions { isSimple(header) ? listing.filtered(like: .init()) : listing }
+
     /// All that the owner needs above still pictures: what the review is about and the way to everything else.
     private func heading(_ header: WatchValue) -> some View {
         HStack(alignment: .firstTextBaseline) {
@@ -99,7 +102,7 @@ struct MediaRoundWorkspace: View {
     /// Why a round shows nothing. An agent creates a round first and adds its files a moment later.
     private func emptyNotice(_ header: WatchValue) -> String? {
         guard page.isEmpty else { return nil }
-        if listing.hasFilter { return "No item matches this filter" }
+        if options(header).hasFilter { return "No item matches this filter" }
         return header["state"].string == "draft" ? "Nothing to review yet. The agent is still adding files" : "This review has no items"
     }
 
@@ -120,7 +123,7 @@ struct MediaRoundWorkspace: View {
             if let issue = page.issue { MediaError(message: issue) }
             if let notice = emptyNotice(header) { ContentUnavailableView(notice, systemImage: "photo.on.rectangle").frame(maxWidth: .infinity) }
         }
-        return MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload, presentation: .cards(listing),
+        return MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload, presentation: .cards(options(header)),
                                 access: materialAccess, selected: selection, above: AnyView(above), below: AnyView(more),
                                 showsControls: !isSimple(header), inspect: { inspection = $0 })
             .accessibilityIdentifier("media-simple-review")
@@ -287,7 +290,7 @@ private extension MediaRoundWorkspace {
     }
 
     func loadItems(more: Bool = false) async {
-        let schema = header?["type_revision"]["schema"] ?? .null
+        let schema = header?["type_revision"]["schema"] ?? .null, listing = header.map(options) ?? listing
         let shown = MediaRoundPresentation(schema: schema)
         var options = shown == .cards ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
         // Pictures of one subject share the start of their title, so this order puts them next to each other.

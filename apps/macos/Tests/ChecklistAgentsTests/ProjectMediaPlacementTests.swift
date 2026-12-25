@@ -78,16 +78,16 @@ final class ProjectMediaPlacementTests: XCTestCase {
             let cardSchema = try XCTUnwrap(animation?.value["type_revision"]["schema"])
             let standardSchema = try XCTUnwrap(standard?.value["type_revision"]["schema"])
             XCTAssertEqual(MediaRoundPresentation(schema: cardSchema), .cards)
-            XCTAssertEqual(MediaRoundPresentation(schema: standardSchema), .comparison)
+            XCTAssertEqual(MediaRoundPresentation(schema: standardSchema), .pictures)
             let incomplete = try wire(Self.schema(loop: true, fields: ["character", "direction"]))
-            XCTAssertEqual(MediaRoundPresentation(schema: incomplete), .comparison)
+            XCTAssertEqual(MediaRoundPresentation(schema: incomplete), .pictures)
         }
     }
 
-    /// CL-876: each review type of still pictures shows them, also one that a project made itself.
+    /// CL-876: each review type of pictures or videos shows them, also one that a project made itself.
     func testEveryStartersTypeOpensWhereItsFilesShow() throws {
         let wanted: [MediaStarter: MediaRoundPresentation] = [
-            .generic: .pictures, .animation: .pictures, .animationVideo: .cards, .story: .comparison, .video: .comparison, .audio: .comparison,
+            .generic: .pictures, .animation: .pictures, .animationVideo: .cards, .story: .comparison, .video: .pictures, .audio: .comparison,
         ]
         for starter in MediaStarter.allCases {
             XCTAssertEqual(MediaRoundPresentation(schema: starter.schema(title: "Type")), wanted[starter], starter.rawValue)

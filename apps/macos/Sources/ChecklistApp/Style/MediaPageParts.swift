@@ -14,23 +14,26 @@ package extension EnvironmentValues {
     @Entry var mediaHeader = AnyView(EmptyView())
     /// Set on the simple page of still pictures, until the owner asks for the options.
     @Entry var hidesMediaPickers = false
+    /// The round on the screen, also when the owner chose it.
+    @Entry var mediaRound: String? = nil
 }
 
 /// The pickers above a round. They can go away, and the errors beside them stay.
 package struct MediaPickers<Content: View>: View {
     @Environment(\.hidesMediaPickers) private var isHidden
     private let content: () -> Content
-    private let next: (() -> Void)?
+    @Environment(\.mediaRound) private var round
+    private let next: (String?) -> (() -> Void)?
 
-    /// `next` opens another review that waits. The simple page offers it in place of the pickers.
-    package init(next: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) { (self.next, self.content) = (next, content) }
+    /// `next` opens the review that waits after the given one. The simple page offers it in place of the pickers.
+    package init(next: @escaping (String?) -> (() -> Void)? = { _ in nil }, @ViewBuilder content: @escaping () -> Content) { (self.next, self.content) = (next, content) }
 
     package var body: some View {
-        if !isHidden { content() } else if let next { Button("Next review", action: next).buttonStyle(.link) }
+        if !isHidden { content() } else if let next = next(round) { Button("Next review", action: next).buttonStyle(.link) }
     }
 }
 
-/// Says that the saved filter leaves items out of the simple page, which shows no filter.
+/// Says under Options that a filter is on, because some filters have no control there. The simple page itself shows every item.
 package struct MediaFilteredNotice: View {
     private let showAll: () -> Void
 
@@ -38,7 +41,7 @@ package struct MediaFilteredNotice: View {
 
     package var body: some View {
         HStack {
-            Text("A filter hides some items.").foregroundStyle(.secondary)
+            Text("A filter is on.").foregroundStyle(.secondary)
             Button("Show all", action: showAll).buttonStyle(.link)
         }.checklistFont(.caption)
     }
