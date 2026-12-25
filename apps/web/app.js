@@ -58,6 +58,8 @@ export class App {
     this.reviewLane = new Lane();
     this.probeLane = new Lane();
     this.probedAt = -Infinity;
+    /** Runs when a page that the owner opened could not be read. */
+    this.onFailed = () => {};
   }
 
   status(text, stale = false) { setStatus(text, stale); }
@@ -220,8 +222,9 @@ export class App {
     return true;
   }
 
+  /** `data` is null when the list was refused. An old number would be a guess then. */
   countReviews(data) {
-    this.state.reviews.set(this.state.project, waitingReviews(data));
+    this.state.reviews.set(this.state.project, data ? waitingReviews(data) : {isShown: true, count: null});
     renderTabs(this.state, nav => this.go(nav));
   }
 
@@ -312,7 +315,10 @@ export class App {
     setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
     if (state.surface === "project") this.#learnProject(state.project);
     focusMain();
-    return quiet(this.main.load("enter"));
+    return quiet(this.main.load("enter").then(result => {
+      if (result instanceof Error) this.onFailed(result);
+      return result;
+    }));
   }
 
   /** Apply ticket filters. A project-scoped status, tag, Epic or Triage chosen in All Tickets opens

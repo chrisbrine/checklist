@@ -126,17 +126,27 @@ function takesToolbar(deck) {
   }, {data: {key: "takes:pause"}}));
 }
 
-/** The rounds of a page with their items. Still pictures stand in the order of their titles, as in the Mac app, and takes as the server lists them. */
+/** The rounds of a page with their items. Still pictures stand in the order of the Mac app, whose server sorts titles by their bytes, and takes as the server lists them. */
 function rounds(rows) {
-  const found = new Map(), byTitle = new Intl.Collator(undefined, {numeric: true});
+  const found = new Map(), bytes = ({title}) => String.fromCharCode(...new TextEncoder().encode(title));
   for (const row of rows) found.set(row.round_id, [...(found.get(row.round_id) ?? []), row]);
-  return [...found.values()].map(items => (items.every(isStill) ? items.sort((a, b) => byTitle.compare(a.title, b.title)) : items));
+  return [...found.values()].map(items => (items.every(isStill) ? items.sort((a, b) => (bytes(a) < bytes(b) ? -1 : Number(bytes(a) > bytes(b)))) : items));
 }
 
 /** What the tab of the project shows: the reviews that wait, however many items each has. An older server does not count them or name the review types. */
 export function waitingReviews(data) {
   const count = Number(data.review_count ?? new Set(data.rows.map(row => row.round_id)).size);
   return {count, isShown: count > 0 || data.review_type_count !== "0"};
+}
+
+/** The open item of the detail pane, after its list was read again. When its round was canceled or decided, it does not wait any more. */
+export function followReview(detail, {rows, has_more: hasMore}) {
+  const {view} = detail;
+  if (view?.row?.kind !== "media" || hasMore) return;
+  const status = rows.find(row => row.id === view.id)?.status ?? "no longer waits";
+  if (status === view.row.status) return;
+  view.row = {...view.row, status};
+  void detail.load("passive");
 }
 
 function waitingText(data) {

@@ -174,10 +174,10 @@ Still pictures follow the Mac app's page for them (CL-876, [ui.md](ui.md)):
 
 - All candidates and the approved picture stand in one row while each is at least 180 px wide, else in two columns. The page never scrolls sideways.
 - Candidates go by their file names when those are two or more plain words and tell all of them apart, in the order of these names. Else each has its number.
-- Items stand in the order of their titles.
+- Items stand in the order of the Mac app: by title, compared by bytes. So `Card 10` stands before `Card 2`, and small letters after capitals.
 - They have no Play or Pause.
 
-A refused list says that the server refused it, and the tab stays without a number. A refused picture says so in its place. The page never says that no review waits when it could not read the list.
+A refused list says that the server refused it, and the tab stays without a number. A refused picture says so in its place. The page never says that no review waits when it could not read the list. It reads a refused list again by itself after 1 to 10 seconds, also when the owner has just opened the tab. The details of an item say `no longer waits` after its round was canceled or decided.
 
 A media row of `/v1/workspace?surface=requests&owner_inbox_kind=media` lists its files in `originals`, in the order of the Mac card: by candidate, then as the candidate lists them. For a reader with `needs_you_read` and `media_read` on the project, it also carries:
 
@@ -199,9 +199,10 @@ A take that the page cannot draw keeps its place and says why there, for example
 
 - A card starts its clips by itself, muted, in a loop, and together, at the stated rate. Play and a return into view start two clips together again. With reduced motion they wait for Play. One button stops a card, another one all takes.
 - The page measures a clip's own rate from its first frames, and runs a clip above 45 frames a second slowly for that moment. Frames before and after a restart of the clip are never counted together. Then it sets the speed.
-- Only cards in view load and play, and a hidden tab does neither. A clip that still loads when its card leaves the view is let go, and loads again later. The page keeps the files of the cards in view and of at most 12 others. A refresh keeps the players and the scroll place.
+- Only cards in view load and play, and a hidden tab does neither. A card is in view with a fifth of its height, or when it covers two fifths of the window. A clip that still loads when its card leaves the view is let go, and loads again later. The page keeps the files of the cards in view and of at most 12 others. A refresh keeps the players and the scroll place.
 - One file loads at a time, until the browser asks for nothing more. The gateway answers two media requests of a reader at a time, and refuses a third one with 429. A long clip asks for more while it plays, so a third card waits while two such clips play.
 - A refused answer or one that breaks off is asked for again after 1, 2, 4, 8 and 15 seconds, without a press. Then the card says why nothing plays, and offers Retry. A clip gets these tries back only when all of it has loaded.
+- Known: after five refused answers in a row the pauses add up to 30 seconds. The last one alone is 15 seconds, also when the server is free again before that.
 - A clip that brings no data for 30 seconds and cannot go on playing is given up in the same way. Data that comes starts the time again.
 - Bytes come only from the media original route, with the listed version and digest. The content security policy does not change.
 - The note of a suggestion is shown as plain text. The card calls it advice, not a decision.

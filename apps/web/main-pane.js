@@ -5,7 +5,7 @@ import {ticketToolbar} from "./filters-view.js";
 import {inboxPage} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
-import {epicRows, infoView, mediaPage} from "./project-view.js";
+import {epicRows, followReview, infoView, mediaPage} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
 import {defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
@@ -171,7 +171,7 @@ export class MainPane {
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
       this.page = this.#applyCachedFacets(next);
       this.next = this.page.next; this.loadMoreError = null;
-      if (current.kind === "media") this.app.countReviews(this.page.data);
+      if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
       if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
       this.render(mode);
@@ -248,6 +248,7 @@ export class MainPane {
     if (interrupted(error)) throw error;
     if (mode === "passive" && !settledFailure(error)) { setStatus(failureText(error, true), true); throw error; }
     this.clear();
+    if (this.app.state.surface === "project" && this.app.state.tab === "media") this.app.countReviews(null);
     ui.toolbar.replaceChildren();
     ui.list.replaceChildren(note(failureText(error, true), "warning"));
     setPager({hasMore: false});

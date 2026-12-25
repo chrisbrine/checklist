@@ -136,6 +136,18 @@ export class Workspace {
 
   constructor(app) {
     this.app = app;
+    app.onFailed = error => this.#tryAgain(error);
+  }
+
+  /** The page that the owner opened could not be read. It is read again after a pause, as on the first load, until it or the next page is current. */
+  #tryAgain(error) {
+    if (!this.app.session.active) return;
+    this.app.status(waitText(error), true);
+    this.frontier.restore({...emptyBatch(this.frontier.generation), cursor: this.frontier.applied, all: true});
+    this.#retry ??= setTimeout(() => {
+      this.#retry = null;
+      void this.#reconcile();
+    }, this.#backoff.next());
   }
 
   /** Explicit auth refusal or pagehide: cancel every read, stop reconnecting and clear the page. */

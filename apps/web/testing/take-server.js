@@ -54,12 +54,12 @@ export function makeClips() {
   return files.set("damaged.mp4", Buffer.concat([take.subarray(0, pictures), Buffer.alloc(take.length - pictures, 0x65)]));
 }
 
-/** Still pictures of 1024 x 1024 pixels and more than one megabyte, like the ones that agents hand in. Each has its own shade. */
-export function makeStills(names) {
+/** Still pictures of 1024 x 1024 pixels or another size, and more than one megabyte, like the ones that agents hand in. Each has its own shade. */
+export function makeStills(names, size = "1024x1024") {
   const folder = mkdtempSync(join(tmpdir(), "checklist-stills-"));
   const files = new Map(names.map((name, at) => {
     const file = join(folder, `${at}.png`), color = ["0x7a3b2e", "0x2e5a7a", "0x3f7a2e", "0x7a6a2e", "0x5a2e7a"][at % 5];
-    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=1024x1024`, "-vf", `drawgrid=w=128:h=128:t=6:c=white@0.4,noise=alls=${14 + at}:allf=u`,
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=${size}`, "-vf", `drawgrid=w=128:h=128:t=6:c=white@0.4,noise=alls=${14 + at}:allf=u`,
       "-frames:v", "1", file]);
     return [name, readFileSync(file)];
   }));

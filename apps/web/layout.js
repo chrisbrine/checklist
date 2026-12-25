@@ -233,7 +233,8 @@ export function observePager(marginPx, onIntersect, onScroll) {
   wide.addEventListener?.("change", attach);
 }
 
-const seenPart = 0.2;
+/** A card is in view with a fifth of its height, or when it covers two fifths of the window: a fifth of a very high card can be higher than the window. */
+const seenPart = 0.2, seenWindow = 0.4;
 const idleStages = 12;
 
 /** The pictures of the Media review page. Those in view play, one file loads at a time, and a new rendering of the list keeps them. */
@@ -249,7 +250,7 @@ export class TakeDeck {
   /** `onError()` runs after any refused or failed load, so the page can recheck its session. */
   constructor(onError = () => {}) {
     this.onError = onError;
-    if (typeof IntersectionObserver === "function") this.#watch = new IntersectionObserver(seen => this.#look(seen), {threshold: [0, seenPart]});
+    if (typeof IntersectionObserver === "function") this.#watch = new IntersectionObserver(seen => this.#look(seen), {threshold: Array.from({length: 11}, (_, step) => step * seenPart / 10)});
   }
 
   /** The place of a card's pictures in the next rendering. `about` has the stated rate and the name of the take. It has their height until `place()` moves them there. */
@@ -287,12 +288,12 @@ export class TakeDeck {
   wake() { for (const stage of this.#stages.values()) stage.resume(); }
 
   #look(entries) {
-    for (const {target, isIntersecting, intersectionRatio} of entries) {
+    for (const {target, isIntersecting, intersectionRatio, intersectionRect} of entries) {
       const found = [...this.#stages].find(([, stage]) => stage.element === target);
       if (!found) continue;
       const [key, stage] = found;
       if (!target.isConnected) this.#drop(key, stage);
-      else this.#see(key, stage, isIntersecting && intersectionRatio >= seenPart);
+      else this.#see(key, stage, isIntersecting && (intersectionRatio >= seenPart || intersectionRect.height >= window.innerHeight * seenWindow));
     }
   }
 

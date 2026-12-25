@@ -7,11 +7,13 @@ import {makeStills, row} from "./testing/take-server.js";
  * refuses, and a third picture at a time as the gateway does. */
 const phone = {width: 390, height: 844, isPhone: true}, looks = ["Old master oils.png", "Painted theater.png", "Storybook watercolor.png"];
 const approved = {name: "Approved picture.png", reference: {place: 1, label: "Approved image"}};
+const manyLooks = ["Ash", "Birch", "Cedar", "Elm", "Fir", "Oak"].map((name, at) => ({name: `${name} look.png`, candidate: at + 1}));
 let page, tab, state, clips;
 
 before(async () => {
   if (skip) return;
-  page = await TakePage.start(Object.fromEntries(makeStills([...looks, approved.name])));
+  const high = [...manyLooks.map(look => look.name), "Approved card.png"];
+  page = await TakePage.start(Object.fromEntries([...makeStills([...looks, approved.name]), ...makeStills(high, "1024x1536")]));
   ({tab, state, clips} = page);
 });
 after(() => page?.stop());
@@ -71,6 +73,47 @@ test("every picture of the round loads while the owner scrolls, two at a time at
   }
   assert.equal(new Set(state.media).size, 23);
   assert.ok(state.most <= 2 && state.full === 0, `${state.most} at a time, ${state.full} refused`);
+});
+
+test("a card that is much higher than the window loads its pictures", {skip}, async () => {
+  const files = [...manyLooks, {...approved, name: "Approved card.png"}];
+  await page.open([row("high", files, clips, {title: "High", review: {...note, candidates: 6}})], {width: 844, height: 340, isPhone: true});
+  const middle = () => tab.run(() => { const card = document.querySelector(".take-stage"); card.scrollIntoView({block: "center"}); return innerHeight / card.offsetHeight; });
+  const loaded = count => tab.until(`${count} pictures`, wanted => [...document.querySelectorAll(".take-card img")].filter(image => image.naturalHeight === 1536).length >= wanted, count);
+  await middle();
+  await loaded(1); // Only now the card has its height.
+  const share = await middle();
+  assert.ok(share < 0.2, `the window shows ${share} of the card`);
+  await loaded(7);
+});
+
+test("items stand in the order of the Mac app, whose server sorts titles by their bytes", {skip}, async () => {
+  await page.open(["apple", "Card 2", "Éclair", "Banana", "Card 10"].map(title => card(title, [0, 1])), phone);
+  assert.deepEqual(await page.texts(".take-card .title"), ["Banana", "Card 10", "Card 2", "apple", "Éclair"]);
+});
+
+test("a list that is refused when the owner presses the tab is read again by itself, and the tab drops its old number", {skip}, async () => {
+  await page.open(cards(), phone);
+  await page.press("#tabs button", "Epics");
+  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  state.isListRefused = true;
+  await page.press("#tabs button", "Media review (1)");
+  await tab.until("the refusal", () => /The server refused this list/.test(document.querySelector("#list").textContent));
+  assert.deepEqual(await page.texts("#tabs button"), ["Tickets", "Epics", "Media review", "Info"]);
+  await tab.until("the words above the tabs", () => document.querySelector("#status").textContent === "The server refused this list. Trying again…");
+  state.isListRefused = false;
+  await drawn(3);
+  assert.deepEqual([await page.texts("#tabs button"), await page.texts("#status")], [["Tickets", "Epics", "Media review (1)", "Info"], ["1 review · 6 items"]]);
+});
+
+test("the details of an item say when its round was canceled", {skip}, async () => {
+  await page.open(cards(), {width: 1600, height: 1100});
+  await page.press(".take-card .title", "Goblin");
+  const says = wanted => tab.until(wanted, words => document.querySelector("#detail-body").textContent.includes(words), wanted);
+  await says("Statusopen");
+  state.rows = [];
+  state.change();
+  await says("Statusno longer waits");
 });
 
 test("the tab counts reviews, not items, and is there only in a project with review types", {skip}, async () => {
