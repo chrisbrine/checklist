@@ -45,3 +45,12 @@ pub use checklist_domain::protocol;
 pub fn decode_command_receipt(body: &str, scope: &str) -> Result<String, JsError> {
     owner::decode(body, scope).map_err(JsError::new)
 }
+
+pub mod media_rules;
+pub mod mp4;
+
+#[cfg(target_arch = "wasm32")]
+mod media_exports;
+
+#[cfg(target_arch = "wasm32")]
+pub use media_exports::*;

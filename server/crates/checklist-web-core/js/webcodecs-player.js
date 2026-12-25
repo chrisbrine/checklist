@@ -1,0 +1,199 @@
+// Import alongside the initialized checklist-web-core bindings. No network or
+// access decisions here. The caller supplies only verified originals.
+import {mediaDisplay, parse_mp4_h264} from "./checklist_web_core.js";
+
+export function displayTake(row) {
+  // Normalize display text only. Original filenames and indices stay untouched.
+  const originals = row.originals?.map(file => ({...file, filename: file.filename.normalize("NFC")}));
+  return JSON.parse(mediaDisplay(JSON.stringify({...row, originals})));
+}
+
+function budget(width, height, count) {
+  if (![width, height, count].every(n => Number.isSafeInteger(n) && n > 0) ||
+      width > 4096 || height > 4096 || count > 240 || width * height * count > 8 * 1024 * 1024) {
+    throw new RangeError("Take exceeds the short-clip frame budget");
+  }
+}
+
+function context(canvas) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas unavailable");
+  ctx.imageSmoothingEnabled = false;
+  return ctx;
+}
+
+// Copy at source resolution before scaling. Release decoder surfaces immediately,
+// even on errors, so a small hardware decoder pool cannot stall flush().
+function snapshot(frame, width, height) {
+  const canvas = typeof OffscreenCanvas === "function"
+    ? new OffscreenCanvas(width, height) : document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = context(canvas);
+  if (frame instanceof ImageData) ctx.putImageData(frame, 0, 0);
+  else ctx.drawImage(frame, 0, 0, width, height);
+  return canvas.transferToImageBitmap?.() ?? canvas;
+}
+
+function release(frames) {
+  for (const {image} of frames) {
+    if (image.close) image.close();
+    else image.width = 0;
+  }
+  frames.length = 0;
+}
+
+function collect(meta, frames) {
+  let failure;
+  function output(frame) {
+    try {
+      if (failure) return;
+      if (frames.length >= meta.samples.length || frame.displayWidth !== meta.width || frame.displayHeight !== meta.height) {
+        throw new Error("Unexpected video frame");
+      }
+      frames.push({time: frame.timestamp, image: snapshot(frame, meta.width, meta.height)});
+    } catch (error) {
+      failure = error;
+    } finally {
+      frame.close();
+    }
+  }
+  const decoder = new VideoDecoder({output, error: error => { failure = error; }});
+  return {decoder, check() {
+    if (failure) throw failure;
+    frames.sort((a, b) => a.time - b.time);
+    const expected = meta.samples.map(sample => sample.pts_us).sort((a, b) => a - b);
+    if (frames.length !== expected.length || frames.some((frame, at) => frame.time !== expected[at])) {
+      throw new Error("Incomplete video");
+    }
+  }};
+}
+
+async function decode({bytes, filename}, frames) {
+  if (/\.mov$/i.test(filename) || typeof VideoDecoder !== "function") throw new Error("Host decoder needed");
+  if (!(bytes instanceof Uint8Array) || bytes.length > 64 * 1024 * 1024) throw new RangeError("Invalid clip bytes");
+  const meta = JSON.parse(parse_mp4_h264(bytes));
+  budget(meta.width, meta.height, meta.samples.length);
+  const config = {codec: meta.codec, description: new Uint8Array(meta.description),
+    codedWidth: meta.width, codedHeight: meta.height};
+  if (!(await VideoDecoder.isConfigSupported(config)).supported) throw new Error("Unsupported decoder");
+  const {decoder, check} = collect(meta, frames);
+  try {
+    decoder.configure(config);
+    for (const sample of meta.samples) {
+      decoder.decode(new EncodedVideoChunk({
+        type: sample.is_keyframe ? "key" : "delta", timestamp: sample.pts_us, duration: sample.duration_us,
+        data: bytes.subarray(sample.offset, sample.offset + sample.size),
+      }));
+    }
+    await decoder.flush();
+    check();
+  } finally {
+    if (decoder.state !== "closed") decoder.close();
+  }
+}
+
+async function load(clip, hostFrameFallback) {
+  const frames = [];
+  try {
+    await decode(clip, frames);
+  } catch (error) {
+    release(frames);
+    if (!hostFrameFallback) throw error;
+    const pixels = await hostFrameFallback(clip, error);
+    const {width, height} = pixels?.[0] ?? {};
+    budget(width, height, pixels?.length);
+    try {
+      for (const frame of pixels) {
+        if (!(frame instanceof ImageData) || frame.width !== width || frame.height !== height) {
+          throw new TypeError("Expected same-size RGBA frames");
+        }
+        frames.push({image: snapshot(frame, width, height)});
+      }
+    } catch (failure) {
+      release(frames);
+      throw failure;
+    }
+  }
+  return frames;
+}
+
+function clock(tiles, rate) {
+  let timer, start, position = 0, disposed = false;
+  function draw() {
+    for (const {ctx, frames} of tiles) {
+      const {width, height} = ctx.canvas;
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(frames[position % frames.length].image, 0, 0, width, height);
+    }
+  }
+  function schedule() {
+    const due = start + (position + 1) * 1000 / rate;
+    timer = setTimeout(tick, Math.max(1, due - performance.now()));
+  }
+  function tick() {
+    if (timer === undefined || disposed) return;
+    const next = Math.floor((performance.now() - start) * rate / 1000);
+    if (next > position) {
+      position = next;
+      draw();
+    }
+    schedule();
+  }
+  function play() {
+    if (timer !== undefined || disposed) return;
+    start = performance.now() - position * 1000 / rate;
+    schedule();
+  }
+  function pause() {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  function seek(frame) {
+    if (disposed) return;
+    if (!Number.isSafeInteger(frame) || frame < 0 || frame >= Math.max(...tiles.map(t => t.frames.length))) {
+      throw new RangeError("Invalid frame index");
+    }
+    const playing = timer !== undefined;
+    pause();
+    position = frame;
+    draw();
+    if (playing) play();
+  }
+  function reset() { pause(); seek(0); }
+  function dispose() {
+    pause();
+    disposed = true;
+    for (const {ctx, frames} of tiles) {
+      release(frames);
+      ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    }
+    tiles.length = 0;
+  }
+  draw();
+  return {play, pause, seek, reset, dispose};
+}
+
+/**
+ * Start paused on frame zero. Each clip has {canvas, filename, bytes: Uint8Array}.
+ * Seek uses a zero-based frame number. The host hook returns presentation-ordered
+ * ImageData[] from verified desktop RGBA or a browser video adapter.
+ */
+export async function createTakePlayer(clips, {rate, hostFrameFallback} = {}) {
+  if (!Number.isFinite(rate) || rate < 1 || rate > 240 || ![1, 2].includes(clips.length)) {
+    throw new RangeError("Expected one or two clips and a rate from 1 to 240");
+  }
+  const contexts = clips.map(clip => context(clip.canvas));
+  const results = await Promise.allSettled(clips.map(clip => load(clip, hostFrameFallback)));
+  try {
+    const tiles = results.map((result, index) => {
+      if (result.status === "rejected") throw result.reason;
+      return {ctx: contexts[index], frames: result.value};
+    });
+    return clock(tiles, rate);
+  } catch (error) {
+    for (const result of results) if (result.status === "fulfilled") release(result.value);
+    throw error;
+  }
+}
