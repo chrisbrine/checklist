@@ -109,12 +109,13 @@ struct MediaDecisionCard<Extra: View>: View {
         let chosen = review.item["decision"]["winner_id"].string
         let step = MediaDecisionStep.decision(review, inspected: inspected, choice: .init(disposition: "accepted", note: state.text, winner: candidate))
         let isAdvised = review.suggestion?.disposition == "accepted" && review.suggestion?.winner.opaqueID == candidate.opaqueID
-        return Button("Pick \(title)" + (chosen.opaqueID == candidate.opaqueID ? " ✓" : isAdvised ? " (suggested)" : "")) {
+        let text = "Pick \(title)" + (chosen.opaqueID == candidate.opaqueID ? " ✓" : isAdvised ? " (suggested)" : "")
+        return Button(text) {
             desk.choose(candidate, in: state)
             Task { await desk.decide(state.choice("accepted"), on: review, inspected, in: state) }
         }
         .buttonStyle(.borderedProminent).tint(.checklistAccent).disabled(step != nil).help(step ?? "Approve \(title)")
-        .accessibilityLabel("Pick \(title), \(name)").accessibilityHint(step ?? "")
+        .accessibilityLabel("\(text), \(name)").accessibilityHint(step ?? "")
     }
 
     private var name: String { MediaTakeLabel.text(review.metadata) ?? review.target.text("title") ?? review.targetID }

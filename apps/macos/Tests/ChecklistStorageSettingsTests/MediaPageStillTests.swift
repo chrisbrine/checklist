@@ -64,15 +64,15 @@ final class MediaPageStillTests: MediaPageCase {
     }
 
     func testEqualFileNamesGiveNumbersAndTheSuggestionNamesItsPicture() async throws {
-        let same = MediaPageNetwork.Take(files: [("front", "Goblin card.png"), ("front", "Goblin card.jpg")])
+        let same = MediaPageNetwork.Take(files: [("front", "Goblin card.png"), ("front", "Goblin card.png")])
         let network = try await MediaPageNetwork([same, looks], sheet: (1_024, 1_024), stills: "open")
         network.advice.add(.init(item: 0, disposition: "accepted", note: "The second.", winner: "candidate-0-1"))
         try await network.open(size: CGSize(width: 1_000, height: 900)) { views, fixture in
             let view = views[0]
             fixture.device.permit(4)
-            try await view.wait("the look at the pictures") { view.isEnabled("Pick Candidate 2 (suggested), Item 0") || view.isEnabled("Pick Candidate 2, Item 0") }
+            try await view.wait("the look at the pictures") { view.isEnabled("Pick Candidate 2 (suggested), Item 0") }
             XCTAssertFalse(view.isEnabled("Pick Goblin card, Item 0"))
-            try await view.press("Pick Candidate 2, Item 0")
+            try await view.press("Pick Candidate 2 (suggested), Item 0")
             try await view.wait("the decision") { network.decisions.values.count == 1 }
             XCTAssertEqual(network.decisions.values.first?.fields["suggestion"], "corrected")
         }
