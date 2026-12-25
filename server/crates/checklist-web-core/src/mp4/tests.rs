@@ -58,11 +58,23 @@ fn movie(compact: bool, signed: bool) -> Vec<u8> {
     let mut media = table(b"mdhd", &[0, 0, 0, 16384, 16384, 0]);
     media.extend(atom(b"hdlr", b"\0\0\0\0\0\0\0\0vide"));
     media.extend(atom(b"minf", &atom(b"stbl", &boxes)));
-    let mut track = atom(b"mdia", &media);
+    let mut track = track_header(compact);
+    track.extend(atom(b"mdia", &media));
     if !signed {
-        track.extend(atom(b"edts", &table(b"elst", &[0, 1, 1000, 4096, 65536])));
+        let edit = if compact {
+            table(b"elst", &[1 << 24, 1, 0, 1000, 0, 4096, 65536])
+        } else {
+            table(b"elst", &[0, 1, 1000, 4096, 65536])
+        };
+        track.extend(atom(b"edts", &edit));
     }
-    file.extend(atom(b"moov", &atom(b"trak", &track)));
+    let mut movie = if compact {
+        table(b"mvhd", &[1 << 24, 0, 0, 0, 0, 1000, 0, 1000])
+    } else {
+        table(b"mvhd", &[0, 0, 0, 1000, 1000])
+    };
+    movie.extend(atom(b"trak", &track));
+    file.extend(atom(b"moov", &movie));
     file
 }
 
@@ -181,6 +193,9 @@ fn avc3_fixed_sizes_all_sync_and_extended_header() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn original_probe_packets_match_ffprobe() {
+    if let Some(root) = std::env::var_os("CHECKLIST_REVIEW_CLIPS") {
+        review_clips(std::path::Path::new(&root));
+    }
     let Some(path) = std::env::var_os("CHECKLIST_TAKE_FIXTURES") else {
         return;
     };
@@ -224,4 +239,110 @@ fn original_probe_packets_match_ffprobe() {
 #[cfg(not(target_arch = "wasm32"))]
 fn us(packet: &serde_json::Value, key: &str) -> i64 {
     (packet[key].as_str().unwrap().parse::<f64>().unwrap() * 1e6).round() as i64
+}
+
+fn track_header(wide: bool) -> Vec<u8> {
+    let mut words = vec![0; if wide { 13 } else { 10 }];
+    words[0] = (u32::from(wide) << 24) | 3;
+    words.extend([
+        1 << 16,
+        0,
+        0,
+        0,
+        1 << 16,
+        0,
+        0,
+        0,
+        1 << 30,
+        512 << 16,
+        512 << 16,
+    ]);
+    table(b"tkhd", &words)
+}
+
+#[test]
+fn both_header_versions_require_the_exact_identity_matrix() {
+    for (wide, matrix) in [(false, 11), (true, 14)] {
+        let original = movie(wide, false);
+        assert!(parse(&original).is_ok());
+        for i in 0..9 {
+            let mut bytes = original.clone();
+            change(&mut bytes, b"tkhd", matrix + i, (-65536_i32) as u32);
+            assert!(matches!(parse(&bytes), Err(Error::UnsupportedTransform)));
+        }
+    }
+}
+
+#[test]
+fn edits_must_preserve_all_presented_samples() {
+    for (wide, duration, start) in [(false, 3, 4), (true, 4, 6)] {
+        let original = movie(wide, false);
+        assert_eq!(parse(&original).unwrap().samples[0].dts_us, -250000);
+        for (word, value) in [
+            (duration, 0),
+            (duration, 999),
+            (duration, 1001),
+            (start, 4097),
+            (start, 4095),
+            (start + 1, 32768),
+            (2, 2),
+        ] {
+            let mut bytes = original.clone();
+            change(&mut bytes, b"elst", word, value);
+            assert!(
+                matches!(parse(&bytes), Err(Error::UnsupportedEdit)),
+                "wide {wide} word {word} value {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn irregular_presentation_can_outlast_decode_deltas() {
+    let mut bytes = movie(false, false);
+    // Delay the last five presentations by 1/8 second, keeping decode times.
+    change(&mut bytes, b"ctts", 10, 6144);
+    change(&mut bytes, b"mdhd", 5, 18432);
+    change(&mut bytes, b"elst", 3, 1125);
+    let clip = parse(&bytes).unwrap();
+    assert_eq!(clip.duration_us, 1125000);
+    assert_eq!(clip.samples[7].pts_us, 1000000);
+    change(&mut bytes, b"elst", 3, 1000);
+    assert!(matches!(parse(&bytes), Err(Error::UnsupportedEdit)));
+}
+
+// Independent review fixtures. In-tree tests above also exercise these paths
+// when the original video files are unavailable.
+#[cfg(not(target_arch = "wasm32"))]
+fn review_clips(root: &std::path::Path) {
+    let read = |name: &str| parse(&std::fs::read(root.join(name)).unwrap());
+    assert_eq!(read("rot90.mp4").unwrap_err(), Error::UnsupportedTransform);
+    for name in ["trimstart.mp4", "trimend.mp4", "trimboth.mp4"] {
+        assert_eq!(read(name).unwrap_err(), Error::UnsupportedEdit, "{name}");
+    }
+    let regular = read("plain24.mp4").unwrap();
+    assert_eq!(regular.samples.len(), 24);
+    assert!(regular.samples[0].dts_us < 0);
+    assert_eq!(regular.samples[0].pts_us, 0);
+    let irregular = read("vfr.mp4").unwrap();
+    assert_eq!(irregular.duration_us, 875000);
+    let times: Vec<_> = irregular
+        .samples
+        .iter()
+        .map(|s| (s.pts_us, s.dts_us))
+        .collect();
+    assert_eq!(
+        times,
+        [
+            (0, -208333),
+            (625000, -166667),
+            (208333, 0),
+            (41667, 41667),
+            (416667, 208333),
+            (833333, 416667)
+        ]
+    );
+    println!(
+        "Review clips: rotation and three trims refused, normal and variable-rate B-frames verified"
+    );
 }

@@ -24,9 +24,9 @@ player.play();
 
 Use one or two canvases sized in backing pixels and a rate from 1 to 240. Pass each verified original as a Uint8Array. Both clips start paused at zero and loop independently by frame count on the same clock. `pause()` freezes both, `seek(index)` changes their zero-based frame, and `reset()` pauses at zero. Call `dispose()` on removal, access loss or replacement. If a load completes after its card went away, dispose of its result immediately.
 
-The optional async `hostFrameFallback(clip, error)` returns same-size RGBA ImageData frames in presentation order. Reject if decoding is unavailable. The adapter owns any host or video-element resources. A failed pair rejects the load and closes the successful side. Each short clip is limited to 240 frames, 4,096 pixels per dimension and 8,388,608 decoded pixels total.
+The optional async `hostFrameFallback(clip, error)` returns same-size RGBA ImageData frames in presentation order. Reject if decoding is unavailable. The adapter owns any host or video-element resources. A failed pair rejects the load and closes the successful side. Each clip is limited to 240 frames, 4,096 pixels per dimension and 128 MiB of RGBA8 pixels (128 frames at 512 × 512, over five seconds at 24 fps). A pair can cache up to 256 MiB of pixels. Decoder surfaces, transfer buffers and browser overhead are additional. The host adapter should enforce the same bounds before it allocates its own frames.
 
-Native `checklist_web_core::mp4::parse` and Wasm `parse_mp4_h264` take the whole MP4. The latter returns JSON text. The first video track must have one AVC description. The parser handles non-fragmented files and a single normal-speed edit. It returns avcC bytes, dimensions, timescale, duration and samples in decode order. Use offset and size to slice the original. DTS and PTS are signed microseconds and can differ on reordered video.
+Native `checklist_web_core::mp4::parse` and Wasm `parse_mp4_h264` take the whole MP4. The latter returns JSON text. The first video track must have one AVC description. The parser accepts non-fragmented files with an identity track matrix and at most one normal-speed, full-span edit. Non-identity matrices return `UnsupportedTransform`. Trims, hidden pre-roll and multi-segment edits return `UnsupportedEdit`. Both errors reach the fallback. B-frame compensation can produce a negative DTS while the first presentation stays at zero. It returns avcC bytes, dimensions, timescale, duration and samples in decode order. Use offset and size to slice the original. DTS and PTS are signed microseconds and can differ on reordered video.
 
 ## Test
 
@@ -40,3 +40,5 @@ node --test crates/checklist-web-core/js/webcodecs-player.test.mjs
 ```
 
 Set `CHECKLIST_BROWSER` to the full Chromium executable if needed. Set `CHECKLIST_TAKE_FIXTURES` to a directory containing the original marked new.mp4 and old.mp4 probes for both the browser test and `cargo test -p checklist-web-core`. Without that variable the browser test generates marked clips in scratch and the native suite uses its structural fixtures.
+
+Set `CHECKLIST_REVIEW_CLIPS` to the review fixture directory to check rot90.mp4, trimstart.mp4, trimend.mp4, trimboth.mp4, plain24.mp4 and vfr.mp4 in native Rust and Chromium. The standalone tests also generate their own long clip and test both cache limits.

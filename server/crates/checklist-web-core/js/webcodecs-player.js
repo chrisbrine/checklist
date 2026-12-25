@@ -8,9 +8,12 @@ export function displayTake(row) {
   return JSON.parse(mediaDisplay(JSON.stringify({...row, originals})));
 }
 
+// At 512 square this caches 128 RGBA pictures per clip. The host path
+// and WebCodecs share the same limit, with at most two clips per player.
+const maxDecodedBytes = 128 * 1024 * 1024;
 function budget(width, height, count) {
   if (![width, height, count].every(n => Number.isSafeInteger(n) && n > 0) ||
-      width > 4096 || height > 4096 || count > 240 || width * height * count > 8 * 1024 * 1024) {
+      width > 4096 || height > 4096 || count > 240 || width * height * count * 4 > maxDecodedBytes) {
     throw new RangeError("Take exceeds the short-clip frame budget");
   }
 }
@@ -101,8 +104,9 @@ async function load(clip, hostFrameFallback) {
     release(frames);
     if (!hostFrameFallback) throw error;
     const pixels = await hostFrameFallback(clip, error);
-    const {width, height} = pixels?.[0] ?? {};
-    budget(width, height, pixels?.length);
+    if (!Array.isArray(pixels)) throw new TypeError("Expected an array of RGBA frames");
+    const {width, height} = pixels[0] ?? {};
+    budget(width, height, pixels.length);
     try {
       for (const frame of pixels) {
         if (!(frame instanceof ImageData) || frame.width !== width || frame.height !== height) {

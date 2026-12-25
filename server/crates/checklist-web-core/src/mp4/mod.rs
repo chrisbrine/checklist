@@ -3,6 +3,7 @@
 mod boxes;
 mod chunks;
 mod timing;
+mod track;
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ pub enum Error {
     UnsupportedVersion,
     UnsupportedCodec,
     UnsupportedEdit,
+    UnsupportedTransform,
     Fragmented,
     InvalidConfig,
     InvalidTable,
@@ -70,20 +72,22 @@ pub fn parse(bytes: &[u8]) -> Result<Clip> {
         let track = track.children(0)?;
         let media = track.one(b"mdia")?.children(0)?;
         if is_video(&media)? {
-            return video(&root, &track, &media);
+            track::require_identity(&track)?;
+            let edit = track::edit(&movie, &track)?;
+            return video(&root, &media, edit);
         }
     }
     Err(Error::UnsupportedCodec)
 }
 
-fn video(root: &Boxes, track: &Boxes, media: &Boxes) -> Result<Clip> {
+fn video(root: &Boxes, media: &Boxes, edit: Option<track::Edit>) -> Result<Clip> {
     let table = sample_table(media)?;
     let entry = sample_entry(table.one(b"stsd")?)?;
     let (width, height) = dimensions(entry)?;
     let avcc = entry.children(78)?.one(b"avcC")?.data;
     let codec = configuration(entry.kind, avcc)?;
     let mut samples = chunks::samples(&table, root)?;
-    let (timescale, duration_us) = timing::apply(media, track, &table, &mut samples)?;
+    let (timescale, duration_us) = timing::apply(media, edit, &table, &mut samples)?;
     Ok(Clip {
         codec,
         description: avcc.to_vec(),

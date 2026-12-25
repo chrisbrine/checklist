@@ -41,16 +41,14 @@ pub(super) fn classify(file: &Original) -> (Option<Kind>, Option<&'static str>) 
         ),
         _ => (None, Some(UNSUPPORTED)),
     };
-    let reason = match &file.failure {
-        Some(failure) => Some(failure.message(kind)),
-        None if file.host_supported && kind.is_some() => None,
-        None => reason,
-    };
+    if file.host_supported && kind.is_some() {
+        return (kind, None);
+    }
     (kind, reason)
 }
 
 impl Failure {
-    fn message(&self, kind: Option<Kind>) -> &'static str {
+    pub(super) fn message(&self, kind: Option<Kind>) -> &'static str {
         match self {
             Self::Transfer if kind == Some(Kind::Image) => "The server did not send this picture.",
             Self::Transfer => "The server did not send this take.",

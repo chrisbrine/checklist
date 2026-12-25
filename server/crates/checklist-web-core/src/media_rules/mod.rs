@@ -81,7 +81,13 @@ impl File<'_> {
             index: Some(self.index),
             label: label.to_owned(),
             kind: self.kind,
-            reason: self.reason,
+            // Load and playback errors belong to the already chosen slot.
+            reason: self
+                .original
+                .failure
+                .as_ref()
+                .map(|e| e.message(self.kind))
+                .or(self.reason),
         }
     }
 

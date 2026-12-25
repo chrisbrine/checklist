@@ -235,3 +235,39 @@ fn expected_piece(files: &Value, p: &Value) -> Value {
         json!([label, name, "no picture"])
     }
 }
+
+#[test]
+fn runtime_failures_never_rearrange_a_card() {
+    for review in [json!({}), Value::Null] {
+        let mut row = json!({"review":review,"originals":[
+            {"filename":"first.mp4"}, {"filename":"second.mp4"}, {"filename":"third.png"}, {"filename":"sound.wav"}
+        ]});
+        let expected = render(row.clone());
+        for failure in [
+            "autoplay",
+            "interrupted",
+            "decode",
+            "transfer",
+            "unsupported",
+        ] {
+            row["originals"][0]["failure"] = json!(failure);
+            let mut actual = render(row.clone());
+            assert!(actual["main"][0]["reason"].is_string());
+            actual["main"][0]["reason"] = Value::Null;
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn host_support_does_not_make_a_sound_a_picture() {
+    let row = json!({"review":{},"originals":[
+        {"filename":"sound.wav","host_supported":true,"take":true}
+    ]});
+    let output = render(row);
+    assert!(output["main"][0]["kind"].is_null());
+    assert_eq!(
+        output["main"][0]["reason"],
+        "A sound has no picture. Open the details to listen to it."
+    );
+}

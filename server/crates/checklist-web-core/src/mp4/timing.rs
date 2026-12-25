@@ -1,60 +1,57 @@
 use super::boxes::{Atom, Boxes, Reader};
-use super::{Error, Result, Sample};
+use super::{Error, Result, Sample, track};
 
 pub(super) fn apply(
     media: &Boxes,
-    track: &Boxes,
+    edit: Option<track::Edit>,
     table: &Boxes,
     samples: &mut [Sample],
 ) -> Result<(u32, i64)> {
     let (scale, duration) = media_header(media.one(b"mdhd")?)?;
-    let edit = edit_offset(track)?;
     read_runs(table, samples)?;
-    let elapsed = timeline(samples, edit, scale)?;
-    if duration != 0 && duration != elapsed as u64 {
-        return Err(Error::InvalidTiming);
-    }
-    Ok((scale, micros(elapsed, scale)?))
+    let offset = edit.as_ref().map_or(0, |e| e.start);
+    let span = timeline(samples, offset, scale)?;
+    let length = span.length(edit, scale, duration)?;
+    Ok((scale, micros(length, scale)?))
 }
 
 fn media_header(atom: Atom) -> Result<(u32, u64)> {
     let mut input = Reader(atom.data);
-    let wide = input.version(1)? == 1;
-    input.take(if wide { 16 } else { 8 })?;
-    let scale = input.word()?;
+    let (scale, wide) = track::timescale(&mut input)?;
     let duration = if wide {
         input.long()?
     } else {
         input.word()?.into()
     };
     input.take(4)?; // language and predefined
-    if scale == 0 {
-        return Err(Error::InvalidTiming);
-    }
     Ok((scale, duration))
 }
 
-/// A single normal-speed edit is how MP4 muxers compensate for B-frame
-/// composition delay. Multiple edits or gaps need a different playback model.
-fn edit_offset(track: &Boxes) -> Result<i64> {
-    let Some(edits) = track.optional(b"edts")? else {
-        return Ok(0);
-    };
-    let list = edits.children(0)?.one(b"elst")?;
-    single_edit(Reader(list.data))
+struct Span {
+    first: i64,
+    end: i64,
+    decoded: i64,
 }
 
-fn single_edit(mut input: Reader) -> Result<i64> {
-    let wide = input.version(1)? == 1;
-    if input.word()? != 1 {
-        return Err(Error::UnsupportedEdit);
+impl Span {
+    fn length(self, edit: Option<track::Edit>, scale: u32, declared: u64) -> Result<i64> {
+        // Reordering can give VFR video a longer presentation than its
+        // decode deltas. Validate the edit against the actual presented end.
+        let length = if let Some(edit) = edit {
+            edit.validate(self.first, self.end, scale)?;
+            self.end
+        } else if self.first < 0 {
+            return Err(Error::UnsupportedEdit);
+        } else if self.first == 0 {
+            self.end
+        } else {
+            self.decoded
+        };
+        if declared != 0 && declared != length as u64 {
+            return Err(Error::InvalidTiming);
+        }
+        Ok(length)
     }
-    let time = media_time(&mut input, wide)?;
-    if time < 0 || input.word()? != 0x10000 {
-        return Err(Error::UnsupportedEdit);
-    }
-    input.finish()?;
-    Ok(time)
 }
 
 /// Keep durations and composition deltas in track ticks until the final pass.
@@ -90,12 +87,22 @@ fn micros(ticks: i64, timescale: u32) -> Result<i64> {
     Ok(rounded as i64)
 }
 
-fn timeline(samples: &mut [Sample], edit: i64, scale: u32) -> Result<i64> {
-    let mut elapsed = 0_i64;
+fn timeline(samples: &mut [Sample], edit: i64, scale: u32) -> Result<Span> {
+    let mut span = Span {
+        first: i64::MAX,
+        end: 0,
+        decoded: 0,
+    };
     for sample in samples {
-        let decode = elapsed.checked_sub(edit).ok_or(Error::Overflow)?;
+        let decode = span.decoded.checked_sub(edit).ok_or(Error::Overflow)?;
         let presentation = decode.checked_add(sample.pts_us).ok_or(Error::Overflow)?;
-        elapsed = elapsed
+        let end = presentation
+            .checked_add(sample.duration_us)
+            .ok_or(Error::Overflow)?;
+        span.first = span.first.min(presentation);
+        span.end = span.end.max(end);
+        span.decoded = span
+            .decoded
             .checked_add(sample.duration_us)
             .ok_or(Error::Overflow)?;
         sample.dts_us = micros(decode, scale)?;
@@ -105,7 +112,7 @@ fn timeline(samples: &mut [Sample], edit: i64, scale: u32) -> Result<i64> {
             return Err(Error::InvalidTiming);
         }
     }
-    Ok(elapsed)
+    Ok(span)
 }
 
 fn time_run(input: &mut Reader, version: u8, composition: bool) -> Result<(usize, i64)> {
@@ -127,14 +134,4 @@ fn read_runs(table: &Boxes, samples: &mut [Sample]) -> Result<()> {
         runs(ctts, samples, true)?;
     }
     Ok(())
-}
-
-fn media_time(input: &mut Reader, wide: bool) -> Result<i64> {
-    input.take(if wide { 8 } else { 4 })?;
-    let time = if wide {
-        i64::from_be_bytes(input.array()?)
-    } else {
-        i32::from_be_bytes(input.array()?).into()
-    };
-    Ok(time)
 }

@@ -10,7 +10,7 @@ import {join} from "node:path";
 import {test} from "node:test";
 
 const {chromium} = createRequire(import.meta.url)("playwright");
-const {CHECKLIST_TAKE_FIXTURES, CHECKLIST_BROWSER, WASM_DIR} = process.env;
+const {CHECKLIST_TAKE_FIXTURES, CHECKLIST_REVIEW_CLIPS, CHECKLIST_BROWSER, WASM_DIR} = process.env;
 const scratch = mkdtempSync(join(tmpdir(), "take-probes-"));
 
 function fixture(name, side) {
@@ -42,6 +42,20 @@ function prores() {
   return readFileSync(path);
 }
 
+const reviewClips = ["rot90", "trimstart", "trimend", "trimboth", "plain24", "vfr"];
+
+function addRegressionClips(routes) {
+  const path = join(scratch, "long.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=green:s=512x512:r=24",
+    "-frames:v", "128", "-vcodec", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", path]);
+  routes.set("/long.mp4", ["video/mp4", readFileSync(path)]);
+  if (!CHECKLIST_REVIEW_CLIPS) return;
+  for (const name of reviewClips) {
+    const filename = name + ".mp4";
+    routes.set("/" + filename, ["video/mp4", readFileSync(join(CHECKLIST_REVIEW_CLIPS, filename))]);
+  }
+}
+
 async function mount(page, clips) {
   const routes = new Map([
     ["/", ["text/html", "<!doctype html><title>Take test</title><canvas></canvas><canvas></canvas>"]],
@@ -51,6 +65,7 @@ async function mount(page, clips) {
     ["/fallback.mov", ["video/quicktime", prores()]],
     ["/new.mp4", ["video/mp4", clips[0].bytes]], ["/old.mp4", ["video/mp4", clips[1].bytes]],
   ]);
+  addRegressionClips(routes);
   await page.route("**/*", route => {
     const file = routes.get(new URL(route.request().url()).pathname);
     return file ? route.fulfill({contentType: file[0], body: file[1]}) : route.abort();
@@ -176,6 +191,53 @@ async function fallback() {
   return {reasons, pixels, failed, frames: window.closedFrames, bitmaps: window.closedBitmaps};
 }
 
+async function regressions(names) {
+  const results = [];
+  for (const name of names) {
+    const clip = {...window.clips[0], filename: name + ".mp4"};
+    clip.bytes = new Uint8Array(await (await fetch(clip.filename)).arrayBuffer());
+    const before = window.closedFrames;
+    const reasons = [];
+    const player = await window.player([clip], {rate: 24, hostFrameFallback: (_, error) => {
+      reasons.push(error.message);
+      return [new ImageData(1, 1)];
+    }});
+    try {
+      if (name === "long") player.seek(127);
+    } finally {
+      player.dispose();
+    }
+    results.push([name, reasons, window.closedFrames - before]);
+  }
+  return results;
+}
+
+async function hostLimits() {
+  const clip = {...window.clips[0], filename: "host.mov"};
+  const frame = new ImageData(512, 512);
+  const over = [];
+  for (const pixels of [Array(129).fill(frame), Array(241).fill(new ImageData(1, 1))]) {
+    const result = await window.player([clip], {rate: 24, hostFrameFallback: () => pixels})
+      .then(player => { player.dispose(); return false; }, error => error instanceof RangeError);
+    over.push(result);
+  }
+  return over;
+}
+
+async function checkRegressions(page) {
+  const names = CHECKLIST_REVIEW_CLIPS ? ["long", ...reviewClips] : ["long"];
+  const results = await page.evaluate(regressions, names);
+  console.log("Parser refusals and WebCodecs output counts", JSON.stringify(results));
+  const expected = [["long", [], 128]];
+  if (CHECKLIST_REVIEW_CLIPS) {
+    expected.push(["rot90", ["UnsupportedTransform"], 0], ["trimstart", ["UnsupportedEdit"], 0],
+      ["trimend", ["UnsupportedEdit"], 0], ["trimboth", ["UnsupportedEdit"], 0],
+      ["plain24", [], 24], ["vfr", [], 6]);
+  }
+  assert.deepEqual(results, expected);
+  assert.deepEqual(await page.evaluate(hostLimits), [true, true]);
+}
+
 test("paired H.264 WebCodecs playback through release Wasm", {timeout: 45000}, async () => {
   const clips = [fixture("new.mp4", 0), fixture("old.mp4", 1)];
   const browser = await chromium.launch({executablePath: CHECKLIST_BROWSER, headless: true, args: ["--mute-audio"]});
@@ -198,6 +260,7 @@ test("paired H.264 WebCodecs playback through release Wasm", {timeout: 45000}, a
     assert.equal(report.failed, true);
     assert.equal(report.frames, 56);
     assert.equal(report.bitmaps, 59);
+    await checkRegressions(page);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
