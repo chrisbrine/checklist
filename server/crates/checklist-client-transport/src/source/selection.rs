@@ -1,15 +1,14 @@
 use super::{
     MAX_SOURCE_FILES,
-    failure::{CaptureFailure, check_source_attempt, refusal},
+    failure::{CaptureFailure, check_source_attempt, failure_reply, invalid_field, refusal},
     valid_source_path,
 };
-use crate::{Error, command::canonical_id, mcp::tool_error_details};
-use checklist_domain::identity::identifier_valid;
+use crate::{Error, command::canonical_id};
+use checklist_domain::{evidence_wire::TICKET, identity::identifier_valid};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 const PATHS: &str = "an array of workspace-relative file paths (up to 50,000 files, 1–1,024 bytes per path). Use / separators, no empty, dot, parent or .git components, backslashes, colons or control characters";
-const TICKET: &str = "an exact ticket key in this project or the internal task ID from the claim";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SourceSelection {
@@ -23,13 +22,7 @@ pub struct SourceSelection {
 }
 
 fn invalid(id: &Value, field: &str, expected: &str) -> Value {
-    tool_error_details(
-        id.clone(),
-        "INVALID_INPUT",
-        &format!("Use {expected} for {field}."),
-        json!({"field":field,"expected":expected}),
-        None,
-    )
+    failure_reply(id.clone(), invalid_field(field, expected))
 }
 
 fn paths(args: &Value, id: &Value) -> Result<Vec<String>, Value> {
@@ -139,11 +132,7 @@ impl SourceSelection {
             || !(exact || by_key)
             || !ticket["id"].as_str().is_some_and(identifier_valid)
         {
-            return Err(CaptureFailure::RefusedDetailed {
-                code: "INVALID_INPUT".into(),
-                message: format!("Use {TICKET} for task_id."),
-                details: json!({"field":"task_id","expected":TICKET}),
-            });
+            return Err(invalid_field("task_id", TICKET));
         }
         Ok(())
     }

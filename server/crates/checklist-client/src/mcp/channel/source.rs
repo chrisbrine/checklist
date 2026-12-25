@@ -16,7 +16,7 @@ use checklist_client_transport::{
 };
 pub(super) use checklist_client_transport::mcp::source_tool;
 pub(super) use checklist_client_transport::source::failure::{
-    CaptureFailure, RESTART_REQUIRED, failure_reply, receipt_failure, refusal, sign_refusal,
+    CaptureFailure, RESTART_REQUIRED, failure_reply, invalid_field, receipt_failure, refusal, sign_refusal,
     stage_failure,
 };
 pub(super) use checklist_client_transport::source::selection::SourceSelection;

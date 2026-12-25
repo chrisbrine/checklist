@@ -6,7 +6,7 @@ use crate::commands::mcp::{
 };
 use std::{fs::File, time::Duration};
 
-fn worker_binding() -> BrokerBinding {
+pub(in crate::commands::mcp::channel) fn worker_binding() -> BrokerBinding {
     serde_json::from_value(json!({
         "provider":"codex","native_installation":"fixture","conversation":"fixture",
         "workspace_id":"workspace","root_ref":"root","root_fingerprint":"ab".repeat(32),
@@ -17,6 +17,10 @@ fn worker_binding() -> BrokerBinding {
 pub(in crate::commands::mcp::channel) struct WorkspaceFile;
 
 impl SourceCapture for WorkspaceFile {
+    fn stage_evidence_file(&self, target: (&str, &str), path: &str, limit: u64, deadline: Instant) -> io::Result<(StagedFile, u64, String)> {
+        assert_eq!(target, ("ticket", "claim"));
+        self.stage_file(path, limit, deadline)
+    }
     fn stage_file(&self, path: &str, _: u64, _: Instant) -> io::Result<(StagedFile, u64, String)> {
         assert_eq!(path, "review.patch");
         let bytes = include_bytes!("../source_upload/archive.fixture");
@@ -56,23 +60,6 @@ async fn unavailable_reservation_reaches_managed_attachment_caller_before_dispat
     assert_eq!(paths, ["/v1/command-admissions", "/v1/projects/project/uploads"]);
 }
 
-#[test]
-fn local_asset_only_accepts_owned_path_selectors() {
-    let input = json!({"project_id":"project","task_id":"task","source":{"kind":"workspace_file","path":"release.txt"}});
-    let parsed = LocalInput::new(Asset::Attachment, input.as_object().unwrap().clone()).ok().unwrap();
-    assert!(parsed.staged_arguments(Asset::Attachment, Digest::hash(b""), "upload").get("source").is_none());
-    for extra in [
-        json!({"path":"other.txt"}), json!({"mode":"external_reference"}),
-        json!({"staged_upload":"unavailable"}), json!({"expected_revision":-1}),
-        json!({"source":{"path":"release.txt"}}), json!({"source":{"kind":null,"path":"release.txt"}}),
-        json!({"source":{"kind":"other","path":"release.txt"}}), json!({"source":{"path":"release.txt","authority":"other"}}),
-    ] {
-        let mut bad = input.as_object().unwrap().clone();
-        bad.extend(extra.as_object().unwrap().clone());
-        assert!(LocalInput::new(Asset::Attachment, bad).is_err());
-    }
-}
-
 #[tokio::test]
 async fn local_asset_replay_receipt_retains_its_checkout() {
     let (session, requests) = fake_server(Vec::new()).await;
@@ -82,7 +69,8 @@ async fn local_asset_replay_receipt_retains_its_checkout() {
     mcp.stages.remember(Some(command), basis, args.clone());
     assert!(!mcp.can_release_checkout());
     assert_eq!(mcp.stages.restore(command, basis).ok(), Some(args));
-    assert!(mcp.stages.restore(command, Digest::hash(b"changed")).is_err());
+    let changed = failure_reply(json!(7), mcp.stages.restore(command, Digest::hash(b"changed")).err().unwrap());
+    assert_eq!(changed["result"]["structuredContent"]["error"]["details"]["field"], "command_id");
     assert!(requests.await.unwrap().is_empty());
 }
 

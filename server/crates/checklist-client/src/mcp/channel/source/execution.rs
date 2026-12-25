@@ -47,17 +47,8 @@ pub(in crate::commands::mcp::channel) async fn read_ticket(
     session: &Session,
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, CaptureFailure> {
-    let path = [
-        "v1",
-        "projects",
-        &sel.project_id,
-        "tickets",
-        sel.ticket_id(),
-    ];
-    let query = [("source_attempt".into(), "true".into())];
-    let req = session.request_with_query(reqwest::Method::GET, &path, &query);
-    let ticket: Value = check
-        .send(crate::commands::read_success(req))
+    let ticket = check
+        .send(session.ticket(&sel.project_id, sel.ticket_id()))
         .await
         .map_err(selection::lookup_failure)?;
     sel.validate_ticket(&ticket)?;

@@ -22,13 +22,15 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const ATTEMPT: Uuid = uuid::uuid!("42d2043a-895a-4976-8d60-b0811409e105");
-const ARCHIVE: &[u8] = include_bytes!("../../src/mcp/channel/source_upload/archive.fixture");
+pub(crate) const ARCHIVE: &[u8] =
+    include_bytes!("../../src/mcp/channel/source_upload/archive.fixture");
 
 pub(crate) type Handler = Box<dyn FnOnce(&HttpReq) -> (&'static str, Value) + Send>;
 
 pub(crate) struct HttpReq {
     pub(crate) path: String,
     pub(crate) headers: String,
+    pub(crate) body: Value,
 }
 
 pub(crate) enum MockReply {
@@ -255,7 +257,7 @@ pub(crate) fn test_binding() -> BrokerBinding {
     .unwrap()
 }
 
-fn test_machine(origin: &str, ids: &FixtureIds) -> Machine {
+pub(crate) fn test_machine(origin: &str, ids: &FixtureIds) -> Machine {
     let key = Attestor::generate_key().unwrap();
     let secret = encode_secret(&[1; 32]);
     let server = Server::loopback_fixture(origin.parse().unwrap()).unwrap();
@@ -301,13 +303,11 @@ pub(crate) async fn start_mock(
 }
 
 async fn serve_one(reply: MockReply, mut stream: BufReader<tokio::net::TcpStream>, req: &HttpReq) {
-    match reply {
-        MockReply::Json(s, b) => write_http(stream.get_mut(), s, &b).await,
-        MockReply::Check(f) => {
-            let (s, b) = f(req);
-            write_http(stream.get_mut(), s, &b).await;
-        }
-    }
+    let (status, body) = match reply {
+        MockReply::Json(status, body) => (status, body),
+        MockReply::Check(check) => check(req),
+    };
+    write_http(stream.get_mut(), status, &body).await;
 }
 
 pub(crate) async fn read_http(stream: &mut BufReader<tokio::net::TcpStream>) -> HttpReq {
@@ -327,7 +327,12 @@ pub(crate) async fn read_http(stream: &mut BufReader<tokio::net::TcpStream>) -> 
         .map_or(0, |n| n.parse().unwrap());
     let mut buf = vec![0; len];
     stream.read_exact(&mut buf).await.unwrap();
-    HttpReq { path, headers }
+    let body = serde_json::from_slice(&buf).unwrap_or_default();
+    HttpReq {
+        path,
+        headers,
+        body,
+    }
 }
 
 pub(crate) async fn write_http(sock: &mut tokio::net::TcpStream, status: &str, body: &Value) {
@@ -403,11 +408,4 @@ pub(crate) async fn enroll_session(
         .await
         .unwrap();
     (machine, session)
-}
-
-pub(crate) fn op_call(name: &str, id: Uuid) -> Value {
-    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": name,
-        "arguments": {"project_id": "project", "operation_id": id},
-    }})
 }

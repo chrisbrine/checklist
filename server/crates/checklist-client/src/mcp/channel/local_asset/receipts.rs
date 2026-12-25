@@ -1,6 +1,6 @@
 //! Channel-local staged attachment and icon receipts for exact replay.
 
-use super::{CaptureFailure, refusal};
+use super::{CaptureFailure, invalid_field};
 use crate::commands::{Digest, Error};
 use serde_json::Value;
 use std::{
@@ -77,7 +77,7 @@ impl StageReceipts {
             .find(|stage| stage.command == command)
             .ok_or(Error::Unknown(command))?;
         if record.basis != basis {
-            return Err(refusal("INVALID_INPUT"));
+            return Err(invalid_field("command_id", "the ID of this exact call, or omit it for a new command"));
         }
         Ok(record.args.clone())
     }

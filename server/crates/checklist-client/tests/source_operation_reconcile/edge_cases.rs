@@ -4,9 +4,10 @@
 
 use crate::harness::{
     FixtureIds, MockReply, accepted_op_id, admit_reply, agent_creds, applied_receipt, call_shared,
-    capture_call, catalog_reply, enroll_session, mcp_err, op_call, read_http, start_mock,
-    ticket_reply, write_http,
+    capture_call, catalog_reply, enroll_session, mcp_err, read_http, start_mock, ticket_reply,
+    write_http,
 };
+use crate::op_call;
 use serde_json::{Value, json};
 use std::{
     sync::{

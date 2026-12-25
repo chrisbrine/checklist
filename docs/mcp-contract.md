@@ -1608,6 +1608,8 @@ The MCP stdio shim (`checklist-cli-host`) and pre-enrollment setup diagnostics (
 
 - `work_claim` and `work_resume` advertise a host-local `evidence_workspace` (`evidence_dir` and `scratch_dir` outside tracked project sources, `report_text` up to 65,536 bytes, `managed` up to 500 MiB, or an explicit `capability_limit`).
 - `attachment_add` stages files from `evidence_dir` with `source.kind="attempt_evidence"` and refuses files from `scratch_dir` with `SCRATCH_EVIDENCE_REFUSED`.
+- `task_id` takes a ticket key here too (CL-879), with `source.kind="attempt_evidence"` and with the absolute path of a file in `evidence_dir`. The folder is named by the ticket's internal ID, so the broker reads the ticket (`GET /v1/projects/{project_id}/tickets/{task_ref}`) and uses its internal ID. `source.task_id` stays the internal ID from the claim. A key or ID of another ticket refuses before any upload with `INVALID_INPUT` and `details.field=task_id`; an unknown key gives `NOT_FOUND` with the same field.
+- Every `INVALID_INPUT` that the broker itself gives for a local file in `attachment_add`, `project_icon_import`, `media_intake_preview`, `import_preview` or `import_commit` has the server's form: `details.field` names the argument (for example `source.path` or `sources[1].path`; `arguments` for an unknown field or an oversized call) and `details.expected` says what it takes.
 - `work_source_capture` emits non-blocking `ACCIDENTAL_TICKET_OUTPUT` warnings when ticket output appears in tracked workspace paths. Local retirement uses Trash only, and session end never deletes evidence.
 
 ### Managed evidence reads (`CL-562`)

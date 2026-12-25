@@ -1,12 +1,23 @@
 use crate::{
     Error,
     command::{COMMAND_ADMISSION, validate_name},
+    source::failure::{CaptureFailure, invalid_field},
 };
 use checklist_domain::{authority::FILE_SCOPE_PROOF_META, identity::Digest};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 pub const COMMAND_ID: &str = "checklist/command-id";
+
+const BROKER_PROOF: &str = "the trusted broker supplies command admission and file scope proof";
+
+/// Name the argument that `ToolIntent::parse` refused.
+pub fn intent_failure(error: Error) -> CaptureFailure {
+    if error == Error::Invalid(BROKER_PROOF) {
+        return invalid_field("_meta", "no command admission or file scope proof");
+    }
+    invalid_field("command_id", "one UUID, or omit it for a new command")
+}
 
 pub struct ToolIntent {
     pub name: String,
@@ -33,9 +44,7 @@ impl ToolIntent {
             .iter()
             .any(|name| params["_meta"].get(*name).is_some())
         {
-            return Err(Error::Invalid(
-                "the trusted broker supplies command admission and file scope proof",
-            ));
+            return Err(Error::Invalid(BROKER_PROOF));
         }
         let arg_field = logical_args.remove("command_id");
         let meta_field = params["_meta"].get(COMMAND_ID);

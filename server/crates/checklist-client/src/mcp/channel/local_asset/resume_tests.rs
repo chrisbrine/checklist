@@ -5,19 +5,6 @@ use std::{fs::File, time::Duration};
 const FIXTURE: &[u8] = include_bytes!("../source_upload/archive.fixture");
 const FIXTURE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/mcp/channel/source_upload/archive.fixture");
 
-fn binding() -> BrokerBinding {
-    let mut b = BrokerBinding {
-        provider: "claude".into(), native_installation: "resume-host".into(),
-        conversation: "resume-conv".into(), subagent: None, parent_session: None,
-        workspace_id: "ws-resume".into(), root_ref: "root-resume".into(),
-        root_fingerprint: Digest::hash(b"resume-root"), binding_scope: "claude_container".into(),
-        roles: Default::default(), capabilities: Default::default(),
-    };
-    b.roles.insert("worker".into());
-    b.capabilities.insert("attachment_add".into());
-    b
-}
-
 struct StubSource { mode: &'static str }
 
 impl SourceCapture for StubSource {
@@ -41,7 +28,7 @@ async fn run_retry(
     responses: Vec<(&'static str, Value)>, mode: &'static str, request: Value,
 ) -> (Value, Vec<crate::commands::mcp::tests::upload_retry::Request>) {
     let (session, requests) = fake_server(responses).await;
-    let (b, source): (_, Arc<dyn SourceCapture>) = (binding(), Arc::new(StubSource { mode }));
+    let (b, source): (_, Arc<dyn SourceCapture>) = (tests::worker_binding(), Arc::new(StubSource { mode }));
     let mut verify = async |_| Ok(None);
     let mut live = LiveBinding::new(Some(&source), &mut verify);
     let reply = exchange(

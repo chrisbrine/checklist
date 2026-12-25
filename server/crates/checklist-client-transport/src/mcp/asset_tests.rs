@@ -1,5 +1,7 @@
 use super::*;
 use crate::source::failure::failure_reply;
+use crate::mcp::asset_input::{Asset, LocalInput};
+use checklist_domain::{evidence_wire::{AssetWireError, take_external_source_wire, take_source_wire}, identity::Digest};
 
 #[test]
 fn report_guidance_only_on_verified_attachment_channels() {
@@ -44,19 +46,19 @@ fn worker_attachment_schema_matches_host_workspace_capability() {
 #[test]
 fn attempt_evidence_and_external_reference_selectors_enforce_boundaries() {
     let mut ev = json!({"task_id":"task_1","source":{"kind":"attempt_evidence","task_id":"task_1","attempt_id":"att_1","path":"logs/run.txt"}});
-    let (src, name) = take_source(ev.as_object_mut().unwrap(), true).ok().unwrap();
+    let (src, name) = take_source_wire(ev.as_object_mut().unwrap()).ok().unwrap();
     assert_eq!(name, "run.txt");
     assert_eq!(src, AssetSource::AttemptEvidence { task_id: "task_1".into(), attempt_id: "att_1".into(), path: "logs/run.txt".into() });
 
     let mut scratch = json!({"task_id":"task_1","path":"/tmp/checklist-evidence/task_1/att_1/scratch/temp.log"});
-    let err = take_source(scratch.as_object_mut().unwrap(), true).err().unwrap();
-    assert!(matches!(err, CaptureFailure::RefusedDetailed { code, .. } if code == "SCRATCH_EVIDENCE_REFUSED"));
+    let err = take_source_wire(scratch.as_object_mut().unwrap()).err().unwrap();
+    assert!(matches!(err, AssetWireError::Detailed { code, .. } if code == "SCRATCH_EVIDENCE_REFUSED"));
 
     let mut ext = json!({"mode":"external_reference","path":"dist/build.bin"});
-    assert_eq!(take_external_source(ext.as_object_mut().unwrap()).ok().unwrap(), ("dist/build.bin".into(), "build.bin".into()));
+    assert_eq!(take_external_source_wire(ext.as_object_mut().unwrap()).ok().unwrap(), ("dist/build.bin".into(), "build.bin".into()));
 
     let mut bad_ext = json!({"mode":"external_reference","source":{"kind":"report_text","text":"hi"}});
-    assert!(take_external_source(bad_ext.as_object_mut().unwrap()).is_err());
+    assert!(take_external_source_wire(bad_ext.as_object_mut().unwrap()).is_err());
 
     let large = failure_reply(json!(1), attachment_stage_failure(io::Error::other("FILE_TOO_LARGE")));
     let err_obj = &large["result"]["structuredContent"]["error"];
@@ -114,5 +116,22 @@ fn outside_scope_preserves_code_and_gives_a_safe_recovery_step() {
             code == "SOURCE_PATH_OUTSIDE_SCOPE"
         );
         assert!(data.get("command_id").is_none());
+    }
+}
+
+#[test]
+fn local_asset_only_accepts_owned_path_selectors() {
+    let input = json!({"project_id":"project","task_id":"task","source":{"kind":"workspace_file","path":"release.txt"}});
+    let parsed = LocalInput::new(Asset::Attachment, input.as_object().unwrap().clone()).ok().unwrap();
+    assert!(parsed.staged_arguments(Asset::Attachment, Digest::hash(b""), "upload").get("source").is_none());
+    for extra in [
+        json!({"path":"other.txt"}), json!({"mode":"external_reference"}),
+        json!({"staged_upload":"unavailable"}), json!({"expected_revision":-1}),
+        json!({"source":{"path":"release.txt"}}), json!({"source":{"kind":null,"path":"release.txt"}}),
+        json!({"source":{"kind":"other","path":"release.txt"}}), json!({"source":{"path":"release.txt","authority":"other"}}),
+    ] {
+        let mut bad = input.as_object().unwrap().clone();
+        bad.extend(extra.as_object().unwrap().clone());
+        assert!(LocalInput::new(Asset::Attachment, bad).is_err());
     }
 }

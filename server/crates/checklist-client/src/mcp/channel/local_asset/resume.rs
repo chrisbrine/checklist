@@ -2,7 +2,7 @@
 
 use super::{
     Asset, CaptureFailure, Digest, Error, LocalInput, Mcp, SourceCapture, ToolIntent,
-    check_asset_forward_size, dispatch_staged, failure_reply, refusal,
+    check_asset_forward_size, dispatch_staged, failure_reply, invalid_field, local_input, refusal,
 };
 use crate::commands::{REQUEST_TIME, mcp::channel::LiveBinding};
 use checklist_client_transport::mcp::unknown_outcome_for;
@@ -31,7 +31,7 @@ pub(super) async fn replay_attachment(
         Err(CaptureFailure::Upstream(Error::Unknown(_))) => {}
         Err(error) => return failure_reply(id, error),
     }
-    let mut local = match LocalInput::new(Asset::Attachment, intent.logical_args.clone()) {
+    let mut local = match local_input(Asset::Attachment, intent.logical_args.clone(), &mcp.session, check).await {
         Ok(local) => local,
         Err(error) => return failure_reply(id, error),
     };
@@ -114,13 +114,13 @@ async fn build_resumed_args(
     (ar, request, arg_field): (&Value, &Value, Option<Value>),
     deadline: Instant,
 ) -> Result<Value, CaptureFailure> {
-    let (upload, task, name, sha, digest) = parse_recovery_fields(ar).ok_or_else(|| refusal("INVALID_INPUT"))?;
+    let (upload, task, name, sha, digest) = parse_recovery_fields(ar).ok_or_else(|| invalid_field("command_id", "a command with a complete upload record, or omit it for a new command"))?;
     let (task_key, desc) = (ar["task_key"].as_str(), ar.get("description").and_then(Value::as_str));
     validate_fields(local, inputs, ExpectedFields { task_id: Some(task), task_key, name: Some(name), desc, sha: Some(sha) }, true)?;
     verify_local_source(local, source, Some(sha), deadline).await?;
     let mut normalized = local.staged_arguments(Asset::Attachment, digest, upload);
     if let Some(cmd_val) = arg_field { normalized["command_id"] = cmd_val; }
-    check_asset_forward_size(request, normalized.clone()).map_err(|_| refusal("INVALID_INPUT"))?;
+    check_asset_forward_size(request, normalized.clone())?;
     Ok(normalized)
 }
 
