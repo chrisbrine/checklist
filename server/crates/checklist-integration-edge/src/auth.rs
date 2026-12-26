@@ -16,7 +16,7 @@ pub const EDGE_TIMESTAMP_HEADER: &str = "x-checklist-edge-timestamp";
 pub const EDGE_SIGNATURE_HEADER: &str = "x-checklist-edge-signature";
 
 const MIN_BRIDGE_SECRET_BYTES: usize = 32;
-const MAX_CLOCK_SKEW_SECONDS: i64 = 300;
+const MAX_CLOCK_SKEW_SECONDS: u64 = 300;
 const SIG_PREFIX: &str = "v1=";
 
 /// Shared HMAC secret authenticating the private server<->edge bridge (zeroized on drop).
@@ -78,8 +78,9 @@ impl BridgeSecret {
             return Err(EdgeError::AuthMissing);
         };
         let timestamp: i64 = ts_raw.parse().map_err(|_| EdgeError::AuthInvalid)?;
-        if timestamp.to_string() != ts_raw
-            || (now.unix_timestamp() - timestamp).abs() > MAX_CLOCK_SKEW_SECONDS
+        if parts.raw_path.contains('?')
+            || timestamp.to_string() != ts_raw
+            || now.unix_timestamp().abs_diff(timestamp) > MAX_CLOCK_SKEW_SECONDS
         {
             return Err(EdgeError::AuthInvalid);
         }

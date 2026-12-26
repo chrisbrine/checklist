@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use checklist_domain::identity::Digest;
 use checklist_integration_core::{
     ATTACHMENT_MAX_BYTES, AttachmentDownloadRequest, AttachmentSink, DownloadedAttachment,
-    EdgeRequestContext, ExternalAttachmentRef, ExternalScope, IntegrationProviderManifest,
-    IssueSource, ResolvedCredential, SourceError, SourceFuture,
+    ExternalAttachmentRef, ExternalScope, SourceError, SourceFuture,
 };
 use checklist_object_operations::backend::{CHECKSUM_HEADER, GRANT_HEADER, Locator, checksum};
 use reqwest::{
@@ -19,7 +18,7 @@ use crate::client::parse_internal_url;
 use crate::egress::EgressRequest;
 use crate::error::EdgeError;
 use crate::protocol::ManagedAttachmentTarget;
-use crate::server::EdgeService;
+use crate::server::dispatch::DispatchCtx;
 
 /// Streaming `AttachmentSink` enforcing the 25 MiB cap on every chunk while computing SHA-256.
 pub(crate) struct ManagedAttachmentSink {
@@ -91,43 +90,29 @@ impl AttachmentSink for ManagedAttachmentSink {
     }
 }
 
-pub(crate) struct AttachmentExecInput<'a> {
-    pub(crate) service: &'a EdgeService,
-    pub(crate) source: &'a dyn IssueSource,
-    pub(crate) manifest: &'a IntegrationProviderManifest,
-    pub(crate) ctx: &'a EdgeRequestContext,
-    pub(crate) credential: &'a ResolvedCredential,
-    pub(crate) scope: &'a ExternalScope,
-    pub(crate) attachment: &'a ExternalAttachmentRef,
-    pub(crate) max_bytes: u64,
-    pub(crate) destination: &'a ManagedAttachmentTarget,
-    pub(crate) use_egress_stream: bool,
-}
-
 pub(crate) async fn execute_attachment_download(
-    input: AttachmentExecInput<'_>,
+    d: &DispatchCtx<'_>,
+    target: (&ExternalScope, &ExternalAttachmentRef),
+    opts: (u64, &ManagedAttachmentTarget, bool),
 ) -> Result<DownloadedAttachment, EdgeError> {
-    let cap = input.max_bytes.min(ATTACHMENT_MAX_BYTES);
-    let retain_bytes = matches!(
-        input.destination,
-        ManagedAttachmentTarget::PresignedUpload { .. }
-    );
-    let mut sink = ManagedAttachmentSink::new(input.attachment.filename.clone(), cap, retain_bytes);
-    let mut downloaded = if input.use_egress_stream {
-        download_via_egress(&input, cap, &mut sink).await?
+    let (scope, att) = target;
+    let (cap, dest, use_egress) = (opts.0.min(ATTACHMENT_MAX_BYTES), opts.1, opts.2);
+    let retain = matches!(dest, ManagedAttachmentTarget::PresignedUpload { .. });
+    let mut sink = ManagedAttachmentSink::new(att.filename.clone(), cap, retain);
+    let mut dl = if use_egress {
+        download_via_egress(d, scope, att, cap, &mut sink).await?
     } else {
         let req = AttachmentDownloadRequest {
-            scope: input.scope,
-            attachment: input.attachment,
+            scope,
+            attachment: att,
             max_bytes: cap,
         };
-        input
-            .source
-            .download_attachment(input.ctx, input.credential, req, &mut sink)
+        d.source
+            .download_attachment(d.req_ctx, d.cred, req, &mut sink)
             .await?
     };
-    let (sha_bytes, bytes_written, payload) = sink.finalize_digest()?;
-    let sha_hex = Digest::from_slice(&sha_bytes)
+    let (sha, bytes_written, payload) = sink.finalize_digest()?;
+    let sha_hex = Digest::from_slice(&sha)
         .map_err(|_| EdgeError::Internal("invalid SHA-256"))?
         .to_string();
     if let ManagedAttachmentTarget::PresignedUpload {
@@ -135,50 +120,43 @@ pub(crate) async fn execute_attachment_download(
         headers,
         bucket,
         key,
-    } = input.destination
+    } = dest
     {
+        let loc = (bucket.as_deref(), key.as_deref());
         upload_to_managed_target(
-            &input.service.internal_upload_client,
+            &d.service.internal_upload_client,
             upload_url,
             headers,
-            (bucket.as_deref(), key.as_deref()),
-            (&sha_bytes, payload),
+            loc,
+            (&sha, payload),
         )
         .await?;
     }
-    downloaded.bytes_written = bytes_written;
-    downloaded.sha256_hex = Some(sha_hex);
-    Ok(downloaded)
+    dl.bytes_written = bytes_written;
+    dl.sha256_hex = Some(sha_hex);
+    Ok(dl)
 }
 
 async fn download_via_egress(
-    input: &AttachmentExecInput<'_>,
+    d: &DispatchCtx<'_>,
+    scope: &ExternalScope,
+    att: &ExternalAttachmentRef,
     cap: u64,
     sink: &mut ManagedAttachmentSink,
 ) -> Result<DownloadedAttachment, EdgeError> {
-    let mut req = EgressRequest::get(
-        input.attachment.download_url.clone(),
-        input.ctx.correlation_id.clone(),
-    );
+    let mut req = EgressRequest::get(att.download_url.clone(), d.req_ctx.correlation_id.clone());
     req.max_response_bytes = cap;
-    req.configured_host = Some(input.ctx.host.clone());
-    req.scope_key = Some(input.scope.canonical_id.clone());
-    if input.attachment.requires_provider_auth {
-        let mut auth_val = HeaderValue::from_str(&format!("Bearer {}", input.credential.secret()))
+    req.configured_host = Some(d.req_ctx.host.clone());
+    req.scope_key = Some(scope.canonical_id.clone());
+    if att.requires_provider_auth {
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", d.cred.secret()))
             .map_err(|_| EdgeError::BadRequest("invalid provider credential header"))?;
-        auth_val.set_sensitive(true);
-        req.headers.insert(AUTHORIZATION, auth_val);
+        auth.set_sensitive(true);
+        req.headers.insert(AUTHORIZATION, auth);
     }
-    input
-        .service
-        .egress
-        .stream_attachment(
-            input.manifest,
-            req,
-            &input.attachment.filename,
-            sink,
-            &input.service.rate_limiter,
-        )
+    let svc = d.service;
+    svc.egress
+        .stream_attachment(d.manifest, req, &att.filename, sink, &svc.rate_limiter)
         .await
         .map_err(EdgeError::from)
 }
@@ -193,27 +171,38 @@ async fn upload_to_managed_target(
     let (sha_bytes, payload) = verified_payload;
     let url = parse_internal_url(upload_url, true)
         .map_err(|()| EdgeError::BadRequest("managed upload URL must use https"))?;
-    if let (Some(bucket), Some(key)) = locator_parts {
-        let locator = Locator::new(bucket, key)
-            .map_err(|_| EdgeError::BadRequest("invalid managed object locator"))?;
-        if locator.staging_upload().is_none() || !locator.route_matches(url.path()) {
+    match locator_parts {
+        (Some(bucket), Some(key)) => validate_staging_locator(bucket, key, url.path())?,
+        (None, None) => {}
+        _ => {
             return Err(EdgeError::BadRequest(
-                "managed upload URL does not match staging locator",
+                "managed upload locator requires both bucket and key",
             ));
         }
     }
     let checksum_b64 = checksum(sha_bytes);
     let headers = build_managed_upload_headers(extra_headers, payload.len() as u64, &checksum_b64)?;
-    let response = client
+    let resp = client
         .put(url)
         .headers(headers)
         .body(payload)
         .send()
         .await
         .map_err(|_| EdgeError::AttachmentUploadFailed("managed object upload transport failed"))?;
-    if !response.status().is_success() {
+    if !resp.status().is_success() {
         return Err(EdgeError::AttachmentUploadFailed(
             "managed object upload was refused",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_staging_locator(bucket: &str, key: &str, url_path: &str) -> Result<(), EdgeError> {
+    let loc =
+        Locator::new(bucket, key).map_err(|_| EdgeError::BadRequest("invalid managed locator"))?;
+    if loc.staging_upload().is_none() || !loc.route_matches(url_path) {
+        return Err(EdgeError::BadRequest(
+            "managed upload URL does not match staging locator",
         ));
     }
     Ok(())

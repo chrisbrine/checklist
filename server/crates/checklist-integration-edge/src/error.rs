@@ -35,7 +35,6 @@ impl fmt::Display for KeyFileError {
 
 impl std::error::Error for KeyFileError {}
 
-/// Errors produced by the egress HTTP client and SSRF/redirect/size guards (§8.2).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EgressError {
     NonHttpsScheme,
@@ -57,21 +56,27 @@ pub enum EgressError {
 }
 
 impl EgressError {
-    /// Fixed §8.4 log reason code label for egress refusals and failures.
     pub const fn log_reason(&self) -> &'static str {
+        self.reason_and_message().0
+    }
+
+    const fn reason_and_message(&self) -> (&'static str, &'static str) {
         match self {
-            Self::NonHttpsScheme => "non_https_scheme",
-            Self::InvalidUrl => "invalid_url",
-            Self::HostDisallowed => "host_disallowed",
-            Self::SsrfBlocked => "ssrf_blocked",
-            Self::DnsFailed => "dns_failed",
-            Self::TooManyRedirects => "too_many_redirects",
-            Self::InvalidRedirect => "invalid_redirect",
-            Self::ResponseTooLarge { .. } => "response_too_large",
-            Self::TlsConfigInvalid => "tls_config_invalid",
-            Self::TransportFailed => "transport_failed",
-            Self::Timeout => "timeout",
-            Self::RateLimited { .. } => "rate_limited",
+            Self::NonHttpsScheme => ("non_https_scheme", "outbound URL must use https"),
+            Self::InvalidUrl => ("invalid_url", "invalid outbound URL"),
+            Self::HostDisallowed => ("host_disallowed", "target host is not allowlisted"),
+            Self::SsrfBlocked => (
+                "ssrf_blocked",
+                "target resolved to disallowed network address",
+            ),
+            Self::DnsFailed => ("dns_failed", "DNS resolution failed"),
+            Self::TooManyRedirects => ("too_many_redirects", "redirect hop limit exceeded"),
+            Self::InvalidRedirect => ("invalid_redirect", "redirect location is invalid"),
+            Self::ResponseTooLarge { .. } => ("response_too_large", "response exceeded byte limit"),
+            Self::TlsConfigInvalid => ("tls_config_invalid", "egress TLS config is invalid"),
+            Self::TransportFailed => ("transport_failed", "outbound HTTPS transport failed"),
+            Self::Timeout => ("timeout", "outbound HTTPS request timed out"),
+            Self::RateLimited { .. } => ("rate_limited", "outbound request rate limited"),
         }
     }
 
@@ -103,23 +108,9 @@ impl EgressError {
 
 impl fmt::Display for EgressError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NonHttpsScheme => "outbound URL must use https",
-            Self::InvalidUrl => "invalid outbound URL",
-            Self::HostDisallowed => "target host is not allowlisted for provider",
-            Self::SsrfBlocked => "target resolved to a disallowed network address",
-            Self::DnsFailed => "DNS resolution failed",
-            Self::TooManyRedirects => "redirect hop limit exceeded",
-            Self::InvalidRedirect => "redirect location is invalid",
-            Self::ResponseTooLarge { .. } => "upstream response exceeded byte limit",
-            Self::TlsConfigInvalid => "egress TLS configuration is invalid",
-            Self::TransportFailed => "outbound HTTPS transport failed",
-            Self::Timeout => "outbound HTTPS request timed out",
-            Self::RateLimited { .. } => "outbound request rate limited",
-        })
+        f.write_str(self.reason_and_message().1)
     }
 }
-
 impl std::error::Error for EgressError {}
 
 /// Internal edge service errors mapped cleanly to sanitized HTTP responses.
@@ -173,7 +164,6 @@ impl From<IntegrationRefusalCode> for EdgeError {
         Self::Refusal(code)
     }
 }
-
 impl From<SourceError> for EdgeError {
     fn from(err: SourceError) -> Self {
         Self::Source(err)
@@ -209,9 +199,10 @@ impl fmt::Display for EdgeClientError {
                 code,
                 message,
                 ..
-            } => write!(f, "integration edge refused ({status} {code}): {message}"),
+            } => {
+                write!(f, "integration edge refused ({status} {code}): {message}")
+            }
         }
     }
 }
-
 impl std::error::Error for EdgeClientError {}

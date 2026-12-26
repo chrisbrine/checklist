@@ -157,6 +157,12 @@ fn parse_optional_endpoints(
     Ok((vault, pinned_gitea))
 }
 
+fn env_nonempty(suffix: &str) -> Option<String> {
+    std::env::var(format!("CHECKLIST_INTEGRATION_EDGE_{suffix}"))
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+}
+
 fn env_parse<T: std::str::FromStr>(
     cli: Option<T>,
     suffix: &str,
@@ -164,30 +170,22 @@ fn env_parse<T: std::str::FromStr>(
     if let Some(val) = cli {
         return Ok(Some(val));
     }
-    match std::env::var(format!("CHECKLIST_INTEGRATION_EDGE_{suffix}")) {
-        Ok(raw) if !raw.trim().is_empty() => raw
-            .trim()
-            .parse::<T>()
-            .map(Some)
-            .map_err(|_| "invalid environment configuration value"),
-        _ => Ok(None),
-    }
+    env_nonempty(suffix)
+        .map(|raw| {
+            raw.trim()
+                .parse::<T>()
+                .map_err(|_| "invalid environment configuration value")
+        })
+        .transpose()
 }
 
 fn env_path(cli: &Option<PathBuf>, suffix: &str) -> Option<PathBuf> {
-    cli.clone().or_else(|| {
-        std::env::var_os(format!("CHECKLIST_INTEGRATION_EDGE_{suffix}"))
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    })
+    cli.clone()
+        .or_else(|| env_nonempty(suffix).map(PathBuf::from))
 }
 
 fn env_str(cli: &Option<String>, suffix: &str) -> Option<String> {
-    cli.clone().or_else(|| {
-        std::env::var(format!("CHECKLIST_INTEGRATION_EDGE_{suffix}"))
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    })
+    cli.clone().or_else(|| env_nonempty(suffix))
 }
 
 fn parse_tls_paths(
@@ -205,15 +203,15 @@ fn parse_tls_paths(
 }
 
 fn parse_vault_config(
-    base_url: &Option<String>,
-    token_file: &Option<PathBuf>,
-    fleet_ca_file: &Option<PathBuf>,
+    url: &Option<String>,
+    token: &Option<PathBuf>,
+    fleet_ca: &Option<PathBuf>,
 ) -> Result<Option<VaultClientConfig>, &'static str> {
-    match (base_url, token_file) {
-        (Some(url), Some(token)) => Ok(Some(VaultClientConfig {
-            base_url: url.clone(),
-            token_file: token.clone(),
-            fleet_ca_file: fleet_ca_file.clone(),
+    match (url, token) {
+        (Some(u), Some(t)) => Ok(Some(VaultClientConfig {
+            base_url: u.clone(),
+            token_file: t.clone(),
+            fleet_ca_file: fleet_ca.clone(),
         })),
         (None, None) => Ok(None),
         _ => Err("--vault-base-url and --vault-token-file must be supplied together"),
@@ -250,16 +248,13 @@ pub fn read_public_pem_file(path: &Path) -> Result<Vec<u8>, KeyFileError> {
 fn read_checked_file(
     path: &Path,
     max_bytes: usize,
-    require_private_mode: bool,
+    private: bool,
 ) -> Result<Vec<u8>, KeyFileError> {
-    let link_meta = fs::symlink_metadata(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            KeyFileError::Missing
-        } else {
-            KeyFileError::Io
-        }
+    let link = fs::symlink_metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => KeyFileError::Missing,
+        _ => KeyFileError::Io,
     })?;
-    if !link_meta.file_type().is_file() {
+    if !link.file_type().is_file() {
         return Err(KeyFileError::NotRegularFile);
     }
     let file = File::open(path).map_err(|_| KeyFileError::Io)?;
@@ -270,7 +265,12 @@ fn read_checked_file(
     if meta.len() > max_bytes as u64 {
         return Err(KeyFileError::TooLarge);
     }
-    check_private_permissions(&meta, require_private_mode)?;
+    #[cfg(unix)]
+    if private && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
+        return Err(KeyFileError::PermissionsTooBroad);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut bytes = Vec::new();
     file.take((max_bytes + 1) as u64)
         .read_to_end(&mut bytes)
@@ -279,24 +279,4 @@ fn read_checked_file(
         return Err(KeyFileError::TooLarge);
     }
     Ok(bytes)
-}
-
-#[cfg(unix)]
-fn check_private_permissions(
-    meta: &fs::Metadata,
-    require_private: bool,
-) -> Result<(), KeyFileError> {
-    use std::os::unix::fs::PermissionsExt;
-    if require_private && meta.permissions().mode() & 0o077 != 0 {
-        return Err(KeyFileError::PermissionsTooBroad);
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn check_private_permissions(
-    _meta: &fs::Metadata,
-    _require_private: bool,
-) -> Result<(), KeyFileError> {
-    Ok(())
 }

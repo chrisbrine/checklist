@@ -12,7 +12,8 @@ use checklist_integration_core::CredentialKind;
 use checklist_integration_edge::{
     BridgeSecret, ConsumeHandleInput, CredentialAad, CredentialHandleStore, EdgeClientConfig,
     EdgeClientError, EdgeError, HANDLE_TTL_SECONDS, HandleBinding, IntegrationEdgeClient,
-    IntegrationKeyRing, KeyFileError, ROUTE_HEALTH, SecretString, StagedSecretInput,
+    IntegrationKeyRing, KeyFileError, ROUTE_HEALTH, SecretString, SignedRequestParts,
+    StagedSecretInput,
 };
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -242,4 +243,57 @@ async fn private_bridge_refuses_missing_wrong_auth_and_encoded_paths_over_tls() 
         bad_client.health().await,
         Err(EdgeClientError::EdgeRefused { status: 403, .. })
     ));
+
+    let query_url = format!("{}{ROUTE_HEALTH}?extra=1", edge.base_url);
+    let ts = OffsetDateTime::now_utc().unix_timestamp();
+    let sig = BridgeSecret::from_bytes(b"bridge-secret-32-bytes-minimum-test-key!".to_vec())
+        .unwrap()
+        .sign_request("GET", ROUTE_HEALTH, ts, b"");
+    let query_resp = raw_http
+        .get(query_url)
+        .header("x-checklist-edge-timestamp", ts.to_string())
+        .header("x-checklist-edge-signature", sig)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(query_resp.status().as_u16(), 400);
+}
+
+#[test]
+fn bridge_verify_rejects_extreme_timestamps_without_panic_or_wraparound_bypass() {
+    let secret = BridgeSecret::from_bytes(vec![0x99u8; 32]).unwrap();
+    let now = OffsetDateTime::from_unix_timestamp(1_798_200_000).unwrap();
+    let wrap_ts = now.unix_timestamp().wrapping_sub(i64::MIN);
+    for ts in [i64::MIN, i64::MAX, wrap_ts, now.unix_timestamp() - 301] {
+        let ts_str = ts.to_string();
+        let sig = secret.sign_request("GET", ROUTE_HEALTH, ts, b"");
+        let parts = SignedRequestParts {
+            method: "GET",
+            raw_path: ROUTE_HEALTH,
+            timestamp_header: Some(&ts_str),
+            signature_header: Some(&sig),
+            body: b"",
+        };
+        assert_eq!(
+            secret.verify_request(&parts, now),
+            Err(EdgeError::AuthInvalid),
+            "extreme timestamp {ts} must be rejected without panic or wraparound bypass"
+        );
+    }
+
+    let ok_ts = now.unix_timestamp();
+    let ok_ts_str = ok_ts.to_string();
+    let qpath = "/internal/integration-edge/health?extra=1";
+    let qsig = secret.sign_request("GET", qpath, ok_ts, b"");
+    let qparts = SignedRequestParts {
+        method: "GET",
+        raw_path: qpath,
+        timestamp_header: Some(&ok_ts_str),
+        signature_header: Some(&qsig),
+        body: b"",
+    };
+    assert_eq!(
+        secret.verify_request(&qparts, now),
+        Err(EdgeError::AuthInvalid)
+    );
 }

@@ -1,0 +1,289 @@
+//! Regression tests for nested semaphore deadlock (f-1), app-flow URL/install_url
+//! validation and secret scrubbing (f-2), and post-acquire backoff recheck (a-2).
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use axum::{
+    Router,
+    extract::Path,
+    routing::{get, post},
+};
+use checklist_integration_core::{
+    CredentialKind, ExternalAttachmentRef, ExternalScope, ExternalVisibility, FakeIssueSource,
+    FakeSourceConfig, IntegrationProviderManifest, IntegrationProviderRegistry,
+};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{
+    AppFlowExchangeContext, AppFlowExchanger, EdgeService, EdgeServiceParts, JsonAppFlowExchanger,
+};
+use crate::auth::BridgeSecret;
+use crate::credentials::{CredentialAad, IntegrationKeyRing};
+use crate::egress::test_fixtures::{TestCa, build_remapped_client, github_manifest, spawn_tls};
+use crate::error::EdgeError;
+use crate::protocol::{
+    EdgeCredentialInput, EdgeExecuteRequest, EdgeOperation, EdgeOperationResult,
+    ManagedAttachmentTarget, encode_ciphertext_b64,
+};
+use crate::rate_limit::RateLimitScheduler;
+
+fn make_github_service(
+    max_concurrent: u32,
+    ca_pem: &[u8],
+    addr: SocketAddr,
+) -> (EdgeService, EdgeCredentialInput) {
+    let mut manifest = github_manifest();
+    manifest.rate_limit_hints.max_concurrent_requests = max_concurrent;
+    manifest.capabilities.conditional_etag = true;
+    let source = Arc::new(FakeIssueSource::new(manifest, FakeSourceConfig::default()));
+    let registry = Arc::new(
+        IntegrationProviderRegistry::builder()
+            .register_source(source)
+            .expect("register fake github")
+            .build(),
+    );
+    let server_id = Uuid::new_v4();
+    let store_incarnation = Uuid::new_v4();
+    let key_ring = IntegrationKeyRing::from_single_key(1, [0x33u8; 32]).expect("key ring");
+    let aad = CredentialAad {
+        server_id,
+        store_incarnation,
+        connection_id: "conn-stream",
+        provider_id: "github",
+    };
+    let enc = key_ring.encrypt(&aad, b"ghp_stream_secret").expect("seal");
+    let cred = EdgeCredentialInput::Ciphertext {
+        connection_id: "conn-stream".to_owned(),
+        credential_kind: CredentialKind::FineGrainedPat,
+        ciphertext_b64: encode_ciphertext_b64(&enc.ciphertext),
+        key_version: enc.key_version,
+        host: "api.github.com".to_owned(),
+        account_hint: None,
+        expires_at: None,
+    };
+    let rate_limiter = Arc::new(RateLimitScheduler::from_registry(&registry));
+    let egress = Arc::new(build_remapped_client(ca_pem, addr, addr));
+    let service = EdgeService::new(EdgeServiceParts {
+        server_id,
+        store_incarnation,
+        key_ring,
+        bridge_secret: BridgeSecret::from_bytes(vec![0x77u8; 32]).expect("bridge secret"),
+        registry,
+        egress,
+        rate_limiter,
+        vault: None,
+        app_flow_exchangers: BTreeMap::new(),
+        internal_ca_pem: None,
+    })
+    .expect("edge service");
+    (service, cred)
+}
+
+fn egress_attachment_req(cred: &EdgeCredentialInput, port: u16, id: &str) -> EdgeExecuteRequest {
+    EdgeExecuteRequest {
+        correlation_id: format!("corr-att-{id}"),
+        provider_id: "github".to_owned(),
+        scope_key: Some("acme/repo".to_owned()),
+        credential: cred.clone(),
+        operation: EdgeOperation::DownloadAttachment {
+            scope: ExternalScope {
+                canonical_id: "acme/repo".to_owned(),
+                display_name: "acme/repo".to_owned(),
+                visibility: ExternalVisibility::Private,
+                host: "api.github.com".to_owned(),
+                metadata: BTreeMap::new(),
+            },
+            attachment: ExternalAttachmentRef {
+                external_attachment_id: Some(id.to_owned()),
+                filename: "clip.bin".to_owned(),
+                media_type: Some("application/octet-stream".to_owned()),
+                declared_bytes: Some(11),
+                download_url: format!("https://objects.githubusercontent.com:{port}/file"),
+                requires_provider_auth: false,
+                skip_reason: None,
+            },
+            max_bytes: 1024,
+            destination: ManagedAttachmentTarget::BoundedDigestOnly,
+            use_egress_stream: true,
+        },
+    }
+}
+
+#[tokio::test]
+async fn download_attachment_egress_stream_does_not_deadlock_with_limit_one() {
+    let ca = TestCa::new("Public Test CA");
+    let router = Router::new().route("/file", get(|| async { "hello-world" }));
+    let addr = spawn_tls(router, ca.server_tls("objects.githubusercontent.com").await).await;
+    let (service, cred) = make_github_service(1, &ca.ca_pem, addr);
+
+    let reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        service.execute(egress_attachment_req(&cred, addr.port(), "one")),
+    )
+    .await
+    .expect("must not deadlock when max_concurrent_requests == 1")
+    .expect("egress attachment succeeds");
+    assert!(matches!(
+        reply.result,
+        EdgeOperationResult::DownloadAttachment(d) if d.bytes_written == 11
+    ));
+}
+
+#[tokio::test]
+async fn download_attachment_egress_stream_concurrent_limit_two_avoids_abba_deadlock() {
+    let ca = TestCa::new("Public Test CA");
+    let router = Router::new().route(
+        "/file",
+        get(|| async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            "hello-world"
+        }),
+    );
+    let addr = spawn_tls(router, ca.server_tls("objects.githubusercontent.com").await).await;
+    let (service, cred) = make_github_service(2, &ca.ca_pem, addr);
+    let svc = Arc::new(service);
+
+    let fut = async {
+        tokio::join!(
+            svc.execute(egress_attachment_req(&cred, addr.port(), "c1")),
+            svc.execute(egress_attachment_req(&cred, addr.port(), "c2")),
+        )
+    };
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(5), fut)
+        .await
+        .expect("2 concurrent egress attachment calls must not ABBA-deadlock");
+    assert!(matches!(
+        r1.expect("c1 ok").result,
+        EdgeOperationResult::DownloadAttachment(d) if d.bytes_written == 11
+    ));
+    assert!(matches!(
+        r2.expect("c2 ok").result,
+        EdgeOperationResult::DownloadAttachment(d) if d.bytes_written == 11
+    ));
+}
+
+async fn spawn_app_flow_server(ca: &TestCa) -> (SocketAddr, Arc<AtomicUsize>) {
+    let evil_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&evil_hits);
+    let router = Router::new()
+        .route(
+            "/app-manifests/{code}/conversions",
+            post(|Path(code): Path<String>| async move {
+                if code == "bad-install-code" {
+                    r#"{"pem":"secret-pem-bad","slug":"bot","html_url":"https://evil.example.net/install"}"#
+                } else {
+                    r#"{"pem":"secret-pem-ok","slug":"checklist-bot","html_url":"https://api.github.com/apps/checklist/install"}"#
+                }
+            }),
+        )
+        .route(
+            "/repos/org/repo/issues",
+            post(move || {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    r#"{"pem":"hijacked"}"#
+                }
+            }),
+        );
+    let addr = spawn_tls(router, ca.server_tls("api.github.com").await).await;
+    (addr, evil_hits)
+}
+
+async fn run_app_flow(
+    exchanger: &JsonAppFlowExchanger,
+    manifest: &IntegrationProviderManifest,
+    egress: &crate::egress::EgressHttpClient,
+    rl: &RateLimitScheduler,
+    code: &str,
+) -> Result<super::AppFlowExchangeResult, EdgeError> {
+    let ctx = AppFlowExchangeContext {
+        manifest,
+        code,
+        configured_host: None,
+        correlation_id: "corr-af",
+        egress,
+        rate_limiter: rl,
+    };
+    exchanger.exchange(&ctx).await
+}
+
+#[tokio::test]
+async fn json_app_flow_exchanger_blocks_code_traversal_and_unallowlisted_install_url() {
+    let ca = TestCa::new("Public Test CA");
+    let (addr, evil_hits) = spawn_app_flow_server(&ca).await;
+    let egress = build_remapped_client(&ca.ca_pem, addr, addr);
+    let manifest: IntegrationProviderManifest = github_manifest();
+    let rl = RateLimitScheduler::default();
+    let exchanger = JsonAppFlowExchanger::new(
+        format!(
+            "https://api.github.com:{}/app-manifests/{{code}}/conversions",
+            addr.port()
+        ),
+        CredentialKind::GithubAppInstallation,
+        "api.github.com",
+    );
+
+    for bad_code in [
+        "../../repos/org/repo/issues#",
+        "abc/def",
+        "abc?x=1",
+        "..",
+        ".",
+        "abc%2fdef",
+        "",
+    ] {
+        let res = run_app_flow(&exchanger, &manifest, &egress, &rl, bad_code).await;
+        assert!(matches!(res, Err(EdgeError::BadRequest(_))));
+    }
+    assert_eq!(evil_hits.load(Ordering::SeqCst), 0);
+
+    let bad_url = run_app_flow(&exchanger, &manifest, &egress, &rl, "bad-install-code").await;
+    assert!(matches!(bad_url, Err(EdgeError::AppFlowFailed(_))));
+
+    let ok = run_app_flow(&exchanger, &manifest, &egress, &rl, "valid_code-123.abc")
+        .await
+        .expect("valid app flow");
+    assert_eq!(ok.secret.expose(), "secret-pem-ok");
+    assert_eq!(
+        ok.install_url.as_deref(),
+        Some("https://api.github.com/apps/checklist/install")
+    );
+}
+
+#[tokio::test]
+async fn rate_limiter_rechecks_backoff_after_waking_from_semaphore() {
+    let mut manifest = github_manifest();
+    manifest.rate_limit_hints.max_concurrent_requests = 1;
+    manifest.capabilities.conditional_etag = true;
+    let source = Arc::new(FakeIssueSource::new(manifest, FakeSourceConfig::default()));
+    let registry = IntegrationProviderRegistry::builder()
+        .register_source(source)
+        .expect("reg")
+        .build();
+    let sched = Arc::new(RateLimitScheduler::from_registry(&registry));
+    let holder = sched.acquire("github", None).await.expect("first permit");
+    let sched2 = Arc::clone(&sched);
+    let started = Instant::now();
+    let waiter = tokio::spawn(async move {
+        let _p = sched2.acquire("github", None).await.expect("second permit");
+        started.elapsed()
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    sched.record_backoff(
+        "github",
+        None,
+        OffsetDateTime::now_utc() + time::Duration::milliseconds(400),
+    );
+    drop(holder);
+    let waited = waiter.await.expect("join waiter");
+    assert!(
+        waited >= Duration::from_millis(350),
+        "waiter should observe backoff recorded before permit release (waited {waited:?})"
+    );
+}

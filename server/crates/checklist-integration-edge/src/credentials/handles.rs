@@ -12,12 +12,10 @@ use uuid::Uuid;
 use crate::credentials::{CredentialAad, EncryptedCredential, IntegrationKeyRing, SecretString};
 use crate::error::EdgeError;
 
-/// Single-use staged credential handle lifetime: 5 minutes (§7.1).
 pub const HANDLE_TTL_SECONDS: i64 = 300;
 const MAX_ACTIVE_HANDLES: usize = 1024;
 const HANDLE_PREFIX: &str = "ih_";
 
-/// Identity scope binding a staged handle so another caller or provider cannot consume it (§7.1).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HandleBinding {
     pub server_id: Uuid,
@@ -26,7 +24,6 @@ pub struct HandleBinding {
     pub provider_id: String,
 }
 
-/// Secret payload staged into memory (immediately AEAD-sealed until consumed).
 pub struct StagedSecretInput {
     pub credential_kind: CredentialKind,
     pub secret: SecretString,
@@ -35,21 +32,18 @@ pub struct StagedSecretInput {
     pub expires_at: Option<OffsetDateTime>,
 }
 
-/// Receipt emitted to `checklist-server` after staging a credential (§7.1).
 #[derive(Clone, Eq, PartialEq)]
 pub struct StagedHandleReceipt {
     pub handle: String,
     pub expires_at: OffsetDateTime,
 }
 
-/// Parameters for atomically consuming a staged handle and re-sealing for a connection.
 pub struct ConsumeHandleInput<'a> {
     pub binding: HandleBinding,
     pub connection_id: &'a str,
     pub handle: &'a str,
 }
 
-/// Final AEAD ciphertext and metadata returned upon consuming a valid handle.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConsumedCredential {
     pub encrypted: EncryptedCredential,
@@ -76,12 +70,10 @@ pub struct CredentialHandleStore {
 }
 
 impl CredentialHandleStore {
-    /// Create a fresh empty handle store.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Stage a secret by sealing it under `keys` and minting an opaque single-use handle.
     pub fn stage(
         &self,
         keys: &IntegrationKeyRing,
@@ -98,36 +90,29 @@ impl CredentialHandleStore {
             return Err(EdgeError::BadRequest("credential host must not be empty"));
         }
         let handle = generate_handle()?;
-        let staging_id = format!("stage:{}:{handle}", binding.caller_principal);
-        let staging_aad = binding_aad(&binding, &staging_id);
-        let sealed_staging = keys.encrypt(&staging_aad, input.secret.expose().as_bytes())?;
-        let handle_expires_at = now + Duration::seconds(HANDLE_TTL_SECONDS);
-        let record = StagedRecord {
+        let sid = format!("stage:{}:{handle}", binding.caller_principal);
+        let sealed = keys.encrypt(
+            &binding_aad(&binding, &sid),
+            input.secret.expose().as_bytes(),
+        )?;
+        let expires_at = now + Duration::seconds(HANDLE_TTL_SECONDS);
+        let rec = StagedRecord {
             binding,
-            sealed_staging,
+            sealed_staging: sealed,
             credential_kind: input.credential_kind,
             host: input.host,
             account_hint: input.account_hint,
             credential_expires_at: input.expires_at,
-            handle_expires_at,
+            handle_expires_at: expires_at,
         };
-        let mut guard = self
-            .entries
-            .lock()
-            .map_err(|_| EdgeError::Internal("handle store lock poisoned"))?;
-        guard.retain(|_, r| now <= r.handle_expires_at);
+        let mut guard = self.lock_entries(now)?;
         if guard.len() >= MAX_ACTIVE_HANDLES {
             return Err(EdgeError::HandleCapacityExceeded);
         }
-        guard.insert(handle.clone(), record);
-        Ok(StagedHandleReceipt {
-            handle,
-            expires_at: handle_expires_at,
-        })
+        guard.insert(handle.clone(), rec);
+        Ok(StagedHandleReceipt { handle, expires_at })
     }
 
-    /// Atomically consume a valid handle bound to `(server_id, store_incarnation, caller, provider)`
-    /// and re-seal the credential bound to `connection_id`.
     pub fn consume(
         &self,
         keys: &IntegrationKeyRing,
@@ -137,24 +122,34 @@ impl CredentialHandleStore {
         if input.connection_id.trim().is_empty() || !input.handle.starts_with(HANDLE_PREFIX) {
             return Err(EdgeError::CredentialHandleInvalid);
         }
-        let record = self.take_verified_record(&input.binding, input.handle, now)?;
-        let staging_id = format!("stage:{}:{}", record.binding.caller_principal, input.handle);
-        let plaintext = keys.decrypt(
-            &binding_aad(&record.binding, &staging_id),
-            &record.sealed_staging.ciphertext,
+        let rec = self.take_verified_record(&input.binding, input.handle, now)?;
+        let sid = format!("stage:{}:{}", rec.binding.caller_principal, input.handle);
+        let plain = keys.decrypt(
+            &binding_aad(&rec.binding, &sid),
+            &rec.sealed_staging.ciphertext,
         )?;
-        let encrypted = keys.encrypt(
-            &binding_aad(&input.binding, input.connection_id),
-            plaintext.expose().as_bytes(),
-        )?;
-        drop(plaintext);
+        let aad = binding_aad(&input.binding, input.connection_id);
+        let encrypted = keys.encrypt(&aad, plain.expose().as_bytes())?;
+        drop(plain);
         Ok(ConsumedCredential {
             encrypted,
-            credential_kind: record.credential_kind,
-            host: record.host,
-            account_hint: record.account_hint,
-            expires_at: record.credential_expires_at,
+            credential_kind: rec.credential_kind,
+            host: rec.host,
+            account_hint: rec.account_hint,
+            expires_at: rec.credential_expires_at,
         })
+    }
+
+    fn lock_entries(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<String, StagedRecord>>, EdgeError> {
+        let mut g = self
+            .entries
+            .lock()
+            .map_err(|_| EdgeError::Internal("handle store lock poisoned"))?;
+        g.retain(|_, r| now <= r.handle_expires_at);
+        Ok(g)
     }
 
     fn take_verified_record(
@@ -163,26 +158,20 @@ impl CredentialHandleStore {
         handle: &str,
         now: OffsetDateTime,
     ) -> Result<StagedRecord, EdgeError> {
-        let mut guard = self
-            .entries
-            .lock()
-            .map_err(|_| EdgeError::Internal("handle store lock poisoned"))?;
-        guard.retain(|_, r| now <= r.handle_expires_at);
-        if guard.get(handle).is_none_or(|r| r.binding != *binding) {
+        let mut g = self.lock_entries(now)?;
+        if g.get(handle).is_none_or(|r| r.binding != *binding) {
             return Err(EdgeError::CredentialHandleInvalid);
         }
-        guard
-            .remove(handle)
-            .ok_or(EdgeError::CredentialHandleInvalid)
+        g.remove(handle).ok_or(EdgeError::CredentialHandleInvalid)
     }
 }
 
-fn binding_aad<'a>(binding: &'a HandleBinding, connection_id: &'a str) -> CredentialAad<'a> {
+fn binding_aad<'a>(b: &'a HandleBinding, connection_id: &'a str) -> CredentialAad<'a> {
     CredentialAad {
-        server_id: binding.server_id,
-        store_incarnation: binding.store_incarnation,
+        server_id: b.server_id,
+        store_incarnation: b.store_incarnation,
         connection_id,
-        provider_id: &binding.provider_id,
+        provider_id: &b.provider_id,
     }
 }
 

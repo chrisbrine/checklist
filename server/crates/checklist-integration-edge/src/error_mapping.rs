@@ -27,6 +27,7 @@ fn edge_raw(err: &E) -> RawMeta {
     if let Some(hit) = auth_cred_raw(err) {
         return hit;
     }
+    let act_unsup = R::IntegrationActionUnsupported.as_str();
     match err {
         E::HandleCapacityExceeded => (
             429,
@@ -44,7 +45,7 @@ fn edge_raw(err: &E) -> RawMeta {
         ),
         E::AppFlowUnsupported => (
             400,
-            R::IntegrationActionUnsupported.as_str(),
+            act_unsup,
             "app_flow_unsupported",
             "app-flow unsupported",
         ),
@@ -60,6 +61,8 @@ fn edge_raw(err: &E) -> RawMeta {
 }
 
 fn auth_cred_raw(err: &E) -> Option<RawMeta> {
+    let bad_h = R::IntegrationCredentialHandleInvalid.as_str();
+    let bad_c = R::IntegrationCredentialValidationFailed.as_str();
     Some(match err {
         E::AuthMissing => (
             401,
@@ -74,18 +77,8 @@ fn auth_cred_raw(err: &E) -> Option<RawMeta> {
             "edge auth refused",
         ),
         E::BadRequest(s) => (400, "INVALID_INPUT", "invalid_input", s),
-        E::CredentialHandleInvalid => (
-            400,
-            R::IntegrationCredentialHandleInvalid.as_str(),
-            "credential_handle_invalid",
-            "handle invalid",
-        ),
-        E::CredentialDecryptFailed => (
-            422,
-            R::IntegrationCredentialValidationFailed.as_str(),
-            "credential_decrypt_failed",
-            "decrypt failed",
-        ),
+        E::CredentialHandleInvalid => (400, bad_h, "credential_handle_invalid", "handle invalid"),
+        E::CredentialDecryptFailed => (422, bad_c, "credential_decrypt_failed", "decrypt failed"),
         E::CredentialEncryptFailed => (
             500,
             "EDGE_INTERNAL_ERROR",

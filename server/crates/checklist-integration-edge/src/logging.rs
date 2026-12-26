@@ -77,40 +77,42 @@ pub struct EdgeAuditRecord {
     pub correlation_id: String,
 }
 
-/// Emit one strictly allowlisted §8.4 audit event.
-pub fn emit_audit_log(record: &EdgeAuditRecord) {
-    let provider_id = sanitize_provider_id(&record.provider_id);
-    let correlation_id = sanitize_correlation_id(&record.correlation_id);
-    if record.status >= 400 {
-        emit_warn_event(record, provider_id, correlation_id);
-    } else {
-        emit_info_event(record, provider_id, correlation_id);
-    }
-}
-
 macro_rules! log_audit_event {
-    ($level:ident, $r:expr, $provider_id:expr, $correlation_id:expr) => {
+    ($level:ident, $r:expr, $pid:expr, $cid:expr) => {
         tracing::$level!(
             target: "checklist_integration_edge::audit",
             route = $r.route.as_str(),
             operation = $r.operation.as_str(),
-            provider_id = $provider_id,
+            provider_id = $pid,
             status = $r.status,
             duration_ms = $r.duration_ms,
             bytes = $r.bytes,
             reason_code = $r.reason_code,
-            correlation_id = $correlation_id,
+            correlation_id = $cid,
             "edge_event"
         )
     };
 }
 
-fn emit_warn_event(r: &EdgeAuditRecord, provider_id: &str, correlation_id: &str) {
-    log_audit_event!(warn, r, provider_id, correlation_id);
+/// Emit one strictly allowlisted §8.4 audit event.
+pub fn emit_audit_log(r: &EdgeAuditRecord) {
+    let (pid, cid) = (
+        sanitize_provider_id(&r.provider_id),
+        sanitize_correlation_id(&r.correlation_id),
+    );
+    if r.status >= 400 {
+        emit_warn(r, pid, cid);
+    } else {
+        emit_info(r, pid, cid);
+    }
 }
 
-fn emit_info_event(r: &EdgeAuditRecord, provider_id: &str, correlation_id: &str) {
-    log_audit_event!(info, r, provider_id, correlation_id);
+fn emit_warn(r: &EdgeAuditRecord, pid: &str, cid: &str) {
+    log_audit_event!(warn, r, pid, cid);
+}
+
+fn emit_info(r: &EdgeAuditRecord, pid: &str, cid: &str) {
+    log_audit_event!(info, r, pid, cid);
 }
 
 /// Sanitize a provider ID so untrusted/secret-bearing strings never reach logs.
@@ -118,7 +120,7 @@ pub fn sanitize_provider_id(raw: &str) -> &str {
     if raw.is_empty() || raw == "none" {
         return "none";
     }
-    let valid = raw.len() <= 64
+    let ok = raw.len() <= 64
         && raw
             .bytes()
             .next()
@@ -126,7 +128,7 @@ pub fn sanitize_provider_id(raw: &str) -> &str {
         && raw
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
-    if valid { raw } else { "invalid" }
+    if ok { raw } else { "invalid" }
 }
 
 /// Sanitize a correlation ID to a bounded safe ASCII token (never secrets or URLs).
@@ -134,29 +136,26 @@ pub fn sanitize_correlation_id(raw: &str) -> &str {
     if raw.is_empty() {
         return "none";
     }
-    let valid = raw.len() <= 64
+    let ok = raw.len() <= 64
         && !checklist_integration_core::contains_raw_credential(raw)
         && raw
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-    if valid { raw } else { "invalid" }
+    if ok { raw } else { "invalid" }
 }
 
-/// Build a JSON tracing subscriber that admits only `checklist_integration_edge::*`
-/// targets, preventing upstream HTTP/TLS dependency crates from logging URLs or bodies.
 pub fn build_subscriber<W>(writer: W, filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
     tracing_subscriber::registry()
-        .with(filter_fn(|meta| {
-            meta.target().starts_with("checklist_integration_edge::")
+        .with(filter_fn(|m| {
+            m.target().starts_with("checklist_integration_edge::")
         }))
         .with(filter)
         .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
 }
 
-/// Install the global JSON audit log subscriber for the edge binary.
 pub fn init_subscriber() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     build_subscriber(std::io::stdout, filter).init();

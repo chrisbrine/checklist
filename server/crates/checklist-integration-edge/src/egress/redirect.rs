@@ -2,7 +2,7 @@
 
 use reqwest::{
     Method, StatusCode, Url,
-    header::{HeaderMap, HeaderName, LOCATION},
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, LOCATION, TRANSFER_ENCODING},
 };
 
 use crate::error::EgressError;
@@ -68,6 +68,9 @@ pub(super) fn apply_redirect_hop(
     {
         hop.method = Method::GET;
         hop.body = None;
+        hop.headers.remove(CONTENT_LENGTH);
+        hop.headers.remove(CONTENT_TYPE);
+        hop.headers.remove(TRANSFER_ENCODING);
     }
 }
 

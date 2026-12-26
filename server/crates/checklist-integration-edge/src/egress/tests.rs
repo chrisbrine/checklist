@@ -132,68 +132,100 @@ fn build_dual_ca_client(
     )
 }
 
+async fn dual_ca_ping(
+    client: &EgressHttpClient,
+    manifest: &IntegrationProviderManifest,
+    host: &str,
+    port: u16,
+    cid: &str,
+) -> Result<Vec<u8>, EgressError> {
+    let rl = RateLimitScheduler::default();
+    let req = EgressRequest::get(format!("https://{host}:{port}/ping"), cid);
+    client.execute(manifest, req, &rl).await.map(|r| r.body)
+}
+
 #[tokio::test]
 async fn dual_ca_trust_split_isolates_public_and_fleet_gitea() {
     let public_ca = TestCa::new("Public Test CA");
     let fleet_ca = TestCa::new("Fleet Private CA");
     let ok = Router::new().route("/ping", get(|| async { "ok" }));
-    let fleet_github = spawn_tls(ok.clone(), fleet_ca.server_tls("api.github.com").await).await;
-    let fleet_gitea = spawn_tls(ok.clone(), fleet_ca.server_tls("gitea.fleet.test").await).await;
-    let public_gitea = spawn_tls(ok, public_ca.server_tls("gitea.fleet.test").await).await;
-    let client = build_dual_ca_client(public_ca.ca_pem, fleet_ca.ca_pem, fleet_github, fleet_gitea);
-    let rl = RateLimitScheduler::default();
-
-    let bad_github = EgressRequest::get(
-        format!("https://api.github.com:{}/ping", fleet_github.port()),
-        "ca-1",
+    let fleet_gh = spawn_tls(ok.clone(), fleet_ca.server_tls("api.github.com").await).await;
+    let fleet_gt = spawn_tls(ok.clone(), fleet_ca.server_tls("gitea.fleet.test").await).await;
+    let pub_gt = spawn_tls(ok, public_ca.server_tls("gitea.fleet.test").await).await;
+    let client = build_dual_ca_client(
+        public_ca.ca_pem.clone(),
+        fleet_ca.ca_pem.clone(),
+        fleet_gh,
+        fleet_gt,
     );
+    let (gh, gt) = (github_manifest(), gitea_manifest());
     assert_eq!(
-        client
-            .execute(&github_manifest(), bad_github, &rl)
+        dual_ca_ping(&client, &gh, "api.github.com", fleet_gh.port(), "ca-1")
             .await
             .unwrap_err(),
         EgressError::TransportFailed
     );
-    let ok_gitea = EgressRequest::get(
-        format!("https://gitea.fleet.test:{}/ping", fleet_gitea.port()),
-        "ca-2",
-    );
     assert_eq!(
-        client
-            .execute(&gitea_manifest(), ok_gitea, &rl)
+        dual_ca_ping(&client, &gt, "gitea.fleet.test", fleet_gt.port(), "ca-2")
             .await
-            .expect("fleet CA")
-            .body,
+            .expect("fleet CA"),
         b"ok"
     );
-    let wrong_port = EgressRequest::get(
-        format!("https://gitea.fleet.test:{}/ping", public_gitea.port()),
-        "ca-3",
-    );
     assert_eq!(
-        client
-            .execute(&gitea_manifest(), wrong_port, &rl)
+        dual_ca_ping(&client, &gt, "gitea.fleet.test", pub_gt.port(), "ca-3")
             .await
             .unwrap_err(),
         EgressError::HostDisallowed
     );
+    let symmetric = build_dual_ca_client(public_ca.ca_pem, fleet_ca.ca_pem, fleet_gh, pub_gt);
+    assert_eq!(
+        dual_ca_ping(&symmetric, &gt, "gitea.fleet.test", pub_gt.port(), "ca-4")
+            .await
+            .unwrap_err(),
+        EgressError::TransportFailed
+    );
+}
+
+async fn rebound_redirect_handler(port: Arc<AtomicUsize>) -> axum::response::Response {
+    let next = port.load(std::sync::atomic::Ordering::SeqCst);
+    redirect_response(&format!("https://api.github.com:{next}/rebound"))
 }
 
 #[tokio::test]
 async fn dns_rebinding_to_loopback_is_blocked_before_connect() {
     let ca = TestCa::new("Public Test CA");
-    let rebind_client = EgressHttpClient::new(EgressConfig {
-        public_ca_pem: Some(ca.ca_pem),
-        fleet_ca_pem: None,
-        pinned_gitea: None,
-        dns_lookup: Some(Arc::new(RebindingDns {
-            host: "api.github.com".to_owned(),
-            calls: AtomicUsize::new(1),
-        })),
-    })
+    let rebound_port = Arc::new(AtomicUsize::new(0));
+    let rebound_port_ref = Arc::clone(&rebound_port);
+    let router = Router::new().route(
+        "/start",
+        get(move || rebound_redirect_handler(Arc::clone(&rebound_port_ref))),
+    );
+    let addr = spawn_tls(router, ca.server_tls("api.github.com").await).await;
+    let next_port = if addr.port() == u16::MAX {
+        addr.port() - 1
+    } else {
+        addr.port() + 1
+    };
+    rebound_port.store(usize::from(next_port), std::sync::atomic::Ordering::SeqCst);
+    let dns = Arc::new(RebindingDns {
+        host: "api.github.com".to_owned(),
+        calls: AtomicUsize::new(0),
+    });
+    let rebind_client = EgressHttpClient::new_with_test_dial_remap(
+        EgressConfig {
+            public_ca_pem: Some(ca.ca_pem),
+            fleet_ca_pem: None,
+            pinned_gitea: None,
+            dns_lookup: Some(Arc::clone(&dns) as Arc<dyn DnsLookup>),
+        },
+        Arc::new(HashMap::from([("api.github.com".to_owned(), addr)])),
+    )
     .expect("build rebind client");
     let rl = RateLimitScheduler::default();
-    let req = EgressRequest::get("https://api.github.com/ping", "corr-rebind");
+    let req = EgressRequest::get(
+        format!("https://api.github.com:{}/start", addr.port()),
+        "corr-rebind",
+    );
     assert_eq!(
         rebind_client
             .execute(&github_manifest(), req, &rl)
@@ -201,6 +233,7 @@ async fn dns_rebinding_to_loopback_is_blocked_before_connect() {
             .unwrap_err(),
         EgressError::SsrfBlocked
     );
+    assert_eq!(dns.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

@@ -12,10 +12,8 @@ use crate::egress::{EgressHttpClient, EgressRequest};
 use crate::error::EdgeError;
 use crate::rate_limit::RateLimitScheduler;
 
-/// Boxed `Send` future returned by `AppFlowExchanger`.
 pub type AppFlowFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Context provided to a provider's manifest/app-flow code exchanger inside the edge (§7.1).
 pub struct AppFlowExchangeContext<'a> {
     pub manifest: &'a IntegrationProviderManifest,
     pub code: &'a str,
@@ -25,7 +23,6 @@ pub struct AppFlowExchangeContext<'a> {
     pub rate_limiter: &'a RateLimitScheduler,
 }
 
-/// Exchanged app credential produced strictly inside the edge before AEAD staging.
 pub struct AppFlowExchangeResult {
     pub secret: SecretString,
     pub credential_kind: CredentialKind,
@@ -35,16 +32,13 @@ pub struct AppFlowExchangeResult {
     pub expires_at: Option<OffsetDateTime>,
 }
 
-/// Provider hook exchanging a one-time app manifest code for an encrypted app credential (§7.1).
 pub trait AppFlowExchanger: Send + Sync {
-    /// Exchange `ctx.code` directly with the provider through `ctx.egress`.
     fn exchange<'a>(
         &'a self,
         ctx: &'a AppFlowExchangeContext<'a>,
     ) -> AppFlowFuture<'a, Result<AppFlowExchangeResult, EdgeError>>;
 }
 
-/// Reusable HTTPS app-flow code exchanger posting a manifest conversion request via `EgressHttpClient`.
 pub struct JsonAppFlowExchanger {
     url_template: String,
     credential_kind: CredentialKind,
@@ -52,7 +46,6 @@ pub struct JsonAppFlowExchanger {
 }
 
 impl JsonAppFlowExchanger {
-    /// Construct an HTTP JSON app-flow exchanger targeting `url_template`.
     pub fn new(
         url_template: impl Into<String>,
         credential_kind: CredentialKind,
@@ -69,28 +62,37 @@ impl JsonAppFlowExchanger {
         &self,
         ctx: &AppFlowExchangeContext<'_>,
     ) -> Result<AppFlowExchangeResult, EdgeError> {
-        let url = self.url_template.replace("{code}", ctx.code);
-        let mut req = EgressRequest::get(url, ctx.correlation_id);
+        validate_app_flow_code(ctx.code)?;
+        let mut req = EgressRequest::get(
+            self.url_template.replace("{code}", ctx.code),
+            ctx.correlation_id,
+        );
         req.method = Method::POST;
         req.configured_host = ctx.configured_host.map(str::to_owned);
-        let response = ctx
+        let mut resp = ctx
             .egress
             .execute(ctx.manifest, req, ctx.rate_limiter)
             .await
             .map_err(|_| EdgeError::AppFlowFailed("app-flow exchange request failed"))?;
-        if !(200..300).contains(&response.status) {
+        if !(200..300).contains(&resp.status) {
+            crate::auth::zeroize_bytes(&mut resp.body);
             return Err(EdgeError::AppFlowFailed("provider rejected app-flow code"));
         }
-        let payload: serde_json::Value = serde_json::from_slice(&response.body)
-            .map_err(|_| EdgeError::AppFlowFailed("invalid app-flow exchange payload"))?;
-        let secret = json_str_any(&payload, &["secret", "pem"])
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&resp.body);
+        crate::auth::zeroize_bytes(&mut resp.body);
+        let mut body =
+            parsed.map_err(|_| EdgeError::AppFlowFailed("invalid app-flow exchange payload"))?;
+        let secret = take_json_secret(&mut body)
             .ok_or(EdgeError::AppFlowFailed("app-flow response missing secret"))?;
+        let install_url = json_str_any(&body, &["html_url", "install_url"]);
+        let host = ctx.configured_host.unwrap_or(&self.default_host).to_owned();
+        validate_install_url(ctx.manifest, install_url.as_deref(), Some(&host))?;
         Ok(AppFlowExchangeResult {
             secret: SecretString::new(secret),
             credential_kind: self.credential_kind,
-            host: ctx.configured_host.unwrap_or(&self.default_host).to_owned(),
-            account_display: json_str_any(&payload, &["slug", "name"]),
-            install_url: json_str_any(&payload, &["html_url", "install_url"]),
+            host,
+            account_display: json_str_any(&body, &["slug", "name"]),
+            install_url,
             expires_at: None,
         })
     }
@@ -103,6 +105,47 @@ impl AppFlowExchanger for JsonAppFlowExchanger {
     ) -> AppFlowFuture<'a, Result<AppFlowExchangeResult, EdgeError>> {
         Box::pin(self.exchange_app_flow(ctx))
     }
+}
+
+fn validate_app_flow_code(code: &str) -> Result<(), EdgeError> {
+    let ok = !code.is_empty()
+        && code.len() <= 256
+        && code != "."
+        && !code.contains("..")
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if !ok {
+        return Err(EdgeError::BadRequest("invalid app-flow exchange code"));
+    }
+    Ok(())
+}
+
+fn validate_install_url(
+    manifest: &IntegrationProviderManifest,
+    install_url: Option<&str>,
+    configured_host: Option<&str>,
+) -> Result<(), EdgeError> {
+    if let Some(url) = install_url
+        && !manifest.url_allowed(url, configured_host)
+    {
+        return Err(EdgeError::AppFlowFailed(
+            "provider returned disallowed install_url",
+        ));
+    }
+    Ok(())
+}
+
+fn take_json_secret(payload: &mut serde_json::Value) -> Option<String> {
+    let map = payload.as_object_mut()?;
+    for key in ["secret", "pem"] {
+        if let Some(serde_json::Value::String(val)) = map.get_mut(key)
+            && !val.is_empty()
+        {
+            return Some(std::mem::take(val));
+        }
+    }
+    None
 }
 
 fn json_str_any(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {

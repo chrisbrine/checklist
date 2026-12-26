@@ -35,10 +35,10 @@ pub trait VaultSecretResolver: Send + Sync {
     ) -> VaultFuture<'a, Result<SecretString, SourceError>>;
 }
 
-/// Validate a vault secret name before calling Fleet's secrets service (§7.1).
 pub fn validate_vault_secret_name(name: &str) -> Result<(), SourceError> {
     if name.is_empty()
         || name.len() > MAX_SECRET_NAME_BYTES
+        || name == "."
         || name.contains("..")
         || contains_raw_credential(name)
         || !name
@@ -98,48 +98,40 @@ impl FleetVaultClient {
     async fn fetch_secret(
         &self,
         secret_name: &str,
-        correlation_id: &str,
+        cid: &str,
     ) -> Result<SecretString, SourceError> {
         let started = Instant::now();
         validate_vault_secret_name(secret_name)?;
         let mut url = self.base_url.clone();
-        url.set_path(&format!(
-            "{}/v1/secrets/{secret_name}",
-            self.base_url.path().trim_end_matches('/')
-        ));
-        let response = self
+        let base = self.base_url.path().trim_end_matches('/');
+        url.set_path(&format!("{base}/v1/secrets/{secret_name}"));
+        let resp = self
             .client
             .get(url)
             .bearer_auth(self.machine_token.expose())
-            .header("x-correlation-id", correlation_id)
+            .header(
+                "x-correlation-id",
+                crate::logging::sanitize_correlation_id(cid),
+            )
             .send()
             .await
-            .map_err(|_| vault_err(started, 503, correlation_id))?;
-        let status = response.status().as_u16();
-        if !response.status().is_success() {
-            return Err(vault_err(started, status, correlation_id));
+            .map_err(|_| vault_err(started, 503, cid))?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            return Err(vault_err(started, status, cid));
         }
-        let mut body = read_bounded_bytes(response, MAX_VAULT_RESPONSE_BYTES)
+        let mut body = read_bounded_bytes(resp, MAX_VAULT_RESPONSE_BYTES)
             .await
-            .map_err(|_| vault_err(started, 502, correlation_id))?;
-        let bytes_len = body.len() as u64;
+            .map_err(|_| vault_err(started, 502, cid))?;
+        let len = body.len() as u64;
         let parsed: Result<VaultSecretEnvelope, _> = serde_json::from_slice(&body);
         crate::auth::zeroize_bytes(&mut body);
-        let envelope = parsed.map_err(|_| vault_err(started, 502, correlation_id))?;
-        if envelope.value.is_empty() {
-            return Err(vault_err(started, 502, correlation_id));
+        let env = parsed.map_err(|_| vault_err(started, 502, cid))?;
+        if env.value.is_empty() {
+            return Err(vault_err(started, 502, cid));
         }
-        emit_audit_log(&EdgeAuditRecord {
-            route: EdgeRouteLabel::Execute,
-            operation: EdgeOperationLabel::VaultResolve,
-            provider_id: "none".to_owned(),
-            status,
-            duration_ms: started.elapsed().as_millis() as u64,
-            bytes: bytes_len,
-            reason_code: "ok",
-            correlation_id: correlation_id.to_owned(),
-        });
-        Ok(SecretString::new(envelope.value))
+        emit_vault_audit(started, status, len, "ok", cid);
+        Ok(SecretString::new(env.value))
     }
 }
 
@@ -153,17 +145,27 @@ impl VaultSecretResolver for FleetVaultClient {
     }
 }
 
-fn vault_err(started: Instant, status: u16, correlation_id: &str) -> SourceError {
+fn emit_vault_audit(
+    started: Instant,
+    status: u16,
+    bytes: u64,
+    reason_code: &'static str,
+    correlation_id: &str,
+) {
     emit_audit_log(&EdgeAuditRecord {
         route: EdgeRouteLabel::Execute,
         operation: EdgeOperationLabel::VaultResolve,
         provider_id: "none".to_owned(),
         status,
         duration_ms: started.elapsed().as_millis() as u64,
-        bytes: 0,
-        reason_code: "vault_unavailable",
+        bytes,
+        reason_code,
         correlation_id: correlation_id.to_owned(),
     });
+}
+
+fn vault_err(started: Instant, status: u16, correlation_id: &str) -> SourceError {
+    emit_vault_audit(started, status, 0, "vault_unavailable", correlation_id);
     SourceError::VaultUnavailable {
         message: "vault secret could not be resolved".to_owned(),
     }

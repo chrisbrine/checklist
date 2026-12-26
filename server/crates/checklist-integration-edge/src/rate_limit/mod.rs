@@ -3,6 +3,8 @@
 mod headers;
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 
@@ -16,38 +18,55 @@ pub use headers::{
     ResponseRateHeaders, extract_backoff_until, parse_reset_timestamp, parse_retry_after,
 };
 
-/// Hard maximum concurrent outbound requests per provider (§8.2).
 pub const MAX_CONCURRENT_PER_PROVIDER: usize = 2;
+
+static NEXT_SCHEDULER_ID: AtomicU64 = AtomicU64::new(1);
+
+tokio::task_local! {
+    static HELD_PERMITS: Vec<(u64, String)>;
+}
 
 /// Guard releasing a provider concurrency slot when dropped.
 pub struct RateLimitPermit {
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 /// Coordinates per-provider concurrency caps (`<= 2`) and per-(provider, scope) backoff windows.
-#[derive(Default)]
 pub struct RateLimitScheduler {
+    id: u64,
     semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
     limits: HashMap<String, usize>,
     backoff: Mutex<HashMap<(String, String), OffsetDateTime>>,
 }
 
-impl RateLimitScheduler {
-    /// Build a scheduler seeded with each registered provider's `rate_limit_hints` ceiling (`1..=2`).
-    pub fn from_registry(registry: &IntegrationProviderRegistry) -> Self {
-        let mut limits = HashMap::new();
-        for manifest in registry.manifests() {
-            let capped = (manifest.rate_limit_hints.max_concurrent_requests as usize)
-                .clamp(1, MAX_CONCURRENT_PER_PROVIDER);
-            limits.insert(manifest.id.clone(), capped);
+impl Default for RateLimitScheduler {
+    fn default() -> Self {
+        Self {
+            id: NEXT_SCHEDULER_ID.fetch_add(1, Ordering::Relaxed),
+            semaphores: Mutex::new(HashMap::new()),
+            limits: HashMap::new(),
+            backoff: Mutex::new(HashMap::new()),
         }
+    }
+}
+
+impl RateLimitScheduler {
+    pub fn from_registry(registry: &IntegrationProviderRegistry) -> Self {
+        let limits = registry
+            .manifests()
+            .into_iter()
+            .map(|m| {
+                let cap = (m.rate_limit_hints.max_concurrent_requests as usize)
+                    .clamp(1, MAX_CONCURRENT_PER_PROVIDER);
+                (m.id.clone(), cap)
+            })
+            .collect();
         Self {
             limits,
             ..Self::default()
         }
     }
 
-    /// Configured concurrency limit for `provider_id` (`1..=2`).
     pub fn concurrency_limit(&self, provider_id: &str) -> usize {
         self.limits
             .get(provider_id)
@@ -56,106 +75,132 @@ impl RateLimitScheduler {
             .clamp(1, MAX_CONCURRENT_PER_PROVIDER)
     }
 
-    /// Wait cleanly for any active backoff deadline, then acquire a provider concurrency permit.
-    pub async fn acquire(
+    /// Run `fut` under one provider permit; nested `acquire` on this task reuses it.
+    pub async fn with_permit<F: Future<Output = T>, T>(
         &self,
         provider_id: &str,
         scope_key: Option<&str>,
-    ) -> Result<RateLimitPermit, EdgeError> {
-        while let Some(delay) = self.next_backoff_sleep(provider_id, scope_key) {
-            tokio::time::sleep(delay).await;
+        fut: F,
+    ) -> Result<T, EdgeError> {
+        let _permit = self.acquire(provider_id, scope_key).await?;
+        let mut held = HELD_PERMITS.try_with(Clone::clone).unwrap_or_default();
+        let entry = (self.id, provider_id.to_owned());
+        if !held.contains(&entry) {
+            held.push(entry);
         }
-        let sem = self.provider_semaphore(provider_id)?;
-        let permit = sem
-            .acquire_owned()
-            .await
-            .map_err(|_| EdgeError::Internal("rate-limit semaphore closed"))?;
-        Ok(RateLimitPermit { _permit: permit })
+        Ok(HELD_PERMITS.scope(held, fut).await)
     }
 
-    fn next_backoff_sleep(
+    /// Wait for any active backoff deadline and acquire a provider concurrency permit.
+    pub async fn acquire(
         &self,
-        provider_id: &str,
-        scope_key: Option<&str>,
-    ) -> Option<StdDuration> {
+        pid: &str,
+        scope: Option<&str>,
+    ) -> Result<RateLimitPermit, EdgeError> {
+        if task_holds_permit(self.id, pid) {
+            self.wait_backoff(pid, scope).await;
+            return Ok(RateLimitPermit { _permit: None });
+        }
+        let sem = self.provider_semaphore(pid)?;
+        acquire_with_backoff(self, &sem, pid, scope).await
+    }
+
+    async fn wait_backoff(&self, pid: &str, scope: Option<&str>) {
+        while let Some(delay) = self.next_backoff_sleep(pid, scope) {
+            tokio::time::sleep(delay).await;
+        }
+    }
+
+    fn next_backoff_sleep(&self, pid: &str, scope: Option<&str>) -> Option<StdDuration> {
         let now = OffsetDateTime::now_utc();
-        let wait = self.blocked_until(provider_id, scope_key, now)? - now;
+        let wait = self.blocked_until(pid, scope, now)? - now;
         if !wait.is_positive() {
             return None;
         }
-        let nanos = u64::try_from(wait.whole_nanoseconds()).unwrap_or(0);
-        Some(StdDuration::from_nanos(nanos))
+        Some(StdDuration::from_nanos(
+            u64::try_from(wait.whole_nanoseconds()).unwrap_or(0),
+        ))
     }
 
-    /// Parse `Retry-After` and provider reset headers from an upstream response and store any
-    /// resulting backoff deadline.
     pub fn record_response_headers(
         &self,
-        provider_id: &str,
-        scope_key: Option<&str>,
-        response: &ResponseRateHeaders<'_>,
+        pid: &str,
+        scope: Option<&str>,
+        resp: &ResponseRateHeaders<'_>,
         now: OffsetDateTime,
     ) -> Option<OffsetDateTime> {
-        let until = extract_backoff_until(response, now)?;
+        let until = extract_backoff_until(resp, now)?;
         if until > now {
-            self.record_backoff(provider_id, scope_key, until);
+            self.record_backoff(pid, scope, until);
         }
         Some(until)
     }
 
-    /// Record an explicit backoff deadline (for example from `SourceError::RateLimited`).
-    pub fn record_backoff(
-        &self,
-        provider_id: &str,
-        scope_key: Option<&str>,
-        retry_until: OffsetDateTime,
-    ) {
+    pub fn record_backoff(&self, pid: &str, scope: Option<&str>, retry_until: OffsetDateTime) {
         let Ok(mut guard) = self.backoff.lock() else {
             return;
         };
-        let key = (
-            provider_id.to_owned(),
-            scope_key.unwrap_or_default().to_owned(),
-        );
-        match guard.get(&key).copied() {
-            Some(existing) if existing >= retry_until => {}
-            _ => {
-                guard.insert(key, retry_until);
-            }
-        }
+        let key = (pid.to_owned(), scope.unwrap_or_default().to_owned());
+        guard
+            .entry(key)
+            .and_modify(|e| *e = (*e).max(retry_until))
+            .or_insert(retry_until);
     }
 
     fn blocked_until(
         &self,
-        provider_id: &str,
-        scope_key: Option<&str>,
+        pid: &str,
+        scope: Option<&str>,
         now: OffsetDateTime,
     ) -> Option<OffsetDateTime> {
         let mut guard = self.backoff.lock().ok()?;
         guard.retain(|_, deadline| *deadline > now);
-        let provider_global = guard.get(&(provider_id.to_owned(), String::new())).copied();
-        let scoped = scope_key
+        let global = guard.get(&(pid.to_owned(), String::new())).copied();
+        let scoped = scope
             .filter(|s| !s.is_empty())
-            .and_then(|s| guard.get(&(provider_id.to_owned(), s.to_owned())).copied());
-        match (provider_global, scoped) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+            .and_then(|s| guard.get(&(pid.to_owned(), s.to_owned())).copied());
+        global.into_iter().chain(scoped).max()
     }
 
-    fn provider_semaphore(&self, provider_id: &str) -> Result<Arc<Semaphore>, EdgeError> {
+    fn provider_semaphore(&self, pid: &str) -> Result<Arc<Semaphore>, EdgeError> {
         let mut guard = self
             .semaphores
             .lock()
             .map_err(|_| EdgeError::Internal("rate-limit semaphore lock poisoned"))?;
-        if let Some(existing) = guard.get(provider_id) {
-            return Ok(Arc::clone(existing));
+        let limit = self.concurrency_limit(pid);
+        let sem = guard
+            .entry(pid.to_owned())
+            .or_insert_with(|| Arc::new(Semaphore::new(limit)));
+        Ok(Arc::clone(sem))
+    }
+}
+
+fn task_holds_permit(scheduler_id: u64, provider_id: &str) -> bool {
+    HELD_PERMITS
+        .try_with(|h| {
+            h.iter()
+                .any(|(id, p)| *id == scheduler_id && p == provider_id)
+        })
+        .unwrap_or(false)
+}
+
+async fn acquire_with_backoff(
+    sched: &RateLimitScheduler,
+    sem: &Arc<Semaphore>,
+    pid: &str,
+    scope: Option<&str>,
+) -> Result<RateLimitPermit, EdgeError> {
+    loop {
+        sched.wait_backoff(pid, scope).await;
+        let permit = Arc::clone(sem)
+            .acquire_owned()
+            .await
+            .map_err(|_| EdgeError::Internal("rate-limit semaphore closed"))?;
+        if sched.next_backoff_sleep(pid, scope).is_none() {
+            return Ok(RateLimitPermit {
+                _permit: Some(permit),
+            });
         }
-        let limit = self.concurrency_limit(provider_id);
-        let sem = Arc::new(Semaphore::new(limit));
-        guard.insert(provider_id.to_owned(), Arc::clone(&sem));
-        Ok(sem)
+        drop(permit);
     }
 }

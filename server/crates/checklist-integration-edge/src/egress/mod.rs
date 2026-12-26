@@ -7,7 +7,7 @@ mod streaming;
 mod transport;
 
 #[cfg(test)]
-mod test_fixtures;
+pub(crate) mod test_fixtures;
 #[cfg(test)]
 mod tests;
 
@@ -34,21 +34,15 @@ pub use redirect::MAX_REDIRECT_HOPS;
 pub use resolver::{DnsLookup, DnsLookupFuture, SystemDnsLookup};
 pub(crate) use streaming::read_bounded_bytes;
 
-/// Hard outbound TCP connect timeout (10 s, §8.2).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Hard per-request read timeout (30 s, §8.2).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Construction parameters for `EgressHttpClient` including dual CA roots and pinned Gitea target.
+/// Construction parameters for `EgressHttpClient` (dual CA roots and pinned Gitea target).
 #[derive(Default)]
 pub struct EgressConfig {
-    /// Explicit public root CA PEM bundle for public internet providers (overrides platform roots).
     pub public_ca_pem: Option<Vec<u8>>,
-    /// Fleet private CA PEM bundle trusted ONLY for the pinned Fleet Gitea target.
     pub fleet_ca_pem: Option<Vec<u8>>,
-    /// Optional operator-pinned Fleet Gitea target (sole private-IP exception for `gitea`).
     pub pinned_gitea: Option<PinnedGiteaTarget>,
-    /// Optional custom DNS lookup (defaults to `SystemDnsLookup`).
     pub dns_lookup: Option<Arc<dyn DnsLookup>>,
 }
 
@@ -66,7 +60,6 @@ pub struct EgressRequest {
 }
 
 impl EgressRequest {
-    /// Construct a bounded HTTPS GET request with the default 8 MiB API JSON cap.
     pub fn get(url: impl Into<String>, correlation_id: impl Into<String>) -> Self {
         Self {
             method: Method::GET,
@@ -81,7 +74,6 @@ impl EgressRequest {
     }
 }
 
-/// Bounded HTTP response returned by `EgressHttpClient::execute`.
 #[derive(Clone, Debug)]
 pub struct EgressResponse {
     pub status: u16,
@@ -99,20 +91,8 @@ pub struct EgressHttpClient {
 }
 
 impl EgressHttpClient {
-    /// Build a hardened `EgressHttpClient` with dual CA trust split and post-DNS SSRF protection.
     pub fn new(config: EgressConfig) -> Result<Self, EgressError> {
-        let dns: Arc<dyn DnsLookup> = config
-            .dns_lookup
-            .unwrap_or_else(|| Arc::new(SystemDnsLookup));
-        Self::finish_build(
-            resolver::PublicSsrfResolver::new(Arc::clone(&dns)),
-            dns,
-            (
-                config.public_ca_pem.as_deref(),
-                config.fleet_ca_pem.as_deref(),
-            ),
-            config.pinned_gitea,
-        )
+        Self::build(config, resolver::PublicSsrfResolver::new)
     }
 
     #[cfg(test)]
@@ -120,60 +100,56 @@ impl EgressHttpClient {
         config: EgressConfig,
         remap: Arc<HashMap<String, SocketAddr>>,
     ) -> Result<Self, EgressError> {
-        let dns: Arc<dyn DnsLookup> = config
-            .dns_lookup
-            .unwrap_or_else(|| Arc::new(SystemDnsLookup));
-        Self::finish_build(
-            resolver::PublicSsrfResolver::with_test_dial_remap(Arc::clone(&dns), remap),
-            dns,
-            (
-                config.public_ca_pem.as_deref(),
-                config.fleet_ca_pem.as_deref(),
-            ),
-            config.pinned_gitea,
-        )
+        Self::build(config, |dns| {
+            resolver::PublicSsrfResolver::with_test_dial_remap(dns, remap)
+        })
     }
 
-    fn finish_build(
-        public_resolver: resolver::PublicSsrfResolver,
-        dns: Arc<dyn DnsLookup>,
-        ca_pems: (Option<&[u8]>, Option<&[u8]>),
-        pinned_gitea: Option<PinnedGiteaTarget>,
+    fn build(
+        config: EgressConfig,
+        make_pub: impl FnOnce(Arc<dyn DnsLookup>) -> resolver::PublicSsrfResolver,
     ) -> Result<Self, EgressError> {
-        let public_client = transport::build_client(public_resolver, ca_pems.0)?;
-        let fleet_gitea_client = match &pinned_gitea {
-            Some(pinned) => Some(transport::build_client(
-                resolver::PinnedGiteaResolver::new(pinned.clone(), dns),
-                ca_pems.1,
-            )?),
-            None => None,
-        };
+        let dns = config
+            .dns_lookup
+            .unwrap_or_else(|| Arc::new(SystemDnsLookup));
+        let public_client =
+            transport::build_client(make_pub(Arc::clone(&dns)), config.public_ca_pem.as_deref())?;
+        let fleet_ca = config.fleet_ca_pem.as_deref();
+        let fleet_gitea_client = config
+            .pinned_gitea
+            .as_ref()
+            .map(|p| {
+                transport::build_client(
+                    resolver::PinnedGiteaResolver::new(p.clone(), dns),
+                    fleet_ca,
+                )
+            })
+            .transpose()?;
         Ok(Self {
             public_client,
             fleet_gitea_client,
-            pinned_gitea,
+            pinned_gitea: config.pinned_gitea,
         })
     }
 
     pub async fn execute(
         &self,
         manifest: &IntegrationProviderManifest,
-        request: EgressRequest,
-        rate_limiter: &RateLimitScheduler,
+        req: EgressRequest,
+        rl: &RateLimitScheduler,
     ) -> Result<EgressResponse, EgressError> {
         let started = Instant::now();
-        let _permit = rate_limiter
-            .acquire(&manifest.id, request.scope_key.as_deref())
+        let _permit = rl
+            .acquire(&manifest.id, req.scope_key.as_deref())
             .await
             .map_err(|_| EgressError::TransportFailed)?;
-        let cid = &request.correlation_id;
-        let (response, final_host, redirects_followed) =
-            transport::run_redirect_chain(self, manifest, &request, rate_limiter)
+        let cid = &req.correlation_id;
+        let (resp, final_host, redirects_followed) =
+            transport::run_redirect_chain(self, manifest, &req, rl)
                 .await
                 .inspect_err(|e| transport::log_egress_err(manifest, cid, started, e))?;
-        let status = response.status().as_u16();
-        let headers = response.headers().clone();
-        let body = streaming::read_bounded_body(response, request.max_response_bytes)
+        let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
+        let body = streaming::read_bounded_body(resp, req.max_response_bytes)
             .await
             .inspect_err(|e| transport::log_egress_err(manifest, cid, started, e))?;
         transport::emit_egress_ok(
@@ -197,48 +173,43 @@ impl EgressHttpClient {
     pub async fn stream_attachment(
         &self,
         manifest: &IntegrationProviderManifest,
-        request: EgressRequest,
+        req: EgressRequest,
         filename: &str,
         sink: &mut dyn AttachmentSink,
-        rate_limiter: &RateLimitScheduler,
+        rl: &RateLimitScheduler,
     ) -> Result<DownloadedAttachment, SourceError> {
         let started = Instant::now();
-        let _permit = rate_limiter
-            .acquire(&manifest.id, request.scope_key.as_deref())
+        let _permit = rl
+            .acquire(&manifest.id, req.scope_key.as_deref())
             .await
             .map_err(|_| SourceError::ProviderUnreachable {
                 status: None,
                 message: "egress concurrency limiter unavailable".to_owned(),
             })?;
-        let host_for_err = Url::parse(&request.url)
+        let host = Url::parse(&req.url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| "invalid".to_owned());
-        let (response, _, _) =
-            transport::run_redirect_chain(self, manifest, &request, rate_limiter)
-                .await
-                .map_err(|err| {
-                    transport::log_egress_err(manifest, &request.correlation_id, started, &err);
-                    err.into_attachment_source_error(filename, &host_for_err)
-                })?;
-        let status = response.status();
+        let (resp, _, _) = transport::run_redirect_chain(self, manifest, &req, rl)
+            .await
+            .map_err(|err| {
+                transport::log_egress_err(manifest, &req.correlation_id, started, &err);
+                err.into_attachment_source_error(filename, &host)
+            })?;
+        let status = resp.status();
         transport::check_attachment_status(status, filename)?;
-        let downloaded = streaming::stream_attachment_response(
-            response,
-            filename,
-            request.max_response_bytes,
-            sink,
-        )
-        .await?;
+        let dl =
+            streaming::stream_attachment_response(resp, filename, req.max_response_bytes, sink)
+                .await?;
         transport::emit_egress_ok(
             EdgeOperationLabel::DownloadAttachment,
             &manifest.id,
             status.as_u16(),
             started,
-            downloaded.bytes_written,
-            &request.correlation_id,
+            dl.bytes_written,
+            &req.correlation_id,
         );
-        Ok(downloaded)
+        Ok(dl)
     }
 
     pub(super) fn pinned_gitea(&self) -> Option<&PinnedGiteaTarget> {

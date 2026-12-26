@@ -27,13 +27,13 @@ use super::{DnsLookup, DnsLookupFuture, EgressConfig, EgressHttpClient};
 use crate::config::PinnedGiteaTarget;
 use crate::error::EgressError;
 
-pub(super) struct TestCa {
+pub(crate) struct TestCa {
     issuer: CertifiedIssuer<'static, KeyPair>,
-    pub(super) ca_pem: Vec<u8>,
+    pub(crate) ca_pem: Vec<u8>,
 }
 
 impl TestCa {
-    pub(super) fn new(cn: &str) -> Self {
+    pub(crate) fn new(cn: &str) -> Self {
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params
@@ -45,7 +45,7 @@ impl TestCa {
         Self { issuer, ca_pem }
     }
 
-    pub(super) async fn server_tls(&self, dns_name: &str) -> RustlsConfig {
+    pub(crate) async fn server_tls(&self, dns_name: &str) -> RustlsConfig {
         let leaf_key = KeyPair::generate().expect("generate leaf key");
         let params = CertificateParams::new(vec![dns_name.to_owned()]).expect("leaf params");
         let cert = params
@@ -60,7 +60,7 @@ impl TestCa {
     }
 }
 
-pub(super) struct StaticDns(pub(super) HashMap<String, Vec<IpAddr>>);
+pub(crate) struct StaticDns(pub(crate) HashMap<String, Vec<IpAddr>>);
 
 impl DnsLookup for StaticDns {
     fn lookup<'a>(&'a self, host: &'a str, _port: u16) -> DnsLookupFuture<'a> {
@@ -115,17 +115,18 @@ fn token_setup_method() -> SetupMethodDescriptor {
     }
 }
 
-pub(super) fn github_manifest() -> IntegrationProviderManifest {
-    let nouns = (
-        DisplayNoun {
-            singular: "issue".into(),
-            plural: "issues".into(),
-        },
-        DisplayNoun {
-            singular: "repository".into(),
-            plural: "repositories".into(),
-        },
-    );
+fn make_noun(singular: &str, plural: &str) -> DisplayNoun {
+    DisplayNoun {
+        singular: singular.to_owned(),
+        plural: plural.to_owned(),
+    }
+}
+
+pub(crate) fn github_manifest() -> IntegrationProviderManifest {
+    let state_labels = NormalizedExternalState::ALL
+        .into_iter()
+        .map(|s| (s, s.default_label().to_owned()))
+        .collect();
     IntegrationProviderManifest {
         id: "github".into(),
         registry_version: REGISTRY_VERSION,
@@ -134,8 +135,8 @@ pub(super) fn github_manifest() -> IntegrationProviderManifest {
         display_name: "GitHub".into(),
         summary: "GitHub issues".into(),
         category: ProviderCategory::CodeHost,
-        item_noun: nouns.0,
-        scope_noun: nouns.1,
+        item_noun: make_noun("issue", "issues"),
+        scope_noun: make_noun("repository", "repositories"),
         scope_placeholder: "owner/repo".into(),
         default_triage_name: "GitHub issues".into(),
         host: ProviderHostConfig {
@@ -159,10 +160,7 @@ pub(super) fn github_manifest() -> IntegrationProviderManifest {
         },
         setup_methods: vec![token_setup_method()],
         actions: vec![],
-        state_labels: NormalizedExternalState::ALL
-            .into_iter()
-            .map(|s| (s, s.default_label().to_owned()))
-            .collect(),
+        state_labels,
         rate_limit_hints: RateLimitHints {
             max_concurrent_requests: 2,
             default_page_size: 25,
@@ -185,7 +183,7 @@ pub(super) fn gitea_manifest() -> IntegrationProviderManifest {
     m
 }
 
-pub(super) async fn spawn_tls(router: Router, tls: RustlsConfig) -> SocketAddr {
+pub(crate) async fn spawn_tls(router: Router, tls: RustlsConfig) -> SocketAddr {
     let std_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     let addr = std_listener.local_addr().expect("local addr");
     tokio::spawn(async move {
@@ -224,7 +222,7 @@ pub(super) fn github_dns_entry() -> (String, Vec<IpAddr>) {
     )
 }
 
-pub(super) fn build_remapped_client(
+pub(crate) fn build_remapped_client(
     ca_pem: &[u8],
     origin_addr: SocketAddr,
     target_addr: SocketAddr,

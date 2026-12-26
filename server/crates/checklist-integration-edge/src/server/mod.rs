@@ -6,19 +6,25 @@ mod dispatch;
 mod handlers;
 mod http_io;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use axum::{
     Router,
     extract::DefaultBodyLimit,
     routing::{get, post},
 };
-use axum_server::Handle;
-use axum_server::tls_rustls::RustlsConfig;
-use checklist_integration_core::{IntegrationProviderManifest, IntegrationProviderRegistry};
+use axum_server::{Handle, tls_rustls::RustlsConfig};
+use checklist_integration_core::{
+    CredentialKind, IntegrationProviderManifest, IntegrationProviderRegistry,
+};
 use reqwest::Client;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -46,7 +52,6 @@ pub use app_flow::{
 
 const MAX_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
-/// Construction parts for `EdgeService`.
 pub struct EdgeServiceParts {
     pub server_id: Uuid,
     pub store_incarnation: Uuid,
@@ -60,7 +65,6 @@ pub struct EdgeServiceParts {
     pub internal_ca_pem: Option<Vec<u8>>,
 }
 
-/// Core runtime state backing the private `checklist-integration-edge` HTTP server.
 pub struct EdgeService {
     pub(crate) server_id: Uuid,
     pub(crate) store_incarnation: Uuid,
@@ -77,56 +81,50 @@ pub struct EdgeService {
 }
 
 impl EdgeService {
-    /// Construct a new `EdgeService` with isolated internal upload client (Fleet CA only).
-    pub fn new(parts: EdgeServiceParts) -> Result<Self, EdgeError> {
+    pub fn new(p: EdgeServiceParts) -> Result<Self, EdgeError> {
         let internal_upload_client =
-            http_io::build_internal_upload_client(parts.internal_ca_pem.as_deref())?;
+            http_io::build_internal_upload_client(p.internal_ca_pem.as_deref())?;
         Ok(Self {
-            server_id: parts.server_id,
-            store_incarnation: parts.store_incarnation,
-            key_ring: parts.key_ring,
-            bridge_secret: parts.bridge_secret,
+            server_id: p.server_id,
+            store_incarnation: p.store_incarnation,
+            key_ring: p.key_ring,
+            bridge_secret: p.bridge_secret,
             handle_store: CredentialHandleStore::new(),
-            registry: parts.registry,
-            egress: parts.egress,
-            rate_limiter: parts.rate_limiter,
-            vault: parts.vault,
-            app_flow_exchangers: parts.app_flow_exchangers,
+            registry: p.registry,
+            egress: p.egress,
+            rate_limiter: p.rate_limiter,
+            vault: p.vault,
+            app_flow_exchangers: p.app_flow_exchangers,
             internal_upload_client,
             ready: AtomicBool::new(true),
         })
     }
 
-    /// True while the edge is ready to serve requests (false while draining).
     pub fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Acquire)
     }
 
-    /// Transition readiness to draining before graceful shutdown.
     pub fn start_draining(&self) {
         self.ready.store(false, Ordering::Release);
     }
 
-    /// Build the exact-route `axum::Router` for the private server<->edge bridge.
     pub fn router(service: Arc<Self>) -> Router {
+        use handlers as h;
         Router::new()
-            .route(ROUTE_HEALTH_LIVE, get(handlers::handle_health_live))
-            .route(ROUTE_HEALTH_READY, get(handlers::handle_health_ready))
-            .route(ROUTE_HEALTH, get(handlers::handle_internal_health))
-            .route(
-                ROUTE_STAGE_CREDENTIAL,
-                post(handlers::handle_stage_credential),
-            )
-            .route(ROUTE_CONSUME_HANDLE, post(handlers::handle_consume_handle))
-            .route(ROUTE_EXECUTE, post(handlers::handle_execute))
-            .fallback(handlers::handle_not_found)
+            .route(ROUTE_HEALTH_LIVE, get(h::handle_health_live))
+            .route(ROUTE_HEALTH_READY, get(h::handle_health_ready))
+            .route(ROUTE_HEALTH, get(h::handle_internal_health))
+            .route(ROUTE_STAGE_CREDENTIAL, post(h::handle_stage_credential))
+            .route(ROUTE_CONSUME_HANDLE, post(h::handle_consume_handle))
+            .route(ROUTE_EXECUTE, post(h::handle_execute))
+            .fallback(h::handle_not_found)
             .layer(DefaultBodyLimit::max(MAX_BODY_LIMIT))
             .with_state(service)
     }
 
     pub fn health(&self) -> EdgeHealthResponse {
         let ready = self.is_ready();
-        let registered_providers = self
+        let providers = self
             .registry
             .manifests()
             .into_iter()
@@ -137,7 +135,7 @@ impl EdgeService {
             server_id: self.server_id,
             store_incarnation: self.store_incarnation,
             active_key_version: self.key_ring.active_version(),
-            registered_providers,
+            registered_providers: providers,
             ready,
         }
     }
@@ -150,23 +148,18 @@ impl EdgeService {
         if req.secret_payload.trim().is_empty() {
             return Err(EdgeError::BadRequest("secret_payload must not be empty"));
         }
-        let binding = HandleBinding {
-            server_id: self.server_id,
-            store_incarnation: self.store_incarnation,
-            caller_principal: req.caller_principal.clone(),
-            provider_id: req.provider_id.clone(),
-        };
-        let (staged, account_display, install_url) =
-            self.prepare_staged_secret(manifest, req).await?;
+        let binding = self.binding(req.caller_principal.clone(), req.provider_id.clone());
+        let (staged, acct, install_url) = self.prepare_staged_secret(manifest, req).await?;
         let host = staged.host.clone();
-        let receipt =
-            self.handle_store
-                .stage(&self.key_ring, binding, staged, OffsetDateTime::now_utc())?;
+        let now = OffsetDateTime::now_utc();
+        let r = self
+            .handle_store
+            .stage(&self.key_ring, binding, staged, now)?;
         Ok(StageCredentialResponse {
-            credential_handle: receipt.handle,
-            expires_at: receipt.expires_at,
+            credential_handle: r.handle,
+            expires_at: r.expires_at,
             host,
-            account_display,
+            account_display: acct,
             install_url,
         })
     }
@@ -178,6 +171,7 @@ impl EdgeService {
     ) -> Result<(StagedSecretInput, Option<String>, Option<String>), EdgeError> {
         match req.method_kind {
             StageMethodKind::Token => {
+                validate_token_stage_kind(manifest, req.credential_kind)?;
                 let host = http_io::resolve_stage_host(manifest, req.host.as_deref())?;
                 let input = StagedSecretInput {
                     credential_kind: req.credential_kind,
@@ -189,7 +183,7 @@ impl EdgeService {
                 Ok((input, None, None))
             }
             StageMethodKind::AppFlowCode => {
-                let exchanger = self
+                let ex = self
                     .app_flow_exchangers
                     .get(&req.provider_id)
                     .ok_or(EdgeError::AppFlowUnsupported)?;
@@ -201,54 +195,67 @@ impl EdgeService {
                     egress: &self.egress,
                     rate_limiter: &self.rate_limiter,
                 };
-                let exchanged = exchanger.exchange(&ctx).await?;
-                let host = http_io::resolve_stage_host(manifest, Some(&exchanged.host))?;
+                let out = ex.exchange(&ctx).await?;
+                let host = http_io::resolve_stage_host(manifest, Some(&out.host))?;
                 let input = StagedSecretInput {
-                    credential_kind: exchanged.credential_kind,
-                    secret: exchanged.secret,
+                    credential_kind: out.credential_kind,
+                    secret: out.secret,
                     host,
-                    account_hint: exchanged.account_display.clone().or(req.account_hint),
-                    expires_at: exchanged.expires_at.or(req.expires_at),
+                    account_hint: out.account_display.clone().or(req.account_hint),
+                    expires_at: out.expires_at.or(req.expires_at),
                 };
-                Ok((input, exchanged.account_display, exchanged.install_url))
+                Ok((input, out.account_display, out.install_url))
             }
         }
     }
 
-    /// Atomically consume a valid single-use handle and return opaque AEAD ciphertext.
     pub fn consume_handle(
         &self,
         req: ConsumeHandleRequest,
     ) -> Result<ConsumeHandleResponse, EdgeError> {
         self.registry.require_enabled(&req.provider_id)?;
-        let binding = HandleBinding {
-            server_id: self.server_id,
-            store_incarnation: self.store_incarnation,
-            caller_principal: req.caller_principal,
-            provider_id: req.provider_id,
-        };
         let input = ConsumeHandleInput {
-            binding,
+            binding: self.binding(req.caller_principal, req.provider_id),
             connection_id: &req.connection_id,
             handle: &req.credential_handle,
         };
-        let consumed =
-            self.handle_store
-                .consume(&self.key_ring, &input, OffsetDateTime::now_utc())?;
+        let c = self
+            .handle_store
+            .consume(&self.key_ring, &input, OffsetDateTime::now_utc())?;
         Ok(ConsumeHandleResponse {
-            credential_ciphertext_b64: encode_ciphertext_b64(&consumed.encrypted.ciphertext),
-            credential_key_version: consumed.encrypted.key_version,
-            credential_kind: consumed.credential_kind,
-            host: consumed.host,
-            account_hint: consumed.account_hint,
-            expires_at: consumed.expires_at,
+            credential_ciphertext_b64: encode_ciphertext_b64(&c.encrypted.ciphertext),
+            credential_key_version: c.encrypted.key_version,
+            credential_kind: c.credential_kind,
+            host: c.host,
+            account_hint: c.account_hint,
+            expires_at: c.expires_at,
         })
     }
 
-    /// Execute a leased provider operation inside the edge.
     pub async fn execute(&self, req: EdgeExecuteRequest) -> Result<EdgeExecuteResponse, EdgeError> {
         dispatch::execute_operation(self, req).await
     }
+
+    fn binding(&self, caller_principal: String, provider_id: String) -> HandleBinding {
+        HandleBinding {
+            server_id: self.server_id,
+            store_incarnation: self.store_incarnation,
+            caller_principal,
+            provider_id,
+        }
+    }
+}
+
+fn validate_token_stage_kind(
+    manifest: &IntegrationProviderManifest,
+    kind: CredentialKind,
+) -> Result<(), EdgeError> {
+    if kind == CredentialKind::VaultReference || !manifest.credential_kinds.contains(&kind) {
+        return Err(EdgeError::BadRequest(
+            "credential kind is not allowed for token staging",
+        ));
+    }
+    Ok(())
 }
 
 /// Load TLS server certificate and mode-0600 private key into an `axum_server::tls_rustls::RustlsConfig`.
@@ -267,8 +274,7 @@ pub async fn serve_edge(
     service: Arc<EdgeService>,
     handle: Handle<SocketAddr>,
 ) -> std::io::Result<()> {
-    let local_addr = listener.local_addr()?;
-    if tls.is_none() && !local_addr.ip().is_loopback() {
+    if tls.is_none() && !listener.local_addr()?.ip().is_loopback() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "non-loopback edge listener requires TLS",

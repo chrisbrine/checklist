@@ -79,13 +79,11 @@ impl IntegrationEdgeClient {
         })
     }
 
-    /// Call `GET /internal/integration-edge/health`.
     pub async fn health(&self) -> Result<EdgeHealthResponse, EdgeClientError> {
         self.send_signed::<(), EdgeHealthResponse>(Method::GET, ROUTE_HEALTH, None)
             .await
     }
 
-    /// Call `POST /internal/integration-edge/stage-credential`.
     pub async fn stage_credential(
         &self,
         req: &StageCredentialRequest,
@@ -94,7 +92,6 @@ impl IntegrationEdgeClient {
             .await
     }
 
-    /// Call `POST /internal/integration-edge/consume-handle`.
     pub async fn consume_handle(
         &self,
         req: &ConsumeHandleRequest,
@@ -103,7 +100,6 @@ impl IntegrationEdgeClient {
             .await
     }
 
-    /// Call `POST /internal/integration-edge/execute`.
     pub async fn execute(
         &self,
         req: &EdgeExecuteRequest,
@@ -112,45 +108,39 @@ impl IntegrationEdgeClient {
             .await
     }
 
-    async fn send_signed<Req, Resp>(
+    async fn send_signed<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         method: Method,
         raw_path: &str,
         body: Option<&Req>,
-    ) -> Result<Resp, EdgeClientError>
-    where
-        Req: Serialize,
-        Resp: DeserializeOwned,
-    {
+    ) -> Result<Resp, EdgeClientError> {
         let payload = match body {
-            Some(value) => serde_json::to_vec(value)
+            Some(v) => serde_json::to_vec(v)
                 .map_err(|_| EdgeClientError::InvalidConfig("failed to serialize request"))?,
             None => Vec::new(),
         };
-        let timestamp = OffsetDateTime::now_utc().unix_timestamp();
-        let signature =
-            self.bridge_secret
-                .sign_request(method.as_str(), raw_path, timestamp, &payload);
+        let ts = OffsetDateTime::now_utc().unix_timestamp();
+        let sig = self
+            .bridge_secret
+            .sign_request(method.as_str(), raw_path, ts, &payload);
         let mut url = self.base_url.clone();
         url.set_path(raw_path);
-        let mut req_builder = self
+        let mut req = self
             .client
             .request(method, url)
-            .header(EDGE_TIMESTAMP_HEADER, timestamp.to_string())
-            .header(EDGE_SIGNATURE_HEADER, signature);
+            .header(EDGE_TIMESTAMP_HEADER, ts.to_string())
+            .header(EDGE_SIGNATURE_HEADER, sig);
         if body.is_some() {
-            req_builder = req_builder
-                .header(CONTENT_TYPE, "application/json")
-                .body(payload);
+            req = req.header(CONTENT_TYPE, "application/json").body(payload);
         }
-        let response = req_builder
+        let resp = req
             .send()
             .await
             .map_err(|_| EdgeClientError::TransportUnavailable)?;
-        let status = response.status();
-        let bytes = read_bounded_bytes(response, MAX_BRIDGE_RESPONSE_BYTES)
+        let status = resp.status();
+        let bytes = read_bounded_bytes(resp, MAX_BRIDGE_RESPONSE_BYTES)
             .await
-            .map_err(|err| match err {
+            .map_err(|e| match e {
                 EgressError::ResponseTooLarge { .. } => EdgeClientError::ResponseTooLarge,
                 _ => EdgeClientError::TransportUnavailable,
             })?;
@@ -205,22 +195,22 @@ pub(crate) fn base_http_client_builder(connect_timeout: Duration) -> ClientBuild
 }
 
 fn parse_edge_refusal(status: u16, bytes: &[u8]) -> EdgeClientError {
-    match serde_json::from_slice::<EdgeErrorEnvelope>(bytes) {
-        Ok(env) => EdgeClientError::EdgeRefused {
-            status,
-            code: env.error.code,
-            reason_code: env.error.reason_code,
-            missing_permissions: env.error.missing_permissions,
-            retry_after_at: env.error.retry_after_at,
-            message: env.error.message,
-        },
-        Err(_) => EdgeClientError::EdgeRefused {
-            status,
+    let err = serde_json::from_slice::<EdgeErrorEnvelope>(bytes)
+        .map(|env| env.error)
+        .unwrap_or_else(|_| crate::protocol::EdgeErrorBody {
             code: "EDGE_REFUSED".to_owned(),
             reason_code: None,
             missing_permissions: Vec::new(),
             retry_after_at: None,
             message: "integration edge refused request".to_owned(),
-        },
+            correlation_id: String::new(),
+        });
+    EdgeClientError::EdgeRefused {
+        status,
+        code: err.code,
+        reason_code: err.reason_code,
+        missing_permissions: err.missing_permissions,
+        retry_after_at: err.retry_after_at,
+        message: err.message,
     }
 }

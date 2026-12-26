@@ -117,11 +117,11 @@ fn validate_url_syntax(url: &Url) -> Result<(&str, u16), EgressError> {
     if url.scheme() != "https" {
         return Err(EgressError::NonHttpsScheme);
     }
-    let has_bad_chars = url
+    let bad = url
         .as_str()
         .chars()
         .any(|c| c.is_control() || c.is_whitespace());
-    if !url.username().is_empty() || url.password().is_some() || has_bad_chars {
+    if !url.username().is_empty() || url.password().is_some() || bad {
         return Err(EgressError::InvalidUrl);
     }
     let raw_host = url.host_str().ok_or(EgressError::InvalidUrl)?;
@@ -133,8 +133,7 @@ fn validate_url_syntax(url: &Url) -> Result<(&str, u16), EgressError> {
 }
 
 fn reject_ip_literal(raw_host: &str) -> Result<(), EgressError> {
-    let unbracketed = raw_host.trim_matches(['[', ']']);
-    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+    if let Ok(ip) = raw_host.trim_matches(['[', ']']).parse::<IpAddr>() {
         return Err(if is_disallowed_ip(ip) {
             EgressError::SsrfBlocked
         } else {
@@ -149,20 +148,18 @@ fn validate_provider_host(
     port: u16,
     manifest: &IntegrationProviderManifest,
     configured_host: Option<&str>,
-    pinned_gitea: Option<&PinnedGiteaTarget>,
+    pinned: Option<&PinnedGiteaTarget>,
 ) -> Result<(), EgressError> {
-    let effective_configured = configured_host.or_else(|| {
+    let eff = configured_host.or_else(|| {
         (manifest.id == "gitea")
-            .then(|| pinned_gitea.map(|p| p.host.as_str()))
+            .then(|| pinned.map(|p| p.host.as_str()))
             .flatten()
     });
-    if !manifest.host_allowed(host, effective_configured) {
+    if !manifest.host_allowed(host, eff) {
         return Err(EgressError::HostDisallowed);
     }
     if manifest.id == "gitea"
-        && let Some(pinned) = pinned_gitea
-        && host.eq_ignore_ascii_case(&pinned.host)
-        && port != pinned.port
+        && pinned.is_some_and(|p| host.eq_ignore_ascii_case(&p.host) && port != p.port)
     {
         return Err(EgressError::HostDisallowed);
     }

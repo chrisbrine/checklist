@@ -39,6 +39,18 @@ pub enum StageMethodKind {
     AppFlowCode,
 }
 
+macro_rules! redacted_debug {
+    ($($ty:ty => $label:literal),+ $(,)?) => {
+        $(
+            impl fmt::Debug for $ty {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str($label)
+                }
+            }
+        )+
+    };
+}
+
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageCredentialRequest {
@@ -56,12 +68,6 @@ pub struct StageCredentialRequest {
     pub expires_at: Option<OffsetDateTime>,
 }
 
-impl fmt::Debug for StageCredentialRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("StageCredentialRequest([REDACTED])")
-    }
-}
-
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageCredentialResponse {
     pub credential_handle: String,
@@ -74,12 +80,6 @@ pub struct StageCredentialResponse {
     pub install_url: Option<String>,
 }
 
-impl fmt::Debug for StageCredentialResponse {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("StageCredentialResponse([REDACTED])")
-    }
-}
-
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConsumeHandleRequest {
@@ -90,22 +90,22 @@ pub struct ConsumeHandleRequest {
     pub credential_handle: String,
 }
 
-impl fmt::Debug for ConsumeHandleRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ConsumeHandleRequest([REDACTED])")
-    }
-}
+redacted_debug!(
+    StageCredentialRequest => "StageCredentialRequest([REDACTED])",
+    StageCredentialResponse => "StageCredentialResponse([REDACTED])",
+    ConsumeHandleRequest => "ConsumeHandleRequest([REDACTED])",
+);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConsumeHandleResponse {
     pub credential_ciphertext_b64: String,
     pub credential_key_version: i16,
     pub credential_kind: CredentialKind,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_rfc3339")]
+    pub expires_at: Option<OffsetDateTime>,
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_hint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_rfc3339")]
-    pub expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]

@@ -53,16 +53,18 @@ pub(super) struct PostRouteSpec<'a> {
     pub(super) body: &'a Bytes,
 }
 
-pub(super) async fn handle_authenticated_post<Req, Resp, MetaFn, ExecFn, Fut>(
+pub(super) trait BridgePostRequest: DeserializeOwned {
+    fn audit_fields(&self) -> (EdgeOperationLabel, &str, &str);
+}
+
+pub(super) async fn handle_authenticated_post<Req, Resp, ExecFn, Fut>(
     service: &EdgeService,
     spec: PostRouteSpec<'_>,
-    extract_meta: MetaFn,
     execute: ExecFn,
 ) -> Response
 where
-    Req: DeserializeOwned,
+    Req: BridgePostRequest,
     Resp: Serialize,
-    MetaFn: FnOnce(&Req) -> (EdgeOperationLabel, String, String),
     ExecFn: FnOnce(Req) -> Fut,
     Fut: Future<Output = Result<Resp, EdgeError>>,
 {
@@ -71,19 +73,16 @@ where
         Ok(req) => req,
         Err(err) => return audit_error_response(unparsed_meta(spec.route, started), err),
     };
-    let (op, provider_id, correlation_id) = extract_meta(&req);
+    let (op, pid, cid) = req.audit_fields();
+    let (pid, cid) = (pid.to_owned(), cid.to_owned());
     let meta = AuditMeta {
         route: spec.route,
         op,
-        provider_id: &provider_id,
-        correlation_id: &correlation_id,
+        provider_id: &pid,
+        correlation_id: &cid,
         started,
     };
-    finish_result(meta, execute(req).await)
-}
-
-fn finish_result<T: Serialize>(meta: AuditMeta<'_>, result: Result<T, EdgeError>) -> Response {
-    match result {
+    match execute(req).await {
         Ok(reply) => {
             let (resp, bytes) = serialize_json_response(StatusCode::OK, &reply, None);
             emit_audit(meta, 200, bytes, "ok");
@@ -94,20 +93,14 @@ fn finish_result<T: Serialize>(meta: AuditMeta<'_>, result: Result<T, EdgeError>
 }
 
 fn authenticate_and_decode<T: DeserializeOwned>(
-    service: &EdgeService,
+    svc: &EdgeService,
     spec: &PostRouteSpec<'_>,
 ) -> Result<T, EdgeError> {
     if spec.body.len() > MAX_BRIDGE_REQUEST_BYTES {
         return Err(EdgeError::BadRequest("bridge request exceeds size limit"));
     }
-    verify_exact_bridge_request(
-        service,
-        &Method::POST,
-        spec.raw_path,
-        spec.expected_path,
-        spec.headers,
-        spec.body,
-    )?;
+    let (m, raw, exp) = (&Method::POST, spec.raw_path, spec.expected_path);
+    verify_exact_bridge_request(svc, m, raw, exp, spec.headers, spec.body)?;
     serde_json::from_slice::<JsonSyntax>(spec.body)
         .map_err(|_| EdgeError::BadRequest("malformed or forbidden JSON syntax"))?;
     serde_json::from_slice::<T>(spec.body)
@@ -115,29 +108,25 @@ fn authenticate_and_decode<T: DeserializeOwned>(
 }
 
 pub(super) fn verify_exact_bridge_request(
-    service: &EdgeService,
+    svc: &EdgeService,
     method: &Method,
     raw_path: &str,
     expected_path: &str,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<(), EdgeError> {
-    if raw_path != expected_path || raw_path.contains('%') {
+    if raw_path != expected_path || raw_path.contains('%') || raw_path.contains('?') {
         return Err(EdgeError::BadRequest("non-canonical request path"));
     }
+    let hdr = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
     let parts = SignedRequestParts {
         method: method.as_str(),
         raw_path,
-        timestamp_header: headers
-            .get(EDGE_TIMESTAMP_HEADER)
-            .and_then(|v| v.to_str().ok()),
-        signature_header: headers
-            .get(EDGE_SIGNATURE_HEADER)
-            .and_then(|v| v.to_str().ok()),
+        timestamp_header: hdr(EDGE_TIMESTAMP_HEADER),
+        signature_header: hdr(EDGE_SIGNATURE_HEADER),
         body,
     };
-    service
-        .bridge_secret
+    svc.bridge_secret
         .verify_request(&parts, OffsetDateTime::now_utc())
 }
 
@@ -148,6 +137,7 @@ pub(super) fn audit_error_response(meta: AuditMeta<'_>, err: EdgeError) -> Respo
         let diff = (ts - OffsetDateTime::now_utc()).whole_seconds();
         (diff > 0).then_some(diff as u64)
     });
+    let cid = crate::logging::sanitize_correlation_id(meta.correlation_id).to_owned();
     let envelope = EdgeErrorEnvelope {
         error: EdgeErrorBody {
             code: info.wire_code.to_owned(),
@@ -155,7 +145,7 @@ pub(super) fn audit_error_response(meta: AuditMeta<'_>, err: EdgeError) -> Respo
             missing_permissions: err.missing_permissions(),
             retry_after_at: err.retry_after_at(),
             message: info.message.to_owned(),
-            correlation_id: crate::logging::sanitize_correlation_id(meta.correlation_id).to_owned(),
+            correlation_id: cid,
         },
     };
     let (resp, bytes) = serialize_json_response(status, &envelope, retry_after_secs);
@@ -184,16 +174,16 @@ pub(super) fn serialize_json_response<T: Serialize>(
     let encoded = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
     let len = encoded.len() as u64;
     let mut response = (status, Body::from(encoded)).into_response();
-    let headers = response.headers_mut();
-    headers.insert(
+    let h = response.headers_mut();
+    h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Some(secs) = retry_after_secs
         && let Ok(val) = HeaderValue::from_str(&secs.to_string())
     {
-        headers.insert(header::RETRY_AFTER, val);
+        h.insert(header::RETRY_AFTER, val);
     }
     (response, len)
 }
@@ -217,14 +207,13 @@ pub(super) fn resolve_stage_host(
 }
 
 pub(super) fn build_internal_upload_client(ca_pem: Option<&[u8]>) -> Result<Client, EdgeError> {
-    let mut builder =
+    let mut b =
         base_http_client_builder(INTERNAL_UPLOAD_CONNECT_TIMEOUT).timeout(INTERNAL_UPLOAD_TIMEOUT);
     if let Some(pem) = ca_pem {
         let certs = parse_ca_pem_bundle(pem)
             .map_err(|()| EdgeError::Internal("invalid internal CA bundle"))?;
-        builder = builder.tls_certs_only(certs);
+        b = b.tls_certs_only(certs);
     }
-    builder
-        .build()
+    b.build()
         .map_err(|_| EdgeError::Internal("failed to build internal upload client"))
 }
