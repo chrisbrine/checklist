@@ -189,7 +189,7 @@ export function serve(state) {
     const body = method === "POST" ? Buffer.concat(parts).toString() : null;
     if (url === "/host") return state.hear?.(JSON.parse(body)), response.writeHead(204).end();
     if (!url.startsWith("/v1/web/")) state.reads.push(url);
-    return state.held ? state.held.push(() => reply(asked, response, state, body)) : reply(asked, response, state, body);
+    return state.held ? state.held.push(Object.assign(() => reply(asked, response, state, body), {url})) : reply(asked, response, state, body);
   });
   return new Promise(done => { server.listen(0, "127.0.0.1", () => done(server)); });
 }
@@ -238,7 +238,17 @@ export class Bench extends FrameBench {
       "Emulation.setEmulatedMedia": {features: [{name: "prefers-color-scheme", value: isDark ? "dark" : "light"}]}, "Page.navigate": {url: this.address(all)}};
     for (const [name, values] of Object.entries(steps)) await tab.send(name, values);
     await tab.until("the page", () => window.isReady);
+    await this.#requestIsRead();
   }
+
+  /** A press on a row also waits for its request, unless the test holds the reads. */
+  async press(key) {
+    await super.press(key);
+    if (key.startsWith("request:[") && !this.state.held) await this.#requestIsRead();
+  }
+
+  /** The page opens a single request by itself, and that is one more read. */
+  #requestIsRead() { return this.tab.until("the open request", ({pane} = window.page) => !pane.row || Boolean(pane.detail || pane.error || pane.isGone)); }
 
   async write(key, text) {
     await this.tab.until(`the field ${key}`, wanted => {

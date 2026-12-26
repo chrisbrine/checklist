@@ -21,6 +21,7 @@ test("one choice takes two presses, and the page goes on to the next request", {
   assert.deepEqual([sent().method, sent().args], ["human_request_answer", {request_id: "req-day", expected_revision: 907, form_revision: 731, form_identity: digest(JSON.stringify(state.requests[0].fields)), response: "answered", answers: [{question_id: "day", option_ids: ["opt-day-1"]}]}]);
   assert.deepEqual([await bench.text(".ask-receipt"), await bench.focused()], [["Answered · Which release date?"], "detail-heading"]);
   assert.match((await tab.run(() => window.said)).join("\n"), /Answered · Which release date\?\. Next: Approve the new start page/);
+  await only("the new count", () => document.querySelector(".ask-segments button").innerText.replace(/\s+/g, " ").trim() === "Requests 2");
   assert.deepEqual([await bench.text(".ask-segments button"), state.commands.length], [["Requests 2", "Your tickets 3"], 1]);
 });
 
@@ -183,7 +184,7 @@ test("a refusal keeps every word and says what is wrong, and a busy form sends o
   await tab.run(() => { const send = document.querySelector("[data-key='action:answer']"); send.click(); send.click(); });
   await only("Sending", () => document.querySelector("[data-key='action:answer']").innerText === "Sending…");
   assert.equal(await tab.run(() => document.querySelector("[data-key='note']").readOnly), true);
-  const waiting = state.held.length;
+  const waiting = state.held.filter(({url}) => url.startsWith("/v1/commands/")).length;
   state.held.forEach(answerNow => answerNow());
   state.held = null;
   await only("the receipt", () => /Answered/.test(document.querySelector(".ask-receipt")?.innerText));
