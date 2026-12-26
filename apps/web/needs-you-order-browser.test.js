@@ -84,6 +84,16 @@ for (const [name, narrow] of [["a search without a match", () => bench.write("se
   });
 }
 
+test("an alert that opens a request from another list says nothing about the row that had the focus", {skip}, async () => {
+  await openApp(states3(2));
+  await bench.press("status:answered");
+  await until("the answered ones", () => document.querySelector(".ask-row")?.dataset.key.includes("answered"));
+  await tab.run(() => { document.querySelector(".ask-row").focus(); window.said.length = 0; });
+  await select({project_id: "alpha", request_id: "req-answered0"});
+  await until("the open ones", () => document.querySelector(".ask-row")?.dataset.key.includes("open"));
+  assert.deepEqual([await bench.focused(), await opened(), await tab.run(() => window.said)], ["detail-heading", 'request:["alpha","req-answered0"]', []]);
+});
+
 test("a search that is still being typed does not come after the alert", {skip}, async () => {
   await openApp(states.form.given());
   await tab.run(() => { window.page.search("lantern"); void window.__checklistPage.select({project_id: "alpha", request_id: "req-server"}); });
@@ -102,6 +112,43 @@ test("the app can lead to a row without opening it, wherever that row is", {skip
   assert.deepEqual([await bench.focused(), await isInView(), await opened(), await tab.run(() => document.querySelector("#detail").checkVisibility()), await tab.run(() => document.querySelector("[data-key='search']").value)], [far, true, null, false, ""]);
   await select({project_id: "alpha", request_id: "req-gone", opens: false});
   assert.deepEqual([await bench.focused(), await opened()], ["main-heading", null], "nothing else takes the place of a request that is not there");
+});
+
+/** The requests of a list: `count` in each state, the open ones first. */
+const states3 = count => ({requests: ["open", "snoozed", "answered"].flatMap((status, part) => Array.from({length: count}, (_, at) => request(`${status}${at}`, `The ${status} one ${at}`, [field("t", "What?", "text")], {summary: {status, created_at: minutesAgo(part * count + at + 1)}})))});
+
+for (const [shown, state3, wanted] of [["answered", "answered", "Answered"], ["snoozed", "snoozed", "Snoozed"], ["all", "answered", "All"], ["all", "snoozed", "All"], ["all", "open", "All"], ["open", "answered", "All"], ["open", "snoozed", "All"], ["snoozed", "open", "Open"], ["answered", "snoozed", "All"]]) {
+  test(`the app leads to an ${state3} row from the list “${shown}”, and that list or a wider one is shown`, {skip}, async () => {
+    const desk = await openApp(states3(3)), key = `request:["alpha","req-${state3}1"]`, pressed = async () => (await bench.text(".pill[aria-pressed='true']")).map(text => text.replace(/ \d+$/, ""));
+    if (shown !== "open") await bench.press(`status:${shown}`);
+    await until("the list", (wantedStatus, count) => window.page.list.isRead && window.page.filter.status === wantedStatus && document.querySelectorAll(".ask-row").length === count, shown, shown === "all" ? 9 : 3);
+    await select({project_id: "alpha", request_id: `req-${state3}1`, opens: false});
+    assert.deepEqual([await bench.focused(), await opened(), await pressed()], [key, null, [wanted]]);
+    assert.deepEqual([await tab.run(() => document.querySelector("#detail").checkVisibility()), desk.kinds("request_selection").length], [false, 0], "nothing is opened, in the page or in the app");
+  });
+}
+
+test("the way to an answered row sets a search and a project aside, reads as far as the row, and shows it", {skip}, async () => {
+  await openApp(states3(60));
+  await bench.press("status:all");
+  await bench.write("search", "the open one 1");
+  await until("the matches", () => document.querySelectorAll(".ask-row").length === 11);
+  await select({project_id: "alpha", request_id: "req-answered55", opens: false});
+  const isInView = await tab.run(() => { const list = document.querySelector(".ask-list").getBoundingClientRect(), row = document.activeElement.getBoundingClientRect(); return row.top >= list.top - 1 && row.bottom <= list.bottom + 1; });
+  assert.deepEqual([await bench.focused(), isInView, await tab.run(() => [window.page.filter, window.page.typed])], ['request:["alpha","req-answered55"]', true, [{status: "all", project: "", text: ""}, ""]]);
+});
+
+test("a row whose state cannot be read for now is looked for among all, and a canceled request stands in no list", {skip}, async () => {
+  const given = states3(2);
+  given.requests.push(request("off", "The canceled one", [field("t", "What?", "text")], {summary: {status: "canceled"}}));
+  await openApp(given);
+  state.refuse = path => (path.includes("/requests/") ? 503 : null);
+  await select({project_id: "alpha", request_id: "req-answered1", opens: false});
+  assert.deepEqual([await bench.focused(), await bench.text(".pill[aria-pressed='true']")], ['request:["alpha","req-answered1"]', ["All"]]);
+  state.refuse = () => null;
+  await select({project_id: "alpha", request_id: "req-off", opens: false});
+  await until("the open ones", () => window.page.filter.status === "open" && document.querySelectorAll(".ask-row").length === 2);
+  assert.deepEqual([await bench.focused(), await opened()], ["main-heading", null]);
 });
 
 test("a slow way to a row does not take the focus from somebody who went on", {skip}, async () => {
@@ -196,9 +243,12 @@ test("a list of files that comes late changes nothing, and the next presentation
   assert.deepEqual([await bench.text(".ask-files .ask-file-name"), desk.kinds("remove_file").at(-1).files_seen], [["current.txt"], "8"]);
   await list(8, "checked.txt");
   assert.deepEqual(await bench.text(".ask-files .ask-file-name"), ["checked.txt"], "the state of a file can change within a version");
-  desk.files = {doc: {seen: 1, items: [{name: "fresh.txt", size: "75", state: "added"}]}};
+  desk.files = {};
   state.requests[0].summary.revision = "908";
   await bench.live();
+  await until("the next presentation", () => window.page.pane.draft.presentation === "p2");
+  assert.deepEqual([await bench.text(".ask-files"), await tab.run(() => document.querySelector("[data-key^='field:doc:remove_file']"))], [[], null], "a file of the presentation before is not offered any more");
+  await list(1, "fresh.txt");
   await until("the fresh list", () => /fresh\.txt/.test(document.querySelector(".ask-files")?.innerText));
   await bench.press("field:doc:remove_file:0");
   const {presentation, files_seen: seen} = desk.kinds("remove_file").at(-1);

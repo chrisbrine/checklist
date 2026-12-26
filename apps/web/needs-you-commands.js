@@ -65,12 +65,13 @@ export class PageCommands {
   }
 
   async #run(key, action, left, send) {
-    const {pane} = this, {row, page, app, key: request} = pane, {title} = pane.summary;
+    const {pane} = this, {row: {project_id, id}, page, app, key: request} = pane, told = page.receipt.expect({row: {project_id, id}, action, title: pane.summary.title, missing: left});
     const receipt = await send(() => { if (pane.key === request) pane.draw(); }), form = this.writes.forms.get(key);
+    page.receipt.settle(told);
     if (!form) return; // The access ended, and with it this page.
     if (receipt) {
       this.isAsking = false;
-      return page.recorded({row, action, title, missing: left}, receipt.result);
+      return page.recorded(told, receipt.result);
     }
     app.notify(form.message);
     if (!form.retry) await page.load("passive").catch(() => {}); // A definite refusal often means that the request changed.

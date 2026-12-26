@@ -113,9 +113,13 @@ test("a list of files that comes late changes nothing, for each question alone, 
   tell("a", "one", "10", "ten");
   tell("a", "one", "9", "nine");
   assert.deepEqual(names()[0], [10, "ten"], "versions are numbers, not words");
+  draft.present("a");
+  assert.deepEqual(names()[0], [10, "ten"], "the same presentation keeps its files");
   draft.present("b");
+  assert.deepEqual(names(), [[0], [0]], "a new one has none until the app tells them");
   tell("a", "one", "11", "of the old presentation");
-  assert.deepEqual(names()[0], [10, "ten"]);
+  draft.take({presentation: "b", files: {}});
+  assert.deepEqual(names(), [[0], [0]]);
   tell("b", "one", "1", "begun anew");
   tell("b", "one", "0", "late again");
   assert.deepEqual(names()[0], [1, "begun anew"]);

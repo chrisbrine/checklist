@@ -162,6 +162,86 @@ test("a refused request leaves the page at once, although the lists are still be
   bench.release("", true);
 });
 
+/** Sends an answer, and holds its reply. */
+async function holdAnswer(given, row, choice, action) {
+  await bench.open(given);
+  await bench.press(row);
+  await bench.press(choice);
+  state.held = [];
+  await bench.press(action);
+  await bench.holds(1);
+}
+/** What the page says beside the list: the request, the receipt, and the last words for a screen reader. */
+const said = () => tab.run(() => ["#detail", "#announcer", ".ask-receipt"].map(part => document.querySelector(part)?.innerHTML ?? "").join());
+
+for (const [name, given, row, choice, action, receipt, words] of [
+  ["a part", states.form.given, server, "field:region:opt-region-0", "action:partial", "Part sent", /Size|Who may log in|Backup window|Set up the test server/],
+  ["a whole answer", states.choice.given, day, "field:day:opt-day-1", "action:answer", "Answer recorded", /Which release date|Friday 8 January|Approve the new/],
+]) {
+  test(`the reply to ${name} that comes after its request was refused names nothing of it`, {skip}, async () => {
+    await holdAnswer(given(), row, choice, action);
+    await tab.run(() => { void window.live(); });
+    await bench.holds(4);
+    state.refuse = path => (path.includes("/requests/") ? 403 : null);
+    bench.release("/requests/");
+    await until("the refusal", () => window.page.pane.ended === "denied");
+    bench.release("/v1/commands/");
+    await until("the receipt", () => document.querySelector(".ask-receipt"));
+    assert.deepEqual([await bench.text(".ask-receipt"), await heading(), state.held.length >= 2, state.commands.length], [[receipt], "Request", true, 1], "the lists are still on their way");
+    assert.doesNotMatch(await said(), words);
+    bench.release("", true);
+    await bench.live();
+    assert.doesNotMatch(await said(), words);
+    assert.deepEqual(await tab.run(() => window.said.filter(Boolean)), [receipt], "it was said once, and in these words");
+  });
+}
+
+test("the reply names nothing either when another request of the project was refused, or the whole list", {skip}, async () => {
+  const none = "Answered · a request that you can no longer see";
+  await holdAnswer(states.choice.given(), day, "field:day:opt-day-1", "action:answer");
+  state.refuse = path => (path.includes("/requests/") ? 403 : null);
+  await bench.press('request:["alpha","req-page"]');
+  await bench.holds(2);
+  bench.release("/requests/");
+  await until("the refusal", () => window.page.pane.ended === "denied");
+  bench.release("", true);
+  await until("the receipt", () => document.querySelector(".ask-receipt"));
+  assert.deepEqual(await bench.text(".ask-receipt"), [none]);
+  assert.doesNotMatch(await said(), /Which release date/);
+  await holdAnswer(states.choice.given(), day, "field:day:opt-day-1", "action:answer");
+  await tab.run(() => { window.page.close(); void window.live(); });
+  await bench.holds(3);
+  state.refuse = path => (path.startsWith("/v1/workspace") ? 403 : null);
+  bench.release("/v1/workspace");
+  await until("an empty list", () => !document.querySelector(".ask-row"));
+  bench.release("", true);
+  await until("the receipt", () => document.querySelector(".ask-receipt"));
+  assert.deepEqual([await bench.text(".ask-receipt"), (await everything()).includes("Which release date")], [[none], false]);
+});
+
+test("a refused request keeps the exact Retry and Discard of its answer, and the receipt names nothing", {skip}, async () => {
+  await loseAnswer();
+  state.refuse = path => (path.includes("/requests/") ? 403 : null);
+  await bench.live();
+  assert.match((await bench.text("#detail-body"))[0], /^Your access does not include this request\. Previous answer was not confirmed\..*Retry exact request Discard/);
+  await bench.press("request:alpha:req-day:answer:retry");
+  await until("the receipt", () => document.querySelector(".ask-receipt"));
+  const [first, second] = state.commands;
+  assert.deepEqual([second.id, second.args, second.isRepeat, await bench.text(".ask-receipt")], [first.id, first.args, true, ["Answer recorded"]]);
+  assert.doesNotMatch(await said(), /Which release date/);
+});
+
+test("a reply that comes after the owner left the page draws nothing over the next one", {skip}, async () => {
+  await holdAnswer(states.choice.given(), day, "field:day:opt-day-1", "action:answer");
+  await tab.run(() => { window.page.clear(); document.querySelector("#toolbar").textContent = "The next page"; document.querySelector("#detail-body").textContent = "Its ticket"; });
+  const before = state.reads.length;
+  bench.release("", true);
+  await until("the words", () => window.said.some(text => /^Answered/.test(text)));
+  await tab.run(() => new Promise(done => setTimeout(done, 100)));
+  assert.deepEqual(await tab.run(() => ["#toolbar", "#detail-body", "#list"].map(part => document.querySelector(part).textContent)), ["The next page", "Its ticket", ""]);
+  assert.equal(state.reads.length, before);
+});
+
 test("a refusal takes the title out of the receipt and out of the words for a screen reader", {skip}, async () => {
   await bench.open(states.choice.given());
   await bench.press("status:all");

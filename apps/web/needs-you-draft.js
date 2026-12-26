@@ -142,8 +142,9 @@ export class HostDraft {
     if (isNews) this.onNews(id, state === "unsaved" ? "Not saved" : null);
   }
 
-  /** The app showed the request on its strip. What an earlier presentation did not take is handed over again. */
+  /** The app showed the request on its strip. What an earlier presentation did not take is handed over again. Its files belong to it alone, and the app tells those of this one. */
   present(presentation) {
+    if (presentation !== this.presentation) this.#files.clear();
     this.presentation = presentation;
     for (const field of this.fields) for (const part of [...this.#entry(field.id).lost]) this.#hand(field, this.#entry(field.id), part);
   }
@@ -159,9 +160,9 @@ export class HostDraft {
 
   /** The app counts the versions of a list of files within one presentation. An older list that arrives late changes nothing. */
   #list(id, {seen: told, items}) {
-    const known = this.#files.get(id), seen = numberOf(told);
-    if (known?.presentation === this.presentation && seen < known.seen) return;
-    this.#files.set(id, {seen, presentation: this.presentation, items: (Array.isArray(items) ? items : []).map(file => ({...file, name: plain(file.name)}))});
+    const seen = numberOf(told);
+    if (seen < this.files(id).seen) return;
+    this.#files.set(id, {seen, items: (Array.isArray(items) ? items : []).map(file => ({...file, name: plain(file.name)}))});
   }
 
   /** What the page shows of a field. The app tells its draft after each save, and mostly nothing of it is new. */

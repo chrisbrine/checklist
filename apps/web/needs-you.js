@@ -57,13 +57,22 @@ export class NeedsYouPage {
   }
 
   /** A list that was refused is empty on the page too, before another read ends. */
-  #newList() { return requestList(this.app, () => this.filter, data => this.#count(data), () => this.draw()); }
+  #newList() { return requestList(this.app, () => this.filter, data => this.#count(data), () => this.#refused()); }
   #newTickets() { return ticketList(this.app, count => { this.counts.tickets = count; }, () => this.draw()); }
+  /** Another page has the window now. A reply that comes later must not draw over it. */
+  get #isLeft() { return this.#stopClock === null; }
   maySee(project) { return this.app.state.projects.some(({id}) => id === project); }
 
   /** The number of open requests, also while a search or another filter is on. */
   #count({open_count: open, snoozed_count: snoozed}) {
     if (!this.filter.text) Object.assign(this.counts, {open, snoozed});
+  }
+
+  /** The reader may not see the requests of the list. Nothing is told about them any more either. */
+  #refused() {
+    const {project} = this.filter;
+    this.receipt.keep(one => project !== "" && one !== project);
+    this.draw();
   }
 
   /** Opens the page: at one request {project, id}, where a page before this one was, or at the first thing that waits. */
@@ -130,6 +139,7 @@ export class NeedsYouPage {
    * A `passive` read, after a live change, throws that error instead: the page keeps what it has, and the live updates try again.
    */
   async load(mode) {
+    if (this.#isLeft) return true;
     const lists = [this.list.read(), this.tickets.read()], reads = [...lists, this.pane.load()];
     this.draw();
     for (const read of lists) void read.then(() => this.#drawList(), () => {}); // A slow request holds up neither the rows nor the ways through them.
@@ -202,12 +212,12 @@ export class NeedsYouPage {
     return this.list.error ?? true;
   }
 
-  /** For a visit that leads to one request, whatever the list shows. Gives the read of the list, or null when nothing was in the way. */
-  setAside() {
-    const {status, project, text} = this.filter, isNarrow = status !== everything.status || Boolean(project || text);
+  /** For a visit that leads to one request, whatever the list shows. `status` is the state of the list that has it. Gives the read of that list, or null when it is there. */
+  setAside(status = everything.status) {
+    const {filter} = this, isNarrow = status !== filter.status || Boolean(filter.project || filter.text);
     clearTimeout(this.#typing);
     this.typed = "";
-    return isNarrow ? this.setFilter(everything) : null;
+    return isNarrow ? this.setFilter({...everything, status}) : null;
   }
 
   search(text, isNow = false) {
@@ -249,15 +259,15 @@ export class NeedsYouPage {
     this.rows.scrollTop = this.#scrolled;
   }
 
-  /** A command was recorded: {row, action, title, missing}. When the request left the list, the page goes on to the next one. */
+  /** A command was recorded: {row, action, title, missing}. When the request left the list, the page goes on to the next one, but not from a refusal that the owner should read. */
   async recorded(told, result) {
-    const key = requestKey(told.row), isOpen = this.pane.key === key, hasLeft = leaves(this.filter.status, result), next = hasLeft ? this.steps.after(key) : null;
+    const {pane} = this, key = requestKey(told.row), isOpen = pane.key === key, hasLeft = leaves(this.filter.status, result), goesOn = isOpen && hasLeft && pane.ended !== "denied", next = goesOn ? this.steps.after(key) : null;
     this.receipt.say(this.maySee(told.row.project_id) ? told : {...told, title: "", missing: []});
     if (hasLeft) this.list.rows = this.list.rows.filter(one => requestKey(one) !== key);
-    if (isOpen && hasLeft && next) void this.openRow(next, true);
-    else if (isOpen && hasLeft) this.close();
-    else if (isOpen) this.pane.setMode(null);
-    this.app.notify(isOpen && next ? `${this.receipt.text}. Next: ${next.title}` : this.receipt.text);
+    if (next) void this.openRow(next, true);
+    else if (goesOn) this.close();
+    else if (isOpen) pane.setMode(null);
+    this.app.notify(next ? `${this.receipt.text}. Next: ${next.title}` : this.receipt.text);
     await this.quiet(this.load("passive"));
   }
 
@@ -274,6 +284,7 @@ export class NeedsYouPage {
   }
 
   draw() {
+    if (this.#isLeft) return;
     this.#drawList();
     this.drawRequest();
     this.place.tell();
