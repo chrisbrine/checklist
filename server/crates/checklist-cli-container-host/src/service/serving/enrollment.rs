@@ -2,8 +2,8 @@
 
 use super::{Channel, MachineStore, Sessions, Stager, Workspace, proof::register_live};
 use checklist_cli_container_relay::{
-    ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey, Tools,
-    resume_or_enroll, route_conflict,
+    ActiveSession, CatalogMode, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey,
+    Tools, resume_or_enroll, route_conflict,
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{BrokerBinding, Machine, mcp::channel::SourceCapture};
@@ -155,28 +155,23 @@ impl Sessions<'_> {
         let verify = async |reenroll| self.current(conversation, reenroll).await;
         let make_source = || stager(self.channel, location.workspace, self.store, conversation);
         let target = ReuseTarget {
-            sessions: Arc::clone(&self.store.sessions),
-            catalogs: &self.store.catalogs,
-            key,
-            store_catalog: !self.channel.read_only && location.workspace.git_capture_allowed(),
+            sessions: Arc::clone(&self.store.sessions), catalogs: &self.store.catalogs, key,
+            catalog_mode: catalog_mode(self.channel.read_only, location.workspace.git_capture_allowed()),
         };
-        let (mut active, schemas) =
-            resume_or_enroll(target, machine, &binding, verify, make_source, |session| {
-                register_live(self.channel, self.registry, session)
-            })
-            .await
-            .map_err(EnrollError::from_enrollment)?;
-        let recipient = active
-            .parts()
-            .and_then(|(_, _, session)| NativeRecipient::enrolled(&session.enrolled));
-        if let Some(recipient) = recipient {
-            active.record_parent(recipient.session, recipient.generation);
-        } else {
+        let (mut active, schemas) = resume_or_enroll(target, machine, &binding, verify, make_source, |s| {
+            register_live(self.channel, self.registry, s)
+        }).await.map_err(EnrollError::from_enrollment)?;
+        let Some(recipient) = active.parts().and_then(|(_, _, s)| NativeRecipient::enrolled(&s.enrolled)) else {
             active.revoke();
             return Err(EnrollError::other("unverified enrollment identity"));
-        }
+        };
+        active.record_parent(recipient.session, recipient.generation);
         Ok((active, schemas))
     }
+}
+
+pub(super) fn catalog_mode(read_only: bool, git_capture_allowed: bool) -> CatalogMode {
+    if read_only { CatalogMode::ReadOnly } else if git_capture_allowed { CatalogMode::Full } else { CatalogMode::PreserveCapture }
 }
 
 fn stager(

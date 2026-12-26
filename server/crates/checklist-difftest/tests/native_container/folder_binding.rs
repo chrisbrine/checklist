@@ -40,22 +40,28 @@ async fn set_folder(case: &Case, path: &str, project: &str) -> (StatusCode, Valu
     case.http.folder(&case.machine, &body).await
 }
 
-async fn resolve(
-    case: &Case,
-    machine: &Credentials,
-    fallback: &BrokerBinding,
-    container: char,
+async fn resolve_peers(
+    case: &Case, machine: &Credentials, fallback: &BrokerBinding, container: char, peers: &[(&Key, &Credentials)],
 ) -> Option<BrokerBinding> {
     let mut body = request(fallback, container, PATH, Value::Null);
-    if machine.issuer_id != case.machine.issuer_id {
-        sign_peer(case, machine, &mut body);
+    if !peers.is_empty() {
+        let id = case.fixture.store.identity();
+        let inst = Installation { server_id: id.server_id, incarnation: id.incarnation };
+        let req: ContainerWorkspace = serde_json::from_value(body.clone()).unwrap();
+        let sigs: Vec<Value> = peers.iter().map(|(k, p)| {
+            let payload = req.peer_payload(inst, issuer(p), issuer(machine)).unwrap();
+            json!({"issuer": p.issuer_id, "signature": k.sign_bytes(&serde_jcs::to_vec(&payload).unwrap())})
+        }).collect();
+        body["peers"] = json!(sigs);
     }
     let (status, reply) = case.http.folder(machine, &body).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
-    if reply["data"].is_null() {
-        return None;
-    }
-    Some(serde_json::from_value(reply["data"]["binding"].clone()).unwrap())
+    if reply["data"].is_null() { None } else { Some(serde_json::from_value(reply["data"]["binding"].clone()).unwrap()) }
+}
+
+async fn resolve(case: &Case, machine: &Credentials, fallback: &BrokerBinding, container: char) -> Option<BrokerBinding> {
+    let peers: &[(&Key, &Credentials)] = if machine.issuer_id != case.machine.issuer_id { &[(&case.key, &case.machine)] } else { &[] };
+    resolve_peers(case, machine, fallback, container, peers).await
 }
 
 fn sign_peer(case: &Case, recipient: &Credentials, body: &mut Value) {
@@ -132,16 +138,18 @@ async fn folder_bind_promotes_creator_grant_and_new_conversation_captures_its_pr
 }
 
 async fn sibling(case: &Case) -> (Key, Credentials, BrokerBinding) {
+    sibling_with(case, "claude", false).await
+}
+
+async fn sibling_with(case: &Case, provider: &str, all_projects: bool) -> (Key, Credentials, BrokerBinding) {
     let mut fallback = fresh(&case.binding);
-    fallback.provider = "claude".into();
-    fallback.binding_scope = "claude_container".into();
-    fallback.workspace_id = "sibling-folder-fallback".into();
-    let approval = fixtures::approve_bound_workspace(&fallback, Permission::Write);
+    fallback.provider = provider.into();
+    fallback.binding_scope = format!("{provider}_container");
+    fallback.workspace_id = format!("sibling-folder-{provider}");
+    let mut approval = fixtures::approve_bound_workspace(&fallback, Permission::Write);
+    approval.all_projects = all_projects;
     let key = Key::new();
-    let machine = case
-        .fixture
-        .enroll_approved_machine("sibling-folder-machine", &key, approval)
-        .await;
+    let machine = case.fixture.enroll_approved_machine(&format!("sibling-machine-{provider}"), &key, approval).await;
     (key, machine, fallback)
 }
 
@@ -151,9 +159,7 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
     let project = case.http.create_project(&case.fixture).await;
     let (status, result) = set_folder(&case, PATH, &project).await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    let original = resolve(&case, &case.machine, &fresh(&case.binding), 'a')
-        .await
-        .unwrap();
+    let original = resolve(&case, &case.machine, &fresh(&case.binding), 'a').await.unwrap();
     let (key, machine, fallback) = sibling(&case).await;
     let existing = enroll(&case.fixture, &machine, &key, &fallback).await;
     let explicit = format!("/v1/queries/project_resolve?project_id={project}");
@@ -165,6 +171,12 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
     let bound = enroll(&case.fixture, &machine, &key, &second).await;
     assert_primary(&case, &bound, &project).await;
     assert_eq!(case.http.get(&existing, &explicit).await.0, StatusCode::OK);
+    // CL-903: all_projects sibling keeps wildcard access intact across peer attach and folder revoke.
+    let (wkey, wmach, wfb) = sibling_with(&case, "gemini", true).await;
+    let wexisting = enroll(&case.fixture, &wmach, &wkey, &wfb).await;
+    assert_eq!(case.http.get(&wexisting, &explicit).await.0, StatusCode::OK);
+    let wbound = enroll(&case.fixture, &wmach, &wkey, &resolve_peers(&case, &wmach, &fresh(&wfb), 'a', &[(&case.key, &case.machine), (&key, &machine)]).await.unwrap()).await;
+    assert_primary(&case, &wbound, &project).await;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
         .fetch_one(&case.fixture.pool).await.unwrap();
     assert_eq!(count, 3);
@@ -173,10 +185,12 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
     let path = format!("/v1/auth/container-workspaces/{}/revoke", original.root_ref);
     let (status, result) = case.http.signed(&case.fixture, &path, REVOKE, &args, &json!({"project_id":project})).await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    assert_eq!(result["data"]["revoked_grants"], 2);
-    // CL-637 & CL-903: revocation fences both the folder session and propagated cross-project access.
+    assert_eq!(result["data"]["revoked_grants"], 3);
+    // CL-637 & CL-903: revocation fences folder sessions and propagated grants, preserving all_projects wildcards.
     assert_eq!(case.http.get(&bound, "/v1/queries/project_resolve").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(case.http.get(&wbound, "/v1/queries/project_resolve").await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(case.http.get(&existing, &explicit).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(case.http.get(&wexisting, &explicit).await.0, StatusCode::OK);
     assert_primary(&case, &existing, PROJECT).await;
     assert!(resolve(&case, &machine, &fresh(&fallback), 'a').await.is_none());
     assert!(resolve(&case, &case.machine, &fresh(&case.binding), 'a').await.is_none());

@@ -26,6 +26,8 @@ pub fn describe_attachment(tool: &mut Value, has_workspace: bool) {
     let Some(Value::String(description)) = tool.get_mut("description") else { return; };
     if !has_workspace {
         description.push_str(MODE_NO_WS_HELP);
+        description.push(' ');
+        description.push_str(REPORT_HELP);
         return;
     }
     description.push_str(MODE_WS_HELP);

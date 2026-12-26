@@ -16,7 +16,8 @@ pub use checklist_client_transport::frames::{
     CATALOG_CHANGED, PROOF_PENDING, take_catalog_mark, take_proof_mark,
 };
 pub use checklist_client_transport::mcp::{
-    PROTOCOL, instructions, listing, rpc_error, source_tool, tool_error, tool_error_details, unknown_outcome,
+    PROTOCOL, asset::WORKSPACE_ADAPTED, instructions, listing, rpc_error, source_tool, tool_error,
+    tool_error_details, unknown_outcome,
 };
 pub use checklist_client_transport::reply_write::write_replies;
 use checklist_client_transport::{

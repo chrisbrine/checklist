@@ -29,7 +29,7 @@ mod supervisor;
 mod t3;
 pub mod workspace_bind;
 
-pub use catalog::{Catalogs, Tools, write_private};
+pub use catalog::{CatalogMode, Catalogs, Tools, write_private};
 pub use consumer::{HintMachine, MachineSource, hint_renewal_window, spawn};
 pub use declared::{DeclaredCatalogs, channel_key};
 pub use refusal::{Refusal, retry_transient_holder, unavailable};

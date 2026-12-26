@@ -3,9 +3,10 @@
 //! Equal catalogs share one allocation: the stored catalogs of all workspaces and the
 //! catalogs of all enrolled conversations come from `intern`, once per enrollment.
 
+use checklist_client::commands::mcp::WORKSPACE_ADAPTED;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions, Permissions},
     io::{self, ErrorKind, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -28,6 +29,10 @@ thread_local! {
     static DEEP_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// How an enrollment updates the workspace's persisted `catalog.json` (CL-903).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogMode { Full, PreserveCapture, ReadOnly }
+
 /// The tools of one conversation: the shared catalog that discovery read, then the
 /// few tools that the host adds itself. Only the shared part is interned or stored.
 #[derive(Clone, Debug, Default)]
@@ -46,11 +51,7 @@ impl Tools {
 fn intern(schemas: Vec<Value>) -> Arc<[Value]> {
     let mut live = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     live.retain(|catalog| catalog.strong_count() > 0);
-    let equal = live
-        .iter()
-        .filter_map(Weak::upgrade)
-        .find(|catalog| same_catalog(catalog, &schemas));
-    if let Some(catalog) = equal {
+    if let Some(catalog) = live.iter().filter_map(Weak::upgrade).find(|c| same_catalog(c, &schemas)) {
         return catalog;
     }
     let catalog = Arc::from(schemas);
@@ -58,15 +59,9 @@ fn intern(schemas: Vec<Value>) -> Arc<[Value]> {
     catalog
 }
 
-/// Whether two catalogs are equal. Different catalogs almost always differ in their
-/// tool count or tool names, which are compared first; whole definitions are compared
-/// only for the same tools in the same order.
 fn same_catalog(shared: &[Value], schemas: &[Value]) -> bool {
     shared.len() == schemas.len()
-        && shared
-            .iter()
-            .zip(schemas)
-            .all(|(known, tool)| known["name"] == tool["name"])
+        && shared.iter().zip(schemas).all(|(k, t)| k["name"] == t["name"])
         && same_definitions(shared, schemas)
 }
 
@@ -83,68 +78,74 @@ pub struct Catalogs {
 }
 
 impl Catalogs {
-    /// Read `<dir>/catalog.json`. A missing file is empty; a file that is not private
-    /// or does not parse is logged and ignored, and the next enrollment replaces it.
     pub fn open(dir: &Path, owner_uid: u32) -> Self {
         let stored = match read(&dir.join(FILE), owner_uid) {
             Ok(stored) => stored,
             Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
-            Err(error) => {
-                eprintln!("checklist-container-host: tool catalog not read: {error}");
-                BTreeMap::new()
-            }
+            Err(error) => { eprintln!("checklist-container-host: tool catalog not read: {error}"); BTreeMap::new() }
         };
-        let entries = stored
-            .into_iter()
-            .map(|(workspace, schemas)| (workspace, intern(schemas)))
-            .collect();
-        Self {
-            dir: dir.to_owned(),
-            entries: Mutex::new(entries),
-        }
+        let entries = stored.into_iter().map(|(ws, schemas)| (ws, intern(schemas))).collect();
+        Self { dir: dir.to_owned(), entries: Mutex::new(entries) }
     }
 
-    /// The stored catalog of `workspace`, shared and not copied; empty when no
-    /// conversation enrolled there yet.
     pub fn get(&self, workspace: &str) -> Arc<[Value]> {
-        self.entries
-            .lock()
-            .ok()
-            .and_then(|entries| entries.get(workspace).cloned())
-            .unwrap_or_default()
+        self.entries.lock().ok().and_then(|e| e.get(workspace).cloned()).unwrap_or_default()
     }
 
     /// Keep the catalog that an enrollment in `workspace` discovered and return its shared copy.
     pub fn remember(&self, workspace: &str, schemas: Vec<Value>) -> Arc<[Value]> {
-        self.store(workspace, schemas, true)
+        self.remember_with_mode(workspace, schemas, CatalogMode::Full)
     }
 
-    /// Store `schemas` only if `workspace` has no cached catalog yet (CL-903).
-    pub fn remember_if_empty(&self, workspace: &str, schemas: Vec<Value>) -> Arc<[Value]> {
-        self.store(workspace, schemas, false)
-    }
-
-    fn store(&self, workspace: &str, schemas: Vec<Value>, overwrite: bool) -> Arc<[Value]> {
-        let shared = intern(schemas);
-        let Ok(mut entries) = self.entries.lock() else { return shared };
-        if entries.get(workspace).is_some_and(|k| if overwrite { Arc::ptr_eq(k, &shared) } else { !k.is_empty() }) {
-            return shared;
+    /// Persist `schemas` using `mode` (refreshing changed/added/removed tools while preserving
+    /// `work_source_capture`/adapted/write entries per mode) and return this enrollment's own copy.
+    pub fn remember_with_mode(&self, workspace: &str, schemas: Vec<Value>, mode: CatalogMode) -> Arc<[Value]> {
+        let own = intern(schemas);
+        let Ok(mut entries) = self.entries.lock() else { return own };
+        let persisted = match entries.get(workspace) {
+            Some(prev) if mode != CatalogMode::Full && !prev.is_empty() => intern(merge_catalog(prev, &own, mode)),
+            _ => Arc::clone(&own),
+        };
+        if entries.get(workspace).is_some_and(|k| Arc::ptr_eq(k, &persisted)) {
+            return own;
         }
-        entries.insert(workspace.to_owned(), Arc::clone(&shared));
+        entries.insert(workspace.to_owned(), persisted);
         save_entries(&self.dir, &entries);
-        shared
+        own
+    }
+}
+
+fn merge_catalog(existing: &[Value], fresh: &[Value], mode: CatalogMode) -> Vec<Value> {
+    if mode == CatalogMode::ReadOnly {
+        let seen: HashSet<&str> = fresh.iter().filter_map(|t| t["name"].as_str()).collect();
+        let mut out = fresh.to_vec();
+        out.extend(existing.iter().filter(|t| t["annotations"]["readOnlyHint"] != true && t["name"].as_str().is_some_and(|n| !seen.contains(n))).cloned());
+        return out;
+    }
+    let old: BTreeMap<&str, &Value> = existing.iter().filter_map(|t| Some((t["name"].as_str()?, t))).collect();
+    let mut out: Vec<Value> = fresh.iter().map(|t| {
+        t["name"].as_str().filter(|n| WORKSPACE_ADAPTED.contains(n) && !is_ws_adapted(t))
+            .and_then(|n| old.get(n).copied()).filter(|p| is_ws_adapted(p)).cloned().unwrap_or_else(|| t.clone())
+    }).collect();
+    let has = |n: &str| out.iter().any(|t| t["name"].as_str() == Some(n));
+    if let Some(cap) = old.get("work_source_capture") && !has("work_source_capture") && has("work_submit") && has("attachment_add") && has("task_get") {
+        out.push((*cap).clone());
+    }
+    out
+}
+
+fn is_ws_adapted(t: &Value) -> bool {
+    match t["name"].as_str() {
+        Some("attachment_add") => t["inputSchema"]["properties"]["mode"]["enum"].as_array().is_some_and(|v| v.iter().any(|m| m == "external_reference")),
+        Some("media_intake_preview") => t["inputSchema"]["properties"]["sources"]["items"]["oneOf"].is_array(),
+        Some("import_preview" | "import_commit") => t["inputSchema"]["properties"].get("path").is_some(),
+        _ => false,
     }
 }
 
 fn save_entries(dir: &Path, entries: &Entries) {
-    let stored: BTreeMap<&str, &[Value]> = entries
-        .iter()
-        .map(|(workspace, schemas)| (workspace.as_str(), schemas.as_ref()))
-        .collect();
-    let saved = serde_json::to_vec(&stored)
-        .map_err(io::Error::other)
-        .and_then(|bytes| write_private(dir, FILE, &bytes));
-    if let Err(error) = saved {
+    let stored: BTreeMap<&str, &[Value]> = entries.iter().map(|(w, s)| (w.as_str(), s.as_ref())).collect();
+    if let Err(error) = serde_json::to_vec(&stored).map_err(io::Error::other).and_then(|b| write_private(dir, FILE, &b)) {
         eprintln!("checklist-container-host: tool catalog not saved: {error}");
     }
 }
@@ -152,12 +153,7 @@ fn save_entries(dir: &Path, entries: &Entries) {
 /// Replace `<dir>/<name>` with `bytes` atomically; the file is mode 0600.
 pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let next = dir.join(format!("{name}.next"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&next)?;
+    let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&next)?;
     file.set_permissions(Permissions::from_mode(0o600))?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -166,19 +162,11 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(crate) fn read_private(path: &Path, owner_uid: u32, max_bytes: u64) -> io::Result<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink()
-        || metadata.uid() != owner_uid
-        || metadata.mode() & 0o7777 != 0o600
-    {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "catalog is not private",
-        ));
+    let m = fs::symlink_metadata(path)?;
+    if m.file_type().is_symlink() || m.uid() != owner_uid || m.mode() & 0o7777 != 0o600 {
+        return Err(io::Error::new(ErrorKind::InvalidData, "catalog is not private"));
     }
-    if metadata.len() > max_bytes {
-        return Err(io::Error::new(ErrorKind::InvalidData, "catalog too large"));
-    }
+    if m.len() > max_bytes { return Err(io::Error::new(ErrorKind::InvalidData, "catalog too large")); }
     fs::read(path)
 }
 
@@ -343,24 +331,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn remember_if_empty_seeds_once_and_never_overwrites_capture_catalog() {
+    fn non_capture_and_read_only_refresh_definitions_while_preserving_capture_and_write_tools() {
         let dir = Dir::new();
         let catalogs = Catalogs::open(&dir.0, dir.uid());
-        let no_capture = vec![json!({"name": "task_get"})];
-        let with_capture = vec![
-            json!({"name": "task_get"}),
-            json!({"name": "work_source_capture"}),
+        let ws_att = json!({"name":"attachment_add","annotations":{"readOnlyHint":false},"inputSchema":{"properties":{"mode":{"enum":["managed","external_reference"]}}}});
+        let no_ws_att = json!({"name":"attachment_add","annotations":{"readOnlyHint":false},"inputSchema":{"properties":{"mode":{"enum":["managed"]}}}});
+        let v1 = vec![
+            json!({"name":"work_submit","description":"v1","annotations":{"readOnlyHint":false}}),
+            ws_att.clone(),
+            json!({"name":"task_get","description":"v1","annotations":{"readOnlyHint":true}}),
+            json!({"name":"removed_tool","annotations":{"readOnlyHint":true}}),
+            json!({"name":"work_source_capture","annotations":{"readOnlyHint":false}}),
         ];
-        assert_eq!(
-            *catalogs.remember_if_empty(WORKSPACE, no_capture.clone()),
-            no_capture
-        );
-        assert_eq!(*catalogs.get(WORKSPACE), no_capture);
-        catalogs.remember(WORKSPACE, with_capture.clone());
-        assert_eq!(*catalogs.get(WORKSPACE), with_capture);
-        let returned = catalogs.remember_if_empty(WORKSPACE, no_capture.clone());
-        assert_eq!(*returned, no_capture);
-        assert_eq!(*catalogs.get(WORKSPACE), with_capture);
-        assert_eq!(*Catalogs::open(&dir.0, dir.uid()).get(WORKSPACE), with_capture);
+        catalogs.remember(WORKSPACE, v1);
+        let v2_non_cap = vec![
+            json!({"name":"work_submit","description":"v2","annotations":{"readOnlyHint":false}}),
+            no_ws_att.clone(),
+            json!({"name":"task_get","description":"v2","annotations":{"readOnlyHint":true}}),
+            json!({"name":"added_tool","annotations":{"readOnlyHint":true}}),
+        ];
+        let own = catalogs.remember_with_mode(WORKSPACE, v2_non_cap.clone(), super::CatalogMode::PreserveCapture);
+        assert_eq!(*own, v2_non_cap);
+        let reopened = Catalogs::open(&dir.0, dir.uid()).get(WORKSPACE);
+        let by_name = |name: &str| reopened.iter().find(|t| t["name"] == name).cloned();
+        assert_eq!(by_name("work_submit").unwrap()["description"], "v2");
+        assert!(by_name("added_tool").is_some() && by_name("removed_tool").is_none());
+        assert_eq!(by_name("attachment_add").unwrap(), ws_att);
+        assert!(by_name("work_source_capture").is_some());
+        let v3_ro = vec![
+            json!({"name":"task_get","description":"v3","annotations":{"readOnlyHint":true}}),
+            json!({"name":"ro_new","annotations":{"readOnlyHint":true}}),
+        ];
+        let ro_own = catalogs.remember_with_mode(WORKSPACE, v3_ro.clone(), super::CatalogMode::ReadOnly);
+        assert_eq!(*ro_own, v3_ro);
+        let after_ro = Catalogs::open(&dir.0, dir.uid()).get(WORKSPACE);
+        assert_eq!(after_ro.iter().find(|t| t["name"] == "task_get").unwrap()["description"], "v3");
+        assert!(after_ro.iter().any(|t| t["name"] == "ro_new") && !after_ro.iter().any(|t| t["name"] == "added_tool"));
+        assert!(after_ro.iter().any(|t| t["name"] == "work_submit") && after_ro.iter().any(|t| t["name"] == "work_source_capture"));
     }
 }
