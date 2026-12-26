@@ -27,6 +27,15 @@ pub(super) struct HeldFixtures {
     pub managed_obj: Uuid,
 }
 
+struct HeldSpec<'a> {
+    hold_id: &'a str,
+    att_id: &'a str,
+    owner_ref: &'a str,
+    name: &'a str,
+    not_expired: bool,
+    mark_removal: bool,
+}
+
 pub(super) struct EdgeBox {
     pub client: Client,
     task: JoinHandle<()>,
@@ -72,12 +81,7 @@ impl EdgeBox {
         );
         let listener = TcpListener::bind(EDGE_ADDR).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            while let Ok((peer, _)) = listener.accept().await {
-                let e = Arc::clone(&edge);
-                tokio::spawn(async move { e.accept(peer) });
-            }
-        });
+        let task = spawn_edge_accept(listener, edge);
         let client = Client::builder()
             .no_proxy()
             .http1_only()
@@ -97,6 +101,17 @@ impl EdgeBox {
             req = req.header(k, v.as_str().unwrap());
         }
         req.send().await.unwrap()
+    }
+}
+
+fn spawn_edge_accept(listener: TcpListener, edge: Arc<Edge>) -> JoinHandle<()> {
+    tokio::spawn(run_edge_accept(listener, edge))
+}
+
+async fn run_edge_accept(listener: TcpListener, edge: Arc<Edge>) {
+    while let Ok((peer, _)) = listener.accept().await {
+        let e = Arc::clone(&edge);
+        tokio::spawn(async move { e.accept(peer) });
     }
 }
 
@@ -149,28 +164,19 @@ pub(super) async fn seed_held_and_approval_round(f: &Fixture) -> HeldFixtures {
     let expired_hold = "hold-expired-secret-id-002".to_owned();
     let unavail_hold = "hold-unavail-secret-id-003".to_owned();
     let owner_ref = "storage-job-rw-1";
-    let active_obj = insert_held_object(&mut db, &active_hold, "att-active", owner_ref, "held.png", true, false).await;
-    let expired_obj = insert_held_object(&mut db, &expired_hold, "att-expired", owner_ref, "expired.png", false, false).await;
-    let unavail_obj = insert_held_object(&mut db, &unavail_hold, "att-unavail", owner_ref, "unavail.png", true, true).await;
+    let active_obj = insert_held_object(&mut db, HeldSpec {
+        hold_id: &active_hold, att_id: "att-active", owner_ref, name: "held.png", not_expired: true, mark_removal: false,
+    }).await;
+    let expired_obj = insert_held_object(&mut db, HeldSpec {
+        hold_id: &expired_hold, att_id: "att-expired", owner_ref, name: "expired.png", not_expired: false, mark_removal: false,
+    }).await;
+    let unavail_obj = insert_held_object(&mut db, HeldSpec {
+        hold_id: &unavail_hold, att_id: "att-unavail", owner_ref, name: "unavail.png", not_expired: true, mark_removal: true,
+    }).await;
     let managed_obj = seed::seed_object(&mut db, PROJECT, "t-rw", "managed.mp4", 1).await;
-    seed_held_round_records(
-        &mut db,
-        &def,
-        &ctx,
-        managed_obj,
-        (owner_ref, [&active_hold, &expired_hold, &unavail_hold]),
-    )
-    .await;
+    seed_held_round_records(&mut db, &def, &ctx, managed_obj, (owner_ref, [&active_hold, &expired_hold, &unavail_hold])).await;
     db.commit().await.unwrap();
-    HeldFixtures {
-        active_obj,
-        active_hold,
-        expired_obj,
-        expired_hold,
-        unavail_obj,
-        unavail_hold,
-        managed_obj,
-    }
+    HeldFixtures { active_obj, active_hold, expired_obj, expired_hold, unavail_obj, unavail_hold, managed_obj }
 }
 
 async fn seed_approval_context(db: &mut PgConnection) -> (media::Record, media::Record) {
@@ -269,41 +275,33 @@ async fn seed_held_round_records(
     seed::insert(db, &round).await;
 }
 
-async fn insert_held_object(
-    db: &mut PgConnection,
-    hold_id: &str,
-    att_id: &str,
-    owner_ref: &str,
-    name: &str,
-    not_expired: bool,
-    mark_removal: bool,
-) -> Uuid {
+async fn insert_held_object(db: &mut PgConnection, spec: HeldSpec<'_>) -> Uuid {
     let oid = Uuid::new_v4();
-    let key = format!("projects/{PROJECT}/shared/media/{oid}/v1/{name}");
+    let key = format!("projects/{PROJECT}/shared/media/{oid}/v1/{}", spec.name);
     sqlx::query(
         "INSERT INTO checklist.objects
          (id,object_series_id,project_id,kind,revision,object_version,bucket,object_key,
           display_name,size,sha256,state,created_at,updated_at)
          VALUES ($1,$1,$2,'media',1,1,$3,$4,$5,$6,sha256($7),'available',now(),now())",
     )
-    .bind(oid).bind(PROJECT).bind(seed::BUCKET).bind(key).bind(name)
+    .bind(oid).bind(PROJECT).bind(seed::BUCKET).bind(key).bind(spec.name)
     .bind(seed::CONTENT.len() as i64).bind(seed::CONTENT)
     .execute(&mut *db).await.unwrap();
     sqlx::query(
         "INSERT INTO checklist.attachments (project_id,id,revision,name,mode,availability)
          VALUES ($1,$2,1,$3,'managed','available') ON CONFLICT (project_id,id) DO NOTHING",
     )
-    .bind(PROJECT).bind(att_id).bind(name)
+    .bind(PROJECT).bind(spec.att_id).bind(spec.name)
     .execute(&mut *db).await.unwrap();
-    let expiry = if not_expired { "now() + interval '1 day'" } else { "now() - interval '1 hour'" };
+    let expiry = if spec.not_expired { "now() + interval '1 day'" } else { "now() - interval '1 hour'" };
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO checklist.storage_holds
          (id,project_id,object_id,attachment_id,revision,owner_reference_id,kind,state,expires_at,details)
          VALUES ($1,$2,$3,$4,1,$5,'media_attachment','active',{expiry},'{{}}'::jsonb)"
     )))
-    .bind(hold_id).bind(PROJECT).bind(oid).bind(att_id).bind(owner_ref)
+    .bind(spec.hold_id).bind(PROJECT).bind(oid).bind(spec.att_id).bind(spec.owner_ref)
     .execute(&mut *db).await.unwrap();
-    if mark_removal {
+    if spec.mark_removal {
         mark_object_removal(&mut *db, oid).await;
     }
     oid
@@ -324,15 +322,7 @@ async fn mark_object_removal(db: &mut PgConnection, oid: Uuid) {
 
 pub(super) async fn seed_escape_heavy_item(f: &Fixture) -> usize {
     let mut db = f.pool.begin().await.unwrap();
-    let (_, def) = seed::seed_type_and_def(
-        &mut db,
-        PROJECT,
-        "type-esc",
-        "def-esc",
-        "Escape Type",
-        seed::default_schema("type-esc"),
-    )
-    .await;
+    let (_, def) = seed::seed_type_and_def(&mut db, PROJECT, "type-esc", "def-esc", "Escape Type", seed::default_schema("type-esc")).await;
     let ctx = super::examples_seed::insert_snapshot_ctx(&mut db, "ctx-esc", "r-esc", def.id()).await;
     let chunk = "\n\"\x01é🚀";
     let mut big = String::with_capacity(262_144);
@@ -343,35 +333,14 @@ pub(super) async fn seed_escape_heavy_item(f: &Fixture) -> usize {
     let mut cands = Vec::with_capacity(8);
     for c in 0..8 {
         let cid = format!("c-esc-{c}");
-        let cand = seed::candidate_record(
-            PROJECT,
-            "r-esc",
-            "i-esc",
-            &cid,
-            json!([{"slot_id": "notes", "text": big}]),
-        );
-        seed::insert(&mut db, &cand).await;
+        seed::insert(&mut db, &seed::candidate_record(PROJECT, "r-esc", "i-esc", &cid, json!([{"slot_id": "notes", "text": big}]))).await;
         cands.push(cid);
     }
     let (basis, b64) = seed::basis_pair("esc-basis");
-    let tgt = super::examples_seed::insert_fox_target(
-        &mut db,
-        ("t-esc", "r-esc", "i-esc", "Escaped Item"),
-        (def.id(), ctx.id(), &basis, &b64),
-        &cands,
-    )
-    .await;
-    let item = seed::rec(
-        media::ITEM,
-        "i-esc",
-        json!({"round_id": "r-esc", "state": "published", "title": "Escaped Item", "draft_target_id": "t-esc"}),
-    );
+    let tgt = super::examples_seed::insert_fox_target(&mut db, ("t-esc", "r-esc", "i-esc", "Escaped Item"), (def.id(), ctx.id(), &basis, &b64), &cands).await;
+    let item = seed::rec(media::ITEM, "i-esc", json!({"round_id": "r-esc", "state": "published", "title": "Escaped Item", "draft_target_id": "t-esc"}));
     seed::insert(&mut db, &item).await;
-    let mut round = seed::rec(
-        media::ROUND,
-        "r-esc",
-        json!({"type_id": "type-esc", "type_revision_id": def.id(), "context_id": ctx.id(), "title": "Escaped", "state": "open"}),
-    );
+    let mut round = seed::rec(media::ROUND, "r-esc", json!({"type_id": "type-esc", "type_revision_id": def.id(), "context_id": ctx.id(), "title": "Escaped", "state": "open"}));
     let man = seed::seed_inline_manifest(&mut db, &round, &def, &ctx, "man-esc", &[(&item, &tgt)]).await;
     round.body["manifest_id"] = json!(man.id());
     seed::insert(&mut db, &round).await;

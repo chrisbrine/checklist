@@ -188,17 +188,39 @@ pub(super) async fn check_longest_filter_and_oversized_refusal(
     let over_json = format!("{prefix}{pad} }}");
     assert_eq!(over_json.len(), MEDIA_FILTER_BYTES + 1);
     let over = seed::b64_url(over_json.as_bytes());
-    let bad = http
-        .browser_request(
-            &http.gateway,
-            Method::GET,
-            &format!("/v1/projects/{sel}/media/rounds/r-1/items?filter={over}"),
-            reader,
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    assert_bad_filters_refused(http, f, reader, sel, &over).await;
+}
+
+async fn assert_bad_filters_refused(
+    http: &Http,
+    f: &Fixture,
+    reader: &Reader,
+    sel: &str,
+    over: &str,
+) {
+    let routes = [
+        format!("/v1/projects/{sel}/media/rounds/r-1/items?filter={over}"),
+        format!("/v1/projects/{sel}/media/rounds/r-1/items?filter=eyJ9"),
+        format!("/v1/projects/{sel}/media/rounds/r-1/counts?filter=eyJ9"),
+        format!("/v1/projects/{sel}/media/rounds/r-1/items?filter=eyJ1bmtub3duIjoxfQ"),
+        format!("/v1/projects/{sel}/media/rounds/r-1/counts?filter=eyJ1bmtub3duIjoxfQ"),
+    ];
+    for route in routes {
+        let br = http
+            .browser_request(&http.gateway, Method::GET, &route, reader)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(br.status(), StatusCode::BAD_REQUEST, "browser {route}");
+        let ow = http
+            .native
+            .get(format!("{}/v1/owner/web{route}", http.url))
+            .bearer_auth(&f.owner.access_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ow.status(), StatusCode::BAD_REQUEST, "owner {route}");
+    }
 }
 
 pub(super) async fn check_scope_refusals_and_revocation(f: &Fixture, http: &Http, sel: &str) {

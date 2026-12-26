@@ -97,6 +97,25 @@ fn rejects_invalid_m2_query_and_private_section_names() {
 }
 
 #[test]
+fn rejects_malformed_media_filter_json_with_400() {
+    let config = config();
+    let headers = headers();
+    for path in [
+        "/v1/projects/p1_61/media/rounds/r/items?filter=eyJ9",
+        "/v1/projects/p1_61/media/rounds/r/counts?filter=eyJ9",
+        "/v1/projects/p1_61/media/rounds/r/items?filter=eyJ1bmtub3duIjoxfQ",
+        "/v1/projects/p1_61/media/rounds/r/counts?filter=eyJ1bmtub3duIjoxfQ",
+    ] {
+        let uri = path.parse().unwrap();
+        assert_eq!(
+            admission::read(&Method::GET, &uri, &headers, &config).err(),
+            Some(StatusCode::BAD_REQUEST),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn gateway_refuses_every_media_mutation_command_for_browser_sessions() {
     let config = config();
     let headers = headers();

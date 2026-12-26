@@ -10,6 +10,7 @@ use checklist_store_media_decisions::approved_example;
 use checklist_store_runtime::identity::browser_protocol::ReadKind;
 use serde_json::json;
 use sqlx::PgConnection;
+use std::slice;
 
 pub(super) async fn run_rework_budgets() {
     let m = MeasuredFixture::new().await;
@@ -22,7 +23,6 @@ async fn check_batched_retained_draft_readiness(m: &MeasuredFixture) {
     seed_retained_draft_round(m, "type-dr1", "rd-dr1", 1).await;
     seed_retained_draft_round(m, "type-dr50", "rd-dr50", 50).await;
 
-    // Warmup + measure MediaRounds (1 vs 50 retained Draft items).
     let _ = read_real(m, ReadKind::MediaRounds, None, None, Some("type_id=type-dr1&state=draft")).await;
     m.proxy.counts.reset();
     let r1 = read_real(m, ReadKind::MediaRounds, None, None, Some("type_id=type-dr1&state=draft")).await;
@@ -35,7 +35,6 @@ async fn check_batched_retained_draft_readiness(m: &MeasuredFixture) {
     assert_eq!(r50["data"]["rows"][0]["waiting_count"], "25");
     assert_eq!(stmts_r1, stmts_r50, "MediaRounds retained Draft statements must be constant");
 
-    // Measure MediaRoundHeader (1 vs 50 retained Draft items).
     let _ = read_real(m, ReadKind::MediaRoundHeader, Some("rd-dr1"), None, None).await;
     m.proxy.counts.reset();
     let h1 = read_real(m, ReadKind::MediaRoundHeader, Some("rd-dr1"), None, None).await;
@@ -108,6 +107,12 @@ async fn seed_retained_draft_round(m: &MeasuredFixture, type_id: &str, round_id:
 }
 
 async fn check_65_hop_and_cycle_parity(m: &MeasuredFixture) {
+    seed_hop_fixture(m).await;
+    assert_native_hop_parity(m).await;
+    assert_browser_hop_rows(m).await;
+}
+
+async fn seed_hop_fixture(m: &MeasuredFixture) {
     let mut db = m.f.pool.begin().await.unwrap();
     let (_, def) = seed::seed_type_and_def(
         &mut db,
@@ -122,17 +127,35 @@ async fn check_65_hop_and_cycle_parity(m: &MeasuredFixture) {
     seed_chain_example(&mut db, &def, "valid65", 65, false).await;
     seed_chain_example(&mut db, &def, "cycle3", 3, true).await;
     db.commit().await.unwrap();
+}
 
+async fn assert_native_hop_parity(m: &MeasuredFixture) {
     let mut db = m.f.pool.begin().await.unwrap();
-    let display = media::get_record(&mut db, PROJECT, media::ROUND, "rd-hop").await.unwrap();
-    assert!(approved_example(&mut db, &display, "t-valid65", "d-valid65").await.unwrap().is_some());
+    let display = media::get_record(&mut db, PROJECT, media::ROUND, "rd-hop")
+        .await
+        .unwrap();
+    assert!(
+        approved_example(&mut db, &display, "t-valid65", "d-valid65")
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(!matches!(
         approved_example(&mut db, &display, "t-cycle3", "d-cycle3").await,
         Ok(Some(_))
     ));
     db.commit().await.unwrap();
+}
 
-    let page = read_real(m, ReadKind::MediaExamples, Some("rd-hop"), Some("id-hop"), Some("limit=8")).await;
+async fn assert_browser_hop_rows(m: &MeasuredFixture) {
+    let page = read_real(
+        m,
+        ReadKind::MediaExamples,
+        Some("rd-hop"),
+        Some("id-hop"),
+        Some("limit=8"),
+    )
+    .await;
     let ids: Vec<&str> = page["data"]["rows"]
         .as_array()
         .unwrap()
@@ -183,7 +206,7 @@ async fn seed_chain_example(
     }
     let (pi, pt) = prev.unwrap();
     let (basis, b64) = seed::basis_pair(tag);
-    let tgt = insert_fox_target(db, (&tid, &rid, &iid, tag), (def.id(), ctx.id(), &basis, &b64), &[cid.clone()]).await;
+    let tgt = insert_fox_target(db, (&tid, &rid, &iid, tag), (def.id(), ctx.id(), &basis, &b64), slice::from_ref(&cid)).await;
     let item = seed::rec(media::ITEM, &iid, json!({"round_id": rid, "state": "published", "last_decision_id": did, "predecessor_item_id": pi, "predecessor_target_id": pt}));
     seed::insert(db, &item).await;
     let mut round = seed::rec(media::ROUND, &rid, json!({"type_id": "type-hop", "type_revision_id": def.id(), "context_id": ctx.id(), "title": rid, "state": "closed"}));
@@ -213,7 +236,7 @@ async fn seed_window_case(m: &MeasuredFixture, type_id: &str, disp_round: &str, 
         let oid = seed::seed_object(&mut db, PROJECT, &tid, "f.png", 1).await;
         let cand = seed::candidate_record(PROJECT, &rid, &iid, &cid, json!([seed::slot_obj("take", oid, 1)]));
         let (basis, b64) = seed::basis_pair(&format!("{type_id}-{i}"));
-        let tgt = insert_fox_target(&mut db, (&tid, &rid, &iid, &tid), (def.id(), ctx.id(), &basis, &b64), &[cid.clone()]).await;
+        let tgt = insert_fox_target(&mut db, (&tid, &rid, &iid, &tid), (def.id(), ctx.id(), &basis, &b64), slice::from_ref(&cid)).await;
         let item = seed::rec(media::ITEM, &iid, json!({"round_id": rid, "state": "published", "last_decision_id": did}));
         seed::insert(&mut db, &cand).await;
         seed::insert(&mut db, &item).await;

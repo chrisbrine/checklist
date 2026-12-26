@@ -10,7 +10,7 @@ use checklist_store_owner_service::owner_inbox::DRAFT_READINESS;
 use checklist_store_runtime::{
     activity::CursorKey,
     identity::{
-        BrowserReadSpec,
+        BrowserReadSpec, IdentityService,
         browser_protocol::{ReadKind, ReadPath, ReadQuery},
     },
 };
@@ -219,7 +219,7 @@ async fn bench_examples_p95(m: &MeasuredFixture) {
         key_adm,
     ));
     let origin = checklist_domain::identity::Origin::parse("https://identity.example").unwrap();
-    let (svc, _) = checklist_store_runtime::identity::IdentityService::new(
+    let (svc, _) = IdentityService::new(
         store,
         origin,
         super::fixtures::RECOVERY_TEST_KEY,
@@ -229,25 +229,53 @@ async fn bench_examples_p95(m: &MeasuredFixture) {
     let sel = browser_selector::encode(PROJECT).unwrap();
     let key = CursorKey::new(1, [77; 32]);
     for limit in [4usize, 2, 8] {
-        let qs = format!("limit={limit}");
-        let parsed = ReadQuery::parse(ReadKind::MediaExamples, Some(&qs)).unwrap();
-        let mut samples = Vec::with_capacity(25);
-        for iter in 0..30 {
-            let spec = BrowserReadSpec {
-                path: ReadPath { kind: ReadKind::MediaExamples, project: Some(&sel), object: Some("rd-heavy"), item: Some("id-heavy") },
-                query: &parsed, capability: BrowserCapability::MediaRead, validator: None, draft_readiness: DRAFT_READINESS,
-            };
-            let start = std::time::Instant::now();
-            let resp = svc.project_access().owner_web_rich(&m.f.owner.access_token, &key, spec).await.unwrap();
-            let ms = start.elapsed().as_secs_f64() * 1000.0;
-            let checklist_store_runtime::identity::BrowserBody::Json(val) = resp.body else { panic!("json"); };
-            assert_eq!(val["data"]["rows"].as_array().unwrap().len(), limit);
-            if iter >= 5 { samples.push(ms); }
-        }
-        samples.sort_by(|a, b| a.total_cmp(b));
-        let p50 = samples[samples.len() / 2];
-        let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
-        let p99 = *samples.last().unwrap();
-        eprintln!("BENCH_DIRECT MediaExamples {limit}-heavy (n=25, warmup=5): p50={p50:.1}ms p95={p95:.1}ms p99={p99:.1}ms");
+        bench_one_limit(&svc, &m.f.owner.access_token, &sel, &key, limit).await;
     }
+}
+
+async fn bench_one_limit(
+    svc: &IdentityService,
+    token: &str,
+    sel: &str,
+    key: &CursorKey,
+    limit: usize,
+) {
+    let qs = format!("limit={limit}");
+    let parsed = ReadQuery::parse(ReadKind::MediaExamples, Some(&qs)).unwrap();
+    let mut samples = Vec::with_capacity(25);
+    for iter in 0..30 {
+        let spec = BrowserReadSpec {
+            path: ReadPath {
+                kind: ReadKind::MediaExamples,
+                project: Some(sel),
+                object: Some("rd-heavy"),
+                item: Some("id-heavy"),
+            },
+            query: &parsed,
+            capability: BrowserCapability::MediaRead,
+            validator: None,
+            draft_readiness: DRAFT_READINESS,
+        };
+        let start = std::time::Instant::now();
+        let resp = svc
+            .project_access()
+            .owner_web_rich(token, key, spec)
+            .await
+            .unwrap();
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        let checklist_store_runtime::identity::BrowserBody::Json(val) = resp.body else {
+            panic!("json");
+        };
+        assert_eq!(val["data"]["rows"].as_array().unwrap().len(), limit);
+        if iter >= 5 {
+            samples.push(ms);
+        }
+    }
+    samples.sort_by(|a, b| a.total_cmp(b));
+    let p50 = samples[samples.len() / 2];
+    let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+    let p99 = *samples.last().unwrap();
+    eprintln!(
+        "BENCH_DIRECT MediaExamples {limit}-heavy (n=25, warmup=5): p50={p50:.1}ms p95={p95:.1}ms p99={p99:.1}ms"
+    );
 }

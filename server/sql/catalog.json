@@ -1919,18 +1919,6 @@
       ]
     },
     {
-      "id": "11671dfa678b",
-      "sql": "SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id) FROM ( SELECT DISTINCT r.task_id FROM checklist.media_records r WHERE r.project_id = $1 AND r.family = 'media_round' AND r.task_id IS NOT NULL ) linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
-          "function": "ticket_fingerprint",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "11700957a538",
       "sql": "SELECT (SELECT COALESCE(sum(ticket_count), 0)::bigint FROM checklist.ticket_category_counters WHERE project_id = ANY($1::text[]) AND bucket = ANY($4::text[])) AS total, COALESCE((SELECT jsonb_agg(jsonb_build_object( 'project_id', r.project_id, 'id', r.id, 'storage_order', r.storage_order ) ORDER BY r.ord) FROM ( SELECT t.project_id::text, t.id::text, t.storage_order, row_number() OVER () AS ord FROM ( SELECT t.project_id, t.id, t.storage_order FROM checklist.tickets t WHERE t.project_id = ANY($1::text[]) AND t.archived = $2 AND NOT t.purged AND NOT t.trashed AND t.storage_order <= $5 AND (t.storage_order,t.id COLLATE \"C\",t.project_id COLLATE \"C\") > ($5,$6::text COLLATE \"C\",$7::text COLLATE \"C\") ORDER BY t.storage_order DESC, t.id COLLATE \"C\" DESC, t.project_id COLLATE \"C\" DESC LIMIT $3 ) t ) r), '[]'::jsonb) AS rows",
       "sites": [
@@ -2485,6 +2473,18 @@
       ]
     },
     {
+      "id": "16fd119f4881",
+      "sql": "SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision) ORDER BY t.id) FROM ( SELECT DISTINCT r.task_id FROM checklist.media_records r WHERE r.project_id = $1 AND r.family = 'media_round' AND r.task_id IS NOT NULL ) linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) WHERE NOT t.trashed AND NOT t.purged ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
+          "function": "ticket_fingerprint",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "17137dd30a96",
       "sql": "SELECT m.id::text, left(m.body, 300), m.details->'expected_response'->>'state', to_char((m.created_at - interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char((m.created_at + interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.messages m WHERE m.project_id=$1 AND m.triage_id=$2 AND m.conversation_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid'='true'::jsonb, false) AND m.details->'expected_response'->>'state' IN ('pending','partially_answered') ORDER BY m.created_at DESC LIMIT 20",
       "sites": [
@@ -2786,18 +2786,6 @@
           "crate": "checklist-object-delta",
           "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
           "function": "existing_or_next_order",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "196d300af7c5",
-      "sql": "WITH round_row AS MATERIALIZED ( SELECT r.task_id, COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' ), linked AS ( SELECT COALESCE(task_id, body->>'task_id') AS task_id FROM round_row WHERE COALESCE(task_id, body->>'task_id') IS NOT NULL UNION SELECT s->>'task_id' AS task_id FROM round_row CROSS JOIN LATERAL jsonb_array_elements( CASE WHEN jsonb_typeof(body->'last_result_sent'->'sends') = 'array' THEN body->'last_result_sent'->'sends' ELSE '[]'::jsonb END ) AS s WHERE s->>'task_id' IS NOT NULL UNION SELECT COALESCE(i.task_id, i.details->>'task_id') AS task_id FROM checklist.media_records i WHERE i.project_id = $1 AND i.round_id = $2 AND i.family = 'media_item' AND COALESCE(i.state, '') NOT IN ('deleted', 'deleting', 'tombstone') AND COALESCE(i.task_id, i.details->>'task_id') IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
-          "function": "query_round_fp",
           "kind": "query_as"
         }
       ]
@@ -3807,6 +3795,18 @@
           "crate": "checklist-store-project-access",
           "file": "server/crates/checklist-store-project-access/src/browser/compact.rs",
           "function": "tickets",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "229d3f9372c5",
+      "sql": "WITH linked AS ( SELECT i.task_id FROM checklist.media_records i WHERE i.project_id = $1 AND i.id = $3 AND i.family = 'media_item' AND i.round_id = $2 AND i.task_id IS NOT NULL UNION SELECT r.task_id FROM checklist.media_records r WHERE r.project_id = $1 AND r.family = 'media_rework_link' AND r.item_id = $3 AND r.task_id IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) WHERE NOT t.trashed AND NOT t.purged ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
+          "function": "query_item_fp",
           "kind": "query_as"
         }
       ]
@@ -10100,6 +10100,18 @@
       ]
     },
     {
+      "id": "6137a4b03906",
+      "sql": "WITH linked AS ( SELECT r.task_id FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' AND r.task_id IS NOT NULL UNION SELECT i.task_id FROM checklist.media_records i WHERE i.project_id = $1 AND i.family = 'media_item' AND i.round_id = $2 AND i.task_id IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) WHERE NOT t.trashed AND NOT t.purged ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
+          "function": "query_round_fp",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "6145fc2c7c08",
       "sql": "SELECT count(DISTINCT id) FROM ( SELECT o.id FROM unnest($1::uuid[],$2::bigint[],$3::bytea[]) selected(id,version,digest) JOIN checklist.objects o ON (o.id,o.object_version,o.sha256)=(selected.id,selected.version,selected.digest) JOIN checklist.uploads u ON u.object_id=o.id JOIN checklist.object_references r ON r.object_id=o.id AND r.project_id=o.project_id AND r.ticket_id=o.ticket_id AND r.ref_kind='attachment' AND r.representation='original' WHERE o.project_id=$4 AND o.ticket_id=$5 AND u.principal=$6 AND u.state='published' AND r.active AND o.kind='attachment' AND o.bucket_role='managed' AND o.state='available' ORDER BY o.id,u.id,r.ref_id FOR SHARE OF o,u,r ) matched",
       "sites": [
@@ -11080,18 +11092,6 @@
           "file": "server/crates/checklist-store-review/src/preflight.rs",
           "function": "has_active_source_executions",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "6bbf301fc5bb",
-      "sql": "WITH linked AS ( SELECT r.task_id FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' AND r.task_id IS NOT NULL UNION SELECT i.task_id FROM checklist.media_records i WHERE i.project_id = $1 AND i.family = 'media_item' AND i.round_id = $2 AND i.task_id IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
-          "function": "query_round_fp",
-          "kind": "query_as"
         }
       ]
     },
@@ -18400,6 +18400,18 @@
       ]
     },
     {
+      "id": "b149a2acf2a1",
+      "sql": "WITH round_row AS MATERIALIZED ( SELECT r.task_id, COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' ), linked AS ( SELECT COALESCE(task_id, body->>'task_id') AS task_id FROM round_row WHERE COALESCE(task_id, body->>'task_id') IS NOT NULL UNION SELECT s->>'task_id' AS task_id FROM round_row CROSS JOIN LATERAL jsonb_array_elements( CASE WHEN jsonb_typeof(body->'last_result_sent'->'sends') = 'array' THEN body->'last_result_sent'->'sends' ELSE '[]'::jsonb END ) AS s WHERE s->>'task_id' IS NOT NULL UNION SELECT COALESCE(i.task_id, i.details->>'task_id') AS task_id FROM checklist.media_records i WHERE i.project_id = $1 AND i.round_id = $2 AND i.family = 'media_item' AND COALESCE(i.state, '') NOT IN ('deleted', 'deleting', 'tombstone') AND COALESCE(i.task_id, i.details->>'task_id') IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) WHERE NOT t.trashed AND NOT t.purged ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
+          "function": "query_round_fp",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "b158ffbe5380",
       "sql": "SELECT id::text, revision::bigint, phase, encode(digest,'hex') AS digest FROM checklist.batches WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -19489,18 +19501,6 @@
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/host_report.rs",
           "function": "lock_reported_host",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "bc5709646c46",
-      "sql": "WITH linked AS ( SELECT i.task_id FROM checklist.media_records i WHERE i.project_id = $1 AND i.id = $3 AND i.family = 'media_item' AND i.round_id = $2 AND i.task_id IS NOT NULL UNION SELECT r.task_id FROM checklist.media_records r WHERE r.project_id = $1 AND r.family = 'media_rework_link' AND r.item_id = $3 AND r.task_id IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
-          "function": "query_item_fp",
           "kind": "query_as"
         }
       ]

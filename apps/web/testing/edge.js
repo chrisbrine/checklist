@@ -17,6 +17,7 @@ const allowed = [
   /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received\?(project_id=p1_([0-9a-f]{2})+&message_id=[^&]+|message_id=[^&]+&project_id=p1_([0-9a-f]{2})+)$/,
 ];
 
+const ASCII_TARGET = /^[!-~]+$/;
 const B64 = "(?:(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])|(?:[A-Za-z0-9_-]{4})+)";
 const SEG = "(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+";
 const PFX = "^\\/v1\\/projects\\/p1_([0-9a-f]{2})+\\/media";
@@ -38,5 +39,6 @@ const singleBounded = (path, [name, max]) => {
 
 /** Whether the edge passes this path with its query on to the gateway. */
 export const passesEdge = path =>
-  path.length <= 16384 &&
+  ASCII_TARGET.test(path) &&
+  Buffer.byteLength(path, "utf8") <= 16384 &&
   (allowed.some(rule => rule.test(path)) || mediaRules.some(r => r.re.test(path) && (!r.bounded || singleBounded(path, r.bounded))));

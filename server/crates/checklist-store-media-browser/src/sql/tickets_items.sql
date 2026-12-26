@@ -1,4 +1,4 @@
--- Linked ticket fingerprint for MediaItems (covers round link + all item links in the round).
+-- Linked ticket fingerprint for MediaItems (visible round link + item links in the round).
 WITH linked AS (
     SELECT r.task_id
     FROM checklist.media_records r
@@ -10,9 +10,10 @@ WITH linked AS (
 )
 SELECT p.taxonomy_revision::text,
        COALESCE((
-           SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id)
+           SELECT jsonb_agg(jsonb_build_array(t.id, t.revision) ORDER BY t.id)
            FROM linked
            JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id)
+           WHERE NOT t.trashed AND NOT t.purged
        ), '[]'::jsonb)
 FROM checklist.projects p
 WHERE p.id = $1

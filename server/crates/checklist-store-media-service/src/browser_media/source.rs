@@ -3,6 +3,7 @@ use checklist_domain::browser_selector;
 use checklist_object_operations::{backend::Locator, versions::lock_ticket};
 use checklist_store_core::{AuthError, DraftReadiness, Error};
 use checklist_store_media_authoring as media;
+use serde_json::Value;
 use sqlx::PgConnection;
 
 pub(super) struct MediaPath<'a> {
@@ -25,22 +26,17 @@ impl MediaPath<'_> {
         let candidates = media::targets::target_candidates(db, &item, &selected)
             .await
             .map_err(media_error)?;
-        let original = if let Some(slot) = media::reads::managed_slots(&candidates)
+        let original = match media::reads::managed_slots(&candidates)
             .find(|slot| slot["object_id"] == self.reference_id)
         {
-            lock_ticket(db, self.project, slot["object_ticket_id"].as_str())
-                .await
-                .map_err(object_error)?;
-            media::reads::managed_original(db, &selected, slot)
-                .await
-                .map_err(media_error)?
-                .filter(|object| {
-                    object.id == reference && object.version == version && object.sha256 == sha256
-                })
-                .ok_or(Error::NotFound)?
-        } else {
-            self.resolve_held(db, &selected, reference, (version, sha256))
-                .await?
+            Some(slot) => {
+                self.resolve_managed(db, &selected, slot, reference, (version, sha256))
+                    .await?
+            }
+            None => {
+                self.resolve_held(db, &selected, reference, (version, sha256))
+                    .await?
+            }
         };
         Ok(BrowserObject {
             id: original.id,
@@ -53,6 +49,26 @@ impl MediaPath<'_> {
             attachment_id: None,
             hold_kind: "reader",
         })
+    }
+
+    async fn resolve_managed(
+        &self,
+        db: &mut PgConnection,
+        selected: &media::Record,
+        slot: &Value,
+        reference: uuid::Uuid,
+        (version, sha256): (i64, &str),
+    ) -> Result<media::reads::ManagedOriginal, Error> {
+        lock_ticket(db, self.project, slot["object_ticket_id"].as_str())
+            .await
+            .map_err(object_error)?;
+        media::reads::managed_original(db, selected, slot)
+            .await
+            .map_err(media_error)?
+            .filter(|object| {
+                object.id == reference && object.version == version && object.sha256 == sha256
+            })
+            .ok_or(Error::NotFound)
     }
 
     async fn resolve_held(
@@ -142,10 +158,11 @@ impl MediaPath<'_> {
         selected: media::Record,
         published: bool,
     ) -> Result<media::Record, Error> {
+        if selected.id() == self.target_id && round.body["state"] == "draft" {
+            self.require_draft_ready(db, round, &selected).await?;
+            return Ok(selected);
+        }
         if selected.id() == self.target_id {
-            if round.body["state"] == "draft" {
-                self.require_draft_ready(db, round, &selected).await?;
-            }
             return Ok(selected);
         }
         if !published {

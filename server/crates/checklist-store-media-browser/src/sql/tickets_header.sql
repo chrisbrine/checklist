@@ -1,4 +1,4 @@
--- Linked ticket fingerprint for MediaRoundHeader (round link + item links + receipt destinations).
+-- Linked ticket fingerprint for MediaRoundHeader (visible round link + item links + receipt destinations).
 WITH round_row AS MATERIALIZED (
     SELECT r.task_id,
            COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body
@@ -25,9 +25,10 @@ WITH round_row AS MATERIALIZED (
 )
 SELECT p.taxonomy_revision::text,
        COALESCE((
-           SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id)
+           SELECT jsonb_agg(jsonb_build_array(t.id, t.revision) ORDER BY t.id)
            FROM linked
            JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id)
+           WHERE NOT t.trashed AND NOT t.purged
        ), '[]'::jsonb)
 FROM checklist.projects p
 WHERE p.id = $1

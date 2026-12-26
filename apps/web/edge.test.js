@@ -49,6 +49,7 @@ const encodeJsonOfBytes = bytes => Buffer.from(`{"a":"${"x".repeat(bytes - 8)}"}
 test("the web edge allows the seven Media review read routes and enforces filter and match boundaries", () => {
   const p = `/v1/projects/${projectSelector(id)}/media`;
   const rid = "0b9f3c1e-7a52-4a1f-9a55-2f0c7d1e8b11";
+  const view = "eyJoYXNfbm90ZSI6dHJ1ZX0"; // {"has_note":true}
   const fOk = encodeJsonOfBytes(8192), fBig = encodeJsonOfBytes(8193);
   const mOk = encodeJsonOfBytes(2048), mBig = encodeJsonOfBytes(2049);
   assert.equal(fOk.length, 10923);
@@ -60,8 +61,10 @@ test("the web edge allows the seven Media review read routes and enforces filter
     `${p}/rounds?state=live&limit=50`, `${p}/rounds?type_id=${rid}&state=earlier&limit=50&cursor=x`,
     `${p}/rounds/${rid}`, `${p}/rounds/${rid}?tickets=AbC_-9`, `${p}/rounds/${rid}?directions=x`,
     `${p}/rounds/${rid}/items`, `${p}/rounds/${rid}/items?limit=50`, `${p}/rounds/${rid}/items?filter=e30&limit=50`,
-    `${p}/rounds/${rid}/items?filter=${fOk}`, `${p}/rounds/${rid}/items?limit=50&filter=${fOk}&cursor=${cursor}`,
-    `${p}/rounds/${rid}/counts`, `${p}/rounds/${rid}/counts?item_id=${rid}`, `${p}/rounds/${rid}/counts?filter=eyJ9&item_id=${rid}`,
+    `${p}/rounds/${rid}/items?filter=${view}`, `${p}/rounds/${rid}/items?filter=${fOk}`,
+    `${p}/rounds/${rid}/items?limit=50&filter=${fOk}&cursor=${cursor}`,
+    `${p}/rounds/${rid}/counts`, `${p}/rounds/${rid}/counts?item_id=${rid}`, `${p}/rounds/${rid}/counts?filter=e30&item_id=${rid}`,
+    `${p}/rounds/${rid}/counts?filter=${view}&item_id=%C3%A9`,
     `${p}/rounds/${rid}/counts?filter=${fOk}`, `${p}/rounds/${rid}/counts?item_id=${rid}&filter=${fOk}`,
     `${p}/rounds/${rid}/items/${rid}`, `${p}/rounds/${rid}/items/${rid}/examples`,
     `${p}/rounds/${rid}/items/${rid}/examples?limit=4`, `${p}/rounds/${rid}/items/${rid}/examples?match=WyJjaGFyYWN0ZXIiXQ&limit=4`,
@@ -76,14 +79,35 @@ test("the web edge allows the seven Media review read routes and enforces filter
     `${p}/rounds/${rid}?limit=5`, `${p}/rounds/${rid}?cursor=x`,
     `${p}/rounds/${rid}?directions=a&tickets=b`, `${p}/rounds/${rid}?tickets=a&tickets=b`,
     `${p}/rounds/${rid}/items?filter=${fBig}`, `${p}/rounds/${rid}/items?limit=50&filter=${fBig}&cursor=${cursor}`,
-    `${p}/rounds/${rid}/items?filter=eyJ9&filter=eyJ9`, `${p}/rounds/${rid}/items?filter=eyJ9&limit=50&filter=${fBig}`,
+    `${p}/rounds/${rid}/items?filter=e30&filter=e30`, `${p}/rounds/${rid}/items?filter=e30&limit=50&filter=${fBig}`,
     `${p}/rounds/${rid}/counts?filter=${fBig}`, `${p}/rounds/${rid}/counts?item_id=${rid}&filter=${fBig}`,
-    `${p}/rounds/${rid}/counts?item_id=a;b&filter=eyJ9`, `${p}/rounds/${rid}/counts?filter=eyJ9&filter=eyJ9`,
+    `${p}/rounds/${rid}/counts?item_id=a;b&filter=e30`, `${p}/rounds/${rid}/counts?filter=e30&filter=e30`,
     `${p}/rounds/${rid}/items/${rid}/examples?match=${mBig}`, `${p}/rounds/${rid}/items/${rid}/examples?limit=4&match=${mBig}`,
-    `${p}/rounds/${rid}/items/${rid}/examples?match=eyJ9&match=eyJ9`,
+    `${p}/rounds/${rid}/items/${rid}/examples?match=e30&match=e30`,
     `${p}/rounds/${rid}/items?filter=A`, `${p}/rounds/${rid}/items?filter=AB`, `${p}/rounds/${rid}/items?filter=AAB`,
-    `${p}/rounds/${rid}/items?filter=eyJ9=`, `${p}/rounds/${rid}/items/${rid}/examples?match=AB`,
+    `${p}/rounds/${rid}/items?filter=e30=`, `${p}/rounds/${rid}/items/${rid}/examples?match=AB`,
     `${p}/rounds/${rid}/items?filter=${"A".repeat(16385)}`,
   ];
   for (const path of no) assert.equal(passesEdge(path), false, path);
+});
+
+test("the web edge enforces printable-ASCII targets and the 16,384-byte octet ceiling", () => {
+  const prefix = "/v1/projects/p1_61/media/rounds/x/counts?item_id=";
+  assert.ok(passesEdge(prefix + "a".repeat(16384 - prefix.length)));
+  assert.ok(passesEdge(`${prefix}%C3%A9`));
+  const rawUtf8OfBytes = target => {
+    const rest = target - prefix.length;
+    const s = prefix + "é".repeat(Math.floor(rest / 2)) + "a".repeat(rest % 2);
+    assert.equal(Buffer.byteLength(s, "utf8"), target);
+    return s;
+  };
+  for (const bad of [
+    prefix + "a".repeat(16385 - prefix.length),
+    `${prefix}é`,
+    `${prefix}a b`,
+    rawUtf8OfBytes(16385),
+    rawUtf8OfBytes(16649),
+  ]) {
+    assert.equal(passesEdge(bad), false, `len=${Buffer.byteLength(bad, "utf8")}`);
+  }
 });

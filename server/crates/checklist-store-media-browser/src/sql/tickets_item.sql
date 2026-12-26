@@ -1,4 +1,4 @@
--- Linked ticket fingerprint for MediaItemRead (covers item link + rework follow-up ticket link).
+-- Linked ticket fingerprint for MediaItemRead (visible item link + rework follow-up ticket link).
 WITH linked AS (
     SELECT i.task_id
     FROM checklist.media_records i
@@ -12,9 +12,10 @@ WITH linked AS (
 )
 SELECT p.taxonomy_revision::text,
        COALESCE((
-           SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id)
+           SELECT jsonb_agg(jsonb_build_array(t.id, t.revision) ORDER BY t.id)
            FROM linked
            JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id)
+           WHERE NOT t.trashed AND NOT t.purged
        ), '[]'::jsonb)
 FROM checklist.projects p
 WHERE p.id = $1
