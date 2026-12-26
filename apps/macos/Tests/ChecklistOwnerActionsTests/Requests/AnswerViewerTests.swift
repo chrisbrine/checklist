@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import PDFKit
 import UniformTypeIdentifiers
 import SwiftUI
 import XCTest
@@ -197,11 +198,88 @@ final class AnswerViewerTests: XCTestCase {
         XCTAssertTrue(content.witness.drawn)
     }
 
+    func testMarkedPDFShowsTheAnnotationAndTheFilledField() throws {
+        let root = try fixture()
+        defer { trash(root) }
+        for rotation in [0, 90] {
+            let url = root.appending(path: "plan-\(rotation).pdf")
+            try markedPage(rotation).write(to: url)
+            let content = try InspectionContent(url, name: url.lastPathComponent)
+            let size = rotation == 0 ? CGSize(width: 640, height: 450) : CGSize(width: 450, height: 690)
+            let host = HostedView(InspectionDrawing(content: content), size: size)
+            defer { host.close() }
+            try picture(host, "plan-\(rotation)")
+            let pixels = try pixelCounts(host.image())
+            print("PDF \(rotation) \(pixels)")
+            XCTAssertTrue(content.witness.drawn)
+            XCTAssertGreaterThan(pixels.blue, 2_000, "page background sample")
+            XCTAssertGreaterThan(pixels.red, 8_000, "annotation")
+            XCTAssertGreaterThan(pixels.green, 8_000, "form field")
+            XCTAssertGreaterThan(pixels.letters, 100, "entered text inside the field")
+        }
+    }
+
     private func picture(_ host: HostedView, _ name: String) throws {
         let image = try host.image()
         if let folder = ProcessInfo.processInfo.environment["CHECKLIST_STRIP_EVIDENCE"] {
             let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
             try XCTUnwrap(png).write(to: URL(fileURLWithPath: folder).appending(path: name + ".png"))
         }
+    }
+}
+
+private extension AnswerViewerTests {
+    func markedPage(_ rotation: Int) throws -> Data {
+        let pageBytes = NSMutableData()
+        let sink = try XCTUnwrap(CGDataConsumer(data: pageBytes))
+        var bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let canvas = try XCTUnwrap(CGContext(consumer: sink, mediaBox: &bounds, nil))
+        canvas.beginPDFPage(nil)
+        canvas.setFillColor(NSColor.blue.cgColor)
+        canvas.fill(CGRect(x: 30, y: 30, width: 110, height: 60))
+        canvas.endPDFPage()
+        canvas.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: pageBytes as Data))
+        let page = try XCTUnwrap(document.page(at: 0))
+        page.rotation = rotation
+        let mark = PDFAnnotation(bounds: CGRect(x: 275, y: 110, width: 200, height: 110), forType: .square, withProperties: nil)
+        mark.interiorColor = .red
+        mark.color = .red
+        page.addAnnotation(mark)
+        let field = PDFAnnotation(bounds: CGRect(x: 50, y: 265, width: 430, height: 75), forType: .widget, withProperties: nil)
+        field.widgetFieldType = .text
+        field.widgetStringValue = "Price 900 dollars"
+        field.backgroundColor = .green
+        field.fontColor = .black
+        field.font = .systemFont(ofSize: 30)
+        page.addAnnotation(field)
+        return try XCTUnwrap(document.dataRepresentation())
+    }
+
+    func pixelCounts(_ image: CGImage) throws -> (blue: Int, red: Int, green: Int, letters: Int) {
+        let width = image.width, height = image.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        try data.withUnsafeMutableBytes { buffer in
+            let canvas = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        var field = CGRect.null
+        var result = (blue: 0, red: 0, green: 0, letters: 0)
+        var ink: [CGPoint] = []
+        for i in stride(from: 0, to: data.count, by: 4) {
+            let (r, g, b) = (data[i], data[i + 1], data[i + 2])
+            let point = CGPoint(x: i / 4 % width, y: i / 4 / width)
+            if b > 180 && max(r, g) < 100 { result.blue += 1 }
+            if r > 180 && max(g, b) < 100 { result.red += 1 }
+            if g > 180 && max(r, b) < 130 {
+                field = field.union(CGRect(origin: point, size: CGSize(width: 1, height: 1)))
+                result.green += 1
+            }
+            if max(r, g, b) < 90 && data[i + 3] == 255 { ink.append(point) }
+        }
+        result.letters = ink.filter { field.insetBy(dx: 2, dy: 2).contains($0) }.count
+        return result
     }
 }

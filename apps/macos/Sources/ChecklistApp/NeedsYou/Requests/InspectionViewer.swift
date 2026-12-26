@@ -34,7 +34,7 @@ extension RequestDesk {
     }
 
     fileprivate func credit(_ target: EvidenceTarget, _ file: EvidenceFile, visit: EvidenceVisit) {
-        guard visit.id == viewing?.id, visit.presentation == presentation, visit.files.contains(target),
+        guard request?.allowed.isEmpty == false, visit.id == viewing?.id, visit.presentation == presentation, visit.files.contains(target),
               request?.evidence.contains(target) == true, file.representation == .original,
               file.version == target.objectVersion, file.sha256 == target.sha256 else { return }
         inspected.insert(target)
@@ -68,18 +68,18 @@ struct InspectionViewer: View {
     let visit: EvidenceVisit
     let desk: RequestDesk
     let gate: StripGuard
+    @Environment(\.checklistTextScale) private var scale
 
     var body: some View {
-        VStack {
+        VStack(spacing: 4) {
             HStack {
-                ForEach(visit.files, id: \.self) { target in
-                    InspectionPane(target: target, desk: desk, visit: visit, gate: gate)
-                }
+                ForEach(visit.files, id: \.self) { InspectionPane(target: $0, desk: desk, visit: visit, gate: gate) }
             }
-            Button("Close viewer") { desk.closeViewer(gate) }
+            HostButton(gate: gate, key: "close-viewer", title: "Close viewer") { desk.closeViewer(gate) }
+                .label("Close viewer", scale: scale)
         }
-        .padding(.horizontal, 8)
-        .frame(minHeight: 276, idealHeight: 340, maxHeight: 400)
+        .checklistFont(.body).buttonStyle(AnswerAuxiliaryStyle())
+        .padding(8).frame(minHeight: 220 + 74 * scale, maxHeight: 400)
     }
 }
 
@@ -93,12 +93,13 @@ private struct InspectionPane: View {
     @State private var eligible = false
     let gate: StripGuard
     @State private var frames = false
+    @Environment(\.checklistTextScale) private var scale
     private var key: String { target.attachment + "-" + String(target.objectVersion ?? 0) }
 
     var body: some View {
-        VStack {
+        VStack(spacing: 4) {
             let prefix = visit.files.count == 1 ? "" : target.isRetained ? "Before · " : "Now · "
-            Text(verbatim: prefix + target.name.stripText).font(.headline).lineLimit(1).truncationMode(.middle)
+            Text(verbatim: prefix + target.name.stripText).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
             if failed { Text("This file could not be shown") }
             else if let content, let original {
                 image(content, original)
@@ -118,7 +119,7 @@ private struct InspectionPane: View {
         Group {
             if frames { EvidenceFramePreview(url: original.url) }
             else if content.kind == .quickLook { EvidenceQuickLook(url: original.url) }
-            else { InspectionDrawing(content: content) }
+            else { InspectionDrawing(content: content, scale: scale).id(scale) }
         }
         .frame(minWidth: 240, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
         .background(InspectionBounds(content: content))
@@ -138,23 +139,27 @@ private struct InspectionPane: View {
     }
 
     @ViewBuilder private func controls(_ content: InspectionContent, _ original: EvidenceFile) -> some View {
-        if content.kind == .image { Toggle("Frames and sprite sheet", isOn: $frames) }
-        if desk.inspected.contains(target) { Label("Looked at", systemImage: "checkmark") }
-        else if target.isRetained { Text("Earlier version") }
-        else if frames { Text("Return to the original to inspect it.") }
-        else if content.kind == .quickLook && eligible {
-            HostButton(gate: gate, key: "witness-" + key, title: "I have looked at this file") {
-                if content.observe(content.surface) { desk.credit(target, original, visit: visit) }
-            }
-        } else {
-            Text(verbatim: "Looking at " + target.name.quotedOption + "…")
-            if let player = content.player {
-                HostButton(gate: gate, key: "play-" + key, title: "Play") {
-                    content.witness.played = true
-                    player.play()
-                }
+        if content.kind == .image { Toggle("Frames and sprite sheet", isOn: $frames).toggleStyle(.switch).fixedSize() }
+        if let player = content.player {
+            HStack {
+                control("Play") { content.witness.played = true; player.play() }
+                control("Pause") { player.pause() }
+                control("Restart") { player.seek(to: .zero); player.play() }
             }
         }
+        if desk.inspected.contains(target) { Label("Looked at", systemImage: "checkmark") }
+        else if target.isRetained { Text("Earlier version") }
+        else if desk.request?.allowed.isEmpty == true { Text("Read only") }
+        else if frames { Text("Return to the original to inspect it.") }
+        else if content.kind == .quickLook && eligible {
+            control("I have looked at this file") {
+                if content.observe(content.surface) { desk.credit(target, original, visit: visit) }
+            }
+        } else { Text(verbatim: "Looking at " + target.name.quotedOption + "…").lineLimit(1).truncationMode(.middle) }
+    }
+
+    private func control(_ name: String, action: @escaping () -> Void) -> some View {
+        HostButton(gate: gate, key: name + key, title: name, activate: action).label(name, scale: scale)
     }
 
     private var pinnedBytes: Int64? {
@@ -191,7 +196,7 @@ final class InspectionContent {
     weak var canvas: NSView?
 
     init(_ url: URL, name: String, bytes: Int64? = nil) throws {
-        let size = try Self.fileSize(url)
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { throw WatchIssue.missing }
         guard (bytes ?? Int64(size)) == Int64(size) else { throw WatchIssue.changed }
         try load(url, ext: (name as NSString).pathExtension.lowercased())
@@ -233,10 +238,6 @@ final class InspectionContent {
         let value = String(data: data, encoding: bom ? .utf16 : .utf8) ?? String(data: data, encoding: .isoLatin1)
         guard let value, !value.isEmpty, !value.utf8.contains(0) else { return nil }
         return value
-    }
-
-    private static func fileSize(_ url: URL) throws -> Int {
-        try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
     }
 
     func observe(_ surface: NSView?) -> Bool {

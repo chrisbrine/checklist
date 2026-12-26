@@ -4,6 +4,7 @@ import SwiftUI
 
 struct InspectionDrawing: NSViewRepresentable {
     let content: InspectionContent
+    var scale: CGFloat = 1
 
     class Picture: NSImageView {
         var content: InspectionContent?
@@ -20,7 +21,7 @@ struct InspectionDrawing: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         if content.pdf != nil || content.text != nil {
             let scroll = InspectionScroll()
-            scroll.install(content)
+            scroll.install(content, scale)
             content.canvas = scroll
             return scroll
         }
@@ -43,10 +44,11 @@ struct InspectionDrawing: NSViewRepresentable {
 
 private class InspectionScroll: NSScrollView {
     private let document = Document()
-    func install(_ content: InspectionContent) {
+    func install(_ content: InspectionContent, _ scale: CGFloat) {
         hasVerticalScroller = true
         autohidesScrollers = true
         document.content = content
+        document.attributes[.font] = NSFont.systemFont(ofSize: 14 * scale)
         documentView = document
         drawsBackground = true
     }
@@ -59,8 +61,8 @@ private class InspectionScroll: NSScrollView {
     private class Document: NSView {
         override var isFlipped: Bool { true }
         var content: InspectionContent?
-        var pages: [(PDFPage, CGRect)] = []
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.labelColor]
+        var pages: [(PDFPage, CGRect, CGFloat)] = []
+        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.labelColor]
         func fit(_ size: CGSize) {
             guard size.width > 0, let content else { return }
             let width = max(1, size.width - 16)
@@ -70,9 +72,10 @@ private class InspectionScroll: NSScrollView {
                 for i in 0..<pdf.pageCount {
                     guard let page = pdf.page(at: i) else { continue }
                     let box = page.bounds(for: .mediaBox)
-                    let h = width * box.height / max(1, box.width)
-                    pages.append((page, CGRect(x: 8, y: height, width: width, height: h)))
-                    height += h + 8
+                    let (w, h) = page.rotation.isMultiple(of: 180) ? (box.width, box.height) : (box.height, box.width)
+                    let factor = width / max(1, w)
+                    pages.append((page, CGRect(x: 8, y: height, width: width, height: h * factor), factor))
+                    height += h * factor + 8
                 }
             } else if let text = content.text {
                 let limit = CGSize(width: width, height: .greatestFiniteMagnitude)
@@ -91,15 +94,13 @@ private class InspectionScroll: NSScrollView {
                 content.witness.drawn = true
             }
             guard let context = NSGraphicsContext.current?.cgContext else { return }
-            for (page, rect) in pages where dirtyRect.intersects(rect) {
-                guard let pdf = page.pageRef else { continue }
+            for (page, rect, factor) in pages where dirtyRect.intersects(rect) {
                 context.saveGState()
                 context.setFillColor(NSColor.white.cgColor)
                 context.fill(rect)
-                context.translateBy(x: 0, y: rect.minY + rect.maxY)
-                context.scaleBy(x: 1, y: -1)
-                context.concatenate(pdf.getDrawingTransform(.mediaBox, rect: rect, rotate: 0, preserveAspectRatio: true))
-                context.drawPDFPage(pdf)
+                context.translateBy(x: rect.minX, y: rect.maxY)
+                context.scaleBy(x: factor, y: -factor)
+                page.draw(with: .mediaBox, to: context)
                 context.restoreGState()
                 content.witness.drawn = true
             }

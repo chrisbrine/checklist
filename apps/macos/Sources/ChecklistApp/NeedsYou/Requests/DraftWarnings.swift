@@ -2,6 +2,13 @@ import ChecklistOwner
 import ChecklistStyle
 import SwiftUI
 
+struct AnswerAuxiliaryStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.checklistFont(.body).padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.2 : 0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
 struct DraftWarnings: View {
     let desk: RequestDesk
     @State private var saving = false
@@ -19,6 +26,7 @@ struct DraftWarnings: View {
                 if let field = desk.projection.fields[key] { conflicts(key, field) }
             }
         }
+        .buttonStyle(AnswerAuxiliaryStyle())
         .sheet(isPresented: $showSaved) { SavedAnswers(desk: desk) }
         .task(id: desk.state) {
             saving = false

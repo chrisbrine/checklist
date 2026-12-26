@@ -149,7 +149,7 @@ struct AnswerButtons {
     @ViewBuilder var commands: some View {
         ForEach(Array(form.commands.enumerated()), id: \.offset) { index, command in
             if let text = command["text"].string {
-                Text(verbatim: text.stripText).font(.system(.body, design: .monospaced))
+                Text(verbatim: text.stripText).font(.system(size: 13 * scale, design: .monospaced))
                 commandButtons(index, command, text)
             }
         }

@@ -93,6 +93,7 @@ final class AnswerRevisionTests: XCTestCase {
             XCTAssertEqual(desk.projection.fields["q1".opaqueID]?.second, "X4")
             try await desk.flush()
             try await self.gallery(session, "conflict")
+            try await self.large(session, "conflict")
         }
     }
 
@@ -122,6 +123,7 @@ final class AnswerRevisionTests: XCTestCase {
                 self.assertFitsOrOpens(host)
                 XCTAssertEqual(host.views(DecisionButton.self).filter { $0.title.hasPrefix("Copy") }.count, 2)
             }
+            try await self.large(session, "command")
             session.expanded = true
             try await self.show(session, "command-open") { host in
                 let choices = host.views(DecisionButton.self).filter { Int($0.key) != nil }
@@ -141,6 +143,7 @@ final class AnswerRevisionTests: XCTestCase {
                 try await self.show(session, name, check: self.assertFitsOrOpens)
                 session.expanded = true
                 try await self.show(session, name + "-open", check: self.assertReady)
+                if full { try await self.large(session, "warning") }
             }
         }
     }
@@ -203,6 +206,17 @@ final class AnswerRevisionTests: XCTestCase {
 
     private func fill(_ client: ChecklistClient) async throws {
         for n in 0..<32 { try await client.saveDraft(Data([1]), target: DraftScope(projectID: "p", form: "draft-\(n)")) }
+    }
+
+    private func large(_ session: AnswerSession, _ name: String) async throws {
+        guard ProcessInfo.processInfo.environment["CHECKLIST_STRIP_EVIDENCE"] != nil else { return }
+        try await show(session, name + "-180", scale: 1.8) { host in
+            if name == "command" {
+                let copy = host.views(DecisionButton.self).filter { $0.title.hasPrefix("Copy") }
+                XCTAssertEqual(copy.count, 2)
+                XCTAssertTrue(copy.allSatisfy { $0.textScale == 1.8 })
+            }
+        }
     }
 
     private func gallery(_ session: AnswerSession, _ name: String) async throws {

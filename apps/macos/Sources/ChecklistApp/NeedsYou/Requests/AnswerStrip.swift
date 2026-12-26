@@ -39,6 +39,11 @@ package struct AnswerStrip: View {
                 AnswerBar(session: session, scene: scene, layout: layout, measured: $measured)
                     .background(StripBounds(size: $size))
             }
+        } else if let visit = desk.viewing {
+            InspectionViewer(visit: visit, desk: desk, gate: session.gate)
+                .background(StripSurface(gate: session.gate))
+                .onAppear { session.gate.current = { desk.viewing?.id == visit.id && desk.request?.allowed.isEmpty == true } }
+                .onExitCommand { desk.closeViewer(session.gate) }.id(visit.id)
         }
     }
 }
