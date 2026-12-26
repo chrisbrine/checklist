@@ -2,6 +2,35 @@ import ChecklistTransport
 import XCTest
 @testable import ChecklistSharedWeb
 
+private actor RoundPages {
+    private var numbers = [Int]()
+    private var next: String?
+
+    func show(_ numbers: [Int], next: String? = nil) {
+        self.numbers = numbers
+        self.next = next
+    }
+
+    func read(_ query: ProjectionQuery, digest: String) -> (Data, String?) {
+        if let round = query.path.last, round != "items" {
+            let header = #"{"data":{"item":{"summary":{"id":"\#(round)","project_id":"p"}}}}"#
+            return (Data(header.utf8), nil)
+        }
+        let rows = numbers.map { number in
+            """
+            {"project_id":"p","id":"i\(number)","round_id":"r","target_id":"t",
+            "originals":[{"reference_id":"f","version":"1","sha256":"\(digest)","size":"9","filename":"art.png"}]}
+            """
+        }.joined(separator: ",")
+        let cursor = next.map { "\"\($0)\"" } ?? "null"
+        let page = """
+        {"data":{"project_id":"p","parent_id":"r","rows":[\(rows)],"has_more":\(next != nil),"next_cursor":\(cursor)}}
+        """
+        let data = Data(page.utf8)
+        return (data, data.sha256)
+    }
+}
+
 @MainActor
 final class RoundFileTests: XCTestCase {
     private let bytes = Data("verified!".utf8)
@@ -30,9 +59,7 @@ final class RoundFileTests: XCTestCase {
             case "i": body = #"{"item":{"summary":\#(row)}}"#
             case "r", "s": body = #"{"item":{"summary":{"id":"\#(query.path.last!)","project_id":"p"}}}"#
             case "examples": body = #"{"project_id":"p","parent_id":"r","rows":[\#(example)]}"#
-            default:
-                let rows = query.arguments.isEmpty ? row : ""
-                body = #"{"project_id":"p","parent_id":"r","rows":[\#(rows)]}"#
+            default: body = #"{"project_id":"p","parent_id":"r","rows":[\#(row)]}"#
             }
             return (Data("{\"data\":\(body)}".utf8), nil)
         }
@@ -70,53 +97,121 @@ final class RoundFileTests: XCTestCase {
         do { _ = try await files.open(path); XCTFail("Cross-round original") } catch {}
     }
 
-    private func pagedFiles() -> DesktopFiles {
+    private func pagedFiles(_ pages: RoundPages) -> DesktopFiles {
         let digest = bytes.sha256
         let reads = DesktopReads(project: .init(id: "p", name: "Desk"), view: "v") { query in
-            let more = query.arguments.contains { $0.name == "cursor" }
-            let rows = (more ? 50..<60 : 0..<50).map { number in
-                """
-                {"project_id":"p","id":"i\(number)","round_id":"r","target_id":"t",
-                 "originals":[{"reference_id":"f","version":"1","sha256":"\(digest)","size":"9","filename":"art.png"}]}
-                """
-            }.joined(separator: ",")
-            let page = """
-            {"data":{"project_id":"p","parent_id":"r","rows":[\(rows)],"has_more":\(!more),
-            "next_cursor":\(more ? "null" : "\"next-page\"")}}
-            """
-            return (Data(page.utf8), "tag")
+            await pages.read(query, digest: digest)
         }
         return DesktopFiles(reads: reads) { [bytes] key, size in
             try VerifiedAsset(key: key, version: 1, expectedSize: size ?? 0, bytes: bytes)
         }
     }
 
-    func testItem57RemainsInspectableAcrossFirstPageRefreshUntilListChanges() async throws {
-        let files = pagedFiles()
-        defer { files.close() }
-        let first = try await files.reads.read(root, validator: "")
-        let body = try XCTUnwrap(first["body"] as? String)
+    private func filter(_ json: String) -> String {
+        Data(json.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    }
+
+    private var waiting: String {
+        filter(#"{"dispositions":["pending"],"sort":[{"key":"order","order":"ascending"}]}"#)
+    }
+
+    private func inspect(_ number: Int, in files: DesktopFiles) async throws {
+        let media = await files.reads.media
+        let fields = ["round": "r", "item": "i\(number)", "target": "t", "reference": "f"]
+        XCTAssertEqual(try media.selection(fields).1, fields["item"])
+        XCTAssertEqual(try media.inspect(fields, project: "p").id, "closer_look")
+        let handle = try await files.open(url("r/i\(number)/t/f"))
+        let verified = try await files.checkedAsset(handle)
+        XCTAssertEqual(verified.bytes, bytes)
+        files.release(handle)
+    }
+
+    private func continuation(_ reply: Wire) throws -> String {
+        let body = try XCTUnwrap(reply["body"] as? String)
         let data = try JSONDecoder().decode(WatchValue.self, from: Data(body.utf8))
-        let cursor = try data["data"].requiredText("next_cursor")
-        _ = try await files.reads.read(root + "?cursor=" + cursor, validator: "")
+        return try data["data"].requiredText("next_cursor")
+    }
+
+    func testWaitingPageTwoSurvivesCharacterPickerAndUnchangedRefresh() async throws {
+        let pages = RoundPages()
+        let files = pagedFiles(pages)
+        defer { files.close() }
+        _ = try await files.reads.read("/v1/projects/p1_70/media/rounds/r", validator: "")
+        let cards = root + "?filter=\(waiting)&limit=50"
+        let all = filter(#"{"sort":[{"key":"order","order":"ascending"}]}"#)
+        await pages.show(Array(0..<50), next: "next-page")
+        let first = try await files.reads.read(cards, validator: "")
+        let cursor = try continuation(first)
+        // A disjoint second page makes sure the picker cannot authorize i57 for Cards.
+        let picker = root + "?filter=\(all)&limit=50"
+        let other = try await files.reads.read(picker, validator: "")
+        let pickerCursor = try continuation(other)
+        XCTAssertNotEqual(cursor, pickerCursor)
+        await pages.show([60])
+        _ = try await files.reads.read(picker + "&cursor=" + pickerCursor, validator: "")
+        await pages.show(Array(50..<60))
+        _ = try await files.reads.read(cards + "&cursor=" + cursor, validator: "")
         let original = try url("r/i57/t/f")
-        let held = try await files.open(original)
-        let fields = ["round": "r", "item": "i57", "target": "t", "reference": "f"]
+        await pages.show(Array(0..<50), next: "next-page")
         for validator in ["", try XCTUnwrap(first["etag"] as? String)] {
-            let response = try await files.reads.read(root, validator: validator)
+            let held = try await files.open(original)
+            let response = try await files.reads.read(cards, validator: validator)
             XCTAssertEqual(response["status"] as? Int, validator.isEmpty ? 200 : 304)
-            let media = await files.reads.media
-            XCTAssertNoThrow(try media.inspect(fields, project: "p"))
             let checked = try await files.checkedAsset(held)
             XCTAssertEqual(checked.bytes, bytes)
-            _ = try await files.open(original)
+            files.release(held)
+            for number in [51, 53, 55, 57, 59] { try await inspect(number, in: files) }
         }
-        // Even an identical service cursor is scoped to the filter and page size.
-        _ = try await files.reads.read(root + "?limit=50", validator: "")
+        let stale = try await files.open(original)
+        await pages.show(Array(0..<50), next: "different-page")
+        _ = try await files.reads.read(root + "?limit=50&filter=\(waiting)", validator: "")
         let changed = await files.reads.media
-        XCTAssertThrowsError(try changed.inspect(fields, project: "p"))
-        do { _ = try await files.checkedAsset(held); XCTFail("Expired list") } catch {}
+        XCTAssertNil(changed.item("i57".opaqueID))
+        do { _ = try await files.checkedAsset(stale); XCTFail("Expired list") } catch {}
         do { _ = try await files.open(original); XCTFail("Unlisted file") } catch {}
+        try await inspect(60, in: files)
+    }
+
+    func testCardsRefreshKeepsDirectionsUntilRoundChanges() async throws {
+        let pages = RoundPages()
+        let files = pagedFiles(pages)
+        defer { files.close() }
+        let rounds = "/v1/projects/p1_70/media/rounds/"
+        _ = try await files.reads.read(rounds + "r", validator: "")
+        let cards = root + "?filter=\(waiting)&limit=50"
+        let group = filter(#"{"same_as":{"item_id":"i1","field_ids":["character","animation_label"]}}"#)
+        let directions = root + "?filter=\(group)&limit=50"
+        await pages.show([1])
+        _ = try await files.reads.read(cards, validator: "")
+        await pages.show([1, 2, 3])
+        _ = try await files.reads.read(directions, validator: "")
+        let held = try await files.open(url("r/i2/t/f"))
+        await pages.show([1])
+        _ = try await files.reads.read(cards, validator: "")
+        let checked = try await files.checkedAsset(held)
+        XCTAssertEqual(checked.bytes, bytes)
+        for number in 1...3 { try await inspect(number, in: files) }
+        _ = try await files.reads.read(rounds + "s", validator: "")
+        _ = try await files.reads.read(directions, validator: "")
+        let changed = await files.reads.media
+        for id in ["i1", "i2", "i3"] { XCTAssertNil(changed.item(id.opaqueID)) }
+        do { _ = try await files.open(url("r/i2/t/f")); XCTFail("Previous round") } catch {}
+    }
+
+    func testNinthListEvictsOnlyLeastRecentlyReadQuery() async throws {
+        let pages = RoundPages()
+        let files = pagedFiles(pages)
+        defer { files.close() }
+        _ = try await files.reads.read("/v1/projects/p1_70/media/rounds/r", validator: "")
+        for limit in [1, 2, 3, 4, 5, 6, 7, 8, 1, 9] {
+            await pages.show(limit == 1 ? [1] : [0, limit])
+            _ = try await files.reads.read(root + "?limit=\(limit)", validator: "")
+        }
+        let media = await files.reads.media
+        XCTAssertNil(media.item("i2".opaqueID))
+        for number in [0, 1, 3, 9] { try await inspect(number, in: files) }
+        do { _ = try await files.open(url("r/i2/t/f")); XCTFail("Evicted file") } catch {}
     }
 
     func testListDetailAndApprovedExamplesGiveOnlyExactFiles() async throws {
@@ -160,15 +255,18 @@ final class RoundFileTests: XCTestCase {
     }
 
     func testExpiredAndNoLongerListedHandlesFailClosed() async throws {
-        let files = fixture()
+        let pages = RoundPages()
+        let files = pagedFiles(pages)
+        await pages.show([1])
         defer { files.close() }
         _ = try await files.reads.read(root, validator: "")
-        let original = try url("r/i/t/f")
+        let original = try url("r/i1/t/f")
         let expired = try await files.open(original)
         files.expire(at: .now + .seconds(61))
         XCTAssertThrowsError(try files.asset(expired))
         let held = try await files.open(original)
-        _ = try await files.reads.read(root + "?limit=1", validator: "")
+        await pages.show([])
+        _ = try await files.reads.read(root, validator: "")
         do { _ = try await files.checkedAsset(held); XCTFail("Used old handle") } catch {}
         do { _ = try await files.open(original); XCTFail("Reopened removed item") } catch {}
     }

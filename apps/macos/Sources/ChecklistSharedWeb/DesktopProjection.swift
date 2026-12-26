@@ -12,8 +12,9 @@ struct DesktopProjection {
     private var issued: [String] = []
     private static let paging: Set<String> = ["cursor", "directions", "tickets"]
 
-    private func scope(_ path: [String], _ args: [URLQueryItem], _ name: String) throws -> Data {
-        let parameters = args.filter { !Self.paging.contains($0.name) }.flatMap { [$0.name, $0.value ?? ""] }
+    static func scope(_ path: [String], _ args: [URLQueryItem], _ name: String) throws -> Data {
+        let parameters = args.filter { !paging.contains($0.name) }
+            .sorted { $0.name < $1.name }.flatMap { [$0.name, $0.value ?? ""] }
         return try JSONEncoder().encode([path, parameters, [name]])
     }
 
@@ -25,7 +26,7 @@ struct DesktopProjection {
                 // through the same 409 response as an expired service cursor.
                 throw ClientError.refused(status: 409, code: "CURSOR_RESET")
             }
-            guard try entry.scope == scope(route.path, route.arguments, argument.name) else { throw WatchIssue.denied }
+            guard try entry.scope == Self.scope(route.path, route.arguments, argument.name) else { throw WatchIssue.denied }
             return URLQueryItem(name: argument.name, value: entry.cursor)
         }
     }
@@ -58,7 +59,7 @@ struct DesktopProjection {
     private static let cursorNames = ["next_cursor": "cursor", "more_directions": "directions", "more_tickets": "tickets"]
 
     private mutating func mask(_ cursor: String, name: String, query: ProjectionQuery) throws -> WatchValue {
-        let binding = try scope(query.path, query.arguments, name)
+        let binding = try Self.scope(query.path, query.arguments, name)
         let key = (Data((query.scopeGeneration ?? "").utf8) + binding + Data(cursor.utf8)).sha256
         if cursors[key] == nil {
             if issued.count == 512 { cursors[issued.removeFirst()] = nil }

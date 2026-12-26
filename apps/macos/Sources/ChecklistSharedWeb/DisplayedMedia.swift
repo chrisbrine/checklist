@@ -28,30 +28,39 @@ struct DisplayedMedia: Sendable {
     /// The page reuses later rows when page one leads to the same continuation.
     /// DesktopProjection binds that handle to this view, round and list query.
     private struct Pages: Sendable {
-        var first: [OpaqueID: Item] = [:]
-        var later: [OpaqueID: Item] = [:]
+        let scope: Data
+        var first = Set<OpaqueID>()
+        var later = Set<OpaqueID>()
         var continuation: String?
 
-        subscript(_ id: OpaqueID) -> Item? { first[id] ?? later[id] }
+        func contains(_ id: OpaqueID) -> Bool { first.contains(id) || later.contains(id) }
 
-        mutating func record(_ rows: [Item], more: Bool, next: String?) {
+        mutating func record(_ rows: [Item], more: Bool, next: String?) -> Set<OpaqueID> {
             if more {
-                for row in rows { later[row.id] = row }
-            } else {
-                if next == nil || next != continuation { later.removeAll() }
-                continuation = next
-                first.removeAll()
-                for row in rows { first[row.id] = row }
+                later.formUnion(rows.map(\.id))
+                return []
             }
+            var replaced = first
+            if next == nil || next != continuation {
+                replaced.formUnion(later)
+                later.removeAll()
+            }
+            continuation = next
+            first = Set(rows.map(\.id))
+            return replaced.subtracting(first)
         }
     }
 
     private(set) var header: WatchValue = .null
-    private var items = Pages()
+    // Cards, the character picker and Directions can read different lists
+    // concurrently. Share one current file identity for any overlapping rows.
+    private static let listLimit = 8
+    private var lists: [Pages] = []
+    private var items: [OpaqueID: Item] = [:]
+    private var detail: Item?
     private var examples: [OpaqueID: [Item]] = [:]
-    private var group = Pages()
 
-    func item(_ id: OpaqueID) -> Item? { items[id] ?? group[id] }
+    func item(_ id: OpaqueID) -> Item? { items[id] ?? (detail?.id == id ? detail : nil) }
 
     func find(round: OpaqueID, id: OpaqueID, target: OpaqueID) -> Item? {
         if let row = item(id), row.round == round, row.target == target { return row }
@@ -70,12 +79,21 @@ struct DisplayedMedia: Sendable {
             guard summary["id"].string.opaqueID == path[2].opaqueID,
                   summary["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
             install(summary)
-        case .counts, .item: try recordDetail(detail, path: path, project: project)
+        case .counts, .item:
+            guard current(path[2]) else { return }
+            try recordDetail(detail, path: path, project: project)
         case .items, .examples:
+            guard current(path[2]) else { return }
             try validatePage(data, project: project, round: path[2])
             if kind == .examples { try approved(data, path: path, more: more) }
-            else { try list(data, round: path[2].opaqueID, arguments: query.arguments, more: more) }
+            else { try list(data, round: path[2].opaqueID, query: query, more: more) }
         }
+    }
+
+    /// A read started before a round switch cannot restore the previous round's leases.
+    private func current(_ round: String) -> Bool {
+        guard let active = header["id"].string else { return true }
+        return active.opaqueID == round.opaqueID
     }
 
     private mutating func recordDetail(_ detail: WatchValue, path: [String], project: OpaqueID?) throws {
@@ -87,13 +105,13 @@ struct DisplayedMedia: Sendable {
             let row = try Item(summary)
             guard row.id == path[4].opaqueID, row.round == path[2].opaqueID,
                   summary["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
-            if items.later[row.id] != nil { items.later[row.id] = row }
-            else { items.first[row.id] = row }
+            if items[row.id] != nil { items[row.id] = row }
+            else { self.detail = row }
         }
     }
 
     private mutating func install(_ summary: WatchValue) {
-        if header["id"] != summary["id"] { self = Self() }
+        if header["id"].string.opaqueID != summary["id"].string.opaqueID { self = Self() }
         header = summary
     }
 
@@ -102,18 +120,24 @@ struct DisplayedMedia: Sendable {
         else { throw WatchIssue.denied }
     }
 
-    private mutating func list(_ data: WatchValue, round: OpaqueID, arguments: [URLQueryItem], more: Bool) throws {
+    private mutating func list(_ data: WatchValue, round: OpaqueID, query: ProjectionQuery, more: Bool) throws {
         let rows = try data.requireArray("rows").map { try Item($0) }
         guard rows.allSatisfy({ $0.round == round }) else { throw WatchIssue.denied }
-        // Directions have their own list. Open examples are kept independently
-        // until a new round is installed or that example list is read again.
-        let next = data["next_cursor"].string
-        if arguments.contains(where: MediaRead.isGroup) {
-            group.record(rows, more: more, next: next)
-        } else {
-            if !more { group = Pages() }
-            items.record(rows, more: more, next: next)
+        let scope = try DesktopProjection.scope(query.path, query.arguments, "cursor")
+        let index = lists.firstIndex { $0.scope == scope }
+        var pages = index.map { lists.remove(at: $0) } ?? Pages(scope: scope)
+        var removed = pages.record(rows, more: more, next: data["next_cursor"].string)
+        lists.insert(pages, at: 0)
+        if lists.count > Self.listLimit {
+            let oldest = lists.removeLast()
+            removed.formUnion(oldest.first)
+            removed.formUnion(oldest.later)
         }
+        for id in removed where !lists.contains(where: { $0.contains(id) }) {
+            items[id] = nil
+        }
+        for row in rows { items[row.id] = row }
+        if !more || detail.map({ items[$0.id] != nil }) == true { detail = nil }
     }
 
     private mutating func approved(_ data: WatchValue, path: [String], more: Bool) throws {

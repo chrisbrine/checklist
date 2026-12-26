@@ -13,7 +13,7 @@ final class MediaPresentationTests: XCTestCase {
         "archived": ["delete": .delete],
     ]
 
-    private func display(_ state: String, retired: Bool = false) throws -> DisplayedMedia {
+    private func display(_ state: String, retired: Bool = false, arguments: [URLQueryItem] = []) throws -> DisplayedMedia {
         var shown = DisplayedMedia()
         let header: WatchValue = .object(["id": .string("r"), "project_id": .string("p"),
             "state": .string(state), "type_retired": .boolean(retired)])
@@ -22,7 +22,7 @@ final class MediaPresentationTests: XCTestCase {
         try shown.record(data, for: query, kind: .header)
         let item: WatchValue = .object(["id": .string("i"), "round_id": .string("r"), "target_id": .string("t")])
         let page: WatchValue = .object(["project_id": .string("p"), "parent_id": .string("r"), "rows": .array([item])])
-        try shown.record(page, for: .init(query.path + ["items"], projectID: "p"), kind: .items)
+        try shown.record(page, for: .init(query.path + ["items"], arguments: arguments, projectID: "p"), kind: .items)
         return shown
     }
 
@@ -49,7 +49,7 @@ final class MediaPresentationTests: XCTestCase {
         let query = ProjectionQuery(path, arguments: [.init(name: "filter", value: waiting)], projectID: "p")
         let page: WatchValue = .object(["project_id": .string("p"), "parent_id": .string("r"), "rows": .array([])])
         for (state, forms) in options {
-            var media = try display(state)
+            var media = try display(state, arguments: query.arguments)
             let stale = ["round": "r", "item": "i"]
             XCTAssertEqual(try media.selection(stale).1, "i")
             try media.record(page, for: query, kind: .items)

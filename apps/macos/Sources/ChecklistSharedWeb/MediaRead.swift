@@ -21,11 +21,6 @@ enum MediaRead {
         }
     }
 
-    static func isGroup(_ item: URLQueryItem) -> Bool {
-        guard item.name == "filter", let text = item.value else { return false }
-        return MediaFilter.decode(text, match: false)?["same_as"] != .null
-    }
-
     private var names: Set<String> {
         switch self {
         case .types: ["limit", "cursor"]
@@ -69,7 +64,7 @@ private enum MediaFilter {
         "dispositions", "same_as", "suggestions", "has_note", "note_item_ids", "columns", "group_by", "sort",
     ]
 
-    static func decode(_ encoded: String, match: Bool) -> WatchValue? {
+    private static func decode(_ encoded: String, match: Bool) -> WatchValue? {
         let base = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         let padded = base + String(repeating: "=", count: (4 - base.utf8.count % 4) % 4)
         guard encoded.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil,
