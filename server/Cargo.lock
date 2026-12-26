@@ -1476,6 +1476,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-integration-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "checklist-move-json"
 version = "0.1.0"
 dependencies = [

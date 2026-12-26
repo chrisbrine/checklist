@@ -13,6 +13,7 @@ store or routes the action to a different server.
 |---|---|---|
 | checklist-council | Fleet v1 interchange validation, round transitions and report bindings. No model selection or I/O. |  |
 | checklist-domain | Command and wire types, validators, state transitions, authorization facts and error codes. Pure decisions over supplied facts. | checklist-wire |
+| checklist-integration-core | Provider-neutral external issue integration framework: IssueSource trait, versioned registry, normalized models, mapping/text helpers, FakeIssueSource and reusable conformance suite. Zero network I/O, zero SQL. |  |
 | checklist-store-activity | Authenticated activity cursors, projections and transaction-local health types. | checklist-domain, checklist-store-core, checklist-store-cursors |
 | checklist-store-activity-service | Authenticated activity and health reads, history, event streaming and retirement routes. | checklist-domain, checklist-store-activity, checklist-store-admission, checklist-store-communication, checklist-store-core, checklist-store-events, checklist-store-projects |
 | checklist-store-admission | Command admission, receipts and their removal-fence and storage-job projections (CL-787), durable operation execution and worker lease transactions. | checklist-domain, checklist-store-core, checklist-store-events, checklist-store-queues, checklist-store-routing |

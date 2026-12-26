@@ -39,6 +39,7 @@ checklist-cli-native-codex = { path = "crates/checklist-cli-native-codex" }
 checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }
 checklist-cli-skill-status = { path = "crates/checklist-cli-skill-status" }
 checklist-client-session = { path = "crates/checklist-client-session" }
+checklist-integration-core = { path = "crates/checklist-integration-core" }
 checklist-quality-compiler = { path = "crates/checklist-quality-compiler" }
 checklist-quality-sql = { path = "crates/checklist-quality-sql" }
 checklist-store-identity-access = { path = "crates/checklist-store-identity-access" }
