@@ -1,4 +1,4 @@
-import ChecklistTransport
+import ChecklistOwner
 import Foundation
 
 struct RequestQuestion: Equatable, Sendable {

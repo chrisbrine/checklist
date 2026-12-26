@@ -1,8 +1,7 @@
+import ChecklistOwner
 import ChecklistTransport
 import Observation
 import SwiftUI
-
-extension NoteSubject: Identifiable {}
 
 @MainActor @Observable
 public final class OwnerInboxModel {

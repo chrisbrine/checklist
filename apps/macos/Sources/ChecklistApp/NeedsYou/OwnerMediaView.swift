@@ -2,7 +2,7 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-struct OwnerMediaView: View {
+package struct OwnerMediaView: View {
     @Environment(\.ownerInboxReadNamespace) private var readNamespace
     @Environment(\.takePage) private var page
     let entry: InboxEntry
@@ -21,7 +21,7 @@ struct OwnerMediaView: View {
     @State private var busy = false
     @State private var issue: String?
 
-    init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping () -> Void, preferredDisposition: String = "") {
+    package init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping () -> Void, preferredDisposition: String = "") {
         (self.entry, self.client, self.didSend) = (entry, client, didSend)
         _desk = State(initialValue: .of(client, .init(entry.id.project ?? "", entry.record["round_id"].string ?? "")))
         _disposition = State(initialValue: preferredDisposition)
@@ -30,7 +30,7 @@ struct OwnerMediaView: View {
     /// What the views of this item share. The desk of the round keeps it.
     private var state: MediaCardState { desk.state(entry) }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             ForEach(reasons, id: \.self) { OwnerIssueBanner($0) }
             if let page, let review = state.review { card(review, on: page) }

@@ -7,6 +7,29 @@ let package = Package(
     products: [.executable(name: "ChecklistApp", targets: ["ChecklistApp"])],
     targets: [
         .target(name: "ChecklistTransferQueue"),
+        .target(name: "ChecklistTrustedControls"),
+        .target(
+            name: "ChecklistNeedsYou",
+            dependencies: ["ChecklistTrustedControls", "ChecklistOwner", "ChecklistEvidence", "ChecklistStyle",
+                           "ChecklistTransport", "ChecklistWatchCore"],
+            path: "Sources/ChecklistApp",
+            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
+                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
+                      "NeedsYou/MediaCardRules.swift", "NeedsYou/MediaDecisionCard.swift", "NeedsYou/MediaDecisionForm.swift",
+                      "NeedsYou/OwnerInspectionView.swift", "NeedsYou/OwnerMediaView.swift",
+                      "NeedsYou/OwnerNoteView.swift", "OwnerActions/MediaAction.swift",
+                      "OwnerActions/MediaCardState.swift", "OwnerActions/MediaDecisionHistory.swift",
+                      "OwnerActions/MediaDeskPort.swift", "OwnerActions/MediaPublication.swift",
+                      "OwnerActions/MediaRoundDesk.swift", "OwnerActions/MediaWorkspaceBridge.swift",
+                      "OwnerActions/OwnerAction.swift", "OwnerActions/OwnerNote.swift",
+                      "OwnerActions/OwnerNoteCompanion.swift", "OwnerActions/WatchTypes.swift"],
+            sources: ["NeedsYou", "OwnerActions/RequestAction.swift"]
+        ),
+        .target(
+            name: "ChecklistNeedsYouPlace",
+            dependencies: ["ChecklistNeedsYou", "ChecklistOwner", "ChecklistPreferences", "ChecklistStyle",
+                           "ChecklistTransport", "ChecklistWatchCore"]
+        ),
         .target(name: "ChecklistTransport", dependencies: ["ChecklistTransferQueue"], path: "Sources/ChecklistApp/Transport"),
         .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
         .target(
@@ -19,7 +42,9 @@ let package = Package(
             dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistEvidence"],
             path: "Sources/ChecklistApp",
             exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
-                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence"],
+                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
+                      "OwnerActions/RequestAction.swift", "NeedsYou/OwnerApprovalView.swift", "NeedsYou/OwnerRequestView.swift",
+                      "NeedsYou/Requests"],
             sources: ["NeedsYou", "OwnerActions"]
         ),
         .target(
@@ -100,7 +125,8 @@ let package = Package(
                            "ChecklistWatchCore", "ChecklistCapture", "ChecklistOverview", "ChecklistQuickCapture",
                            "ChecklistNativeHandoff", "ChecklistGroups", "ChecklistTicketActions", "ChecklistListOptions",
                            "ChecklistWorkReview", "ChecklistDetailFeatures", "ChecklistProjectSettings",
-                           "ChecklistPreferences", "ChecklistMedia", "ChecklistSharedWeb"],
+                           "ChecklistPreferences", "ChecklistMedia", "ChecklistSharedWeb",
+                           "ChecklistNeedsYou", "ChecklistNeedsYouPlace"],
             path: "Sources/ChecklistApp",
             exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
                       "Activity", "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions",
@@ -110,11 +136,12 @@ let package = Package(
         .target(
             name: "ChecklistSharedWeb",
             dependencies: ["ChecklistTransport", "ChecklistEvidence", "ChecklistOwner", "ChecklistProjectSettings",
-                           "ChecklistStyle", "ChecklistWatchCore", "ChecklistMedia"]
+                           "ChecklistStyle", "ChecklistWatchCore", "ChecklistMedia", "ChecklistTrustedControls"]
         ),
         .testTarget(
             name: "ChecklistSharedWebTests",
-            dependencies: ["ChecklistApp", "ChecklistSharedWeb", "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestViews"]
+            dependencies: ["ChecklistApp", "ChecklistSharedWeb", "ChecklistTrustedControls",
+                           "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestViews"]
         ),
         .testTarget(
             name: "ChecklistWatchTests",
@@ -123,15 +150,88 @@ let package = Package(
                            "ChecklistGroups", "ChecklistTicketActions", "ChecklistListOptions", "ChecklistWorkReview",
                            "ChecklistDetailFeatures"]
         ),
+        .target(
+            name: "ChecklistTestFixtures",
+            dependencies: ["ChecklistTransport", "ChecklistOwner"],
+            path: "Tests",
+            exclude: ["Shared", "ChecklistAgentsTests", "ChecklistListOptionsTests", "ChecklistNativeHandoffTests",
+                      "ChecklistNeedsYouPlaceTests", "ChecklistProjectSettingsTests", "ChecklistSharedWebTests",
+                      "ChecklistStorageSettingsTests", "ChecklistTestViews", "ChecklistWatchTests",
+                      "ChecklistOwnerActionsTests/ApprovalAndNoteTests.swift",
+                      "ChecklistOwnerActionsTests/ConnectionUnlockRecoveryTests.swift",
+                      "ChecklistOwnerActionsTests/Fixtures", "ChecklistOwnerActionsTests/Fixtures.swift",
+                      "ChecklistOwnerActionsTests/MediaActionTests.swift",
+                      "ChecklistOwnerActionsTests/MediaContextActionTests.swift",
+                      "ChecklistOwnerActionsTests/MediaCountTests.swift",
+                      "ChecklistOwnerActionsTests/MediaDecisionStepTests.swift",
+                      "ChecklistOwnerActionsTests/MediaFixture.swift",
+                      "ChecklistOwnerActionsTests/MediaInterruptionTests.swift",
+                      "ChecklistOwnerActionsTests/MediaLiveNetwork.swift",
+                      "ChecklistOwnerActionsTests/MediaPendingBarTests.swift",
+                      "ChecklistOwnerActionsTests/MediaPublicationTests.swift",
+                      "ChecklistOwnerActionsTests/MediaReviewRouteTests.swift",
+                      "ChecklistOwnerActionsTests/MediaTakeNetwork.swift",
+                      "ChecklistOwnerActionsTests/MediaVisitTests.swift",
+                      "ChecklistOwnerActionsTests/MediaWorkspaceRenderTests.swift",
+                      "ChecklistOwnerActionsTests/MediaWorkspaceTests.swift",
+                      "ChecklistOwnerActionsTests/MockHTTPS.swift",
+                      "ChecklistOwnerActionsTests/OpenedOriginalTests.swift",
+                      "ChecklistOwnerActionsTests/OwnerActionsTests.swift",
+                      "ChecklistOwnerActionsTests/OwnerInboxStreamTests.swift",
+                      "ChecklistOwnerActionsTests/Requests", "ChecklistTransportTests/AppStartupCommandTests.swift",
+                      "ChecklistTransportTests/CutoverBackupTests.swift",
+                      "ChecklistTransportTests/JoinOwnerCommandsTests.swift",
+                      "ChecklistTransportTests/MachineApprovalTests.swift",
+                      "ChecklistTransportTests/MachineApprovalWire.swift",
+                      "ChecklistTransportTests/MachineContainerApprovalTests.swift",
+                      "ChecklistTransportTests/MediaChangeRuleTests.swift",
+                      "ChecklistTransportTests/MediaDecisionRecoveryTransportTests.swift",
+                      "ChecklistTransportTests/NativeAssetTests.swift",
+                      "ChecklistTransportTests/OwnerCutoverTests.swift",
+                      "ChecklistTransportTests/OwnerReconnectTests.swift",
+                      "ChecklistTransportTests/OwnerSigningRecoveryTests.swift",
+                      "ChecklistTransportTests/PrivateFileStoreTests.swift",
+                      "ChecklistTransportTests/ProjectCommandTests.swift",
+                      "ChecklistTransportTests/ProjectionInvalidationTests.swift",
+                      "ChecklistTransportTests/ProjectionReadTests.swift",
+                      "ChecklistTransportTests/QueuedTransferTests.swift",
+                      "ChecklistTransportTests/RetainedResumeScopeTests.swift",
+                      "ChecklistTransportTests/StreamTests.swift", "ChecklistTransportTests/TransferTests.swift",
+                      "ChecklistTransportTests/TransportTests.swift"],
+            sources: ["ChecklistTransportTests/Fixtures.swift", "ChecklistTransportTests/MockHTTPS.swift",
+                      "ChecklistOwnerActionsTests/OwnerFixture.swift"]
+        ),
+        .testTarget(
+            name: "ChecklistNeedsYouTests",
+            dependencies: ["ChecklistApp", "ChecklistNeedsYou", "ChecklistOwner", "ChecklistTransport",
+                           "ChecklistTrustedControls", "ChecklistTestFixtures", "ChecklistTestViews"],
+            path: "Tests/ChecklistOwnerActionsTests",
+            exclude: ["ApprovalAndNoteTests.swift", "ConnectionUnlockRecoveryTests.swift", "Fixtures", "Fixtures.swift",
+                      "MediaActionTests.swift", "MediaContextActionTests.swift", "MediaCountTests.swift",
+                      "MediaDecisionStepTests.swift", "MediaFixture.swift", "MediaInterruptionTests.swift",
+                      "MediaLiveNetwork.swift", "MediaPendingBarTests.swift", "MediaPublicationTests.swift",
+                      "MediaReviewRouteTests.swift", "MediaTakeNetwork.swift", "MediaVisitTests.swift",
+                      "MediaWorkspaceRenderTests.swift", "MediaWorkspaceTests.swift", "MockHTTPS.swift",
+                      "OpenedOriginalTests.swift", "OwnerActionsTests.swift", "OwnerFixture.swift"],
+            sources: ["Requests", "OwnerInboxStreamTests.swift"]
+        ),
+        .testTarget(
+            name: "ChecklistNeedsYouPlaceTests",
+            dependencies: ["ChecklistApp", "ChecklistNeedsYouPlace", "ChecklistNeedsYou", "ChecklistEvidence",
+                           "ChecklistMedia", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistTestFixtures"]
+        ),
         .testTarget(
             name: "ChecklistTransportTests",
-            dependencies: ["ChecklistTransport", "ChecklistSharedWeb"]
+            dependencies: ["ChecklistTransport", "ChecklistSharedWeb", "ChecklistTestFixtures"],
+            exclude: ["Fixtures.swift", "MockHTTPS.swift"]
         ),
         // One hosted view for the test targets that press and draw real views.
         .target(name: "ChecklistTestViews", path: "Tests/ChecklistTestViews"),
         .testTarget(
             name: "ChecklistOwnerActionsTests",
-            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner", "ChecklistStyle", "ChecklistMedia", "ChecklistTestViews"],
+            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner", "ChecklistStyle", "ChecklistMedia",
+                           "ChecklistNeedsYou", "ChecklistTestViews", "ChecklistTestFixtures"],
+            exclude: ["Fixtures.swift", "MockHTTPS.swift", "OwnerFixture.swift", "Requests", "OwnerInboxStreamTests.swift"],
             resources: [.copy("Fixtures/mixed-draft-publication.json")]
         ),
         .testTarget(
@@ -141,7 +241,7 @@ let package = Package(
         .testTarget(
             name: "ChecklistNativeHandoffTests",
             dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner",
-                           "ChecklistWatchCore", "ChecklistNativeHandoff"]
+                           "ChecklistWatchCore", "ChecklistNativeHandoff", "ChecklistNeedsYou"]
         ),
         .testTarget(
             name: "ChecklistListOptionsTests",
@@ -154,7 +254,7 @@ let package = Package(
         .testTarget(
             name: "ChecklistStorageSettingsTests",
             dependencies: ["ChecklistPreferences", "ChecklistOwner", "ChecklistTransport", "ChecklistStyle", "ChecklistMedia",
-                           "ChecklistTestViews", "ChecklistSharedWeb"]
+                           "ChecklistTestViews", "ChecklistSharedWeb", "ChecklistNeedsYou"]
         ),
     ]
 )

@@ -1,3 +1,4 @@
+import ChecklistTrustedControls
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
@@ -5,7 +6,7 @@ import SwiftUI
 
 extension StripContents {
     func button(_ key: String, _ label: String, _ action: StripChoice, enabled: Bool, primary: Bool = false) -> some View {
-        HostButton(gate: card.gate, key: key, title: label, primary: primary, enabled: enabled) {
+        HostButton(gate: card.gate, key: key, title: label, style: (primary, enabled)) {
             card.press(action, displayed: displayed)
         }.fixedSize()
     }
@@ -57,7 +58,7 @@ extension StripContents {
         WatchFlowLayout {
             if unsent > 0 { button("send", "Send result to ticket…", .send, enabled: eligible, primary: true) }
             else {
-                HostButton(gate: card.gate, key: "next", title: card.selection.nextTitle, primary: true, enabled: eligible) {
+                HostButton(gate: card.gate, key: "next", title: card.selection.nextTitle, style: (true, eligible)) {
                     card.session?.openNext(card.selection)
                 }.fixedSize()
             }

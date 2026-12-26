@@ -29,6 +29,10 @@ def changed_owners(targets, changed):
     owners = set()
     for filename in changed:
         path = PurePosixPath(filename)
+        # Shared read contracts are loaded from disk, outside the Swift source roots.
+        if path == PurePosixPath("Tests/Shared/request-cases.json"):
+            owners.update(("ChecklistNeedsYouTests", "ChecklistNeedsYouPlaceTests"))
+            continue
         matches = {target["name"] for target in targets if owns(target, path)}
         if not matches:
             return None

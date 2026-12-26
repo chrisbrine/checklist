@@ -1,3 +1,4 @@
+import ChecklistOwner
 import ChecklistTransport
 
 public struct OwnerInboxTarget: Equatable, Sendable {

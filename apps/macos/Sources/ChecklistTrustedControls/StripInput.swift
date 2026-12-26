@@ -65,10 +65,10 @@ struct ClickHistory {
     }
 }
 
-@MainActor final class StripGuard {
+@MainActor package final class StripGuard {
     private static var history = ClickHistory()
     private let visible: @MainActor (NSView) -> Bool
-    init(visible: @escaping @MainActor (NSView) -> Bool = StripVisibility.clear) { self.visible = visible }
+    package init(visible: @escaping @MainActor (NSView) -> Bool = StripVisibility.clear) { self.visible = visible }
     private var input = StripInput()
     private var last: TimeInterval = 0
     private var focus: ObjectIdentifier?
@@ -83,10 +83,10 @@ struct ClickHistory {
         return StripInput.keyHeld { CGEventSource.keyState(.combinedSessionState, key: $0) }
     }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    weak var surface: NSView?
-    var shortcut: (String) -> Void = { _ in }
-    var refused: () -> Void = {}
-    var current: () -> Bool = { false }
+    package weak var surface: NSView?
+    package var shortcut: (String) -> Void = { _ in }
+    package var refused: () -> Void = {}
+    package var current: () -> Bool = { false }
 
     func start(_ view: NSView) {
         stop()
@@ -132,17 +132,17 @@ struct ClickHistory {
         reset()
     }
 
-    func reset() { input.reset(held: held) }
+    package func reset() { input.reset(held: held) }
     func register(_ button: DecisionButton) { controls.add(button) }
 
-    func focus(_ key: String) {
+    package func focus(_ key: String) {
         guard let target = controls.allObjects.first(where: { $0.window != nil && $0.key == key && $0.isEnabled }) else { return }
         target.window?.makeFirstResponder(target)
         reset()
     }
 
-    func neutral() { focus("title") }
-    var receiptFocused: Bool { (surface?.window?.firstResponder as? DecisionButton)?.key == "previous" }
+    package func neutral() { focus("title") }
+    package var receiptFocused: Bool { (surface?.window?.firstResponder as? DecisionButton)?.key == "previous" }
 
     private func observe(_ event: NSEvent) {
         if event.type == .keyDown, event.keyCode != 57 { keys.insert(event.keyCode) }

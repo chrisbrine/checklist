@@ -1,3 +1,4 @@
+import ChecklistOwner
 import AppKit
 import ChecklistStyle
 import ChecklistTransport

@@ -1,3 +1,4 @@
+@testable import ChecklistTestFixtures
 import CryptoKit
 import Security
 import XCTest

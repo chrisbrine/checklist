@@ -1,3 +1,4 @@
+@testable import ChecklistTestFixtures
 import Foundation
 @testable import ChecklistMedia
 @testable import ChecklistOwner

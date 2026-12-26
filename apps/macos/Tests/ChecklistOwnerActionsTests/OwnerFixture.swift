@@ -166,3 +166,13 @@ func reviewEntry() throws -> InboxEntry {
     row["request_id"] = "request-1"
     return try InboxEntry(wire(row))
 }
+
+func mediaEntry(_ id: String = "selected", state: String = "draft", target: String? = nil) -> [String: Any] {
+    var row = fixtureEntry("media", id)
+    row["round_id"] = "round"
+    row["target_id"] = target ?? "draft-\(id)"
+    row["round_state"] = state
+    row["review_in_draft"] = true
+    row["publication_ready"] = true
+    return row
+}

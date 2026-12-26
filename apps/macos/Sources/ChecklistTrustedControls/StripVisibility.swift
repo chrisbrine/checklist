@@ -2,14 +2,14 @@ import AppKit
 
 /// A visibility bit alone is insufficient. Use the WindowServer's front-to-back order,
 /// including windows from other processes and transient menus, in global screen coordinates.
-@MainActor enum StripVisibility {
+@MainActor package enum StripVisibility {
     private static func foreground(_ window: NSWindow) -> Bool {
         NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace && window.isVisible &&
             !window.isMiniaturized && window.attachedSheet == nil && window.alphaValue == 1 &&
             window.occlusionState.contains(.visible)
     }
 
-    static func clear(_ view: NSView) -> Bool {
+    package static func clear(_ view: NSView) -> Bool {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
               session["CGSSessionScreenIsLocked"] as? Bool != true,
               let window = view.window, foreground(window), !view.isHiddenOrHasHiddenAncestor,

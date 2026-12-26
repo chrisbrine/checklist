@@ -1,3 +1,4 @@
+@testable import ChecklistTestFixtures
 import AppKit
 import ChecklistTestViews
 import Foundation

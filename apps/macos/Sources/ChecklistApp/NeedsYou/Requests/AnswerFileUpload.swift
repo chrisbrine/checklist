@@ -1,8 +1,8 @@
+import ChecklistOwner
 import ChecklistTransport
-import CryptoKit
 import Foundation
 
-@MainActor public struct AnswerFileUpload {
+@MainActor struct AnswerFileUpload {
     struct Pending: Codable, Equatable, Sendable {
         let id: String
         let questionID: String
@@ -42,7 +42,7 @@ import Foundation
         defer { if hasAccess { file.stopAccessingSecurityScopedResource() } }
         guard question.kind != "directory", let ticket = request.record["task_id"].string,
               request.allowed.contains(.answer) || request.allowed.contains(.partial) else { throw ClientError.invalidRequest }
-        let (size, digest) = try await Self.hash(file)
+        let (size, digest) = try await UploadFile.hash(file)
         let project = try request.entry.requiredProject()
         let scope = try await client.currentScope()
         let base = ["v1", "projects", project, "uploads"]
@@ -88,23 +88,6 @@ import Foundation
         let result = try await OwnerResult.recover(id, project: request.entry.id.project, using: client, scope: scope)
         if case .committed = result { return result }
         return try await action.retry(id, using: client, scope: scope)
-    }
-    nonisolated public static func hash(_ file: URL) async throws -> (Int64, String) {
-        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true, let length = values.fileSize,
-              (0...536_870_912).contains(length) else { throw ClientError.invalidRequest }
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        var digest = SHA256()
-        var size = 0
-        while let chunk = try handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
-            try Task.checkCancellation()
-            size += chunk.count
-            guard size <= length else { throw WatchIssue.changed }
-            digest.update(data: chunk)
-        }
-        guard size == length else { throw WatchIssue.changed }
-        return (Int64(size), digest.finalize().map { String(format: "%02x", $0) }.joined())
     }
 }
 

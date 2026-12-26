@@ -1,3 +1,4 @@
+import ChecklistTrustedControls
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
@@ -299,7 +300,7 @@ extension StripContents {
     private func decision(_ key: String, _ label: String, _ choice: MediaDecisionConfirmation) -> some View {
         let missing = ["changes_requested", "excluded"].contains(key) && choice.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let canSend = MediaDecisionStep.decision(review, inspected: card.seen, choice: choice) == nil
-        return HostButton(gate: card.gate, key: key, title: label, primary: key == "keep", enabled: ready && (missing || canSend)) {
+        return HostButton(gate: card.gate, key: key, title: label, style: (key == "keep", ready && (missing || canSend))) {
             if missing { card.requireNote(key) } else { card.press(.decide(choice), displayed: displayed) }
         }.fixedSize()
     }

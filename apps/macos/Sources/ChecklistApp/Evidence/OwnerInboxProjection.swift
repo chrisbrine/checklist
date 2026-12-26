@@ -1,3 +1,4 @@
+import ChecklistTransport
 import Foundation
 
 package enum InboxStatus: String, CaseIterable, Sendable {

@@ -1,3 +1,5 @@
+@testable import ChecklistNeedsYou
+@testable import ChecklistTestFixtures
 import AppKit
 import ImageIO
 import SwiftUI

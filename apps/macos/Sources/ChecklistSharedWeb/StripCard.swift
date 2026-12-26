@@ -1,3 +1,4 @@
+import ChecklistTrustedControls
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport

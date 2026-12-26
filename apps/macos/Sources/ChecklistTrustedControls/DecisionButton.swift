@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Never use NSButton's target/action, default button or performClick for a decision.
 /// Only these AppKit entry points can consume the displayed intent.
-final class DecisionButton: NSButton {
+package final class DecisionButton: NSButton {
     var key = ""
     var primary = false {
         didSet { if primary != oldValue { needsDisplay = true } }
@@ -14,12 +14,12 @@ final class DecisionButton: NSButton {
         didSet { isEnabled = surrounding }
     }
     private var surrounding = true
-    override var isEnabled: Bool {
+    package override var isEnabled: Bool {
         get { super.isEnabled }
         set { surrounding = newValue; super.isEnabled = allowed && newValue }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
+    package override func draw(_ dirtyRect: NSRect) {
         let ink = StripInk(dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let heading = key == "title"
         if !heading { drawBezel(ink) }
@@ -49,8 +49,8 @@ final class DecisionButton: NSButton {
 
     weak var gate: StripGuard?
     var activate: () -> Void = {}
-    override var acceptsFirstResponder: Bool { true }
-    override var needsPanelToBecomeKey: Bool { false }
+    package override var acceptsFirstResponder: Bool { true }
+    package override var needsPanelToBecomeKey: Bool { false }
 
     var hit: Bool {
         guard let content = window?.contentView, !bounds.isEmpty, visibleRect.contains(bounds), !isHiddenOrHasHiddenAncestor else { return false }
@@ -58,22 +58,22 @@ final class DecisionButton: NSButton {
         return content.hitTest(middle) === self
     }
 
-    override func becomeFirstResponder() -> Bool {
+    package override func becomeFirstResponder() -> Bool {
         gate?.reset()
         return super.becomeFirstResponder()
     }
 
-    override func resignFirstResponder() -> Bool {
+    package override func resignFirstResponder() -> Bool {
         gate?.reset()
         return super.resignFirstResponder()
     }
 
-    override func mouseDown(with event: NSEvent) {
+    package override func mouseDown(with event: NSEvent) {
         if key == "title" { gate?.neutral(); return }
         isHighlighted = gate?.down(event, on: self, source: .mouse) == true
     }
 
-    override func mouseUp(with event: NSEvent) {
+    package override func mouseUp(with event: NSEvent) {
         isHighlighted = false
         guard key != "title", bounds.contains(convert(event.locationInWindow, from: nil)) else { gate?.reset(); return }
         _ = gate?.up(event, on: self, source: .mouse)
@@ -83,7 +83,7 @@ final class DecisionButton: NSButton {
         [36, 49, 76].contains(event.keyCode) && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
     }
 
-    override func keyDown(with event: NSEvent) {
+    package override func keyDown(with event: NSEvent) {
         guard !event.isARepeat else { gate?.reset(); return }
         if isPress(event) {
             if key != "title" { isHighlighted = gate?.down(event, on: self, source: .key(event.keyCode)) == true }
@@ -95,12 +95,12 @@ final class DecisionButton: NSButton {
         } else { super.keyDown(with: event) }
     }
 
-    override func keyUp(with event: NSEvent) {
+    package override func keyUp(with event: NSEvent) {
         isHighlighted = false
         if key != "title", isPress(event) { _ = gate?.up(event, on: self, source: .key(event.keyCode)) }
     }
 
-    override func accessibilityPerformPress() -> Bool {
+    package override func accessibilityPerformPress() -> Bool {
         guard key != "title", let gate else { return false }
         if window?.firstResponder !== self { gate.focus(key); return false }
         guard gate.down(nil, on: self, source: .accessibility) else { gate.refused(); return false }
@@ -108,7 +108,7 @@ final class DecisionButton: NSButton {
     }
 }
 
-struct HostButton: NSViewRepresentable {
+package struct HostButton: NSViewRepresentable {
     let gate: StripGuard
     let key: String
     let title: String
@@ -117,7 +117,17 @@ struct HostButton: NSViewRepresentable {
     var help = ""
     var activate: () -> Void = {}
 
-    func makeNSView(context: Context) -> DecisionButton {
+    package init(gate: StripGuard, key: String, title: String, style: (primary: Bool, enabled: Bool) = (false, true),
+                 activate: @escaping () -> Void) {
+        (self.gate, self.key, self.title) = (gate, key, title)
+        (self.primary, self.enabled, self.activate) = (style.primary, style.enabled, activate)
+    }
+
+    package init(gate: StripGuard, key: String, title: String, help: String) {
+        (self.gate, self.key, self.title, self.help) = (gate, key, title, help)
+    }
+
+    package func makeNSView(context: Context) -> DecisionButton {
         let button = DecisionButton()
         button.bezelStyle = .push
         button.setButtonType(.momentaryPushIn)
@@ -129,13 +139,13 @@ struct HostButton: NSViewRepresentable {
         return button
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DecisionButton, context: Context) -> CGSize? {
+    package func sizeThatFits(_ proposal: ProposedViewSize, nsView: DecisionButton, context: Context) -> CGSize? {
         let size = nsView.intrinsicContentSize
         let limit = key == "title" ? proposal.width ?? size.width : min(360, proposal.width ?? 360)
         return CGSize(width: min(size.width + 8, max(0, limit)), height: max(size.height, 24))
     }
 
-    func updateNSView(_ button: DecisionButton, context: Context) {
+    package func updateNSView(_ button: DecisionButton, context: Context) {
         if button.key != key || button.title != title || button.allowed != enabled { gate.reset() }
         (button.key, button.title, button.allowed, button.activate) = (key, title, enabled, activate)
         button.setAccessibilityLabel(title)
@@ -151,14 +161,15 @@ struct HostButton: NSViewRepresentable {
     }
 }
 
-struct StripSurface: NSViewRepresentable {
+package struct StripSurface: NSViewRepresentable {
+    package init(gate: StripGuard) { self.gate = gate }
     let gate: StripGuard
-    func makeCoordinator() -> StripGuard { gate }
-    func makeNSView(context: Context) -> NSView {
+    package func makeCoordinator() -> StripGuard { gate }
+    package func makeNSView(context: Context) -> NSView {
         let view = NSView()
         gate.start(view)
         return view
     }
-    func updateNSView(_ view: NSView, context: Context) {}
-    static func dismantleNSView(_ view: NSView, coordinator: StripGuard) { coordinator.stop() }
+    package func updateNSView(_ view: NSView, context: Context) {}
+    package static func dismantleNSView(_ view: NSView, coordinator: StripGuard) { coordinator.stop() }
 }

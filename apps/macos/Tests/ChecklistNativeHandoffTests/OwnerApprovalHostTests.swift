@@ -1,3 +1,4 @@
+@testable import ChecklistNeedsYou
 import Foundation
 import XCTest
 @testable import ChecklistOwner

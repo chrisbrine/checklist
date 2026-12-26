@@ -1,3 +1,4 @@
+import ChecklistOwner
 import ChecklistTransport
 import Foundation
 

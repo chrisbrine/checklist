@@ -1,3 +1,4 @@
+@testable import ChecklistTestFixtures
 import Darwin
 import Foundation
 import XCTest

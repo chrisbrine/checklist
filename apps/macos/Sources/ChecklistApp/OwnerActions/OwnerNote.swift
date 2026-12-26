@@ -1,7 +1,7 @@
 import ChecklistTransport
 import Foundation
 
-public enum NoteSubject: Hashable, Sendable {
+public enum NoteSubject: Identifiable, Hashable, Sendable {
     case ticket(WatchID)
     case triage(WatchID)
 

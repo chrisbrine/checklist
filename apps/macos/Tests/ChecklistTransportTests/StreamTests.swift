@@ -1,5 +1,5 @@
+@testable import ChecklistTestFixtures
 import CryptoKit
-import Foundation
 import Security
 import XCTest
 @testable import ChecklistTransport

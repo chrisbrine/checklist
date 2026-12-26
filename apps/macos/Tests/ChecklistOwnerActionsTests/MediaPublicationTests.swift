@@ -1,8 +1,8 @@
-import Foundation
+@testable import ChecklistTestFixtures
+@testable import ChecklistNeedsYou
 import XCTest
 @testable import ChecklistApp
 @testable import ChecklistOwner
-@testable import ChecklistTransport
 
 extension MediaActionTests {
     func testMissingPublicationReceiptResubmitsOnlyTheOriginalAdmission() async throws {

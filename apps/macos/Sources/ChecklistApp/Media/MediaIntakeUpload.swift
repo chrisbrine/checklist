@@ -69,7 +69,7 @@ final class MediaIntakeUpload {
         if let source { return source }
         let accessed = file.startAccessingSecurityScopedResource()
         defer { if accessed { file.stopAccessingSecurityScopedResource() } }
-        let (size, digest) = try await AnswerFileUpload.hash(file)
+        let (size, digest) = try await UploadFile.hash(file)
         let reserve = try reserveTarget(digest)
         let (reservation, handle) = try await reserveUpload(reserve, scope: scope, size: size, digest: digest)
         return try await publish(reservation, original: handle, reserve: reserve, scope: scope)

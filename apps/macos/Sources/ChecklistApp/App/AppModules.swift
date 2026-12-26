@@ -1,4 +1,6 @@
 @_exported import ChecklistOwner
+@_exported import ChecklistNeedsYou
+@_exported import ChecklistNeedsYouPlace
 @_exported import ChecklistStyle
 @_exported import ChecklistWatchCore
 @_exported import ChecklistCapture

@@ -1,7 +1,7 @@
 import ChecklistTransport
 import Foundation
 
-@MainActor enum MediaDecisionHistory {
+@MainActor package enum MediaDecisionHistory {
     struct Reference: Codable, Sendable {
         let project: String
         let item: String
@@ -30,7 +30,7 @@ import Foundation
         return try await send()
     }
 
-    static func entries(using client: ChecklistClient) async throws -> [InboxEntry] {
+    package static func entries(using client: ChecklistClient) async throws -> [InboxEntry] {
         try await linkedReferences(using: client, includeRevoked: false).map {
             InboxEntry(mediaReceipt: $0.project, round: $0.round, item: $0.item, target: $0.target)
         }

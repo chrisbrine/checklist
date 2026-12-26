@@ -30,7 +30,6 @@ struct ChecklistWorkspace: View {
     let actions: WorkspaceActions
     @AppStorage("sidebarVisible") private var sidebarVisible = true
     @AppStorage("sidebarWidth") private var sidebarWidth = 224.0
-    @State private var backupAttentionReader = UUID()
     @GestureState private var sidebarDrag: CGFloat = 0
 
     var body: some View {
@@ -136,7 +135,8 @@ struct ChecklistWorkspace: View {
             })
         case .needsYou:
             if watcher.status == .current, let client = watcher.client {
-                needsYou(client)
+                NeedsYouPlace(watcher: watcher, inbox: inbox, client: client, openStorage: actions.openStorage,
+                              links: (openTicket, { open(.project(WatchID($0, $0))) }))
             } else {
                 ContentUnavailableView("Needs You unavailable", systemImage: ChecklistSymbol.needsYou,
                                        description: Text(connectionLabel))
@@ -149,22 +149,6 @@ struct ChecklistWorkspace: View {
             ArchivedProjectBanner(project: project.value, client: watcher.status == .current ? watcher.client : nil,
                                   refresh: watcher.refresh).padding(Spacing.control)
         }
-    }
-
-    private func needsYou(_ client: ChecklistClient) -> some View {
-        VStack(spacing: Spacing.none) {
-            StorageBackupAttentionView(client: StorageClient(client, namespace: backupAttentionReader),
-                                       refreshID: watcher.storageInvalidationID, open: actions.openStorage)
-                .id(ObjectIdentifier(client))
-            OwnerInboxView(model: inbox, client: client, visibleProjects: visibleProjects, openTicket: openTicket,
-                           openProject: { open(.project(WatchID($0, $0))) })
-                .environment(\.evidencePlayback, .init(image: { AnyView(EvidenceFramePreview(url: $0)) },
-                                                        comparison: EvidenceFramePreview.comparison))
-        }
-    }
-
-    private var visibleProjects: Set<OpaqueID>? {
-        watcher.projects.value.map { Set($0.map(\.id.project.opaqueID)) }
     }
 
     private func select(_ next: WorkspaceDestination, project: WatchID?) {

@@ -1,3 +1,4 @@
+@testable import ChecklistTrustedControls
 import AppKit
 import WebKit
 import XCTest

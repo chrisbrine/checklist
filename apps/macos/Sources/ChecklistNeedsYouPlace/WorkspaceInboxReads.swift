@@ -1,11 +1,17 @@
+import ChecklistNeedsYou
+import ChecklistWatchCore
 import SwiftUI
 
-struct WorkspaceInboxReads: ViewModifier {
+package struct WorkspaceInboxReads: ViewModifier {
     let watcher: WatchModel
     let inbox: OwnerInboxModel
     let open: Bool
 
-    func body(content: Content) -> some View {
+    package init(watcher: WatchModel, inbox: OwnerInboxModel, open: Bool) {
+        (self.watcher, self.inbox, self.open) = (watcher, inbox, open)
+    }
+
+    package func body(content: Content) -> some View {
         content
             .onChange(of: open, initial: true) { _, open in inbox.setOpen(open) }
             .task(id: watcher.status) {
