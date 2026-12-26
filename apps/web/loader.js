@@ -45,11 +45,11 @@ export class Reader {
     } catch (error) { throw this.#refused(info, error); }
   }
 
-  /** Read one page from `build(cursor)`, restarting from page 1 once on CURSOR_RESET. */
-  async page(build, cursor, decoder, scope, signal) {
+  /** Read one page from `build(cursor)`, restarting from page 1 once on CURSOR_RESET, unless it is too late for that. */
+  async page(build, cursor, decoder, scope, signal, mayRestart = () => true) {
     try { return {...await this.json(build(cursor), decoder, scope, signal), cursor, reset: false}; }
     catch (error) {
-      if (!(error instanceof CursorReset) || !cursor) throw error;
+      if (!(error instanceof CursorReset) || !cursor || !mayRestart()) throw error;
       const route = pathname(build(null));
       this.cache.invalidate((_, path) => pathname(path) === route);
       return {...await this.json(build(null), decoder, scope, signal), cursor: null, reset: true};
@@ -151,15 +151,38 @@ export function makePage(kind, data, pagesLoaded, loadedPaths, meta = null) {
 /** One part of a background read asks for at most this many pages. Why this number: docs/server/web-client.md. */
 export const backgroundPages = 30;
 
-/** The room of one part: its pages and half of the deadline, because a read that runs into the deadline loses everything. Several reads can share it. */
+/**
+ * One part of a background read: its requests, and half of the deadline, because a read that runs into the deadline loses everything. Several reads can share
+ * it, also at the same time. So it counts a page before it asks for it.
+ */
 export class ReadPart {
-  #left = backgroundPages;
-  #start = performance.now();
+  #left;
+  #end;
 
-  took(requests) { this.#left -= requests; }
-  /** A page behind a cursor can need two requests, because the cursor can be refused. */
-  hasRoom(requests = 2) { return this.#left >= requests && performance.now() - this.#start <= deadlineMilliseconds / 2; }
+  constructor(requests = backgroundPages, milliseconds = deadlineMilliseconds / 2) { [this.#left, this.#end] = [requests, performance.now() + milliseconds]; }
+
+  get hasTime() { return performance.now() <= this.#end; }
+  /** Whether a page can still be asked for. Behind a cursor it can need two requests, because the cursor can be refused. */
+  hasRoom(cursor) { return this.#left >= (cursor ? 2 : 1) && this.hasTime; }
+  /** A list that the owner waits for starts again in any case. */
+  mayRestart() { return true; }
+
+  async page(reader, build, cursor, decoder, scope, signal) {
+    this.#left -= cursor ? 2 : 1;
+    const page = await reader.page(build, cursor, decoder, scope, signal, () => this.mayRestart());
+    if (cursor && !page.reset) this.#left += 1;
+    return page;
+  }
 }
+
+/** One part of a search that goes on by itself. It asks for nothing after its time: a cursor that is refused then ends it with that refusal, and the next part
+ * begins with the same cursor. */
+export class SearchPart extends ReadPart {
+  mayRestart() { return this.hasTime; }
+}
+
+/** Whether a list got any further. A failing page ends a read of a list without an error when it has older rows, and the next part tries again. */
+export const isFurther = (list, before) => list.pagesLoaded !== before.pagesLoaded || list.olderFrom !== before.olderFrom || list.next !== before.next;
 
 const unitsOf = (kind, data) => kind === "tickets" ? data.tickets_page.units : data.rows;
 const withUnits = (kind, data, units) => kind === "tickets" ? {...data, tickets_page: {...data.tickets_page, units}} : {...data, rows: units};
@@ -200,13 +223,12 @@ class Rereading {
   get cursor() { return this.at ? this.ahead[this.at] : null; }
   get isDone() { return this.#hasEnded || this.at >= this.wanted; }
   /** After a third change, or without room for a page, the next part goes on. */
-  get isSpent() { return this.#resets > 2 || !this.part.hasRoom(this.at ? 2 : 1); }
+  get isSpent() { return this.#resets > 2 || !this.part.hasRoom(this.cursor); }
   /** Whether a failure is an early end too. What was read before it is kept, and the next part starts with the page that failed. */
   get canStop() { return (this.#isChanged && this.at > 0) || this.at === this.existing.olderFrom; }
 
   take({data, reset}) {
     const {kind, build, refreshFacets} = this.current;
-    this.part.took(reset ? 2 : 1);
     if (reset) [this.at, this.#isChanged, this.#resets] = [0, true, this.#resets + 1];
     this.pages[this.at] = {data, cursor: this.cursor, path: build(this.cursor)};
     if (kind === "tickets") Object.assign(this.#updates, {counts: data.tickets_page.counts}, refreshFacets && !this.at ? {facets: data.tickets_page.facets} : {});
@@ -246,7 +268,7 @@ class Rereading {
 export async function fetchLoadedPages(reader, current, existing, signal, isMore = false, part = new ReadPart()) {
   const run = new Rereading(current, existing, isMore, part);
   while (!run.isDone && !run.isSpent) {
-    try { run.take(await reader.page(current.build, run.cursor, current.decoder, current.scope, signal)); }
+    try { run.take(await part.page(reader, current.build, run.cursor, current.decoder, current.scope, signal)); }
     catch (error) {
       if (!run.canStop || !(error instanceof TemporaryReadFailure || error instanceof ReadRefused)) throw error;
       break;
@@ -258,8 +280,7 @@ export async function fetchLoadedPages(reader, current, existing, signal, isMore
 /** Load the loaded pages again on a passive refresh, or page 1 of a place. */
 export async function loadSurfacePage(reader, current, existing, mode, signal, part = new ReadPart()) {
   if (mode === "passive" && existing?.kind === current.kind && (existing.pagesLoaded ?? 1) > 1) return fetchLoadedPages(reader, current, existing, signal, false, part);
-  const {data} = await reader.page(current.build, null, current.decoder, current.scope, signal);
-  part.took(1);
+  const {data} = await part.page(reader, current.build, null, current.decoder, current.scope, signal);
   return makePage(current.kind, data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [data]});
 }
 

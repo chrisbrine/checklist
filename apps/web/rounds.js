@@ -1,10 +1,10 @@
 /* What the owner does on the Media review page: choose a round, a filter, a view and an item. Nothing here decides anything. */
 import {compassPlaces, directionCode, factsOf} from "./direction-groups.js";
 import {Backoff} from "./events.js";
-import {Lane, ReadPart, failureText, fetchLoadedPages, interrupted} from "./loader.js";
+import {Lane, SearchPart, failureText, fetchLoadedPages, interrupted} from "./loader.js";
 import {desktop} from "./media-host.js";
 import {filteredLike, hasFilter} from "./media-options.js";
-import {TemporaryReadFailure} from "./read.js";
+import {CursorReset, TemporaryReadFailure} from "./read.js";
 import {RoundReads} from "./round-reads.js";
 import {scopedKey} from "./routes.js";
 
@@ -40,16 +40,16 @@ export class Rounds extends RoundReads {
    * Reads the whole round once, in parts, so that the choice of direction groups names all of them, unless `known` ones are enough. A filter or a group hides
    * others. The first part takes the room that `part` has left. A read that fails goes on after a longer pause.
    */
-  async learnAllGroups(known = Infinity, part = new ReadPart()) {
+  async learnAllGroups(known = Infinity, part = new SearchPart()) {
     const {roundId, app} = this, pause = new Backoff();
     if (this.#learning?.roundId === roundId) return void (this.#learning.known = Math.max(this.#learning.known, known));
     const turn = this.#learning = {roundId, known};
-    for (let room = part; this.#lacksGroups(turn); room = new ReadPart()) {
+    for (let room = part; this.#lacksGroups(turn); room = new SearchPart()) {
       try {
         // The way back reads the same cursor on, so this waits for its end.
         if (!this.visit?.place) await app.run(this.#learnLane, signal => this.#learnPart(turn, room, signal));
         pause.reset();
-      } catch (error) { if (!(error instanceof TemporaryReadFailure)) break; }
+      } catch (error) { if (!(error instanceof TemporaryReadFailure || error instanceof CursorReset)) break; }
       if (this.#lacksGroups(turn)) await new Promise(done => setTimeout(done, pause.next()));
     }
     if (this.#learning === turn) this.#learning = null;

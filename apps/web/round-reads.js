@@ -1,15 +1,15 @@
 /* What the Media review page reads: the rounds of a project, the open one with its list, and the takes of a direction group. It draws nothing. */
 import {compassOf, directionFields, groupOf, hasDirections} from "./direction-groups.js";
 import {isWaiting, states} from "./glyphs.js";
-import {Lane, ReadPart, fetchAllRows, fetchLoadedPages, loadSurfacePage} from "./loader.js";
+import {Lane, ReadPart, fetchAllRows, fetchLoadedPages, isFurther, loadSurfacePage} from "./loader.js";
 import {desktop} from "./media-host.js";
 import {PageSettings, defaultOptions, filteredLike, hasFilter, listView, savedLists, validated} from "./media-options.js";
 import {mediaReads} from "./media-routes.js";
 import {mediaPlace} from "./navigation.js";
-import {ReadRefused} from "./read.js";
+import {ReadRefused, TemporaryReadFailure} from "./read.js";
 import {RoundDetails} from "./round-details.js";
 import {RoundReturn} from "./round-return.js";
-import {RoundScan} from "./round-scan.js";
+import {GroupRead, RoundScan} from "./round-scan.js";
 
 const isGone = error => error instanceof ReadRefused && error.status === 404;
 /** An item that the page was asked for is looked for in at most this many pages of its round. */
@@ -52,7 +52,7 @@ export class RoundReads {
   /** The look through the whole open round. */
   get scan() { return this.#scan ??= new RoundScan(this.app.reader, this.pageOf(this.roundId, listView(defaultOptions))); }
   /** How far the search for the place is, or null without one. */
-  get searched() { return this.isSearching ? this.scan.pages + (this.list?.pagesLoaded ?? 0) : null; }
+  get searched() { return this.isSearching ? this.scan.pages + (this.list?.pagesLoaded ?? 0) + (this.visit?.compass?.pages ?? 0) : null; }
 
   forgetScan() { this.#scan = null; }
 
@@ -114,11 +114,12 @@ export class RoundReads {
     this.begin({item: state.item, round: state.round, place});
   }
 
-  /** The owner chose something on the open round. What a link still looks for there gives way. While another round opens, its start stays. */
+  /** The owner chose something on the open round. What a link still looks for there gives way. While another round opens, its start stays. A list is there at
+   * once then, and a compass comes with the next read. */
   settle() {
     if (this.header?.summary.id !== this.roundId) return;
     this.visit = null;
-    if (this.list) this.isSearching = false;
+    if (this.list && this.view !== "directions") this.isSearching = false;
   }
 
   /**
@@ -136,9 +137,8 @@ export class RoundReads {
     const isSame = mode === "passive" && this.header?.summary.id === header.summary.id;
     this.header = header;
     if (!this.isRestored) this.#restore(header);
-    if (!await this.#readPlace(isSame ? this.list : null, signal, mode)) return true;
-    if (this.view === "directions") await this.readCompass(signal);
-    else if (this.compass) this.compass.key = null; // It is old now, and is read again when the owner comes back to it.
+    if (!await this.#readRound(isSame ? this.list : null, signal, mode)) return true;
+    if (this.view !== "directions" && this.compass) this.compass.key = null; // It is old now, and is read again when the owner comes back to it.
     await this.details.refresh(signal);
     return true;
   }
@@ -193,28 +193,31 @@ export class RoundReads {
   /** Saves the options of the list. A filter that rests stays the saved one. */
   save() { savedLists.write(this.project, this.type, this.setAside ? filteredLike(this.options, this.setAside) : this.options); }
 
-  /** The list, after a dropped connection at the place that the owner had. False while the search for that has to go on. */
-  async #readPlace(existing, signal, mode) {
-    const {place} = this.visit ?? {}, part = new ReadPart(), isFound = !place || await this.#return.findGroup(place, signal, part);
-    // The compass comes after the list. It reads its group once without and once with the filter.
-    if (place && this.view === "directions") part.took(2);
-    this.isSearching = !isFound || (Boolean(this.visit?.place) && !part.hasRoom());
-    if (!this.isSearching) await this.#readList(existing, signal, mode, part);
-    return !this.isSearching;
+  /** The list, and in Directions the compass. False while the search for the place before a dropped connection has to go on. */
+  async #readRound(existing, signal, mode) {
+    if (this.visit?.place) return this.#return.read(existing, signal, mode);
+    this.isSearching = false;
+    await this.readList(existing, signal, mode);
+    if (this.visit) await this.#arrive(signal);
+    else if (!existing && !this.current && !(this.currentId && await this.shows(this.currentId, signal))) this.app.state.item = this.first();
+    this.learnListed();
+    if (this.view === "directions") await this.readCompass(signal);
+    return true;
   }
 
-  async #readList(existing, signal, mode, part) {
-    try { this.list = await loadSurfacePage(this.app.reader, this.listing(), existing, existing ? "passive" : mode, signal, part); }
+  /** False without room for the first page, and for a second one when the group of the list is gone. */
+  async readList(existing, signal, mode, part = new ReadPart()) {
+    const read = (from, how) => loadSurfacePage(this.app.reader, this.listing(), from, how, signal, part);
+    if (!part.hasRoom()) return false;
+    try { this.list = await read(existing, existing ? "passive" : mode); }
     catch (error) {
       if (!isGone(error) || !this.group) throw error;
       // The item that stood for the direction group is gone.
       this.loseGroup();
-      this.list = await loadSurfacePage(this.app.reader, this.listing(), null, "filter", signal, part);
+      if (!part.hasRoom()) return false;
+      this.list = await read(null, "filter");
     }
-    if (this.visit?.place) this.isSearching = !await this.#return.goBack(this.visit.place, signal, part);
-    else if (this.visit) await this.#arrive(signal);
-    else if (!existing && !this.current && !(this.currentId && await this.shows(this.currentId, signal))) this.app.state.item = this.first();
-    this.#learnListed();
+    return true;
   }
 
   /** The first item of the loaded rows that waits, else the first one of all. */
@@ -252,8 +255,10 @@ export class RoundReads {
 
   /** Reads on until the list has a wanted row: at most 30 pages, or as long as the `part` of a search has room. */
   async loadUntil(isWanted, signal, part) {
-    for (let pages = 0; this.list.next && (part ? part.hasRoom() : pages < searchPages) && !this.rows.some(isWanted); pages += 1) {
-      this.list = await fetchLoadedPages(this.app.reader, this.listing(), this.list, signal, true, part);
+    for (let pages = 0; this.list.next && (part ? part.hasRoom(this.list.next) : pages < searchPages) && !this.rows.some(isWanted); pages += 1) {
+      const before = this.list;
+      this.list = await fetchLoadedPages(this.app.reader, this.listing(), before, signal, true, part);
+      if (part && !isFurther(this.list, before)) return;
     }
   }
 
@@ -288,7 +293,7 @@ export class RoundReads {
   }
 
   /** The groups of the list. After a dropped connection a filter can hide the chosen one, which then comes by itself. */
-  #learnListed() {
+  learnListed() {
     this.learnGroups(this.rows);
     if (this.group && !this.catalog.has(this.group.key)) this.catalog.set(this.group.key, this.group);
   }
@@ -313,18 +318,26 @@ export class RoundReads {
   /** What the compass shows now: its group, and the filter that dims a part of it. */
   get compassKey() { return JSON.stringify([this.compassGroup?.key, filteredLike({}, this.options)]); }
 
-  /** All takes of one group. A filter makes no hole, because that would look like a missing take. The server says which takes it leaves out, and they stand there dim. */
+  /** A read of the group of the compass. `before` goes on when it is one of the same group and filter. */
+  compassRead(before = null) {
+    const {compassGroup: group, compassKey, options, roundId} = this, key = JSON.stringify([roundId, group?.item, compassKey]);
+    if (!group || before?.key === key) return group && before;
+    const list = wanted => this.pageOf(roundId, listView(wanted, {sameAs: {item_id: group.item, field_ids: directionFields}}));
+    return new GroupRead(this.app.reader, key, list(defaultOptions), hasFilter(options) ? list(filteredLike(defaultOptions, options)) : null);
+  }
+
+  /** All takes of one group. A filter makes no hole, because that would look like a missing take. */
   async readCompass(signal) {
-    const {compassGroup: group, compassKey: key, options} = this;
-    if (!group) return void (this.compass = null);
-    const read = wanted => {
-      const {build, decoder, scope} = this.pageOf(this.roundId, listView(wanted, {sameAs: {item_id: group.item, field_ids: directionFields}}));
-      return fetchAllRows(this.app.reader, build, decoder, scope, signal);
-    };
-    const [rows, shown] = await Promise.all([read(defaultOptions), hasFilter(options) ? read(filteredLike(defaultOptions, options)) : null]);
-    const passing = new Set((shown ?? rows).map(({id}) => id));
-    this.learnGroups(rows);
-    this.compass = {group, key, rows, dim: new Set(rows.map(({id}) => id).filter(id => !passing.has(id))), ...compassOf(rows)};
+    if (!await this.goOnCompass(signal, this.compassRead(), new ReadPart(Infinity, Infinity))) throw new TemporaryReadFailure("A page of the group failed");
+  }
+
+  /** False when `part` ended before the group did. The compass stays as it was then. */
+  async goOnCompass(signal, read, part) {
+    const {compassGroup: group, compassKey: key} = this;
+    if (read && !await read.read(signal, part)) return false;
+    this.learnGroups(read?.rows ?? []);
+    this.compass = read && {group, key, rows: read.rows, dim: read.dim, ...compassOf(read.rows)};
+    return true;
   }
 
   /** Every read behind the page. A live change of one of them reads the page again. */

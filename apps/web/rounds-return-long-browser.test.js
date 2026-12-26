@@ -59,7 +59,7 @@ const leaveWalk = async (rounds, filter) => {
 };
 
 for (const filter of [null, "needs_look"]) {
-  for (const row of [1_500, 1_501, 3_100]) {
+  for (const row of [1_450, 1_451, 1_500, 1_501, 3_100]) {
     test(`a chosen group is found at row ${row} of a round${filter ? ", also when the filter hides all takes" : ""}`, {skip}, async () => {
       const rounds = longRound(row - 1, {w1: 1, w2: 2, w3: 3, w4: row + 2});
       await leaveWalk(rounds, filter);
@@ -85,7 +85,7 @@ test("a group is only gone when the whole round was read, and until then the pag
   await comeBackWith(rounds, place);
   await isLooking();
   assert.deepEqual([await proposals(), await told(), await page.texts(".notice"), await page.texts("#main-heading"), await page.texts(".compass")], [[], null, [], ["Looks"], []]);
-  assert.equal(Math.max(...cursors()), 1_450, "one part has 30 pages");
+  assert.equal(Math.max(...cursors()), 1_400, "one part has 30 requests, and the last one is kept for a refused cursor");
   await until("the answer", async () => (await page.texts(".notice p")).length === 1);
   assert.deepEqual([await page.texts(".notice p"), Math.max(...cursors())], [["That group is no longer there. This is the current list."], 1_600]);
   assert.deepEqual([(await compassNow()).title, await page.current(), await proposals()], ["Bram · Run0", "r0", ["r0"]]);
@@ -171,7 +171,7 @@ for (const [view, first] of [["Cards", "r99"], ["List", "r85"]]) {
 test("the choice of groups gets the late ones while it is open, and keeps its order", {skip}, async () => {
   const {rounds, names} = await learned();
   await comeBack(rounds);
-  await until("one part", async () => (await choices()).names.length > 180);
+  await until("one part", async () => (await choices()).names.length > 150);
   const before = (await choices()).names;
   assert.ok(before.length < 210, "the last part is still to come");
   await page.hit(picker);
@@ -189,7 +189,7 @@ test("the choice of groups gets the late ones while it is open, and keeps its or
   // The last group is known from the start now. Those between come later, and stand behind it as long as the choice is open.
   await until("the note", async () => JSON.parse((await told()).place).group?.isChosen);
   await comeBack(rounds);
-  await until("one part", async () => (await choices()).names.length > 180);
+  await until("one part", async () => (await choices()).names.length > 150);
   await page.hit(picker);
   await until("the late groups", async () => (await choices()).names.length === 210);
   assert.notDeepEqual((await choices()).names, names);
@@ -272,8 +272,8 @@ test("the choice of groups names those behind page 30 too", {skip}, async () => 
   const rounds = longRound(1_620, {w1: 1, w4: 1_610});
   await openLooks(rounds);
   await page.hit(picker);
-  await until("one part", async () => (await compassNow()).groups.length > 180);
-  assert.equal(Math.max(...cursors()), 1_450);
+  await until("one part", async () => (await compassNow()).groups.length > 150);
+  assert.equal(Math.max(...cursors()), 1_400);
   await until("all groups", async () => (await compassNow()).groups.length === 1 + 1 + Math.ceil(1_620 / 8));
   await page.key("Escape");
   await page.hit("#main-heading");

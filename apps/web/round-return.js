@@ -1,12 +1,45 @@
 /* The way back to the place that the owner had before a dropped connection (place-note.js). It follows the rules of a live change: neither the owner's item nor
  * the filter moves, also when one hides the other. What is far down in a long round is looked for in parts. Until it is found, or the round ended, the visit
- * waits: the page says that it looks, proposes nothing, and the app keeps its note. All reads of one part share its room: those for the group, the item and
- * the screen. */
+ * waits: the page says that it looks, proposes nothing, and the app keeps its note. All reads of one part share its room: those for the group, the item, the
+ * screen and the compass. */
 import {compassOf, groupOf} from "./direction-groups.js";
+import {minimumDelay} from "./events.js";
+import {SearchPart} from "./loader.js";
 import {markOf} from "./place-note.js";
+import {CursorReset} from "./read.js";
 
 export class RoundReturn {
+  #ended = -Infinity;
+
   constructor(rounds) { this.rounds = rounds; }
+
+  /**
+   * One part of the way back. False when the next part has to go on. When the owner chose something else meanwhile, the next read of the page is a usual one.
+   * A live change can ask for the page during the pause between two parts. The next part looks for changes itself, so nothing is read before.
+   */
+  async read(existing, signal, mode) {
+    const {rounds} = this, {visit} = rounds, part = new SearchPart();
+    if (mode === "passive" && rounds.isSearching && performance.now() - this.#ended < minimumDelay) return false;
+    let isDone = false;
+    try { isDone = await this.#go(visit, existing, signal, mode, part); }
+    catch (error) { if (!(error instanceof CursorReset)) throw error; }
+    finally { this.#ended = performance.now(); }
+    if (rounds.visit === visit) {
+      rounds.isSearching = !isDone;
+      if (isDone) Object.assign(rounds, {visit: null, returned: {...visit.place, part}});
+    }
+    return !rounds.isSearching;
+  }
+
+  async #go(visit, existing, signal, mode, part) {
+    const {rounds} = this, {place} = visit;
+    if (!await this.findGroup(place, signal, part) || !await rounds.readList(existing, signal, mode, part)) return false;
+    const isThere = await this.goBack(place, signal, part);
+    rounds.learnListed();
+    if (!isThere || rounds.visit !== visit || rounds.view !== "directions") return isThere;
+    visit.compass = rounds.compassRead(visit.compass);
+    return rounds.goOnCompass(signal, visit.compass, part);
+  }
 
   /**
    * The direction group of the place, by what the server says now: it can have another name, and takes of it can be gone or belong to another group. A group
@@ -62,9 +95,7 @@ export class RoundReturn {
       at = await this.#reach(item, signal, part);
       if (at === "here") first = item;
     }
-    if (rounds.visit !== visit) return true;
-    if (at === "later") return false;
-    Object.assign(rounds, {visit: null, returned: {...visit.place, part}});
+    if (at === "later" || rounds.visit !== visit) return false;
     // Only an item that the round does not have any more gives way, to the first one of the screen.
     if (own === "gone") rounds.app.state.item = first;
     rounds.app.state.item ??= rounds.first();
