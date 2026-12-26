@@ -136,10 +136,11 @@ impl IntegrationProviderRegistry {
         capability: ProviderCapability,
     ) -> Result<&IntegrationProviderManifest, IntegrationRefusalCode> {
         let manifest = self.require_enabled(provider_id)?;
-        if !manifest.capabilities.supports(capability) {
-            return Err(IntegrationRefusalCode::IntegrationActionUnsupported);
-        }
-        Ok(manifest)
+        manifest
+            .capabilities
+            .supports(capability)
+            .then_some(manifest)
+            .ok_or(IntegrationRefusalCode::IntegrationActionUnsupported)
     }
 
     /// Verify provider is known, enabled, and supports outbound `action`.
@@ -149,10 +150,11 @@ impl IntegrationProviderRegistry {
         action: ExternalActionKind,
     ) -> Result<&IntegrationProviderManifest, IntegrationRefusalCode> {
         let manifest = self.require_enabled(provider_id)?;
-        if !manifest.capabilities.supports_action(action) {
-            return Err(IntegrationRefusalCode::IntegrationActionUnsupported);
-        }
-        Ok(manifest)
+        manifest
+            .capabilities
+            .supports_action(action)
+            .then_some(manifest)
+            .ok_or(IntegrationRefusalCode::IntegrationActionUnsupported)
     }
 
     /// Verify provider exists and is enabled (returns `INTEGRATION_PROVIDER_UNKNOWN` or `INTEGRATION_PROVIDER_DISABLED`).
@@ -161,9 +163,9 @@ impl IntegrationProviderRegistry {
         provider_id: &str,
     ) -> Result<&IntegrationProviderManifest, IntegrationRefusalCode> {
         let manifest = self.manifest(provider_id)?;
-        if !manifest.enabled {
-            return Err(IntegrationRefusalCode::IntegrationProviderDisabled);
-        }
-        Ok(manifest)
+        manifest
+            .enabled
+            .then_some(manifest)
+            .ok_or(IntegrationRefusalCode::IntegrationProviderDisabled)
     }
 }

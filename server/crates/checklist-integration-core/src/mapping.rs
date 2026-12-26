@@ -34,51 +34,46 @@ pub fn default_map_item_to_draft(
 }
 
 fn resolve_kind(item: &ExternalItem, link: &LinkMappingConfig) -> TicketKind {
-    if let Some(hint) = item.kind_hint {
-        return hint;
-    }
-    for label in &item.labels {
-        let lower = label.trim().to_ascii_lowercase();
-        if let Some(mapped) = lookup_case_insensitive(&link.label_kind_overrides, &lower) {
-            return *mapped;
-        }
-    }
-    for label in &item.labels {
-        match label.trim().to_ascii_lowercase().as_str() {
-            "bug" => return TicketKind::Bug,
-            "question" => return TicketKind::Question,
-            _ => {}
-        }
-    }
-    link.default_kind
+    item.kind_hint
+        .or_else(|| find_label_override(&item.labels, &link.label_kind_overrides))
+        .or_else(|| {
+            item.labels
+                .iter()
+                .find_map(|l| match l.trim().to_ascii_lowercase().as_str() {
+                    "bug" => Some(TicketKind::Bug),
+                    "question" => Some(TicketKind::Question),
+                    _ => None,
+                })
+        })
+        .unwrap_or(link.default_kind)
 }
 
 fn resolve_priority(item: &ExternalItem, link: &LinkMappingConfig) -> TicketPriority {
-    if let Some(hint) = item.priority_hint {
-        return hint;
-    }
-    for label in &item.labels {
-        let lower = label.trim().to_ascii_lowercase();
-        if let Some(mapped) = lookup_case_insensitive(&link.label_priority_overrides, &lower) {
-            return *mapped;
-        }
-    }
-    for label in &item.labels {
-        match label.trim().to_ascii_lowercase().as_str() {
-            "priority:urgent" => return TicketPriority::Urgent,
-            "priority:high" => return TicketPriority::High,
-            "priority:normal" => return TicketPriority::Normal,
-            "priority:low" => return TicketPriority::Low,
-            _ => {}
-        }
-    }
-    link.default_priority
+    item.priority_hint
+        .or_else(|| find_label_override(&item.labels, &link.label_priority_overrides))
+        .or_else(|| {
+            item.labels
+                .iter()
+                .find_map(|l| match l.trim().to_ascii_lowercase().as_str() {
+                    "priority:urgent" => Some(TicketPriority::Urgent),
+                    "priority:high" => Some(TicketPriority::High),
+                    "priority:normal" => Some(TicketPriority::Normal),
+                    "priority:low" => Some(TicketPriority::Low),
+                    _ => None,
+                })
+        })
+        .unwrap_or(link.default_priority)
 }
 
-fn lookup_case_insensitive<'a, V>(map: &'a BTreeMap<String, V>, key_lower: &str) -> Option<&'a V> {
-    map.get(key_lower).or_else(|| {
-        map.iter()
-            .find_map(|(k, v)| k.eq_ignore_ascii_case(key_lower).then_some(v))
+fn find_label_override<V: Copy>(labels: &[String], map: &BTreeMap<String, V>) -> Option<V> {
+    labels.iter().find_map(|label| {
+        let lower = label.trim().to_ascii_lowercase();
+        map.get(&lower)
+            .or_else(|| {
+                map.iter()
+                    .find_map(|(k, v)| k.eq_ignore_ascii_case(&lower).then_some(v))
+            })
+            .copied()
     })
 }
 

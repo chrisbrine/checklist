@@ -14,7 +14,8 @@ use crate::registry::IntegrationProviderRegistry;
 use crate::source::{IssueSource, WebhookHeaders};
 use crate::text::{
     EXTERNAL_NOTE_MAX_BYTES, MarkerStyle, append_idempotency_marker, contains_raw_credential,
-    format_idempotency_marker, parse_idempotency_marker, validate_public_safe_comment,
+    format_idempotency_marker, has_idempotency_marker, parse_idempotency_marker,
+    validate_public_safe_comment,
 };
 
 const REG_CHECK: &str = "registry_and_manifest";
@@ -24,41 +25,37 @@ const MAP_CHECK: &str = "mapping_and_ref_projection";
 pub(super) fn check_registry_and_manifest(
     source: Arc<dyn IssueSource>,
 ) -> Result<(), ConformanceFailure> {
-    let provider_id = source.manifest().id.clone();
+    let id = source.manifest().id.clone();
     let registry = IntegrationProviderRegistry::builder()
         .register_source(Arc::clone(&source))
-        .map_err(|err| {
-            ConformanceFailure::new(REG_CHECK, format!("enabled registration failed: {err}"))
-        })?
+        .map_err(ConformanceFailure::wrap(
+            REG_CHECK,
+            "enabled registration failed",
+        ))?
         .build();
     ensure(
-        registry.registry_version() == REGISTRY_VERSION,
+        registry.registry_version() == REGISTRY_VERSION
+            && registry.manifests().len() == 1
+            && registry.manifest(&id).is_ok(),
         REG_CHECK,
-        "unexpected registry_version",
+        "registry version or manifest lookup failed",
     )?;
-    ensure(
-        registry.manifests().len() == 1 && registry.manifest(&provider_id).is_ok(),
-        REG_CHECK,
-        "manifest lookup failed",
-    )?;
-    registry.require_enabled(&provider_id).map_err(|code| {
-        ConformanceFailure::new(REG_CHECK, format!("require_enabled failed: {code}"))
-    })?;
-    registry.operational_source(&provider_id).map_err(|code| {
-        ConformanceFailure::new(REG_CHECK, format!("operational lookup failed: {code}"))
-    })?;
     registry
-        .require_capability(&provider_id, ProviderCapability::Intake)
-        .map_err(|code| {
-            ConformanceFailure::new(REG_CHECK, format!("intake capability check failed: {code}"))
-        })?;
+        .require_enabled(&id)
+        .map_err(ConformanceFailure::wrap(REG_CHECK, "require_enabled"))?;
+    registry
+        .operational_source(&id)
+        .map_err(ConformanceFailure::wrap(REG_CHECK, "operational_source"))?;
+    registry
+        .require_capability(&id, ProviderCapability::Intake)
+        .map_err(ConformanceFailure::wrap(REG_CHECK, "intake capability"))?;
     ensure(
         registry.manifest("unknown_provider").err()
             == Some(IntegrationRefusalCode::IntegrationProviderUnknown),
         REG_CHECK,
         "unknown provider did not refuse cleanly",
     )?;
-    check_disabled_registry(source, &provider_id)
+    check_disabled_registry(source, &id)
 }
 
 fn check_disabled_registry(
@@ -67,13 +64,11 @@ fn check_disabled_registry(
 ) -> Result<(), ConformanceFailure> {
     let disabled = IntegrationProviderRegistry::builder()
         .register_source_with_enabled(source, false)
-        .map_err(|err| {
-            ConformanceFailure::new(REG_CHECK, format!("disabled registration failed: {err}"))
-        })?
+        .map_err(ConformanceFailure::wrap(REG_CHECK, "disabled registration"))?
         .build();
-    let manifest = disabled.manifest(provider_id).map_err(|code| {
-        ConformanceFailure::new(REG_CHECK, format!("disabled metadata unreadable: {code}"))
-    })?;
+    let manifest = disabled
+        .manifest(provider_id)
+        .map_err(ConformanceFailure::wrap(REG_CHECK, "disabled metadata"))?;
     ensure(
         disabled.require_enabled(provider_id).err()
             == Some(IntegrationRefusalCode::IntegrationProviderDisabled)
@@ -84,12 +79,10 @@ fn check_disabled_registry(
     )?;
     let metadata_only = IntegrationProviderRegistry::builder()
         .register_manifest(manifest.clone())
-        .map_err(|err| {
-            ConformanceFailure::new(
-                REG_CHECK,
-                format!("manifest-only registration failed: {err}"),
-            )
-        })?
+        .map_err(ConformanceFailure::wrap(
+            REG_CHECK,
+            "manifest-only registration",
+        ))?
         .build();
     ensure(
         metadata_only.manifest(provider_id).is_ok(),
@@ -143,40 +136,31 @@ fn validate_action_preconditions(
     source: &dyn IssueSource,
     scenario: &ConformanceScenario,
 ) -> Result<(), ConformanceFailure> {
+    let body = &scenario.action.comment_body;
     ensure(
-        scenario.action.comment_body.len() <= EXTERNAL_NOTE_MAX_BYTES,
+        body.len() <= EXTERNAL_NOTE_MAX_BYTES && !contains_raw_credential(body),
         ACT_CHECK,
-        "action comment exceeds 4000 bytes",
+        "action comment exceeds 4000 bytes or contains raw credential",
     )?;
-    validate_public_safe_comment(&scenario.action.comment_body).map_err(|err| {
-        ConformanceFailure::new(
-            ACT_CHECK,
-            format!("action comment not public-safe: {err:?}"),
-        )
-    })?;
-    ensure(
-        !contains_raw_credential(&scenario.action.comment_body),
-        ACT_CHECK,
-        "action comment contains raw credential",
-    )?;
+    validate_public_safe_comment(body)
+        .map_err(|err| ConformanceFailure::new(ACT_CHECK, format!("not public-safe: {err:?}")))?;
     let marker = &scenario.action.idempotency_marker;
     let html = format_idempotency_marker(marker, MarkerStyle::HtmlComment);
     let bracketed = append_idempotency_marker("ok", marker, MarkerStyle::Bracketed);
     ensure(
         parse_idempotency_marker(&html).as_deref() == Some(marker.as_str())
-            && parse_idempotency_marker(&bracketed).as_deref() == Some(marker.as_str()),
+            && parse_idempotency_marker(&bracketed).as_deref() == Some(marker.as_str())
+            && has_idempotency_marker(&html, marker)
+            && has_idempotency_marker(&bracketed, marker),
         ACT_CHECK,
         "marker round-trip failed",
     )?;
-    let registry = IntegrationProviderRegistry::builder()
+    IntegrationProviderRegistry::builder()
         .register_manifest(source.manifest().clone())
-        .map_err(|err| ConformanceFailure::new(ACT_CHECK, format!("manifest check failed: {err}")))?
-        .build();
-    registry
+        .map_err(ConformanceFailure::wrap(ACT_CHECK, "manifest check"))?
+        .build()
         .require_action_supported(&source.manifest().id, scenario.action.kind)
-        .map_err(|code| {
-            ConformanceFailure::new(ACT_CHECK, format!("action unsupported: {code}"))
-        })?;
+        .map_err(ConformanceFailure::wrap(ACT_CHECK, "action unsupported"))?;
     Ok(())
 }
 
@@ -191,13 +175,13 @@ async fn verify_single_marker_comment(
         .iter()
         .filter(|c| {
             c.checklist_marker.as_deref() == Some(marker)
-                || parse_idempotency_marker(&c.body_markdown).as_deref() == Some(marker)
+                || has_idempotency_marker(&c.body_markdown, marker)
         })
         .count();
     ensure(
         hits == 1,
         ACT_CHECK,
-        format!("expected exactly 1 marker comment after replay, found {hits}"),
+        format!("expected 1 marker comment, found {hits}"),
     )
 }
 
@@ -227,15 +211,15 @@ fn verify_ref_projection(
     scenario: &ConformanceScenario,
     item: &ExternalItem,
 ) -> Result<(), ConformanceFailure> {
+    let manifest = source.manifest();
     let mut resolved = item.clone();
     resolved.normalized_state = NormalizedExternalState::Resolved;
-    resolved.state_label = source
-        .manifest()
+    resolved.state_label = manifest
         .state_label(NormalizedExternalState::Resolved)
         .to_owned();
     let projected = ExternalItemRef::from_item(
         &resolved,
-        source.manifest(),
+        manifest,
         ExternalItemRefContext {
             relation: ExternalItemRelation::Imported,
             planned: Some(ExternalItemPlannedActions {
@@ -254,16 +238,10 @@ fn verify_ref_projection(
     ensure(
         projected.normalized_state == ProjectedExternalState::Closed
             && projected.state_label == resolved.state_label
-            && projected.provider_name == source.manifest().display_name,
+            && projected.provider_name == manifest.display_name
+            && manifest.host_allowed(&scenario.ctx.host, Some(&scenario.ctx.host)),
         MAP_CHECK,
-        "Resolved item did not project to Closed with provider display name and state_label",
-    )?;
-    ensure(
-        source
-            .manifest()
-            .host_allowed(&scenario.ctx.host, Some(&scenario.ctx.host)),
-        MAP_CHECK,
-        "request host failed manifest allowlist",
+        "Resolved projection or request host allowlist check failed",
     )?;
     let mut headers = WebhookHeaders::default();
     headers.insert("X-Test", "1");

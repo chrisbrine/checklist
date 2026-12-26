@@ -19,7 +19,7 @@ pub(super) async fn check_scope_paging(
         seen.len() >= scenario.expected_min_scopes,
         SCOPE_CHECK,
         format!(
-            "expected at least {} scopes, saw {}",
+            "expected >= {} scopes, saw {}",
             scenario.expected_min_scopes,
             seen.len()
         ),
@@ -34,9 +34,10 @@ pub(super) async fn check_scope_paging(
                 10,
             )
             .await
-            .map_err(|err| {
-                ConformanceFailure::new(SCOPE_CHECK, format!("filtered list_scopes failed: {err}"))
-            })?;
+            .map_err(ConformanceFailure::wrap(
+                SCOPE_CHECK,
+                "filtered list_scopes",
+            ))?;
         ensure(
             !filtered.scopes.is_empty(),
             SCOPE_CHECK,
@@ -62,9 +63,7 @@ async fn page_all_scopes(
                 1,
             )
             .await
-            .map_err(|err| {
-                ConformanceFailure::new(SCOPE_CHECK, format!("list_scopes failed: {err}"))
-            })?;
+            .map_err(ConformanceFailure::wrap(SCOPE_CHECK, "list_scopes"))?;
         seen.extend(page.scopes.into_iter().map(|scope| scope.canonical_id));
         if !page.has_more {
             ensure(
@@ -97,24 +96,16 @@ pub(super) async fn check_changed_items(
         )?;
     }
     if source.manifest().category == ProviderCategory::CodeHost {
-        ensure_no_pr_leaked(&seen, &scenario.excluded_pr_ids)?;
+        for pr_id in &scenario.excluded_pr_ids {
+            ensure(
+                !seen.contains(pr_id),
+                ITEMS_CHECK,
+                format!("pull request '{pr_id}' leaked into code_host changed items"),
+            )?;
+        }
     }
     check_overlap_rewind(source, scenario, &seen).await?;
     check_conditional_etag(source, scenario).await
-}
-
-fn ensure_no_pr_leaked(
-    seen: &BTreeSet<String>,
-    excluded_pr_ids: &[String],
-) -> Result<(), ConformanceFailure> {
-    for pr_id in excluded_pr_ids {
-        ensure(
-            !seen.contains(pr_id),
-            ITEMS_CHECK,
-            format!("pull request '{pr_id}' leaked into code_host changed items"),
-        )?;
-    }
-    Ok(())
 }
 
 async fn page_all_changed_items(
@@ -135,9 +126,7 @@ async fn page_all_changed_items(
         let page = source
             .list_changed_items(&scenario.ctx, &scenario.valid_credential, request)
             .await
-            .map_err(|err| {
-                ConformanceFailure::new(ITEMS_CHECK, format!("list_changed_items failed: {err}"))
-            })?;
+            .map_err(ConformanceFailure::wrap(ITEMS_CHECK, "list_changed_items"))?;
         seen.extend(page.items.into_iter().map(|item| item.external_id));
         if !page.has_more {
             return Ok(seen);
@@ -186,7 +175,10 @@ async fn check_conditional_etag(
         return Ok(());
     }
     let Some(etag_cursor) = &scenario.etag_cursor else {
-        return Ok(());
+        return Err(ConformanceFailure::new(
+            ITEMS_CHECK,
+            "capabilities.conditional_etag is true but scenario.etag_cursor is None",
+        ));
     };
     let filters = LinkFilterConfig::default();
     let request = ChangedItemsRequest {
@@ -198,9 +190,7 @@ async fn check_conditional_etag(
     let page = source
         .list_changed_items(&scenario.ctx, &scenario.valid_credential, request)
         .await
-        .map_err(|err| {
-            ConformanceFailure::new(ITEMS_CHECK, format!("ETag 304 check failed: {err}"))
-        })?;
+        .map_err(ConformanceFailure::wrap(ITEMS_CHECK, "ETag 304 check"))?;
     ensure(
         page.not_modified && page.items.is_empty(),
         ITEMS_CHECK,

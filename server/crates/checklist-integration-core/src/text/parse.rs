@@ -42,31 +42,44 @@ pub fn validate_public_safe_comment(text: &str) -> Result<(), PublicSafetyViolat
             return Err(PublicSafetyViolation::InternalHostOrPath(forbidden));
         }
     }
+    if has_boundary_prefix(&lower, "localhost:", u8::is_ascii_digit) {
+        return Err(PublicSafetyViolation::InternalHostOrPath("localhost:"));
+    }
     Ok(())
 }
 
 /// Detect raw external token or private-key shapes in MCP arguments or notes (§7.1 #3).
 pub fn contains_raw_credential(text: &str) -> bool {
-    if has_known_secret_prefix(text) || has_private_key_header(text) {
+    let lower = text.to_ascii_lowercase();
+    if has_known_secret_prefix(text)
+        || has_boundary_prefix(&lower, "bearer", u8::is_ascii_whitespace)
+        || has_private_key_header(text)
+    {
         return true;
     }
-    text.split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ';' | '=' | ':'))
+    text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
         .any(is_long_hex_token)
 }
 
 fn has_known_secret_prefix(text: &str) -> bool {
-    [
-        "ghp_",
-        "github_pat_",
-        "gho_",
-        "ghs_",
-        "sntrys_",
-        "sntryu_",
-        "Bearer ",
-        "bearer ",
-    ]
-    .iter()
-    .any(|prefix| text.contains(prefix))
+    ["ghp_", "github_pat_", "gho_", "ghs_", "sntrys_", "sntryu_"]
+        .iter()
+        .any(|prefix| text.contains(prefix))
+}
+
+fn has_boundary_prefix(lower: &str, needle: &str, next_ok: fn(&u8) -> bool) -> bool {
+    let bytes = lower.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = lower[offset..].find(needle) {
+        let start = offset + pos;
+        let boundary_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after = start + needle.len();
+        if boundary_ok && bytes.get(after).is_some_and(next_ok) {
+            return true;
+        }
+        offset = after;
+    }
+    false
 }
 
 fn has_private_key_header(text: &str) -> bool {

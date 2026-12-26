@@ -76,7 +76,5 @@ pub struct FakeSourceConfig {
     #[serde(default)]
     pub rate_limited_scopes: BTreeMap<String, String>,
     #[serde(default)]
-    pub webhook_secret: Option<String>,
-    #[serde(default)]
     pub use_bracketed_marker: bool,
 }

@@ -70,39 +70,28 @@ pub enum SourceError {
 impl SourceError {
     /// Structured diagnostic reason code when this error maps to §1.7 `reason_code`.
     pub const fn reason_code(&self) -> Option<IntegrationReasonCode> {
-        if let Some(code) = self.account_or_link_reason() {
-            return Some(code);
-        }
-        self.item_or_attachment_reason()
-    }
-
-    const fn account_or_link_reason(&self) -> Option<IntegrationReasonCode> {
+        use IntegrationReasonCode as C;
         match self {
-            Self::CredentialRejected { .. } => Some(IntegrationReasonCode::CredentialRejected),
-            Self::CredentialExpired { .. } => Some(IntegrationReasonCode::CredentialExpired),
-            Self::PermissionMissing { .. } => Some(IntegrationReasonCode::PermissionMissing),
-            Self::ApprovalPending { .. } => Some(IntegrationReasonCode::ApprovalPending),
-            Self::InstallationMissing { .. } => Some(IntegrationReasonCode::InstallationMissing),
-            Self::VaultUnavailable { .. } => Some(IntegrationReasonCode::VaultUnavailable),
-            Self::ScopeNotFound { .. } => Some(IntegrationReasonCode::ScopeNotFound),
-            _ => None,
+            Self::CredentialRejected { .. } => Some(C::CredentialRejected),
+            Self::CredentialExpired { .. } => Some(C::CredentialExpired),
+            Self::PermissionMissing { .. } => Some(C::PermissionMissing),
+            Self::ApprovalPending { .. } => Some(C::ApprovalPending),
+            Self::InstallationMissing { .. } => Some(C::InstallationMissing),
+            Self::VaultUnavailable { .. } => Some(C::VaultUnavailable),
+            Self::ScopeNotFound { .. } => Some(C::ScopeNotFound),
+            other => other.item_reason_code(),
         }
     }
 
-    const fn item_or_attachment_reason(&self) -> Option<IntegrationReasonCode> {
+    const fn item_reason_code(&self) -> Option<IntegrationReasonCode> {
+        use IntegrationReasonCode as C;
         match self {
-            Self::RateLimited { .. } => Some(IntegrationReasonCode::RateLimited),
-            Self::ProviderUnreachable { .. } => Some(IntegrationReasonCode::ProviderUnreachable),
-            Self::ItemDeletedOrTransferred { .. } => {
-                Some(IntegrationReasonCode::ItemDeletedOrTransferred)
-            }
-            Self::AttachmentAccessDenied { .. } => {
-                Some(IntegrationReasonCode::AttachmentAccessDenied)
-            }
-            Self::AttachmentTooLarge { .. } => Some(IntegrationReasonCode::AttachmentTooLarge),
-            Self::AttachmentHostDisallowed { .. } => {
-                Some(IntegrationReasonCode::AttachmentHostDisallowed)
-            }
+            Self::RateLimited { .. } => Some(C::RateLimited),
+            Self::ProviderUnreachable { .. } => Some(C::ProviderUnreachable),
+            Self::ItemDeletedOrTransferred { .. } => Some(C::ItemDeletedOrTransferred),
+            Self::AttachmentAccessDenied { .. } => Some(C::AttachmentAccessDenied),
+            Self::AttachmentTooLarge { .. } => Some(C::AttachmentTooLarge),
+            Self::AttachmentHostDisallowed { .. } => Some(C::AttachmentHostDisallowed),
             _ => None,
         }
     }

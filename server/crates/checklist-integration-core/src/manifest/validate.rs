@@ -37,21 +37,18 @@ pub(super) fn validate_manifest(
 fn validate_identity(
     manifest: &IntegrationProviderManifest,
 ) -> Result<(), RegistryValidationError> {
-    if !is_valid_provider_id(&manifest.id) {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
-            "id",
-            "must match ^[a-z0-9][a-z0-9_-]{0,63}$",
-        ));
-    }
-    if !is_valid_semver(&manifest.adapter_version) {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
-            "adapter_version",
-            "must be a valid semver string (major.minor.patch)",
-        ));
-    }
-    Ok(())
+    check_field(
+        &manifest.id,
+        !is_valid_provider_id(&manifest.id),
+        "id",
+        "must match ^[a-z0-9][a-z0-9_-]{0,63}$",
+    )?;
+    check_field(
+        &manifest.id,
+        !is_valid_semver(&manifest.adapter_version),
+        "adapter_version",
+        "must be a valid semver string (major.minor.patch)",
+    )
 }
 
 fn validate_display_fields(
@@ -69,32 +66,16 @@ fn validate_display_fields(
         &manifest.summary,
         MAX_SUMMARY_CHARS,
     )?;
-    require_non_empty(
-        &manifest.id,
-        "item_noun.singular",
-        &manifest.item_noun.singular,
-    )?;
-    require_non_empty(&manifest.id, "item_noun.plural", &manifest.item_noun.plural)?;
-    require_non_empty(
-        &manifest.id,
-        "scope_noun.singular",
-        &manifest.scope_noun.singular,
-    )?;
-    require_non_empty(
-        &manifest.id,
-        "scope_noun.plural",
-        &manifest.scope_noun.plural,
-    )?;
-    require_non_empty(
-        &manifest.id,
-        "scope_placeholder",
-        &manifest.scope_placeholder,
-    )?;
-    require_non_empty(
-        &manifest.id,
-        "default_triage_name",
-        &manifest.default_triage_name,
-    )?;
+    for (field, value) in [
+        ("item_noun.singular", &manifest.item_noun.singular),
+        ("item_noun.plural", &manifest.item_noun.plural),
+        ("scope_noun.singular", &manifest.scope_noun.singular),
+        ("scope_noun.plural", &manifest.scope_noun.plural),
+        ("scope_placeholder", &manifest.scope_placeholder),
+        ("default_triage_name", &manifest.default_triage_name),
+    ] {
+        require_non_empty(&manifest.id, field, value)?;
+    }
     Ok(())
 }
 
@@ -106,31 +87,31 @@ fn validate_api_and_credentials(
         "api_version_pin.version_value",
         &manifest.api_version_pin.version_value,
     )?;
-    if let Some(header) = &manifest.api_version_pin.header_name
-        && !is_valid_header_name(header)
-    {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
-            "api_version_pin.header_name",
-            "must be a valid HTTP header token",
-        ));
-    }
-    if manifest.credential_kinds.is_empty() {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
-            "credential_kinds",
-            "must not be empty",
-        ));
-    }
+    let bad_hdr = manifest
+        .api_version_pin
+        .header_name
+        .as_deref()
+        .is_some_and(|h| !is_valid_header_name(h));
+    check_field(
+        &manifest.id,
+        bad_hdr,
+        "api_version_pin.header_name",
+        "must be a valid HTTP header token",
+    )?;
+    check_field(
+        &manifest.id,
+        manifest.credential_kinds.is_empty(),
+        "credential_kinds",
+        "must not be empty",
+    )?;
     let mut seen = BTreeSet::new();
     for kind in &manifest.credential_kinds {
-        if !seen.insert(*kind) {
-            return Err(RegistryValidationError::invalid(
-                &manifest.id,
-                "credential_kinds",
-                "duplicate credential kind",
-            ));
-        }
+        check_field(
+            &manifest.id,
+            !seen.insert(*kind),
+            "credential_kinds",
+            "duplicate credential kind",
+        )?;
     }
     Ok(())
 }
@@ -138,65 +119,57 @@ fn validate_api_and_credentials(
 fn validate_capabilities_and_limits(
     manifest: &IntegrationProviderManifest,
 ) -> Result<(), RegistryValidationError> {
-    let caps = manifest.capabilities;
-    if !caps.intake {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
-            "capabilities.intake",
-            "issue source providers must declare intake capability",
-        ));
-    }
-    if caps.close_not_planned && !caps.close {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
+    let c = manifest.capabilities;
+    let h = &manifest.rate_limit_hints;
+    let bad_reset = h
+        .reset_header
+        .as_deref()
+        .is_some_and(|hdr| !is_valid_header_name(hdr));
+    let rules = [
+        (!c.intake, "capabilities.intake", "must declare intake"),
+        (
+            c.close_not_planned && !c.close,
             "capabilities.close_not_planned",
             "requires capabilities.close",
-        ));
-    }
-    if (caps.resolve_in_commit || caps.resolve_in_next_release) && !caps.resolve {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
+        ),
+        (
+            c.reopen && !c.close,
+            "capabilities.reopen",
+            "requires capabilities.close",
+        ),
+        (
+            (c.resolve_in_commit || c.resolve_in_next_release) && !c.resolve,
             "capabilities.resolve",
-            "resolve_in_commit and resolve_in_next_release require capabilities.resolve",
-        ));
-    }
-    validate_rate_limit_hints(manifest)
-}
-
-fn validate_rate_limit_hints(
-    manifest: &IntegrationProviderManifest,
-) -> Result<(), RegistryValidationError> {
-    let hints = &manifest.rate_limit_hints;
-    if hints.max_concurrent_requests == 0 || hints.max_concurrent_requests > MAX_CONCURRENT_REQUESTS
-    {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
+            "resolve variants require capabilities.resolve",
+        ),
+        (
+            c.unresolve && !c.resolve,
+            "capabilities.unresolve",
+            "requires capabilities.resolve",
+        ),
+        (
+            h.max_concurrent_requests == 0 || h.max_concurrent_requests > MAX_CONCURRENT_REQUESTS,
             "rate_limit_hints.max_concurrent_requests",
             "must be in 1..=16",
-        ));
-    }
-    if hints.default_page_size == 0 || hints.default_page_size > MAX_DEFAULT_PAGE_SIZE {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
+        ),
+        (
+            h.default_page_size == 0 || h.default_page_size > MAX_DEFAULT_PAGE_SIZE,
             "rate_limit_hints.default_page_size",
             "must be in 1..=250",
-        ));
-    }
-    if hints.supports_etag != manifest.capabilities.conditional_etag {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
+        ),
+        (
+            h.supports_etag != c.conditional_etag,
             "rate_limit_hints.supports_etag",
             "must match capabilities.conditional_etag",
-        ));
-    }
-    if let Some(header) = &hints.reset_header
-        && !is_valid_header_name(header)
-    {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
+        ),
+        (
+            bad_reset,
             "rate_limit_hints.reset_header",
             "must be a valid HTTP header token",
-        ));
+        ),
+    ];
+    for (invalid, field, reason) in rules {
+        check_field(&manifest.id, invalid, field, reason)?;
     }
     Ok(())
 }
@@ -206,25 +179,28 @@ fn validate_actions_and_states(
 ) -> Result<(), RegistryValidationError> {
     let mut seen_actions = BTreeSet::new();
     for action in &manifest.actions {
-        require_non_empty(&manifest.id, "actions.id", &action.id)?;
-        require_non_empty(&manifest.id, "actions.label", &action.label)?;
-        require_non_empty(&manifest.id, "actions.help", &action.help)?;
-        if !seen_actions.insert(action.id.as_str()) {
-            return Err(RegistryValidationError::invalid(
-                &manifest.id,
-                "actions.id",
-                format!("duplicate action descriptor id: {}", action.id),
-            ));
+        for (field, val) in [
+            ("actions.id", &action.id),
+            ("actions.label", &action.label),
+            ("actions.help", &action.help),
+        ] {
+            require_non_empty(&manifest.id, field, val)?;
         }
+        check_field(
+            &manifest.id,
+            !seen_actions.insert(action.id.as_str()),
+            "actions.id",
+            format!("duplicate action descriptor id: {}", action.id),
+        )?;
     }
     for state in NormalizedExternalState::ALL {
-        let Some(label) = manifest.state_labels.get(&state) else {
-            return Err(RegistryValidationError::invalid(
+        let label = manifest.state_labels.get(&state).ok_or_else(|| {
+            RegistryValidationError::invalid(
                 &manifest.id,
                 "state_labels",
                 format!("missing label for normalized state {state:?}"),
-            ));
-        };
+            )
+        })?;
         require_non_empty(&manifest.id, "state_labels", label)?;
     }
     Ok(())
@@ -232,34 +208,44 @@ fn validate_actions_and_states(
 
 fn is_valid_provider_id(id: &str) -> bool {
     let bytes = id.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
 }
 
 fn is_valid_semver(version: &str) -> bool {
-    let core = version.split(['-', '+']).next().unwrap_or_default();
-    let mut parts = core.split('.');
-    let Some(major) = parts.next() else {
-        return false;
-    };
-    let Some(minor) = parts.next() else {
-        return false;
-    };
-    let Some(patch) = parts.next() else {
-        return false;
-    };
-    parts.next().is_none()
-        && [major, minor, patch]
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    let (before_build, build) = version
+        .split_once('+')
+        .map_or((version, None), |(h, m)| (h, Some(m)));
+    let (core, pre) = before_build
+        .split_once('-')
+        .map_or((before_build, None), |(h, p)| (h, Some(p)));
+    let parts: Vec<&str> = core.split('.').collect();
+    let core_ok = parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && (part.len() == 1 || !part.starts_with('0'))
+        });
+    core_ok
+        && pre.is_none_or(|p| is_valid_semver_idents(p, false))
+        && build.is_none_or(|b| is_valid_semver_idents(b, true))
+}
+
+fn is_valid_semver_idents(raw: &str, allow_leading_zero: bool) -> bool {
+    !raw.is_empty()
+        && raw.split('.').all(|part| {
+            let chars_ok =
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            let numeric_ok = allow_leading_zero
+                || part.len() == 1
+                || !part.starts_with('0')
+                || !part.bytes().all(|b| b.is_ascii_digit());
+            chars_ok && numeric_ok
+        })
 }
 
 fn is_valid_header_name(header: &str) -> bool {
@@ -270,19 +256,30 @@ fn is_valid_header_name(header: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+pub(super) fn check_field(
+    provider_id: &str,
+    invalid: bool,
+    field: &'static str,
+    reason: impl Into<String>,
+) -> Result<(), RegistryValidationError> {
+    if invalid {
+        Err(RegistryValidationError::invalid(provider_id, field, reason))
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn require_non_empty(
     provider_id: &str,
     field: &'static str,
     value: &str,
 ) -> Result<(), RegistryValidationError> {
-    if value.trim().is_empty() || value.chars().any(char::is_control) {
-        return Err(RegistryValidationError::invalid(
-            provider_id,
-            field,
-            "must be non-empty without control characters",
-        ));
-    }
-    Ok(())
+    check_field(
+        provider_id,
+        value.trim().is_empty() || value.chars().any(char::is_control),
+        field,
+        "must be non-empty without control characters",
+    )
 }
 
 fn require_bounded_text(
@@ -292,12 +289,10 @@ fn require_bounded_text(
     max_chars: usize,
 ) -> Result<(), RegistryValidationError> {
     require_non_empty(provider_id, field, value)?;
-    if value.chars().count() > max_chars {
-        return Err(RegistryValidationError::invalid(
-            provider_id,
-            field,
-            format!("exceeds {max_chars} characters"),
-        ));
-    }
-    Ok(())
+    check_field(
+        provider_id,
+        value.chars().count() > max_chars,
+        field,
+        format!("exceeds {max_chars} characters"),
+    )
 }

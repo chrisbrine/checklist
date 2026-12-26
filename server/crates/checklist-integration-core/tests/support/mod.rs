@@ -56,7 +56,16 @@ pub(crate) fn sample_manifest(
     host: &str,
     category: ProviderCategory,
 ) -> IntegrationProviderManifest {
-    IntegrationProviderManifest {
+    sample_manifest_with_mode(id, host, category, HostMode::Fixed)
+}
+
+pub(crate) fn sample_manifest_with_mode(
+    id: &str,
+    host: &str,
+    category: ProviderCategory,
+    mode: HostMode,
+) -> IntegrationProviderManifest {
+    let mut manifest = IntegrationProviderManifest {
         id: id.to_owned(),
         registry_version: REGISTRY_VERSION,
         adapter_version: "1.0.0".to_owned(),
@@ -75,8 +84,8 @@ pub(crate) fn sample_manifest(
         scope_placeholder: "owner/repo".to_owned(),
         default_triage_name: format!("{id} issues"),
         host: ProviderHostConfig {
-            mode: HostMode::Fixed,
-            default_host: Some(host.to_owned()),
+            mode,
+            default_host: (mode == HostMode::Fixed).then(|| host.to_owned()),
         },
         host_allowlist_templates: vec![host.to_owned(), format!("files.{host}")],
         api_version_pin: ApiVersionPin {
@@ -103,7 +112,28 @@ pub(crate) fn sample_manifest(
             respects_retry_after: true,
             reset_header: Some("X-RateLimit-Reset".to_owned()),
         },
+    };
+    if mode == HostMode::Configurable {
+        apply_configurable_host(&mut manifest);
     }
+    manifest
+}
+
+fn apply_configurable_host(manifest: &mut IntegrationProviderManifest) {
+    manifest.host_allowlist_templates = vec!["{host}".to_owned(), "*.sentry.io".to_owned()];
+    manifest.setup_methods[0].inputs = vec![SetupInputField {
+        id: "host".to_owned(),
+        label: "Host".to_owned(),
+        kind: SetupInputKind::Host,
+        required: true,
+        placeholder: "git.example.test".to_owned(),
+        help: "Hostname of your server.".to_owned(),
+    }];
+    manifest.setup_methods[0]
+        .settings_page
+        .as_mut()
+        .unwrap()
+        .url_template = "https://{host}/user/settings/applications".to_owned();
 }
 
 fn sample_setup_methods(host: &str) -> Vec<SetupMethodDescriptor> {

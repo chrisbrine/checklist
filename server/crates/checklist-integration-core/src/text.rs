@@ -1,13 +1,10 @@
 //! Pure text helpers: idempotency markers, untrusted content blocks, truncation,
 //! import header rendering and title normalization (§4.2, §6, §7.1).
 
+mod header;
 mod parse;
 
-use time::format_description::well_known::Rfc3339;
-
-use crate::error::IntegrationReasonCode;
-use crate::model::ExternalItem;
-
+pub use header::render_import_header;
 pub use parse::{
     PublicSafetyViolation, contains_raw_credential, parse_issue_form_sections,
     validate_public_safe_comment,
@@ -66,23 +63,55 @@ pub fn append_idempotency_marker(body: &str, marker: &str, style: MarkerStyle) -
     }
 }
 
-/// Extract a Checklist idempotency marker from a comment/note body, if present (§6.1).
+/// Extract the trailing valid Checklist idempotency marker from a comment/note body (§6.1).
 pub fn parse_idempotency_marker(text: &str) -> Option<String> {
-    extract_delimited_marker(text, HTML_MARKER_PREFIX, HTML_MARKER_SUFFIX)
-        .or_else(|| extract_delimited_marker(text, BRACKET_MARKER_PREFIX, BRACKET_MARKER_SUFFIX))
+    collect_all_markers(text)
+        .into_iter()
+        .max_by_key(|(end_offset, _)| *end_offset)
+        .map(|(_, token)| token.to_owned())
 }
 
-fn extract_delimited_marker(text: &str, prefix: &str, suffix: &str) -> Option<String> {
-    let mut remainder = text;
-    while let Some((_, after_prefix)) = remainder.split_once(prefix) {
-        let (candidate, after_suffix) = after_prefix.split_once(suffix)?;
-        let trimmed = candidate.trim();
-        if is_valid_marker_token(trimmed) {
-            return Some(trimmed.to_owned());
+/// True when `expected` is a valid idempotency marker token present anywhere in `text` (§6.1).
+pub fn has_idempotency_marker(text: &str, expected: &str) -> bool {
+    is_valid_marker_token(expected)
+        && collect_all_markers(text)
+            .into_iter()
+            .any(|(_, token)| token == expected)
+}
+
+fn collect_all_markers(text: &str) -> Vec<(usize, &str)> {
+    let mut markers = Vec::new();
+    collect_delimited_markers(text, HTML_MARKER_PREFIX, HTML_MARKER_SUFFIX, &mut markers);
+    collect_delimited_markers(
+        text,
+        BRACKET_MARKER_PREFIX,
+        BRACKET_MARKER_SUFFIX,
+        &mut markers,
+    );
+    markers
+}
+
+fn collect_delimited_markers<'a>(
+    text: &'a str,
+    prefix: &str,
+    suffix: &str,
+    out: &mut Vec<(usize, &'a str)>,
+) {
+    let mut offset = 0;
+    while let Some(rel_start) = text[offset..].find(prefix) {
+        let after_prefix = offset + rel_start + prefix.len();
+        let Some(rel_end) = text[after_prefix..].find(suffix) else {
+            break;
+        };
+        let candidate = text[after_prefix..after_prefix + rel_end].trim();
+        if is_valid_marker_token(candidate) {
+            let match_end = after_prefix + rel_end + suffix.len();
+            out.push((match_end, candidate));
+            offset = match_end;
+        } else {
+            offset = after_prefix;
         }
-        remainder = after_suffix;
     }
-    None
 }
 
 fn is_valid_marker_token(token: &str) -> bool {
@@ -155,103 +184,52 @@ fn assemble_bounded_block(
 ) -> String {
     let header_trimmed = header.trim_end();
     let block = build_untrusted_block(untrusted_body);
-    let full = if header_trimmed.is_empty() {
-        block
-    } else {
-        format!("{header_trimmed}\n\n{block}")
-    };
+    let full = join_header_and_body(header_trimmed, &block);
     if full.len() <= max_bytes {
         return full;
     }
-    let prefix = if header_trimmed.is_empty() {
-        format!("{UNTRUSTED_BLOCK_START}\n")
-    } else {
-        format!("{header_trimmed}\n\n{UNTRUSTED_BLOCK_START}\n")
-    };
     let suffix = format!("\n{notice}\n{UNTRUSTED_BLOCK_END}");
+    let min_frame = UNTRUSTED_BLOCK_START.len() + 1 + suffix.len();
+    let bounded_header =
+        truncate_utf8_bytes(header_trimmed, max_bytes.saturating_sub(min_frame + 2)).trim_end();
+    let prefix = format!(
+        "{}\n",
+        join_header_and_body(bounded_header, UNTRUSTED_BLOCK_START)
+    );
     let overhead = prefix.len().saturating_add(suffix.len());
-    if overhead >= max_bytes {
+    if overhead > max_bytes {
         return truncate_utf8_bytes(&full, max_bytes).to_owned();
     }
     let sanitized = neutralize_fence_lines(untrusted_body);
-    let budget = max_bytes - overhead;
-    let body_slice = truncate_utf8_bytes(&sanitized, budget).trim_end();
+    let body_slice = truncate_utf8_bytes(&sanitized, max_bytes - overhead).trim_end();
     format!("{prefix}{body_slice}{suffix}")
 }
 
-/// Render the Checklist-authored `"As imported <UTC>"` header block (§4.2).
-pub fn render_import_header(
-    item: &ExternalItem,
-    provider_name: &str,
-    cross_refs: &[String],
-    skipped_attachments: &[(String, IntegrationReasonCode)],
-) -> String {
-    let imported_at = format_utc_minute(item.observed_at);
-    let created = item.created_at.format(&Rfc3339).unwrap_or_default();
-    let updated = item.updated_at.format(&Rfc3339).unwrap_or_default();
-    let labels = join_or_none(&item.labels);
-    let assignees: Vec<String> = item
-        .assignees
-        .iter()
-        .map(|actor| format!("@{}", actor.handle))
-        .collect();
-    let assignees_text = join_or_none(&assignees);
-    let milestone = item.milestone.as_deref().unwrap_or("none");
-    let mut lines = vec![
-        format!("As imported {imported_at}"),
-        format!(
-            "Source: {provider_name} · {} ({})",
-            item.external_key, item.url
-        ),
-        format!(
-            "Author: @{} · Created: {created} · Updated: {updated} · State at import: {}",
-            item.author.handle, item.state_label
-        ),
-        format!(
-            "Labels: {labels} · Assignees: {assignees_text} · Milestone: {milestone} · Comments: {}",
-            item.comments.len()
-        ),
-    ];
-    if !cross_refs.is_empty() {
-        lines.push(format!("Cross-references: {}", cross_refs.join(", ")));
-    }
-    if !skipped_attachments.is_empty() {
-        let skipped: Vec<String> = skipped_attachments
-            .iter()
-            .map(|(name, reason)| format!("{name} ({})", reason.as_str()))
-            .collect();
-        lines.push(format!("Skipped attachments: {}", skipped.join(", ")));
-    }
-    lines.join("\n")
-}
-
-fn format_utc_minute(ts: time::OffsetDateTime) -> String {
-    let utc = ts.to_offset(time::UtcOffset::UTC);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-        utc.year(),
-        u8::from(utc.month()),
-        utc.day(),
-        utc.hour(),
-        utc.minute()
-    )
-}
-
-fn join_or_none(items: &[String]) -> String {
-    if items.is_empty() {
-        "none".to_owned()
+fn join_header_and_body(header: &str, body: &str) -> String {
+    if header.is_empty() {
+        body.to_owned()
     } else {
-        items.join(", ")
+        format!("{header}\n\n{body}")
     }
+}
+
+pub(crate) fn collapse_single_line(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Normalize an external title into a valid Checklist ticket title (no control chars, bounded).
 pub fn normalize_ticket_title(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = collapse_single_line(raw);
     let bounded = truncate_utf8_bytes(&collapsed, TITLE_MAX_BYTES).trim();
     if bounded.is_empty() {
         "Untitled external item".to_owned()

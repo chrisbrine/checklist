@@ -53,6 +53,13 @@ impl ConformanceFailure {
             detail: detail.into(),
         }
     }
+
+    pub(crate) fn wrap<E: fmt::Display>(
+        check: &'static str,
+        context: &'static str,
+    ) -> impl FnOnce(E) -> Self {
+        move |err| Self::new(check, format!("{context}: {err}"))
+    }
 }
 
 pub(crate) fn ensure(
@@ -119,37 +126,29 @@ impl ConformanceSuite {
         &self,
         scenario: &ConformanceScenario,
     ) -> Result<ConformanceReport, ConformanceFailure> {
-        let mut passed = Vec::new();
+        let src = self.source.as_ref();
         actions::check_registry_and_manifest(Arc::clone(&self.source))?;
-        passed.push("registry_and_manifest");
-
-        credentials::check_credentials(self.source.as_ref(), scenario).await?;
-        passed.push("credential_validation");
-
-        listing::check_scope_paging(self.source.as_ref(), scenario).await?;
-        passed.push("scope_paging");
-
-        listing::check_changed_items(self.source.as_ref(), scenario).await?;
-        passed.push("changed_items_paging_overlap_etag_and_pr_exclusion");
-
-        items::check_full_and_missing(self.source.as_ref(), scenario).await?;
-        passed.push("missing_deleted_or_transferred_item");
-
-        items::check_rate_limit(self.source.as_ref(), scenario).await?;
-        passed.push("rate_limit_response");
-
-        actions::check_idempotent_action(self.source.as_ref(), scenario).await?;
-        passed.push("idempotent_action_and_restore_replay");
-
-        items::check_oversized_fields_and_attachments(self.source.as_ref(), scenario).await?;
-        passed.push("oversized_fields_and_attachments");
-
-        actions::check_mapping_and_projection(self.source.as_ref(), scenario).await?;
-        passed.push("mapping_and_ref_projection");
-
+        credentials::check_credentials(src, scenario).await?;
+        listing::check_scope_paging(src, scenario).await?;
+        listing::check_changed_items(src, scenario).await?;
+        items::check_full_and_missing(src, scenario).await?;
+        items::check_rate_limit(src, scenario).await?;
+        actions::check_idempotent_action(src, scenario).await?;
+        items::check_oversized_fields_and_attachments(src, scenario).await?;
+        actions::check_mapping_and_projection(src, scenario).await?;
         Ok(ConformanceReport {
             provider_id: self.source.manifest().id.clone(),
-            passed_checks: passed,
+            passed_checks: vec![
+                "registry_and_manifest",
+                "credential_validation",
+                "scope_paging",
+                "changed_items_paging_overlap_etag_and_pr_exclusion",
+                "missing_deleted_or_transferred_item",
+                "rate_limit_response",
+                "idempotent_action_and_restore_replay",
+                "oversized_fields_and_attachments",
+                "mapping_and_ref_projection",
+            ],
         })
     }
 }

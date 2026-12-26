@@ -109,7 +109,7 @@ pub struct LinkFilterConfig {
 }
 
 /// Per-link ticket mapping rules passed to `IssueSource::map_item_to_draft` (§1.4, §4.2).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LinkMappingConfig {
     #[serde(default)]
     pub label_kind_overrides: BTreeMap<String, TicketKind>,
@@ -121,18 +121,6 @@ pub struct LinkMappingConfig {
     pub default_priority: TicketPriority,
     #[serde(default)]
     pub extra_tags: Vec<String>,
-}
-
-impl Default for LinkMappingConfig {
-    fn default() -> Self {
-        Self {
-            label_kind_overrides: BTreeMap::new(),
-            label_priority_overrides: BTreeMap::new(),
-            default_kind: TicketKind::Work,
-            default_priority: TicketPriority::Normal,
-            extra_tags: Vec::new(),
-        }
-    }
 }
 
 /// Structured starter fields populated for imported Draft tickets (§4.2).

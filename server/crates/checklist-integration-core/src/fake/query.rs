@@ -44,26 +44,14 @@ fn item_matches_filters(
     effective_since: Option<OffsetDateTime>,
     filters: &LinkFilterConfig,
 ) -> bool {
-    if !filters.include_closed && item.normalized_state != NormalizedExternalState::Open {
-        return false;
-    }
-    if let Some(since) = effective_since
-        && item.updated_at < since
-    {
-        return false;
-    }
-    if !filters.labels.is_empty() && !has_all_labels(&item.labels, &filters.labels) {
-        return false;
-    }
-    if !filters.environments.is_empty()
-        && !matches_payload_field(item, "environment", &filters.environments)
-    {
-        return false;
-    }
-    if !filters.levels.is_empty() && !matches_payload_field(item, "level", &filters.levels) {
-        return false;
-    }
-    true
+    let state_ok = filters.include_closed || item.normalized_state == NormalizedExternalState::Open;
+    let since_ok = effective_since.is_none_or(|since| item.updated_at >= since);
+    let labels_ok = filters.labels.is_empty() || has_all_labels(&item.labels, &filters.labels);
+    let env_ok = filters.environments.is_empty()
+        || matches_payload_field(item, "environment", &filters.environments);
+    let level_ok =
+        filters.levels.is_empty() || matches_payload_field(item, "level", &filters.levels);
+    state_ok && since_ok && labels_ok && env_ok && level_ok
 }
 
 fn has_all_labels(have: &[String], required: &[String]) -> bool {
@@ -95,18 +83,27 @@ fn summarize_item(item: &ExternalItem) -> ExternalItemSummary {
     }
 }
 
+fn paginate_vec<T>(
+    items: Vec<T>,
+    offset: usize,
+    page_size: usize,
+) -> (Vec<T>, Option<String>, bool) {
+    let total = items.len();
+    let slice: Vec<T> = items.into_iter().skip(offset).take(page_size).collect();
+    let has_more = offset.saturating_add(slice.len()) < total;
+    let next_cursor = has_more.then(|| offset.saturating_add(slice.len()).to_string());
+    (slice, next_cursor, has_more)
+}
+
 pub(super) fn paginate_scopes(
     scopes: Vec<ExternalScope>,
     offset: usize,
     page_size: usize,
 ) -> ScopePage {
-    let total = scopes.len();
-    let slice: Vec<ExternalScope> = scopes.into_iter().skip(offset).take(page_size).collect();
-    let next_offset = offset.saturating_add(slice.len());
-    let has_more = next_offset < total;
+    let (scopes, next_cursor, has_more) = paginate_vec(scopes, offset, page_size);
     ScopePage {
-        scopes: slice,
-        next_cursor: has_more.then(|| next_offset.to_string()),
+        scopes,
+        next_cursor,
         has_more,
     }
 }
@@ -117,15 +114,11 @@ pub(super) fn paginate_items(
     page_size: usize,
     etag: Option<String>,
 ) -> ChangedItemsPage {
-    let total = summaries.len();
     let high_water_updated_at = summaries.iter().map(|item| item.updated_at).max();
-    let slice: Vec<ExternalItemSummary> =
-        summaries.into_iter().skip(offset).take(page_size).collect();
-    let next_offset = offset.saturating_add(slice.len());
-    let has_more = next_offset < total;
+    let (items, next_cursor, has_more) = paginate_vec(summaries, offset, page_size);
     ChangedItemsPage {
-        items: slice,
-        next_cursor: has_more.then(|| next_offset.to_string()),
+        items,
+        next_cursor,
         has_more,
         not_modified: false,
         etag,

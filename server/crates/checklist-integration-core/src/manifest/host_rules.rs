@@ -1,45 +1,54 @@
 //! Host allowlist and DNS label validation rules (§1.2).
 
 use crate::error::RegistryValidationError;
+use crate::manifest::validate::check_field;
 use crate::manifest::{HostMode, IntegrationProviderManifest};
 
 pub(super) fn validate_hosts(
     manifest: &IntegrationProviderManifest,
 ) -> Result<(), RegistryValidationError> {
-    match (manifest.host.mode, manifest.host.default_host.as_deref()) {
-        (HostMode::Fixed, None) => {
-            return Err(RegistryValidationError::invalid(
-                &manifest.id,
-                "host.default_host",
-                "fixed host mode requires default_host",
-            ));
-        }
-        (_, Some(host)) if !is_valid_hostname(host) => {
-            return Err(RegistryValidationError::invalid(
-                &manifest.id,
-                "host.default_host",
-                "must be a valid lowercase hostname without scheme or path",
-            ));
-        }
-        _ => {}
-    }
-    if manifest.host_allowlist_templates.is_empty() {
-        return Err(RegistryValidationError::invalid(
-            &manifest.id,
-            "host_allowlist_templates",
-            "must not be empty",
-        ));
-    }
+    let id = &manifest.id;
+    let default_host = manifest.host.default_host.as_deref();
+    check_field(
+        id,
+        manifest.host.mode == HostMode::Fixed && default_host.is_none(),
+        "host.default_host",
+        "fixed host mode requires default_host",
+    )?;
+    check_field(
+        id,
+        default_host.is_some_and(|h| !is_valid_hostname(h)),
+        "host.default_host",
+        "must be a valid lowercase hostname without scheme or path",
+    )?;
+    check_field(
+        id,
+        manifest.host_allowlist_templates.is_empty(),
+        "host_allowlist_templates",
+        "must not be empty",
+    )?;
     for template in &manifest.host_allowlist_templates {
-        if !is_valid_allowlist_template(template, manifest.host.mode) {
-            return Err(RegistryValidationError::invalid(
-                &manifest.id,
-                "host_allowlist_templates",
-                format!("invalid allowlist template: {template}"),
-            ));
-        }
+        check_field(
+            id,
+            !is_valid_allowlist_template(template, manifest.host.mode),
+            "host_allowlist_templates",
+            format!("invalid allowlist template: {template}"),
+        )?;
     }
-    Ok(())
+    let bad_default = default_host.is_some_and(|host| {
+        !host_matches_allowlist(
+            host,
+            &manifest.host_allowlist_templates,
+            manifest.host.mode,
+            Some(host),
+        )
+    });
+    check_field(
+        id,
+        bad_default,
+        "host.default_host",
+        "default_host must match host_allowlist_templates",
+    )
 }
 
 pub(super) fn url_matches_allowlist(
@@ -58,12 +67,10 @@ pub(super) fn url_matches_allowlist(
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
-    host_matches_allowlist(
-        strip_optional_port(authority),
-        templates,
-        mode,
-        configured_host,
-    )
+    let Some(host) = strip_optional_port(authority) else {
+        return false;
+    };
+    host_matches_allowlist(host, templates, mode, configured_host)
 }
 
 pub(super) fn host_matches_allowlist(
@@ -100,11 +107,15 @@ fn template_matches(
     template.eq_ignore_ascii_case(candidate)
 }
 
-pub(super) fn strip_optional_port(authority: &str) -> &str {
-    match authority.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
-        _ => authority,
-    }
+pub(super) fn strip_optional_port(authority: &str) -> Option<&str> {
+    let Some((host, port)) = authority.split_once(':') else {
+        return Some(authority);
+    };
+    let valid_port = !port.is_empty()
+        && !port.starts_with('0')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok();
+    valid_port.then_some(host)
 }
 
 fn is_valid_allowlist_template(template: &str, mode: HostMode) -> bool {
@@ -112,7 +123,7 @@ fn is_valid_allowlist_template(template: &str, mode: HostMode) -> bool {
         return mode == HostMode::Configurable;
     }
     if let Some(suffix) = template.strip_prefix("*.") {
-        return suffix.contains('.') && is_valid_hostname(suffix);
+        return is_valid_hostname(suffix);
     }
     is_valid_hostname(template)
 }
@@ -121,7 +132,18 @@ fn is_valid_hostname(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 || host.starts_with('.') || host.ends_with('.') {
         return false;
     }
-    host.split('.').all(is_valid_dns_label)
+    let Some((_, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    is_valid_tld(tld) && host.split('.').all(is_valid_dns_label)
+}
+
+fn is_valid_tld(tld: &str) -> bool {
+    if tld == "localhost" {
+        return false;
+    }
+    (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
+        || (tld.starts_with("xn--") && tld.len() > 4)
 }
 
 fn is_valid_dns_label(label: &str) -> bool {

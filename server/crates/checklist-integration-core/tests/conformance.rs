@@ -10,9 +10,9 @@ use checklist_integration_core::{
     CredentialKind, HostMode, IntegrationProviderRegistry, IntegrationReasonCode,
     IntegrationRefusalCode, IssueSource, LinkCursorState, LinkMappingConfig, MarkerStyle,
     NormalizedExternalState, ProjectedExternalState, ProviderCategory, PublicSafetyViolation,
-    REGISTRY_VERSION, ReasonScope, RegistryValidationError, ResolvedCredential, SetupInputField,
-    SetupInputKind, SetupMethodKind, SourceError, TicketKind, TicketPriority, UNTRUSTED_BLOCK_END,
-    UNTRUSTED_BLOCK_START, WebhookHeaders, append_idempotency_marker, build_untrusted_block,
+    REGISTRY_VERSION, ReasonScope, RegistryValidationError, ResolvedCredential, SetupMethodKind,
+    SourceError, TicketKind, TicketPriority, UNTRUSTED_BLOCK_END, UNTRUSTED_BLOCK_START,
+    WebhookHeaders, append_idempotency_marker, build_untrusted_block,
     conformance::ConformanceSuite, contains_raw_credential, default_map_item_to_draft,
     format_idempotency_marker, normalize_ticket_title, parse_idempotency_marker,
     parse_issue_form_sections, truncate_activity_note_16k, truncate_brief_64k,
@@ -121,27 +121,12 @@ fn registry_rejects_non_https_urls_disallowed_hosts_and_bad_capabilities() {
 
 #[test]
 fn registry_validates_configurable_hosts_wildcards_and_category_fallback() {
-    let mut manifest = support::sample_manifest(
+    let manifest = support::sample_manifest_with_mode(
         "selfhost",
         "gitea.internal.test",
         ProviderCategory::CodeHost,
+        HostMode::Configurable,
     );
-    manifest.host.mode = HostMode::Configurable;
-    manifest.host.default_host = None;
-    manifest.host_allowlist_templates = vec!["{host}".to_owned(), "*.sentry.io".to_owned()];
-    manifest.setup_methods[0].inputs = vec![SetupInputField {
-        id: "host".to_owned(),
-        label: "Host".to_owned(),
-        kind: SetupInputKind::Host,
-        required: true,
-        placeholder: "git.example.test".to_owned(),
-        help: "Hostname of your server.".to_owned(),
-    }];
-    manifest.setup_methods[0]
-        .settings_page
-        .as_mut()
-        .unwrap()
-        .url_template = "https://{host}/user/settings/applications".to_owned();
     manifest
         .validate()
         .expect("configurable host manifest valid");

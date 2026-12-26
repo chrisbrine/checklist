@@ -45,14 +45,6 @@ impl FakeIssueSource {
         }
     }
 
-    fn marker_style(config: &FakeSourceConfig) -> MarkerStyle {
-        if config.use_bracketed_marker {
-            MarkerStyle::Bracketed
-        } else {
-            MarkerStyle::HtmlComment
-        }
-    }
-
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, FakeSourceState>, SourceError> {
         self.state
             .lock()
@@ -60,36 +52,6 @@ impl FakeIssueSource {
                 status: None,
                 message: "fake source lock poisoned".to_owned(),
             })
-    }
-
-    fn validate_credential_sync(
-        &self,
-        credential: &ResolvedCredential,
-    ) -> Result<ValidatedAccount, SourceError> {
-        let guard = self.lock_state()?;
-        helpers::check_credential(&guard.config, credential)
-    }
-
-    fn list_scopes_sync(
-        &self,
-        credential: &ResolvedCredential,
-        query_text: Option<&str>,
-        cursor: Option<&str>,
-        limit: u32,
-    ) -> Result<ScopePage, SourceError> {
-        let guard = self.lock_state()?;
-        helpers::check_credential(&guard.config, credential)?;
-        let offset = query::parse_offset(cursor)?;
-        let page_size = query::clamp_limit(limit, self.manifest.rate_limit_hints.default_page_size);
-        let needle = query_text.map(|q| q.trim().to_ascii_lowercase());
-        let filtered: Vec<ExternalScope> = guard
-            .config
-            .scopes
-            .iter()
-            .filter(|scope| query::matches_scope_query(scope, needle.as_deref()))
-            .cloned()
-            .collect();
-        Ok(query::paginate_scopes(filtered, offset, page_size))
     }
 
     fn list_changed_items_sync(
@@ -106,11 +68,11 @@ impl FakeIssueSource {
             .scope_etags
             .get(&request.scope.canonical_id)
             .cloned();
-        let etag_hit = self.manifest.capabilities.conditional_etag
+        if self.manifest.capabilities.conditional_etag
             && etag.is_some()
             && request.cursor.etag == etag
-            && request.cursor.opaque_cursor.is_none();
-        if etag_hit {
+            && request.cursor.opaque_cursor.is_none()
+        {
             return Ok(ChangedItemsPage {
                 items: Vec::new(),
                 next_cursor: None,
@@ -133,23 +95,6 @@ impl FakeIssueSource {
         );
         Ok(query::paginate_items(summaries, offset, page_size, etag))
     }
-
-    fn fetch_item_full_sync(
-        &self,
-        ctx: &EdgeRequestContext,
-        credential: &ResolvedCredential,
-        scope: &ExternalScope,
-        external_id: &str,
-    ) -> Result<ExternalItem, SourceError> {
-        let guard = self.lock_state()?;
-        helpers::check_credential(&guard.config, credential)?;
-        helpers::check_rate_limit(&guard.config, scope)?;
-        let record = helpers::find_record(&guard.config, scope, external_id)?;
-        let mut item = record.item.clone();
-        item.observed_at = ctx.observed_at;
-        Ok(item)
-    }
-
     fn resolve_download_payload(
         &self,
         ctx: &EdgeRequestContext,
@@ -176,7 +121,11 @@ impl FakeIssueSource {
         let mut guard = self.lock_state()?;
         helpers::check_credential(&guard.config, credential)?;
         helpers::check_rate_limit(&guard.config, scope)?;
-        let style = Self::marker_style(&guard.config);
+        let style = if guard.config.use_bracketed_marker {
+            MarkerStyle::Bracketed
+        } else {
+            MarkerStyle::HtmlComment
+        };
         guard.action_seq += 1;
         let seq = guard.action_seq;
         let record = helpers::find_record_mut(&mut guard.config, scope, external_id)?;
@@ -201,18 +150,32 @@ impl IssueSource for FakeIssueSource {
         _ctx: &'a EdgeRequestContext,
         credential: &'a ResolvedCredential,
     ) -> SourceFuture<'a, Result<ValidatedAccount, SourceError>> {
-        Box::pin(async move { self.validate_credential_sync(credential) })
+        Box::pin(async move { helpers::check_credential(&self.lock_state()?.config, credential) })
     }
 
     fn list_scopes<'a>(
         &'a self,
         _ctx: &'a EdgeRequestContext,
         credential: &'a ResolvedCredential,
-        query: Option<&'a str>,
+        query_text: Option<&'a str>,
         cursor: Option<&'a str>,
         limit: u32,
     ) -> SourceFuture<'a, Result<ScopePage, SourceError>> {
-        Box::pin(async move { self.list_scopes_sync(credential, query, cursor, limit) })
+        Box::pin(async move {
+            let guard = self.lock_state()?;
+            helpers::check_credential(&guard.config, credential)?;
+            let offset = query::parse_offset(cursor)?;
+            let size = query::clamp_limit(limit, self.manifest.rate_limit_hints.default_page_size);
+            let needle = query_text.map(|q| q.trim().to_ascii_lowercase());
+            let filtered = guard
+                .config
+                .scopes
+                .iter()
+                .filter(|s| query::matches_scope_query(s, needle.as_deref()))
+                .cloned()
+                .collect();
+            Ok(query::paginate_scopes(filtered, offset, size))
+        })
     }
 
     fn list_changed_items<'a>(
@@ -231,7 +194,16 @@ impl IssueSource for FakeIssueSource {
         scope: &'a ExternalScope,
         external_id: &'a str,
     ) -> SourceFuture<'a, Result<ExternalItem, SourceError>> {
-        Box::pin(async move { self.fetch_item_full_sync(ctx, credential, scope, external_id) })
+        Box::pin(async move {
+            let guard = self.lock_state()?;
+            helpers::check_credential(&guard.config, credential)?;
+            helpers::check_rate_limit(&guard.config, scope)?;
+            let mut item = helpers::find_record(&guard.config, scope, external_id)?
+                .item
+                .clone();
+            item.observed_at = ctx.observed_at;
+            Ok(item)
+        })
     }
 
     fn download_attachment<'a>(

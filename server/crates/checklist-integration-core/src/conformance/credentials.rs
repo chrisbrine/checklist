@@ -13,51 +13,35 @@ pub(super) async fn check_credentials(
     let account = source
         .validate_credential(&scenario.ctx, &scenario.valid_credential)
         .await
-        .map_err(|err| ConformanceFailure::new(CHECK, format!("valid credential failed: {err}")))?;
+        .map_err(ConformanceFailure::wrap(CHECK, "valid credential failed"))?;
     ensure(
-        !account.account_display.trim().is_empty(),
+        !account.account_display.trim().is_empty() && account.missing_permissions.is_empty(),
         CHECK,
-        "valid account display name is empty",
+        "valid account missing display name or reported missing permissions",
     )?;
-    ensure(
-        account.missing_permissions.is_empty(),
-        CHECK,
-        "valid credential reported missing permissions",
-    )?;
-    expect_reason(
-        source,
-        scenario,
-        &scenario.rejected_credential,
-        IntegrationReasonCode::CredentialRejected,
-    )
-    .await?;
-    expect_reason(
-        source,
-        scenario,
-        &scenario.expired_credential,
-        IntegrationReasonCode::CredentialExpired,
-    )
-    .await?;
-    check_missing_permissions(source, scenario).await?;
-    if let Some(cred) = &scenario.approval_pending_credential {
-        expect_reason(
-            source,
-            scenario,
-            cred,
+    for (cred, expected) in [
+        (
+            Some(&scenario.rejected_credential),
+            IntegrationReasonCode::CredentialRejected,
+        ),
+        (
+            Some(&scenario.expired_credential),
+            IntegrationReasonCode::CredentialExpired,
+        ),
+        (
+            scenario.approval_pending_credential.as_ref(),
             IntegrationReasonCode::ApprovalPending,
-        )
-        .await?;
-    }
-    if let Some(cred) = &scenario.installation_missing_credential {
-        expect_reason(
-            source,
-            scenario,
-            cred,
+        ),
+        (
+            scenario.installation_missing_credential.as_ref(),
             IntegrationReasonCode::InstallationMissing,
-        )
-        .await?;
+        ),
+    ] {
+        if let Some(cred) = cred {
+            expect_reason(source, scenario, cred, expected).await?;
+        }
     }
-    Ok(())
+    check_missing_permissions(source, scenario).await
 }
 
 async fn check_missing_permissions(
@@ -93,26 +77,18 @@ async fn expect_reason(
         .await
         .err()
         .ok_or_else(|| ConformanceFailure::new(CHECK, format!("expected {expected}, got Ok")))?;
+    let ok = err.reason_code() == Some(expected)
+        && err.refusal_code()
+            == Some(IntegrationRefusalCode::IntegrationCredentialValidationFailed)
+        && expected.is_account_level();
     ensure(
-        err.reason_code() == Some(expected),
+        ok,
         CHECK,
         format!(
-            "expected reason_code {expected}, got {:?}",
-            err.reason_code()
-        ),
-    )?;
-    ensure(
-        err.refusal_code() == Some(IntegrationRefusalCode::IntegrationCredentialValidationFailed),
-        CHECK,
-        format!(
-            "expected credential validation refusal, got {:?}",
+            "unexpected credential error for {expected}: reason={:?}, refusal={:?}",
+            err.reason_code(),
             err.refusal_code()
         ),
-    )?;
-    ensure(
-        expected.is_account_level(),
-        CHECK,
-        format!("expected {expected} to be account-level"),
     )?;
     Ok(err)
 }

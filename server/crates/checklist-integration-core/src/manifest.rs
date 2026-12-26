@@ -113,36 +113,31 @@ pub struct ProviderCapabilities {
 impl ProviderCapabilities {
     /// True when the named capability is enabled in this manifest.
     pub const fn supports(self, capability: ProviderCapability) -> bool {
-        if let Some(supported) = self.supports_core(capability) {
-            return supported;
-        }
-        self.supports_extended(capability)
-    }
-
-    const fn supports_core(self, capability: ProviderCapability) -> Option<bool> {
-        Some(match capability {
-            ProviderCapability::Intake => self.intake,
-            ProviderCapability::FullFetch => self.full_fetch,
-            ProviderCapability::Attachments => self.attachments,
-            ProviderCapability::Comment => self.comment,
-            ProviderCapability::Close => self.close,
-            ProviderCapability::CloseNotPlanned => self.close_not_planned,
-            ProviderCapability::Reopen => self.reopen,
-            ProviderCapability::Resolve => self.resolve,
-            _ => return None,
-        })
-    }
-
-    const fn supports_extended(self, capability: ProviderCapability) -> bool {
+        use ProviderCapability as C;
         match capability {
-            ProviderCapability::ResolveInCommit => self.resolve_in_commit,
-            ProviderCapability::ResolveInNextRelease => self.resolve_in_next_release,
-            ProviderCapability::Unresolve => self.unresolve,
-            ProviderCapability::Counts => self.counts,
-            ProviderCapability::Visibility => self.visibility,
-            ProviderCapability::WebhookNudge => self.webhook_nudge,
-            ProviderCapability::ConditionalEtag => self.conditional_etag,
-            ProviderCapability::CrossSourceRefs => self.cross_source_refs,
+            C::Intake => self.intake,
+            C::FullFetch => self.full_fetch,
+            C::Attachments => self.attachments,
+            C::Comment => self.comment,
+            C::Close => self.close,
+            C::CloseNotPlanned => self.close_not_planned,
+            C::Reopen => self.reopen,
+            C::Resolve => self.resolve,
+            other => self.supports_ext(other),
+        }
+    }
+
+    const fn supports_ext(self, capability: ProviderCapability) -> bool {
+        use ProviderCapability as C;
+        match capability {
+            C::ResolveInCommit => self.resolve_in_commit,
+            C::ResolveInNextRelease => self.resolve_in_next_release,
+            C::Unresolve => self.unresolve,
+            C::Counts => self.counts,
+            C::Visibility => self.visibility,
+            C::WebhookNudge => self.webhook_nudge,
+            C::ConditionalEtag => self.conditional_etag,
+            C::CrossSourceRefs => self.cross_source_refs,
             _ => false,
         }
     }

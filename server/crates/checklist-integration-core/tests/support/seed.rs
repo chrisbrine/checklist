@@ -31,7 +31,6 @@ pub(super) fn build_seed_config(
                 .format(&time::format_description::well_known::Rfc3339)
                 .expect("rfc3339"),
         )]),
-        webhook_secret: Some("whsec-demo".to_owned()),
         use_bracketed_marker: false,
     }
 }

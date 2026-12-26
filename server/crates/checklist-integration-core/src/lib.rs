@@ -53,8 +53,8 @@ pub use text::{
     ACTIVITY_NOTE_MAX_BYTES, ACTIVITY_TRUNCATION_NOTICE, BRIEF_MAX_BYTES, BRIEF_TRUNCATION_NOTICE,
     EXTERNAL_NOTE_MAX_BYTES, MarkerStyle, PublicSafetyViolation, TITLE_MAX_BYTES,
     UNTRUSTED_BLOCK_END, UNTRUSTED_BLOCK_START, append_idempotency_marker, build_untrusted_block,
-    contains_raw_credential, format_idempotency_marker, normalize_ticket_title,
-    parse_idempotency_marker, parse_issue_form_sections, render_import_header,
-    truncate_activity_note_16k, truncate_brief_64k, truncate_utf8_bytes,
+    contains_raw_credential, format_idempotency_marker, has_idempotency_marker,
+    normalize_ticket_title, parse_idempotency_marker, parse_issue_form_sections,
+    render_import_header, truncate_activity_note_16k, truncate_brief_64k, truncate_utf8_bytes,
     validate_public_safe_comment,
 };

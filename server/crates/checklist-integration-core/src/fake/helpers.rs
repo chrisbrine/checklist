@@ -16,7 +16,7 @@ use crate::source::{
     AttachmentDownloadRequest, AttachmentSink, EdgeRequestContext, ResolvedCredential,
     ValidatedAccount,
 };
-use crate::text::{MarkerStyle, append_idempotency_marker, parse_idempotency_marker};
+use crate::text::{MarkerStyle, append_idempotency_marker, has_idempotency_marker};
 
 const STREAM_CHUNK_BYTES: usize = 4096;
 
@@ -24,8 +24,9 @@ pub(super) fn check_credential(
     config: &FakeSourceConfig,
     credential: &ResolvedCredential,
 ) -> Result<ValidatedAccount, SourceError> {
+    use FakeCredentialBehavior as Cred;
     match config.credentials.get(credential.secret()) {
-        Some(FakeCredentialBehavior::Valid { account }) => {
+        Some(Cred::Valid { account }) => {
             let mut resolved = account.clone();
             if resolved.account_display.is_empty()
                 && let Some(hint) = &credential.account_hint
@@ -34,42 +35,36 @@ pub(super) fn check_credential(
             }
             Ok(resolved)
         }
-        Some(FakeCredentialBehavior::Rejected { message }) => {
-            Err(SourceError::CredentialRejected {
-                message: message.clone(),
-            })
-        }
-        Some(FakeCredentialBehavior::Expired {
+        Some(Cred::Rejected { message }) => Err(SourceError::CredentialRejected {
+            message: message.clone(),
+        }),
+        Some(Cred::Expired {
             expired_at,
             message,
         }) => Err(SourceError::CredentialExpired {
             expired_at: *expired_at,
             message: message.clone(),
         }),
-        Some(FakeCredentialBehavior::PermissionMissing {
+        Some(Cred::PermissionMissing {
             missing_permissions,
             message,
         }) => Err(SourceError::PermissionMissing {
             missing_permissions: missing_permissions.clone(),
             message: message.clone(),
         }),
-        Some(FakeCredentialBehavior::ApprovalPending { message }) => {
-            Err(SourceError::ApprovalPending {
-                message: message.clone(),
-            })
-        }
-        Some(FakeCredentialBehavior::InstallationMissing {
+        Some(Cred::ApprovalPending { message }) => Err(SourceError::ApprovalPending {
+            message: message.clone(),
+        }),
+        Some(Cred::InstallationMissing {
             install_url,
             message,
         }) => Err(SourceError::InstallationMissing {
             install_url: install_url.clone(),
             message: message.clone(),
         }),
-        Some(FakeCredentialBehavior::VaultUnavailable { message }) => {
-            Err(SourceError::VaultUnavailable {
-                message: message.clone(),
-            })
-        }
+        Some(Cred::VaultUnavailable { message }) => Err(SourceError::VaultUnavailable {
+            message: message.clone(),
+        }),
         None => Err(SourceError::CredentialRejected {
             message: "unknown credential".to_owned(),
         }),
@@ -91,6 +86,13 @@ pub(super) fn check_rate_limit(
     })
 }
 
+fn scope_not_found(scope: &ExternalScope) -> SourceError {
+    SourceError::ScopeNotFound {
+        scope: scope.canonical_id.clone(),
+        message: format!("scope {} not found", scope.canonical_id),
+    }
+}
+
 pub(super) fn scope_records<'a>(
     config: &'a FakeSourceConfig,
     scope: &ExternalScope,
@@ -99,30 +101,21 @@ pub(super) fn scope_records<'a>(
         .items
         .get(&scope.canonical_id)
         .map(Vec::as_slice)
-        .ok_or_else(|| SourceError::ScopeNotFound {
-            scope: scope.canonical_id.clone(),
-            message: format!("scope {} not found", scope.canonical_id),
-        })
+        .ok_or_else(|| scope_not_found(scope))
 }
 
 fn locate_record_index(
     records: &[FakeItemRecord],
     external_id: &str,
 ) -> Result<usize, SourceError> {
-    let index = records
+    let idx = records
         .iter()
-        .position(|rec| rec.item.external_id == external_id)
+        .position(|rec| rec.item.external_id == external_id && !rec.deleted_or_transferred)
         .ok_or_else(|| SourceError::ItemDeletedOrTransferred {
             external_id: external_id.to_owned(),
-            message: format!("item {external_id} not found"),
+            message: format!("item {external_id} not found or deleted/transferred"),
         })?;
-    if records[index].deleted_or_transferred {
-        return Err(SourceError::ItemDeletedOrTransferred {
-            external_id: external_id.to_owned(),
-            message: format!("item {external_id} was deleted or transferred"),
-        });
-    }
-    Ok(index)
+    Ok(idx)
 }
 
 pub(super) fn find_record<'a>(
@@ -131,8 +124,7 @@ pub(super) fn find_record<'a>(
     external_id: &str,
 ) -> Result<&'a FakeItemRecord, SourceError> {
     let records = scope_records(config, scope)?;
-    let index = locate_record_index(records, external_id)?;
-    Ok(&records[index])
+    Ok(&records[locate_record_index(records, external_id)?])
 }
 
 pub(super) fn find_record_mut<'a>(
@@ -140,16 +132,12 @@ pub(super) fn find_record_mut<'a>(
     scope: &ExternalScope,
     external_id: &str,
 ) -> Result<&'a mut FakeItemRecord, SourceError> {
-    let records =
-        config
-            .items
-            .get_mut(&scope.canonical_id)
-            .ok_or_else(|| SourceError::ScopeNotFound {
-                scope: scope.canonical_id.clone(),
-                message: format!("scope {} not found", scope.canonical_id),
-            })?;
-    let index = locate_record_index(records, external_id)?;
-    Ok(&mut records[index])
+    let records = config
+        .items
+        .get_mut(&scope.canonical_id)
+        .ok_or_else(|| scope_not_found(scope))?;
+    let idx = locate_record_index(records, external_id)?;
+    Ok(&mut records[idx])
 }
 
 pub(super) fn resolve_attachment_bytes(
@@ -158,38 +146,35 @@ pub(super) fn resolve_attachment_bytes(
     ctx: &EdgeRequestContext,
     request: AttachmentDownloadRequest<'_>,
 ) -> Result<Vec<u8>, SourceError> {
-    let attachment = request.attachment;
-    if !manifest.url_allowed(&attachment.download_url, Some(&ctx.host)) {
+    let att = request.attachment;
+    if !manifest.url_allowed(&att.download_url, Some(&ctx.host)) {
         return Err(SourceError::AttachmentHostDisallowed {
-            filename: attachment.filename.clone(),
-            host: extract_url_host(&attachment.download_url).to_owned(),
+            filename: att.filename.clone(),
+            host: extract_url_host(&att.download_url).to_owned(),
         });
     }
-    if let Some(declared) = attachment.declared_bytes
+    if let Some(declared) = att.declared_bytes
         && declared > request.max_bytes
     {
         return Err(SourceError::AttachmentTooLarge {
-            filename: attachment.filename.clone(),
+            filename: att.filename.clone(),
             max_bytes: request.max_bytes,
             observed_bytes: Some(declared),
         });
     }
-    match config.attachments.get(&attachment.download_url) {
-        Some(FakeAttachmentBehavior::Bytes { data }) => Ok(data.clone()),
-        Some(FakeAttachmentBehavior::AccessDenied { message }) => {
-            Err(SourceError::AttachmentAccessDenied {
-                filename: attachment.filename.clone(),
-                message: message.clone(),
-            })
-        }
-        Some(FakeAttachmentBehavior::HostDisallowed { host }) => {
-            Err(SourceError::AttachmentHostDisallowed {
-                filename: attachment.filename.clone(),
-                host: host.clone(),
-            })
-        }
+    use FakeAttachmentBehavior as Att;
+    match config.attachments.get(&att.download_url) {
+        Some(Att::Bytes { data }) => Ok(data.clone()),
+        Some(Att::AccessDenied { message }) => Err(SourceError::AttachmentAccessDenied {
+            filename: att.filename.clone(),
+            message: message.clone(),
+        }),
+        Some(Att::HostDisallowed { host }) => Err(SourceError::AttachmentHostDisallowed {
+            filename: att.filename.clone(),
+            host: host.clone(),
+        }),
         None => Err(SourceError::AttachmentAccessDenied {
-            filename: attachment.filename.clone(),
+            filename: att.filename.clone(),
             message: "attachment not found".to_owned(),
         }),
     }
@@ -230,8 +215,7 @@ pub(super) fn apply_record_action(
 ) -> ExternalActionReceipt {
     let existing = record.item.comments.iter().any(|comment| {
         comment.checklist_marker.as_deref() == Some(action.idempotency_marker.as_str())
-            || parse_idempotency_marker(&comment.body_markdown).as_deref()
-                == Some(action.idempotency_marker.as_str())
+            || has_idempotency_marker(&comment.body_markdown, &action.idempotency_marker)
     });
     update_item_state(manifest, &mut record.item, action.kind);
     if existing {
@@ -274,25 +258,18 @@ fn update_item_state(
     item: &mut ExternalItem,
     kind: ExternalActionKind,
 ) {
-    let next = match kind {
+    let (next, reason) = match kind {
         ExternalActionKind::Comment => return,
-        ExternalActionKind::CloseCompleted => {
-            item.state_reason = Some("completed".to_owned());
-            NormalizedExternalState::Closed
-        }
+        ExternalActionKind::CloseCompleted => (NormalizedExternalState::Closed, Some("completed")),
         ExternalActionKind::CloseNotPlanned => {
-            item.state_reason = Some("not_planned".to_owned());
-            NormalizedExternalState::Closed
+            (NormalizedExternalState::Closed, Some("not_planned"))
         }
         ExternalActionKind::Reopen | ExternalActionKind::Unresolve => {
-            item.state_reason = None;
-            NormalizedExternalState::Open
+            (NormalizedExternalState::Open, None)
         }
-        ExternalActionKind::Resolve => {
-            item.state_reason = Some("resolved".to_owned());
-            NormalizedExternalState::Resolved
-        }
+        ExternalActionKind::Resolve => (NormalizedExternalState::Resolved, Some("resolved")),
     };
+    item.state_reason = reason.map(str::to_owned);
     item.normalized_state = next;
     item.state_label = manifest.state_label(next).to_owned();
 }
