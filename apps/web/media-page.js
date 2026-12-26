@@ -12,7 +12,7 @@ import {arrangement} from "./media-pieces.js";
 import {originalItem} from "./media-view.js";
 import {compassView, groupedRows, tableView} from "./media-views.js";
 import {PlaceKeeper} from "./place-keeper.js";
-import {notices, ribbon, roundFacts, roundFilters, roundTitle, roundTools} from "./round-head.js";
+import {growGroups, notices, ribbon, roundFacts, roundFilters, roundTitle, roundTools} from "./round-head.js";
 import {roundMenus} from "./round-menus.js";
 import {Sounds} from "./sounds.js";
 
@@ -132,22 +132,23 @@ export class MediaPage {
   /** After a drawing: brings the asked item into view once, and draws the open menus again. */
   placed() {
     const {place, rounds} = this;
+    growGroups(ui.toolbar, rounds);
     this.#measure();
     place.drawn();
     this.menus.refresh();
     this.sounds.sweep();
-    rounds.propose();
     if (rounds.returned) this.#comeBack(rounds.returned);
     if (rounds.landing) this.#land(rounds.landing);
     else place.stay();
+    rounds.propose();
     place.tell();
   }
 
   /** After a dropped connection the screen stays where it was, and the choice of groups gets those back that the list alone does not show. */
-  #comeBack({anchors, groups}) {
+  #comeBack({anchors, groups, part}) {
     this.rounds.returned = null;
     this.place.hold(anchors);
-    void this.rounds.learnAllGroups(groups);
+    void this.rounds.learnAllGroups(groups, part);
   }
 
   #land(landing) {

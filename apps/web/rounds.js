@@ -1,16 +1,24 @@
 /* What the owner does on the Media review page: choose a round, a filter, a view and an item. Nothing here decides anything. */
 import {compassPlaces, directionCode, factsOf} from "./direction-groups.js";
-import {minimumDelay} from "./events.js";
-import {failureText, fetchLoadedPages, interrupted} from "./loader.js";
+import {Backoff} from "./events.js";
+import {Lane, ReadPart, failureText, fetchLoadedPages, interrupted} from "./loader.js";
 import {desktop} from "./media-host.js";
 import {filteredLike, hasFilter} from "./media-options.js";
+import {TemporaryReadFailure} from "./read.js";
 import {RoundReads} from "./round-reads.js";
 import {scopedKey} from "./routes.js";
 
 export const views = ["cards", "directions", "list"];
 
 export class Rounds extends RoundReads {
-  #isLearning = false;
+  #learnLane = new Lane();
+  #learning = null;
+
+  abort() {
+    this.#learning = null;
+    this.#learnLane.abort();
+    super.abort();
+  }
 
   /** The next page of the list. A change in between starts it again from the top, and the current item stays. */
   async more() {
@@ -28,25 +36,37 @@ export class Rounds extends RoundReads {
     if (this.list) this.app.main.render("passive");
   }
 
-  /** Reads the whole round once, in parts, so that the choice of direction groups names all of them, unless `known` ones are enough. A filter or a group hides others. */
-  async learnAllGroups(known = Infinity) {
-    const isAll = !this.list?.next && !hasFilter(this.options) && !this.group, {scan} = this;
-    if (isAll || this.#isLearning || !this.hasDirections) return;
-    this.#isLearning = true;
-    try {
-      while (this.scan === scan && !scan.isWhole && this.catalog.size < known) {
-        await this.#learnPart(scan, known - this.catalog.size);
-        if (!scan.isWhole) await new Promise(done => setTimeout(done, minimumDelay));
-      }
-    } catch { /* The next look goes on where this one ended. */ }
-    this.#isLearning = false;
+  /**
+   * Reads the whole round once, in parts, so that the choice of direction groups names all of them, unless `known` ones are enough. A filter or a group hides
+   * others. The first part takes the room that `part` has left. A read that fails goes on after a longer pause.
+   */
+  async learnAllGroups(known = Infinity, part = new ReadPart()) {
+    const {roundId, app} = this, pause = new Backoff();
+    if (this.#learning?.roundId === roundId) return void (this.#learning.known = Math.max(this.#learning.known, known));
+    const turn = this.#learning = {roundId, known};
+    for (let room = part; this.#lacksGroups(turn); room = new ReadPart()) {
+      try {
+        // The way back reads the same cursor on, so this waits for its end.
+        if (!this.visit?.place) await app.run(this.#learnLane, signal => this.#learnPart(turn, room, signal));
+        pause.reset();
+      } catch (error) { if (!(error instanceof TemporaryReadFailure)) break; }
+      if (this.#lacksGroups(turn)) await new Promise(done => setTimeout(done, pause.next()));
+    }
+    if (this.#learning === turn) this.#learning = null;
   }
 
-  /** One part of that, or less when it finds the groups that are `missing`. */
-  async #learnPart(scan, missing) {
-    let left = missing;
-    await this.app.run(this.sideLane, signal => scan.part(signal, ({key}) => !this.catalog.has(key) && (left -= 1) <= 0));
-    if (this.scan !== scan) return;
+  /** Whether a choice of groups that is still wanted can lack some. A list of all items has all of them. */
+  #lacksGroups(turn) {
+    const {list, options, group} = this, isAll = Boolean(list) && !list.next && !hasFilter(options) && !group;
+    return this.#learning === turn && this.roundId === turn.roundId && this.hasDirections && !isAll && !this.scan.isWhole && this.catalog.size < turn.known;
+  }
+
+  /** One part of that, or less when it finds all groups that are missing. */
+  async #learnPart(turn, room, signal) {
+    const {scan} = this;
+    let missing = turn.known - this.catalog.size;
+    await scan.read(signal, room, ({key}) => !this.catalog.has(key) && (missing -= 1) <= 0);
+    if (this.#learning !== turn || this.scan !== scan) return;
     this.mergeGroups();
     this.app.main.render("passive");
   }
@@ -106,10 +126,11 @@ export class Rounds extends RoundReads {
     this.propose();
   }
 
-  /** Tells the app which item its own strip can show. It is a proposal: the app reads and checks the item itself. */
+  /** Tells the app which item its own strip can show. It is a proposal: the app reads and checks the item itself. While the page still looks for a place, nobody
+   * sees an item, so there is none to propose. */
   propose() {
     const row = this.current;
-    if (!desktop().can("strip")) return;
+    if (this.isSearching || !desktop().can("strip")) return;
     if (!row) {
       if (this.proposed) desktop().request("deselect", {project_id: this.proposedProject}).catch(() => {});
       this.proposed = null;

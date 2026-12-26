@@ -151,6 +151,16 @@ export function makePage(kind, data, pagesLoaded, loadedPaths, meta = null) {
 /** One part of a background read asks for at most this many pages. Why this number: docs/server/web-client.md. */
 export const backgroundPages = 30;
 
+/** The room of one part: its pages and half of the deadline, because a read that runs into the deadline loses everything. Several reads can share it. */
+export class ReadPart {
+  #left = backgroundPages;
+  #start = performance.now();
+
+  took(requests) { this.#left -= requests; }
+  /** A page behind a cursor can need two requests, because the cursor can be refused. */
+  hasRoom(requests = 2) { return this.#left >= requests && performance.now() - this.#start <= deadlineMilliseconds / 2; }
+}
+
 const unitsOf = (kind, data) => kind === "tickets" ? data.tickets_page.units : data.rows;
 const withUnits = (kind, data, units) => kind === "tickets" ? {...data, tickets_page: {...data.tickets_page, units}} : {...data, rows: units};
 const unitKey = unit => { const row = unit.ticket ?? unit.triage ?? unit; return `${unit.triage ? "triage" : ""}${scopedKey(row.project_id, row.id)}`; };
@@ -174,14 +184,12 @@ function olderTail(kind, fresh, {pageBuckets, pageCursors, loadedPaths}) {
 class Rereading {
   #isChanged = false;
   #hasEnded = false;
-  #asked = 0;
   #resets = 0;
   #updates = {};
-  #start = performance.now();
 
-  constructor(current, existing, isMore) {
+  constructor(current, existing, isMore, part) {
     const {pageBuckets, pageCursors, loadedPaths, next, olderFrom} = existing;
-    Object.assign(this, {current, existing, wanted: pageBuckets.length + (isMore ? 1 : 0)});
+    Object.assign(this, {current, existing, part, wanted: pageBuckets.length + (isMore ? 1 : 0)});
     this.pages = pageBuckets.map((data, at) => ({data, cursor: pageCursors[at] ?? null, path: loadedPaths?.[at]}));
     this.ahead = [...pageCursors, next];
     // A read that ended early left older rows. This one goes on there.
@@ -191,14 +199,14 @@ class Rereading {
 
   get cursor() { return this.at ? this.ahead[this.at] : null; }
   get isDone() { return this.#hasEnded || this.at >= this.wanted; }
-  /** A refused cursor costs two requests. After a third change, or half of the deadline, the next part goes on. */
-  get isSpent() { return this.#asked + (this.at ? 2 : 1) > backgroundPages || this.#resets > 2 || performance.now() - this.#start > deadlineMilliseconds / 2; }
+  /** After a third change, or without room for a page, the next part goes on. */
+  get isSpent() { return this.#resets > 2 || !this.part.hasRoom(this.at ? 2 : 1); }
   /** Whether a failure is an early end too. What was read before it is kept, and the next part starts with the page that failed. */
   get canStop() { return (this.#isChanged && this.at > 0) || this.at === this.existing.olderFrom; }
 
   take({data, reset}) {
     const {kind, build, refreshFacets} = this.current;
-    this.#asked += reset ? 2 : 1;
+    this.part.took(reset ? 2 : 1);
     if (reset) [this.at, this.#isChanged, this.#resets] = [0, true, this.#resets + 1];
     this.pages[this.at] = {data, cursor: this.cursor, path: build(this.cursor)};
     if (kind === "tickets") Object.assign(this.#updates, {counts: data.tickets_page.counts}, refreshFacets && !this.at ? {facets: data.tickets_page.facets} : {});
@@ -235,8 +243,8 @@ class Rereading {
  * and after a change all loaded pages follow each other. A change in between starts again from the top. Which rows are on the screen does not matter:
  * folded Triages and high rows make each guess of that wrong. When the read ends early, the rows after it stay as they were, and `olderFrom` says where the next part goes on.
  */
-export async function fetchLoadedPages(reader, current, existing, signal, isMore = false) {
-  const run = new Rereading(current, existing, isMore);
+export async function fetchLoadedPages(reader, current, existing, signal, isMore = false, part = new ReadPart()) {
+  const run = new Rereading(current, existing, isMore, part);
   while (!run.isDone && !run.isSpent) {
     try { run.take(await reader.page(current.build, run.cursor, current.decoder, current.scope, signal)); }
     catch (error) {
@@ -248,9 +256,10 @@ export async function fetchLoadedPages(reader, current, existing, signal, isMore
 }
 
 /** Load the loaded pages again on a passive refresh, or page 1 of a place. */
-export async function loadSurfacePage(reader, current, existing, mode, signal) {
-  if (mode === "passive" && existing?.kind === current.kind && (existing.pagesLoaded ?? 1) > 1) return fetchLoadedPages(reader, current, existing, signal);
+export async function loadSurfacePage(reader, current, existing, mode, signal, part = new ReadPart()) {
+  if (mode === "passive" && existing?.kind === current.kind && (existing.pagesLoaded ?? 1) > 1) return fetchLoadedPages(reader, current, existing, signal, false, part);
   const {data} = await reader.page(current.build, null, current.decoder, current.scope, signal);
+  part.took(1);
   return makePage(current.kind, data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [data]});
 }
 

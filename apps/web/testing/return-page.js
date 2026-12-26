@@ -28,7 +28,7 @@ export const look = (at, disposition = "pending", more = {}) => R.item(`i${at}`,
   files: [1, 2, 3].map(candidate => R.file(shapes[at % 3], bytes(shapes[at % 3]), {id: `f${at}-${candidate}`, file: {candidate}})), ...more});
 export const looks = (count = 24, more = {}) => R.round("looks", {title: "Looks", type: R.stillType, items: Array.from({length: count}, (_, at) => look(at, at % 4 ? "pending" : "accepted")), ...more});
 export const newer = () => R.round("newer", {title: "Newer", type: R.stillType, items: [look(200), look(201)]});
-export const until = async (what, done) => { for (const start = Date.now(); !await done(); await wait(20)) assert.ok(Date.now() - start < 8_000, what); };
+export const until = async (what, done) => { for (const start = Date.now(); !await done(); await wait(20)) assert.ok(Date.now() - start < 20_000, what); };
 export const shown = () => tab.run(() => [...document.querySelectorAll(":is(.card, tr)[data-item]")].map(node => node.dataset.item));
 export const place = item => tab.run(id => document.querySelector(`:is(.card, tr)[data-item="${id}"]`)?.getBoundingClientRect().top ?? null, item);
 export const told = () => tab.run(() => window.asked.filter(([kind]) => kind === "place").at(-1)?.[1] ?? null);

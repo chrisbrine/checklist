@@ -58,8 +58,22 @@ function anchorIn({item, place, top}) {
   return isIdentifier(item) ? {item, top} : null;
 }
 
+/** The key of a group has two names as JSON. The shortest has two empty ones, and the longest two texts of 65,536 characters with six signs for each. */
+const keyLengths = {least: 7, most: 786_439};
+/** Whether a text is a whole number between two others, written as JavaScript writes it. */
+const isBetween = (text, least, most, base = 10) => {
+  const number = Number.parseInt(text, base);
+  return number >= least && number <= most && number.toString(base) === text;
+};
+
+/** Whether `markOf` can write such a mark. An invented one must not start a look through the whole round. */
+function isMark(mark) {
+  const parts = typeof mark === "string" ? mark.split(".") : [], [first, second, length] = parts;
+  return parts.length === 3 && [first, second].every(hash => isBetween(hash, 0, 0xffffffff, 36)) && isBetween(length, keyLengths.least, keyLengths.most);
+}
+
 function groupIn(group) {
-  if (typeof group?.mark !== "string" || !/^[0-9a-z]{1,7}\.[0-9a-z]{1,7}\.\d{1,9}$/.test(group.mark)) return null;
+  if (!isMark(group?.mark)) return null;
   return {mark: group.mark, items: listOf(group.items).slice(0, groupTakes).filter(isIdentifier), isChosen: group.isChosen === true};
 }
 

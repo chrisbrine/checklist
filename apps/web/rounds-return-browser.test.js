@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {noteBytes, noteOf, readNote} from "./place-note.js";
+import {groupOf} from "./direction-groups.js";
+import {markOf, noteBytes, noteOf, readNote} from "./place-note.js";
 import {bytes, can, choose, comeBack, compass, looks, near, newer, now, openLooks, page, place, scrollTo, settled, shown, state, tab, told, until, useReturns} from "./testing/return-page.js";
 import {R, skip, wait} from "./testing/round-page.js";
 
@@ -166,6 +167,18 @@ test("a note always fits, and what the owner looks at is the last thing to go", 
   assert.deepEqual([usual.options.columns, [...usual.picks]], [["mood"], [["N", "a"]]]);
 });
 
+test("a note takes each mark that a page can write, and no other", () => {
+  const group = (character, animation_label) => groupOf({id: "i1", metadata: Object.entries({character, animation_label}).map(([field_id, value]) => ({field_id, value}))});
+  const read = mark => readNote(JSON.stringify({round: "r", group: {mark, items: ["i1"], isChosen: true}})).group?.mark ?? null;
+  const longest = "\u0001".repeat(65_536), names = ["", "a", "Walk", "Wal\"k", "é", "🐻", 7, true, longest, "x".repeat(65_536)];
+  for (const mark of names.flatMap(one => names.map(other => markOf(group(one, other).key)))) assert.equal(read(mark), mark);
+  // A hash can be anything from zero to the largest whole number of 32 bits.
+  for (const mark of ["0.0.7", "1z141z3.1z141z3.786439"]) assert.equal(read(mark), mark);
+  for (const mark of ["1.1.1", "1.1.6", "1.1.786440", "zzzzzzz.zzzzzzz.0", "zzzzzzz.1.9", "1.1z141z4.9", "01.1.9", "1.1.09", "1.1.9e0", "1.1.9.9", "1..9", "-1.1.9", "1.1.-9", "A.1.9", " 1.1.9", "1.1.9\n", "", 7, null, ["1.1.9"], {}]) {
+    assert.equal(read(mark), null, JSON.stringify(mark));
+  }
+});
+
 test("a note that is not whole never keeps the page from opening, asks for little and brings nothing unknown along", {skip}, async () => {
   const rounds = [newer(), looks()], good = {round: "looks", item: "i5", view: "cards", options: {disposition: "pending"}, setAside: null, group: null, anchors: []}, open = place => page.openRounds(rounds, {host: {capabilities: can, place}});
   const unusable = [".", "..", "a\u0000b", "a\u007fb", "a/b", "50%", "x".repeat(513), "\ud800"].map(round => JSON.stringify({...good, round}));
@@ -177,7 +190,7 @@ test("a note that is not whole never keeps the page from opening, asks for littl
   await wait(150);
   assert.deepEqual([await page.texts("#main-heading"), await page.texts("#list .warning")], [["Newer"], []]);
   await open(JSON.stringify({...good, item: "..", anchors: Array.from({length: 22}, (_, at) => ({item: `gone-${at}`, top: at})), options: {disposition: "pending", secret: 1}, setAside: {hasNote: true, secret: 1},
-    group: {mark: "1.1.1", items: ["..", "/", "i3"], isChosen: true, secret: 1}, picks: {N: "..", X: "i1"}, groups: "many", secret: 1}));
+    group: {mark: "1.1.9", items: ["..", "/", "i3"], isChosen: true, secret: 1}, picks: {N: "..", X: "i1"}, groups: "many", secret: 1}));
   assert.deepEqual([await page.texts("#main-heading"), (await shown()).length], [["Looks"], 18]);
   assert.ok(state.reads.filter(read => read.includes("/counts")).length <= 4, `${state.reads.length} reads`);
   const next = (await told()).place;

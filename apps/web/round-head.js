@@ -46,16 +46,41 @@ function pill(disposition, count, rounds) {
 
 /** One press for each state, with its count over the whole round. Two states show only when something is in them. */
 export function roundFilters(rounds) {
-  const {counts, hasDirections, catalog, group, compassGroup, view} = rounds;
+  const {counts} = rounds;
   if (!counts) return null;
   const usual = ["pending", "accepted", "changes_requested", "needs_look"], rare = ["stale", "excluded"].filter(name => counts[name] !== "0" || rounds.options.disposition === name);
-  const chosen = view === "directions" ? compassGroup?.key ?? "" : group?.key ?? "";
-  const groups = el("select", {className: "pick", attrs: {"aria-label": "Character and action"}, data: {key: "round:group"}, on: {
-    focus: () => void rounds.learnAllGroups(), change: event => void rounds.chooseGroup(event.currentTarget.value)}},
-  view === "directions" ? null : el("option", {text: "Current list", attrs: {value: "", selected: !chosen}}),
-  ...[...catalog.values()].map(({key, title}) => el("option", {text: title, attrs: {value: key, selected: key === chosen}})));
   return el("div", {className: "round-filters", attrs: {role: "group", "aria-label": "Show"}}, pill("", counts.total, rounds),
-    ...[...usual, ...rare].map(name => pill(name, counts[name], rounds)), hasDirections && catalog.size ? groups : null);
+    ...[...usual, ...rare].map(name => pill(name, counts[name], rounds)), groupChoice(rounds));
+}
+
+const chosenGroup = ({view, compassGroup, group}) => (view === "directions" ? compassGroup : group)?.key ?? "";
+const groupOption = ({key, title}, chosen) => el("option", {text: title, attrs: {value: key, selected: key === chosen}});
+
+/** The choice of direction groups. The owner can open it while the page still looks through a long round for more of them. */
+function groupChoice(rounds) {
+  const {view, catalog} = rounds, chosen = chosenGroup(rounds), learn = () => void rounds.learnAllGroups();
+  if (!rounds.hasDirections || !catalog.size) return null;
+  return el("select", {className: "pick", attrs: {"aria-label": "Character and action"}, data: {key: "round:group"}, on: {
+    focus: learn, pointerdown: learn, change: event => void rounds.chooseGroup(event.currentTarget.value), blur: event => sortGroups(event.currentTarget, rounds)}},
+  view === "directions" ? null : groupOption({key: "", title: "Current list"}, chosen), ...[...catalog.values()].map(group => groupOption(group, chosen)));
+}
+
+/**
+ * While the toolbar has the focus it is not drawn again, so the choice of groups grows where it stands. New groups come to its end, because an open menu of the
+ * system knows its lines by their number.
+ */
+export function growGroups(toolbar, rounds) {
+  const filters = toolbar.querySelector(".round-filters"), pick = filters?.querySelector("[data-key='round:group']");
+  if (!pick) return void filters?.append(...[groupChoice(rounds)].filter(Boolean));
+  const known = new Set([...pick.options].map(({value}) => value));
+  pick.append(...[...rounds.catalog.values()].filter(({key}) => !known.has(key)).map(group => groupOption(group)));
+}
+
+/** When the focus leaves, all groups go to their places in the order of the round. */
+function sortGroups(pick, rounds) {
+  const known = new Map([...pick.options].map(option => [option.value, option]));
+  pick.append(...[...rounds.catalog.values()].map(group => known.get(group.key) ?? groupOption(group)));
+  pick.value = chosenGroup(rounds);
 }
 
 const segmentWords = (mark, at, total) => `${at + 1} of ${total}: ${mark.title}, ${states[mark.disposition].word}`;

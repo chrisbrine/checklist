@@ -1,7 +1,7 @@
 /* What the Media review page reads: the rounds of a project, the open one with its list, and the takes of a direction group. It draws nothing. */
 import {compassOf, directionFields, groupOf, hasDirections} from "./direction-groups.js";
 import {isWaiting, states} from "./glyphs.js";
-import {Lane, fetchAllRows, fetchLoadedPages, loadSurfacePage} from "./loader.js";
+import {Lane, ReadPart, fetchAllRows, fetchLoadedPages, loadSurfacePage} from "./loader.js";
 import {desktop} from "./media-host.js";
 import {PageSettings, defaultOptions, filteredLike, hasFilter, listView, savedLists, validated} from "./media-options.js";
 import {mediaReads} from "./media-routes.js";
@@ -115,7 +115,11 @@ export class RoundReads {
   }
 
   /** The owner chose something on the open round. What a link still looks for there gives way. While another round opens, its start stays. */
-  settle() { if (this.header?.summary.id === this.roundId) this.visit = null; }
+  settle() {
+    if (this.header?.summary.id !== this.roundId) return;
+    this.visit = null;
+    if (this.list) this.isSearching = false;
+  }
 
   /**
    * Reads the page. Nothing changes before all of it is here, so a failed read leaves the last good page. False when the server
@@ -191,21 +195,23 @@ export class RoundReads {
 
   /** The list, after a dropped connection at the place that the owner had. False while the search for that has to go on. */
   async #readPlace(existing, signal, mode) {
-    const {place} = this.visit ?? {};
-    this.isSearching = Boolean(place) && !await this.#return.findGroup(place, signal);
-    if (!this.isSearching) await this.#readList(existing, signal, mode);
+    const {place} = this.visit ?? {}, part = new ReadPart(), isFound = !place || await this.#return.findGroup(place, signal, part);
+    // The compass comes after the list. It reads its group once without and once with the filter.
+    if (place && this.view === "directions") part.took(2);
+    this.isSearching = !isFound || (Boolean(this.visit?.place) && !part.hasRoom());
+    if (!this.isSearching) await this.#readList(existing, signal, mode, part);
     return !this.isSearching;
   }
 
-  async #readList(existing, signal, mode) {
-    try { this.list = await loadSurfacePage(this.app.reader, this.listing(), existing, existing ? "passive" : mode, signal); }
+  async #readList(existing, signal, mode, part) {
+    try { this.list = await loadSurfacePage(this.app.reader, this.listing(), existing, existing ? "passive" : mode, signal, part); }
     catch (error) {
       if (!isGone(error) || !this.group) throw error;
       // The item that stood for the direction group is gone.
       this.loseGroup();
-      this.list = await loadSurfacePage(this.app.reader, this.listing(), null, "filter", signal);
+      this.list = await loadSurfacePage(this.app.reader, this.listing(), null, "filter", signal, part);
     }
-    if (this.visit?.place) this.isSearching = !await this.#return.goBack(this.visit.place, signal);
+    if (this.visit?.place) this.isSearching = !await this.#return.goBack(this.visit.place, signal, part);
     else if (this.visit) await this.#arrive(signal);
     else if (!existing && !this.current && !(this.currentId && await this.shows(this.currentId, signal))) this.app.state.item = this.first();
     this.#learnListed();
@@ -244,10 +250,10 @@ export class RoundReads {
     if (names.some(name => this.counts[name] !== "0")) await this.loadUntil(row => isWaiting(row.disposition), signal);
   }
 
-  async loadUntil(isWanted, signal, time = Infinity) {
-    const start = performance.now();
-    for (let pages = 0; this.list.next && pages < searchPages && performance.now() - start < time && !this.rows.some(isWanted); pages += 1) {
-      this.list = await fetchLoadedPages(this.app.reader, this.listing(), this.list, signal, true);
+  /** Reads on until the list has a wanted row: at most 30 pages, or as long as the `part` of a search has room. */
+  async loadUntil(isWanted, signal, part) {
+    for (let pages = 0; this.list.next && (part ? part.hasRoom() : pages < searchPages) && !this.rows.some(isWanted); pages += 1) {
+      this.list = await fetchLoadedPages(this.app.reader, this.listing(), this.list, signal, true, part);
     }
   }
 
