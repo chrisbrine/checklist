@@ -47,6 +47,9 @@ pub enum ReadKind {
     History,
     NeedsYou,
     Request,
+    RequestAnswers,
+    RequestFiles,
+    RequestRecipients,
     Roster,
     Agents,
     Received,
@@ -136,15 +139,27 @@ impl<'a> ReadPath<'a> {
     }
 
     fn project_route(parts: &[&'a str]) -> Option<(ReadKind, Option<&'a str>, Option<&'a str>)> {
-        use ReadKind::*;
         Some(match parts {
-            ["requests", request] if segment(request) => (Request, Some(request), None),
+            ["requests", request, rest @ ..] if segment(request) => {
+                (Self::request_section(rest)?, Some(request), None)
+            }
             ["tickets", task, rest @ ..] if segment(task) => {
                 (Self::section(rest)?, Some(task), None)
             }
             ["media", rest @ ..] => Self::media_route(rest)?,
             rest => (Self::project_surface(rest)?, None, None),
         })
+    }
+
+    fn request_section(parts: &[&str]) -> Option<ReadKind> {
+        use ReadKind::*;
+        match parts {
+            [] => Some(Request),
+            ["answers"] => Some(RequestAnswers),
+            ["files"] => Some(RequestFiles),
+            ["recipients"] => Some(RequestRecipients),
+            _ => None,
+        }
     }
 
     fn media_route(parts: &[&'a str]) -> Option<(ReadKind, Option<&'a str>, Option<&'a str>)> {
@@ -228,6 +243,7 @@ impl ReadKind {
     pub fn byte_limit(self, query: &ReadQuery) -> usize {
         match self {
             Self::Roster
+            | Self::RequestRecipients
             | Self::Agents
             | Self::MediaTypes
             | Self::MediaRounds

@@ -43,6 +43,9 @@ read_paths! {
     "/v1/projects/{p}/history",
     "/v1/workspace",
     "/v1/projects/{p}/requests/{r}",
+    "/v1/projects/{p}/requests/{r}/answers",
+    "/v1/projects/{p}/requests/{r}/files",
+    "/v1/projects/{p}/requests/{r}/recipients",
     "/v1/agents",
     "/v1/agents/roster",
     "/v1/agents/{s}/received",
@@ -123,7 +126,7 @@ fn capability(kind: ReadKind) -> BrowserCapability {
         Events => EventsRead,
         Epics => EpicsRead,
         Ticket | Attempts | Review | Relations | Attachments | History => TicketDetailRead,
-        NeedsYou | Request => NeedsYouRead,
+        NeedsYou | Request | RequestAnswers | RequestFiles | RequestRecipients => NeedsYouRead,
         Roster | Agents | Received => AgentsRead,
         MediaTypes | MediaRounds | MediaRoundHeader | MediaItems | MediaItemCounts
         | MediaItemRead | MediaExamples => MediaRead,

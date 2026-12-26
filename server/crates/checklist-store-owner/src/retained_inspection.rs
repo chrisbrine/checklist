@@ -107,7 +107,7 @@ pub(super) async fn prior_request(
     project_targets(db, (project_id, task), candidates).await
 }
 
-fn previous_form(form: &Value) -> Option<Value> {
+pub fn previous_form(form: &Value) -> Option<Value> {
     let attachment_id = form["target_attachment_id"].as_str()?;
     let recorded = &form["target_inspection"];
     let snapshot = if address(recorded) == Some(attachment_id) {
@@ -126,7 +126,7 @@ fn previous_form(form: &Value) -> Option<Value> {
     Some(candidate)
 }
 
-fn manifest_candidates(manifest: &Value) -> Vec<Value> {
+pub fn manifest_candidates(manifest: &Value) -> Vec<Value> {
     let snapshots = map_by_address(&manifest["inspection_snapshots"]);
     manifest["evidence"]["artifact_refs"]
         .as_array()
@@ -197,7 +197,7 @@ fn candidate(
     result
 }
 
-async fn project_targets(
+pub async fn project_targets(
     db: &mut PgConnection,
     scope: (&str, &str),
     candidates: Vec<Value>,

@@ -122,6 +122,10 @@ Responses use `Cache-Control: no-store`. Omitting the owner inbox selector
 uses the request-only projection. Workspace bootstrap remains the route for
 project and event-stream bootstrap.
 
+The [shared Needs You reads](web-client.md#milestone-2--scoped-read-projections-and-web-workspace) use browser authority or the owner prefix `/v1/owner/web`. For those audiences `GET /v1/projects/{p}/requests/{r}?more=1` opts into the extended detail. Append `/answers`, `/files?kind=…` or `/recipients?answer=…` to the request path for separate cursor pages. Each page binds its request and selector. Request history in detail is capped at 1 MiB. Answer pages aim for 2 MiB and allow a single larger answer under the 4 MiB ceiling. Recipient pages permit 256 KiB. Structured working directories, proofs, storage keys and delivery identifiers never appear on these routes. The native owner route still supplies the exact signing context.
+
+The shared list counts open requests in active projects, with the same owner rule as the native inbox and the browser's installation exclusions. Neither spelling of canceled enters any list, search or count. Extended detail maps both to `canceled` with no actions. Old detail gives 404 for canceled requests and for protected requests that lack a truthful target. A form change cannot relabel a saved answer. Missing and oversized historical forms are reported as `not_kept` and `too_large`.
+
 To search Human Requests, add nonempty `text` (up to 4,000 bytes) to
 `surface=requests`. Matching covers request text, messages visible to the owner
 and saved responses. An optional `project_id` must have a live owner grant.

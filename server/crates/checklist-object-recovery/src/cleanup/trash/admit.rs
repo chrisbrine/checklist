@@ -1,4 +1,4 @@
-use super::{Error, drive::PendingCopy};
+use super::{Error, ObjectRow, StoredObject, drive::PendingCopy, journal as j};
 use sqlx::{PgConnection, types::Json};
 use uuid::Uuid;
 
@@ -28,4 +28,23 @@ pub(super) async fn admit(db: &mut PgConnection, worker: Uuid, object: Uuid, cop
     sqlx::query("UPDATE checklist.promotion_boundary SET external_effect_admitted=true WHERE promoted_at IS NOT NULL AND NOT external_effect_admitted")
         .execute(&mut *db).await?;
     Ok(())
+}
+
+impl PendingCopy {
+    pub(super) async fn check_proof(
+        &self,
+        db: &mut PgConnection,
+        target: &ObjectRow,
+        backup: &StoredObject,
+    ) -> Result<(), Error> {
+        if target.live()?.locator != self.live.locator || target.proof()? != self.live.proof {
+            return Err(Error::Unproved);
+        }
+        let present = j::proof_for(db, target, Some(&self.backup.backup_id))
+            .await?
+            .ok_or(Error::BackupRequired)?;
+        (present.bytes(target.id, self.live.proof)?.locator == backup.locator)
+            .then_some(())
+            .ok_or(Error::BackupRequired)
+    }
 }

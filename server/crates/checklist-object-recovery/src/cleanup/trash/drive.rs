@@ -101,7 +101,16 @@ impl Cleanup {
         let step = self
             .admit_verified(&mut tx, work, entry, &copy, &backup_bytes)
             .await?;
-        tx.commit().await?;
+        // Admission hides the original immediately, before the physical sweep.
+        if step == Step::Admitted && entry.item.scope().1.is_some() {
+            let change = checklist_store_events::EventDraft::object_removal(
+                entry.item.scope().0, entry.item.id(),
+            );
+            checklist_store_events::finish_transaction(tx, vec![change], false)
+                .await.map_err(|_| Error::Unproved)?;
+        } else {
+            tx.commit().await?;
+        }
         Ok(step)
     }
 
@@ -375,24 +384,5 @@ impl Entry {
     ) -> Result<(), Error> {
         j::abandon(db, existing, work.permit).await?;
         j::record(db, &work.job, self.ordinal, &self.item, state, Some(reason)).await
-    }
-}
-
-impl PendingCopy {
-    async fn check_proof(
-        &self,
-        db: &mut PgConnection,
-        target: &ObjectRow,
-        backup: &StoredObject,
-    ) -> Result<(), Error> {
-        if target.live()?.locator != self.live.locator || target.proof()? != self.live.proof {
-            return Err(Error::Unproved);
-        }
-        let present = j::proof_for(db, target, Some(&self.backup.backup_id))
-            .await?
-            .ok_or(Error::BackupRequired)?;
-        (present.bytes(target.id, self.live.proof)?.locator == backup.locator)
-            .then_some(())
-            .ok_or(Error::BackupRequired)
     }
 }

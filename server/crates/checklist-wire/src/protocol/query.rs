@@ -52,6 +52,8 @@ impl ReadQuery {
         let invalid = match kind {
             History => !self.has("task_id"),
             NeedsYou => self.get("surface") != Some("requests"),
+            RequestFiles => !self.has("kind"),
+            RequestRecipients => !self.has("answer"),
             Received => self.received_invalid(),
             Tickets => self.has("ids") && self.has("cursor"),
             MediaRoundHeader => self.has("directions") && self.has("tickets"),
@@ -137,17 +139,29 @@ fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
         (Tickets, "filter") => filter(value).is_some(),
         (Tickets, "ids") => ids_valid(value),
         (Tickets, "facets") => value == "none",
-        (NeedsYou, "surface") => value == "requests",
-        (NeedsYou, "owner_inbox_kind") => value == "media",
-        (NeedsYou, "owner_inbox_status") => {
-            matches!(value, "all" | "open" | "snoozed" | "answered")
-        }
         (NeedsYou | Roster | Agents | Received, "project_id") => browser_selector::valid(value),
         (Roster, "include_quiet") | (Agents, "include_ended") => matches!(value, "true" | "false"),
         (Agents, "machine_id")
         | (Triages, "triage_id")
         | (History, "task_id")
         | (Received, "message_id") => id_valid(value),
+        _ => request_selector(kind, key, value),
+    }
+}
+
+fn request_selector(kind: ReadKind, key: &str, value: &str) -> bool {
+    use ReadKind::*;
+    match (kind, key) {
+        (NeedsYou, "surface") => value == "requests",
+        (Request, "more") => value == "1",
+        (RequestFiles, "kind") => {
+            matches!(value, "submitted" | "earlier_request" | "earlier_review")
+        }
+        (RequestRecipients, "answer") => id_valid(value),
+        (NeedsYou, "owner_inbox_kind") => value == "media",
+        (NeedsYou, "owner_inbox_status") => {
+            matches!(value, "all" | "open" | "snoozed" | "answered")
+        }
         _ => media_selector(kind, key, value),
     }
 }

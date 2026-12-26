@@ -28,17 +28,22 @@ use reader::{LOGIN, ORIGIN, Reader};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 
-#[tokio::test]
-async fn exact_browser_sources_and_revocation_through_private_tls() {
+async fn setup() -> (Fixture, Assets, BytesFixture, Reader, Http, net::Running, roles::Profile, objects::EdgeFixture) {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     seed::seed_tickets(&f).await;
     let assets = Assets::seed(&f).await;
     let origin = BytesFixture::start().await;
     let reader = media_reader(&f).await;
-    let (http, _running) = Http::with_objects(&f, Some(origin.services(&f))).await;
+    let (http, running) = Http::with_objects(&f, Some(origin.services(&f))).await;
     let profile = roles::Profile::create(&f).await;
     let edge = origin.edge(&f, &profile).await;
+    (f, assets, origin, reader, http, running, profile, edge)
+}
+
+#[tokio::test]
+async fn exact_browser_sources_and_revocation_through_private_tls() {
+    let (f, assets, origin, reader, http, _running, profile, edge) = setup().await;
     let browser = Browser {
         http: &http,
         reader: &reader,
@@ -260,4 +265,26 @@ async fn assert_status(request: RequestBuilder, status: StatusCode) {
     let response = request.send().await.unwrap();
     let actual = response.status();
     assert_eq!(actual, status, "{}", response.text().await.unwrap());
+}
+
+#[tokio::test]
+async fn earlier_request_original_survives_replacement() {
+    let (f, assets, _origin, reader, http, _running, _profile, edge) = setup().await;
+    let browser = Browser { http: &http, reader: &reader };
+    let project = browser_selector::encode(PROJECT).unwrap();
+    let first = assets.attachment(&project);
+    sqlx::raw_sql("UPDATE checklist.object_references SET active=false WHERE ref_id='media-attachment';
+         UPDATE checklist.attachments SET revision=2,sha256=decode(repeat('ab',32),'hex') WHERE id='media-attachment';
+         WITH replacement AS (
+           INSERT INTO checklist.objects(id,object_series_id,project_id,ticket_id,kind,revision,object_version,bucket,
+             object_key,display_name,size,sha256,state,created_at,updated_at)
+           SELECT gen_random_uuid(),object_series_id,project_id,ticket_id,kind,1,2,bucket,object_key||'.new',
+             'updated.mp4',size,decode(repeat('ab',32),'hex'),'available',now(),now()
+           FROM checklist.objects WHERE display_name='demo.mp4'
+           RETURNING id,project_id,ticket_id)
+         INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
+           SELECT id,'attachment','media-attachment','original',project_id,ticket_id,true FROM replacement")
+        .execute(&f.pool).await.unwrap();
+    let lease = verify_attachment(&f, &browser, &first).await;
+    verify_edge(&edge, &lease).await;
 }

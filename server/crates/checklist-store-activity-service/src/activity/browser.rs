@@ -206,14 +206,23 @@ const CHANGES: &str = concat!(
        SELECT array_agg(name ORDER BY ordinal) AS projections FROM (VALUES
          (1,'projects',e.project_id=ANY($4::text[]) AND e.entity_kind='project'),
          (2,'tickets',(e.project_id=ANY($5::text[]) AND e.entity_kind IN ('task','ticket','status','tag','triage','epic','group'))
-           OR (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation'))),
+           OR (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','object','attempt','review','review_request','manifest','finding','relation'))),
          (3,'triages',e.project_id=ANY($5::text[]) AND (e.entity_kind IN ('triage','group','status')
             OR (e.entity_kind IN ('task','ticket') AND EXISTS (SELECT FROM checklist.triage_memberships tm
                 WHERE tm.project_id=e.project_id AND tm.task_id=e.entity_id)))),
          (4,'epics',e.project_id=ANY($6::text[]) AND e.entity_kind IN ('task','ticket','epic','group')),
          (5,'policy',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('policy','project')),
          (6,'taxonomy',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('status','tag','taxonomy')),
-         (7,'needs_you',e.project_id=ANY($8::text[]) AND e.entity_kind IN ('request','human_request','media_round','media_item','task','ticket')),
+         (7,'needs_you',e.project_id=ANY($8::text[]) AND
+             (e.entity_kind IN ('request','human_request','media_round','media_item','task','ticket')
+              OR (e.entity_kind IN ('delivery','message','attachment','object','review','review_request','manifest','finding') AND ",
+    include_str!("request_event.sql"),
+    include_str!("../../../checklist-store-core/src/response_proof.sql"),
+    " GROUP BY a.id HAVING count(*)=1 AND min(m.id::text)=CASE WHEN e.entity_kind='message' THEN e.entity_id
+          ELSE (SELECT d.message_id FROM checklist.deliveries d WHERE (d.project_id,d.id)=(e.project_id,e.entity_id)) END)
+       ELSE true END AND ",
+    include_str!("../../../checklist-store-core/src/readable_request.sql"),
+    ")))),
          (8,'agents',e.project_id=ANY($9::text[]) AND e.entity_kind IN ('session','machine','project','task','ticket','delivery')),
          (9,'received',e.project_id=ANY($9::text[]) AND (e.entity_kind IN ('task','ticket')
            OR (e.entity_kind IN ('delivery','message') AND EXISTS (SELECT FROM checklist.agents_received_rows received
@@ -240,7 +249,9 @@ const CHANGES: &str = concat!(
      WHERE e.occurred_at>=$10::timestamptz AND e.occurred_at<=$11::timestamptz
        AND e.seq>$1 AND e.seq<=$2 AND e.project_id=ANY($4::text[]) AND classes.projections IS NOT NULL
        AND ('history'=ANY(classes.projections) OR e.visibility='project'
-          OR (e.visibility='owner' AND (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation')
+          OR ('needs_you'=ANY(classes.projections) AND e.entity_kind IN
+              ('delivery','message','attachment','object','review','review_request','manifest','finding'))
+          OR (e.visibility='owner' AND (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','object','attempt','review','review_request','manifest','finding','relation')
              OR e.project_id=ANY($8::text[]) AND e.entity_kind IN ('request','human_request','media_round','media_item')))
           OR (e.project_id=ANY($9::text[]) AND e.entity_kind IN ('delivery','message')
           AND EXISTS (SELECT FROM checklist.agents_received_rows received

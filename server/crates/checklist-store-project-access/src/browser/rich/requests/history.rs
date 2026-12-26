@@ -13,6 +13,7 @@ pub(in crate::browser::rich) async fn history(
              COALESCE(e.payload->>'origin','service') origin,COALESCE(e.payload->>'reason','') body,
              NULL::text delivery_state
            FROM checklist.events e WHERE e.project_id=$1 AND e.entity_id=$2
+             AND e.occurred_at >= (SELECT created_at FROM checklist.tickets WHERE project_id=$1 AND id=$2)
              AND e.entity_kind IN ('task','ticket') AND e.visibility IN ('project','owner')
            UNION ALL
            SELECT m.id,m.created_at,'message',m.kind,CASE m.author_kind

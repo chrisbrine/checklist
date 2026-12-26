@@ -55,23 +55,7 @@ pub async fn request_detail_from_row(
     if request.get("questions").is_none() {
         request["questions"] = json!([]);
     }
-    let snooze = if request["owner_snoozed"] == true {
-        "unsnooze"
-    } else {
-        "snooze"
-    };
-    request["owner_actions"] = match (request["state"].as_str(), request["task_id"].as_str()) {
-        (Some("pending"), Some(_)) => json!([
-            "answer",
-            "partial",
-            "clarification",
-            "cannot_do",
-            snooze,
-            "cancel"
-        ]),
-        (Some("pending"), None) => json!([snooze, "cancel"]),
-        _ => json!([]),
-    };
+    request["owner_actions"] = actions(request["state"].as_str(), request["task_id"].as_str(), request["owner_snoozed"] == true);
     request["inspection_targets"] = json!(target.into_iter().collect::<Vec<_>>());
     request["previous_inspection_targets"] =
         json!(super::retained_inspection::prior_request(db, &request).await?);
@@ -86,10 +70,12 @@ async fn project_response_continuations(
     let mut links = std::collections::BTreeMap::new();
     if let Some(task) = request["task_id"].as_str() {
         let pairs: Vec<(String, String)> =
-            sqlx::query_as(include_str!("response_continuations.sql"))
+            sqlx::query_as(concat!(include_str!("response_continuations.sql"),
+                include_str!("../../checklist-store-core/src/response_proof.sql"),
+                " AND m.task_id=$3 GROUP BY a.id HAVING count(*)=1"))
                 .bind(request["project_id"].as_str().ok_or(Error::Conflict)?)
-                .bind(task)
                 .bind(request["id"].as_str().ok_or(Error::Conflict)?)
+                .bind(task)
                 .fetch_all(db)
                 .await?;
         links.extend(pairs);
@@ -265,4 +251,24 @@ pub async fn validate_review_answer(
         }
     }
     Ok(())
+}
+
+pub fn actions(state:Option<&str>, task:Option<&str>, snoozed:bool)->Value {
+    let snooze = if snoozed {
+        "unsnooze"
+    } else {
+        "snooze"
+    };
+    match (state, task) {
+        (Some("pending"), Some(_)) => json!([
+            "answer",
+            "partial",
+            "clarification",
+            "cannot_do",
+            snooze,
+            "cancel"
+        ]),
+        (Some("pending"), None) => json!([snooze, "cancel"]),
+        _ => json!([]),
+    }
 }

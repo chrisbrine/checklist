@@ -2,13 +2,14 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-pub(super) fn fields(form: &Value) -> Vec<Value> {
+pub(super) fn fields(form: &Value, more: bool) -> Vec<Value> {
     array(&form["questions"])
         .iter()
-        .map(|q| field(q, q["type"].as_str().unwrap_or("text")))
+        .map(|q| field(q, more, q["type"].as_str().unwrap_or("text")))
         .chain(array(&form["file_requests"]).iter().map(|f| {
             field(
                 f,
+                more,
                 f["kind"]
                     .as_str()
                     .or(f["selection"].as_str())
@@ -18,15 +19,29 @@ pub(super) fn fields(form: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn field(form: &Value, kind: &str) -> Value {
+fn field(form: &Value, more: bool, kind: &str) -> Value {
     let options: Vec<_> = array(&form["options"])
         .iter()
         .map(|v| json!({"id":v["id"],"label":v["label"]}))
         .collect();
-    json!({"id":form["id"],"label":form["prompt"],"kind":kind,
+    let mut row = json!({"id":form["id"],"label":form["prompt"],"kind":kind,
         "required":form["required"].as_bool().unwrap_or(true),
         "multiple":form["multiple"].as_bool().unwrap_or(false),
-        "allow_custom":form["allow_custom"].as_bool().unwrap_or(false),"options":options})
+        "allow_custom":form["allow_custom"].as_bool().unwrap_or(false),"options":options});
+    if more {
+        row["command"] = command(form);
+        row["explains_file"] = json!(form["optional_explanation"] == true);
+    }
+    row
+}
+
+pub(super) fn command(form: &Value) -> Value {
+    let c = &form["command"];
+    let Some(text) = c["text"].as_str() else {
+        return Value::Null;
+    };
+    json!({"text":text,"expected":c["expected_result"].as_str(),"reason":c["label"].as_str(),
+        "has_folder":c["working_directory"].as_str().is_some_and(|v|!v.is_empty())})
 }
 
 fn array(value: &Value) -> &[Value] {
@@ -40,8 +55,10 @@ fn canonical_uuid(raw: &str) -> Option<&str> {
         .map(|_| raw)
 }
 
+pub(super) type Stored = (String, String, String, String, Value);
+
 pub(super) async fn answers(db: &mut PgConnection, p: &str, r: &str) -> Result<Vec<Value>, Error> {
-    let selected: Vec<(String, String, String, String, Value)> = sqlx::query_as(
+    let selected: Vec<Stored> = sqlx::query_as(
         "SELECT id::text,origin,form_revision::text,created_at::text,payload FROM checklist.request_responses
          WHERE project_id=$1 AND request_id=$2 AND origin IN ('owner_verified','legacy_human')
          ORDER BY created_at DESC,id LIMIT 10001")
@@ -49,10 +66,19 @@ pub(super) async fn answers(db: &mut PgConnection, p: &str, r: &str) -> Result<V
     if selected.len() > 10000 {
         return Err(Error::ResultTooLarge);
     }
-    let metadata = load_file_metadata(db, p, &selected).await?;
+    project(db, p, selected, false).await
+}
+
+pub(super) async fn project(
+    db: &mut PgConnection,
+    p: &str,
+    selected: Vec<Stored>,
+    more: bool,
+) -> Result<Vec<Value>, Error> {
+    let metadata = load_file_metadata(db, p, &selected, more).await?;
     let mut rows = Vec::with_capacity(selected.len());
     for (id, origin, revision, created, payload) in selected {
-        let mut values = answers_text(&payload);
+        let mut values = answers_text(&payload, more);
         for file in array(&payload["files"]) {
             let files = resolve_files(file, &metadata);
             values.push(
@@ -60,17 +86,36 @@ pub(super) async fn answers(db: &mut PgConnection, p: &str, r: &str) -> Result<V
                 "choice_ids":[],"files":files}),
             );
         }
-        rows.push(json!({"id":id,"origin":origin,"form_revision":revision,"created_at":created,"values":values}));
+        let mut row = json!({"id":id,"origin":origin,"form_revision":revision,"created_at":created,"values":values});
+        if more {
+            row["action"] = json!(payload["action"].as_str().unwrap_or("answered"));
+            row["complete"] = json!(payload["complete"].as_bool().unwrap_or(false));
+            row["explanation"] = json!(payload["explanation"].as_str());
+            row["form"] = json!("not_kept");
+        }
+        rows.push(row);
     }
     Ok(rows)
 }
 
-fn answers_text(payload: &Value) -> Vec<Value> {
+fn answers_text(payload: &Value, more: bool) -> Vec<Value> {
     array(&payload["answers"]).iter().map(|answer| {
         let choices: Vec<_> = array(&answer["option_ids"]).iter().filter_map(Value::as_str).collect();
-        json!({"field_id":answer["question_id"],"text":answer["text"].as_str().or(answer["custom_text"].as_str()),
-            "choice_ids":choices,"files":[]})
+        let mut value=json!({"field_id":answer["question_id"],"text":answer["text"].as_str().or(answer["custom_text"].as_str()),
+            "choice_ids":choices,"files":[]});
+        if more {
+            add_answer_texts(&mut value, answer);
+        }
+        value
     }).collect()
+}
+
+fn add_answer_texts(value: &mut Value, answer: &Value) {
+    for key in ["result", "custom_text"] {
+        if let Some(text) = answer[key].as_str() {
+            value[key] = json!(text);
+        }
+    }
 }
 
 struct FileMetadata {
@@ -81,7 +126,8 @@ struct FileMetadata {
 async fn load_file_metadata(
     db: &mut PgConnection,
     project: &str,
-    selected: &[(String, String, String, String, Value)],
+    selected: &[Stored],
+    more: bool,
 ) -> Result<FileMetadata, Error> {
     let mut objects = Vec::new();
     let mut refs = Vec::new();
@@ -102,13 +148,13 @@ async fn load_file_metadata(
     }
     let rows: Vec<(String, String, Value)> = sqlx::query_as(
         "SELECT 'object',id::text,jsonb_build_object('id',id,'display_name',display_name,'size',size::text,'sha256',encode(sha256,'hex'))
-         FROM checklist.objects WHERE project_id=$1 AND id=ANY($2::text[]::uuid[]) AND bucket_role='managed'
+         FROM checklist.objects WHERE project_id=$1 AND id=ANY($2::text[]::uuid[]) AND bucket_role='managed' AND (NOT $4 OR state='available')
          UNION ALL SELECT 'attachment',id::text,jsonb_build_object('id',id,'display_name',name,'size',size::text,'sha256',encode(sha256,'hex'))
          FROM checklist.attachments WHERE project_id=$1 AND id=ANY($3::text[]) AND NOT unlinked",
     )
     .bind(project)
     .bind(&objects)
-    .bind(&refs)
+    .bind(&refs).bind(more)
     .fetch_all(db)
     .await?;
     let mut metadata = FileMetadata {

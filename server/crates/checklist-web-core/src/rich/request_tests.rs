@@ -42,24 +42,57 @@ fn every_page_checks_ancestry_and_selector() {
     ] {
         scope["project_id"] = json!("p");
         scope["parent_id"] = json!("r");
-        let mut data = pages[key].clone();
-        for more in [false, true] {
-            data["has_more"] = json!(more);
-            data["next_cursor"] = json!(more.then_some("abc"));
-            let body = json!({"data":data}).to_string();
-            decode(&body, &scope.to_string()).unwrap();
-            for k in scope.as_object().unwrap().keys() {
-                let mut other = scope.clone();
-                other[k] = json!("different");
-                assert!(decode(&body, &other.to_string()).is_err());
-            }
-            let mut wrong = data.clone();
-            match key {
-                "answers" => wrong["forms"] = json!([]),
-                "recipients" => wrong["request_id"] = json!("wrong"),
-                _ => wrong["rows"][0]["version"] = json!("01"),
-            }
-            assert!(decode(&json!({"data":wrong}).to_string(), &scope.to_string()).is_err());
-        }
+        check_pages(key, decode, scope, pages[key].clone());
     }
+}
+
+fn check_pages(key: &str, decode: fn(&str, &str) -> Decoded, scope: Value, mut data: Value) {
+    for more in [false, true] {
+        data["has_more"] = json!(more);
+        data["next_cursor"] = json!(more.then_some("abc"));
+        let body = json!({"data":data}).to_string();
+        decode(&body, &scope.to_string()).unwrap();
+        for k in scope.as_object().unwrap().keys() {
+            let mut other = scope.clone();
+            other[k] = json!("different");
+            assert!(decode(&body, &other.to_string()).is_err());
+        }
+        let mut wrong = data.clone();
+        match key {
+            "answers" => wrong["forms"] = json!([]),
+            "recipients" => wrong["request_id"] = json!("wrong"),
+            _ => wrong["rows"][0]["version"] = json!("01"),
+        }
+        assert!(decode(&json!({"data":wrong}).to_string(), &scope.to_string()).is_err());
+    }
+}
+
+#[test]
+fn legacy_wire_bytes_do_not_grow() {
+    // Older Mac media pages reject even a new null field.
+    let mut row = json!({"id":"take","project_id":"p","task_id":null,"revision":"1",
+        "form_revision":"1","kind":"media","target_id":"target","round_id":"round",
+        "title":"Fishing idle","status":"open","blocking":false,"created_at":"2026-12-01T00:00:00Z"});
+    let media = json!({"schema_version":1,"project_id":null,"rows":[row],"open_count":"1",
+        "snoozed_count":"0","answered_count":"0","review_count":"1","review_type_count":"1",
+        "has_more":false,"next_cursor":null});
+    let typed: NeedsYou = serde_json::from_value(media.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&json!(typed)).unwrap(),
+        serde_json::to_vec(&media).unwrap()
+    );
+
+    row["kind"] = json!("request");
+    row["target_id"] = Value::Null;
+    row["round_id"] = Value::Null;
+    let detail = json!({"summary":row,"description":"Choose","target":null,
+        "fields":[{"id":"q","label":"Colour","kind":"text","required":true,
+            "allow_custom":false,"multiple":false,"options":[]}],
+        "answers":[{"id":"a","origin":"owner_verified","form_revision":"1","created_at":"now",
+            "values":[{"field_id":"q","text":"red","files":[],"choice_ids":[]}]}]});
+    let typed: RequestDetail = serde_json::from_value(detail.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&json!(typed)).unwrap(),
+        serde_json::to_vec(&detail).unwrap()
+    );
 }

@@ -8,6 +8,14 @@ pub(super) struct Window {
     pub limit: usize,
 }
 
+fn default_limit(kind: ReadKind) -> usize {
+    match kind {
+        ReadKind::RequestAnswers => 10,
+        ReadKind::RequestFiles | ReadKind::RequestRecipients => 50,
+        _ => 25,
+    }
+}
+
 impl Window {
     pub(super) fn fetch(&self) -> i64 {
         self.limit as i64 + 1
@@ -115,7 +123,7 @@ pub(super) async fn read(
     let window = Window {
         offset,
         cursor_bytes,
-        limit: scope.query.limit(25),
+        limit: scope.query.limit(default_limit(scope.kind)),
     };
     let rows = select(db, scope, &window).await?;
     let (value, has_more) = page(scope, &window, &fence.cursor, &rows)?;
@@ -138,6 +146,9 @@ async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Re
         Triages | Epics => projects::page(db, scope, window).await,
         Attempts | Review | Relations | Attachments => {
             tickets::section(db, scope, window).await.map(Into::into)
+        }
+        RequestAnswers | RequestFiles | RequestRecipients => {
+            requests::parts(db, scope, window).await
         }
         NeedsYou => requests::page(db, scope, window).await,
         History => requests::history(db, scope, window).await.map(Into::into),
@@ -204,6 +215,9 @@ fn fitting_rows(
     let mut line_bytes = 0;
     let mut fitting = 0;
     for (index, row) in rows.rows.iter().take(window.limit).enumerate() {
+        if row.is_null() {
+            break;
+        }
         line_bytes += json_bytes(row)? + usize::from(index > 0);
         let overhead = if index + 1 < rows.rows.len() {
             continued

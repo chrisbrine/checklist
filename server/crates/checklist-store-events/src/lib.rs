@@ -28,6 +28,25 @@ pub struct EventDraft {
     pub payload: Value,
 }
 
+impl EventDraft {
+    /// A managed original stops being readable at admission, before the sweep.
+    pub fn object_removal(project: &str, object: Uuid) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            project_id: Some(project.to_owned()),
+            entity_id: Some(object.to_string()),
+            entity_kind: Some("object".into()),
+            entity_revision: None,
+            actor: "system".into(),
+            kind: "object_removal_admitted".into(),
+            visibility: "owner".into(),
+            visibility_key: None,
+            owner_proof_id: None,
+            payload: json!({}),
+        }
+    }
+}
+
 macro_rules! write_events {
     ($bounds:literal) => {
         concat!(
@@ -105,18 +124,18 @@ const CONTINUE_EVENTS: &str =
 
 /// All work that can access domain rows has finished. This is the only
 /// allocator for live events. Commit order and event order are identical.
-pub fn finish_transaction(
-    tx: Transaction<'static, Postgres>,
+pub fn finish_transaction<'a>(
+    tx: Transaction<'a, Postgres>,
     events: Vec<EventDraft>,
     wake_jobs: bool,
-) -> impl std::future::Future<Output = Result<(), Error>> + Send {
-    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>> =
+) -> impl std::future::Future<Output = Result<(), Error>> + Send + 'a {
+    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> =
         Box::pin(finish_transaction_inner(tx, events, wake_jobs));
     fut
 }
 
 async fn finish_transaction_inner(
-    mut tx: Transaction<'static, Postgres>,
+    mut tx: Transaction<'_, Postgres>,
     events: Vec<EventDraft>,
     wake_jobs: bool,
 ) -> Result<(), Error> {

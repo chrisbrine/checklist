@@ -93,7 +93,9 @@ pub(super) fn valid_field(field: &RequestField) -> bool {
     matches!(
         field.kind.as_str(),
         "text" | "choice" | "approval" | "check" | "file" | "directory" | "either"
-    ) && bounded_unique(field.options.iter().map(|option| option.id.as_str()), 100)
+    ) && (field.explains_file != Some(true)
+        || matches!(field.kind.as_str(), "file" | "directory" | "either"))
+        && bounded_unique(field.options.iter().map(|option| option.id.as_str()), 100)
 }
 
 pub(super) fn valid_answer(answer: &Answer) -> bool {
@@ -107,7 +109,8 @@ pub(super) fn valid_answer(answer: &Answer) -> bool {
 }
 
 fn valid_answer_value(value: &AnswerValue) -> bool {
-    bounded_unique(value.choice_ids.iter().map(String::as_str), 100)
+    value.custom_text.as_ref().is_none_or(|s| s.len() <= 16000)
+        && bounded_unique(value.choice_ids.iter().map(String::as_str), 100)
         && bounded_unique(value.files.iter().map(|file| file.id.as_str()), 100)
         && value.files.iter().all(|file| {
             file.sha256.as_deref().is_none_or(digest) && file.size.as_deref().is_none_or(decimal)

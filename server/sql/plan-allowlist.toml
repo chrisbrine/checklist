@@ -66,13 +66,6 @@ ticket = "CL-691"
 max_worst_cost = 38.0
 
 [[allow]]
-id = "0d5e5312da9b"
-rule = "unpruned_partitions"
-reason = "Pre-existing inner history message_saved visibility subquery on events (outer scan pruned by occurred_at; re-hashed from bcfdfd2f683e) at browser.rs"
-ticket = "CL-691"
-max_worst_cost = 901.0
-
-[[allow]]
 id = "15f507c5e0fb"
 rule = "limit_hope"
 reason = "Retention object inventory per-key epic_refs_to probe under real production L3 stats (shape-key fan-out estimate ~259k rows while real object probes are never JSON keys; real execution <=0.1 ms/object) at retention_records/bytes/inventory.rs"
@@ -227,13 +220,6 @@ ticket = "CL-691"
 max_worst_cost = 38.0
 
 [[allow]]
-id = "5914e531105c"
-rule = "unpruned_partitions"
-reason = "Pre-CL-695 ticket/browser event read (unpruned_partitions) at pages.rs"
-ticket = "CL-695"
-max_worst_cost = 55.0
-
-[[allow]]
 id = "5aef4113f636"
 rule = "unpruned_partitions"
 reason = "One-shot import/migration query (unpruned_partitions) at deletion.rs"
@@ -309,13 +295,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop uploads (uuid_text_cast) at evidence_attachment.rs"
 ticket = "CL-691"
 max_worst_cost = 53.0
-
-[[allow]]
-id = "d32d32cdaf9e"
-rule = "unpruned_partitions"
-reason = "Filtered/search ticket_window.sql fallback inner message_saved visibility subquery on events (fast_board.sql has 0 findings; re-hashed from b6a180b573cc and 78a13165f1ce (CL-773)) at browser.rs"
-ticket = "CL-691"
-max_worst_cost = 1085.0
 
 [[allow]]
 id = "7ae7e9b462a0"

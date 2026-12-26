@@ -119,6 +119,10 @@ async fn accept_proxy_loop(
 
 async fn connect_and_proxy(client: TcpStream, target: (String, u16), metrics: Arc<WireCounts>) {
     if let Ok(server) = TcpStream::connect((target.0.as_str(), target.1)).await {
+        // Parse, Bind and Execute travel as small writes. Avoid a delayed ACK
+        // between frames when this proxy is used for latency measurements.
+        client.set_nodelay(true).unwrap();
+        server.set_nodelay(true).unwrap();
         proxy_conn(client, server, metrics).await;
     }
 }

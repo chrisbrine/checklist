@@ -47,6 +47,10 @@ pub struct BrowserRead {
 }
 
 impl BrowserRead {
+    pub fn is_owner(&self) -> bool {
+        self.audience == Audience::Owner
+    }
+
     pub fn issuer_id(&self) -> &str {
         &self.id
     }

@@ -41,28 +41,32 @@ impl State {
 
     fn collect(&mut self, q: &RequestField, d: &Draft) {
         if matches!(q.kind.as_str(), "file" | "either" | "directory") {
-            let n = d.files.get(&q.id).map_or(0, Vec::len);
-            self.files |= n > 0;
-            self.invalid |= n > if q.multiple { 100 } else { 1 };
-            if q.required && n == 0 {
-                self.missing(&q.id, "file");
-            }
+            self.collect_file(q, d);
             return;
         }
         match response(q, d) {
-            Ok(Some(value)) => {
-                if value["result"] == "not_checked" {
-                    self.note = true;
-                    if d.explanation.trim().is_empty() {
-                        self.missing(&q.id, "note");
-                    }
-                }
-                self.answers.push(value);
-            }
+            Ok(Some(value)) => self.collect_value(value, q, d),
             Ok(None) if q.required => self.missing(&q.id, "answer"),
             Ok(None) => (),
             Err(()) => self.invalid = true,
         }
+    }
+
+    fn collect_file(&mut self, q: &RequestField, d: &Draft) {
+        let n = d.files.get(&q.id).map_or(0, Vec::len);
+        self.files |= n > 0;
+        self.invalid |= n > if q.multiple { 100 } else { 1 };
+        if q.required && n == 0 {
+            self.missing(&q.id, "file");
+        }
+    }
+    fn collect_value(&mut self, value: Value, q: &RequestField, d: &Draft) {
+        let unchecked = value["result"] == "not_checked";
+        self.note |= unchecked;
+        if unchecked && d.explanation.trim().is_empty() {
+            self.missing(&q.id, "note");
+        }
+        self.answers.push(value);
     }
 
     fn reason(&self, action: &str, d: &Draft) -> Option<&str> {
@@ -144,11 +148,9 @@ pub(super) fn compute(item: &str, draft: &str) -> Decoded {
     for q in &detail.fields {
         state.collect(q, &draft)
     }
-    if !state.note {
-        for file in detail.files.iter().flatten() {
-            if !draft.inspected.contains(&file.attachment_id) {
-                state.missing(&file.attachment_id, "look");
-            }
+    for file in detail.files.iter().flatten() {
+        if !state.note && !draft.inspected.contains(&file.attachment_id) {
+            state.missing(&file.attachment_id, "look");
         }
     }
     let mut actions = json!({});

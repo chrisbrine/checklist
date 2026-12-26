@@ -158,11 +158,9 @@ async fn check_request(
         .filter(|revision| *revision > 0)
         .ok_or(Error::InvalidInput)?;
     let (revision, form_revision, state, form, protected): (i64, i64, String, Value, bool) = sqlx::query_as(
-        "SELECT revision::bigint,form_revision::bigint,state,form::jsonb,
-                (target_attachment_id IS NOT NULL OR target_manifest_id IS NOT NULL OR details ? 'review_request_id'
-                 OR form->>'target_attachment_id' IS NOT NULL OR form->>'target_manifest_id' IS NOT NULL
-                 OR form->>'review_request_id' IS NOT NULL)
-         FROM checklist.human_requests WHERE project_id=$1 AND id=$2",
+        concat!("SELECT revision::bigint,form_revision::bigint,state,form::jsonb,",
+            include_str!("../../../../checklist-store-core/src/protected_request.sql"),
+            " FROM checklist.human_requests WHERE project_id=$1 AND id=$2"),
     ).bind(intent.project).bind(request).fetch_optional(db).await?.ok_or(Error::NotFound)?;
     if protected
         || intent

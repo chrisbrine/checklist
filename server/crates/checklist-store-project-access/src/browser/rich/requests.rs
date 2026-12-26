@@ -3,38 +3,57 @@ use super::{
     *,
 };
 
-mod forms;
+use checklist_store_request_browser::{Access, Section};
 mod history;
 mod readiness;
 mod review;
 
 pub(super) use history::history;
 
-const REQUEST_ROW: &str =
-    "jsonb_build_object('id',r.id,'project_id',r.project_id,'task_id',r.task_id,
-      'revision',r.revision::text,'form_revision',r.form_revision::text,'blocking',r.blocking,
-      'title',COALESCE(NULLIF(r.form->>'title',''),NULLIF(t.title,''),'Human Request'),
-      'status',CASE WHEN r.state IN ('answered','resolved') THEN 'answered'
-           WHEN r.owner_snoozed THEN 'snoozed' ELSE 'open' END,'created_at',r.created_at,
-      'kind','request','target_id',NULL,'round_id',NULL)";
-
-const VISIBLE_REQUEST: &str =
-    "FROM checklist.human_requests r LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(r.project_id,r.task_id)
-      AND NOT t.purged AND NOT t.trashed
-     WHERE (r.task_id IS NULL OR t.id IS NOT NULL)
-       AND r.state IN ('open','pending','answered','resolved')
-       AND COALESCE(r.details->>'kind',r.form->>'kind','') NOT IN ('backup','recovery','owner_admission','configuration')";
-
-/// Needs You lists requests; pending media decisions are the separate `owner_inbox_kind=media` list.
-fn source(media: bool) -> String {
-    if media {
-        return MEDIA_ROWS.to_owned();
+fn access<'a>(scope: &'a Scope<'_>) -> Access<'a> {
+    let ids = |right| {
+        scope
+            .ids
+            .iter()
+            .copied()
+            .filter(|id| scope.reader.require(id, right).is_ok())
+            .collect()
+    };
+    Access {
+        owner: scope.reader.is_owner(),
+        tickets: ids(BrowserCapability::TicketsRead),
+        agents: ids(BrowserCapability::AgentsRead),
+        files: ids(BrowserCapability::TicketDetailRead),
     }
-    format!(
-        "SELECT {REQUEST_ROW},r.created_at,
-             concat_ws(' ',r.form->>'title',r.form->>'explanation',t.title,t.key,r.requester_label)
-             {VISIBLE_REQUEST} AND r.project_id=ANY($1::text[])"
-    )
+}
+
+fn section(value: Section) -> Rows {
+    Rows {
+        rows: value.rows,
+        metadata: value.meta,
+        keys: None,
+    }
+}
+
+pub(super) async fn parts(
+    db: &mut PgConnection,
+    scope: &Scope<'_>,
+    window: &Window,
+) -> Result<Rows, Error> {
+    let access = access(scope);
+    let request = access.request(scope.project()?, scope.object()?);
+    let part = request
+        .page(db, scope.kind, scope.query, window.offset, window.limit)
+        .await?;
+    Ok(section(part))
+}
+
+pub(super) async fn detail(db: &mut PgConnection, scope: &Scope<'_>) -> Result<Value, Error> {
+    let access = access(scope);
+    access
+        .request(scope.project()?, scope.object()?)
+        .detail(db, scope.query.has("more"))
+        .await
 }
 
 pub(super) async fn page(
@@ -42,17 +61,18 @@ pub(super) async fn page(
     scope: &Scope<'_>,
     window: &Window,
 ) -> Result<Rows, Error> {
+    if scope.query.get("owner_inbox_kind") != Some("media") {
+        let part = access(scope)
+            .list(db, &scope.ids, scope.query, window.offset, window.fetch())
+            .await?;
+        return Ok(section(part));
+    }
     let workspace =
         include_str!("../../../../checklist-store-owner-service/src/owner_inbox/workspace.sql")
             .replace("$2", "'media'");
     let text = scope.query.get("text").unwrap_or_default();
-    let media = scope.query.get("owner_inbox_kind") == Some("media");
-    let ready = if media {
-        readiness::retained(db, scope, text).await?
-    } else {
-        json!([])
-    };
-    let source = source(media);
+    let ready = readiness::retained(db, scope, text).await?;
+    let source = MEDIA_ROWS;
     let originals = include_str!("requests/originals.sql");
     let statement = format!(
         "{workspace}, visible(row,created_at,search) AS ({source}), filtered AS (
@@ -80,7 +100,7 @@ pub(super) async fn page(
     let mut selected = selected.0;
     let mut metadata = json!({"open_count":open.to_string(),"snoozed_count":snoozed.to_string(),
         "answered_count":answered.to_string()});
-    if media {
+    {
         review::add(db, scope, &mut selected).await?;
         metadata["review_count"] = json!(rounds.to_string());
         metadata["review_type_count"] = json!(review::types(db, scope).await?.to_string());
@@ -96,35 +116,6 @@ pub(super) async fn page(
     })
 }
 
-pub(super) async fn detail(db: &mut PgConnection, scope: &Scope<'_>) -> Result<Value, Error> {
-    let p = scope.project()?;
-    let r = scope.object()?;
-    let query = format!(
-        "SELECT {REQUEST_ROW},r.form,CASE WHEN r.target_digest IS NOT NULL
-           AND (EXISTS (SELECT FROM checklist.attachments a WHERE a.project_id=r.project_id
-                 AND a.id=r.target_attachment_id AND a.task_id IS NOT DISTINCT FROM r.task_id
-                 AND a.sha256=r.target_digest AND NOT a.unlinked)
-             OR EXISTS (SELECT FROM checklist.manifests m WHERE m.project_id=r.project_id
-                 AND m.id=r.target_manifest_id AND m.task_id=r.task_id AND m.digest=r.target_digest))
-           THEN jsonb_build_object('manifest_id',r.target_manifest_id,'attachment_id',r.target_attachment_id,
-             'sha256',encode(r.target_digest,'hex')) END
-         {VISIBLE_REQUEST} AND r.project_id=$1 AND r.id=$2");
-    let (summary, form, target): (Value, Value, Option<Value>) =
-        sqlx::query_as(sqlx::AssertSqlSafe(query))
-            .bind(p)
-            .bind(r)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or(Error::NotFound)?;
-    let fields = forms::fields(&form);
-    let answers = forms::answers(db, p, r).await?;
-    detail!(
-        RequestDetail,
-        json!({"summary":summary,"description":form["explanation"].as_str().unwrap_or_default(),
-        "fields":fields,"answers":answers,"target":target})
-    )
-}
-
 const MEDIA_ROWS: &str =
     "SELECT v.row || jsonb_build_object('revision',v.revisions->>2,
        'form_revision',v.revisions->>3,'blocking',false,'created_at',COALESCE(item.authored_at,'epoch'::timestamptz)),
@@ -134,3 +125,58 @@ const MEDIA_ROWS: &str =
            SELECT entry->>0,entry->>1 FROM jsonb_array_elements($7::jsonb) AS entry)
         UNION ALL SELECT id,project,row,revisions FROM published
      ) v JOIN checklist.media_records item ON item.project_id=v.project AND item.id=v.id";
+
+pub(super) fn event_families(kind: ReadKind) -> &'static [&'static str] {
+    use ReadKind::*;
+    match kind {
+        NeedsYou => &[
+            "task",
+            "ticket",
+            "request",
+            "human_request",
+            "media_item",
+            "media_round",
+            "media_review_type",
+            "media_intake",
+            "media_review_context",
+            "attachment",
+            "object",
+            "project",
+            "import_receipt",
+        ],
+        RequestAnswers => &[
+            "request",
+            "human_request",
+            "message",
+            "delivery",
+            "attachment",
+            "object",
+            "task",
+            "ticket",
+            "import_receipt",
+        ],
+        RequestFiles => &[
+            "request",
+            "human_request",
+            "attachment",
+            "object",
+            "manifest",
+            "review",
+            "review_request",
+            "finding",
+            "task",
+            "ticket",
+            "import_receipt",
+        ],
+        RequestRecipients => &[
+            "request",
+            "human_request",
+            "message",
+            "delivery",
+            "task",
+            "ticket",
+            "import_receipt",
+        ],
+        _ => &[],
+    }
+}
