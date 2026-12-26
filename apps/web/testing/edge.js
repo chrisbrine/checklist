@@ -15,14 +15,28 @@ const allowed = [
   /^\/v1\/agents(\?(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received(\?(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received\?(project_id=p1_([0-9a-f]{2})+&message_id=[^&]+|message_id=[^&]+&project_id=p1_([0-9a-f]{2})+)$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/types([?](?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds([?](?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+([?](?:(directions|tickets)=[A-Za-z0-9_-]+)(&(?:(directions|tickets)=[A-Za-z0-9_-]+))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/items([?](?:filter=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:filter=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/counts([?](?:filter=[A-Za-z0-9_-]+|item_id=[^&]*)(&(?:filter=[A-Za-z0-9_-]+|item_id=[^&]*))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/items\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/items\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/examples([?](?:match=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:match=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
 ];
 
+const B64 = "(?:(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])|(?:[A-Za-z0-9_-]{4})+)";
+const SEG = "(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+";
+const PFX = "^\\/v1\\/projects\\/p1_([0-9a-f]{2})+\\/media";
+const mediaRules = [
+  {re: new RegExp(`${PFX}\\/types([?](?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`)},
+  {re: new RegExp(`${PFX}\\/rounds([?](?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`)},
+  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}([?](?:directions|tickets)=[A-Za-z0-9_-]+)?$`)},
+  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/items([?](?:filter=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:filter=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`), bounded: ["filter", 10923]},
+  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/counts([?](?:filter=${B64}|item_id=[^&;]*)(&(?:filter=${B64}|item_id=[^&;]*))*)?$`), bounded: ["filter", 10923]},
+  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/items\\/${SEG}$`)},
+  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/items\\/${SEG}\\/examples([?](?:match=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:match=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`), bounded: ["match", 2731]},
+];
+
+const singleBounded = (path, [name, max]) => {
+  const query = path.includes("?") ? path.slice(path.indexOf("?") + 1) : "";
+  const hits = query ? query.split("&").filter(part => part.startsWith(`${name}=`)) : [];
+  return hits.length <= 1 && (hits.length === 0 || hits[0].length - name.length - 1 <= max);
+};
+
 /** Whether the edge passes this path with its query on to the gateway. */
-export const passesEdge = path => path.length <= 16384 && allowed.some(rule => rule.test(path));
+export const passesEdge = path =>
+  path.length <= 16384 &&
+  (allowed.some(rule => rule.test(path)) || mediaRules.some(r => r.re.test(path) && (!r.bounded || singleBounded(path, r.bounded))));

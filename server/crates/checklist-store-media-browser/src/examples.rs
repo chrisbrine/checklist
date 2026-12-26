@@ -63,8 +63,13 @@ pub(crate) async fn read(
         return MediaReply::json(scope, empty_page(scope), Some(prep.plain.clone()));
     }
     let valid = prove_batch(db, scope.project, (round_id, &type_id), from, slice).await?;
-    let (data, has_more) =
-        fit_examples_page(scope, &prep.fence.cursor, (from, end, window_len), &valid)?;
+    let (data, has_more) = fit_examples_page(
+        scope,
+        &prep.fence.cursor,
+        (from, end, window_len),
+        &valid,
+        scope.kind.byte_limit(scope.query),
+    )?;
     let etag = if has_more {
         &prep.bucketed
     } else {
@@ -230,13 +235,13 @@ fn filter_current_candidates<'a>(
         .collect()
 }
 
-fn fit_examples_page(
+pub(crate) fn fit_examples_page(
     scope: &MediaScope<'_>,
     cursor: &Cursor<'_>,
     (from, end, window_len): (usize, usize, usize),
     valid: &[(usize, Value)],
+    cap: usize,
 ) -> Result<(Value, bool), Error> {
-    let cap = scope.kind.byte_limit(scope.query);
     let make = |rows: &[Value], next: Option<String>| {
         json!({
             "schema_version": 1,

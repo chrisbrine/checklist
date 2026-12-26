@@ -3,7 +3,10 @@ use crate::{
     fence::PreparedRead,
     items_advice::{AdviceSummary, project_advice, project_decision},
     items_files::{ItemFiles, ItemFilesInput, load_files_batch},
-    items_hydrate::{LayoutInfo, dismissed_set, hint_text, project_texts},
+    items_hydrate::{
+        LayoutInfo, cap_total_texts, dismissed_set, hint_text, project_texts, total_text_json_bytes,
+    },
+    json_bytes,
 };
 use checklist_domain::protocol::dto::{MediaDecision, MediaFollowUp, MediaItem, MediaItemDetail};
 use checklist_store_core::Error;
@@ -69,11 +72,29 @@ pub(crate) async fn read(
         .await?
         .ok_or(Error::NotFound)?;
     let detail = hydrate_single(db, scope, round_id, item_id, row).await?;
-    MediaReply::json(
-        scope,
-        json!({"schema_version": 1, "item": detail}),
-        Some(prep.plain.clone()),
-    )
+    let data = fit_item_detail(detail, scope.kind.byte_limit(scope.query))?;
+    MediaReply::json(scope, data, Some(prep.plain.clone()))
+}
+
+fn fit_item_detail(mut detail: MediaItemDetail, cap: usize) -> Result<Value, Error> {
+    loop {
+        let data = json!({"schema_version": 1, "item": &detail});
+        let total = json_bytes(&json!({"data": &data}))?;
+        if total <= cap {
+            return Ok(data);
+        }
+        let cur_texts = total_text_json_bytes(&detail.summary.texts);
+        let floor = detail.summary.texts.len() * 2;
+        if cur_texts <= floor {
+            return Err(Error::ResultTooLarge);
+        }
+        let excess = total - cap;
+        let next_cap = cur_texts.saturating_sub(excess).max(floor);
+        cap_total_texts(&mut detail.summary.texts, next_cap);
+        if total_text_json_bytes(&detail.summary.texts) >= cur_texts {
+            return Err(Error::ResultTooLarge);
+        }
+    }
 }
 
 async fn hydrate_single(

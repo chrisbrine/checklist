@@ -1,5 +1,6 @@
 //! Batched browser and owner-web Media review read projections (CL-893).
 
+mod draft_readiness;
 mod examples;
 mod examples_manifests;
 mod examples_project;
@@ -13,6 +14,7 @@ mod items_advice;
 mod items_counts;
 mod items_files;
 mod items_hydrate;
+mod items_texts;
 mod rounds;
 mod schema;
 mod types;
@@ -24,7 +26,7 @@ pub(crate) use schema::{
 
 use checklist_domain::protocol::{ReadKind, ReadQuery};
 use checklist_store_activity::{Cursor, CursorKey};
-use checklist_store_core::{DraftReadiness, Error};
+use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -35,7 +37,6 @@ pub struct MediaScope<'a> {
     pub item: Option<&'a str>,
     pub query: &'a ReadQuery,
     pub can_read_tickets: bool,
-    pub draft_readiness: DraftReadiness,
 }
 
 pub struct MediaReply {

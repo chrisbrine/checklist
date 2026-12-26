@@ -44,40 +44,45 @@ test("the web edge refuses a query name that it does not know", () => {
     `/v1/projects/${projectSelector(id)}/policy?limit=5`, "/v1/unknown"]) assert.equal(passesEdge(path), false, path);
 });
 
-test("the web edge allows the seven Media review read routes and refuses unknown media paths or oversized targets", () => {
+const encodeJsonOfBytes = bytes => Buffer.from(`{"a":"${"x".repeat(bytes - 8)}"}`).toString("base64url");
+
+test("the web edge allows the seven Media review read routes and enforces filter and match boundaries", () => {
   const p = `/v1/projects/${projectSelector(id)}/media`;
   const rid = "0b9f3c1e-7a52-4a1f-9a55-2f0c7d1e8b11";
+  const fOk = encodeJsonOfBytes(8192), fBig = encodeJsonOfBytes(8193);
+  const mOk = encodeJsonOfBytes(2048), mBig = encodeJsonOfBytes(2049);
+  assert.equal(fOk.length, 10923);
+  assert.equal(fBig.length, 10924);
+  assert.equal(mOk.length, 2731);
+  assert.equal(mBig.length, 2732);
   const yes = [
-    `${p}/types`,
-    `${p}/types?limit=50&cursor=AbC_-9`,
-    `${p}/rounds?state=live&limit=50`,
-    `${p}/rounds?type_id=${rid}&state=earlier&limit=50&cursor=x`,
-    `${p}/rounds/${rid}`,
-    `${p}/rounds/${rid}?tickets=AbC_-9`,
-    `${p}/rounds/${rid}?directions=x`,
-    `${p}/rounds/${rid}/items?filter=eyJ9&limit=50`,
-    `${p}/rounds/${rid}/counts?filter=eyJ9&item_id=${rid}`,
-    `${p}/rounds/${rid}/items/${rid}`,
-    `${p}/rounds/${rid}/items/${rid}/examples?match=WyJjaGFyYWN0ZXIiXQ&limit=4`,
-    `${p}/rounds/${rid}/items?filter=${"A".repeat(10924)}&limit=50&cursor=${cursor}`,
+    `${p}/types`, `${p}/types?limit=50&cursor=AbC_-9`,
+    `${p}/rounds?state=live&limit=50`, `${p}/rounds?type_id=${rid}&state=earlier&limit=50&cursor=x`,
+    `${p}/rounds/${rid}`, `${p}/rounds/${rid}?tickets=AbC_-9`, `${p}/rounds/${rid}?directions=x`,
+    `${p}/rounds/${rid}/items`, `${p}/rounds/${rid}/items?limit=50`, `${p}/rounds/${rid}/items?filter=e30&limit=50`,
+    `${p}/rounds/${rid}/items?filter=${fOk}`, `${p}/rounds/${rid}/items?limit=50&filter=${fOk}&cursor=${cursor}`,
+    `${p}/rounds/${rid}/counts`, `${p}/rounds/${rid}/counts?item_id=${rid}`, `${p}/rounds/${rid}/counts?filter=eyJ9&item_id=${rid}`,
+    `${p}/rounds/${rid}/counts?filter=${fOk}`, `${p}/rounds/${rid}/counts?item_id=${rid}&filter=${fOk}`,
+    `${p}/rounds/${rid}/items/${rid}`, `${p}/rounds/${rid}/items/${rid}/examples`,
+    `${p}/rounds/${rid}/items/${rid}/examples?limit=4`, `${p}/rounds/${rid}/items/${rid}/examples?match=WyJjaGFyYWN0ZXIiXQ&limit=4`,
+    `${p}/rounds/${rid}/items/${rid}/examples?match=${mOk}`, `${p}/rounds/${rid}/items/${rid}/examples?limit=4&match=${mOk}`,
   ];
   for (const path of yes) assert.ok(passesEdge(path), path);
   const no = [
-    `${p}`,
-    `${p}/types?project=1`,
-    `${p}/rounds?state=all`,
-    `${p}/rounds?offset=100`,
-    `${p}/rounds/${rid}/items?list=x`,
-    `${p}/rounds/${rid}/items/${rid}/decide`,
-    `${p}/rounds/${rid}/items/${rid}?limit=5`,
-    "/v1/projects/lan/media/types",
-    "/v1/queries/media_item_page",
-    `/v1/owner/web${p}/types`,
-    `${p}/rounds//items`,
-    `${p}/rounds/a%2Fb`,
-    `${p}/rounds/${rid}/items/${rid}/examples?match=a,b`,
-    `${p}/rounds/${rid}?limit=5`,
-    `${p}/rounds/${rid}?cursor=x`,
+    `${p}`, `${p}/types?project=1`, `${p}/rounds?state=all`, `${p}/rounds?offset=100`,
+    `${p}/rounds/${rid}/items?list=x`, `${p}/rounds/${rid}/items/${rid}/decide`, `${p}/rounds/${rid}/items/${rid}?limit=5`,
+    "/v1/projects/lan/media/types", "/v1/queries/media_item_page", `/v1/owner/web${p}/types`,
+    `${p}/rounds//items`, `${p}/rounds/a%2Fb`, `${p}/rounds/${rid}/items/${rid}/examples?match=a,b`,
+    `${p}/rounds/${rid}?limit=5`, `${p}/rounds/${rid}?cursor=x`,
+    `${p}/rounds/${rid}?directions=a&tickets=b`, `${p}/rounds/${rid}?tickets=a&tickets=b`,
+    `${p}/rounds/${rid}/items?filter=${fBig}`, `${p}/rounds/${rid}/items?limit=50&filter=${fBig}&cursor=${cursor}`,
+    `${p}/rounds/${rid}/items?filter=eyJ9&filter=eyJ9`, `${p}/rounds/${rid}/items?filter=eyJ9&limit=50&filter=${fBig}`,
+    `${p}/rounds/${rid}/counts?filter=${fBig}`, `${p}/rounds/${rid}/counts?item_id=${rid}&filter=${fBig}`,
+    `${p}/rounds/${rid}/counts?item_id=a;b&filter=eyJ9`, `${p}/rounds/${rid}/counts?filter=eyJ9&filter=eyJ9`,
+    `${p}/rounds/${rid}/items/${rid}/examples?match=${mBig}`, `${p}/rounds/${rid}/items/${rid}/examples?limit=4&match=${mBig}`,
+    `${p}/rounds/${rid}/items/${rid}/examples?match=eyJ9&match=eyJ9`,
+    `${p}/rounds/${rid}/items?filter=A`, `${p}/rounds/${rid}/items?filter=AB`, `${p}/rounds/${rid}/items?filter=AAB`,
+    `${p}/rounds/${rid}/items?filter=eyJ9=`, `${p}/rounds/${rid}/items/${rid}/examples?match=AB`,
     `${p}/rounds/${rid}/items?filter=${"A".repeat(16385)}`,
   ];
   for (const path of no) assert.equal(passesEdge(path), false, path);

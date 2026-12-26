@@ -15,7 +15,6 @@ WITH RECURSIVE walk(item_id, target_id, visited) AS (
     WHERE next_item.body->>'predecessor_item_id' IS NOT NULL
       AND next_item.body->>'predecessor_target_id' IS NOT NULL
       AND NOT ((next_item.body->>'predecessor_item_id') = ANY(w.visited))
-      AND array_length(w.visited, 1) < 64
 )
 SELECT DISTINCT 'item'::text AS kind,
        i.id::text AS id,

@@ -30,82 +30,59 @@ pub struct ShapeInput<'a> {
 
 /// Recompute the exact comparison basis for a retained or newly captured target.
 /// File candidates enter only through the intake component.
-pub fn target_shape(input: ShapeInput<'_>) -> Result<Value, Fault> {
-    shape(input, false)
+pub fn target_shape(input: ShapeInput<'_>) -> Result<Value, Fault> { shape(input, false) }
+pub fn target_preview(input: ShapeInput<'_>) -> Result<Value, Fault> { shape(input, true) }
+
+/// Evaluate retained Draft readiness over preloaded JSON values using `target_preview`'s exact rules.
+pub fn target_ready_from_values(def: &Value, target: &Value, cands: &[&Value]) -> Result<bool, Fault> {
+    Ok(eval_material(def, &target["metadata"], cands, &target["material_references"], true)?.0)
 }
 
-pub fn target_preview(input: ShapeInput<'_>) -> Result<Value, Fault> {
-    shape(input, true)
+type EvalOut<'a> = (bool, Definition<'a>, BTreeSet<&'a str>, BTreeSet<&'a str>, Map<String, Value>);
+
+fn eval_material<'a>(
+    def: &'a Value, meta: &'a Value, cands: &'a [&'a Value], refs: &'a Value, historical: bool,
+) -> Result<EvalOut<'a>, Fault> {
+    let bad = || Fault::rule("INVALID_INPUT");
+    let schema = Definition::parse(&def["schema"], required(def, "type_id")?)?;
+    let meta = meta.as_object().ok_or_else(bad)?;
+    if serde_json::to_vec(meta).map_err(|_| bad())?.len() > 32768 { return Err(bad()); }
+    let mut ready = !cands.is_empty() && cands.len() <= schema.max_candidates && schema.fields_complete(meta);
+    let (used, material) = material_metadata(meta, &schema, historical, &mut ready)?;
+    let present = present_slots(cands, refs, &schema, historical, &mut ready)?;
+    Ok((ready, schema, used, present, material))
 }
 
 fn text_slot(slot: &Value) -> bool {
-    let managed = [
-        "attachment_id",
-        "object_id",
-        "object_version",
-        "object_ticket_id",
-        "media_kind",
-        "size",
-    ];
-    if managed.iter().all(|key| slot.get(key).is_none()) {
-        return slot["text"].is_string();
-    }
+    const MANAGED: [&str; 6] = ["attachment_id", "object_id", "object_version", "object_ticket_id", "media_kind", "size"];
+    if MANAGED.iter().all(|key| slot.get(key).is_none()) { return slot["text"].is_string(); }
     let object = slot["object_id"].as_str();
-    let valid_id =
-        |id: &str| uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id);
+    let valid_id = |id: &str| uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id);
     let hex = |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    slot.as_object().is_some_and(|fields| fields.len() == 9)
-        && slot.get("text").is_none()
-        && slot["media_kind"] == "text"
-        && slot["encoding"] == "utf-8-exact-v1"
-        && object.is_some_and(valid_id)
-        && slot["attachment_id"].as_str() == object
+    slot.as_object().is_some_and(|f| f.len() == 9) && slot.get("text").is_none()
+        && slot["media_kind"] == "text" && slot["encoding"] == "utf-8-exact-v1"
+        && object.is_some_and(valid_id) && slot["attachment_id"].as_str() == object
         && slot["object_version"].as_i64().is_some_and(|v| v > 0)
-        && slot
-            .get("object_ticket_id")
-            .is_some_and(|v| v.is_null() || v.as_str().is_some_and(identifier_valid))
-        && slot["size"]
-            .as_u64()
-            .is_some_and(|n| n <= MAX_INLINE_TEXT_BYTES as u64)
+        && slot.get("object_ticket_id").is_some_and(|v| v.is_null() || v.as_str().is_some_and(identifier_valid))
+        && slot["size"].as_u64().is_some_and(|n| n <= MAX_INLINE_TEXT_BYTES as u64)
         && slot["sha256"].as_str().is_some_and(hex)
 }
 
 fn shape(input: ShapeInput<'_>, historical: bool) -> Result<Value, Fault> {
-    let ShapeInput {
-        item_id,
-        title,
-        metadata,
-        candidates,
-        definition,
-        context,
-        context_signature,
-        references,
-    } = input;
-    let invalid = || Fault::rule("INVALID_INPUT");
-    let tid = required(&definition.body, "type_id")?;
-    let schema = Definition::parse(&definition.body["schema"], tid)?;
-    let metadata = metadata.as_object().ok_or_else(invalid)?;
-    if serde_json::to_vec(metadata).map_err(|_| invalid())?.len() > 32768 {
-        return Err(invalid());
-    }
-    let mut ready = !candidates.is_empty()
-        && candidates.len() <= schema.max_candidates
-        && schema.fields_complete(metadata);
-    let (used, material) = material_metadata(metadata, &schema, historical, &mut ready)?;
-    let present = present_slots(candidates, references, &schema, historical, &mut ready)?;
+    let ShapeInput { item_id, title, metadata, candidates, definition, context, context_signature, references } = input;
+    let bodies: Vec<&Value> = candidates.iter().map(|c| &c.body).collect();
+    let (ready, schema, used, present, material) =
+        eval_material(&definition.body, metadata, &bodies, references, historical)?;
     let material_definition = schema.material_definition(&used, &present);
     let material_definition_signature = sha256(&material_definition);
     let mut content = json!({"material_metadata":material,"candidate_set":candidates.iter()
         .map(|c| json!({"id":c.id(),"signature":c.body["content_signature"]})).collect::<Vec<_>>()});
-    if !array(references).is_empty() {
-        content["material_references"] = references.clone();
-    }
+    if !array(references).is_empty() { content["material_references"] = references.clone(); }
     let content_basis = canonical(&content);
     let content_signature = sha256(&content_basis);
-    let basis = json!({"content_signature":content_signature,"material_definition_signature":material_definition_signature,
-        "context_signature":context_signature,"rubric":definition.body["rubric"],
-        "selection_rule":"single-explicit-winner-v1","material_valid":ready});
-    let basis = canonical(&basis);
+    let basis = canonical(&json!({"content_signature":content_signature,
+        "material_definition_signature":material_definition_signature,"context_signature":context_signature,
+        "rubric":definition.body["rubric"],"selection_rule":"single-explicit-winner-v1","material_valid":ready}));
     Ok(json!({"item_id":item_id,"title":title,"metadata":metadata,
         "candidate_ids":candidates.iter().map(Record::id).collect::<Vec<_>>(),
         "type_revision_id":definition.id(),"context_id":context.id(),"material_references":array(references),
@@ -142,7 +119,7 @@ fn material_metadata<'a>(
 }
 
 fn present_slots<'a>(
-    candidates: &'a [Record],
+    candidates: &'a [&'a Value],
     references: &'a Value,
     schema: &Definition<'_>,
     historical: bool,
@@ -168,13 +145,13 @@ fn present_slots<'a>(
 }
 
 fn candidate_slots<'a>(
-    candidate: &'a Record,
+    candidate: &'a Value,
     schema: &Definition<'_>,
     historical: bool,
     ready: &mut bool,
 ) -> Result<BTreeSet<&'a str>, Fault> {
     let mut candidate_slots = BTreeSet::new();
-    for slot in array(&candidate.body["slots"]) {
+    for slot in array(&candidate["slots"]) {
         let id = required(slot, "slot_id")?;
         let kind = schema.slot_kind(id);
         let compatible = match kind {

@@ -1,14 +1,15 @@
-use crate::{clip_chars, slot_label, truncate_chars, value_to_media_value};
+use crate::{clip_chars, slot_label, value_to_media_value};
 use checklist_domain::protocol::{
-    dto::{MediaFact, MediaReference, MediaText},
+    dto::{MediaFact, MediaReference},
     id_valid,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub(crate) const PAGE_TEXT_CHARS: usize = 2048;
-const SINGLE_TEXT_BYTES: usize = 256 * 1024;
-const DETAIL_TOTAL_TEXT_BYTES: usize = 3 * 1024 * 1024;
+pub(crate) use crate::items_texts::{
+    PAGE_TEXT_CHARS, cap_total_texts, project_texts, total_text_json_bytes,
+};
+
 const PLAIN_NAME_FIELDS: &[&str] = &["character", "animation_label", "direction", "take"];
 
 pub(crate) struct LayoutInfo {
@@ -178,99 +179,6 @@ pub(crate) fn hint_text(metadata: &Value) -> Option<String> {
         .as_str()
         .filter(|s| !s.is_empty())
         .map(|s| clip_chars(s, 4000))
-}
-
-pub(crate) fn project_texts(
-    candidates: &[Value],
-    layout: &LayoutInfo,
-    max_chars: Option<usize>,
-) -> Vec<MediaText> {
-    let multi = candidates.len() > 1;
-    let mut out = Vec::new();
-    for (c_idx, cand) in candidates.iter().enumerate() {
-        let candidate = multi.then_some((c_idx + 1) as u32);
-        append_candidate_texts(&cand["body"], candidate, layout, max_chars, &mut out);
-        if out.len() >= 64 {
-            break;
-        }
-    }
-    if max_chars.is_none() {
-        cap_total_texts(&mut out, DETAIL_TOTAL_TEXT_BYTES);
-    }
-    out
-}
-
-fn append_candidate_texts(
-    body: &Value,
-    candidate: Option<u32>,
-    layout: &LayoutInfo,
-    max_chars: Option<usize>,
-    out: &mut Vec<MediaText>,
-) {
-    for slot in body["slots"].as_array().into_iter().flatten() {
-        if out.len() >= 64 {
-            break;
-        }
-        let Some(raw) = slot["text"].as_str() else {
-            continue;
-        };
-        let slot_id = slot["slot_id"].as_str().unwrap_or_default();
-        let (text, truncated) = clip_slot_text(raw, max_chars);
-        out.push(MediaText {
-            candidate,
-            reference: layout.reference_slots.get(slot_id).map(clone_reference),
-            label: layout.label(slot_id),
-            text,
-            truncated,
-            size: raw.len().to_string(),
-        });
-    }
-}
-
-fn clip_slot_text(raw: &str, max_chars: Option<usize>) -> (String, bool) {
-    match max_chars {
-        Some(cap) => truncate_chars(raw, cap),
-        None if raw.len() > SINGLE_TEXT_BYTES => {
-            let cut = floor_char_boundary(raw, SINGLE_TEXT_BYTES);
-            (raw[..cut].to_owned(), true)
-        }
-        None => (raw.to_owned(), false),
-    }
-}
-
-fn cap_total_texts(texts: &mut [MediaText], max_bytes: usize) {
-    let mut total: usize = texts.iter().map(|t| t.text.len()).sum();
-    while total > max_bytes {
-        let Some((idx, len)) = texts
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (i, t.text.len()))
-            .max_by_key(|(_, l)| *l)
-            .filter(|(_, l)| *l > 0)
-        else {
-            break;
-        };
-        let excess = total - max_bytes;
-        let target = len.saturating_sub(excess.max(len / 4).max(1));
-        let cut = floor_char_boundary(&texts[idx].text, target);
-        let removed = texts[idx].text.len() - cut;
-        texts[idx].text.truncate(cut);
-        texts[idx].truncated = true;
-        total -= removed;
-        if removed == 0 {
-            break;
-        }
-    }
-}
-
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
-    if index >= text.len() {
-        return text.len();
-    }
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }
 
 pub(crate) fn clone_reference(r: &MediaReference) -> MediaReference {

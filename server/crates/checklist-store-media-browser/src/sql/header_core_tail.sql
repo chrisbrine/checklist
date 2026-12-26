@@ -62,6 +62,6 @@ CROSS JOIN typ_row typ
 CROSS JOIN def_row def
 CROSS JOIN ctx_row ctx
 LEFT JOIN checklist.tickets t
-  ON $3 AND (t.project_id, t.id) = (r.project_id, r.task_id)
+  ON $3 AND (t.project_id, t.id) = (r.project_id, COALESCE(r.task_id, r.body->>'task_id'))
  AND NOT t.trashed AND NOT t.purged
 LEFT JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id)

@@ -1,6 +1,7 @@
 -- Statement 3 of MediaItems / Statement 2 of MediaItemRead: batched managed + held originals without locks.
 SELECT 'managed'::text AS kind,
        req.target_id,
+       o.id::text AS lookup_key,
        o.id::text AS reference_id,
        NULL::text AS attachment_id,
        o.object_version::text AS version,
@@ -32,13 +33,14 @@ WHERE NOT EXISTS (
 UNION ALL
 SELECT 'held'::text AS kind,
        req.target_id,
-       h.id::text AS reference_id,
+       req.hold_id::text AS lookup_key,
+       o.id::text AS reference_id,
        h.attachment_id::text AS attachment_id,
        o.object_version::text AS version,
        encode(o.sha256, 'hex') AS sha256,
        left(o.display_name, 512) AS filename,
        o.size::text AS size,
-       (o.state = 'available' AND o.provider_version IS NULL
+       (o.kind <> 'project_icon' AND o.state = 'available' AND o.provider_version IS NULL
         AND NOT EXISTS (
             SELECT 1 FROM checklist.object_removal_intents d
             WHERE d.object_id = o.id AND d.state = 'admitted'

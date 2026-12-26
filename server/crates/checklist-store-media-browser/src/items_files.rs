@@ -24,6 +24,7 @@ pub(crate) struct ItemFiles {
 struct OriginalRow {
     kind: String,
     target_id: String,
+    lookup_key: String,
     reference_id: String,
     attachment_id: Option<String>,
     version: String,
@@ -75,7 +76,7 @@ pub(crate) async fn load_files_batch(
         } else {
             &mut held
         };
-        map.insert((row.target_id.clone(), row.reference_id.clone()), row);
+        map.insert((row.target_id.clone(), row.lookup_key.clone()), row);
     }
 
     Ok(items
@@ -165,7 +166,8 @@ struct FileCollector<'a> {
     item: &'a ItemFilesInput<'a>,
     layout: &'a LayoutInfo,
     slots: BTreeMap<String, SlotAgg>,
-    seen: BTreeSet<String>,
+    seen_keys: BTreeSet<String>,
+    seen_objects: BTreeSet<String>,
     ordered: Vec<(usize, MediaOriginal)>,
     missing: Vec<MediaMissing>,
 }
@@ -176,34 +178,36 @@ impl<'a> FileCollector<'a> {
             slots: aggregate_slots(item, layout),
             item,
             layout,
-            seen: BTreeSet::new(),
+            seen_keys: BTreeSet::new(),
+            seen_objects: BTreeSet::new(),
             ordered: Vec::new(),
             missing: Vec::new(),
         }
     }
 
     fn collect_held(&mut self, held: &HashMap<(String, String), OriginalRow>) {
-        for ref_id in self.item.target_body["attachment_reference_ids"]
+        for hold_id in self.item.target_body["attachment_reference_ids"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
-            self.add_held_ref(ref_id, held);
+            self.add_held_ref(hold_id, held);
         }
     }
 
-    fn add_held_ref(&mut self, ref_id: &str, held: &HashMap<(String, String), OriginalRow>) {
-        if !self.seen.insert(ref_id.to_owned()) {
+    fn add_held_ref(&mut self, hold_id: &str, held: &HashMap<(String, String), OriginalRow>) {
+        if !self.seen_keys.insert(format!("hold:{hold_id}")) {
             return;
         }
-        let key = (self.item.target_id.to_owned(), ref_id.to_owned());
+        let key = (self.item.target_id.to_owned(), hold_id.to_owned());
         let Some(row) = held.get(&key) else {
             let has_primary = self.layout.primary_slot_id.is_some();
-            self.missing.push(make_missing(None, ref_id, has_primary, "missing"));
+            self.missing
+                .push(make_missing(None, has_primary, "missing"));
             return;
         };
-        self.push_resolved(row.attachment_id.as_deref(), row.available.then_some(row), ref_id);
+        self.push_resolved(row.attachment_id.as_deref(), row.available.then_some(row));
     }
 
     fn collect_managed(&mut self, managed: &HashMap<(String, String), OriginalRow>) {
@@ -221,25 +225,28 @@ impl<'a> FileCollector<'a> {
         let Some(oid) = slot["object_id"].as_str() else {
             return;
         };
-        if !self.seen.insert(oid.to_owned()) {
+        if !self.seen_keys.insert(format!("obj:{oid}")) {
             return;
         }
         let key = (self.item.target_id.to_owned(), oid.to_owned());
-        self.push_resolved(Some(oid), managed.get(&key), oid);
+        self.push_resolved(Some(oid), managed.get(&key));
     }
 
-    fn push_resolved(&mut self, slot_key: Option<&str>, row: Option<&OriginalRow>, fallback: &str) {
+    fn push_resolved(&mut self, slot_key: Option<&str>, row: Option<&OriginalRow>) {
         let agg = slot_key.and_then(|k| self.slots.get(k));
         let has_primary = self.layout.primary_slot_id.is_some();
-        if let Some(row) = row {
-            self.ordered.push((
-                agg.map_or(usize::MAX, |a| a.order),
-                make_original(row, agg, self.layout, has_primary),
-            ));
-        } else {
+        let Some(row) = row else {
             self.missing
-                .push(make_missing(agg, fallback, has_primary, "unavailable"));
+                .push(make_missing(agg, has_primary, "unavailable"));
+            return;
+        };
+        if !self.seen_objects.insert(row.reference_id.clone()) {
+            return;
         }
+        self.ordered.push((
+            agg.map_or(usize::MAX, |a| a.order),
+            make_original(row, agg, self.layout, has_primary),
+        ));
     }
 
     fn finish(mut self) -> ItemFiles {
@@ -290,17 +297,12 @@ fn make_original(
     }
 }
 
-fn make_missing(
-    agg: Option<&SlotAgg>,
-    fallback: &str,
-    has_primary: bool,
-    reason: &str,
-) -> MediaMissing {
+fn make_missing(agg: Option<&SlotAgg>, has_primary: bool, reason: &str) -> MediaMissing {
     MediaMissing {
         candidate: agg.and_then(|a| a.candidate),
         label: agg
             .map(|a| a.label.clone())
-            .unwrap_or_else(|| clip_chars(fallback, 120)),
+            .unwrap_or_else(|| "Original file".to_owned()),
         take: has_primary.then(|| agg.is_some_and(|a| a.is_take)),
         reason: reason.to_owned(),
     }

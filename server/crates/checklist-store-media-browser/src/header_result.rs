@@ -28,7 +28,7 @@ struct DestTicketRow {
 
 pub(crate) async fn load_unsent(
     db: &mut PgConnection,
-    project: &str,
+    scope: &MediaScope<'_>,
     round_id: &str,
     core: &HeaderCoreRow,
 ) -> Result<(u64, u64), Error> {
@@ -39,13 +39,14 @@ pub(crate) async fn load_unsent(
         include_str!("sql/manifest_members_header.sql"),
         include_str!("sql/header_result_unsent_tail.sql"),
     ))
-    .bind(project)
+    .bind(scope.project)
     .bind(round_id)
     .bind(&sent_ids)
     .bind(&sent_tasks)
+    .bind(scope.can_read_tickets)
     .fetch_all(&mut *db)
     .await?;
-    Ok(compute_unsent(rows, core.round_task_id.as_deref()))
+    Ok(compute_unsent(rows, core.visible_round_task_id()))
 }
 
 fn extract_sent_decisions(

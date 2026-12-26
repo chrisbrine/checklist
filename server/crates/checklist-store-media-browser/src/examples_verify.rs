@@ -134,3 +134,59 @@ pub(crate) fn prove_borrowed_loaded(
         current = pred;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        MediaScope,
+        examples::fit_examples_page,
+        fence::open_offset,
+    };
+    use checklist_domain::protocol::{ReadKind, ReadQuery};
+    use checklist_store_activity::{Cursor, CursorKey};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn examples_page_byte_shortening_resumes_at_unfit_place_without_skip_or_repeat() {
+        let query = ReadQuery::parse(ReadKind::MediaExamples, Some("limit=4")).unwrap();
+        let scope = MediaScope {
+            kind: ReadKind::MediaExamples,
+            project: "proj-1",
+            round: Some("r-1"),
+            item: Some("i-1"),
+            query: &query,
+            can_read_tickets: false,
+        };
+        let key = CursorKey::new(1, [9; 32]);
+        let cursor =
+            Cursor::new(&key, 1_000, "examples-test", &json!({}), &json!({"p": "proj-1"})).unwrap();
+        let valid: Vec<(usize, Value)> = [1usize, 3, 5, 7]
+            .into_iter()
+            .map(|place| (place, json!({"id": format!("ex-{place}"), "pad": "x".repeat(120)})))
+            .collect();
+        let (p1, more1) = fit_examples_page(&scope, &cursor, (0, 8, 10), &valid, 500).unwrap();
+        assert!(more1);
+        let ids1: Vec<&str> = p1["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids1, vec!["ex-1", "ex-3"]);
+        let next1 = open_offset(&cursor, p1["next_cursor"].as_str()).unwrap();
+        assert_eq!(next1, 5, "cursor must resume at the first skipped valid place");
+
+        let (p2, more2) =
+            fit_examples_page(&scope, &cursor, (next1, 8, 10), &valid[2..], 500).unwrap();
+        assert!(more2);
+        let ids2: Vec<&str> = p2["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids2, vec!["ex-5", "ex-7"]);
+        let next2 = open_offset(&cursor, p2["next_cursor"].as_str()).unwrap();
+        assert_eq!(next2, 8);
+    }
+}

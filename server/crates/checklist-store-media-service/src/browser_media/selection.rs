@@ -2,7 +2,7 @@ use super::{object_error, source::MediaPath, uuid};
 use checklist_domain::{
     browser_media::{MAX_ICON, Representation, Resolved, Selector, sha256_valid},
     browser_selector,
-    identity::BrowserCapability::{self, MediaRead, NeedsYouRead, ProjectsRead, TicketDetailRead},
+    identity::BrowserCapability::{self, MediaRead, ProjectsRead, TicketDetailRead},
 };
 use checklist_object_operations::{
     backend::BrowserParent,
@@ -39,7 +39,7 @@ impl<'a> Scope<'a> {
         }
         let (parent, capability) = match selection {
             Selector::Attachment { .. } => (BrowserParent::Ticket, TicketDetailRead),
-            Selector::MediaOriginal { .. } => (BrowserParent::NeedsYou, NeedsYouRead),
+            Selector::MediaOriginal { .. } => (BrowserParent::Media, MediaRead),
             Selector::ProjectIcon { .. } => (BrowserParent::Projects, ProjectsRead),
         };
         let grant = lock_scope(db, reader, &project, capability).await?;

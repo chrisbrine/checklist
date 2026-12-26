@@ -1,8 +1,11 @@
-use crate::{MediaReply, MediaScope, build_media_task, clip_chars, fence::PreparedRead};
+use crate::{
+    MediaReply, MediaScope, build_media_task, clip_chars, draft_readiness, fence::PreparedRead,
+};
 use checklist_domain::protocol::dto::MediaRound;
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::HashMap;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct RoundRow {
@@ -29,26 +32,33 @@ impl RoundRow {
         &self.state
     }
 
-    pub(crate) async fn resolve_waiting(
-        &self,
-        db: &mut PgConnection,
-        scope: &MediaScope<'_>,
-    ) -> Result<i64, Error> {
-        if !matches!(self.state.as_str(), "draft" | "open") {
-            return Ok(0);
+    pub(crate) fn visible_task_id(&self) -> Option<&str> {
+        self.task_id.as_deref()
+    }
+
+    pub(crate) fn draft_items_to_check(&self) -> Vec<(String, String)> {
+        if self.state != "draft" {
+            return Vec::new();
         }
-        let mut waiting = self.waiting_count;
-        for item_id in self
-            .check_draft_items
+        self.check_draft_items
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-        {
-            waiting +=
-                i64::from((scope.draft_readiness)(db, scope.project, &self.id, item_id).await?);
+            .map(|item_id| (self.id.clone(), item_id.to_owned()))
+            .collect()
+    }
+
+    pub(crate) fn resolve_waiting_from(&self, ready: &HashMap<(String, String), bool>) -> i64 {
+        if !matches!(self.state.as_str(), "draft" | "open") {
+            return 0;
         }
-        Ok(waiting.min(self.item_count))
+        let extra = self
+            .draft_items_to_check()
+            .into_iter()
+            .filter(|pair| ready.get(pair) == Some(&true))
+            .count() as i64;
+        (self.waiting_count + extra).min(self.item_count)
     }
 
     pub(crate) fn to_media_round(&self, waiting: i64) -> MediaRound {
@@ -90,9 +100,11 @@ pub(crate) async fn read(
         .bind(scope.can_read_tickets)
         .fetch_all(&mut *db)
         .await?;
+    let pairs: Vec<(String, String)> = rows.iter().flat_map(RoundRow::draft_items_to_check).collect();
+    let ready = draft_readiness::evaluate_batch(db, scope.project, &pairs).await?;
     let mut encoded = Vec::with_capacity(rows.len());
     for row in rows {
-        let waiting = row.resolve_waiting(db, scope).await?;
+        let waiting = row.resolve_waiting_from(&ready);
         let dto = row.to_media_round(waiting);
         encoded.push(serde_json::to_value(dto).map_err(|_| Error::Conflict)?);
     }

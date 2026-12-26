@@ -1222,6 +1222,18 @@
       ]
     },
     {
+      "id": "0cd49e91ffe1",
+      "sql": "WITH RECURSIVE walk(item_id, target_id, visited) AS ( SELECT s.item_id, s.target_id, ARRAY[s.item_id]::text[] FROM unnest($2::text[], $3::text[]) AS s(item_id, target_id) UNION ALL SELECT next_item.body->>'predecessor_item_id', next_item.body->>'predecessor_target_id', w.visited || (next_item.body->>'predecessor_item_id') FROM walk w JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(i.payload_id), i.details::jsonb) AS body FROM checklist.media_records i WHERE (i.project_id, i.id, i.family) = ($1, w.item_id, 'media_item') ) next_item ON true WHERE next_item.body->>'predecessor_item_id' IS NOT NULL AND next_item.body->>'predecessor_target_id' IS NOT NULL AND NOT ((next_item.body->>'predecessor_item_id') = ANY(w.visited)) ) SELECT DISTINCT 'item'::text AS kind, i.id::text AS id, COALESCE(checklist.retention_receipt_payload(i.payload_id), i.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', i.id, 'round_id', i.round_id, 'revision', i.revision )) AS body FROM walk w JOIN checklist.media_records i ON (i.project_id, i.id, i.family) = ($1, w.item_id, 'media_item') UNION ALL SELECT DISTINCT 'target'::text AS kind, t.id::text AS id, COALESCE(checklist.retention_receipt_payload(t.payload_id), t.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', t.id, 'round_id', t.round_id, 'item_id', t.item_id, 'revision', t.revision )) AS body FROM walk w JOIN checklist.media_records t ON (t.project_id, t.id, t.family) = ($1, w.target_id, 'media_item_target')",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/examples_manifests.rs",
+          "function": "fetch_predecessors",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "0ce5b03c1f7b",
       "sql": "INSERT INTO checklist.workflow_records (id,project_id,task_id,family,revision,parent_id, state,actor,created_at,details,payload_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10,'{}'::jsonb),$11)",
       "sites": [
@@ -2305,6 +2317,18 @@
       ]
     },
     {
+      "id": "158abeec104a",
+      "sql": "SELECT o.id, o.bucket, o.object_key AS key, o.object_version::bigint AS version, o.display_name AS name, o.size::bigint AS size, encode(o.sha256, 'hex') AS sha256 FROM checklist.storage_holds h JOIN checklist.objects o ON o.id = h.object_id AND o.project_id = h.project_id WHERE h.project_id = $1 AND h.id = ANY($2::text[]) AND h.owner_reference_id = $3 AND h.object_id = $4 AND h.state = 'active' AND (h.expires_at IS NULL OR h.expires_at > clock_timestamp()) AND h.attachment_id IS NOT NULL AND o.bucket_role = 'managed' AND o.kind <> 'project_icon' AND o.state = 'available' AND o.provider_version IS NULL AND o.object_version = $5 AND encode(o.sha256, 'hex') = $6 AND NOT EXISTS ( SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id = o.id AND d.state = 'admitted' ) ORDER BY h.id LIMIT 1 FOR SHARE OF h, o",
+      "sites": [
+        {
+          "crate": "checklist-store-media-service",
+          "file": "server/crates/checklist-store-media-service/src/browser_media/source.rs",
+          "function": "resolve_held",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "15904d5220ac",
       "sql": "SELECT workspace_id::text FROM checklist.identity_broker_sessions WHERE session_id=$1",
       "sites": [
@@ -2762,6 +2786,18 @@
           "crate": "checklist-object-delta",
           "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
           "function": "existing_or_next_order",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "196d300af7c5",
+      "sql": "WITH round_row AS MATERIALIZED ( SELECT r.task_id, COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' ), linked AS ( SELECT COALESCE(task_id, body->>'task_id') AS task_id FROM round_row WHERE COALESCE(task_id, body->>'task_id') IS NOT NULL UNION SELECT s->>'task_id' AS task_id FROM round_row CROSS JOIN LATERAL jsonb_array_elements( CASE WHEN jsonb_typeof(body->'last_result_sent'->'sends') = 'array' THEN body->'last_result_sent'->'sends' ELSE '[]'::jsonb END ) AS s WHERE s->>'task_id' IS NOT NULL UNION SELECT COALESCE(i.task_id, i.details->>'task_id') AS task_id FROM checklist.media_records i WHERE i.project_id = $1 AND i.round_id = $2 AND i.family = 'media_item' AND COALESCE(i.state, '') NOT IN ('deleted', 'deleting', 'tombstone') AND COALESCE(i.task_id, i.details->>'task_id') IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
+          "function": "query_round_fp",
           "kind": "query_as"
         }
       ]
@@ -3304,18 +3340,6 @@
           "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
           "function": "record_sealed_batch",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "1e9dec1b4949",
-      "sql": "WITH RECURSIVE walk(item_id, target_id, visited) AS ( SELECT s.item_id, s.target_id, ARRAY[s.item_id]::text[] FROM unnest($2::text[], $3::text[]) AS s(item_id, target_id) UNION ALL SELECT next_item.body->>'predecessor_item_id', next_item.body->>'predecessor_target_id', w.visited || (next_item.body->>'predecessor_item_id') FROM walk w JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(i.payload_id), i.details::jsonb) AS body FROM checklist.media_records i WHERE (i.project_id, i.id, i.family) = ($1, w.item_id, 'media_item') ) next_item ON true WHERE next_item.body->>'predecessor_item_id' IS NOT NULL AND next_item.body->>'predecessor_target_id' IS NOT NULL AND NOT ((next_item.body->>'predecessor_item_id') = ANY(w.visited)) AND array_length(w.visited, 1) < 64 ) SELECT DISTINCT 'item'::text AS kind, i.id::text AS id, COALESCE(checklist.retention_receipt_payload(i.payload_id), i.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', i.id, 'round_id', i.round_id, 'revision', i.revision )) AS body FROM walk w JOIN checklist.media_records i ON (i.project_id, i.id, i.family) = ($1, w.item_id, 'media_item') UNION ALL SELECT DISTINCT 'target'::text AS kind, t.id::text AS id, COALESCE(checklist.retention_receipt_payload(t.payload_id), t.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', t.id, 'round_id', t.round_id, 'item_id', t.item_id, 'revision', t.revision )) AS body FROM walk w JOIN checklist.media_records t ON (t.project_id, t.id, t.family) = ($1, w.target_id, 'media_item_target')",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/examples_manifests.rs",
-          "function": "load_predecessors",
-          "kind": "query_as"
         }
       ]
     },
@@ -4529,6 +4553,18 @@
           "file": "server/crates/checklist-store-owner-service/src/workspace_files/references.rs",
           "function": "save_reference",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "288f173ea1fe",
+      "sql": "WITH round_row AS MATERIALIZED ( SELECT r.id, r.project_id, r.revision, r.type_id, r.state, r.task_id, r.authored_at, r.details, COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' AND r.state IN ('draft', 'open', 'closed', 'canceled', 'archived') ), def_row AS MATERIALIZED ( SELECT d.id, COALESCE(checklist.retention_receipt_payload(d.payload_id), d.details::jsonb) AS body FROM round_row r JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = (r.project_id, r.body->>'type_revision_id', 'media_review_type_revision') ), ctx_row AS MATERIALIZED ( SELECT COALESCE(checklist.retention_receipt_payload(c.payload_id), c.details::jsonb) AS body FROM round_row r JOIN checklist.media_records c ON (c.project_id, c.id, c.family) = (r.project_id, r.body->>'context_id', 'media_review_context') ), typ_row AS MATERIALIZED ( SELECT typ.details->>'adopted_revision_id' IS NOT NULL AS type_adopted, COALESCE(typ.state = 'retired', false) AS type_retired, left(COALESCE(typ.details->>'title', ''), 512) AS type_title FROM round_row r JOIN checklist.media_records typ ON (typ.project_id, typ.id, typ.family) = (r.project_id, r.type_id, 'media_review_type') ), pending_hr AS MATERIALIZED ( SELECT DISTINCT COALESCE(h.details->>'media_item_id', h.form->>'media_item_id') AS item_id FROM checklist.human_requests h WHERE h.project_id = $1 AND h.state IN ('pending', 'open') AND COALESCE(h.details->>'media_item_id', h.form->>'media_item_id') IS NOT NULL ), round_items AS MATERIALIZED ( SELECT i.id, i.details FROM round_row r JOIN checklist.media_records i ON i.project_id = r.project_id AND i.family = 'media_item' AND i.round_id = r.id AND COALESCE(i.state, '') NOT IN ('deleted', 'deleting', 'tombstone') ), manifest_root AS MATERIALIZED ( SELECT m.id, m.payload_id, m.details FROM round_row r JOIN checklist.media_records m ON (m.project_id, m.id, m.family) = (r.project_id, r.body->>'manifest_id', 'media_round_manifest') WHERE r.state = 'open' AND m.round_id = r.id ), members AS MATERIALIZED ( SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN jsonb_typeof(m.details->'items') = 'array' THEN m.details->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL ( SELECT checklist.retention_receipt_payload(m.payload_id) AS body ) det CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN m.payload_id IS NOT NULL AND NOT (m.details ? 'page_count') AND jsonb_typeof(det.body->'items') = 'array' THEN det.body->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m JOIN checklist.media_records page ON page.project_id = $1 AND page.round_id = $2 AND page.family = 'media_round_manifest_page' AND page.details->>'manifest_id' = m.id CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items') AS entry(item_id text, review_basis_signature text) ) , open_waiting AS ( SELECT count(*)::bigint AS waiting FROM round_items i JOIN members mem ON mem.item_id = i.id LEFT JOIN pending_hr hr ON hr.item_id = i.id LEFT JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = ($1, i.details->>'last_decision_id', 'media_owner_decision') AND d.item_id = i.id WHERE hr.item_id IS NULL AND (d.id IS NULL OR d.details->>'disposition' = 'withdrawn' OR d.details->>'review_basis_signature' IS DISTINCT FROM mem.review_basis_signature) ), draft_eval AS ( SELECT i.id AS item_id, (t.details->'publication_ready' IS NULL OR t.details->>'type_revision_id' IS DISTINCT FROM def.id) AS needs_check FROM round_row r CROSS JOIN typ_row typ CROSS JOIN def_row def JOIN round_items i ON true LEFT JOIN pending_hr hr ON hr.item_id = i.id JOIN checklist.media_records t ON (t.project_id, t.id, t.family) = ($1, i.details->>'draft_target_id', 'media_item_target') AND t.item_id = i.id WHERE r.state = 'draft' AND typ.type_adopted AND COALESCE(def.body->'schema'->'layout'->'review_in_draft' = 'true'::jsonb, false) AND hr.item_id IS NULL AND (t.details->'publication_ready' IS DISTINCT FROM 'false'::jsonb OR t.details->>'type_revision_id' IS DISTINCT FROM def.id) ) SELECT r.id::text AS id, r.project_id::text AS project_id, r.revision::text AS revision, r.type_id::text AS type_id, typ.type_title, typ.type_retired, left(COALESCE(r.body->>'title', ''), 512) AS title, r.state AS state, (SELECT count(*)::bigint FROM round_items) AS item_count, CASE r.state WHEN 'open' THEN (SELECT waiting FROM open_waiting) WHEN 'draft' THEN (SELECT count(*) FILTER (WHERE NOT needs_check)::bigint FROM draft_eval) ELSE 0::bigint END AS waiting_count, t.id::text AS task_id, t.key::text AS task_key, t.title AS task_title, s.name AS task_status_name, COALESCE( r.body->>'created_at', to_char(r.authored_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') ) AS created_at, COALESCE(r.task_id, r.body->>'task_id')::text AS round_task_id, r.body AS round_body, def.body AS def_body, ctx.body AS ctx_body, COALESCE( (SELECT jsonb_agg(item_id) FROM draft_eval WHERE needs_check), '[]'::jsonb ) AS check_draft_items FROM round_row r CROSS JOIN typ_row typ CROSS JOIN def_row def CROSS JOIN ctx_row ctx LEFT JOIN checklist.tickets t ON $3 AND (t.project_id, t.id) = (r.project_id, COALESCE(r.task_id, r.body->>'task_id')) AND NOT t.trashed AND NOT t.purged LEFT JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id)",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/header.rs",
+          "function": "load_core",
+          "kind": "query_as"
         }
       ]
     },
@@ -7957,18 +7993,6 @@
       ]
     },
     {
-      "id": "4b1a3d4c3583",
-      "sql": "WITH sent_req AS MATERIALIZED ( SELECT decision_id, task_id, ord FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS s(decision_id, task_id, ord) ), round_row AS MATERIALIZED ( SELECT r.id, r.details FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' ), manifest_root AS MATERIALIZED ( SELECT m.id, m.payload_id, m.details FROM round_row r JOIN checklist.media_records m ON (m.project_id, m.id, m.family) = ($1, r.details->>'manifest_id', 'media_round_manifest') WHERE m.round_id = r.id ), members AS MATERIALIZED ( SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN jsonb_typeof(m.details->'items') = 'array' THEN m.details->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL ( SELECT checklist.retention_receipt_payload(m.payload_id) AS body ) det CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN m.payload_id IS NOT NULL AND NOT (m.details ? 'page_count') AND jsonb_typeof(det.body->'items') = 'array' THEN det.body->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m JOIN checklist.media_records page ON page.project_id = $1 AND page.round_id = $2 AND page.family = 'media_round_manifest_page' AND page.details->>'manifest_id' = m.id CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items') AS entry(item_id text, review_basis_signature text) ) SELECT 'baseline'::text AS kind, d.item_id::text AS item_id, s.task_id::text AS task_id, NULL::text AS basis, COALESCE(checklist.retention_receipt_payload(d.payload_id), d.details::jsonb) AS decision_body FROM sent_req s JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = ($1, s.decision_id, 'media_owner_decision') WHERE d.round_id = $2 UNION ALL SELECT 'member'::text AS kind, i.id::text AS item_id, i.task_id::text AS task_id, mem.review_basis_signature AS basis, COALESCE(checklist.retention_receipt_payload(d.payload_id), d.details::jsonb) AS decision_body FROM members mem JOIN checklist.media_records i ON (i.project_id, i.id, i.family) = ($1, mem.item_id, 'media_item') AND i.round_id = $2 JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = ($1, i.details->>'last_decision_id', 'media_owner_decision') AND d.item_id = i.id",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/header_result.rs",
-          "function": "load_unsent",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "4b5184460c01",
       "sql": "SELECT max(cleanup_proof_order)::bigint FROM checklist.cleanup_backup_generations",
       "sites": [
@@ -8295,6 +8319,18 @@
           "file": "server/crates/checklist-store-records/src/importer/objects.rs",
           "function": "confirm_namespace",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "4efe63570177",
+      "sql": "SELECT 'managed'::text AS kind, req.target_id, o.id::text AS lookup_key, o.id::text AS reference_id, NULL::text AS attachment_id, o.object_version::text AS version, encode(o.sha256, 'hex') AS sha256, left(o.display_name, 512) AS filename, o.size::text AS size, true AS available FROM unnest($2::text[], $3::uuid[], $4::text[], $5::bigint[], $6::bigint[], $7::text[]) AS req(target_id, object_id, ticket_id, object_version, size, sha256) JOIN checklist.object_references r ON r.project_id = $1 AND r.ref_kind = 'media_item_target' AND r.ref_id = req.target_id AND r.representation = 'original' AND r.active AND r.object_id = req.object_id JOIN checklist.objects o ON o.id = r.object_id AND o.project_id = r.project_id AND o.ticket_id IS NOT DISTINCT FROM r.ticket_id AND o.ticket_id IS NOT DISTINCT FROM req.ticket_id AND o.object_version = req.object_version AND o.size = req.size AND encode(o.sha256, 'hex') = req.sha256 AND o.bucket_role = 'managed' AND o.kind = 'media' AND o.state = 'available' AND o.provider_version IS NULL WHERE NOT EXISTS ( SELECT 1 FROM checklist.tickets t WHERE (t.project_id, t.id) = (o.project_id, o.ticket_id) AND (t.trashed OR t.purged) ) AND NOT EXISTS ( SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id = o.id AND d.state = 'admitted' ) UNION ALL SELECT 'held'::text AS kind, req.target_id, req.hold_id::text AS lookup_key, o.id::text AS reference_id, h.attachment_id::text AS attachment_id, o.object_version::text AS version, encode(o.sha256, 'hex') AS sha256, left(o.display_name, 512) AS filename, o.size::text AS size, (o.kind <> 'project_icon' AND o.state = 'available' AND o.provider_version IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id = o.id AND d.state = 'admitted' )) AS available FROM unnest($8::text[], $9::text[], $10::text[]) AS req(target_id, hold_id, owner_ref) JOIN checklist.storage_holds h ON h.id = req.hold_id AND h.project_id = $1 AND h.owner_reference_id = req.owner_ref AND h.state = 'active' AND (h.expires_at IS NULL OR h.expires_at > clock_timestamp()) AND h.attachment_id IS NOT NULL JOIN checklist.objects o ON o.id = h.object_id AND o.project_id = h.project_id AND o.bucket_role = 'managed'",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/items_files.rs",
+          "function": "load_files_batch",
+          "kind": "query_as"
         }
       ]
     },
@@ -8727,6 +8763,18 @@
           "file": "server/crates/checklist-object-recovery/src/backups/portable/projection.rs",
           "function": "seal_projection",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "54c5aba6a8b0",
+      "sql": "WITH req AS MATERIALIZED ( SELECT DISTINCT round_id, item_id FROM unnest($2::text[], $3::text[]) AS r(round_id, item_id) ), loaded AS MATERIALIZED ( SELECT r.id AS round_id, i.id AS item_id, COALESCE(checklist.retention_receipt_payload(def.payload_id), def.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', def.id, 'type_id', def.type_id, 'revision', def.revision )) AS def_body, COALESCE(checklist.retention_receipt_payload(i.payload_id), i.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', i.id, 'round_id', i.round_id, 'revision', i.revision )) AS item_body, COALESCE(checklist.retention_receipt_payload(t.payload_id), t.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', t.id, 'round_id', t.round_id, 'item_id', t.item_id, 'revision', t.revision )) AS target_body FROM req JOIN checklist.media_records r ON (r.project_id, r.id, r.family) = ($1, req.round_id, 'media_round') JOIN checklist.media_records def ON (def.project_id, def.id, def.family) = ($1, r.details->>'type_revision_id', 'media_review_type_revision') JOIN checklist.media_records i ON (i.project_id, i.id, i.family) = ($1, req.item_id, 'media_item') AND i.round_id = r.id JOIN checklist.media_records t ON (t.project_id, t.id, t.family) = ($1, i.details->>'draft_target_id', 'media_item_target') AND t.item_id = i.id ), cand_ids AS MATERIALIZED ( SELECT DISTINCT cid FROM loaded CROSS JOIN LATERAL jsonb_array_elements_text( CASE WHEN jsonb_typeof(target_body->'candidate_ids') = 'array' THEN target_body->'candidate_ids' ELSE '[]'::jsonb END ) AS cid ) SELECT 'item'::text AS kind, round_id::text AS round_id, item_id::text AS item_id, item_body AS body, target_body AS target_body, def_body AS def_body FROM loaded UNION ALL SELECT 'candidate'::text AS kind, ''::text AS round_id, c.id::text AS item_id, COALESCE(checklist.retention_receipt_payload(c.payload_id), c.details::jsonb) || jsonb_strip_nulls(jsonb_build_object( 'id', c.id, 'round_id', c.round_id, 'item_id', c.item_id, 'revision', c.revision )) AS body, NULL::jsonb AS target_body, NULL::jsonb AS def_body FROM cand_ids JOIN checklist.media_records c ON (c.project_id, c.id, c.family) = ($1, cand_ids.cid, 'media_candidate')",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/draft_readiness.rs",
+          "function": "evaluate_batch",
+          "kind": "query_as"
         }
       ]
     },
@@ -10648,6 +10696,18 @@
           "file": "server/crates/checklist-store-project-access/src/browser/rich/pages.rs",
           "function": "ticket_rows",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "660a924b5b84",
+      "sql": "WITH sent_req AS MATERIALIZED ( SELECT decision_id, task_id, ord FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS s(decision_id, task_id, ord) ), round_row AS MATERIALIZED ( SELECT r.id, r.details FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' ), manifest_root AS MATERIALIZED ( SELECT m.id, m.payload_id, m.details FROM round_row r JOIN checklist.media_records m ON (m.project_id, m.id, m.family) = ($1, r.details->>'manifest_id', 'media_round_manifest') WHERE m.round_id = r.id ), members AS MATERIALIZED ( SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN jsonb_typeof(m.details->'items') = 'array' THEN m.details->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL ( SELECT checklist.retention_receipt_payload(m.payload_id) AS body ) det CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN m.payload_id IS NOT NULL AND NOT (m.details ? 'page_count') AND jsonb_typeof(det.body->'items') = 'array' THEN det.body->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m JOIN checklist.media_records page ON page.project_id = $1 AND page.round_id = $2 AND page.family = 'media_round_manifest_page' AND page.details->>'manifest_id' = m.id CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items') AS entry(item_id text, review_basis_signature text) ) SELECT 'baseline'::text AS kind, d.item_id::text AS item_id, t.id::text AS task_id, NULL::text AS basis, COALESCE(checklist.retention_receipt_payload(d.payload_id), d.details::jsonb) AS decision_body FROM sent_req s JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = ($1, s.decision_id, 'media_owner_decision') LEFT JOIN checklist.tickets t ON $5 AND (t.project_id, t.id) = ($1, s.task_id) AND NOT t.trashed AND NOT t.purged WHERE d.round_id = $2 UNION ALL SELECT 'member'::text AS kind, i.id::text AS item_id, t.id::text AS task_id, mem.review_basis_signature AS basis, COALESCE(checklist.retention_receipt_payload(d.payload_id), d.details::jsonb) AS decision_body FROM members mem JOIN checklist.media_records i ON (i.project_id, i.id, i.family) = ($1, mem.item_id, 'media_item') AND i.round_id = $2 JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = ($1, i.details->>'last_decision_id', 'media_owner_decision') AND d.item_id = i.id LEFT JOIN checklist.tickets t ON $5 AND (t.project_id, t.id) = ($1, COALESCE(i.task_id, i.details->>'task_id')) AND NOT t.trashed AND NOT t.purged",
+      "sites": [
+        {
+          "crate": "checklist-store-media-browser",
+          "file": "server/crates/checklist-store-media-browser/src/header_result.rs",
+          "function": "load_unsent",
+          "kind": "query_as"
         }
       ]
     },
@@ -13871,18 +13931,6 @@
       ]
     },
     {
-      "id": "84fb0da36f44",
-      "sql": "SELECT 'managed'::text AS kind, req.target_id, o.id::text AS reference_id, NULL::text AS attachment_id, o.object_version::text AS version, encode(o.sha256, 'hex') AS sha256, left(o.display_name, 512) AS filename, o.size::text AS size, true AS available FROM unnest($2::text[], $3::uuid[], $4::text[], $5::bigint[], $6::bigint[], $7::text[]) AS req(target_id, object_id, ticket_id, object_version, size, sha256) JOIN checklist.object_references r ON r.project_id = $1 AND r.ref_kind = 'media_item_target' AND r.ref_id = req.target_id AND r.representation = 'original' AND r.active AND r.object_id = req.object_id JOIN checklist.objects o ON o.id = r.object_id AND o.project_id = r.project_id AND o.ticket_id IS NOT DISTINCT FROM r.ticket_id AND o.ticket_id IS NOT DISTINCT FROM req.ticket_id AND o.object_version = req.object_version AND o.size = req.size AND encode(o.sha256, 'hex') = req.sha256 AND o.bucket_role = 'managed' AND o.kind = 'media' AND o.state = 'available' AND o.provider_version IS NULL WHERE NOT EXISTS ( SELECT 1 FROM checklist.tickets t WHERE (t.project_id, t.id) = (o.project_id, o.ticket_id) AND (t.trashed OR t.purged) ) AND NOT EXISTS ( SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id = o.id AND d.state = 'admitted' ) UNION ALL SELECT 'held'::text AS kind, req.target_id, h.id::text AS reference_id, h.attachment_id::text AS attachment_id, o.object_version::text AS version, encode(o.sha256, 'hex') AS sha256, left(o.display_name, 512) AS filename, o.size::text AS size, (o.state = 'available' AND o.provider_version IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id = o.id AND d.state = 'admitted' )) AS available FROM unnest($8::text[], $9::text[], $10::text[]) AS req(target_id, hold_id, owner_ref) JOIN checklist.storage_holds h ON h.id = req.hold_id AND h.project_id = $1 AND h.owner_reference_id = req.owner_ref AND h.state = 'active' AND (h.expires_at IS NULL OR h.expires_at > clock_timestamp()) AND h.attachment_id IS NOT NULL JOIN checklist.objects o ON o.id = h.object_id AND o.project_id = h.project_id AND o.bucket_role = 'managed'",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/items_files.rs",
-          "function": "load_files_batch",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "850ff4fcf049",
       "sql": "SELECT w.revision FROM checklist.identity_broker_sessions b JOIN checklist.project_grants g ON g.project_id = $1 AND g.issuer_id = b.session_id AND g.revoked_at IS NULL JOIN checklist.workspace_grants w ON w.id = COALESCE(g.workspace_id, b.workspace_id) WHERE b.session_id = $2 AND w.id = $3 AND w.project_id = $1 AND w.root_fingerprint = $4 AND w.revoked_at IS NULL AND (w.id <> b.workspace_id OR w.revision = b.workspace_revision)",
       "sites": [
@@ -16702,18 +16750,6 @@
           "crate": "checklist-store-agent-service",
           "file": "server/crates/checklist-store-agent-service/src/work_resume/ticket_queries.rs",
           "function": "load_requests_for_tasks",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "9fd5aeaa4ea0",
-      "sql": "WITH round_row AS MATERIALIZED ( SELECT r.task_id, COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' ), linked AS ( SELECT task_id FROM round_row WHERE task_id IS NOT NULL UNION SELECT s->>'task_id' AS task_id FROM round_row CROSS JOIN LATERAL jsonb_array_elements( CASE WHEN jsonb_typeof(body->'last_result_sent'->'sends') = 'array' THEN body->'last_result_sent'->'sends' ELSE '[]'::jsonb END ) AS s WHERE s->>'task_id' IS NOT NULL ) SELECT p.taxonomy_revision::text, COALESCE(( SELECT jsonb_agg(jsonb_build_array(t.id, t.revision, t.trashed, t.purged) ORDER BY t.id) FROM linked JOIN checklist.tickets t ON (t.project_id, t.id) = ($1, linked.task_id) ), '[]'::jsonb) FROM checklist.projects p WHERE p.id = $1",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/fence.rs",
-          "function": "query_round_fp",
           "kind": "query_as"
         }
       ]
@@ -24546,18 +24582,6 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/purge/removal.rs",
           "function": "remove_records",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "ef0a7eec3e9f",
-      "sql": "WITH round_row AS MATERIALIZED ( SELECT r.id, r.project_id, r.revision, r.type_id, r.state, r.task_id, r.authored_at, r.details, COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body FROM checklist.media_records r WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round' AND r.state IN ('draft', 'open', 'closed', 'canceled', 'archived') ), def_row AS MATERIALIZED ( SELECT d.id, COALESCE(checklist.retention_receipt_payload(d.payload_id), d.details::jsonb) AS body FROM round_row r JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = (r.project_id, r.body->>'type_revision_id', 'media_review_type_revision') ), ctx_row AS MATERIALIZED ( SELECT COALESCE(checklist.retention_receipt_payload(c.payload_id), c.details::jsonb) AS body FROM round_row r JOIN checklist.media_records c ON (c.project_id, c.id, c.family) = (r.project_id, r.body->>'context_id', 'media_review_context') ), typ_row AS MATERIALIZED ( SELECT typ.details->>'adopted_revision_id' IS NOT NULL AS type_adopted, COALESCE(typ.state = 'retired', false) AS type_retired, left(COALESCE(typ.details->>'title', ''), 512) AS type_title FROM round_row r JOIN checklist.media_records typ ON (typ.project_id, typ.id, typ.family) = (r.project_id, r.type_id, 'media_review_type') ), pending_hr AS MATERIALIZED ( SELECT DISTINCT COALESCE(h.details->>'media_item_id', h.form->>'media_item_id') AS item_id FROM checklist.human_requests h WHERE h.project_id = $1 AND h.state IN ('pending', 'open') AND COALESCE(h.details->>'media_item_id', h.form->>'media_item_id') IS NOT NULL ), round_items AS MATERIALIZED ( SELECT i.id, i.details FROM round_row r JOIN checklist.media_records i ON i.project_id = r.project_id AND i.family = 'media_item' AND i.round_id = r.id AND COALESCE(i.state, '') NOT IN ('deleted', 'deleting', 'tombstone') ), manifest_root AS MATERIALIZED ( SELECT m.id, m.payload_id, m.details FROM round_row r JOIN checklist.media_records m ON (m.project_id, m.id, m.family) = (r.project_id, r.body->>'manifest_id', 'media_round_manifest') WHERE r.state = 'open' AND m.round_id = r.id ), members AS MATERIALIZED ( SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN jsonb_typeof(m.details->'items') = 'array' THEN m.details->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m CROSS JOIN LATERAL ( SELECT checklist.retention_receipt_payload(m.payload_id) AS body ) det CROSS JOIN LATERAL jsonb_to_recordset( CASE WHEN m.payload_id IS NOT NULL AND NOT (m.details ? 'page_count') AND jsonb_typeof(det.body->'items') = 'array' THEN det.body->'items' END ) AS entry(item_id text, review_basis_signature text) UNION ALL SELECT entry.item_id, entry.review_basis_signature FROM manifest_root m JOIN checklist.media_records page ON page.project_id = $1 AND page.round_id = $2 AND page.family = 'media_round_manifest_page' AND page.details->>'manifest_id' = m.id CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items') AS entry(item_id text, review_basis_signature text) ) , open_waiting AS ( SELECT count(*)::bigint AS waiting FROM round_items i JOIN members mem ON mem.item_id = i.id LEFT JOIN pending_hr hr ON hr.item_id = i.id LEFT JOIN checklist.media_records d ON (d.project_id, d.id, d.family) = ($1, i.details->>'last_decision_id', 'media_owner_decision') AND d.item_id = i.id WHERE hr.item_id IS NULL AND (d.id IS NULL OR d.details->>'disposition' = 'withdrawn' OR d.details->>'review_basis_signature' IS DISTINCT FROM mem.review_basis_signature) ), draft_eval AS ( SELECT i.id AS item_id, (t.details->'publication_ready' IS NULL OR t.details->>'type_revision_id' IS DISTINCT FROM def.id) AS needs_check FROM round_row r CROSS JOIN typ_row typ CROSS JOIN def_row def JOIN round_items i ON true LEFT JOIN pending_hr hr ON hr.item_id = i.id JOIN checklist.media_records t ON (t.project_id, t.id, t.family) = ($1, i.details->>'draft_target_id', 'media_item_target') AND t.item_id = i.id WHERE r.state = 'draft' AND typ.type_adopted AND COALESCE(def.body->'schema'->'layout'->'review_in_draft' = 'true'::jsonb, false) AND hr.item_id IS NULL AND (t.details->'publication_ready' IS DISTINCT FROM 'false'::jsonb OR t.details->>'type_revision_id' IS DISTINCT FROM def.id) ) SELECT r.id::text AS id, r.project_id::text AS project_id, r.revision::text AS revision, r.type_id::text AS type_id, typ.type_title, typ.type_retired, left(COALESCE(r.body->>'title', ''), 512) AS title, r.state AS state, (SELECT count(*)::bigint FROM round_items) AS item_count, CASE r.state WHEN 'open' THEN (SELECT waiting FROM open_waiting) WHEN 'draft' THEN (SELECT count(*) FILTER (WHERE NOT needs_check)::bigint FROM draft_eval) ELSE 0::bigint END AS waiting_count, t.id::text AS task_id, t.key::text AS task_key, t.title AS task_title, s.name AS task_status_name, COALESCE( r.body->>'created_at', to_char(r.authored_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') ) AS created_at, COALESCE(r.task_id, r.body->>'task_id')::text AS round_task_id, r.body AS round_body, def.body AS def_body, ctx.body AS ctx_body, COALESCE( (SELECT jsonb_agg(item_id) FROM draft_eval WHERE needs_check), '[]'::jsonb ) AS check_draft_items FROM round_row r CROSS JOIN typ_row typ CROSS JOIN def_row def CROSS JOIN ctx_row ctx LEFT JOIN checklist.tickets t ON $3 AND (t.project_id, t.id) = (r.project_id, r.task_id) AND NOT t.trashed AND NOT t.purged LEFT JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id)",
-      "sites": [
-        {
-          "crate": "checklist-store-media-browser",
-          "file": "server/crates/checklist-store-media-browser/src/header.rs",
-          "function": "load_core",
-          "kind": "query_as"
         }
       ]
     },

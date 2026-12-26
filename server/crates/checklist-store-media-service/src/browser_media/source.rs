@@ -25,19 +25,23 @@ impl MediaPath<'_> {
         let candidates = media::targets::target_candidates(db, &item, &selected)
             .await
             .map_err(media_error)?;
-        let slot = media::reads::managed_slots(&candidates)
+        let original = if let Some(slot) = media::reads::managed_slots(&candidates)
             .find(|slot| slot["object_id"] == self.reference_id)
-            .ok_or(Error::NotFound)?;
-        lock_ticket(db, self.project, slot["object_ticket_id"].as_str())
-            .await
-            .map_err(object_error)?;
-        let original = media::reads::managed_original(db, &selected, slot)
-            .await
-            .map_err(media_error)?
-            .filter(|object| {
-                object.id == reference && object.version == version && object.sha256 == sha256
-            })
-            .ok_or(Error::NotFound)?;
+        {
+            lock_ticket(db, self.project, slot["object_ticket_id"].as_str())
+                .await
+                .map_err(object_error)?;
+            media::reads::managed_original(db, &selected, slot)
+                .await
+                .map_err(media_error)?
+                .filter(|object| {
+                    object.id == reference && object.version == version && object.sha256 == sha256
+                })
+                .ok_or(Error::NotFound)?
+        } else {
+            self.resolve_held(db, &selected, reference, (version, sha256))
+                .await?
+        };
         Ok(BrowserObject {
             id: original.id,
             version,
@@ -49,6 +53,37 @@ impl MediaPath<'_> {
             attachment_id: None,
             hold_kind: "reader",
         })
+    }
+
+    async fn resolve_held(
+        &self,
+        db: &mut PgConnection,
+        selected: &media::Record,
+        reference: uuid::Uuid,
+        (version, sha256): (i64, &str),
+    ) -> Result<media::reads::ManagedOriginal, Error> {
+        let Some(owner) = selected.body["attachment_owner_id"].as_str() else {
+            return Err(Error::NotFound);
+        };
+        let hold_ids: Vec<&str> = selected.body["attachment_reference_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .collect();
+        if hold_ids.is_empty() {
+            return Err(Error::NotFound);
+        }
+        sqlx::query_as(include_str!("held_original.sql"))
+            .bind(self.project)
+            .bind(&hold_ids)
+            .bind(owner)
+            .bind(reference)
+            .bind(version)
+            .bind(sha256)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error::NotFound)
     }
 
     async fn lock_target(

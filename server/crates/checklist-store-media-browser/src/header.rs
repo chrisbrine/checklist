@@ -1,5 +1,6 @@
 use crate::{
-    MediaReply, MediaScope, clip_chars, extract_fields, extract_layout, extract_slots,
+    MediaReply, MediaScope, clip_chars, draft_readiness, extract_fields, extract_layout,
+    extract_slots,
     fence::{PreparedRead, open_offset},
     header_result::{load_result, load_unsent},
     json_bytes,
@@ -9,7 +10,6 @@ use crate::{
 use checklist_domain::protocol::dto::{MediaDirection, MediaResult, MediaRoundDetail};
 use checklist_store_activity::Cursor;
 use checklist_store_core::Error;
-use checklist_store_media_authoring::project_context;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -25,6 +25,12 @@ pub(crate) struct HeaderCoreRow {
     pub(crate) round_body: Value,
     def_body: Value,
     ctx_body: Value,
+}
+
+impl HeaderCoreRow {
+    pub(crate) fn visible_round_task_id(&self) -> Option<&str> {
+        self.round.visible_task_id()
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -96,14 +102,16 @@ async fn build_header(
     core: &HeaderCoreRow,
     (dir_cur, dir_off, tkt_cur, tkt_off): (&Cursor<'_>, usize, &Cursor<'_>, usize),
 ) -> Result<(MediaRoundDetail, bool), Error> {
-    let waiting = core.round.resolve_waiting(db, scope).await?;
+    let pairs = core.round.draft_items_to_check();
+    let ready = draft_readiness::evaluate_batch(db, scope.project, &pairs).await?;
+    let waiting = core.round.resolve_waiting_from(&ready);
     let source_ids = extract_source_ids(&core.ctx_body);
     if dir_off > 0 && dir_off >= source_ids.len() {
         return Err(Error::CursorReset);
     }
     let (dir_total, dir_entries, dir_has_more) =
         load_directions(db, scope.project, &source_ids, dir_off).await?;
-    let unsent = load_unsent(db, scope.project, round_id, core).await?;
+    let unsent = load_unsent(db, scope, round_id, core).await?;
     let result = load_result(db, scope, core, tkt_cur, tkt_off, unsent).await?;
     let detail = assemble_detail(core, waiting, dir_total, result);
     fit_header_directions(detail, dir_entries, dir_has_more, dir_cur)
@@ -156,7 +164,7 @@ fn project_direction(row: DirectionRow) -> Option<MediaDirection> {
     let (kind, raw_text) = if body["kind"] == "project_approval" {
         (
             "project".to_owned(),
-            project_context::display(&body["approved_context"]),
+            render_approved_context(&body["approved_context"]),
         )
     } else {
         let kind = match body["instruction_kind"].as_str() {
@@ -181,6 +189,24 @@ fn project_direction(row: DirectionRow) -> Option<MediaDirection> {
         truncated,
         created_at,
     })
+}
+
+fn render_approved_context(ctx: &Value) -> String {
+    let mut sections = Vec::new();
+    if let Some(brief) = ctx["brief"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(brief.to_owned());
+    }
+    for pin in ctx["pinned_decisions"].as_array().into_iter().flatten() {
+        let title = pin["title"].as_str().map(str::trim).unwrap_or_default();
+        let body = pin["body"].as_str().map(str::trim).unwrap_or_default();
+        match (title.is_empty(), body.is_empty()) {
+            (false, false) => sections.push(format!("{title}\n{body}")),
+            (false, true) => sections.push(title.to_owned()),
+            (true, false) => sections.push(body.to_owned()),
+            (true, true) => {}
+        }
+    }
+    sections.join("\n\n")
 }
 
 fn assemble_detail(

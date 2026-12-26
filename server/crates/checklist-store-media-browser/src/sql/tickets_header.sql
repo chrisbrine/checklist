@@ -1,11 +1,13 @@
--- Linked ticket fingerprint for MediaRoundHeader (covers round link + every receipt destination).
+-- Linked ticket fingerprint for MediaRoundHeader (round link + item links + receipt destinations).
 WITH round_row AS MATERIALIZED (
     SELECT r.task_id,
            COALESCE(checklist.retention_receipt_payload(r.payload_id), r.details::jsonb) AS body
     FROM checklist.media_records r
     WHERE r.project_id = $1 AND r.id = $2 AND r.family = 'media_round'
 ), linked AS (
-    SELECT task_id FROM round_row WHERE task_id IS NOT NULL
+    SELECT COALESCE(task_id, body->>'task_id') AS task_id
+    FROM round_row
+    WHERE COALESCE(task_id, body->>'task_id') IS NOT NULL
     UNION
     SELECT s->>'task_id' AS task_id
     FROM round_row
@@ -14,6 +16,12 @@ WITH round_row AS MATERIALIZED (
              THEN body->'last_result_sent'->'sends' ELSE '[]'::jsonb END
     ) AS s
     WHERE s->>'task_id' IS NOT NULL
+    UNION
+    SELECT COALESCE(i.task_id, i.details->>'task_id') AS task_id
+    FROM checklist.media_records i
+    WHERE i.project_id = $1 AND i.round_id = $2 AND i.family = 'media_item'
+      AND COALESCE(i.state, '') NOT IN ('deleted', 'deleting', 'tombstone')
+      AND COALESCE(i.task_id, i.details->>'task_id') IS NOT NULL
 )
 SELECT p.taxonomy_revision::text,
        COALESCE((

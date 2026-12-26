@@ -46,6 +46,8 @@ pub enum BrowserParent {
     Ticket,
     #[serde(rename = "needs_you_read")]
     NeedsYou,
+    #[serde(rename = "media_read")]
+    Media,
 }
 
 impl BrowserParent {
@@ -54,6 +56,7 @@ impl BrowserParent {
             Self::Projects => "projects_read",
             Self::Ticket => "ticket_detail_read",
             Self::NeedsYou => "needs_you_read",
+            Self::Media => "media_read",
         }
     }
 }

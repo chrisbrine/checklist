@@ -26,6 +26,12 @@ mod header_and_tickets;
 mod originals_and_sse;
 #[path = "browser_media_review/originals_seed.rs"]
 mod originals_seed;
+#[path = "browser_media_review/rework_budgets.rs"]
+mod rework_budgets;
+#[path = "browser_media_review/rework_security.rs"]
+mod rework_security;
+#[path = "browser_media_review/rework_security_seed.rs"]
+mod rework_security_seed;
 #[path = "browser_media_review/seed.rs"]
 mod seed;
 
@@ -68,4 +74,14 @@ async fn decided_example_pictures_and_sse_notifications() {
 #[tokio::test]
 async fn approved_examples_window_parity_and_constant_statement_budgets() {
     examples_and_budgets::run_examples_and_budgets().await;
+}
+
+#[tokio::test]
+async fn rework_retained_holds_approval_directions_hidden_tickets_and_media_only_pictures() {
+    rework_security::run_rework_security().await;
+}
+
+#[tokio::test]
+async fn rework_batched_drafts_65_hop_examples_window_edges_and_escaped_item_texts() {
+    rework_budgets::run_rework_budgets().await;
 }

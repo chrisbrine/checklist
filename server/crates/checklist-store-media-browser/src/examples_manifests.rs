@@ -272,30 +272,34 @@ pub(crate) async fn load_predecessors(
     project: &str,
     items: &[(&RootCandidate, Vec<&Value>, &Value)],
 ) -> Result<(HashMap<String, Value>, HashMap<String, Value>), Error> {
-    let mut seed_items = Vec::new();
-    let mut seed_targets = Vec::new();
     let mut seen = BTreeSet::new();
     for (root, cands, _) in items {
-        if remaining_borrowed(&root.item_body, cands.clone()).is_empty() {
-            continue;
-        }
-        if let (Some(pi), Some(pt)) = (
-            root.item_body["predecessor_item_id"].as_str(),
-            root.item_body["predecessor_target_id"].as_str(),
-        ) && seen.insert((pi.to_owned(), pt.to_owned()))
+        if !remaining_borrowed(&root.item_body, cands.clone()).is_empty()
+            && let (Some(pi), Some(pt)) = (
+                root.item_body["predecessor_item_id"].as_str(),
+                root.item_body["predecessor_target_id"].as_str(),
+            )
         {
-            seed_items.push(pi.to_owned());
-            seed_targets.push(pt.to_owned());
+            seen.insert((pi.to_owned(), pt.to_owned()));
         }
     }
+    let (seed_items, seed_targets): (Vec<String>, Vec<String>) = seen.into_iter().unzip();
+    fetch_predecessors(db, project, &seed_items, &seed_targets).await
+}
+
+pub(crate) async fn fetch_predecessors(
+    db: &mut PgConnection,
+    project: &str,
+    seed_items: &[String],
+    seed_targets: &[String],
+) -> Result<(HashMap<String, Value>, HashMap<String, Value>), Error> {
     let rows: Vec<KindBodyRow> = sqlx::query_as(include_str!("sql/examples_predecessors.sql"))
         .bind(project)
-        .bind(&seed_items)
-        .bind(&seed_targets)
+        .bind(seed_items)
+        .bind(seed_targets)
         .fetch_all(&mut *db)
         .await?;
-    let mut p_items = HashMap::new();
-    let mut p_targets = HashMap::new();
+    let (mut p_items, mut p_targets) = (HashMap::new(), HashMap::new());
     for row in rows {
         if row.kind == "item" {
             p_items.insert(row.id, row.body);

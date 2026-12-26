@@ -48,6 +48,7 @@
     "checklist-store-events/src/fences.rs",
     "checklist-store-identity-service/src/assembly/diagnostics_install_counts.sql",
     "checklist-store-identity-service/src/assembly/diagnostics_project_counts.sql",
+    "checklist-store-media-browser/src/sql/fence.sql",
     "checklist-store-project-access/src/browser/rich/fence.sql",
     "checklist-store-project-access/src/browser/rich/validator.rs",
     "checklist-store-project-access/src/browser/ticket_head.sql",

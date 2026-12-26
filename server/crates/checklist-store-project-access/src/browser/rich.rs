@@ -237,7 +237,7 @@ impl<'a> Scope<'a> {
         let can_read_tickets = self.reader.require(project, BrowserCapability::TicketsRead).is_ok();
         let scope = checklist_store_media_browser::MediaScope {
             kind: self.kind, project, round: self.object.as_deref(), item: self.item.as_deref(),
-            query: self.query, can_read_tickets, draft_readiness: self.draft_readiness,
+            query: self.query, can_read_tickets,
         };
         let r = checklist_store_media_browser::read(db, &scope, key, binding, validator).await?;
         Ok(BrowserResponse { body: BrowserBody::Json(r.body), etag: r.etag, not_modified: r.not_modified })

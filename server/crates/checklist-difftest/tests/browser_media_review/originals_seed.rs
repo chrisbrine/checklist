@@ -38,6 +38,10 @@ impl ObjectStub {
         Self { addr, task }
     }
 
+    pub(super) fn addr(&self) -> std::net::SocketAddr {
+        self.addr
+    }
+
     pub(super) fn services(&self, f: &Fixture) -> ObjectServices {
         let url = format!("http://{}", self.addr);
         let buckets = BucketNames::new(seed::BUCKET, "checklist-exports").unwrap();

@@ -300,7 +300,9 @@ async fn check_closed_round_unsent_and_relinked_item(
     let base = format!("/v1/projects/{sel}/media/rounds/round-51");
     let hdr = body(http.browser_request(&http.gateway, Method::GET, &base, reader)).await;
     let result = &hdr["data"]["item"]["result"];
-    assert_eq!(result["unsent"], "1");
+    // While tkt-049 and tkt-050 remain trashed, item-049 and item-050 look identical to
+    // ticketless items falling back to visible round ticket tkt-000, so unsent = 1 + 2 = 3.
+    assert_eq!(result["unsent"], "3");
     let ids: Vec<&str> = result["tickets"]
         .as_array()
         .unwrap()
@@ -312,4 +314,8 @@ async fn check_closed_round_unsent_and_relinked_item(
         !ids.contains(&"tkt-051"),
         "relinked ticket not in old receipt"
     );
+    seed::set_ticket_trashed(&f.pool, PROJECT, "tkt-049", false).await;
+    seed::set_ticket_trashed(&f.pool, PROJECT, "tkt-050", false).await;
+    let restored = body(http.browser_request(&http.gateway, Method::GET, &base, reader)).await;
+    assert_eq!(restored["data"]["item"]["result"]["unsent"], "1");
 }
