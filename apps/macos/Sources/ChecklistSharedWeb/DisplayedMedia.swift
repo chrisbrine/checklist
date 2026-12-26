@@ -51,6 +51,8 @@ struct DisplayedMedia: Sendable {
         }
     }
 
+    private(set) var waitingRounds: [WatchValue] = []
+    private(set) var counts: WatchValue = .null
     private(set) var result: WatchValue = .null
     private(set) var header: WatchValue = .null
     // Cards, the character picker and Directions can read different lists
@@ -76,6 +78,7 @@ struct DisplayedMedia: Sendable {
         switch kind {
         case .types, .rounds:
             guard data["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
+            if kind == .rounds { recordRounds(data, query: query, more: more) }
         case .header:
             guard summary["id"].string.opaqueID == path[2].opaqueID,
                   summary["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
@@ -90,6 +93,18 @@ struct DisplayedMedia: Sendable {
             if kind == .examples { try approved(data, path: path, more: more) }
             else { try list(data, round: path[2].opaqueID, query: query, more: more) }
         }
+    }
+
+    private mutating func recordRounds(_ data: WatchValue, query: ProjectionQuery, more: Bool) {
+        guard let project = query.projectID.opaqueID,
+              query.arguments.contains(URLQueryItem(name: "state", value: "live")) else { return }
+        if !more { waitingRounds = [] }
+        guard waitingRounds.count < 2 else { return }
+        let waiting = data["rows"].array.filter { row in
+            row["project_id"].string.opaqueID == project && row["type_retired"].bool == false &&
+                (Int(row["waiting_count"].string ?? "") ?? 0) > 0 && ["draft", "open"].contains(row["state"].string)
+        }
+        waitingRounds += waiting.prefix(2 - waitingRounds.count)
     }
 
     /// A read started before a round switch cannot restore the previous round's leases.
@@ -113,7 +128,11 @@ struct DisplayedMedia: Sendable {
     }
 
     private mutating func install(_ summary: WatchValue) {
-        if header["id"].string.opaqueID != summary["id"].string.opaqueID { self = Self() }
+        if header["id"].string.opaqueID != summary["id"].string.opaqueID {
+            let rounds = waitingRounds
+            self = Self()
+            waitingRounds = rounds
+        }
         header = summary
     }
 
@@ -125,6 +144,7 @@ struct DisplayedMedia: Sendable {
     private mutating func list(_ data: WatchValue, round: OpaqueID, query: ProjectionQuery, more: Bool) throws {
         let rows = try data.requireArray("rows").map { try Item($0) }
         guard rows.allSatisfy({ $0.round == round }) else { throw WatchIssue.denied }
+        if !more { counts = data["counts"] }
         let scope = try DesktopProjection.scope(query.path, query.arguments, "cursor")
         let index = lists.firstIndex { $0.scope == scope }
         var pages = index.map { lists.remove(at: $0) } ?? Pages(scope: scope)

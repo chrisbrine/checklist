@@ -12,6 +12,8 @@ struct StripSelection: Equatable {
     let revision: Int64
     let header: WatchValue
     let result: WatchValue
+    let counts: WatchValue
+    let nextRound: WatchValue?
 
     init(_ fields: [String: String], media: DisplayedMedia, project: String) throws {
         let (round, item) = try media.selection(fields)
@@ -20,6 +22,13 @@ struct StripSelection: Equatable {
               row.revision == revision, row.target == target.opaqueID else { throw WatchIssue.denied }
         (self.project, self.round, self.item) = (project, round, item)
         (self.target, self.revision, header, result) = (target, number, media.header, media.result)
+        counts = media.counts
+        nextRound = media.waitingRounds.first { $0["id"].string.opaqueID != round.opaqueID }
+    }
+
+    func sameRound(as other: Self) -> Bool {
+        project.opaqueID == other.project.opaqueID && round.opaqueID == other.round.opaqueID &&
+            header["state"].string == "open"
     }
 
     func matches(_ review: MediaReview) -> Bool {
@@ -51,16 +60,18 @@ final class StripPermission: @unchecked Sendable {
     var previous: StripReceipt?
     var hovering = false
     var closedRound: String?
-    private var selected: StripSelection?
+    @ObservationIgnored weak var pendingReceipt: StripCard?
+    private(set) var selected: StripSelection?
     private var generation = UUID()
     weak var page: WKWebView?
     private var reading: Task<Void, Never>?
     var present: (MediaSheet) -> Void = { _ in }
     var refreshed: () -> Void = {}
 
-    func clear(keepReceipt: Bool = false) {
+    func clear() {
         closedRound = nil
-        if !keepReceipt { previous = nil }
+        previous = nil
+        pendingReceipt = nil
         generation = UUID()
         reading?.cancel()
         card?.close()
@@ -91,10 +102,17 @@ final class StripPermission: @unchecked Sendable {
         card?.desk.follow()
     }
 
+    private func select(_ next: StripSelection, client: ChecklistClient) {
+        let sent = pendingReceipt, receipt = previous
+        clear()
+        if let sent, sent.client === client, next.sameRound(as: sent.selection) { pendingReceipt = sent }
+        if let receipt, receipt.matches(next, client) { previous = receipt }
+        selected = next
+    }
+
     func propose(_ next: StripSelection, client: ChecklistClient) {
         guard selected != next else { return }
-        clear(keepReceipt: previous?.matches(next, client) == true)
-        selected = next
+        select(next, client: client)
         guard next.header["type_retired"].bool != true, ["draft", "open"].contains(next.header["state"].string) else {
             if next.header["state"].string == "closed" { closedRound = next.round }
             notice = "This round is closed. Its decisions stay as they are."
@@ -120,6 +138,20 @@ final class StripPermission: @unchecked Sendable {
         page?.evaluateJavaScript("window.__checklistPage?.refresh()")
     }
 
+    func openNext(_ selection: StripSelection) {
+        guard card?.selection == selection else { return }
+        guard let round = selection.nextRound?["id"].string else {
+            present(.round(.successor, selection.round, nil))
+            return
+        }
+        card?.invalidate()
+        page?.callAsyncJavaScript("""
+            const place = new URLSearchParams({project, tab: "media", round})
+            history.replaceState(null, "", "#" + place)
+            window.dispatchEvent(new HashChangeEvent("hashchange"))
+            """, arguments: ["project": selection.project, "round": round], in: nil, in: .page, completionHandler: nil)
+    }
+
     func move(_ step: Int) { page?.evaluateJavaScript("window.__checklistPage?.move(\(step))") }
 }
 
@@ -136,7 +168,17 @@ private extension DesktopOriginal {
 
 enum StripText {
     static func plain(_ text: String) -> String {
-        String(text.unicodeScalars.filter { !$0.properties.isBidiControl && !$0.properties.isWhitespace || $0 == " " })
+        let clean = text.unicodeScalars.filter { !$0.properties.isBidiControl }
+        return String(String.UnicodeScalarView(clean.map { $0.properties.isWhitespace ? " " : $0 }))
+    }
+
+    static func noteIssue(_ text: String) -> String? {
+        guard MediaDecisionStep.note(text, for: "accepted") != nil else { return nil }
+        return "Shorten the decision note to 4,000 characters."
+    }
+
+    static func pick(_ number: Int, name: String) -> String {
+        "Pick \(number) “" + plain(name) + "”"
     }
 
     static func verb(_ value: String) -> String {
@@ -144,10 +186,12 @@ enum StripText {
          "excluded": "Exclude", "withdrawn": "Withdrawn"][value] ?? "Decision"
     }
 
-    static func overflow(_ text: String, width: CGFloat) -> Bool {
+    static func overflow(_ text: String, width: CGFloat, lines: Int = 4) -> Bool {
         let font = NSFont.systemFont(ofSize: 13)
-        let size = (text as NSString).boundingRect(with: CGSize(width: max(1, width - 24), height: .infinity),
+        let size = (text as NSString).boundingRect(with: CGSize(width: max(1, width - 12), height: .infinity),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
-        return size.height > 60 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 4
+        let single = ("Ag" as NSString).size(withAttributes: [.font: font])
+        return size.height > ceil(single.height) * CGFloat(lines) ||
+            text.split(separator: "\n", omittingEmptySubsequences: false).count > lines
     }
 }

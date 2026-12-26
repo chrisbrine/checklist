@@ -6,7 +6,7 @@ import Foundation
 /// A short-lived presentation of an already committed decision on the same desk.
 /// The identity is the earlier, freshly read decision, never the next selected take.
 struct StripReceipt: Equatable {
-    let id = UUID()
+    let id: OpaqueID
     let scope: InstallationScope
     let client: ChecklistClient
     let state: MediaCardState
@@ -16,7 +16,7 @@ struct StripReceipt: Equatable {
 
     func matches(_ selection: StripSelection, _ client: ChecklistClient) -> Bool {
         self.client === client && selection.project.opaqueID == review.entry.id.project.opaqueID &&
-            selection.round.opaqueID == review.roundID.opaqueID && selection.item.opaqueID != review.entry.id.id.opaqueID &&
+            selection.round.opaqueID == review.roundID.opaqueID && (selection.item.opaqueID != review.entry.id.id.opaqueID || selection.matches(review)) &&
             selection.header["state"].string == "open"
     }
 
@@ -25,22 +25,27 @@ struct StripReceipt: Equatable {
         let decision = review.item["decision"]
         let winner = review.choices.first { $0.id.opaqueID == decision["winner_id"].string.opaqueID }?.name
         return ["Recorded", name, StripText.verb(decision["disposition"].string ?? ""), winner, decision["note"].string]
-            .compactMap { $0.map(StripText.plain) }.joined(separator: " · ")
+            .compactMap { $0.map(StripText.plain) }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
 extension StripSession {
-    func recorded(_ sender: StripCard, review: MediaReview) async {
+    func recorded(_ sender: StripCard, review: MediaReview, command: OpaqueID) async {
         let end = ContinuousClock.now + .seconds(4)
         while sender.state.isReading && ContinuousClock.now < end {
             try? await Task.sleep(for: .milliseconds(10))
         }
-        guard card === sender, let current = sender.state.review, current.recorded,
-              current.targetID.opaqueID == review.targetID.opaqueID, current.basis == review.basis,
-              current.itemRevision == review.itemRevision + 1 else { return }
-        let receipt = StripReceipt(scope: sender.scope, client: sender.client, state: sender.state, review: current)
+        guard let current = await committedReview(sender, review), current.records(review),
+              pendingReceipt === sender, let selected, selected.sameRound(as: sender.selection),
+              card == nil || card?.scope == sender.scope else { return }
+        let receipt = StripReceipt(id: command, scope: sender.scope, client: sender.client, state: sender.state, review: current)
         previous = receipt
-        move(1)
+        if selected.item.opaqueID == sender.selection.item.opaqueID,
+           selected.target.opaqueID == sender.selection.target.opaqueID { move(1) }
+        expire(receipt)
+    }
+
+    private func expire(_ receipt: StripReceipt) {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
             while self?.previous == receipt {
@@ -53,9 +58,25 @@ extension StripSession {
         }
     }
 
+    // An instant page refresh may detach the sending card before its desk starts the follow-up read.
+    private func committedReview(_ sender: StripCard, _ review: MediaReview) async -> MediaReview? {
+        guard pendingReceipt === sender else { return nil }
+        if let latest = sender.state.review, latest.itemRevision > review.itemRevision { return latest }
+        let fields = ["round_id": review.roundID]
+        let client = sender.client, project = sender.selection.project
+        do {
+            guard try await client.currentProjectScope(project) == sender.scope else { return nil }
+            async let round = client.ownerQuery("media_round_header", project: project, fields: fields)
+            async let item = client.ownerQuery("media_item_get", project: project,
+                                               fields: ["round_id": review.roundID, "item_id": sender.selection.item])
+            return try await MediaReview.of(review.entry, round: round, item: item, checkListedTarget: true)
+        } catch { return nil }
+    }
+
     func withdrawPrevious(from sender: StripCard) {
         guard let receipt = previous, receipt.matches(sender.selection, sender.client), receipt.scope == sender.scope,
-              !receipt.state.isBusy, !receipt.state.decision.isUnknown else { return }
+              receipt.state.decision.result.map({ $0.id.opaqueID == receipt.id }) != false,
+              receipt.state !== sender.state, !receipt.state.isBusy, !receipt.state.decision.isUnknown else { return }
         receipt.state.isClearing = true
         Task {
             defer { receipt.state.isClearing = false }
@@ -71,6 +92,12 @@ extension StripSession {
 }
 
 extension MediaReview {
+    func records(_ original: MediaReview) -> Bool {
+        recorded && state == "open" && entry.id == original.entry.id &&
+            targetID.opaqueID == original.targetID.opaqueID && basis == original.basis &&
+            itemRevision == original.itemRevision + 1
+    }
+
     /// Show the native primary slots in the order of the Pick buttons. A reference never replaces a missing primary.
     var stripPictures: [MediaOriginal] {
         let pictures = evidence.filter { TakeKind(name: $0.name) != nil && $0.inlineText == nil }
@@ -127,5 +154,19 @@ extension StripCard {
             preview = plan
             publicationID = nil
         }
+    }
+}
+
+extension MediaReview {
+    func keptIndex(_ keep: MediaDecisionConfirmation?) -> Int? {
+        guard let keep, keep.disposition == "accepted", candidates.count > 1 else { return nil }
+        return choices.firstIndex { $0.id.opaqueID == keep.winner.opaqueID }
+    }
+
+    func keepLabel(_ choice: MediaDecisionConfirmation) -> String {
+        if let index = keptIndex(choice) {
+            return "Keep · " + StripText.pick(index + 1, name: choices[index].name)
+        }
+        return "Keep · " + StripText.verb(choice.disposition)
     }
 }

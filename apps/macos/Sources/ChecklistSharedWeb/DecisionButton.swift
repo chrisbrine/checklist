@@ -9,16 +9,33 @@ final class DecisionButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard primary, isEnabled else { super.draw(dirtyRect); return }
-        let color = isHighlighted ? NSColor.controlAccentColor.shadow(withLevel: 0.18) : NSColor.controlAccentColor
-        (color ?? .controlAccentColor).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 0.5), xRadius: 6, yRadius: 6).fill()
-        let label = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white,
+        let ink = StripInk(dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        let heading = key == "title"
+        if !heading { drawBezel(ink) }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        style.alignment = heading ? .left : .center
+        let face = NSFont.systemFont(ofSize: heading ? 14 : 13, weight: heading ? .semibold : .medium)
+        let text = NSAttributedString(string: title, attributes: [
+            .font: face, .foregroundColor: isEnabled ? (primary ? NSColor.white : ink.title) : ink.detail,
+            .paragraphStyle: style,
         ])
-        let size = label.size()
-        label.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
+        let height = ceil(text.size().height)
+        let box = NSRect(x: bounds.minX, y: floor(bounds.midY - height / 2), width: bounds.width, height: height)
+        text.draw(in: box.insetBy(dx: heading ? 0 : 7, dy: 0))
     }
+
+    private func drawBezel(_ ink: StripInk) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+        let fill = isEnabled ? (primary ? ink.fill : ink.button) : ink.inactive
+        (isHighlighted ? fill.shadow(withLevel: 0.12) ?? fill : fill).setFill()
+        path.fill()
+        if !primary || !isEnabled {
+            ink.detail.withAlphaComponent(0.28).setStroke()
+            path.stroke()
+        }
+    }
+
     weak var gate: StripGuard?
     var activate: () -> Void = {}
     override var acceptsFirstResponder: Bool { true }
@@ -100,10 +117,17 @@ struct HostButton: NSViewRepresentable {
         return button
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DecisionButton, context: Context) -> CGSize? {
+        let size = nsView.intrinsicContentSize
+        let limit = key == "title" ? proposal.width ?? size.width : min(360, proposal.width ?? 360)
+        return CGSize(width: min(size.width + 8, max(0, limit)), height: max(size.height, 24))
+    }
+
     func updateNSView(_ button: DecisionButton, context: Context) {
         if button.key != key || button.title != title || button.isEnabled != enabled { gate.reset() }
         (button.key, button.title, button.isEnabled, button.activate) = (key, title, enabled, activate)
         button.setAccessibilityLabel(title)
+        button.setAccessibilityHelp(title)
         button.isBordered = key != "title"
         if key == "title" {
             button.alignment = .left

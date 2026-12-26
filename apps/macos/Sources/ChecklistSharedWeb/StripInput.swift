@@ -16,6 +16,15 @@ struct StripInput {
     private var pending: Press?
     private var requireRelease = false
 
+    func resting(at time: TimeInterval) -> Bool {
+        guard let since else { return false }
+        return pending == nil && time >= since + 0.4
+    }
+
+    static func keyHeld(_ down: (CGKeyCode) -> Bool) -> Bool {
+        (0..<128).contains { $0 != 57 && down(CGKeyCode($0)) }
+    }
+
     mutating func reset(held: Bool) {
         since = nil
         pending = nil
@@ -56,40 +65,6 @@ struct ClickHistory {
     }
 }
 
-/// A visibility bit alone is insufficient. Use the WindowServer's front-to-back order,
-/// including windows from other processes and transient menus, in global screen coordinates.
-@MainActor enum StripVisibility {
-    private static func foreground(_ window: NSWindow) -> Bool {
-        NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace && window.isVisible &&
-            !window.isMiniaturized && window.attachedSheet == nil && window.alphaValue == 1 &&
-            window.occlusionState.contains(.visible)
-    }
-
-    static func clear(_ view: NSView) -> Bool {
-        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-              session["CGSSessionScreenIsLocked"] as? Bool != true,
-              let window = view.window, foreground(window), !view.isHiddenOrHasHiddenAncestor,
-              !view.bounds.isEmpty, view.visibleRect.contains(view.bounds),
-              let top = NSScreen.screens.first?.frame.maxY else { return false }
-        let rect = window.convertToScreen(view.convert(view.bounds, to: nil))
-        guard NSScreen.screens.contains(where: { $0.frame.contains(rect) }),
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
-        let flipped = CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
-        return uncovered(flipped, window: window.windowNumber, windows: windows)
-    }
-
-    static func uncovered(_ rect: CGRect, window: Int, windows: [[String: Any]]) -> Bool {
-        for row in windows {
-            guard let number = row[kCGWindowNumber as String] as? Int else { return false }
-            if number == window { return true }
-            guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
-            if frame.intersects(rect), (row[kCGWindowAlpha as String] as? Double) != 0 { return false }
-        }
-        return false
-    }
-}
-
 @MainActor final class StripGuard {
     private static var history = ClickHistory()
     private let visible: @MainActor (NSView) -> Bool
@@ -105,7 +80,7 @@ struct ClickHistory {
     private var keys: Set<UInt16> = []
     private var held: Bool {
         if !keys.isEmpty || NSEvent.pressedMouseButtons != 0 { return true }
-        return (0..<128).contains { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0)) }
+        return StripInput.keyHeld { CGEventSource.keyState(.combinedSessionState, key: $0) }
     }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     weak var surface: NSView?
@@ -117,7 +92,7 @@ struct ClickHistory {
         stop()
         surface = view
         let timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { _ = self?.sample() }
+            MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -132,6 +107,14 @@ struct ClickHistory {
             MainActor.assumeIsolated { self?.observe(event) }
             return event
         }
+    }
+
+    // Keep sampling below the 120 ms continuity limit. Input always samples synchronously.
+    private func tick() {
+        if now - last < 0.08, input.resting(at: now), let surface, let window = surface.window,
+           (window.firstResponder as? DecisionButton)?.key ?? "title" == "title",
+           !surface.bounds.contains(surface.convert(window.mouseLocationOutsideOfEventStream, from: nil)) { return }
+        _ = sample()
     }
 
     private func interrupted() {
@@ -162,7 +145,7 @@ struct ClickHistory {
     var receiptFocused: Bool { (surface?.window?.firstResponder as? DecisionButton)?.key == "previous" }
 
     private func observe(_ event: NSEvent) {
-        if event.type == .keyDown { keys.insert(event.keyCode) }
+        if event.type == .keyDown, event.keyCode != 57 { keys.insert(event.keyCode) }
         if event.type == .keyUp { keys.remove(event.keyCode) }
         if event.type == .flagsChanged { reset() }
         if event.type == .leftMouseDown, let window = event.window, window === surface?.window {

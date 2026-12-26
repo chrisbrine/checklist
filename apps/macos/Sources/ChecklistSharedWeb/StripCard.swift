@@ -144,7 +144,10 @@ enum StripChoice: Equatable {
         case "\u{f700}": session?.move(-1)
         case "\u{f701}": session?.move(1)
         case "c" where note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty: requireNote("changes_requested")
-        default: gate.focus(["k": "keep", "c": "changes_requested", "a": "accepted", "l": "needs_look"][key] ?? key)
+        default:
+            let control = ["k": "keep", "c": "changes_requested", "a": "accepted", "l": "needs_look"][key] ?? key
+            let keptPick = review?.keptIndex(keep).map { key == String($0 + 1) } == true
+            gate.focus(keptPick || control == keep?.disposition ? "keep" : control)
         }
     }
 
@@ -211,16 +214,18 @@ enum StripChoice: Equatable {
               MediaDecisionStep.decision(review, inspected: seen, choice: choice) == nil else { return }
         state.isSending = true
         let inspected = seen
+        session?.pendingReceipt = self
         Task {
             await desk.sendReserved(choice, review, inspected, retry: retry, in: state)
-            guard live else { return }
-            gate.neutral()
-            if case .committed = state.decision.result {
+            if live { gate.neutral() }
+            guard session?.pendingReceipt === self else { return }
+            if case .committed(let id, _) = state.decision.result {
                 if session?.advance == true, let waiting = Int(selection.header["waiting_count"].string ?? ""), waiting > 1 {
-                    await session?.recorded(self, review: review)
+                    await session?.recorded(self, review: review, command: id.opaqueID)
                 }
-                session?.refresh()
+                if session?.pendingReceipt === self { session?.refresh() }
             }
+            if session?.pendingReceipt === self { session?.pendingReceipt = nil }
         }
     }
 

@@ -28,7 +28,7 @@ struct DecisionStrip: View {
     @ViewBuilder private var closed: some View {
         if let notice = session.notice {
             HStack {
-                Text(notice).foregroundStyle(.secondary)
+                Text(notice)
                 if let round = session.closedRound {
                     Button("Create follow-up round…", action: followUp(round))
                 }
@@ -44,17 +44,20 @@ struct StripContents: View {
     @FocusState private var writing: Bool
     @State private var previewID = UUID()
     @State private var fullNote = false
-    @State private var noteWidth: CGFloat = 210
+    @State var noteWidth: CGFloat = 512
+    @State private var showExclude = false
+    @Environment(\.colorScheme) private var scheme
+    private var ink: StripInk { StripInk(dark: scheme == .dark) }
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var title: String { StripText.plain(MediaTakeLabel.text(review.metadata) ?? review.target["title"].string ?? review.targetID) }
     private var schema: WatchValue { review.round["type_revision"]["schema"] }
     private var loop: Bool { schema["layout"]["loop"].bool == true }
     private var pictures: [MediaOriginal] { review.stripPictures }
     private var inspected: Bool { review.inspection != nil && Set(review.evidence).isSubset(of: displayed.seen) }
-    private var eligible: Bool { !displayed.busy && card.state.outdated == nil && !review.hasContextAttention }
-    private var ready: Bool { inspected && eligible }
+    var eligible: Bool { !displayed.busy && card.state.outdated == nil && !review.hasContextAttention }
+    var ready: Bool { inspected && eligible }
     private var needsPlay: Bool { (!loop || reduced) && pictures.contains { TakeKind(name: $0.name) == .movie } }
-    private var overflow: Bool { StripText.overflow(card.note, width: noteWidth) }
+    private var overflow: Bool { StripText.overflow(card.note, width: noteWidth, lines: fullNote ? 9 : 4) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -72,23 +75,28 @@ struct StripContents: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HostButton(gate: card.gate, key: "title", title: title)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(status).foregroundStyle(.secondary).font(.callout)
+                    Text(status).foregroundStyle(Color(nsColor: ink.detail)).font(.callout)
                     details
                 }
                 more
             }
-            if let problem = card.state.problems.first ?? card.feedback {
-                Text(verbatim: problem).foregroundStyle(.orange).font(.callout).accessibilityAddTraits(.isStaticText)
+            if let problem = StripText.noteIssue(card.note) ?? card.state.problems.first ?? card.feedback {
+                Text(verbatim: problem).foregroundStyle(Color(nsColor: ink.warning)).font(.callout).accessibilityAddTraits(.isStaticText)
             }
             if card.state.decision.isUnknown { uncertain }
             else if review.recorded { receipt }
             else { advice; note; choices }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { noteWidth = $0 }
+        .foregroundStyle(Color(nsColor: ink.title))
         .padding(.horizontal, 16).padding(.bottom, 12)
         .background(.background)
         .background(StripSurface(gate: card.gate))
         .onChange(of: displayed, initial: true, update)
-        .onChange(of: card.state.changes) { if !card.state.isSending { card.session?.refresh() } }
+        .onChange(of: card.state.changes) {
+            // The sending strip refreshes once, after it has bound its receipt.
+            if !card.state.isSending, card.session?.pendingReceipt !== card { card.session?.refresh() }
+        }
         .onChange(of: card.editing) { writing = card.editing }
         .onChange(of: writing) { card.editing = writing; card.gate.reset() }
         .onChange(of: fullNote) { card.gate.reset() }
@@ -118,32 +126,68 @@ extension StripContents {
         if card.failed { return "Preview unavailable. Inspect the verified original in Closer look." }
         if inspected { return loop && pictures.contains(where: { TakeKind(name: $0.name) == .movie }) ? "Watched one full loop" : "Originals inspected" }
         if needsPlay && !card.play { return "Play the verified preview first." }
-        if pictures.count != review.evidence.count || pictures.count > 3 { return "Inspect each original in Closer look." }
+        if pictures.count != review.evidence.count { return "Inspect each original in Closer look." }
         return "Watching verified originals…"
     }
 
     private var details: some View {
-        Text("Target \(StripText.plain(review.targetID))  ·  Basis \(review.basis.prefix(10))…\(review.basis.suffix(6))")
-            .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        let target = "Target " + StripText.plain(review.targetID)
+        let basis = "Basis \(review.basis.prefix(10))…\(review.basis.suffix(6))"
+        return ViewThatFits(in: .horizontal) {
+            Text(verbatim: target + "  ·  " + basis).fixedSize()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: target).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: basis).lineLimit(1).truncationMode(.middle)
+            }
+        }
+            .font(.caption.monospaced()).foregroundStyle(Color(nsColor: ink.detail))
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Target \(review.targetID), basis \(review.basis)")
             .help("Target \(review.targetID)\nBasis \(review.basis)")
     }
 
     @ViewBuilder private var previews: some View {
-        ForEach(Array(pictures.prefix(3)), id: \.self) { file in
-            VerifiedThumbnail(file: file, client: card.client, rate: MediaTakeLabel.rate(review.metadata, schema),
-                              play: !needsPlay || card.play) { ok in
-                if ok { card.seen.insert(file) } else { card.failed = true }
-            }
-            .id(card.play).id(previewID).frame(width: 64, height: 64).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+        if !pictures.isEmpty {
+            let columns = StripGrid.columns(width: noteWidth)
+            let size: CGFloat = noteWidth < 620 && pictures.count > 2 ? 50 : 64
+            VStack(spacing: 5) {
+                ForEach(StripGrid.rows(pictures, columns: columns), id: \.self) { row in
+                    previewRow(row, size: size)
+                }
+            }.fixedSize()
         }
         if needsPlay && !card.play {
             HostButton(gate: card.gate, key: "play", title: "Play") { card.play = true }.fixedSize()
         }
     }
 
+    private func previewRow(_ row: [MediaOriginal], size: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            ForEach(row, id: \.self) { file in
+                thumbnail(file).frame(width: size, height: size)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+            }
+        }
+    }
+
+    private func thumbnail(_ file: MediaOriginal) -> some View {
+        VerifiedThumbnail(file: file, client: card.client, rate: MediaTakeLabel.rate(review.metadata, schema),
+                          play: !needsPlay || card.play) { ok in
+            if ok { card.seen.insert(file) } else { card.failed = true }
+        }.id(card.play).id(previewID)
+    }
+
+    private func revealExclude() {
+        showExclude = true
+        card.invalidate()
+        if card.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { card.requireNote("excluded") }
+    }
+
     private var more: some View {
         Menu("More decisions", systemImage: "ellipsis.circle") {
+            if review.state == "open", !review.recorded, review.dispositions.contains("excluded") {
+                Button("Exclude…", action: revealExclude)
+            }
             Button("Closer look…") { card.inspecting = true }
             if let session = card.session {
                 @Bindable var settings = session
@@ -168,9 +212,11 @@ extension StripContents {
 
     @ViewBuilder private var suggestions: some View {
         if card.advice.count > 1 {
-            Button { card.cycle(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous suggestion")
-            Text("Suggestion \(card.index + 1) of \(card.advice.count)").fontWeight(.medium)
-            Button { card.cycle(1) } label: { Image(systemName: "chevron.right") }.accessibilityLabel("Next suggestion")
+            HStack(spacing: 6) {
+                Button { card.cycle(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous suggestion")
+                Text("Suggestion \(card.index + 1) of \(card.advice.count)").fontWeight(.medium)
+                Button { card.cycle(1) } label: { Image(systemName: "chevron.right") }.accessibilityLabel("Next suggestion")
+            }
         }
     }
 
@@ -179,7 +225,7 @@ extension StripContents {
             WatchFlowLayout {
                 suggestions
                 Label(StripText.plain(shown.reason), systemImage: "text.bubble")
-                    .foregroundStyle(Color(nsColor: .systemPurple)).frame(maxWidth: max(200, noteWidth - 40), alignment: .leading)
+                    .foregroundStyle(Color(nsColor: ink.suggestion)).frame(maxWidth: max(200, noteWidth - 40), alignment: .leading)
                     .help("Suggestion " + StripText.plain(shown.id))
                 if shown.isFlag {
                     let count = card.advice.filter(\.isFlag).count
@@ -191,18 +237,18 @@ extension StripContents {
 
     private var note: some View {
         VStack(alignment: .leading, spacing: 4) {
-            TextField("Decision note", text: .init(get: { card.note }, set: card.type), axis: .vertical)
+            TextField("", text: .init(get: { card.note }, set: card.type),
+                      prompt: Text("Decision note").foregroundColor(Color(nsColor: ink.detail)), axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(1...(fullNote ? 9 : 4)).focused($writing)
                 .accessibilityLabel("Decision note for \(title)")
-                .foregroundStyle(displayed.own ? Color.primary : .secondary)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { noteWidth = $0 }
+                .foregroundStyle(Color(nsColor: displayed.own ? ink.title : ink.detail))
             if overflow {
                 Button("More note text") { fullNote.toggle(); writing = true }
-                    .buttonStyle(.link).accessibilityHint("Expand and scroll through the entire decision note.")
+                    .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).accessibilityHint("Expand and scroll through the entire decision note.")
             }
             if writing {
                 Button("Focus waiting choice") { writing = false; card.gate.focus(card.waiting) }
-                    .keyboardShortcut(.return, modifiers: .command).buttonStyle(.link)
+                    .keyboardShortcut(.return, modifiers: .command).buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
             }
         }
     }
@@ -225,20 +271,30 @@ extension StripContents {
     private var openChoices: some View {
         WatchFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
             if let keep = card.keep {
-                let name = review.choices.first { $0.id.opaqueID == keep.winner.opaqueID }?.name
-                let verb = keep.disposition == "accepted" && review.candidates.count > 1 ? name.map(StripText.plain) ?? "Accept" : StripText.verb(keep.disposition)
-                decision("keep", "Keep · " + verb, keep)
+                decision("keep", review.keepLabel(keep), keep)
             }
             if review.candidates.count > 1 && review.dispositions.contains("accepted") {
-                ForEach(Array(review.choices.enumerated()), id: \.offset) { i, choice in
-                    decision(String(i + 1), "Pick \(i + 1) · " + StripText.plain(choice.name), card.own("accepted", winner: choice.id))
-                }
+                picks
             }
-            ForEach(review.dispositions, id: \.self) { verb in
-                if verb != "accepted" || review.candidates.count <= 1 {
-                    decision(verb, StripText.verb(verb), card.own(verb))
-                }
+            ForEach(availableVerbs, id: \.self) { verb in
+                decision(verb, StripText.verb(verb), card.own(verb))
             }
+        }
+    }
+
+    private var picks: some View {
+        ForEach(Array(review.choices.enumerated()), id: \.offset) { i, choice in
+            if i != review.keptIndex(card.keep) {
+                decision(String(i + 1), StripText.pick(i + 1, name: choice.name), card.own("accepted", winner: choice.id))
+            }
+        }
+    }
+
+    private var availableVerbs: [String] {
+        review.dispositions.filter { verb in
+            if verb == "excluded" && !showExclude { return false }
+            if verb == "accepted" && review.candidates.count > 1 { return false }
+            return card.keep?.disposition != verb
         }
     }
 
@@ -250,66 +306,16 @@ extension StripContents {
         }.fixedSize()
     }
 
-    private func button(_ key: String, _ label: String, _ action: StripChoice, enabled: Bool, primary: Bool = false) -> some View {
-        HostButton(gate: card.gate, key: key, title: label, primary: primary, enabled: enabled) {
-            card.press(action, displayed: displayed)
-        }.fixedSize()
+}
+
+enum StripGrid {
+    static func columns(width: CGFloat) -> Int {
+        if width < 440 { return 2 }
+        if width < 840 { return 4 }
+        return 8
     }
 
-    private var uncertain: some View {
-        VStack(alignment: .leading) {
-            Text("It is not certain that this decision arrived.")
-            if case .unknown(let sent) = displayed.decision, let choice = sent.choice {
-                let name = review.choices.first { $0.id.opaqueID == choice.winner.opaqueID }?.name
-                Text(verbatim: [StripText.verb(choice.disposition), name.map(StripText.plain)].compactMap { $0 }.joined(separator: " · "))
-                if !choice.note.isEmpty { receiptNote(choice.note) }
-            }
-            HStack {
-                button("check", "Check receipt", .check, enabled: eligible)
-                button("retry", "Retry original", .retry, enabled: ready)
-            }
-        }
-    }
-
-    @ViewBuilder private func finish(_ unsent: Int, _ unlinked: Int) -> some View {
-        Text("All decided").font(.headline)
-        if unsent > 0 { Text("\(unsent) unsent. A closed round cannot send its result.") }
-        if unlinked > 0 { Text("\(unlinked) without a linked ticket will reach nobody.") }
-        WatchFlowLayout {
-            if unsent > 0 { button("send", "Send result to ticket…", .send, enabled: eligible, primary: true) }
-            button("close", "Close round…", .close, enabled: eligible)
-        }
-    }
-
-    @ViewBuilder private func receiptNote(_ text: String) -> some View {
-        if StripText.overflow(text, width: noteWidth) {
-            Text("More note text").font(.callout)
-            ScrollView { Text(verbatim: text).textSelection(.enabled) }.frame(height: 66)
-        } else { Text(verbatim: text).textSelection(.enabled) }
-    }
-
-    private func outcome(_ decision: WatchValue) -> String {
-        let winner = review.choices.first { $0.id.opaqueID == decision["winner_id"].string.opaqueID }
-        let name = review.candidates.count > 1 ? winner.map { " · " + StripText.plain($0.name) } : nil
-        return StripText.verb(decision["disposition"].string ?? "") + (name ?? "")
-    }
-
-    private var receipt: some View {
-        let decision = review.item["decision"]
-        let result = card.selection.result
-        let unsent = Int(result["unsent"].string ?? "") ?? 0
-        let unlinked = Int(result["without_ticket"].string ?? "") ?? 0
-        return VStack(alignment: .leading, spacing: 6) {
-            WatchFlowLayout {
-                Label("Recorded · " + outcome(decision), systemImage: "checkmark.circle.fill")
-                    .padding(.horizontal, 10).padding(.vertical, 5).background(.green.opacity(0.12), in: Capsule())
-                button("withdraw", "Withdraw", .withdraw, enabled: eligible)
-                if displayed.decision.isReceipt { button("ack", "Done", .acknowledge, enabled: eligible) }
-            }
-            if let text = decision["note"].string { receiptNote(text) }
-            if card.selection.header["waiting_count"].string == "0" {
-                finish(unsent, unlinked)
-            }
-        }
+    static func rows<T>(_ items: [T], columns: Int) -> [[T]] {
+        stride(from: 0, to: items.count, by: columns).map { Array(items.dropFirst($0).prefix(columns)) }
     }
 }
