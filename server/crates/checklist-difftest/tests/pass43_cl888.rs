@@ -29,6 +29,8 @@ mod oracle;
 mod oracle_observe;
 #[path = "pass43_cl888/resilience.rs"]
 mod resilience;
+#[path = "pass43_cl888/resilience_rework.rs"]
+mod resilience_rework;
 
 #[tokio::test]
 async fn multi_ticket_sweep_matches_single_statement_oracle_across_all_21_reference_kinds() {
@@ -58,6 +60,26 @@ async fn lock_timeout_55p03_reuses_finished_scan_and_passes_after_bounded_retrie
 #[tokio::test]
 async fn claim_conflict_blocked_tickets_scan_zero_commands_and_record_keep_pass() {
     resilience::claim_conflict_blocked_tickets_scan_zero_commands().await;
+}
+
+#[tokio::test]
+async fn narrow_overflow_timeout_settles_ticket_and_preserves_wave_scan() {
+    resilience_rework::narrow_overflow_timeout_settles_ticket_and_preserves_wave_scan().await;
+}
+
+#[tokio::test]
+async fn leading_blocked_and_done_evidence_tickets_are_not_starved() {
+    resilience_rework::leading_blocked_and_done_evidence_tickets_are_not_starved().await;
+}
+
+#[tokio::test]
+async fn step_unit_lock_timeout_55p03_passes_after_bounded_retries() {
+    resilience_rework::step_unit_lock_timeout_55p03_passes_after_bounded_retries().await;
+}
+
+#[tokio::test]
+async fn prescan_shared_previews_errors_settle_and_advance() {
+    resilience_rework::prescan_shared_previews_errors_settle_and_advance().await;
 }
 
 #[tokio::test]

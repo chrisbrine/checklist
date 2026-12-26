@@ -164,7 +164,7 @@ impl PurgeReceiptScan {
     /// repeated zero-progress failures at the minimum unit size exhaust retries.
     pub fn note_timeout(&mut self, made_progress: bool) -> bool {
         if !self.bodies.is_empty() && self.body_bytes > MIN_BODY_BYTES {
-            self.body_bytes = (self.body_bytes / 4).max(MIN_BODY_BYTES);
+            self.body_bytes = next_body_bytes(&self.bodies, self.body_bytes);
             self.consecutive_min_failures = 0;
             return false;
         }
@@ -275,6 +275,14 @@ impl PurgeReceiptScan {
         } else {
             self.insert_key_matches(&key, protected, &hit.matched_keys);
         }
+    }
+}
+
+fn next_body_bytes(bodies: &VecDeque<Body>, current: i64) -> i64 {
+    if batch_count(bodies, current) <= 1 {
+        MIN_BODY_BYTES
+    } else {
+        (current / 4).max(MIN_BODY_BYTES)
     }
 }
 

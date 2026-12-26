@@ -1,0 +1,323 @@
+//! Pass 43 rework regression tests for CL-888 review findings f-1, f-2, f-3.
+
+use super::fixture::{
+    AGED_HOURS, CommandSeed, cancel_waiting_query, init_purge_fixture, insert_command, read_sweep,
+    seed_note, seed_sweep_at_project, seed_ticket_at,
+};
+use super::identity_fixture::{Fixture, OWNER_PRINCIPAL, PROJECT};
+use checklist_domain::retention_records::ClosedPolicy;
+use checklist_store_retention::retention_records::save_closed_policy;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+async fn ticket_purged(pool: &PgPool, id: &str) -> bool {
+    sqlx::query_scalar("SELECT purged FROM checklist.tickets WHERE project_id=$1 AND id=$2")
+        .bind(PROJECT)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// f-1: A `57014` timeout inside `narrow_shared_overflow` must settle and pass
+/// the overflowing ticket, keep the shared wave scan, finish the sibling in the
+/// same turn, and persist `save_sweep`.
+pub(crate) async fn narrow_overflow_timeout_settles_ticket_and_preserves_wave_scan() {
+    let f = init_purge_fixture().await;
+    seed_overflow_wave(&f.pool).await;
+
+    let err = run_canceled_table_lock(
+        &f,
+        "LOCK TABLE checklist.triage_memberships IN ACCESS EXCLUSIVE MODE",
+        "%triage_memberships%",
+    )
+    .await;
+    assert_eq!(
+        (
+            err.code(),
+            err.sqlstate(),
+            ticket_purged(&f.pool, "t-ovf-a").await,
+            ticket_purged(&f.pool, "t-ovf-b").await,
+            read_sweep(&f.pool).await["ticket"].clone(),
+        ),
+        (
+            "STORE_UNAVAILABLE",
+            Some("57014"),
+            false,
+            true,
+            json!("t-ovf-b"),
+        )
+    );
+}
+
+async fn seed_overflow_wave(pool: &PgPool) {
+    seed_ticket_at(pool, PROJECT, "t-ovf-a", "CL-8821", "st-done", AGED_HOURS).await;
+    seed_ticket_at(pool, PROJECT, "t-ovf-b", "CL-8822", "st-done", AGED_HOURS).await;
+    seed_note(
+        pool,
+        PROJECT,
+        "n-ovf-shared",
+        "t-ovf-a",
+        "shared",
+        AGED_HOURS,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO checklist.commands(principal,command_id,project_id,method,digest,legacy_digest,
+             state,result,receipt_kind,semantic_committed)
+         SELECT $1, format('ovf-%05s', n), $2, 'task_get', sha256('o'::bytea), 'o', 'succeeded',
+                jsonb_build_object('note', 'n-ovf-shared', 'i', n), 'command', true
+         FROM generate_series(1, 20002) n",
+    )
+    .bind(OWNER_PRINCIPAL)
+    .bind(PROJECT)
+    .execute(pool)
+    .await
+    .unwrap();
+    seed_sweep_at_project(pool, PROJECT).await;
+}
+
+/// f-2: Leading `done_evidence` and `CLAIM_CONFLICT`-blocked tickets ahead of
+/// `batch.ready[0]` must execute and settle BEFORE `prepare_scan` so persistent
+/// `57014` on `batch.ready[0]` cannot jump `next.ticket` past them and starve them.
+pub(crate) async fn leading_blocked_and_done_evidence_tickets_are_not_starved() {
+    let f = init_purge_fixture().await;
+    seed_prefix_starvation_fixture(&f.pool).await;
+
+    for attempt in 1..=6 {
+        cancel_commands_page(&f, attempt, "t-f2-2-ready").await;
+    }
+    assert_prefix_settled_before_ready(&f.pool).await;
+    f.store.retention_scan_turn().await.unwrap();
+    assert_eq!(
+        (
+            ticket_purged(&f.pool, "t-f2-2-ready").await,
+            ticket_purged(&f.pool, "t-f2-3-ok").await,
+        ),
+        (false, true)
+    );
+}
+
+async fn seed_prefix_starvation_fixture(pool: &PgPool) {
+    enable_done_evidence_policy(pool).await;
+    seed_ticket_at(pool, PROJECT, "t-f2-0-ev", "CL-8823", "st-done", 1).await;
+    seed_ticket_at(
+        pool,
+        PROJECT,
+        "t-f2-1-blk",
+        "CL-8824",
+        "st-done",
+        AGED_HOURS,
+    )
+    .await;
+    seed_note(pool, PROJECT, "n-f2-blk", "t-f2-1-blk", "m", AGED_HOURS).await;
+    sqlx::query(
+        "INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,
+             recipient_generation,state,external_outcome,created_at)
+         VALUES ($1,'del-f2-unk',1,'n-f2-blk','sess-f2',1,'queued','unknown',
+                 clock_timestamp()-interval '240 hours')",
+    )
+    .bind(PROJECT)
+    .execute(pool)
+    .await
+    .unwrap();
+    seed_two_ready_tickets(pool, "t-f2-2-ready", "t-f2-3-ok").await;
+}
+
+async fn enable_done_evidence_policy(pool: &PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    save_closed_policy(
+        &mut tx,
+        PROJECT,
+        ClosedPolicy {
+            closed_days: 3,
+            closed_purge_enabled: true,
+            done_evidence_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn cancel_commands_page(f: &Fixture, attempt: usize, ready_id: &str) {
+    let err = run_canceled_table_lock(
+        f,
+        "LOCK TABLE checklist.commands IN ACCESS EXCLUSIVE MODE",
+        "%One bounded primary-key page%",
+    )
+    .await;
+    let cursor = read_sweep(&f.pool).await["ticket"].clone();
+    let expected = if attempt < 6 { "t-f2-1-blk" } else { ready_id };
+    assert_eq!((err.sqlstate(), cursor), (Some("57014"), json!(expected)));
+}
+
+async fn run_canceled_table_lock(
+    f: &Fixture,
+    lock_sql: &'static str,
+    pattern: &str,
+) -> checklist_store_core::Error {
+    let mut tx = f.pool.begin().await.unwrap();
+    sqlx::query(lock_sql).execute(&mut *tx).await.unwrap();
+    let (res, ()) = tokio::join!(
+        f.store.retention_scan_turn(),
+        cancel_waiting_query(&f.pool, tx, pattern),
+    );
+    res.expect_err("canceled scan turn must fail with 57014")
+}
+
+async fn assert_prefix_settled_before_ready(pool: &PgPool) {
+    let ev_done: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.storage_jobs
+          WHERE project_id=$1 AND task_id='t-f2-0-ev'
+            AND kind='ticket_object_delete' AND cause='done_evidence')",
+    )
+    .bind(PROJECT)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let blk_reason: Option<String> = sqlx::query_scalar(
+        "SELECT i.descriptor->>'reason'
+         FROM checklist.storage_jobs j
+         JOIN checklist.storage_job_items i ON i.job_id=j.id
+         WHERE j.project_id=$1 AND j.task_id='t-f2-1-blk' AND j.kind='ticket_cleanup_pass'
+         ORDER BY j.storage_order DESC LIMIT 1",
+    )
+    .bind(PROJECT)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (ev_done, blk_reason.as_deref()),
+        (true, Some("CLAIM_CONFLICT"))
+    );
+}
+
+/// f-3(a): Persistent `55P03` lock timeout inside `step_unit` must count against
+/// `lock_streak`, hold cursor twice, and pass the stuck ticket on the 3rd turn.
+pub(crate) async fn step_unit_lock_timeout_55p03_passes_after_bounded_retries() {
+    let f = init_purge_fixture().await;
+    seed_two_ready_tickets(&f.pool, "t-f3a-1", "t-f3a-2").await;
+
+    let mut blocker = f.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE checklist.commands IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    assert_three_lock_turns(&f, "t-f3a-1").await;
+    blocker.rollback().await.unwrap();
+
+    f.store.retention_scan_turn().await.unwrap();
+    assert_eq!(
+        (
+            ticket_purged(&f.pool, "t-f3a-1").await,
+            ticket_purged(&f.pool, "t-f3a-2").await,
+        ),
+        (false, true)
+    );
+}
+
+/// f-3(b): `57014` and `55P03` inside `prescan_shared_previews` (`build_scan`,
+/// querying `epic_unproven_sources`) AND inside `precheck_purge_batch`
+/// (`cleanup_previews`) must settle `first`, persist `save_sweep`, and advance
+/// past the stuck ticket.
+pub(crate) async fn prescan_shared_previews_errors_settle_and_advance() {
+    verify_57014_passes_ticket(
+        "LOCK TABLE checklist.epic_unproven_sources IN ACCESS EXCLUSIVE MODE",
+        "%epic_unproven_sources%",
+        "t-f3b-1",
+        "t-f3b-2",
+    )
+    .await;
+    verify_57014_passes_ticket(
+        "LOCK TABLE checklist.cleanup_previews IN ACCESS EXCLUSIVE MODE",
+        "%cleanup_previews%",
+        "t-f3b-p1",
+        "t-f3b-p2",
+    )
+    .await;
+    verify_previews_55p03_passes_after_three_turns().await;
+}
+
+async fn verify_57014_passes_ticket(
+    lock_sql: &'static str,
+    pattern: &str,
+    first: &str,
+    second: &str,
+) {
+    let f = init_purge_fixture().await;
+    seed_two_ready_tickets(&f.pool, first, second).await;
+
+    let err = run_canceled_table_lock(&f, lock_sql, pattern).await;
+    assert_eq!(
+        (err.sqlstate(), read_sweep(&f.pool).await["ticket"].clone()),
+        (Some("57014"), json!(first))
+    );
+
+    f.store.retention_scan_turn().await.unwrap();
+    assert_eq!(
+        (
+            ticket_purged(&f.pool, first).await,
+            ticket_purged(&f.pool, second).await,
+        ),
+        (false, true)
+    );
+}
+
+async fn verify_previews_55p03_passes_after_three_turns() {
+    let f = init_purge_fixture().await;
+    seed_two_ready_tickets(&f.pool, "t-f3b-l1", "t-f3b-l2").await;
+
+    let mut blocker = f.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE checklist.epic_unproven_sources IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    assert_three_lock_turns(&f, "t-f3b-l1").await;
+    blocker.rollback().await.unwrap();
+
+    f.store.retention_scan_turn().await.unwrap();
+    assert_eq!(
+        (
+            ticket_purged(&f.pool, "t-f3b-l1").await,
+            ticket_purged(&f.pool, "t-f3b-l2").await,
+        ),
+        (false, true)
+    );
+}
+
+async fn seed_two_ready_tickets(pool: &PgPool, t1: &str, t2: &str) {
+    seed_ticket_at(pool, PROJECT, t1, "CL-8831", "st-done", AGED_HOURS).await;
+    seed_ticket_at(pool, PROJECT, t2, "CL-8832", "st-done", AGED_HOURS).await;
+    insert_command(
+        pool,
+        CommandSeed {
+            id: "cmd-f3-seed",
+            project: Some(PROJECT),
+            method: "task_get",
+            receipt_kind: "command",
+            state: "succeeded",
+            result: Some(json!({"unrelated": true})),
+            payload: None,
+            protected: false,
+            digest: "d-f3",
+        },
+    )
+    .await;
+    seed_sweep_at_project(pool, PROJECT).await;
+}
+
+async fn assert_three_lock_turns(f: &Fixture, first_id: &str) {
+    for attempt in 1..=3 {
+        let err = f.store.retention_scan_turn().await.unwrap_err();
+        let want = if attempt < 3 {
+            Value::Null
+        } else {
+            json!(first_id)
+        };
+        assert_eq!(
+            (err.sqlstate(), read_sweep(&f.pool).await["ticket"].clone()),
+            (Some("55P03"), want)
+        );
+    }
+}

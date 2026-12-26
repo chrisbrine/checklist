@@ -10,18 +10,15 @@ pub use state::RetentionSweep;
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_operations::maintenance::Sweep;
 use checklist_store_records_service::retention_records::{
-    PURGE_LIMIT, PurgeReceiptScan, ReadyPurgeTicket, TicketTarget, due_tickets,
-    precheck_purge_batch, prescan_shared_previews, purge_lookahead_tickets,
+    ReadyPurgeTicket, due_tickets, precheck_purge_batch,
 };
-use drive::{run_no_scan, run_with_scan};
+use checklist_store_retention::retention_records::DueTicket;
+use drive::{build_scan, run_no_scan, run_no_scan_prefix, run_with_scan, settle_scan_error};
 use state::{ActiveProjectScan, ScanStep, catch_up_scan, take_placeholder};
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-const LOOKAHEAD_SECS: i64 = 24 * 3600;
-const LOOKAHEAD_FETCH: i64 = 256;
-const BATCH_MAX_TICKETS: usize = 128;
 const BATCH_MAX_KEYS: usize = 8_000;
 const TURN_SLICE: Duration = Duration::from_secs(4);
 
@@ -48,23 +45,57 @@ pub(super) async fn scan_due_tickets(
     if turn_due.is_empty() {
         return Ok(None);
     }
-    let purge_ids: Vec<String> = turn_due
+    let Some(first_purge_idx) = turn_due.iter().position(|t| !t.done_evidence) else {
+        return run_no_scan(&ctx, next, &turn_due, &HashSet::new()).await;
+    };
+    let leading_err =
+        match run_no_scan_prefix(&ctx, next, &turn_due[..first_purge_idx], &HashSet::new()).await {
+            ControlFlow::Break(error) => return Ok(Some(error)),
+            ControlFlow::Continue(error) => error,
+        };
+    scan_purge_tail(&ctx, next, &turn_due[first_purge_idx..], leading_err).await
+}
+
+async fn scan_purge_tail(
+    ctx: &Turn<'_>,
+    next: &mut Sweep,
+    tail: &[DueTicket],
+    leading_err: Option<Error>,
+) -> Result<Option<Error>, Error> {
+    let purge_ids: Vec<String> = tail
         .iter()
         .filter(|t| !t.done_evidence)
         .map(|t| t.id.clone())
         .collect();
-    if purge_ids.is_empty() {
-        return run_no_scan(&ctx, next, &turn_due, &HashSet::new()).await;
-    }
-    let batch = precheck_purge_batch(primary, project, &purge_ids, 4, BATCH_MAX_KEYS).await?;
+    let batch =
+        match precheck_purge_batch(ctx.primary, ctx.project, &purge_ids, 4, BATCH_MAX_KEYS).await {
+            Ok(batch) => batch,
+            Err(error) => {
+                let err = settle_scan_error(ctx, next, &tail[0].id, None, error).await;
+                return Ok(Some(err));
+            }
+        };
     if batch.ready.is_empty() {
-        return run_no_scan(&ctx, next, &turn_due, &batch.blocked).await;
+        let err = run_no_scan(ctx, next, tail, &batch.blocked).await?;
+        return Ok(err.or(leading_err));
     }
-    let Some(prepared) = prepare_scan(&ctx, next, &batch.ready).await? else {
-        return Ok(None);
+    let first_idx = tail
+        .iter()
+        .position(|t| t.id == batch.ready[0].task_id)
+        .unwrap_or(0);
+    let prefix_err = match run_no_scan_prefix(ctx, next, &tail[..first_idx], &batch.blocked).await {
+        ControlFlow::Break(error) => return Ok(Some(error)),
+        ControlFlow::Continue(error) => error.or(leading_err),
+    };
+    let rest = &tail[first_idx..];
+    let Some(prepared) = prepare_scan(ctx, next, &batch.ready).await else {
+        return Ok(prefix_err);
     };
     match prepared {
-        Ok(active) => run_with_scan(&ctx, next, &turn_due, &batch, active).await,
+        Ok(active) => {
+            let err = run_with_scan(ctx, next, rest, &batch, active).await?;
+            Ok(err.or(prefix_err))
+        }
         Err(error) => Ok(Some(error)),
     }
 }
@@ -73,19 +104,31 @@ async fn prepare_scan(
     ctx: &Turn<'_>,
     next: &mut Sweep,
     turn_ready: &[ReadyPurgeTicket],
-) -> Result<Option<Result<ActiveProjectScan, Error>>, Error> {
+) -> PrepOutcome {
     let first = &turn_ready[0];
     let mut active = match ctx.sweep.take_matching(ctx.project, first).await {
         Some(existing) => existing,
-        None => build_scan(ctx, turn_ready).await?,
+        None => match build_scan(ctx, turn_ready, BATCH_MAX_KEYS).await {
+            Ok(scan) => scan,
+            Err(error) => {
+                return Some(Err(settle_scan_error(
+                    ctx,
+                    next,
+                    &first.task_id,
+                    None,
+                    error,
+                )
+                .await));
+            }
+        },
     };
     for rebuild in 0..2 {
-        match prepare_scan_pass(ctx, next, turn_ready, active, rebuild).await? {
-            ControlFlow::Break(done) => return Ok(done),
+        match prepare_scan_pass(ctx, next, turn_ready, active, rebuild).await {
+            ControlFlow::Break(done) => return done,
             ControlFlow::Continue(rebuilt) => active = rebuilt,
         }
     }
-    Ok(None)
+    None
 }
 
 type PrepOutcome = Option<Result<ActiveProjectScan, Error>>;
@@ -96,91 +139,44 @@ async fn prepare_scan_pass(
     turn_ready: &[ReadyPurgeTicket],
     mut active: ActiveProjectScan,
     rebuild: usize,
-) -> Result<ControlFlow<PrepOutcome, ActiveProjectScan>, Error> {
-    match advance_scan(ctx, next, &turn_ready[0], &mut active).await? {
+) -> ControlFlow<PrepOutcome, ActiveProjectScan> {
+    let first = &turn_ready[0];
+    match advance_scan(ctx, next, first, &mut active).await {
         ScanStep::Ready => {}
         ScanStep::Yielded => {
             ctx.sweep.store_scan(active).await;
-            return Ok(ControlFlow::Break(None));
+            return ControlFlow::Break(None);
         }
-        ScanStep::Failed(error) => return Ok(ControlFlow::Break(Some(Err(error)))),
+        ScanStep::Failed(error) => return ControlFlow::Break(Some(Err(error))),
     }
     if !active.needs_catch_up {
-        return Ok(ControlFlow::Break(Some(Ok(active))));
+        return ControlFlow::Break(Some(Ok(active)));
     }
     match catch_up_scan(ctx.primary, &mut active).await {
         Ok(true) => {
             active.needs_catch_up = false;
-            Ok(ControlFlow::Break(Some(Ok(active))))
+            ControlFlow::Break(Some(Ok(active)))
         }
-        Ok(false) if rebuild == 0 => Ok(ControlFlow::Continue(build_scan(ctx, turn_ready).await?)),
+        Ok(false) if rebuild == 0 => match build_scan(ctx, turn_ready, BATCH_MAX_KEYS).await {
+            Ok(scan) => ControlFlow::Continue(scan),
+            Err(error) => ControlFlow::Break(Some(Err(settle_scan_error(
+                ctx,
+                next,
+                &first.task_id,
+                None,
+                error,
+            )
+            .await))),
+        },
         Ok(false) => {
             next.tickets_complete = false;
-            Ok(ControlFlow::Break(None))
+            ControlFlow::Break(None)
         }
         Err(error) => {
-            next.tickets_complete = false;
-            Ok(ControlFlow::Break(Some(Err(error))))
+            let err = settle_scan_error(ctx, next, &first.task_id, Some(&mut active), error).await;
+            ControlFlow::Break(Some(Err(err)))
         }
     }
-}
-
-async fn build_scan(
-    ctx: &Turn<'_>,
-    turn_ready: &[ReadyPurgeTicket],
-) -> Result<ActiveProjectScan, Error> {
-    let lookahead =
-        purge_lookahead_tickets(ctx.primary, ctx.project, LOOKAHEAD_SECS, LOOKAHEAD_FETCH).await?;
-    let existing: HashSet<&str> = turn_ready.iter().map(|t| t.task_id.as_str()).collect();
-    let extra_ids: Vec<String> = lookahead
-        .into_iter()
-        .filter(|id| !existing.contains(id.as_str()))
-        .collect();
-    let mut targets = Vec::with_capacity(turn_ready.len() + extra_ids.len());
-    let mut preview_targets = HashSet::new();
-    let mut total_keys = 0_usize;
-    for t in turn_ready {
-        total_keys = total_keys.saturating_add(t.keys.len());
-        preview_targets.extend(t.preview_targets.iter().cloned());
-        targets.push(TicketTarget {
-            task_id: t.task_id.clone(),
-            keys: t.keys.clone(),
-        });
-    }
-    let room = (
-        BATCH_MAX_TICKETS.saturating_sub(targets.len()),
-        BATCH_MAX_KEYS.saturating_sub(total_keys),
-    );
-    append_lookahead_targets(ctx, &extra_ids, &mut targets, &mut preview_targets, room).await?;
-    let previews = prescan_shared_previews(ctx.primary, preview_targets).await?;
-    Ok(ActiveProjectScan {
-        project: ctx.project.to_owned(),
-        receipts: PurgeReceiptScan::new(ctx.project.to_owned(), targets, PURGE_LIMIT),
-        previews,
-        needs_catch_up: false,
-    })
-}
-
-async fn append_lookahead_targets(
-    ctx: &Turn<'_>,
-    extra_ids: &[String],
-    targets: &mut Vec<TicketTarget>,
-    preview_targets: &mut HashSet<String>,
-    (room_tickets, room_keys): (usize, usize),
-) -> Result<(), Error> {
-    if extra_ids.is_empty() || room_tickets == 0 || room_keys == 0 {
-        return Ok(());
-    }
-    let extra =
-        precheck_purge_batch(ctx.primary, ctx.project, extra_ids, room_tickets, room_keys).await?;
-    for t in extra.ready {
-        preview_targets.extend(t.preview_targets);
-        targets.push(TicketTarget {
-            task_id: t.task_id,
-            keys: t.keys,
-        });
-    }
-    Ok(())
 }
 
 async fn advance_scan(
@@ -188,9 +184,9 @@ async fn advance_scan(
     next: &mut Sweep,
     first: &ReadyPurgeTicket,
     active: &mut ActiveProjectScan,
-) -> Result<ScanStep, Error> {
+) -> ScanStep {
     if active.receipts.finished() {
-        return Ok(ScanStep::Ready);
+        return ScanStep::Ready;
     }
     let started_earlier = active.needs_catch_up;
     let slice_start = Instant::now();
@@ -203,12 +199,12 @@ async fn advance_scan(
             active,
             (started_earlier, slice_start, &mut units_done),
         )
-        .await?
+        .await
         {
-            return Ok(step);
+            return step;
         }
     }
-    Ok(ScanStep::Ready)
+    ScanStep::Ready
 }
 
 async fn advance_scan_unit(
@@ -217,28 +213,35 @@ async fn advance_scan_unit(
     first: &ReadyPurgeTicket,
     active: &mut ActiveProjectScan,
     (started_earlier, slice_start, units_done): (bool, Instant, &mut usize),
-) -> Result<Option<ScanStep>, Error> {
-    let (mut snap, _) = ctx.primary.begin(Lane::Snapshot).await?;
-    let done = match active.receipts.step_unit(&mut snap).await {
+) -> Option<ScanStep> {
+    let done = match run_one_scan_unit(ctx.primary, active).await {
         Ok(done) => done,
         Err(error) => {
-            drop(snap);
-            let step = handle_step_error(ctx, next, first, active, *units_done > 0, error).await?;
-            return Ok(Some(step));
+            let progress = (*units_done > 0, started_earlier);
+            return Some(handle_step_error(ctx, next, first, active, progress, error).await);
         }
     };
-    snap.commit().await?;
     *units_done += 1;
     if done {
         active.needs_catch_up = started_earlier;
-        return Ok(Some(ScanStep::Ready));
+        return Some(ScanStep::Ready);
     }
     if slice_start.elapsed() >= TURN_SLICE {
         active.needs_catch_up = true;
         next.tickets_complete = false;
-        return Ok(Some(ScanStep::Yielded));
+        return Some(ScanStep::Yielded);
     }
-    Ok(None)
+    None
+}
+
+async fn run_one_scan_unit(
+    primary: &Primary,
+    active: &mut ActiveProjectScan,
+) -> Result<bool, Error> {
+    let (mut snap, _) = primary.begin(Lane::Snapshot).await?;
+    let done = active.receipts.step_unit(&mut snap).await?;
+    snap.commit().await?;
+    Ok(done)
 }
 
 async fn handle_step_error(
@@ -246,23 +249,21 @@ async fn handle_step_error(
     next: &mut Sweep,
     first: &ReadyPurgeTicket,
     active: &mut ActiveProjectScan,
-    made_progress: bool,
+    (made_progress, started_earlier): (bool, bool),
     error: Error,
-) -> Result<ScanStep, Error> {
+) -> ScanStep {
     next.tickets_complete = false;
     if error.sqlstate() != Some("57014") {
-        if made_progress {
-            active.needs_catch_up = true;
-            ctx.sweep.store_scan(take_placeholder(active)).await;
-        }
-        return Ok(ScanStep::Failed(error));
+        let keep = (made_progress || started_earlier).then_some(active);
+        let err = settle_scan_error(ctx, next, &first.task_id, keep, error).await;
+        return ScanStep::Failed(err);
     }
     if active.receipts.note_timeout(made_progress) {
         ctx.sweep.clear_lock_streak().await;
         next.ticket = Some(first.task_id.clone());
-        return Ok(ScanStep::Failed(error));
+        return ScanStep::Failed(error);
     }
     active.needs_catch_up = true;
     ctx.sweep.store_scan(take_placeholder(active)).await;
-    Ok(ScanStep::Failed(error))
+    ScanStep::Failed(error)
 }

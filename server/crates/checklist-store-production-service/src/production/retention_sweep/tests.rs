@@ -5,15 +5,19 @@ use checklist_store_records_service::retention_records::{PURGE_LIMIT, PurgeRecei
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-#[test]
-fn lock_timeout_holds_twice_then_passes_on_third_consecutive_failure() {
-    let mut state = SweepState::default();
-    let mut next = Sweep {
+fn sample_sweep() -> Sweep {
+    Sweep {
         project: Some("p".into()),
         ticket: Some("t0".into()),
         preview: None,
         tickets_complete: true,
-    };
+    }
+}
+
+#[test]
+fn lock_timeout_holds_twice_then_passes_on_third_consecutive_failure() {
+    let mut state = SweepState::default();
+    let mut next = sample_sweep();
     for _ in 0..2 {
         assert!(matches!(
             state.settle_ticket("p", &mut next, "t1".into(), Some(refused("55P03"))),
@@ -23,6 +27,21 @@ fn lock_timeout_holds_twice_then_passes_on_third_consecutive_failure() {
     }
     assert!(matches!(
         state.settle_ticket("p", &mut next, "t1".into(), Some(refused("55P03"))),
+        ControlFlow::Continue(Some(_))
+    ));
+    assert_eq!(next.ticket.as_deref(), Some("t1"));
+}
+
+#[test]
+fn non_lock_error_advances_ticket_and_clears_lock_streak() {
+    let mut state = SweepState::default();
+    let mut next = sample_sweep();
+    assert!(matches!(
+        state.settle_ticket("p", &mut next, "t1".into(), Some(refused("55P03"))),
+        ControlFlow::Break(_)
+    ));
+    assert!(matches!(
+        state.settle_ticket("p", &mut next, "t1".into(), Some(refused("40001"))),
         ControlFlow::Continue(Some(_))
     ));
     assert_eq!(next.ticket.as_deref(), Some("t1"));

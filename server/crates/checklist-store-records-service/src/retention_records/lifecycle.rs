@@ -62,10 +62,21 @@ pub async fn precheck_purge_batch(
     let mut ready = Vec::new();
     let mut total_keys = 0_usize;
     for task_id in task_ids {
+        let precheck = match lifecycle::precheck_purge_ticket(&mut tx, project, task_id).await {
+            Ok(found) => found,
+            Err(error) if blocked.is_empty() && ready.is_empty() => {
+                let _ = tx.rollback().await;
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = tx.rollback().await;
+                return Ok(PrecheckedBatch { blocked, ready });
+            }
+        };
         let PurgePrecheck::Ready {
             keys,
             preview_targets,
-        } = lifecycle::precheck_purge_ticket(&mut tx, project, task_id).await?
+        } = precheck
         else {
             blocked.insert(task_id.clone());
             continue;
@@ -190,6 +201,7 @@ async fn execute_closed_turn(
     let incarnation = store.identity().incarnation;
     let turn = lifecycle::closed_turn(&mut db, project, task, incarnation, ready, scan).await?;
     if matches!(turn, ClosedTurn::NeedsPrescan) {
+        db.rollback().await?;
         return Ok(None);
     }
     finish_closed_turn(db, turn, lease).await.map(Some)
