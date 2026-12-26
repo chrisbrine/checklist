@@ -555,3 +555,7 @@ refused at the client origin and working on their own ingress. Probe identity-he
 synthetic markers in every log hop. [Caddy log filtering](https://caddyserver.com/docs/caddyfile/directives/log)
 and [proxy headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers)
 checked 1 December 2026.
+
+## External issue integrations (planned, not yet implemented)
+
+Epic `CL-E14` plans a separate `checklist-integration-edge` process and dedicated integration crates (`checklist-integration-core`, `checklist-store-integrations`, provider adapters, and `checklist-integration-edge`—added to the live crate map only as each ticket lands) plus a dedicated 4-connection PostgreSQL `integration_pool` (requiring a production `max_connections` increase before activation). `checklist-server` retains zero outbound internet access and cannot decrypt integration credentials; all external HTTP calls, host allowlists, post-DNS/redirect SSRF guards and log-boundary filtering stay inside `checklist-integration-edge`. See [external integrations](../external-integrations.md#8-security-isolation-and-deployment-boundary) (**planned, not yet implemented**).

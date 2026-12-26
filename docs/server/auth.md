@@ -1262,6 +1262,10 @@ No HTTP or MCP route can act as it. Its operation-authority receipt has the kind
 The private worker runs a `setup` binding only for this principal and method.
 Restore, prune, export and retention consent stay with the owner.
 
+## External integration principals and credentials (planned, not yet implemented)
+
+Epic `CL-E14` plans internal service principals `service:integration-check` (automatic global checks) and `service:integration-<provider>` (Draft ticket intake and external activity notes), neither impersonable over HTTP/MCP or capable of minting `human_ui`. External tokens and GitHub App keys are encrypted under `integration_key_file` or resolved from Fleet's secrets vault strictly inside `checklist-integration-edge`, staged through a non-journaled one-use channel (`POST /v1/integrations/credentials/stage`), excluded from exports, and paused across all links after restore until owner-signed `integration_links_resume`. Installation-wide account, interval and global-check commands require owner signature or an active Checklist orchestrator designation; project-scoped link commands follow `agent_rule_changes`. See [external integrations](../external-integrations.md#7-setup-routes-credential-handling-mcp-tools-and-ui-contract) (**planned, not yet implemented**).
+
 ## Credentials and recovery
 
 For CL-552, restore or authority-epoch recovery also fences browser reader

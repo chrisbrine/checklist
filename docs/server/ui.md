@@ -869,3 +869,7 @@ binding. Use the [broker enrollment](auth.md#machines-and-sessions) and
 Production activation is part of approved phase 10. Restore the former
 entry or its absence on rollback and verify discovery after the affected
 containers restart.
+
+## External issue integrations (planned, not yet implemented)
+
+Epic `CL-E14` (`CL-756`) plans a fourth Settings tab (**Integrations** — Checks, Accounts and per-project links, driven wholly by server registry metadata), a one-use credential staging channel so pasted tokens never enter the command journal or drafts, an **External item** card on ticket detail, a quiet row source badge and `sources`-gated Source filter, and adding `"integration"` to `ProjectionInvalidationRules.familiesWithoutMedia`. See [external integrations](../external-integrations.md#76-ui-presentation-contract-cl-756--cl-757) (**planned, not yet implemented**).

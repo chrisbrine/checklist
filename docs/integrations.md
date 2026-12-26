@@ -4,6 +4,8 @@
 
 The CL-128 source refactor now resolves existing behavior through the [versioned bundled provider-plugin interface](provider-plugins.md), with separate declared and host-qualified capability metadata. Existing observations below retain their original producer/version/target limitations; component checks and a disabled synthetic plugin are not new installed/native receipts. No provider/model was installed or launched. Later adapters use that document’s controlled packaging, explicit authorization, identity/route qualification and disabled recovery procedure.
 
+**Planned external issue integrations (CL-E14, not yet implemented):** External issue retrieval and write-back for GitHub, Sentry (`sentry.io`) and Gitea uses a separate provider-neutral integration framework, versioned registry and `checklist-integration-edge` egress process rather than native agent-host plugins; see [external integrations](external-integrations.md).
+
 ## Initial targets and evidence
 
 | Surface | Candidate support | Required qualification |

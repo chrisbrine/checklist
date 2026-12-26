@@ -51,6 +51,7 @@ Each short rule below points to its authoritative full text, which keeps every o
 - Do not introduce hidden CLI/API runtimes, scheduled pickup or model polling. Approved routes: Mac Codex app queue route (CL-413, owner direction, 2 November 2026) and T3 container wake for live enrolled Claude threads (owner, 8 December 2026: “yes, build the T3 wake route”). Start/Open in T3 stay off (`T3_START_UNAVAILABLE`).
 - An enrolled macOS agent may start a visible Codex ticket conversation with `codex_thread_start` (owner direction, 22 October 2026: "honestly you should be able to send stuff without me to codex"). Record only the host-returned thread identity.
 - The orchestrator resumes an idle subagent through the host's supported operation. A queued note starts no turn except through approved native relay routes. Silence never releases a claim.
+- Planned [external integrations](docs/external-integrations.md) (owner, 19 December 2026): automatic global (48 h default, 24–720 h/off) and AI/owner checks are approved non-model routes; retrieved GitHub/Sentry/Gitea items start Draft with all data.
 
 ## Build and check efficiency (owner direction, 29 November 2026; [full rules](docs/agents/project-rules-cleanup.md#build-and-check-efficiency-owner-direction-29-november-2026))
 
