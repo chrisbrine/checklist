@@ -173,6 +173,20 @@ test("a slow way to a row does not take the focus from somebody who went on", {s
   assert.equal(await bench.focused(), 'request:["alpha","req-m2"]', "the newer way counts");
 });
 
+test("somebody who goes on while the list is read keeps the focus too", {skip}, async () => {
+  await openApp(states3(3));
+  state.held = [];
+  await select({project_id: "alpha", request_id: "req-answered1", opens: false}, false);
+  await bench.holds(1);
+  bench.release("/requests/");
+  await bench.holds(1);
+  await tab.run(() => document.querySelector("[data-key='search']").focus());
+  bench.release("", true);
+  await until("all of them", () => document.querySelectorAll(".ask-row").length === 9);
+  await tab.run(() => new Promise(done => setTimeout(done, 200)));
+  assert.equal(await bench.focused(), "search");
+});
+
 test("a page that opens at a request does not take over the filter of the page before", {skip}, async () => {
   const place = JSON.stringify({segment: "tickets", status: "answered", project: "beta", request: null, isOpen: false, anchors: []});
   const desk = new ScriptedApp(bench);

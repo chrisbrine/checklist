@@ -237,7 +237,7 @@ test("a reply that comes after the owner left the page draws nothing over the ne
   const before = state.reads.length;
   bench.release("", true);
   await until("the words", () => window.said.some(text => /^Answered/.test(text)));
-  await tab.run(() => new Promise(done => setTimeout(done, 100)));
+  await tab.run(() => new Promise(done => setTimeout(done, 100)).then(() => window.page.draw())); // The receipt draws once more when its eight seconds are over.
   assert.deepEqual(await tab.run(() => ["#toolbar", "#detail-body", "#list"].map(part => document.querySelector(part).textContent)), ["The next page", "Its ticket", ""]);
   assert.equal(state.reads.length, before);
 });
