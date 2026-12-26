@@ -31,7 +31,7 @@ function filesPart(item, ctx) {
   return section("Files", ...items.map((one, at) => el("div", {className: "record"}, el("p", {className: "record-title", text: one.label}), cards[at])), ...missing);
 }
 
-const textsPart = ({texts}) => section("Texts", ...texts.map(text => el("div", {}, el("h4", {text: text.candidate ? `${text.label}, candidate ${text.candidate}` : text.label}),
+const textsPart = ({texts}) => section("Texts", ...texts.map(text => el("div", {}, el("h4", {text: text.candidate && !text.reference ? `${text.label}, candidate ${text.candidate}` : text.label}),
   el("p", {className: "take-note", text: text.text}), text.truncated ? note("Cut. The whole text is in Closer look on the desktop.", "hint") : null)));
 
 function followUpPart(followUp, ctx) {

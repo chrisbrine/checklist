@@ -139,10 +139,10 @@ test("arrow keys move between directions and between cards, and typing keys rest
 });
 
 test("several current suggestions stand there with their own choice, note and author, and every advised candidate is marked", {skip}, async () => {
-  const note = "<img src=x onerror=\"document.title='broken'\"> **Warm** <b>light</b>", files = [1, 2, 3].map(place => R.file(["Old oils.png", "Painted theater.png", "Soft water.png"][place - 1], bytes("sheet.png"), {id: `c${place}`, file: {candidate: place}}));
+  const note = "<img src=x onerror=\"document.title='broken'\"> **Warm** <b>light</b>", files = [1, 2, 3].map(place => R.file(["Old oils.png", "Painted theater.png", "Soft water.png"][place - 1], bytes("sheet.png"), {id: `c${place}`, file: {candidate: place}})).concat(R.reference("approved.png", bytes("sheet.png"), 1, "Approved picture"));
   const advice = [R.suggest("one", "accepted", note, {candidate: 2, author: "Painter"}), R.suggest("two", "accepted", "Closest in shape", {candidate: 1}), R.suggest("three", "needs_look", "The gem is dark", {source: "check"}), R.suggest("four", "excluded", "Not in this set")];
   await page.openRounds([R.round("advice", {type: R.stillType, items: [R.item("a", {title: "Brazier", candidates: 3, files, advice})]})]);
-  assert.deepEqual(await page.texts("figcaption"), ["Old oilsSuggested", "Painted theaterSuggested", "Soft water"]);
+  assert.deepEqual(await page.texts("figcaption"), ["Old oilsSuggested", "Painted theaterSuggested", "Soft water", "Approved picture"], "a comparison picture is no candidate");
   assert.deepEqual(await page.texts(".card .notes .take-note"), [note]);
   await page.press(".notes button", "3 more suggestions");
   await tab.until("all of them", () => document.querySelectorAll(".card .suggestion").length === 4);
@@ -245,11 +245,16 @@ test("details show every field, all texts and files, and stay open while the pag
 
 test("texts stand in columns with their equal parts quiet, and one sound plays at a time through a refresh", {skip}, async () => {
   const text = (candidate, words) => ({candidate, reference: null, label: "Line", text: `Same start.\n\n${words}`, truncated: false, size: "20"}), sound = name => R.file(name, bytes("sheet.png"), {id: name});
-  const texts = R.round("texts", {title: "A words", type: R.typeOf("text_compare", {primary_slot_id: null}), items: [R.item("w", {title: "Words", candidates: 2, texts: [text(1, "He waits."), text(2, "He runs.")]})]});
-  const sounds = R.round("sounds", {title: "B sounds", type: R.typeOf("audio_compare", {}), items: [R.item("s", {title: "Steps", candidates: 2, files: [sound("a.mp3"), sound("b.ogg")]})]});
+  const texts = R.round("texts", {title: "A words", type: R.typeOf("text_compare", {primary_slot_id: null}), items: [R.item("w", {title: "Words", candidates: 2, texts: [text(1, "He waits."), text(2, "He runs."), {...text(null, "He sat."), reference: {place: 1, label: "Approved line"}, label: "Approved line"}]})]});
+  const sounds = R.round("sounds", {title: "B sounds", type: R.typeOf("audio_compare", {}), items: [R.item("s", {title: "Steps", candidates: 2, files: [sound("a.mp3"), sound("b.ogg"), R.reference("c.mp3", bytes("sheet.png"), 1, "Approved sound")]})]});
   await page.openRounds([texts, sounds]);
-  assert.deepEqual([await page.texts(".text h4"), await page.texts(".text .same")], [["Candidate 1", "Candidate 2"], ["Same start.", "Same start."]]);
+  assert.deepEqual([await page.texts(".text h4"), await page.texts(".text .same")], [["Candidate 1", "Candidate 2", "Approved line"], ["Same start.", "Same start.", "Same start."]]);
+  await page.press(".links button", "Details");
+  await tab.until("the texts in the details", () => /Approved line/.test(document.querySelector("#detail-body").innerText));
+  assert.deepEqual((await page.texts("#detail-body h4")).filter(name => name.includes("line")), ["Approved line"], "also there it is no candidate");
+  await page.press("#back", "Close");
   await page.openRounds([sounds]);
+  assert.deepEqual((await page.texts(".sound .take-label")).at(-1), "Approved sound");
   await tab.run(() => { globalThis.players = [...document.querySelectorAll("audio")]; globalThis.stops = 0; globalThis.players[0].pause = () => { globalThis.stops += 1; }; globalThis.players[1].dispatchEvent(new Event("play")); });
   const reads = state.reads.length;
   page.change();

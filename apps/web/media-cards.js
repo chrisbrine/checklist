@@ -64,7 +64,7 @@ function otherPieces(row, shown, ctx) {
 }
 
 function soundRow(row, file, ctx) {
-  const item = originalItem(row, file, ctx.selector), label = file.candidate ? `Candidate ${file.candidate}` : file.reference?.label ?? file.filename;
+  const item = originalItem(row, file, ctx.selector), label = file.candidate && !file.reference ? `Candidate ${file.candidate}` : file.reference?.label ?? file.filename;
   return el("li", {className: "sound"}, el("span", {className: "take-label", text: label}), ctx.sounds.player(item), el("span", {className: "micro quiet", text: file.filename}), downloadLink(item));
 }
 

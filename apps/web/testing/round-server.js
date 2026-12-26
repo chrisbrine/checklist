@@ -59,6 +59,8 @@ function layoutRate({type, items}, one) {
 
 /** Like the server: an accepted choice always names the place of its candidate, also of an only one. */
 const placed = (one, choice) => (choice?.disposition === "accepted" && one.candidates === 1 ? {...choice, candidate: 1} : choice);
+/** Like the server: with several candidates a comparison file or text also names the candidate that brings it. It is still no candidate. */
+const brought = (one, parts) => parts.map(part => (one.candidates > 1 && part.reference && !part.candidate ? {...part, candidate: 1} : part));
 const adviceOf = one => one.advice.map(advice => ({...advice, suggestion: placed(one, advice.suggestion)}));
 
 function row(one, owner, view) {
@@ -69,7 +71,7 @@ function row(one, owner, view) {
     published: owner.state !== "draft", ready: true, metadata: Object.entries(one.facts).filter(([id]) => !view || wanted.has(id)).map(([id, value]) => ({field_id: id, value})), group_path: path, hint: one.hint ?? null, task: one.task ?? null,
     review: {round_title: owner.title, candidates: one.candidates, frame_rate: layoutRate(owner, one), suggestion: current[0]?.suggestion ?? null}, advice_count: current.length,
     advised_candidates: [...new Set(current.filter(({suggestion}) => suggestion.disposition === "accepted" && suggestion.candidate).map(({suggestion}) => suggestion.candidate))],
-    originals: one.files, missing: one.missing ?? [], texts: one.texts ?? [], decision: placed(one, one.decision), private_note: "never shown"};
+    originals: brought(one, one.files), missing: one.missing ?? [], texts: brought(one, one.texts ?? []), decision: placed(one, one.decision), private_note: "never shown"};
 }
 
 const states = ["pending", "accepted", "changes_requested", "needs_look", "stale", "excluded"];

@@ -70,7 +70,7 @@ function backdropFor(piece) {
 
 /** The pictures of a card in their places. `ctx` is what all cards of the page share. */
 export function pictureSlot(row, shown, ctx) {
-  const {layout, selector, deck} = ctx, pieces = withMissing(shown, row).map(piece => ({...pieceOf(row, piece, selector), candidate: piece.file?.candidate ?? piece.candidate ?? null}));
+  const {layout, selector, deck} = ctx, pieces = withMissing(shown, row).map(piece => ({...pieceOf(row, piece, selector), candidate: piece.file?.reference ? null : piece.file?.candidate ?? piece.candidate ?? null}));
   if (!pieces.length) return null;
   const key = ["card", row.id, row.target_id, shown.rate, ...pieces.flatMap(piece => [piece.label, piece.src ?? piece.reason])].join("|");
   const first = pieces.findIndex(piece => piece.video && piece.src);
