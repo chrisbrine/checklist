@@ -21,7 +21,7 @@ test("the number of matches, the newest first, and each reason in its place", {s
   await tab.run(() => getSelection().selectAllChildren(document.querySelector(".event-reason")));
   assert.equal(await tab.run(() => getSelection().toString()), "It was too warm.", "a reason can be marked and copied");
   assert.deepEqual((await bench.text(".event-links button")).filter(text => text === "Open ticket").length, 1);
-  await bench.press('event:["alpha","e1"]:ticket');
+  await bench.press('event:["alpha","e1"]:ticket:t1');
   await bench.press('event:["alpha","e1"]:project');
   assert.deepEqual(await bench.asked(), [["ticket", "alpha", "t1"], ["project", "alpha"]]);
   const short = await bench.text(".event .when");
@@ -104,7 +104,7 @@ test("a read that fails says so and one press tries it again", {skip}, async () 
   assert.equal(await bench.live(), "TemporaryReadFailure");
   assert.equal((await kinds()).length, 3, "a live change that fails keeps the rows");
   await type("step");
-  await tab.until("the failure", () => document.querySelector(".trouble"));
+  await tab.until("the failure", () => document.querySelector(".trouble") && !document.querySelector(".event"));
   assert.equal((await kinds()).length, 0, "rows of the search before would stand under the wrong words");
   assert.deepEqual(await tab.run(() => window.failures), ["TemporaryReadFailure"], "the live updates try it too");
   state.refuse = () => null;
@@ -141,4 +141,100 @@ test("without the grant of one project its events and their share of the number 
   await tab.run(() => window.done);
   assert.deepEqual(await bench.text(".count-line .tally"), ["60 matching"]);
   assert.doesNotMatch(await page(), /secret/);
+});
+
+/* The findings of the first review, and what belongs to them. */
+const shown = async () => [(await kinds())[0], (await bench.text(".count-line [data-key=count]"))[0], (await bench.text(".newer")).length];
+const onPageTwo = async events => {
+  await bench.open("activity", {events});
+  await bench.press("page:next_cursor");
+  await until("page two", "Step 50");
+};
+
+test("Show latest is the last word: an older page that comes late changes nothing", {skip}, async () => {
+  const events = many(150);
+  await onPageTwo(events);
+  events.unshift(event("new", "brand_new", 0));
+  await bench.live();
+  state.held = [];
+  await bench.press("page:next_cursor");
+  await bench.holds(1);
+  await bench.press("latest");
+  assert.deepEqual(await shown(), ["Brand new", "151 matching", 0]);
+  bench.release("", true);
+  await wait(120);
+  assert.deepEqual(await shown(), ["Brand new", "151 matching", 0]);
+});
+
+for (const [name, isPageFirst] of [["the page first", true], ["the check first", false]]) {
+  test(`a live change never ends a page that the reader asked for: ${name}`, {skip}, async () => {
+    const events = many(120);
+    await bench.open("activity", {events});
+    state.held = [];
+    await bench.press("page:next_cursor");
+    await bench.holds(1);
+    events.unshift(event("new", "brand_new", 0));
+    await tab.run(() => { window.done = window.live(); });
+    await bench.holds(2);
+    if (!isPageFirst) state.held.reverse();
+    const [first, second] = state.held.splice(0);
+    first();
+    await wait(60);
+    second();
+    state.held = null;
+    assert.equal(await tab.run(() => window.done), "current");
+    await until("page two", "Step 50");
+    assert.deepEqual(await shown(), ["Step 50", "120 matching", 1], "with its own number, and the notice");
+    await bench.press("latest");
+    assert.deepEqual(await shown(), ["Brand new", "121 matching", 0]);
+  });
+}
+
+test("a page that fails leaves the one that is shown, and Retry asks for the same page again", {skip}, async () => {
+  await bench.open("activity", {events: many(120)});
+  state.refuse = path => (path.includes("cursor=") ? 503 : null);
+  await bench.press("page:next_cursor");
+  await tab.until("the failure", () => document.querySelector(".trouble"));
+  assert.deepEqual(await shown(), ["Step 0", "120 matching", 0]);
+  state.refuse = () => null;
+  await bench.press("activity:retry");
+  await until("page two", "Step 50");
+  assert.equal((await bench.text(".trouble")).length, 0);
+});
+
+test("after a page that failed the newest page still follows each live change", {skip}, async () => {
+  const events = many(120);
+  await bench.open("activity", {events});
+  state.refuse = path => (path.includes("cursor=") ? 503 : null);
+  await bench.press("page:next_cursor");
+  await tab.until("the failure", () => document.querySelector(".trouble"));
+  events.unshift(event("new", "brand_new", 0));
+  assert.equal(await bench.live(), "current");
+  assert.deepEqual(await shown(), ["Brand new", "121 matching", 0]);
+});
+
+test("a live change that fails keeps the rows and offers Retry in its place, until a read succeeds", {skip}, async () => {
+  await onPageTwo(many(120));
+  state.refuse = () => 503;
+  assert.equal(await bench.live(), "TemporaryReadFailure");
+  assert.match((await bench.text(".trouble"))[0], /Showing earlier data.*Retry$/);
+  assert.deepEqual(await shown(), ["Step 50", "120 matching", 0]);
+  state.refuse = () => null;
+  assert.equal(await bench.live(), "current");
+  assert.equal((await bench.text(".trouble")).length, 0, "a read that succeeds takes the warning away");
+});
+
+test("the cursor of the search before is never sent with other words, and the end of the session empties the page", {skip}, async () => {
+  await bench.open("activity", {events: many(120)});
+  state.held = [];
+  await type("step");
+  await bench.holds(1);
+  await tab.run(() => { for (const node of document.querySelectorAll(".page-steps button")) node.click(); });
+  await wait(60);
+  assert.deepEqual(state.held.map(({url}) => url.includes("cursor=")), [false]);
+  bench.release("", true);
+  await until("the result", "Step 0");
+  state.refuse = () => 401;
+  assert.equal(await bench.live(), "AccessRequired");
+  assert.deepEqual(await tab.run(() => [document.getElementById("list").childElementCount, document.getElementById("toolbar").childElementCount, window.page.data, window.page.typed]), [0, 0, null, ""]);
 });

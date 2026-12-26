@@ -8,7 +8,7 @@ import {dayName, failed, projectPick, timeMark, toggle, words} from "./workspace
 function eventRow(row, page) {
   const {app, ports, scope, isExact} = page, key = `event:${scopedKey(row.project_id, row.id)}`, kind = words(row.kind), name = app.projectName(row.project_id), reason = row.data?.reason?.trim();
   const project = ports.openProject ? button(name, () => ports.openProject(row.project_id), {className: "link", data: {key: `${key}:project`}}) : el("span", {text: name});
-  const ticket = row.task_id && ports.openTicket ? button("Open ticket", () => ports.openTicket(row.project_id, row.task_id), {className: "link", attrs: {"aria-label": `Open ticket: ${kind}, ${name}`}, data: {key: `${key}:ticket`}}) : null;
+  const ticket = row.task_id && ports.openTicket ? button("Open ticket", () => ports.openTicket(row.project_id, row.task_id), {className: "link", attrs: {"aria-label": `Open ticket: ${kind}, ${name}`}, data: {key: `${key}:ticket:${row.task_id}`}}) : null;
   const links = [scope.project ? null : project, ticket].filter(Boolean);
   return el("li", {className: "event", data: {item: key}},
     el("span", {className: "title", text: kind}), links.length ? el("span", {className: "event-links"}, ...links) : null, timeMark(row.created_at, isExact),
@@ -37,6 +37,7 @@ function countLine(page) {
 function pager(page) {
   const {data} = page;
   if (!data.next_cursor && !data.previous_cursor) return null;
+  // The cursor is looked up when the button is pressed: the button stays while its page changes.
   const step = (name, cursor, key) => button(name, () => { if (page.data?.[key]) void page.move(page.data[key]); }, {attrs: {"aria-disabled": cursor ? null : "true"}, data: {key: `page:${key}`}});
   return el("nav", {className: "page-steps", attrs: {"aria-label": "Pages"}, data: {item: "steps"}}, step("Previous", data.previous_cursor, "previous_cursor"), step("Next", data.next_cursor, "next_cursor"));
 }
@@ -44,7 +45,7 @@ function pager(page) {
 const newer = page => el("div", {className: "notice newer", data: {item: "newer"}}, el("span", {text: "There is newer activity."}), button("Show latest", () => page.showLatest(), {data: {key: "latest"}}));
 
 export function timelineNodes(page) {
-  const {data, error, scope} = page, trouble = error ? failed(failureText(error, true), "activity:retry", () => void page.retry()) : null;
+  const {data, error, scope} = page, trouble = error ? failed(failureText(error, true, data ? "shown" : null), "activity:retry", () => void page.retry(), page.isTrying) : null;
   if (!data) return [trouble ?? note("Loading activity…", "part-note")];
   const groups = days(data.rows).map(({name, rows}) => el("section", {data: {item: `day:${name}`}}, el("h2", {text: name, attrs: {tabindex: -1}}), el("ol", {className: "sheet"}, ...rows.map(row => eventRow(row, page)))));
   const empty = el("div", {className: "empty"}, note(scope.text ? "Nothing matches this search." : "Nothing happened here yet."));

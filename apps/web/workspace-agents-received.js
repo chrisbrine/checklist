@@ -4,6 +4,7 @@ import {purposeLabel} from "./detail-view.js";
 import {failureText} from "./loader.js";
 import {scopedKey} from "./routes.js";
 import {counted, deliveryOf, exactTime, failed, fold, mark, timeMark, words} from "./workspace-agents-pieces.js";
+import {isGone} from "./workspace-agents-reads.js";
 import {isCurrent, workOf} from "./workspace-agents-roster.js";
 
 const closedStates = new Set(["done", "completed", "canceled", "cancelled"]);
@@ -30,9 +31,10 @@ function fullText(row, panel) {
   if (!row.truncated) return el("p", {className: "note-text", text: row.text_preview});
   const read = panel.texts.get(row.id);
   if (read?.text !== undefined) return el("p", {className: "note-text", text: read.text});
-  const start = el("p", {className: "note-text", text: `${row.text_preview}…`});
+  const start = el("p", {className: "note-text", text: `${row.text_preview}…`}), retry = text => failed(text, `text:${row.id}:retry`, () => panel.readText(row.id), read.isTrying);
   if (!read?.error) return [start, note("Loading the rest…", "part-note")];
-  return [start, failed(`This is only the start of the note. ${failureText(read.error)}`, `text:${row.id}:retry`, () => panel.readText(row.id))];
+  if (isGone(read.error)) return [retry(failureText(read.error))]; // Then its start may not be shown either.
+  return [start, retry(`This is only the start of the note. ${failureText(read.error)}`)];
 }
 
 function noteFacts(row) {
@@ -76,7 +78,7 @@ export function receivedNodes(panel) {
     ...open.map(group => groupPart(group, panel, 4)),
     !notes.rows.length && notes.isRead ? note("No notes yet.", "part-note") : null,
     !notes.isRead && !notes.error ? note("Loading notes…", "part-note") : null,
-    notes.error ? failed(failureText(notes.error), "received:retry", retry) : null,
+    notes.error ? failed(failureText(notes.error, false, notes.rows.length ? "shown" : null), "received:retry", retry, notes.isLoading) : null,
     notes.next ? button(notes.isLoading ? "Loading more…" : "Show more notes", () => panel.moreNotes(), {className: "link part-more", data: {key: "received:more"}}) : null,
     closed.length ? history : null);
 }

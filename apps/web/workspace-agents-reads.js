@@ -1,7 +1,7 @@
 /* The reads of the Agents page: their paths, and a list that is read page by page. `view=work` asks for the work beside each session. A server that does not
  * know it gets the plain reads. The page then shows what those say. */
 import {Lane, interrupted, settledFailure} from "./loader.js";
-import {ReadRefused} from "./read.js";
+import {AccessRequired, CapabilityRefused, ReadRefused} from "./read.js";
 import {paths, projectSelector, query, scopedKey} from "./routes.js";
 
 const limit = "50";
@@ -11,8 +11,28 @@ const spareReads = 4;
 export const computerKey = computer => `machine:${scopedKey(computer.project_id, computer.id)}`;
 export const sessionKey = agent => `session:${scopedKey(agent.project_id, agent.id)}`;
 
+const isRefused = error => error instanceof CapabilityRefused || settledFailure(error);
+
+/** The reader may not see this, or not any more. What was read before must go at once. */
+export const isDenied = error => error instanceof AccessRequired || isRefused(error);
+
 /** The part of the page that this read belongs to is not there any more, or the reader may not see it. A retry cannot mend that. */
-export const isGone = error => settledFailure(error) || (error instanceof ReadRefused && error.status === 404);
+export const isGone = error => isRefused(error) || (error instanceof ReadRefused && error.status === 404);
+
+/**
+ * One answer of the server. One that was cut off says nothing, whatever it looks like: a scoped refusal that ends in the middle of its words reads like the end of the browser
+ * session, and that would empty the whole app.
+ */
+export async function answered(signal, read) {
+  try {
+    const answer = await read();
+    signal.throwIfAborted();
+    return answer;
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  }
+}
 
 /** What one list reads. `project` is null for all projects, and `allowed` are those that the reader may see. */
 export const sources = {
@@ -44,51 +64,75 @@ export class PagedList {
   #wanted = 1;
   #pages = 0;
   #lane = new Lane();
+  #running = null;
 
-  /** `isOver` tells which failures no retry can mend. A refused list of all agents is read again, but not one session that is gone. */
-  constructor(app, source, isOver = settledFailure) { Object.assign(this, {app, source, isOver}); }
+  /**
+   * `isOver` tells which failures no retry can mend. A refused list of all agents is read again, but not one session that is gone. `onDenied` runs after a refusal has emptied
+   * the list and before anything can be drawn again. `keeps` names the rows that may be kept, also from an answer that comes late. `needs` gives the IDs of rows that
+   * the reader has open: when they have moved further down, the list is read as far as that.
+   */
+  constructor(app, source, {isOver = isRefused, onDenied = () => {}, keeps = () => true, needs = () => []} = {}) {
+    Object.assign(this, {app, source, isOver, onDenied, keeps, needs});
+  }
 
-  get isBusy() { return this.#lane.busy; }
   get path() { return this.source().build(null); }
 
   /** Reads all opened pages again. What was read before stays on the screen until then. Throws only what a retry can mend, and then the old rows stay. */
-  read() { return this.#run({rows: [], next: null, pages: 0}); }
+  read() { return this.#start({rows: [], next: null, pages: 0}); }
 
-  /** One further page. When another read comes in between, that one reads it too. */
+  /** One further page. A read that runs already reads it too, so that no press ends it. */
   more() {
+    if (!this.next) return this.#running ?? Promise.resolve();
     this.#wanted = this.#pages + 1;
-    return this.#run({rows: this.rows, next: this.next, pages: this.#pages});
+    return this.#running ?? this.#start({rows: this.rows, next: this.next, pages: this.#pages});
   }
 
-  async #run(start) {
+  /** A cursor belongs to one scope. When that changes, the old one is gone at once, and only a new first page gives another. */
+  renew() {
+    this.next = null;
+    this.#pages = 0;
+  }
+
+  #start(from) {
+    const running = this.#run(from).finally(() => { if (this.#running === running) this.#running = null; });
+    this.#running = running;
+    return running;
+  }
+
+  async #run(from) {
     this.isLoading = true;
     try {
-      const {rows, next, pages} = await this.app.run(this.#lane, signal => this.#follow(start, signal));
-      Object.assign(this, {rows, next, error: null, isRead: true, isLoading: false});
+      const {rows, next, pages} = await this.app.run(this.#lane, signal => this.#follow(from, signal));
+      Object.assign(this, {rows: rows.filter(row => this.keeps(row)), next, error: null, isRead: true, isLoading: false});
       this.#pages = pages;
-    } catch (error) {
-      if (interrupted(error)) throw error; // A newer read goes on, or the session ended.
-      Object.assign(this, {error, isLoading: false});
-      if (!this.isOver(error)) throw error;
-      Object.assign(this, {rows: [], next: null, isRead: false});
-    }
+      this.#wanted = Math.max(this.#wanted, pages);
+    } catch (error) { this.#failed(error); }
+  }
+
+  #failed(error) {
+    const isOver = this.isOver(error);
+    if (isOver) Object.assign(this, {rows: [], next: null, isRead: false});
+    // After an interruption a newer read goes on, or the page is closed.
+    if (!interrupted(error)) Object.assign(this, {error, isLoading: false});
+    if (isDenied(error)) this.onDenied(error);
+    if (!isOver) throw error;
   }
 
   async #follow({rows, next, pages}, signal) {
     const {build, decoder, scope} = this.source();
+    const isComplete = () => pages >= this.#wanted && this.needs().every(id => rows.some(row => row.id === id));
     for (let asked = 0; asked < this.#wanted + spareReads; asked += 1) {
-      const {data, reset} = await this.app.reader.page(build, next, decoder, scope, signal);
-      signal.throwIfAborted();
+      const {data, reset} = await answered(signal, () => this.app.reader.page(build, next, decoder, scope, signal));
       if (reset) [rows, pages] = [[], 0];
       rows = withoutRepeats([...rows, ...data.rows]);
       next = data.has_more ? data.next_cursor : null;
       pages += 1;
-      if (!next || pages >= this.#wanted) break;
+      if (!next || isComplete()) break;
     }
     return {rows, next, pages};
   }
 
   /** Forgets the rows of projects that the reader may no longer see. */
-  keep(granted) { this.rows = this.rows.filter(row => granted.has(row.project_id)); }
+  keep(isKept) { this.rows = this.rows.filter(row => isKept(row.project_id)); }
   abort() { this.#lane.abort(); }
 }

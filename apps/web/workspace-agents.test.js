@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {readFileSync, readdirSync} from "node:fs";
 import {test} from "node:test";
-import {ReadRefused, TemporaryReadFailure} from "./read.js";
+import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure} from "./read.js";
 import {paths, projectSelector} from "./routes.js";
 import {passesEdge} from "./testing/edge.js";
 import {installDom} from "./testing/fake-dom.js";
@@ -80,6 +80,8 @@ test("every fact says how the server knows it", () => {
   const unknown = proof(agent({machine_id: null, observation: "unknown", last_contact: "2026-12-26T10:00:00Z"}), {label: "https://example.org", name_source: "reported"});
   assert.deepEqual([unknown.Computer, unknown["Last contact"]], [["No verified computer", "unknown"], ["No verified contact", "unknown"]]);
   assert.equal("Stated role" in unknown, false);
+  const named = name_source => proof(agent(), {label: "Claimed laptop", name_source}).Computer[1];
+  assert.deepEqual([undefined, null, "derived", "constructor", "reported", "verified"].map(named), ["unknown", "unknown", "unknown", "unknown", "reported", "verified"], "a link to a computer does not prove its name");
 });
 
 test("the reads have the paths of the contract, and those of an older server pass the edge as it is today", () => {
@@ -96,14 +98,14 @@ test("the reads have the paths of the contract, and those of an older server pas
 });
 
 /** A list of pages behind the reader of the app. `pages` are the rows of each page, and a cursor names one. */
-function listOf(pages, isOver) {
+function listOf(pages, options) {
   const asked = [], reader = {page: async (build, cursor, _decoder, _scope, signal) => {
     asked.push(cursor);
     const at = Number(cursor ?? 0), result = typeof pages[at] === "function" ? await pages[at](signal) : pages[at], more = at + 1 < pages.length;
     if (result instanceof Error) throw result;
     return {reset: false, data: {rows: result.map(id => ({id, project_id: "p1"})), has_more: more, next_cursor: more ? String(at + 1) : null}};
   }};
-  const app = {reader, run: (lane, read) => lane.run(read)}, list = new PagedList(app, () => ({build: cursor => `/x?cursor=${cursor}`, decoder: "none", scope: {}}), isOver);
+  const app = {reader, run: (lane, read) => lane.run(read)}, list = new PagedList(app, () => ({build: cursor => `/x?cursor=${cursor}`, decoder: "none", scope: {}}), options);
   return {app, list, asked, ids: () => list.rows.map(({id}) => id).join("")};
 }
 
@@ -128,7 +130,7 @@ test("what no retry can mend empties a list, and an answer that comes too late c
   const refused = listOf([new Unavailable("agents_read", true)]);
   await refused.list.read();
   assert.deepEqual([refused.ids(), refused.list.error.capability], ["", "agents_read"]);
-  const gone = listOf([new ReadRefused(404, "NOT_FOUND")], isGone);
+  const gone = listOf([new ReadRefused(404, "NOT_FOUND")], {isOver: isGone});
   await gone.list.read();
   assert.equal(gone.list.isRead, false);
   await assert.rejects(listOf([new ReadRefused(404, "NOT_FOUND")]).list.read(), ReadRefused, "the list of all agents is read again");
@@ -140,6 +142,47 @@ test("what no retry can mend empties a list, and an answer that comes too late c
   late();
   await stopped;
   assert.equal(ids(), "new");
+});
+
+test("a refusal empties a list before anybody hears of it, and its cursor never outlives its scope", async () => {
+  const seen = [], pages = [["a"], ["b"]], {list, asked, ids} = listOf(pages, {onDenied: error => seen.push([error.constructor.name, ids(), list.next])});
+  await list.read();
+  list.renew();
+  await list.more();
+  assert.deepEqual([asked, list.next], [[null], null], "without a cursor there is no further page to ask for");
+  pages[0] = new CapabilityRefused();
+  await list.read();
+  assert.deepEqual(seen, [["CapabilityRefused", "", null]]);
+  pages[0] = new AccessRequired();
+  await assert.rejects(list.read(), AccessRequired);
+  assert.equal(seen.at(-1)[0], "AccessRequired");
+});
+
+test("an answer that was cut off is an interruption, also when it looks like the end of the session", async () => {
+  const seen = [], {list} = listOf([signal => new Promise((_done, fail) => { signal.addEventListener("abort", () => fail(new AccessRequired())); })], {onDenied: error => seen.push(error)});
+  const read = assert.rejects(list.read(), {name: "AbortError"});
+  list.abort();
+  await read;
+  assert.deepEqual(seen, []);
+});
+
+test("a press on more while the list is read again waits for that read and ends none", async () => {
+  let release;
+  const pages = [["a"], ["b"], ["c"]], {list, asked, ids} = listOf(pages);
+  await list.read();
+  pages[0] = () => new Promise(done => { release = () => done(["a"]); });
+  const running = list.read(), more = list.more();
+  release();
+  await Promise.all([running, more]);
+  assert.deepEqual([asked, ids()], [[null, null, "1"], "ab"]);
+});
+
+test("a row that the reader has open is read again, also when it moved to a later page", async () => {
+  const pages = [["a", "b"]], {list, ids} = listOf(pages, {needs: () => ["b"]});
+  await list.read();
+  pages.splice(0, 1, ["new", "a"], ["b"]);
+  await list.read();
+  assert.equal(ids(), "newab");
 });
 
 test("a list that changes with every page is read a few times and no more", async () => {

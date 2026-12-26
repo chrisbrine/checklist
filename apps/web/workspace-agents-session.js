@@ -2,10 +2,10 @@
 import {button, el, note} from "./dom.js";
 import {showDetail, ui} from "./layout.js";
 import {Lane, interrupted} from "./loader.js";
-import {paths} from "./routes.js";
+import {paths, scopedKey} from "./routes.js";
 import {ago, contactMark, exactTime, fold, mark, timeMark, words} from "./workspace-agents-pieces.js";
 import {redraw} from "./workspace-agents-place.js";
-import {PagedList, isGone, sessionKey, sources} from "./workspace-agents-reads.js";
+import {PagedList, answered, isDenied, isGone, sessionKey, sources} from "./workspace-agents-reads.js";
 import {receivedNodes} from "./workspace-agents-received.js";
 import {isCurrent, stateOf, workOf} from "./workspace-agents-roster.js";
 
@@ -18,11 +18,12 @@ const proofs = {
 const platforms = {macos: "macOS", linux: "Linux", windows: "Windows"};
 const roles = {implementer: "Implementation", reviewer: "Review", orchestrator: "Orchestration"};
 const computerChanges = [["grant", "Give full access…"], ["rename", "Rename computer…"], ["revoke", "Revoke computer…"]];
+/** How the server knows the name of a computer. It says so, or nobody knows: a verified link to a computer proves nothing about its name. */
+const nameProofs = {verified: "verified", reported: "reported"};
 
-/** The computer of a session. Only a machine that the server verified has a link, and its name can still be what the computer said about itself. */
 function computerFact(agent, computer) {
   if (!agent.machine_id || !computer) return ["Computer", "No verified computer", "unknown"];
-  return ["Computer", computer.label, {reported: "reported", derived: "unknown"}[computer.name_source] ?? "verified"];
+  return ["Computer", computer.label, Object.hasOwn(nameProofs, computer.name_source) ? nameProofs[computer.name_source] : "unknown"];
 }
 
 const saidFact = (name, value, shown = value) => [name, value ? shown : null, value ? "reported" : "unknown"];
@@ -41,7 +42,7 @@ export function knownFacts(agent, computer) {
 }
 
 function workRow(work, {ports}) {
-  const open = {ticket: ports.openTicket, triage: ports.openTriage}[work.kind], key = `work:${work.kind}:${work.id}`;
+  const open = {ticket: ports.openTicket, triage: ports.openTriage}[work.kind], key = `work:${work.kind}:${scopedKey(work.project_id, work.id)}`;
   const lines = [el("span", {className: "key", text: work.key}), el("span", {className: "title", text: work.title}),
     el("span", {className: "small work-facts"}, el("span", {text: [roles[work.role] ?? words(work.role), words(work.state)].filter(Boolean).join(" · ")}), timeMark(work.since))];
   const row = open ? el("button", {className: "work-row", attrs: {type: "button"}, data: {key}, on: {click: () => open(work.project_id, work.id)}}, ...lines) : el("div", {className: "work-row"}, ...lines);
@@ -69,7 +70,7 @@ export class SessionPanel {
     Object.assign(this, {agent, texts: new Map(), isListed: true, notes: null});
     if (!agent) return;
     const {project_id: project, id} = agent;
-    this.notes = new PagedList(this.page.app, () => sources.received(project, id), isGone);
+    this.notes = new PagedList(this.page.app, () => sources.received(project, id), {isOver: isGone, onDenied: error => this.page.denied(error, project), needs: () => this.#openNotes()});
   }
 
   /** Opens a session. Its work is known already, so it shows before the notes are read. */
@@ -92,8 +93,7 @@ export class SessionPanel {
 
   async read() {
     const {notes} = this;
-    if (!notes) return;
-    try { await notes.read(); } finally { this.#settled(notes); }
+    try { await notes?.read(); } finally { this.#settled(notes); }
   }
 
   moreNotes() {
@@ -102,12 +102,29 @@ export class SessionPanel {
     this.draw();
   }
 
-  /** The text of a note that went away goes too. */
+  /** After each read of the notes. One that went away takes its text, its running read and its open state with it, so that it comes back closed and opens with one press. */
   #settled(notes) {
-    if (this.notes !== notes) return;
+    if (!notes || this.notes !== notes) return;
+    if (notes.error && isGone(notes.error)) return void this.page.sessionGone();
     const left = new Set(notes.rows.map(row => row.id));
-    for (const id of this.texts.keys()) if (!left.has(id)) this.texts.delete(id);
+    for (const id of new Set([...this.texts.keys(), ...this.#openNotes()])) if (!left.has(id)) this.#forgetNote(id);
+    for (const id of this.#openNotes()) if (!notes.error && this.#lacksText(id)) void this.readText(id);
     this.draw();
+  }
+
+  /** Whether an open note still needs its text: nobody asked for it, or the last read failed for now. A text that is gone is not asked for again and again. */
+  #lacksText(id) {
+    const read = this.texts.get(id);
+    return !read || Boolean(read.error && !read.isTrying && !isGone(read.error));
+  }
+
+  #openNotes() { return [...this.#folds].filter(key => key.startsWith("note:")).map(key => key.slice(5)); }
+
+  #forgetNote(id) {
+    this.#lanes.get(id)?.abort();
+    this.#lanes.delete(id);
+    this.texts.delete(id);
+    this.#folds.delete(`note:${id}`);
   }
 
   isOpen(key) { return this.#folds.has(key); }
@@ -128,20 +145,25 @@ export class SessionPanel {
     if (!row?.truncated) return;
     const lane = this.#lanes.get(id) ?? new Lane(), path = paths.message(agent.project_id, agent.id, row.message_id);
     this.#lanes.set(id, lane);
-    texts.set(id, {});
+    texts.set(id, {error: texts.get(id)?.error, isTrying: true}); // What failed stands there until the text comes.
     this.draw();
     try {
-      const text = await app.run(lane, signal => app.reader.text(path, signal));
+      const text = await app.run(lane, signal => answered(signal, () => app.reader.text(path, signal)));
       if (texts.has(id)) texts.set(id, {text});
     } catch (error) {
+      if (isDenied(error)) return void this.page.denied(error, agent.project_id);
       if (interrupted(error)) return;
       if (texts.has(id)) texts.set(id, {error});
+      if (this.texts === texts && isGone(error)) void this.read().catch(() => {}); // The list can still have a note that is gone.
     }
     if (this.texts === texts) this.draw();
   }
 
+  /** The name in the head follows the session, and the focus stays on it. */
   draw(isPassive = true) {
-    if (this.agent) redraw(ui.detailBody, this.#nodes(), {isPassive, announce: text => this.page.app.notify(text)});
+    const {agent} = this;
+    if (agent && ui.detailHeading.textContent !== agent.label) ui.detailHeading.textContent = agent.label;
+    if (agent) redraw(ui.detailBody, this.#nodes(), {isPassive, announce: text => this.page.app.notify(text)});
   }
 
   /** The app has a composer of its own. In a browser the one that this browser may use opens here. */
@@ -171,11 +193,24 @@ export class SessionPanel {
     ];
   }
 
+  /** The computer that can be changed now: the verified one of a session that the list still has. */
+  #changeable() {
+    const {agent, page} = this;
+    return page.ports.changeComputer && this.isListed && agent.machine_id && page.computerOf(agent) ? {project: agent.project_id, machine: agent.machine_id} : null;
+  }
+
+  /** `shown` is the computer that stood beside the button. When it is not the one of this session any more, nothing is asked. */
+  #changeComputer(kind, shown) {
+    const target = this.agent && this.#changeable();
+    if (target?.machine === shown) return void this.page.ports.changeComputer(kind, target);
+    this.page.app.notify("The computer of this session changed. Look at it again before you change it.");
+    this.draw();
+  }
+
   #details() {
-    const {agent, page} = this, {ports} = page, computer = page.computerOf(agent);
+    const {agent, page} = this, computer = page.computerOf(agent), target = this.#changeable();
     const known = knownFacts(agent, computer).map(([name, value, proof]) => el("div", {}, el("dt", {text: name}), value && el("dd", {text: value}), el("dd", {className: "proof"}, mark(proofs[proof]))));
-    const change = agent.machine_id && ports.changeComputer;
-    return [el("dl", {className: "proofs"}, ...known), change ? el("div", {className: "computer-changes"}, ...computerChanges.map(([kind, text]) =>
-      button(text, () => change(kind, {project: agent.project_id, machine: agent.machine_id}), {className: kind === "revoke" ? "danger" : "", data: {key: `computer:${kind}`}}))) : null];
+    return [el("dl", {className: "proofs"}, ...known), target ? el("div", {className: "computer-changes"}, ...computerChanges.map(([kind, text]) =>
+      button(text, () => this.#changeComputer(kind, target.machine), {className: kind === "revoke" ? "danger" : "", data: {key: `computer:${kind}:${target.machine}`}}))) : null];
   }
 }

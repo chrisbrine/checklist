@@ -51,7 +51,7 @@ export const sessionList = (agents, page) => el("ul", {className: "agent-rows"},
 
 /** A list that is read on its own: its rows, what failed, and the way to its next page. */
 function readRows(list, key, page, rows, empty) {
-  if (list.error) return [rows.length ? sessionList(rows, page) : null, failed(failureText(list.error), `${key}:retry`, () => page.readPart(key))];
+  if (list.error) return [rows.length ? sessionList(rows, page) : null, failed(failureText(list.error), `${key}:retry`, () => page.readPart(key), list.isLoading)];
   if (!list.isRead) return [rows.length ? sessionList(rows, page) : null, note("Loading sessions…", "part-note")];
   return [rows.length ? sessionList(rows, page) : note(empty, "part-note"), list.next ? button("Show more sessions", () => page.morePart(key), {className: "link part-more", data: {key: `${key}:more`}}) : null];
 }
@@ -100,15 +100,23 @@ function projectHead(project, {app, ports}) {
   return el("h2", {attrs: {tabindex: -1}}, ports.openProject ? button(name, () => ports.openProject(project), {className: "link", data: {key: `tickets:${project}`}}) : name);
 }
 
+const rosterFailed = (page, text) => failed(text, "roster:retry", () => void page.retry(), page.list.isLoading);
+
+/** What stands in the place of the rows: why there are none, or that they are still read. */
+function withoutRows(page) {
+  const {list, notice} = page, text = list.error ? failureText(list.error, true) : notice;
+  if (text) return rosterFailed(page, text);
+  return list.isRead ? emptyRoster(page) : note("Loading agents…", "part-note");
+}
+
 /** The whole list. When one project is chosen, its name stands in the choice above and is not repeated. */
 export function rosterNodes(page) {
-  const {list, scope} = page, trouble = list.error ? failed(failureText(list.error, true), "roster:retry", () => void page.retry()) : null;
-  if (trouble && !list.rows.length) return [trouble];
-  if (!list.isRead && !list.rows.length) return [note("Loading agents…", "part-note")];
-  if (!list.rows.length) return [emptyRoster(page)];
+  const {list, scope, notice} = page;
+  if (!list.rows.length) return [withoutRows(page)];
+  // Old rows stay after a failure, with the word that they are old. The live updates try again too.
+  const trouble = list.error ? rosterFailed(page, failureText(list.error, true, "shown")) : null;
   const parts = byProject(list.rows).map(([project, computers]) => el("section", {className: "agent-project", attrs: {"aria-label": scope.project ? page.app.projectName(project) : null}, data: {item: `project:${project}`}},
     scope.project ? null : projectHead(project, page),
     el("ul", {className: "sheet"}, ...computers.map(computer => computerPart(computer, page, scope.project ? 2 : 3)))));
-  // After a live change the line at the top of the page says that the rows are old. After a press the answer stands here.
-  return [page.isAsked ? trouble : null, ...parts, list.next ? button(list.isLoading ? "Loading more…" : "Show more computers", () => page.more(), {className: "page-more", data: {key: "roster:more"}}) : null];
+  return [trouble, notice ? note(notice, "part-note") : null, ...parts, list.next ? button(list.isLoading ? "Loading more…" : "Show more computers", () => page.more(), {className: "page-more", data: {key: "roster:more"}}) : null];
 }

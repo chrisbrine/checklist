@@ -1,5 +1,5 @@
 /* Draws a part of a page again without moving what the reader looks at. What did not change stays the same node: a text selection, the focus, an open menu and
- * a half written note survive a live update. So a listener must name what it is about by its key, and never by the row that it was drawn from. */
+ * a half written note survive a live update. So a kept button keeps its listener too: what a press is about must stand in its key, or be looked up when it is pressed. */
 import {el} from "./dom.js";
 
 const gone = "The focused item is no longer listed. Focus moved to the nearest remaining item.";

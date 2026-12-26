@@ -26,12 +26,14 @@ export const event = (id, kind, minutes, more = {}) => ({id, project_id: "alpha"
 /** What runs in the page: the frame of the app with one of the two pages, and ports that write down what they are asked. */
 async function startPage() {
   const load = names => Promise.all(names.map(name => import(`/${name}.js`)));
-  const [{AgentsPage}, {ActivityPage}, {ProjectionCache}, {Reader}, layout, {glyph}, {OwnerWrites, composer}] = await load(["agents-view", "workspace-activity", "cache", "loader", "layout", "glyphs", "write-view"]);
+  const [{AgentsPage}, {ActivityPage}, {ProjectionCache}, {Reader}, layout, {glyph}, {OwnerWrites, composer}, {AccessRequired}] = await load(["agents-view", "workspace-activity", "cache", "loader", "layout", "glyphs", "write-view", "read"]);
+  // The app empties everything when a read says that the browser session ended.
+  const run = (lane, read) => lane.run(read).catch(error => { if (error instanceof AccessRequired) window.signedOut += 1; throw error; });
   const {surface, place, hasWork, scale, projects} = JSON.parse(decodeURIComponent(location.hash.slice(1))), {ui} = layout;
   const core = new Proxy({}, {get: (_none, name) => (name.startsWith("decode") ? body => JSON.stringify(JSON.parse(body).data) : undefined)});
-  const app = {state: {surface, project: null, projects}, reader: new Reader(new ProjectionCache("bench"), core), session: {csrfToken: null}, run: (lane, read) => lane.run(read), notify: text => { window.said.push(text); layout.announce(text); },
+  const app = {state: {surface, project: null, projects}, reader: new Reader(new ProjectionCache("bench"), core), session: {csrfToken: null}, run, notify: text => { window.said.push(text); layout.announce(text); },
     projectName: id => app.state.projects.find(project => project.id === id)?.name ?? "", onFailed: error => window.failures.push(error.constructor.name)};
-  Object.assign(window, {said: [], asked: [], failures: [], app});
+  Object.assign(window, {said: [], asked: [], failures: [], signedOut: 0, app});
   const port = name => (...args) => { window.asked.push([name, ...args]); }, writes = new OwnerWrites(app);
   const form = ({id}) => composer({key: `message:${id}`, label: "Message to this agent", action: "Send message", writes, render: () => window.page.panel.draw(), send: async text => { window.asked.push(["send", id, text]); writes.form(`message:${id}`).draft = {}; }});
   const links = {openTicket: port("ticket"), openTriage: port("triage"), openWork: port("work"), openProject: port("project")};
@@ -54,7 +56,7 @@ async function startPage() {
 }
 
 /** The state of a server that answers at once. `refuse(path)` gives a status, and while `held` is a list each read waits in it as a function that answers. */
-export const calm = () => ({computers: [], sessions: [], received: [], texts: {}, events: [], reads: [], version: 1, held: null, refuse: () => null, snapshots: new Map()});
+export const calm = () => ({computers: [], sessions: [], received: [], texts: {}, events: [], reads: [], version: 1, held: null, refuse: () => null, snapshots: new Map(), names: 0});
 
 function pageOf(rows, url, state, size = pageRows) {
   const [version, start = "0"] = (url.searchParams.get("cursor") ?? "").split("-"), from = Number(start), more = from + size < rows.length;
@@ -62,11 +64,11 @@ function pageOf(rows, url, state, size = pageRows) {
   return {schema_version: 1, project_id: null, parent_id: null, rows: rows.slice(from, from + size), has_more: more, next_cursor: more ? `v${state.version}-${from + size}` : null};
 }
 
-/** A timeline keeps the events that it began with. */
+/** A timeline keeps the events that it began with, and no name is used twice: an old cursor never fits a newer one. */
 function activityOf(url, state) {
   const [known, start = "0"] = (url.searchParams.get("cursor") ?? "").split("-"), from = Number(start), text = (url.searchParams.get("text") ?? "").toLowerCase();
   const matches = ({kind, data}) => [kind, kind.replaceAll("_", " "), data.reason ?? ""].some(part => part.toLowerCase().includes(text));
-  const name = known || `s${state.snapshots.size + 1}`, rows = known ? state.snapshots.get(name) : state.events.filter(row => isIn(url, row) && matches(row));
+  const name = known || `s${state.names += 1}`, rows = known ? state.snapshots.get(name) : state.events.filter(row => isIn(url, row) && matches(row));
   if (!rows) return null;
   state.snapshots.set(name, rows);
   const at = offset => (offset >= 0 && offset < rows.length ? `${name}-${offset}` : null), next = at(from + pageRows);
@@ -109,7 +111,7 @@ function serve(state) {
     if (files.has(url)) return start(files.get(url), readFileSync(app + url.slice(1)));
     if (!url.startsWith("/v1/")) return response.writeHead(404).end();
     state.reads.push(url);
-    return state.held ? state.held.push(() => reply(request, response, state)) : reply(request, response, state);
+    return state.held ? state.held.push(Object.assign(() => reply(request, response, state), {url})) : reply(request, response, state);
   });
   return new Promise(done => { server.listen(0, "127.0.0.1", () => done(server)); });
 }
@@ -164,6 +166,25 @@ export class Bench {
       node?.click();
       return Boolean(node);
     }, key);
+  }
+
+  /** Presses the shown button with these words, whatever its key is. */
+  pressWords(words, within = "body") {
+    return this.tab.until(`the button “${words}”`, (wanted, place) => {
+      const node = [...document.querySelectorAll(`${place} button`)].find(one => one.checkVisibility() && one.innerText.trim() === wanted);
+      node?.click();
+      return Boolean(node);
+    }, words, within);
+  }
+
+  /** Waits until so many reads are held. */
+  async holds(count) { while (this.state.held.length < count) await new Promise(done => setTimeout(done, 5)); }
+
+  /** Answers the held reads whose path has `part`, and those that come later no more wait after `isLast`. */
+  release(part = "", isLast = false) {
+    const {held} = this.state, chosen = held.filter(({url}) => url.includes(part));
+    this.state.held = isLast ? null : held.filter(read => !chosen.includes(read));
+    for (const answer of chosen) answer();
   }
 
   async key(key) {

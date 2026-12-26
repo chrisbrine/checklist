@@ -119,7 +119,7 @@ export function toggle(key, name, isOn, onPress) {
     el("span", {text: name}), el("span", {className: "switch"}));
 }
 
-/** What went wrong with a read, in its place, and one press to try again. */
-export function failed(text, key, onRetry) {
-  return el("div", {className: "trouble"}, el("p", {text}), el("button", {text: "Retry", attrs: {type: "button"}, data: {key}, on: {click: onRetry}}));
+/** What went wrong with a read, in its place, and one press to try again. While it is tried, the button says so. */
+export function failed(text, key, onRetry, isTrying = false) {
+  return el("div", {className: "trouble"}, el("p", {text}), el("button", {text: isTrying ? "Retrying…" : "Retry", attrs: {type: "button"}, data: {key}, on: {click: onRetry}}));
 }
