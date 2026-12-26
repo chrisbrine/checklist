@@ -27,9 +27,11 @@ let package = Package(
         ),
         .target(
             name: "ChecklistNeedsYouPlace",
-            dependencies: ["ChecklistNeedsYou", "ChecklistOwner", "ChecklistPreferences", "ChecklistStyle",
-                           "ChecklistTransport", "ChecklistWatchCore"]
+            dependencies: ["ChecklistNeedsYou", "ChecklistEvidence", "ChecklistOwner", "ChecklistPreferences",
+                           "ChecklistSharedNeedsYou", "ChecklistSharedWeb", "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore"]
         ),
+        // The page alone. It gets values and a desk protocol, never the client.
+        .target(name: "ChecklistSharedNeedsYou", dependencies: ["ChecklistSharedWeb"]),
         .target(name: "ChecklistTransport", dependencies: ["ChecklistTransferQueue"], path: "Sources/ChecklistApp/Transport"),
         .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
         .target(
@@ -141,7 +143,8 @@ let package = Package(
         .testTarget(
             name: "ChecklistSharedWebTests",
             dependencies: ["ChecklistApp", "ChecklistSharedWeb", "ChecklistTrustedControls",
-                           "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestSurface", "ChecklistTestViews"]
+                           "ChecklistNeedsYou", "ChecklistNeedsYouPlace", "ChecklistTransferQueue", "ChecklistTransport",
+                           "ChecklistTestSurface", "ChecklistTestViews"]
         ),
         .testTarget(
             name: "ChecklistWatchTests",
@@ -218,7 +221,9 @@ let package = Package(
         .testTarget(
             name: "ChecklistNeedsYouPlaceTests",
             dependencies: ["ChecklistApp", "ChecklistNeedsYouPlace", "ChecklistNeedsYou", "ChecklistEvidence",
-                           "ChecklistMedia", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistTestFixtures"]
+                           "ChecklistMedia", "ChecklistOwner", "ChecklistSharedNeedsYou", "ChecklistSharedWeb", "ChecklistStyle",
+                           "ChecklistTransport", "ChecklistTestFixtures", "ChecklistTestViews"],
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "ChecklistTransportTests",

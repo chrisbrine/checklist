@@ -1,3 +1,4 @@
+import ChecklistEvidence
 import ChecklistTransport
 import Darwin
 import Foundation
@@ -11,6 +12,9 @@ struct WebAsset: Sendable {
     private static let required: Set<String> = [
         "index.html", "style.css", "manifest.webmanifest", "checklist_web_core.js", "checklist_web_core_bg.wasm", "main.js",
     ]
+
+    // Bytes and no regular expressions: with those this list took 50 ms of the time until a page opens.
+    private static let letters = Set("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".utf8), marks = Set("._-".utf8)
 
     static func inventory(at root: URL) -> [String: Self]? {
         guard let files = entries(at: root) else { return nil }
@@ -38,7 +42,7 @@ struct WebAsset: Sendable {
     private init?(_ file: [String: Any], name: String) {
         guard file.count == 4, let type = file["media_type"] as? String, type == Self.expectedType(name),
               let count = Self.integer(file["bytes"]), (0...WebBundle.byteLimit).contains(count),
-              let digest = file["sha256"] as? String, digest.wholeMatch(of: /[0-9a-f]{64}/) != nil else { return nil }
+              let digest = file["sha256"] as? String, EvidenceTarget.isDigest(digest) else { return nil }
         mediaType = type
         bytes = count
         sha256 = digest
@@ -50,7 +54,8 @@ struct WebAsset: Sendable {
     }
 
     private static func expectedType(_ name: String) -> String? {
-        guard name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,127}/) != nil, !name.contains("..") else { return nil }
+        guard let first = name.utf8.first, letters.contains(first), name.utf8.count <= 128, !name.contains(".."),
+              name.utf8.allSatisfy({ letters.contains($0) || marks.contains($0) }) else { return nil }
         if name == "index.html" { return "text/html; charset=utf-8" }
         if name == "manifest.webmanifest" { return "application/manifest+json; charset=utf-8" }
         if name.hasSuffix(".js") { return "text/javascript; charset=utf-8" }

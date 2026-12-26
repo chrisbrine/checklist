@@ -2,6 +2,11 @@
 
 from pathlib import PurePosixPath
 
+SHARED_CASES = {
+    PurePosixPath("Tests/Shared/request-cases.json"): ("ChecklistNeedsYouTests", "ChecklistNeedsYouPlaceTests"),
+    PurePosixPath("Tests/Shared/live-classes.json"): ("ChecklistNeedsYouPlaceTests",),
+}
+
 
 def owns(target, path):
     kind = target["type"]
@@ -30,8 +35,8 @@ def changed_owners(targets, changed):
     for filename in changed:
         path = PurePosixPath(filename)
         # Shared read contracts are loaded from disk, outside the Swift source roots.
-        if path == PurePosixPath("Tests/Shared/request-cases.json"):
-            owners.update(("ChecklistNeedsYouTests", "ChecklistNeedsYouPlaceTests"))
+        if path in SHARED_CASES:
+            owners.update(SHARED_CASES[path])
             continue
         matches = {target["name"] for target in targets if owns(target, path)}
         if not matches:

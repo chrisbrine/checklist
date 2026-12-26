@@ -31,6 +31,7 @@ final class ChecklistAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     private var queuedFiles: [URL] = []
+    var dock: NeedsYouDock?
 
     func application(_ application: NSApplication, open urls: [URL]) {
         let files = urls.filter(\.isFileURL)
@@ -40,7 +41,14 @@ final class ChecklistAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        quickCapture?.prepareToQuit(sender) ?? .terminateNow
+        AnswerQuit.ask(sender) { [quickCapture] in quickCapture?.prepareToQuit(sender) ?? .terminateNow }
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { dock?.menu }
+
+    /// A press on the Dock icon moves nothing while a window is open.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        hasVisibleWindows || dock?.openWaiting() != true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

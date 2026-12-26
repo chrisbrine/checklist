@@ -38,7 +38,8 @@ struct DesktopRequest {
               let kind = values["operation"] else { throw WatchIssue.denied }
         let operation = DesktopOperation(rawValue: kind), rule = operation == nil ? rules[kind] : nil
         let fields = values.filter { !["version", "view", "number", "operation"].contains($0.key) }
-        guard let limits = operation?.fields ?? rule?.fields, Set(fields.keys) == Set(limits.keys),
+        guard let limits = operation?.fields ?? rule?.fields,
+              Set(fields.keys).union(rule?.optional ?? []) == Set(limits.keys),
               fields.allSatisfy({ $0.value.utf8.count <= limits[$0.key] ?? 0 }) else { throw WatchIssue.denied }
         (self.number, self.kind, self.fields) = (number, kind, fields)
         (self.operation, self.rule) = (operation, rule)
@@ -60,15 +61,14 @@ struct PageRules: Sendable {
     let replyFields: Set<String>
     let cursorNames: [String: String]
     let requests: [String: PageRequestRule]
-    private let capabilities: [String]
     private let start: [String: String]
 
     @MainActor init(_ surface: any PageSurface) {
         (routes, replyFields, cursorNames) = (surface.routes, surface.replyFields, surface.cursorNames)
-        (requests, capabilities, start) = (surface.requests, surface.capabilities, surface.start)
+        (requests, start) = (surface.requests, surface.start)
     }
 
-    func opening(view: String, place: String) -> Wire {
+    func opening(view: String, place: String, capabilities: [String]) -> Wire {
         ["view": view, "version": "1", "start": start, "place": place, "chrome": "host", "actions": [String](),
          "capabilities": capabilities, "requests": requests.keys.sorted(),
          "decoders": ["webCodecs", "rgba8"], "maxTransfers": 2, "maxRange": VerifiedAsset.rangeLimit,

@@ -11,6 +11,7 @@ final class WorkspaceWindowState {
     let windowID: UUID?
     let preferences: UserDefaults
     let sharedMedia: PagePreference
+    let needsYou: NeedsYouVisit
     let watcher: WatchModel
     let inbox: OwnerInboxModel
     let agents: AgentsModel
@@ -35,6 +36,7 @@ final class WorkspaceWindowState {
         self.windowID = windowID
         self.preferences = preferences
         sharedMedia = PagePreference(window: windowID, defaults: preferences)
+        needsYou = NeedsYouVisit(window: windowID, defaults: preferences)
         watcher = WatchModel(windowID: windowID)
         inbox = OwnerInboxModel(windowID: windowID)
         agents = AgentsModel(windowID: windowID)
@@ -89,8 +91,14 @@ final class WorkspaceWindowState {
 
     func openInbox(project: String, kind: String, id: String) {
         if kind == "media" { return openMediaReview(project: project, take: id) }
-        guard let target = OwnerInboxTarget(project: project, kind: kind, id: id) else { return }
+        openInbox(OwnerInboxTarget(project: project, kind: kind, id: id))
+    }
+
+    /// One request on both pages. The review of an alert goes along, because the request can belong to another one by now.
+    func openInbox(_ target: OwnerInboxTarget?) {
+        guard let target else { return }
         inboxLink = OwnerInboxLink(target: target)
+        needsYou.follow(target.requestTarget)
         mediaProject = nil
         destination = .needsYou
     }

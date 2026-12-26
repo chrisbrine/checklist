@@ -33,6 +33,9 @@ actor BoardService {
         let page = #""schema_version":1,"has_more":false"#, object = #""version":"1","sha256":"\#(Fixture.pixel.sha256)""#
         var body: String
         switch query.path.last {
+        case "tickets":
+            body = #"{"schema_version":1,"tickets_page":{"project_id":null,"units":[],"counts":{"scoped":"0","matched":"0","categories":[]},"# +
+                #""facets":{"statuses":[],"tags":[],"epics":[],"triages":[]},"has_more":false,"next_cursor":null}}"#
         case "triages":
             body = #"{\#(page),"project_id":"\#(project)","next_cursor":"secret-next","rows":[{"id":"t","project_id":"\#(project)","more_members":"secret-members"}]}"#
         case "attachments":

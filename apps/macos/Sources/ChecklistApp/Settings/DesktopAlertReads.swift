@@ -62,7 +62,8 @@ enum AlertProjection {
     }
 
     static func tickets(_ client: StorageClient) async throws -> [DesktopAlertSignal] {
-        let json = #"{"view":{"surface":"tickets","status_filter":"all","tag_filter":"all","group_by":"status","order_by":"manual","planned_assignee":"human"}}"#
+        // The server takes a filter only as canonical JSON, with its names in order. It refuses any other text with 400.
+        let json = #"{"view":{"group_by":"status","order_by":"manual","planned_assignee":"human","status_filter":"all","surface":"tickets","tag_filter":"all"}}"#
         let filter = Data(json.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         return try await pages { cursor in
@@ -94,10 +95,10 @@ enum AlertProjection {
               let id = row["id"].string else { return nil }
         let target: StorageLink
         switch row["kind"].string {
-        case "request": target = .request(project: project, id: id)
+        case "request": target = .needsYou(project: project, request: id, review: nil)
         case "review":
-            guard row["request_id"].string != nil else { return nil }
-            target = .ownerInbox(project: project, kind: "review", id: id)
+            guard let request = row["request_id"].string else { return nil }
+            target = .needsYou(project: project, request: request, review: id)
         case "approval", "media":
             guard let kind = row["kind"].string else { return nil }
             target = .ownerInbox(project: project, kind: kind, id: id)

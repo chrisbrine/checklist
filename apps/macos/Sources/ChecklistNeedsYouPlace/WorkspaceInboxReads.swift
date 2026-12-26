@@ -7,8 +7,9 @@ package struct WorkspaceInboxReads: ViewModifier {
     let inbox: OwnerInboxModel
     let open: Bool
 
-    package init(watcher: WatchModel, inbox: OwnerInboxModel, open: Bool) {
-        (self.watcher, self.inbox, self.open) = (watcher, inbox, open)
+    /// The native list is read only while it is on the screen. The count is read always.
+    package init(watcher: WatchModel, inbox: OwnerInboxModel, visit: NeedsYouVisit?, open: Bool) {
+        (self.watcher, self.inbox, self.open) = (watcher, inbox, open && visit?.preference.shared != true)
     }
 
     package func body(content: Content) -> some View {

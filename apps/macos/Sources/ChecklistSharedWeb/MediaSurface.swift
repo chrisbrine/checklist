@@ -37,9 +37,9 @@ final class MediaSurface: HomeSurface {
 
     nonisolated static let cursorNames = ["next_cursor": "cursor", "more_directions": "directions", "more_tickets": "tickets"]
     nonisolated static let requests: [String: PageRequestRule] = [
-        "sheet": .init("sheet", "round", "item"), "inspect": .init("round", "item", "target", "reference"),
-        "navigate": .init("round", "item"), "select": .init("item"),
-        "proposal": .init("round", "item", "target", "revision"), "deselect": .init(),
+        "sheet": .init(["sheet", "round", "item"]), "inspect": .init(["round", "item", "target", "reference"]),
+        "navigate": .init(["round", "item"]), "select": .init(["item"]),
+        "proposal": .init(["round", "item", "target", "revision"]), "deselect": .init(),
     ]
 
     nonisolated static let routes: [PageRoute] = [

@@ -129,7 +129,7 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
             let id = notification.request.identifier
             let payload = notification.request.content.userInfo["route"] as? Data
             if let signal = records[id], let route = AlertNotificationRoute.decode(payload, identifier: id),
-               route.authorizedTarget(installation: installation, eligible: [signal]) != nil {
+               route.clicked(installation: installation, eligible: [signal]) != nil {
                 routes[id] = route
                 planner.didSend(signal)
             } else {
@@ -172,7 +172,7 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
         let eligible = (assigned(for: installation) + deliveries).filter {
             preferences.allows($0, installation: preferencesInstallation)
         }
-        guard let target = route.authorizedTarget(installation: installation, eligible: eligible) else { return }
+        guard let target = route.clicked(installation: installation, eligible: eligible) else { return }
         remove([route.identifier])
         open(target)
     }
@@ -192,5 +192,21 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
     nonisolated public func userNotificationCenter(_ center: UNUserNotificationCenter,
                                                     willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list]
+    }
+}
+
+extension AlertNotificationRoute {
+    /// Where a click leads. The request can be snoozed, answered or canceled by now, and it opens all the same: the page
+    /// reads it with the rights of this moment. Everything else still has to be current.
+    func clicked(installation: String, eligible: [DesktopAlertSignal]) -> StorageLink? {
+        guard self.installation == installation else { return nil }
+        if let current = authorizedTarget(installation: installation, eligible: eligible) { return current }
+        switch target {
+        case .needsYou: return target
+        case .request, .ownerInbox(_, "review", _):
+            // An older release wrote this link. The record of now knows its request, else the list has to do.
+            return eligible.first { $0.id.opaqueID == id.opaqueID && $0.kind == kind && $0.project.opaqueID == project.opaqueID }?.target ?? target
+        default: return nil
+        }
     }
 }

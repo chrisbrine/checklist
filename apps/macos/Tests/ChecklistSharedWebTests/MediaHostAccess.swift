@@ -10,7 +10,8 @@ extension PageProject {
     func bootstrap(sequence: Int?) throws -> Wire { try PageScope([self]).bootstrap(sequence: sequence) }
 
     @MainActor func capabilities(view: String, selection: String, place: String) -> Wire {
-        PageRules(MediaSurface(project: self, selection: selection)).opening(view: view, place: place)
+        let surface = MediaSurface(project: self, selection: selection)
+        return PageRules(surface).opening(view: view, place: place, capabilities: surface.capabilities)
     }
 }
 

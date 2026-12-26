@@ -33,6 +33,8 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     var keep: (String) -> Void = { _ in }
     var onFailure: (DesktopFailure) -> Void = { _ in }
     var showNative: () -> Void = {}
+    /// The page stands on the screen. A page that lost its place among the changes reads again and says so again.
+    var onOpen: () -> Void = {}
     var trace: (Wire) -> Void = { _ in }
     weak var page: MediaBrowser?
     private var lastNumber = 0
@@ -188,7 +190,8 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         if let action { return try await surface.perform(action) }
         if request.operation == .open, !scheme.adapterReady {
             scheme.adapterReady = true
-            var opening = rules.opening(view: view.uuidString, place: place)
+            await surface.prepare()
+            var opening = rules.opening(view: view.uuidString, place: place, capabilities: surface.capabilities)
             if let home { opening["selection"] = home.selection }
             return opening
         }
@@ -211,6 +214,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         guard isCurrent || page?.alphaValue == 1 else { return }
         watchdog?.cancel()
         page?.alphaValue = 1
+        onOpen()
     }
 
     private func read(_ fields: [String: String]) async throws -> Wire {

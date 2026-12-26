@@ -74,6 +74,7 @@ struct WorkspaceCommands: Commands {
     private func navigate(_ destination: WorkspaceDestination) {
         active.mediaProject = nil
         active.destination = destination
+        if destination == .needsYou { active.needsYou.arrive() }
         ensureWorkspace()
     }
 

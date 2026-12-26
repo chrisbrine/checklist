@@ -149,7 +149,7 @@ final class WebBundleTests: XCTestCase {
 
     func testUnsafeAndUnsupportedManifestNamesInvalidateTheList() throws {
         for name in ["host/child.js", "host..js", "host\\file.js", "host%2Ejs", "host\n.js", "host.html",
-                     "host.json", "host.webmanifest", "asset-manifest.json", "host.js/", "/host.js",
+                     "host.json", "host.webmanifest", "asset-manifest.json", "host.js/", "/host.js", "hóst.js", "host .js", "_host.js",
                      "host." + String(repeating: "a", count: 124) + ".js"] {
             try rejectEntry(["path": name])
         }

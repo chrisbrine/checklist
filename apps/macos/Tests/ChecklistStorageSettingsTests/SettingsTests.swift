@@ -33,7 +33,9 @@ final class SettingsTests: XCTestCase {
 
     func testAlertLinksUseTheExactScopedRequestAndTicket() throws {
         let row = try wire(["id": "request", "kind": "request", "project_id": "p", "task_id": "t", "status": "open"])
-        XCTAssertEqual(AlertProjection.request(row)?.target, .request(project: "p", id: "request"))
+        XCTAssertEqual(AlertProjection.request(row)?.target, .needsYou(project: "p", request: "request", review: nil))
+        let review = try wire(["id": "review", "kind": "review", "request_id": "request", "project_id": "p", "task_id": "t", "status": "open"])
+        XCTAssertEqual(AlertProjection.request(review)?.target, .needsYou(project: "p", request: "request", review: "review"))
         XCTAssertNil(try AlertProjection.request(wire(["id": "request", "project_id": "p", "status": "snoozed"])))
         let ticket = try wire(["id": "t", "project_id": "p", "status_category": "done"])
         XCTAssertNil(AlertProjection.ticket(ticket))
@@ -49,6 +51,26 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(restarted.authorizedTarget(installation: "server:original", eligible: []))
         XCTAssertNil(restarted.authorizedTarget(installation: "server:original", eligible: [signal("same-id", project: "q")]))
         XCTAssertNil(AlertNotificationRoute.decode(wire, identifier: "checklist.wrong"))
+    }
+
+    /// The request is answered or canceled when the owner presses, so no list has it any more.
+    func testAnAlertStillOpensItsRequestAndAnOlderLinkIsReadAsTheRecordOfNow() throws {
+        func route(_ id: String, _ target: StorageLink, _ kind: DesktopAlertSignal.Kind = .needsYou) throws -> AlertNotificationRoute {
+            let made = AlertNotificationRoute(installation: "one", signal: .init(id: id, project: "p", revision: "1", kind: kind, target: target))
+            return try XCTUnwrap(AlertNotificationRoute.decode(JSONEncoder().encode(made), identifier: made.identifier))
+        }
+        let exact = StorageLink.needsYou(project: "p", request: "ask", review: "review")
+        let now = DesktopAlertSignal(id: "review:review", project: "p", revision: "2", kind: .needsYou, target: exact)
+        let older = StorageLink.ownerInbox(project: "p", kind: "review", id: "review")
+        XCTAssertEqual(try route("review:review", exact).clicked(installation: "one", eligible: []), exact)
+        XCTAssertEqual(try route("review:review", older).clicked(installation: "one", eligible: [now]), exact)
+        XCTAssertEqual(try route("review:review", older).clicked(installation: "one", eligible: []), older)
+        XCTAssertNil(try route("review:review", exact).clicked(installation: "two", eligible: [now]))
+        for other in [StorageLink.ticket(project: "p", id: "t"), .ownerInbox(project: "p", kind: "media", id: "take")] {
+            XCTAssertNil(try route("x", other).clicked(installation: "one", eligible: []), "\(other) is not current")
+        }
+        let text = #"{"request":{"project":"p","id":"ask"}}"#
+        XCTAssertEqual(try JSONDecoder().decode(StorageLink.self, from: Data(text.utf8)), .request(project: "p", id: "ask"))
     }
 
     func testDeliveryAlertsRequireTheExactNoteAndAnUnacknowledgedFailure() throws {

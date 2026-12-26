@@ -72,6 +72,26 @@ extension WebPageTests {
         XCTAssertEqual([last.text("field"), last.text("value"), String(last.number)], ["q", "é", result?.last])
     }
 
+    /// An alert can come before the web view, while it loads and later. The page gets every call once and in order.
+    @MainActor
+    func testCallsWaitUntilThePageStandsOnTheScreen() async throws {
+        let content = WKUserContentController(), commands = PageCommands()
+        content.addUserScript(.init(source: """
+            globalThis.calls = [];
+            const recorder = {select: chosen => calls.push(chosen)};
+            Object.defineProperty(globalThis, "__checklistPage", {get: () => recorder, set: () => {}});
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        commands.ask(.select, "1")
+        let (host, page) = try start(Fixture(), content: content)
+        defer { host.close() }
+        host.onOpen = { commands.opened() }
+        commands.page = page
+        commands.ask(.select, "2")
+        _ = try await projectBounds(page)
+        commands.ask(.select, "3")
+        try await wait("calls.join() === '1,2,3'", in: page)
+    }
+
     @MainActor
     func testRevokedProjectLeavesTheOpenPageAndTheOtherStays() async throws {
         let service = BoardService(), (host, _, page) = try board(service)

@@ -14,7 +14,7 @@ final class ReviewWindow {
     let client: ChecklistClient
     private let window: MovieWindow
 
-    private struct Surface: View {
+    struct Surface: View {
         @Bindable var state: WorkspaceWindowState
         var body: some View {
             if state.watcher.available {
@@ -24,13 +24,14 @@ final class ReviewWindow {
         }
     }
 
-    init(_ client: ChecklistClient, preferences: UserDefaults, package: WebPackage, size: CGSize) throws {
+    init<Content: View>(_ client: ChecklistClient, preferences: UserDefaults, package: WebPackage, size: CGSize,
+                        @ViewBuilder content: @escaping (WorkspaceWindowState, ChecklistRuntime) -> Content) throws {
         self.client = client
         window = MovieWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         let registry = WorkspaceWindowRegistry(defaults: preferences)
         state = registry.primary
         let routes = WorkspaceRoutes(state: state, runtime: runtime)
-        let scene = WorkspaceWindowScene(registry: registry, windowID: nil) { Surface(state: $0) }
+        let scene = WorkspaceWindowScene(registry: registry, windowID: nil) { [runtime] in content($0, runtime) }
         let host = NSHostingView(rootView: scene.environment(\.workspaceRoutes, routes).environment(\.webPackage, package))
         host.sizingOptions = []
         try window.host(host)
@@ -120,29 +121,40 @@ private struct Sight: Equatable {
 
 /// CL-896: the app closes the shared page while the connection is down and builds another one afterwards.
 extension WebPageTests {
+    /// A paired client in a window of the app that shows `content`. Everything is gone afterwards.
+    @MainActor
+    func paired<Content: View>(_ route: @escaping OwnerFixture.Route, package: WebPackage, size: CGSize,
+                               @ViewBuilder content: @escaping (WorkspaceWindowState, ChecklistRuntime) -> Content,
+                               _ test: (ReviewWindow, OwnerFixture) async throws -> Void) async throws {
+        let name = "desktop-window-\(UUID())", preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let fixture = try OwnerFixture(route: route)
+        defer { fixture.server.close() }
+        _ = try await fixture.client.probe()
+        fixture.device.permit(200)
+        try await fixture.client.pair(approvalID: fixture.service.approval, code: fixture.service.code, confirmedServerID: fixture.service.serverID)
+        let window = try ReviewWindow(fixture.client, preferences: preferences, package: package, size: size, content: content)
+        defer { window.close() }
+        try await window.wait("the connection") { window.state.watcher.status == .current }
+        try await test(window, fixture)
+        await fixture.client.close()
+    }
+
     @MainActor
     func review(_ network: ReconnectNetwork, size: CGSize = CGSize(width: 1100, height: 900), _ test: (ReviewWindow, OwnerFixture) async throws -> Void) async throws {
         let bundle = try builtPage()
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let pin = try String(contentsOf: root.appending(path: "Bundle/WebApp.sha256"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = "desktop-reconnect-\(UUID())", preferences = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { preferences.removePersistentDomain(forName: name) }
-        let fixture = try OwnerFixture { network.respond($0, $1, $2) }
-        defer { fixture.server.close() }
-        _ = try await fixture.client.probe()
-        fixture.device.permit(200)
-        try await fixture.client.pair(approvalID: fixture.service.approval, code: fixture.service.code, confirmedServerID: fixture.service.serverID)
-        let window = try ReviewWindow(fixture.client, preferences: preferences, package: .init(root: bundle.root, digest: pin), size: size)
-        defer { window.close() }
-        try await window.wait("the connection") { window.state.watcher.status == .current }
-        window.state.watcher.selectProject(WatchID("p", "p"))
-        window.state.sharedMedia.shared = true
-        window.state.mediaProject = "p".opaqueID
-        try await test(window, fixture)
-        XCTAssertNil(window.state.sharedMedia.reason, "The app fell back to its own page")
-        let commands = fixture.server.requests.map(\.path).filter { $0.hasPrefix("/v1/commands/") }
-        XCTAssertEqual(Set(commands).subtracting(["/v1/commands/media_original_read"]), [], "A page that comes back decides nothing")
-        await fixture.client.close()
+        let package = WebPackage(root: bundle.root, digest: pin)
+        try await paired({ network.respond($0, $1, $2) }, package: package, size: size, content: { state, _ in ReviewWindow.Surface(state: state) }) { window, fixture in
+            window.state.watcher.selectProject(WatchID("p", "p"))
+            window.state.sharedMedia.shared = true
+            window.state.mediaProject = "p".opaqueID
+            try await test(window, fixture)
+            XCTAssertNil(window.state.sharedMedia.reason, "The app fell back to its own page")
+            let commands = fixture.server.requests.map(\.path).filter { $0.hasPrefix("/v1/commands/") }
+            XCTAssertEqual(Set(commands).subtracting(["/v1/commands/media_original_read"]), [], "A page that comes back decides nothing")
+        }
     }
 
     /// Breaks the event stream, and lets no new connection through before `meanwhile` ends.

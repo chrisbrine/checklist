@@ -3,7 +3,7 @@ import XCTest
 /// The border around the shared page, read from the sources. A page of another module gets a reader and values.
 final class PageBorderTests: XCTestCase {
     /// Modules that hold a page. Each one may import only these.
-    private let surfaces = ["Tests/ChecklistTestSurface"]
+    private let surfaces = ["Tests/ChecklistTestSurface", "Sources/ChecklistSharedNeedsYou"]
     private let allowed: Set<String> = ["ChecklistSharedWeb", "Foundation", "SwiftUI"]
     /// What `ChecklistSharedWeb` shows to other modules. A star marks what holds the client: only the app may use it.
     private let exported: Set<String> = [

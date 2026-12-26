@@ -23,6 +23,7 @@ final class ChecklistRuntime {
     func start(delegate: ChecklistAppDelegate, openPrimary: @escaping () -> Void) async {
         self.openPrimary = openPrimary
         delegate.quickCapture = quick
+        delegate.dock = NeedsYouDock(count: { [weak self] in self?.waitingCount ?? 0 }) { [weak self] in self?.openNeedsYou() }
         guard connection.watcher == nil else { return }
         let primary = windows.primary
         connection.watcher = primary.watcher
@@ -76,10 +77,18 @@ final class ChecklistRuntime {
 
     private var badgeEnabled: Bool { UserDefaults.standard.object(forKey: "showDockBadge") as? Bool ?? true }
 
+    private var waitingCount: Int { min(100, windows.primary.inbox.count ?? 0) + min(100, humanTicketCount ?? 0) }
+
+    /// The Dock menu. Which request it opens is the rule of `NeedsYouArrival`.
+    private func openNeedsYou() {
+        let state = windows.foreground ?? windows.primary
+        (state.mediaProject, state.destination) = (nil, .needsYou)
+        state.needsYou.arrive()
+        if state === windows.primary { openPrimary?() } else { NSApp.activate(ignoringOtherApps: true) }
+    }
+
     private func applyBadge() {
-        let inboxCount = windows.primary.inbox.count ?? 0
-        let tickets = humanTicketCount ?? 0
-        let count = min(100, inboxCount) + min(100, tickets)
+        let count = waitingCount
         NSApp?.dockTile.badgeLabel = badgeEnabled && count > 0 ? (count > 99 ? "99+" : String(count)) : nil
     }
 
@@ -114,6 +123,8 @@ final class ChecklistRuntime {
                            message: address.message.rawValue, delivery: address), in: state)
         case let .request(project, id):
             state.openInbox(project: project, kind: "request", id: id)
+        case let .needsYou(project, request, review):
+            state.openInbox(OwnerInboxTarget(project: project, request: request, review: review))
         case let .ownerInbox(project, kind, id):
             state.openInbox(project: project, kind: kind, id: id)
         case .settingsStorage:

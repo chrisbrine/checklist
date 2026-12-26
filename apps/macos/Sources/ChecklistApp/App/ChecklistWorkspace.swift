@@ -54,7 +54,7 @@ struct ChecklistWorkspace: View {
             ToolbarItem { Button("New Ticket", systemImage: "square.and.pencil", action: actions.capture) }
             ToolbarItem { if showsGroupCreation { createGroup } }
         }
-        .modifier(WorkspaceInboxReads(watcher: watcher, inbox: inbox, open: destination == .needsYou))
+        .modifier(WorkspaceInboxReads(watcher: watcher, inbox: inbox, visit: routes.state?.needsYou, open: destination == .needsYou))
     }
 
     private var createGroup: some View {
@@ -134,8 +134,9 @@ struct ChecklistWorkspace: View {
                 destination = .tickets
             })
         case .needsYou:
-            if watcher.status == .current, let client = watcher.client {
-                NeedsYouPlace(watcher: watcher, inbox: inbox, client: client, openStorage: actions.openStorage,
+            if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
+                NeedsYouPlace(watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
+                              openStorage: actions.openStorage,
                               links: (openTicket, { open(.project(WatchID($0, $0))) }))
             } else {
                 ContentUnavailableView("Needs You unavailable", systemImage: ChecklistSymbol.needsYou,
@@ -155,6 +156,7 @@ struct ChecklistWorkspace: View {
         if watcher.navigation.current != nil { watcher.close() }
         mediaProject = nil
         if next == .tickets { watcher.selectProject(project) }
+        if next == .needsYou { routes.state?.needsYou.arrive() }
         destination = next
     }
 

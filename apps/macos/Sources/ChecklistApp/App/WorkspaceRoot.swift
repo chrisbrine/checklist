@@ -63,7 +63,6 @@ struct WorkspaceRoot: View {
                                               newProject: { state.sheet = .newProject }, projectSettings: openProjectSettings,
                                               openStorage: runtime.open))
         }
-        .environment(\.ownerInboxLink, state.inboxLink)
         .environment(\.mediaReviewLink, state.mediaLink)
         .environment(\.ownerNoteLink, state.noteLink)
         .environment(\.ownerNoteDeliveryChanged, .init(send: runtime.refreshNoteDeliveries))

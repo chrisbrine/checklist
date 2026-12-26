@@ -24,11 +24,18 @@ package final class BoardSurface: PageSurface {
     }
 
     package let start = ["surface": "inbox"]
-    package let capabilities = ["typed"]
+    /// Known only after `prepare`, as with a list that the app has to look up first.
+    package private(set) var capabilities: [String] = []
+    package func prepare() async {
+        await Task.yield()
+        capabilities = ["typed"]
+    }
     package let cursorNames = ["next_cursor": "cursor", "more_members": "members"]
     package let routes = [
         PageRoute("workspace", query: ["surface": .words(["requests"]), "owner_inbox_status": .words(["open", "all"]),
                                        "project_id": .project, "limit": .number(1...50), "cursor": .cursor], required: ["surface"]),
+        // The shared Needs You page, which opens at this address, also reads the tickets of the owner.
+        PageRoute("tickets", query: ["limit": .number(1...50), "filter": .text(4_000), "facets": .words(["none"])], required: ["filter"]),
         PageRoute("projects/{project}/triages", query: ["limit": .number(1...50), "cursor": .cursor, "members": .cursor]),
         PageRoute("projects/{project}/tickets/{id}/attachments"),
         PageRoute("agents/{id}/received", query: ["project_id": .project, "message_id": .id], required: ["project_id"], plainText: true),
@@ -37,9 +44,11 @@ package final class BoardSurface: PageSurface {
         "schema_version", "project_id", "parent_id", "rows", "has_more", "next_cursor", "id", "task_id", "revision", "form_revision",
         "kind", "target_id", "round_id", "title", "status", "blocking", "created_at", "open_count", "snoozed_count", "answered_count",
         "review_count", "review_type_count", "members", "more_members", "version", "sha256", "preview",
+        "tickets_page", "units", "counts", "scoped", "matched", "categories", "facets", "statuses", "tags", "epics", "triages",
     ]
     package let requests: [String: PageRequestRule] = [
-        "typed": .init("field", limits: ["value": 65_536], immediate: true), "open_ticket": .init("task_id", press: true), "slow": .init(),
+        "typed": .init(["field", "value"], optional: ["place"], limits: ["value": 65_536], immediate: true),
+        "open_ticket": .init(["task_id"], press: true), "slow": .init(),
     ]
 
     package func accepts(_ address: PageAddress) -> Bool { address.query["limit"] != "49" }

@@ -22,6 +22,8 @@ public enum StorageLink: Codable, Hashable, Sendable {
     case note(project: String, ticket: String, id: String)
     case delivery(DeliveryAlertAddress)
     case ownerInbox(project: String, kind: String, id: String)
+    /// One request, and the review that it belonged to when the alert was made.
+    case needsYou(project: String, request: String, review: String?)
     case settingsStorage
 }
 

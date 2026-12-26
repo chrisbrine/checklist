@@ -1,0 +1,1835 @@
+{
+ "after": {
+  "/v1/owner/web/v1/projects/p1_70726f6a6563742d6964656e74697479/requests/091b0113-1536-4220-9df5-285d8ae05df3?more=1": {
+   "body": {
+    "data": {
+     "item": {
+      "actions": [
+       "answer",
+       "partial",
+       "clarification",
+       "cannot_do",
+       "snooze",
+       "cancel"
+      ],
+      "answer_total": "0",
+      "answers": [],
+      "description": "",
+      "fields": [
+       {
+        "allow_custom": false,
+        "explains_file": false,
+        "id": "words-rebound",
+        "kind": "text",
+        "label": "What about the rebound one?",
+        "multiple": false,
+        "options": [],
+        "required": true
+       }
+      ],
+      "file_totals": {
+       "earlier_request": "0",
+       "earlier_review": "0",
+       "submitted": "0"
+      },
+      "files": [],
+      "form_identity": "edabd4e34fbb98b388cf74b99396b36010f598fa8aeb26440f912c1134f48197",
+      "forms": [],
+      "protected": true,
+      "summary": {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.525357+00:00",
+       "form_revision": "1",
+       "id": "091b0113-1536-4220-9df5-285d8ae05df3",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "review",
+       "requester": "Agent",
+       "revision": "3",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The rebound request",
+       "withheld": []
+      },
+      "target": null,
+      "task_title": "Communication",
+      "withheld": []
+     },
+     "schema_version": 1
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/owner/web/v1/projects/p1_70726f6a6563742d6964656e74697479/requests/31e84a06-a2cd-497e-817e-67e250fd5a4c?more=1": {
+   "body": {
+    "data": {
+     "item": {
+      "actions": [],
+      "answer_total": "0",
+      "answers": [],
+      "description": "",
+      "fields": [
+       {
+        "allow_custom": false,
+        "explains_file": false,
+        "id": "words-canceled",
+        "kind": "text",
+        "label": "What about the canceled one?",
+        "multiple": false,
+        "options": [],
+        "required": true
+       }
+      ],
+      "file_totals": {
+       "earlier_request": "0",
+       "earlier_review": "0",
+       "submitted": "0"
+      },
+      "files": [],
+      "form_identity": "0d6adb07d128adf5b28b739174af0d326106836d8fb3149caf643edc53b1cd5f",
+      "forms": [],
+      "protected": false,
+      "summary": {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.415728+00:00",
+       "form_revision": "1",
+       "id": "31e84a06-a2cd-497e-817e-67e250fd5a4c",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "2",
+       "round_id": null,
+       "status": "canceled",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The canceled request",
+       "withheld": []
+      },
+      "target": null,
+      "task_title": "Communication",
+      "withheld": []
+     },
+     "schema_version": 1
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/owner/web/v1/projects/p1_70726f6a6563742d6964656e74697479/requests/ac03b5b4-e568-462a-9301-c6162d1ac180?more=1": {
+   "body": {
+    "data": {
+     "item": {
+      "actions": [],
+      "answer_total": "1",
+      "answers": [
+       {
+        "action": "answered",
+        "complete": true,
+        "created_at": "2026-12-26 21:13:53.912854+00",
+        "explanation": "",
+        "form": "kept",
+        "form_revision": "1",
+        "id": "5beb3c76-7b6a-4f32-858d-45173459adb5",
+        "origin": "owner_verified",
+        "recipient_total": "3",
+        "recipients": [
+         {
+          "name": "Agent",
+          "place": "1",
+          "state": "queued"
+         },
+         {
+          "name": "Agent",
+          "place": "2",
+          "state": "queued"
+         },
+         {
+          "name": "Agent",
+          "place": "3",
+          "state": "queued"
+         }
+        ],
+        "values": [
+         {
+          "choice_ids": [],
+          "field_id": "words-answered",
+          "files": [],
+          "text": "Friday"
+         }
+        ]
+       }
+      ],
+      "description": "",
+      "fields": [
+       {
+        "allow_custom": false,
+        "explains_file": false,
+        "id": "words-answered",
+        "kind": "text",
+        "label": "What about the answered one?",
+        "multiple": false,
+        "options": [],
+        "required": true
+       }
+      ],
+      "file_totals": {
+       "earlier_request": "0",
+       "earlier_review": "0",
+       "submitted": "0"
+      },
+      "files": [],
+      "form_identity": "ba09ed37119733e256c28ad6c4a00d0d5ff9d165f6eae6dd1a70530e0fcab359",
+      "forms": [
+       {
+        "fields": [
+         {
+          "allow_custom": false,
+          "explains_file": false,
+          "id": "words-answered",
+          "kind": "text",
+          "label": "What about the answered one?",
+          "multiple": false,
+          "options": [],
+          "required": true
+         }
+        ],
+        "revision": "1"
+       }
+      ],
+      "protected": false,
+      "summary": {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.296139+00:00",
+       "form_revision": "1",
+       "id": "ac03b5b4-e568-462a-9301-c6162d1ac180",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "2",
+       "round_id": null,
+       "status": "answered",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The answered request",
+       "withheld": []
+      },
+      "target": null,
+      "task_title": "Communication",
+      "withheld": []
+     },
+     "schema_version": 1
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/owner/web/v1/projects/p1_70726f6a6563742d6964656e74697479/requests/c4d224c7-c9d8-468e-9433-e79710b03402?more=1": {
+   "body": {
+    "data": {
+     "item": {
+      "actions": [
+       "answer",
+       "partial",
+       "clarification",
+       "cannot_do",
+       "snooze",
+       "cancel"
+      ],
+      "answer_total": "0",
+      "answers": [],
+      "description": "",
+      "fields": [
+       {
+        "allow_custom": false,
+        "explains_file": false,
+        "id": "words-open",
+        "kind": "text",
+        "label": "What about the open one?",
+        "multiple": false,
+        "options": [],
+        "required": true
+       }
+      ],
+      "file_totals": {
+       "earlier_request": "0",
+       "earlier_review": "0",
+       "submitted": "0"
+      },
+      "files": [],
+      "form_identity": "6f886ae6863e5114557b7b77275c86f6b2ec1fb50564517f5c0f3715e4a43add",
+      "forms": [],
+      "protected": false,
+      "summary": {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:52.90447+00:00",
+       "form_revision": "1",
+       "id": "c4d224c7-c9d8-468e-9433-e79710b03402",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The open request",
+       "withheld": []
+      },
+      "target": null,
+      "task_title": "Communication",
+      "withheld": []
+     },
+     "schema_version": 1
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/owner/web/v1/projects/p1_70726f6a6563742d6964656e74697479/requests/f03d6412-dbcb-4698-b227-0eaa1179d472?more=1": {
+   "body": {
+    "data": {
+     "item": {
+      "actions": [
+       "answer",
+       "partial",
+       "clarification",
+       "cannot_do",
+       "unsnooze",
+       "cancel"
+      ],
+      "answer_total": "0",
+      "answers": [],
+      "description": "",
+      "fields": [
+       {
+        "allow_custom": false,
+        "explains_file": false,
+        "id": "words-snoozed",
+        "kind": "text",
+        "label": "What about the snoozed one?",
+        "multiple": false,
+        "options": [],
+        "required": true
+       }
+      ],
+      "file_totals": {
+       "earlier_request": "0",
+       "earlier_review": "0",
+       "submitted": "0"
+      },
+      "files": [],
+      "form_identity": "6fcd66cf282e1a67c2f2e8802985f9c3a30e16633b6109115561589be179a5f8",
+      "forms": [],
+      "protected": false,
+      "summary": {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.10376+00:00",
+       "form_revision": "1",
+       "id": "f03d6412-dbcb-4698-b227-0eaa1179d472",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "2",
+       "round_id": null,
+       "status": "snoozed",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The snoozed request",
+       "withheld": []
+      },
+      "target": null,
+      "task_title": "Communication",
+      "withheld": []
+     },
+     "schema_version": 1
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/owner/web/v1/tickets?limit=50&filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&facets=none": {
+   "body": {
+    "data": {
+     "schema_version": 1,
+     "tickets_page": {
+      "counts": {
+       "categories": [],
+       "matched": "0",
+       "scoped": "2"
+      },
+      "facets": {
+       "epics": [],
+       "statuses": [],
+       "tags": [],
+       "triages": []
+      },
+      "has_more": false,
+      "next_cursor": null,
+      "project_id": null,
+      "units": []
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": "\"8cd5577e84b656e886649813a0d8571aa28568ffc8172a0f3fedb7205aad6329\"",
+   "status": 200
+  },
+  "/v1/owner/web/v1/workspace?surface=requests&owner_inbox_status=open&limit=50": {
+   "body": {
+    "data": {
+     "answered_count": "1",
+     "has_more": false,
+     "next_cursor": null,
+     "open_count": "3",
+     "parent_id": null,
+     "project_id": null,
+     "rows": [
+      {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.525357+00:00",
+       "form_revision": "1",
+       "id": "091b0113-1536-4220-9df5-285d8ae05df3",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "review",
+       "requester": "Agent",
+       "revision": "3",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The rebound request",
+       "withheld": []
+      },
+      {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:52.90447+00:00",
+       "form_revision": "1",
+       "id": "c4d224c7-c9d8-468e-9433-e79710b03402",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The open request",
+       "withheld": []
+      },
+      {
+       "blocking": true,
+       "created_at": "2026-12-26T21:13:52.499446+00:00",
+       "form_revision": "1",
+       "id": "request",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "notice",
+       "requester": "fixture",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": null,
+       "title": "Human Request",
+       "withheld": []
+      }
+     ],
+     "schema_version": 1,
+     "snoozed_count": "1"
+    }
+   },
+   "cache_control": "no-store",
+   "etag": "\"2ad688af5b234cb147db9c4e50539b4373d5f0a9103432ecc377b508353234aa\"",
+   "status": 200
+  },
+  "/v1/projects/project-identity/requests/091b0113-1536-4220-9df5-285d8ae05df3": {
+   "body": {
+    "data": {
+     "blocking": false,
+     "continuation_message_id": null,
+     "created_at": "2026-12-26T21:13:53.525357+00:00",
+     "file_requests": [],
+     "form_identity": "edabd4e34fbb98b388cf74b99396b36010f598fa8aeb26440f912c1134f48197",
+     "form_revision": 1,
+     "id": "091b0113-1536-4220-9df5-285d8ae05df3",
+     "inspection_targets": [],
+     "owner_actions": [
+      "answer",
+      "partial",
+      "clarification",
+      "cannot_do",
+      "snooze",
+      "cancel"
+     ],
+     "owner_snoozed": false,
+     "previous_inspection_targets": [],
+     "project_id": "project-identity",
+     "questions": [
+      {
+       "id": "words-rebound",
+       "prompt": "What about the rebound one?"
+      }
+     ],
+     "requester": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "requester_authorization_generation": "1",
+     "requester_session_id": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "responses": [],
+     "review_request_id": "review-two",
+     "revision": 3,
+     "state": "pending",
+     "target_attachment_id": null,
+     "target_inspection": null,
+     "target_manifest_id": "manifest-two",
+     "target_sha256": "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+     "task_id": "communication-ticket",
+     "title": "The rebound request"
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/projects/project-identity/requests/31e84a06-a2cd-497e-817e-67e250fd5a4c": {
+   "body": {
+    "data": {
+     "blocking": false,
+     "cancellation_reason": "Finished elsewhere",
+     "continuation_message_id": null,
+     "created_at": "2026-12-26T21:13:53.415728+00:00",
+     "file_requests": [],
+     "form_identity": "0d6adb07d128adf5b28b739174af0d326106836d8fb3149caf643edc53b1cd5f",
+     "form_revision": 1,
+     "id": "31e84a06-a2cd-497e-817e-67e250fd5a4c",
+     "inspection_targets": [],
+     "owner_actions": [],
+     "owner_snoozed": false,
+     "previous_inspection_targets": [],
+     "project_id": "project-identity",
+     "questions": [
+      {
+       "id": "words-canceled",
+       "prompt": "What about the canceled one?"
+      }
+     ],
+     "requester": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "requester_authorization_generation": "1",
+     "requester_session_id": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "responses": [],
+     "revision": 2,
+     "state": "canceled",
+     "target_attachment_id": null,
+     "target_inspection": null,
+     "target_manifest_id": null,
+     "target_sha256": null,
+     "task_id": "communication-ticket",
+     "title": "The canceled request"
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/projects/project-identity/requests/ac03b5b4-e568-462a-9301-c6162d1ac180": {
+   "body": {
+    "data": {
+     "blocking": false,
+     "continuation_deliveries": [
+      {
+       "created_at": "2026-12-26T21:13:54.041974+00:00",
+       "external_outcome": "never_dispatched",
+       "id": "d6ca2180-1dd9-482e-93b3-e01c5ab56208",
+       "label": "Also sent to Codex · 94789095, which holds ID-1.",
+       "message_id": "d4b83123-0383-4dfd-98d7-7b0c70a04f0c",
+       "project_id": "project-identity",
+       "push_reason": "Available through authenticated MCP pickup; no native acknowledgment yet.",
+       "push_state": "unavailable",
+       "recipient_authorization_generation": "1",
+       "recipient_role": "triage_orchestrator",
+       "recipient_session_id": "0401e818-4414-4485-8ee3-a9a8d74718c8",
+       "revision": 1,
+       "state": "queued",
+       "triage_id": "triage"
+      },
+      {
+       "created_at": "2026-12-26T21:13:54.053929+00:00",
+       "external_outcome": "never_dispatched",
+       "id": "703ee62e-f3e9-4227-baa4-dc51ff5bce7c",
+       "message_id": "d4b83123-0383-4dfd-98d7-7b0c70a04f0c",
+       "project_id": "project-identity",
+       "push_reason": "Available through authenticated MCP pickup; no native acknowledgment yet.",
+       "push_state": "unavailable",
+       "recipient_authorization_generation": "1",
+       "recipient_role": "requester",
+       "recipient_session_id": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+       "revision": 1,
+       "state": "queued"
+      },
+      {
+       "created_at": "2026-12-26T21:13:54.06148+00:00",
+       "external_outcome": "never_dispatched",
+       "id": "1eaec07e-f0c0-4ad9-834c-20e34b9953b4",
+       "label": "Also sent to Codex · 0401e818, which orchestrates Communication.",
+       "message_id": "d4b83123-0383-4dfd-98d7-7b0c70a04f0c",
+       "project_id": "project-identity",
+       "push_reason": "Available through authenticated MCP pickup; no native acknowledgment yet.",
+       "push_state": "unavailable",
+       "recipient_attempt_id": "attempt",
+       "recipient_authorization_generation": "1",
+       "recipient_role": "handler",
+       "recipient_session_id": "94789095-14cd-499d-a6ca-88473fd5d023",
+       "revision": 1,
+       "state": "queued"
+      }
+     ],
+     "continuation_delivery": "queued_for_pickup",
+     "continuation_message_id": "d4b83123-0383-4dfd-98d7-7b0c70a04f0c",
+     "created_at": "2026-12-26T21:13:53.296139+00:00",
+     "file_requests": [],
+     "form_identity": "ba09ed37119733e256c28ad6c4a00d0d5ff9d165f6eae6dd1a70530e0fcab359",
+     "form_revision": 1,
+     "id": "ac03b5b4-e568-462a-9301-c6162d1ac180",
+     "inspection_targets": [],
+     "owner_actions": [],
+     "owner_snoozed": false,
+     "previous_inspection_targets": [],
+     "project_id": "project-identity",
+     "questions": [
+      {
+       "id": "words-answered",
+       "prompt": "What about the answered one?"
+      }
+     ],
+     "requester": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "requester_authorization_generation": "1",
+     "requester_session_id": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "responses": [
+      {
+       "action": "answered",
+       "answers": [
+        {
+         "question_id": "words-answered",
+         "text": "Friday"
+        }
+       ],
+       "author_display": "You",
+       "complete": true,
+       "continuation_message_id": "d4b83123-0383-4dfd-98d7-7b0c70a04f0c",
+       "created_at": "2026-12-26T21:13:53.912854+00:00",
+       "explanation": "",
+       "files": [],
+       "form_identity": "ba09ed37119733e256c28ad6c4a00d0d5ff9d165f6eae6dd1a70530e0fcab359",
+       "form_revision": 1,
+       "id": "5beb3c76-7b6a-4f32-858d-45173459adb5",
+       "inspected_images": [],
+       "origin": "human_ui",
+       "source_authorization_generation": "human",
+       "source_session_id": "human",
+       "target_sha256": null
+      }
+     ],
+     "revision": 2,
+     "state": "answered",
+     "target_attachment_id": null,
+     "target_inspection": null,
+     "target_manifest_id": null,
+     "target_sha256": null,
+     "task_id": "communication-ticket",
+     "title": "The answered request"
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/projects/project-identity/requests/c4d224c7-c9d8-468e-9433-e79710b03402": {
+   "body": {
+    "data": {
+     "blocking": false,
+     "continuation_message_id": null,
+     "created_at": "2026-12-26T21:13:52.90447+00:00",
+     "file_requests": [],
+     "form_identity": "6f886ae6863e5114557b7b77275c86f6b2ec1fb50564517f5c0f3715e4a43add",
+     "form_revision": 1,
+     "id": "c4d224c7-c9d8-468e-9433-e79710b03402",
+     "inspection_targets": [],
+     "owner_actions": [
+      "answer",
+      "partial",
+      "clarification",
+      "cannot_do",
+      "snooze",
+      "cancel"
+     ],
+     "owner_snoozed": false,
+     "previous_inspection_targets": [],
+     "project_id": "project-identity",
+     "questions": [
+      {
+       "id": "words-open",
+       "prompt": "What about the open one?"
+      }
+     ],
+     "requester": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "requester_authorization_generation": "1",
+     "requester_session_id": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "responses": [],
+     "revision": 1,
+     "state": "pending",
+     "target_attachment_id": null,
+     "target_inspection": null,
+     "target_manifest_id": null,
+     "target_sha256": null,
+     "task_id": "communication-ticket",
+     "title": "The open request"
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/projects/project-identity/requests/f03d6412-dbcb-4698-b227-0eaa1179d472": {
+   "body": {
+    "data": {
+     "blocking": false,
+     "continuation_message_id": null,
+     "created_at": "2026-12-26T21:13:53.10376+00:00",
+     "file_requests": [],
+     "form_identity": "6fcd66cf282e1a67c2f2e8802985f9c3a30e16633b6109115561589be179a5f8",
+     "form_revision": 1,
+     "id": "f03d6412-dbcb-4698-b227-0eaa1179d472",
+     "inspection_targets": [],
+     "owner_actions": [
+      "answer",
+      "partial",
+      "clarification",
+      "cannot_do",
+      "unsnooze",
+      "cancel"
+     ],
+     "owner_snoozed": true,
+     "previous_inspection_targets": [],
+     "project_id": "project-identity",
+     "questions": [
+      {
+       "id": "words-snoozed",
+       "prompt": "What about the snoozed one?"
+      }
+     ],
+     "requester": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "requester_authorization_generation": "1",
+     "requester_session_id": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+     "responses": [],
+     "revision": 2,
+     "state": "pending",
+     "target_attachment_id": null,
+     "target_inspection": null,
+     "target_manifest_id": null,
+     "target_sha256": null,
+     "task_id": "communication-ticket",
+     "title": "The snoozed request"
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/projects/project-identity/review-requests/review-one/context": {
+   "body": {
+    "error": {
+     "code": "NOT_FOUND",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 404
+  },
+  "/v1/projects/project-identity/review-requests/review-two/context": {
+   "body": {
+    "data": {
+     "direction_cursor": "00000000-0000-0000-0000-000000000000:v1.ZqG_V7BdDem3xm0UppoQDsBD7n7sOaJPQMJOee4b-G4",
+     "previous_inspection_targets": [],
+     "review_request": {
+      "id": "review-two",
+      "revision": 1,
+      "target_manifest_id": "manifest-two"
+     },
+     "target_manifest": {
+      "id": "manifest-two",
+      "sha256": "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3"
+     },
+     "task": {
+      "id": "communication-ticket",
+      "project_id": "project-identity",
+      "revision": 1
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/tickets?filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&limit=1": {
+   "body": {
+    "data": {
+     "schema_version": 1,
+     "tickets_page": {
+      "content_cursor": "I3RHKN6u_qcNwmQYMFHr31pKtwwF7xG4GyOXK_nmRGhq-PEq4SMeD2nrrHY",
+      "epics": [
+       {
+        "id": "epic",
+        "key": "ID-E1",
+        "name": "Synthetic",
+        "project_id": "project-identity"
+       }
+      ],
+      "filter_triages": [
+       {
+        "id": "triage",
+        "key": "ID-T1",
+        "name": "Communication",
+        "project_id": "project-identity"
+       }
+      ],
+      "has_more": false,
+      "human_task_count": 0,
+      "matched_count": 0,
+      "next_cursor": null,
+      "ordinary_ids": [],
+      "outstanding_request_count": 4,
+      "overview_request_count": 0,
+      "overview_requests": [],
+      "previous_cursor": null,
+      "projects": [
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "project-identity",
+        "key_prefix": "ID",
+        "name": "project-identity",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "project-identity",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       },
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "other-project",
+        "key_prefix": "ID",
+        "name": "other-project",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "other-project",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       }
+      ],
+      "query_key": "1111111111111111111111111111111111111111111111111111111111111111",
+      "scoped_count": 2,
+      "service": {},
+      "statuses": [
+       {
+        "category": "queued",
+        "color": null,
+        "id": "queued",
+        "name": "queued",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 1
+       },
+       {
+        "category": "active",
+        "color": null,
+        "id": "active",
+        "name": "active",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 2
+       },
+       {
+        "category": "done",
+        "color": null,
+        "id": "done",
+        "name": "done",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 3
+       },
+       {
+        "category": "canceled",
+        "color": null,
+        "id": "canceled",
+        "name": "canceled",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 4
+       }
+      ],
+      "tags": [],
+      "tasks": [],
+      "triages": []
+     }
+    }
+   },
+   "cache_control": "private, no-cache",
+   "etag": "\"1-2c5ba3b542bf15a879570c80a958cae521c48333de29eb19537f3483e5f64d73\"",
+   "status": 200
+  },
+  "/v1/tickets?filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&limit=25": {
+   "body": {
+    "data": {
+     "schema_version": 1,
+     "tickets_page": {
+      "content_cursor": "YD_2rpLQBjRrewhDYMkq10Zj3QnHQnsXZYpUasDaNvoWgqBifFvI08tkltw",
+      "epics": [
+       {
+        "id": "epic",
+        "key": "ID-E1",
+        "name": "Synthetic",
+        "project_id": "project-identity"
+       }
+      ],
+      "filter_triages": [
+       {
+        "id": "triage",
+        "key": "ID-T1",
+        "name": "Communication",
+        "project_id": "project-identity"
+       }
+      ],
+      "has_more": false,
+      "human_task_count": 0,
+      "matched_count": 0,
+      "next_cursor": null,
+      "ordinary_ids": [],
+      "outstanding_request_count": 4,
+      "overview_request_count": 0,
+      "overview_requests": [],
+      "previous_cursor": null,
+      "projects": [
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "project-identity",
+        "key_prefix": "ID",
+        "name": "project-identity",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "project-identity",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       },
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "other-project",
+        "key_prefix": "ID",
+        "name": "other-project",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "other-project",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       }
+      ],
+      "query_key": "2222222222222222222222222222222222222222222222222222222222222222",
+      "scoped_count": 2,
+      "service": {},
+      "statuses": [
+       {
+        "category": "queued",
+        "color": null,
+        "id": "queued",
+        "name": "queued",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 1
+       },
+       {
+        "category": "active",
+        "color": null,
+        "id": "active",
+        "name": "active",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 2
+       },
+       {
+        "category": "done",
+        "color": null,
+        "id": "done",
+        "name": "done",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 3
+       },
+       {
+        "category": "canceled",
+        "color": null,
+        "id": "canceled",
+        "name": "canceled",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 4
+       }
+      ],
+      "tags": [],
+      "tasks": [],
+      "triages": []
+     }
+    }
+   },
+   "cache_control": "private, no-cache",
+   "etag": "\"1-e4d8bb7e8f455617bf1b431003e4ea3c72d5f854bfec51780b35771118fc3ead\"",
+   "status": 200
+  },
+  "/v1/tickets?filter=eyJ2aWV3Ijp7InN1cmZhY2UiOiJ0aWNrZXRzIiwic3RhdHVzX2ZpbHRlciI6ImFsbCIsInRhZ19maWx0ZXIiOiJhbGwiLCJncm91cF9ieSI6InN0YXR1cyIsIm9yZGVyX2J5IjoibWFudWFsIiwicGxhbm5lZF9hc3NpZ25lZSI6Imh1bWFuIn19&limit=25": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {},
+     "message": "INVALID_INPUT"
+    },
+    "request_id": "ec5c1254-0218-4b67-b980-3957c6d457a7"
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=1": {
+   "body": {
+    "data": {
+     "owner_inbox": {
+      "actionable_count": 3,
+      "has_more": true,
+      "next_cursor": "oi1.gWqOGPRTET0kA9foweMOLUhL6j0efCn6qLXhNIM0orO672ZLkTKOOX7Gg9jBmq3OtbGTS52LP0UhEmlgx231Bru9ns6V28Pq0Vbz1tVzEb0HRoYiYufv2RlbDQoX1paNETuRDk_K07AuGbabmMYfqxpF2Uf89c0eZIQ0oHWFoU4nf3pF8LMjgEUxH2a4quf9rHXPrTrBdjEITpFOLC1aaqRMNMOI4DjKH0GofaHpq3EQ4gKsgVb2yScMBCSJwnuelM-NIHQ6TgI",
+      "rows": [
+       {
+        "blocking": false,
+        "id": "review-two",
+        "kind": "review",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "request_id": "091b0113-1536-4220-9df5-285d8ae05df3",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The rebound request"
+       }
+      ],
+      "status": "open",
+      "version": 1
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50": {
+   "body": {
+    "data": {
+     "owner_inbox": {
+      "actionable_count": 3,
+      "has_more": false,
+      "next_cursor": null,
+      "rows": [
+       {
+        "blocking": false,
+        "id": "review-two",
+        "kind": "review",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "request_id": "091b0113-1536-4220-9df5-285d8ae05df3",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The rebound request"
+       },
+       {
+        "blocking": false,
+        "id": "c4d224c7-c9d8-468e-9433-e79710b03402",
+        "kind": "request",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The open request"
+       },
+       {
+        "blocking": true,
+        "id": "request",
+        "kind": "request",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "requester_display": "fixture",
+        "status": "open",
+        "title": "Human Request"
+       }
+      ],
+      "status": "open",
+      "version": 1
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=091b0113-1536-4220-9df5-285d8ae05df3&owner_inbox_kind=request&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=091b0113-1536-4220-9df5-285d8ae05df3&owner_inbox_kind=review&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=31e84a06-a2cd-497e-817e-67e250fd5a4c&owner_inbox_kind=request&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=31e84a06-a2cd-497e-817e-67e250fd5a4c&owner_inbox_kind=review&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=ac03b5b4-e568-462a-9301-c6162d1ac180&owner_inbox_kind=request&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=ac03b5b4-e568-462a-9301-c6162d1ac180&owner_inbox_kind=review&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=c4d224c7-c9d8-468e-9433-e79710b03402&owner_inbox_kind=request&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=c4d224c7-c9d8-468e-9433-e79710b03402&owner_inbox_kind=review&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=f03d6412-dbcb-4698-b227-0eaa1179d472&owner_inbox_kind=request&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_id=f03d6412-dbcb-4698-b227-0eaa1179d472&owner_inbox_kind=review&owner_inbox_project_id=project-identity": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {}
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_kind=media": {
+   "body": {
+    "data": {
+     "owner_inbox": {
+      "actionable_count": 0,
+      "has_more": false,
+      "next_cursor": null,
+      "rows": [],
+      "status": "open",
+      "version": 1
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  }
+ },
+ "before": {
+  "/v1/owner/web/v1/tickets?limit=50&filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&facets=none": {
+   "body": {
+    "data": {
+     "schema_version": 1,
+     "tickets_page": {
+      "counts": {
+       "categories": [],
+       "matched": "0",
+       "scoped": "2"
+      },
+      "facets": {
+       "epics": [],
+       "statuses": [],
+       "tags": [],
+       "triages": []
+      },
+      "has_more": false,
+      "next_cursor": null,
+      "project_id": null,
+      "units": []
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": "\"2c58bdd128e6096bb2879d3aab9ef63965d3f4747874a72c6dc43ab3d2010345\"",
+   "status": 200
+  },
+  "/v1/owner/web/v1/workspace?surface=requests&owner_inbox_status=open&limit=50": {
+   "body": {
+    "data": {
+     "answered_count": "0",
+     "has_more": false,
+     "next_cursor": null,
+     "open_count": "6",
+     "parent_id": null,
+     "project_id": null,
+     "rows": [
+      {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.525357+00:00",
+       "form_revision": "1",
+       "id": "091b0113-1536-4220-9df5-285d8ae05df3",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "review",
+       "requester": "Agent",
+       "revision": "2",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The rebound request",
+       "withheld": []
+      },
+      {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.415728+00:00",
+       "form_revision": "1",
+       "id": "31e84a06-a2cd-497e-817e-67e250fd5a4c",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The canceled request",
+       "withheld": []
+      },
+      {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.296139+00:00",
+       "form_revision": "1",
+       "id": "ac03b5b4-e568-462a-9301-c6162d1ac180",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The answered request",
+       "withheld": []
+      },
+      {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:53.10376+00:00",
+       "form_revision": "1",
+       "id": "f03d6412-dbcb-4698-b227-0eaa1179d472",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The snoozed request",
+       "withheld": []
+      },
+      {
+       "blocking": false,
+       "created_at": "2026-12-26T21:13:52.90447+00:00",
+       "form_revision": "1",
+       "id": "c4d224c7-c9d8-468e-9433-e79710b03402",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "question",
+       "requester": "Agent",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": "communication-ticket",
+       "task_key": "ID-1",
+       "title": "The open request",
+       "withheld": []
+      },
+      {
+       "blocking": true,
+       "created_at": "2026-12-26T21:13:52.499446+00:00",
+       "form_revision": "1",
+       "id": "request",
+       "kind": "request",
+       "project_id": "project-identity",
+       "purpose": "notice",
+       "requester": "fixture",
+       "revision": "1",
+       "round_id": null,
+       "status": "open",
+       "target_id": null,
+       "task_id": null,
+       "title": "Human Request",
+       "withheld": []
+      }
+     ],
+     "schema_version": 1,
+     "snoozed_count": "0"
+    }
+   },
+   "cache_control": "no-store",
+   "etag": "\"2cc3da5aa359b19097f177c5540ccdc888debaf28b85197943b3855e7280f124\"",
+   "status": 200
+  },
+  "/v1/tickets?filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&limit=1": {
+   "body": {
+    "data": {
+     "schema_version": 1,
+     "tickets_page": {
+      "content_cursor": "ZRpeakNtevCySx1eQPpkBBC7vbO6AbXhz-fbfobGd434IBV6g0sH4TAywyg",
+      "epics": [
+       {
+        "id": "epic",
+        "key": "ID-E1",
+        "name": "Synthetic",
+        "project_id": "project-identity"
+       }
+      ],
+      "filter_triages": [
+       {
+        "id": "triage",
+        "key": "ID-T1",
+        "name": "Communication",
+        "project_id": "project-identity"
+       }
+      ],
+      "has_more": false,
+      "human_task_count": 0,
+      "matched_count": 0,
+      "next_cursor": null,
+      "ordinary_ids": [],
+      "outstanding_request_count": 6,
+      "overview_request_count": 0,
+      "overview_requests": [],
+      "previous_cursor": null,
+      "projects": [
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "project-identity",
+        "key_prefix": "ID",
+        "name": "project-identity",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "project-identity",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       },
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "other-project",
+        "key_prefix": "ID",
+        "name": "other-project",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "other-project",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       }
+      ],
+      "query_key": "1111111111111111111111111111111111111111111111111111111111111111",
+      "scoped_count": 2,
+      "service": {},
+      "statuses": [
+       {
+        "category": "queued",
+        "color": null,
+        "id": "queued",
+        "name": "queued",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 1
+       },
+       {
+        "category": "active",
+        "color": null,
+        "id": "active",
+        "name": "active",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 2
+       },
+       {
+        "category": "done",
+        "color": null,
+        "id": "done",
+        "name": "done",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 3
+       },
+       {
+        "category": "canceled",
+        "color": null,
+        "id": "canceled",
+        "name": "canceled",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 4
+       }
+      ],
+      "tags": [],
+      "tasks": [],
+      "triages": []
+     }
+    }
+   },
+   "cache_control": "private, no-cache",
+   "etag": "\"1-e8a6a80e047a829ef9240cd79210ae2f47d2b1c0026a53ea469852ef49246517\"",
+   "status": 200
+  },
+  "/v1/tickets?filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&limit=25": {
+   "body": {
+    "data": {
+     "schema_version": 1,
+     "tickets_page": {
+      "content_cursor": "4tPXgt6eNTGG9RkNYZ1HOXETA9sVV9WUSoeho3C3F4zvqSAl8le1KcB-e-o",
+      "epics": [
+       {
+        "id": "epic",
+        "key": "ID-E1",
+        "name": "Synthetic",
+        "project_id": "project-identity"
+       }
+      ],
+      "filter_triages": [
+       {
+        "id": "triage",
+        "key": "ID-T1",
+        "name": "Communication",
+        "project_id": "project-identity"
+       }
+      ],
+      "has_more": false,
+      "human_task_count": 0,
+      "matched_count": 0,
+      "next_cursor": null,
+      "ordinary_ids": [],
+      "outstanding_request_count": 6,
+      "overview_request_count": 0,
+      "overview_requests": [],
+      "previous_cursor": null,
+      "projects": [
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "project-identity",
+        "key_prefix": "ID",
+        "name": "project-identity",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "project-identity",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       },
+       {
+        "archived": false,
+        "context_revision": 1,
+        "grant_generation": 1,
+        "id": "other-project",
+        "key_prefix": "ID",
+        "name": "other-project",
+        "next_epic_number": 1,
+        "next_number": 1,
+        "next_triage_number": 1,
+        "policy": {
+         "agent_rule_changes": "owner_only"
+        },
+        "policy_revision": 1,
+        "project_id": "other-project",
+        "revision": 1,
+        "settings_revision": 1,
+        "taxonomy_revision": 1
+       }
+      ],
+      "query_key": "2222222222222222222222222222222222222222222222222222222222222222",
+      "scoped_count": 2,
+      "service": {},
+      "statuses": [
+       {
+        "category": "queued",
+        "color": null,
+        "id": "queued",
+        "name": "queued",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 1
+       },
+       {
+        "category": "active",
+        "color": null,
+        "id": "active",
+        "name": "active",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 2
+       },
+       {
+        "category": "done",
+        "color": null,
+        "id": "done",
+        "name": "done",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 3
+       },
+       {
+        "category": "canceled",
+        "color": null,
+        "id": "canceled",
+        "name": "canceled",
+        "project_id": "project-identity",
+        "retired": false,
+        "revision": 1,
+        "sort_order": 4
+       }
+      ],
+      "tags": [],
+      "tasks": [],
+      "triages": []
+     }
+    }
+   },
+   "cache_control": "private, no-cache",
+   "etag": "\"1-e8a0725d7833427a2047f144f24052af130cb90f476a8973b2b9be1ceae6bf39\"",
+   "status": 200
+  },
+  "/v1/tickets?filter=eyJ2aWV3Ijp7InN1cmZhY2UiOiJ0aWNrZXRzIiwic3RhdHVzX2ZpbHRlciI6ImFsbCIsInRhZ19maWx0ZXIiOiJhbGwiLCJncm91cF9ieSI6InN0YXR1cyIsIm9yZGVyX2J5IjoibWFudWFsIiwicGxhbm5lZF9hc3NpZ25lZSI6Imh1bWFuIn19&limit=25": {
+   "body": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "details": {},
+     "message": "INVALID_INPUT"
+    },
+    "request_id": "ff619daa-d748-4c9f-b876-cd70c4404588"
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 400
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=1": {
+   "body": {
+    "data": {
+     "owner_inbox": {
+      "actionable_count": 6,
+      "has_more": true,
+      "next_cursor": "oi1.kXHLijoEFPrOgsxgUWo23RnEbK64RUXu-0R95sQtOqBDuqQiDQaHpQc6kmg2IkwK6CxHMWSyTrw4BFGfYDRDMUoPL-ZOJHoT1-RP07arwrrC2iKzNyG4Uz1r3eIqJLwOZlLH5r3YUZNldL1mBcghrwXRdDYRnSYzpz9bHshpAJ5r6onIGRpcEyPX3ntjoekVqeXkZ-HxllVqGTprA7kCUaz3PGHHT7kGdOSznAf0qQMKLU-3wuoW1dT1XbcEL-LDyVQkGcGr4kM",
+      "rows": [
+       {
+        "blocking": false,
+        "id": "review-one",
+        "kind": "review",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "request_id": "091b0113-1536-4220-9df5-285d8ae05df3",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The rebound request"
+       }
+      ],
+      "status": "open",
+      "version": 1
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50": {
+   "body": {
+    "data": {
+     "owner_inbox": {
+      "actionable_count": 6,
+      "has_more": false,
+      "next_cursor": null,
+      "rows": [
+       {
+        "blocking": false,
+        "id": "review-one",
+        "kind": "review",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "request_id": "091b0113-1536-4220-9df5-285d8ae05df3",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The rebound request"
+       },
+       {
+        "blocking": false,
+        "id": "31e84a06-a2cd-497e-817e-67e250fd5a4c",
+        "kind": "request",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The canceled request"
+       },
+       {
+        "blocking": false,
+        "id": "ac03b5b4-e568-462a-9301-c6162d1ac180",
+        "kind": "request",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The answered request"
+       },
+       {
+        "blocking": false,
+        "id": "c4d224c7-c9d8-468e-9433-e79710b03402",
+        "kind": "request",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The open request"
+       },
+       {
+        "blocking": false,
+        "id": "f03d6412-dbcb-4698-b227-0eaa1179d472",
+        "kind": "request",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "requester_display": "41cf6c06-a2f7-4dce-a8f7-f6880a0104c7",
+        "status": "open",
+        "task_id": "communication-ticket",
+        "task_key": "ID-1",
+        "title": "The snoozed request"
+       },
+       {
+        "blocking": true,
+        "id": "request",
+        "kind": "request",
+        "project_id": "project-identity",
+        "project_name": "project-identity",
+        "requester_display": "fixture",
+        "status": "open",
+        "title": "Human Request"
+       }
+      ],
+      "status": "open",
+      "version": 1
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  },
+  "/v1/workspace?surface=requests&owner_inbox_status=open&limit=50&owner_inbox_kind=media": {
+   "body": {
+    "data": {
+     "owner_inbox": {
+      "actionable_count": 0,
+      "has_more": false,
+      "next_cursor": null,
+      "rows": [],
+      "status": "open",
+      "version": 1
+     }
+    }
+   },
+   "cache_control": "no-store",
+   "etag": null,
+   "status": 200
+  }
+ },
+ "project": "project-identity",
+ "requests": {
+  "answered": "ac03b5b4-e568-462a-9301-c6162d1ac180",
+  "canceled": "31e84a06-a2cd-497e-817e-67e250fd5a4c",
+  "open": "c4d224c7-c9d8-468e-9433-e79710b03402",
+  "rebound": "091b0113-1536-4220-9df5-285d8ae05df3",
+  "snoozed": "f03d6412-dbcb-4698-b227-0eaa1179d472"
+ }
+}

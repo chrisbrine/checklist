@@ -19,6 +19,8 @@ package protocol PageSurface: AnyObject, Sendable {
     var cursorNames: [String: String] { get }
     var requests: [String: PageRequestRule] { get }
 
+    /// The page opens and is about to hear its capabilities. A short read that they depend on belongs here: the web view starts beside it.
+    func prepare() async
     /// What a route cannot judge, such as one fixed filter.
     func accepts(_ address: PageAddress) -> Bool
     /// Called before the page gets the reply. An error refuses the reply whole.
@@ -42,6 +44,7 @@ package protocol PageSurface: AnyObject, Sendable {
 }
 
 package extension PageSurface {
+    func prepare() async {}
     func accepts(_ address: PageAddress) -> Bool { true }
     func received(_ request: PageRequest) throws -> [String: String]? { nil }
     func offer(_ request: PageRequest) {}
@@ -63,14 +66,18 @@ package struct PageRefusal: Error {
 /// The exact fields of one request, each with its limit in UTF-8 bytes.
 package struct PageRequestRule: Sendable {
     let fields: [String: Int]
+    let optional: Set<String>
     let press: Bool
     let immediate: Bool
 
+    /// - `optional`: fields that may be missing. They reach the surface as an empty text.
+    /// - `limits`: another limit than 8,192 bytes for one of the names.
     /// - `press`: only right after a mouse or key event that the app itself saw.
     /// - `immediate`: answered while the message arrives, also when 32 other requests wait.
-    package init(_ names: String..., limits: [String: Int] = [:], press: Bool = false, immediate: Bool = false) {
-        fields = limits.merging(names.map { ($0, 8_192) }) { limit, _ in limit }
-        (self.press, self.immediate) = (press, immediate)
+    package init(_ names: [String] = [], optional: Set<String> = [], limits: [String: Int] = [:], press: Bool = false,
+                 immediate: Bool = false) {
+        fields = Dictionary(uniqueKeysWithValues: Set(names).union(optional).map { ($0, limits[$0] ?? 8_192) })
+        (self.optional, self.press, self.immediate) = (optional, press, immediate)
     }
 }
 
