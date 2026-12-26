@@ -24,7 +24,7 @@ struct StripReceipt: Equatable {
         let name = MediaTakeLabel.text(review.metadata) ?? review.target["title"].string ?? review.targetID
         let decision = review.item["decision"]
         let winner = review.choices.first { $0.id.opaqueID == decision["winner_id"].string.opaqueID }?.name
-        return ["Recorded", name, StripText.verb(decision["disposition"].string ?? ""), winner, decision["note"].string]
+        return ["Recorded", name, StripText.verb(decision["disposition"].string ?? ""), winner.map(StripText.quoted), decision["note"].string]
             .compactMap { $0.map(StripText.plain) }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
@@ -123,7 +123,7 @@ extension StripCard {
         case .withdraw: return review.recorded && !state.decision.isUnknown
         case .check, .retry: return state.decision.isUnknown
         case .acknowledge: return state.decision.isReceipt
-        case .previous: return session?.previous != nil
+        case .previous: return session?.previous?.state.isBusy == false
         case .send, .close: return review.recorded
         case .preview, .publish: return publishable(review)
         }

@@ -44,6 +44,7 @@ struct StripContents: View {
     @FocusState private var writing: Bool
     @State private var previewID = UUID()
     @State private var fullNote = false
+    @State private var shortWindow = false
     @State var noteWidth: CGFloat = 512
     @State private var showExclude = false
     @Environment(\.colorScheme) private var scheme
@@ -57,19 +58,14 @@ struct StripContents: View {
     var eligible: Bool { !displayed.busy && card.state.outdated == nil && !review.hasContextAttention }
     var ready: Bool { inspected && eligible }
     private var needsPlay: Bool { (!loop || reduced) && pictures.contains { TakeKind(name: $0.name) == .movie } }
-    private var overflow: Bool { StripText.overflow(card.note, width: noteWidth, lines: fullNote ? 9 : 4) }
+    private var compact: Bool { shortWindow && noteWidth < 620 && pictures.count > 2 }
+    private var noteLines: Int { compact ? (fullNote ? 3 : 2) : (fullNote ? 9 : 4) }
+    private var overflow: Bool { StripText.overflow(card.note, width: noteWidth, lines: noteLines) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             Divider()
-            if let previous = displayed.previous, previous.review.entry.id != review.entry.id {
-                HStack {
-                    receiptNote(previous.label)
-                    button("previous", "Withdraw", .previous, enabled: eligible && !previous.state.isBusy)
-                }
-                .padding(6).background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-                .onHover { card.session?.hovering = $0 }
-            }
+            previousReceipt
             HStack(spacing: 12) {
                 previews
                 VStack(alignment: .leading, spacing: 3) {
@@ -80,7 +76,7 @@ struct StripContents: View {
                 }
                 more
             }
-            if let problem = StripText.noteIssue(card.note) ?? card.state.problems.first ?? card.feedback {
+            if let problem {
                 Text(verbatim: problem).foregroundStyle(Color(nsColor: ink.warning)).font(.callout).accessibilityAddTraits(.isStaticText)
             }
             if card.state.decision.isUnknown { uncertain }
@@ -101,12 +97,24 @@ struct StripContents: View {
         .onChange(of: writing) { card.editing = writing; card.gate.reset() }
         .onChange(of: fullNote) { card.gate.reset() }
         .onChange(of: card.feedback) { card.gate.reset() }
-        .task { await Task.yield(); card.gate.neutral() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { change in
+            if let window = change.object as? NSWindow, window === card.gate.surface?.window { fit(window) }
+        }
+        .task {
+            await Task.yield()
+            if let window = card.gate.surface?.window { fit(window) }
+            card.gate.neutral()
+        }
         .sheet(isPresented: $card.inspecting) { closerLook }
     }
 }
 
 extension StripContents {
+    private func fit(_ window: NSWindow) {
+        let short = window.contentLayoutRect.height < 580
+        if short != shortWindow { card.gate.reset(); shortWindow = short }
+    }
+
     private func update(_ prior: StripSnapshot, _ value: StripSnapshot) {
         if prior.fence != value.fence || prior.item["candidates"] != value.item["candidates"] {
             card.invalidate()
@@ -119,6 +127,8 @@ extension StripContents {
         card.display(value)
         if prior.decision != value.decision || prior.previous != value.previous { card.gate.neutral() }
     }
+
+    private var problem: String? { StripText.noteIssue(card.note) ?? card.state.problems.first ?? card.feedback }
 
     private var status: String {
         if card.state.isSending { return "Sending…" }
@@ -148,8 +158,8 @@ extension StripContents {
 
     @ViewBuilder private var previews: some View {
         if !pictures.isEmpty {
-            let columns = StripGrid.columns(width: noteWidth)
-            let size: CGFloat = noteWidth < 620 && pictures.count > 2 ? 50 : 64
+            let columns = compact ? 4 : StripGrid.columns(width: noteWidth)
+            let size: CGFloat = compact ? 36 : (noteWidth < 620 && pictures.count > 2 ? 50 : 64)
             VStack(spacing: 5) {
                 ForEach(StripGrid.rows(pictures, columns: columns), id: \.self) { row in
                     previewRow(row, size: size)
@@ -201,7 +211,9 @@ extension StripContents {
     private var closerLook: some View {
         VStack {
             Text(verbatim: title).font(.headline)
-            TextField("Decision note", text: .init(get: { card.state.note.own }, set: card.type), axis: .vertical)
+            TextField("Decision note", text: .init(get: { card.state.note.own }, set: {
+                card.write($0, displayed: card.state.note.own)
+            }), axis: .vertical)
                 .lineLimit(1...4).accessibilityLabel("Decision note for \(title)")
             ScrollView {
                 OwnerInspectionView(targets: review.evidence, client: card.client, inspected: $card.seen, openingInspects: true)
@@ -225,7 +237,8 @@ extension StripContents {
             WatchFlowLayout {
                 suggestions
                 Label(StripText.plain(shown.reason), systemImage: "text.bubble")
-                    .foregroundStyle(Color(nsColor: ink.suggestion)).frame(maxWidth: max(200, noteWidth - 40), alignment: .leading)
+                    .foregroundStyle(Color(nsColor: ink.suggestion))
+                    .frame(maxWidth: max(200, noteWidth - 40), minHeight: 22, alignment: .leading)
                     .help("Suggestion " + StripText.plain(shown.id))
                 if shown.isFlag {
                     let count = card.advice.filter(\.isFlag).count
@@ -239,7 +252,7 @@ extension StripContents {
         VStack(alignment: .leading, spacing: 4) {
             TextField("", text: .init(get: { card.note }, set: card.type),
                       prompt: Text("Decision note").foregroundColor(Color(nsColor: ink.detail)), axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(1...(fullNote ? 9 : 4)).focused($writing)
+                .textFieldStyle(.roundedBorder).lineLimit(1...noteLines).focused($writing)
                 .accessibilityLabel("Decision note for \(title)")
                 .foregroundStyle(Color(nsColor: displayed.own ? ink.title : ink.detail))
             if overflow {
@@ -247,28 +260,13 @@ extension StripContents {
                     .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).accessibilityHint("Expand and scroll through the entire decision note.")
             }
             if writing {
-                Button("Focus waiting choice") { writing = false; card.gate.focus(card.waiting) }
+                Button("Back to \(StripText.verb(card.waiting))") { writing = false; card.focusWaitingChoice() }
                     .keyboardShortcut(.return, modifiers: .command).buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
             }
         }
     }
 
-    @ViewBuilder private var choices: some View {
-        if review.state == "draft" {
-            if let plan = displayed.plan {
-                readySet(plan)
-                button("publish", card.publicationID != nil ? "Retry original publication" : "Publish these \(plan.items.count) items", .publish, enabled: ready, primary: true)
-            } else { button("preview", "Publish and decide…", .preview, enabled: ready, primary: true) }
-        } else {
-            openChoices
-        }
-    }
-
-    private func readySet(_ plan: MediaPublication) -> some View {
-        ScrollView { ForEach(plan.items.indices, id: \.self) { Text(verbatim: plan.items[$0].title) } }.frame(maxHeight: 100)
-    }
-
-    private var openChoices: some View {
+    var openChoices: some View {
         WatchFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
             if let keep = card.keep {
                 decision("keep", review.keepLabel(keep), keep)

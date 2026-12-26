@@ -178,8 +178,10 @@ enum StripText {
     }
 
     static func pick(_ number: Int, name: String) -> String {
-        "Pick \(number) “" + plain(name) + "”"
+        "Pick \(number) " + quoted(name)
     }
+
+    static func quoted(_ name: String) -> String { "“" + plain(name) + "”" }
 
     static func verb(_ value: String) -> String {
         ["accepted": "Accept", "changes_requested": "Changes requested", "needs_look": "Needs look",

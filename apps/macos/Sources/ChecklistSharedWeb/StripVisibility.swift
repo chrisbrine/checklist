@@ -16,7 +16,8 @@ import AppKit
               !view.bounds.isEmpty, view.visibleRect.contains(view.bounds),
               let top = NSScreen.screens.first?.frame.maxY else { return false }
         let rect = window.convertToScreen(view.convert(view.bounds, to: nil))
-        guard NSScreen.screens.contains(where: { $0.frame.contains(rect) }),
+        // The Dock icons need not have a separate row from its screen-sized backdrop.
+        guard NSScreen.screens.contains(where: { $0.visibleFrame.contains(rect) }),
               let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
         let flipped = CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
         let screens = NSScreen.screens.map { screen in

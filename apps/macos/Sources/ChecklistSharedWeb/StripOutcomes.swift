@@ -10,12 +10,38 @@ extension StripContents {
         }.fixedSize()
     }
 
+    @ViewBuilder var choices: some View {
+        if review.state == "draft" {
+            if let plan = displayed.plan {
+                readySet(plan)
+                button("publish", card.publicationID != nil ? "Retry original publication" : "Publish these \(plan.items.count) items", .publish, enabled: ready, primary: true)
+            } else { button("preview", "Publish and decide…", .preview, enabled: ready, primary: true) }
+        } else {
+            openChoices
+        }
+    }
+
+    private func readySet(_ plan: MediaPublication) -> some View {
+        ScrollView { ForEach(plan.items.indices, id: \.self) { Text(verbatim: plan.items[$0].title) } }.frame(maxHeight: 100)
+    }
+
+    @ViewBuilder var previousReceipt: some View {
+        if let previous = displayed.previous, previous.review.entry.id != review.entry.id {
+            HStack {
+                receiptNote(previous.label)
+                button("previous", "Withdraw", .previous, enabled: eligible && !previous.state.isBusy)
+            }
+            .padding(6).background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+            .onHover { card.session?.hovering = $0 }
+        }
+    }
+
     var uncertain: some View {
         VStack(alignment: .leading) {
             Text("It is not certain that this decision arrived.")
             if case .unknown(let sent) = displayed.decision, let choice = sent.choice {
                 let name = review.choices.first { $0.id.opaqueID == choice.winner.opaqueID }?.name
-                Text(verbatim: [StripText.verb(choice.disposition), name.map(StripText.plain)].compactMap { $0 }.joined(separator: " · "))
+                Text(verbatim: [StripText.verb(choice.disposition), name.map(StripText.quoted)].compactMap { $0 }.joined(separator: " · "))
                 if !choice.note.isEmpty { receiptNote(choice.note) }
             }
             HStack {
@@ -49,7 +75,7 @@ extension StripContents {
 
     private func outcome(_ decision: WatchValue) -> String {
         let winner = review.choices.first { $0.id.opaqueID == decision["winner_id"].string.opaqueID }
-        let name = review.candidates.count > 1 ? winner.map { " · " + StripText.plain($0.name) } : nil
+        let name = review.candidates.count > 1 ? winner.map { " · " + StripText.quoted($0.name) } : nil
         return StripText.verb(decision["disposition"].string ?? "") + (name ?? "")
     }
 

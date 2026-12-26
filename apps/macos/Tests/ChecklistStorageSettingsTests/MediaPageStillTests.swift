@@ -165,16 +165,3 @@ final class MediaPageStillTests: MediaPageCase {
         }
     }
 }
-
-extension MediaPageNetwork {
-    /// Like the round of the card fronts in HEIR-1137.
-    static func stillRound(_ state: String, isVideo: Bool) -> [String: Any] {
-        ["id": "round", "project_id": "p", "type_id": "video", "title": "Pick a look", "state": state, "revision": 2,
-         "observed_context_token": "context", "attention": [[String: Any]](), "manifest": ["id": "manifest", "digest": fixtureDigest],
-         "type_revision": ["schema": [
-            "layout": ["kind": isVideo ? "video_compare" : "image_compare", "review_in_draft": true, "primary_slot_id": "front", "reference_slot_ids": ["approved"]],
-            "slots": [["id": "front", "label": "Card front", "kind": "image"], ["id": "approved", "label": "Approved image", "kind": "image"]],
-            "fields": [["id": "card"]],
-         ]]]
-    }
-}

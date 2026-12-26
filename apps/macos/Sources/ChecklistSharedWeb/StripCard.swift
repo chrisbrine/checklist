@@ -132,6 +132,12 @@ enum StripChoice: Equatable {
     }
 
     func type(_ text: String) {
+        write(text, displayed: note)
+    }
+
+    func write(_ text: String, displayed: String) {
+        // SwiftUI writes the displayed value back when the field gains focus.
+        guard !text.utf8.elementsEqual(displayed.utf8) else { return }
         invalidate()
         desk.typeOwn(text, in: state, replacingAdvice: true)
     }
@@ -149,6 +155,10 @@ enum StripChoice: Equatable {
             let keptPick = review?.keptIndex(keep).map { key == String($0 + 1) } == true
             gate.focus(keptPick || control == keep?.disposition ? "keep" : control)
         }
+    }
+
+    func focusWaitingChoice() {
+        gate.focus(keep?.disposition == waiting ? "keep" : waiting)
     }
 
     func requireNote(_ key: String) {

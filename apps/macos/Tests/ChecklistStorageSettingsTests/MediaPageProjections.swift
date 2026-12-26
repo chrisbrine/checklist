@@ -1,0 +1,1 @@
+../ChecklistSharedWebTests/MediaPageProjections.swift

@@ -28,13 +28,18 @@ A web preview by itself earns no credit. Use Play for a non-looping movie
 or when Reduce Motion is on. If the preview cannot show all the files,
 use **More decisions** to inspect them.
 
-**Keep** signs the suggestion on display. Change suggestions with the
-arrows or S. Editing the note makes it your own, even if you restore the
-same words. Pick a different candidate to leave the suggestion’s note
-behind. **More note text** opens the rest of a long note. A flag can be
-cleared without accepting a candidate. The service dismisses flags for
-the take together. A draft first shows the exact ready set. Publishing
-that set and deciding on a published item require separate presses.
+**Keep** signs the suggestion on display. For a suggested picture,
+**Keep · Pick 1 “Warm”** takes the place of the matching Pick button.
+Use the arrows or S to change suggestions. Clicking in the note, pressing
+Tab or N, or opening **More note text** leaves Keep available. Picking
+another picture leaves the suggestion’s note behind. Editing the note
+makes it your own, even if you restore the same words.
+
+**More decisions** offers **Exclude…**. Choose it to reveal the Exclude
+button and enter a reason. Only pressing the button records the choice.
+Clearing a flag dismisses the flags for the take together. A draft first
+shows the exact ready set. Publishing that set and deciding on a
+published item require separate presses.
 
 In the strip, K, A, C, L and the candidate numbers move focus to the
 corresponding button. N focuses the note. With an empty note, C goes
@@ -48,8 +53,11 @@ Selecting or reloading the shared card cannot do that. After advancing, the prev
 receipt stays for eight seconds and while hovered or focused. An uncertain
 decision offers **Check receipt** and **Retry original**. All windows
 use the same round desk and the same saved command. When the last item
-is decided, use **Send result to ticket…** before **Close round…**.
-A closed round cannot send results.
+is decided, **All decided** shows the counts for each outcome.
+Use **Send result to ticket…** before **Close round…**. A closed round
+cannot send results. When there is nothing left to send, **Next round**
+names the next waiting round. If none is waiting, **Create next round…**
+opens the follow-up form.
 
 Shared has one **Options** menu. It opens the app’s own New round and
 Review types sheets and the actions available in the current round.

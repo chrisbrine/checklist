@@ -5,16 +5,7 @@ import XCTest
 
 @MainActor final class SharedDeskTests: XCTestCase {
     func selection(_ index: Int, revision: Int = 3, waiting: Int = 1) throws -> StripSelection {
-        let name = "item-\(index)", target = "target-\(index)"
-        var media = DisplayedMedia()
-        let header = ["id": "round", "project_id": "p", "state": "open", "revision": "2", "waiting_count": String(waiting)]
-        let result = ["unsent": "1", "without_ticket": "0"]
-        let query = ProjectionQuery(["v1", "owner", "web", "v1", "projects", "p1_70", "media", "rounds", "round"], projectID: "p")
-        try media.record(wire(["item": ["summary": header, "result": result]]), for: query, kind: .header)
-        let row = ["id": name, "target_id": target, "round_id": "round", "revision": String(revision)]
-        let page = try wire(["project_id": "p", "parent_id": "round", "rows": [row]])
-        try media.record(page, for: .init(query.path + ["items"], projectID: "p"), kind: .items)
-        return try StripSelection(["round": "round", "item": name, "target": target, "revision": String(revision)], media: media, project: "p")
+        try MediaPageNetwork.selection(index, revision: revision, waiting: waiting)
     }
 
     func open(_ session: StripSession, _ client: ChecklistClient, _ index: Int, revision: Int = 3, waiting: Int = 1) async throws -> StripCard {

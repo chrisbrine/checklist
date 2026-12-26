@@ -36,6 +36,8 @@ final class MediaPageNetwork: @unchecked Sendable {
     let stills: String?
     /// Every decision command with its fields.
     let decisions = Record<(method: String, fields: [String: String])>()
+    /// Simulate a shared page that learns the result before the desk receives its reply.
+    let onRecorded = Record<@MainActor @Sendable () -> Void>()
     /// An item whose target changed, a path that fails now, and one that answers late.
     let replaced = Record<Int>(), failing = Record<String?>(), slow = Record<String?>()
     let alternatives = Record<Advice>()
@@ -254,6 +256,9 @@ final class MediaPageNetwork: @unchecked Sendable {
         return true
     }
 
+}
+
+extension MediaPageNetwork {
     /// Checks the fences of a decision as the server does, for the one item and target that it names.
     private func fencedItem(_ fields: [String: Any]) -> Int? {
         let items = fields["items"] as? [[String: Any]] ?? []
@@ -261,6 +266,10 @@ final class MediaPageNetwork: @unchecked Sendable {
               named["target_id"] as? String == target(index), named["expected_revision"] as? Int == revision(index),
               fields["manifest_id"] as? String == "manifest" else { return nil }
         return index
+    }
+
+    private func notifyPage() {
+        if let refresh = onRecorded.values.last { DispatchQueue.main.async(execute: refresh) }
     }
 
     private func command(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) {
@@ -281,6 +290,7 @@ final class MediaPageNetwork: @unchecked Sendable {
             sent.add((id, index))
             decisions.add((method, decision))
             decided.add((index, choice))
+            notifyPage()
         }
         if let loss = loss.values.last ?? nil {
             if loss == .late { late.add((id, arrive)) } else if loss == .reply { arrive() }
