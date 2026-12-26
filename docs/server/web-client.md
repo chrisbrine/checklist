@@ -262,7 +262,7 @@ A desktop app sets `window.__checklistHost` before the page starts: `{version: 1
 | `round_sheets` | `round_sheet` with the name of the native sheet. Options lists those that the service accepts in the state of the round. A closed round never offers Send. |
 | `closer_look` | `closer_look` with the IDs of the item and, after a press on a picture, of the file. |
 | `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. The page also shows a GIF then, from its own address without a request here. |
-| `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. |
+| `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. Its strip shows the advice for a waiting item, so the page leaves the text out of that one card. |
 | `chrome` | None. The app draws the rail and the tabs. |
 
 The page sets `window.__checklistPage` with `refresh`, `move`, `select`, `playAll` and `setTextScale` (0.8 to 1.8). None of them decides anything. Another version of the app counts as none.

@@ -8,6 +8,17 @@ final class DecisionButton: NSButton {
         didSet { if primary != oldValue { needsDisplay = true } }
     }
 
+    /// SwiftUI writes its own environment into `isEnabled` after an update, also when the strip has just refused.
+    /// The control is enabled only when both agree.
+    var allowed = true {
+        didSet { isEnabled = surrounding }
+    }
+    private var surrounding = true
+    override var isEnabled: Bool {
+        get { super.isEnabled }
+        set { surrounding = newValue; super.isEnabled = allowed && newValue }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let ink = StripInk(dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let heading = key == "title"
@@ -103,6 +114,7 @@ struct HostButton: NSViewRepresentable {
     let title: String
     var primary = false
     var enabled = true
+    var help = ""
     var activate: () -> Void = {}
 
     func makeNSView(context: Context) -> DecisionButton {
@@ -124,10 +136,11 @@ struct HostButton: NSViewRepresentable {
     }
 
     func updateNSView(_ button: DecisionButton, context: Context) {
-        if button.key != key || button.title != title || button.isEnabled != enabled { gate.reset() }
-        (button.key, button.title, button.isEnabled, button.activate) = (key, title, enabled, activate)
+        if button.key != key || button.title != title || button.allowed != enabled { gate.reset() }
+        (button.key, button.title, button.allowed, button.activate) = (key, title, enabled, activate)
         button.setAccessibilityLabel(title)
-        button.setAccessibilityHelp(title)
+        button.setAccessibilityHelp(help.isEmpty ? title : help)
+        button.toolTip = help.isEmpty ? nil : help
         button.isBordered = key != "title"
         if key == "title" {
             button.alignment = .left

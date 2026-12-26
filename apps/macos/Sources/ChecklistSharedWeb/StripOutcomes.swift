@@ -40,7 +40,7 @@ extension StripContents {
         VStack(alignment: .leading) {
             Text("It is not certain that this decision arrived.")
             if case .unknown(let sent) = displayed.decision, let choice = sent.choice {
-                let name = review.choices.first { $0.id.opaqueID == choice.winner.opaqueID }?.name
+                let name = review.name(ofCandidate: choice.winner)
                 Text(verbatim: [StripText.verb(choice.disposition), name.map(StripText.quoted)].compactMap { $0 }.joined(separator: " · "))
                 if !choice.note.isEmpty { receiptNote(choice.note) }
             }
@@ -52,8 +52,7 @@ extension StripContents {
     }
 
     @ViewBuilder private func finish(_ unsent: Int, _ unlinked: Int) -> some View {
-        Text(verbatim: card.selection.summary).font(.headline)
-        if unsent > 0 { Text("\(unsent) unsent. A closed round cannot send its result.") }
+        Text(verbatim: card.selection.summary(unsent: unsent)).font(.headline)
         if unlinked > 0 { Text("\(unlinked) without a linked ticket will reach nobody.") }
         WatchFlowLayout {
             if unsent > 0 { button("send", "Send result to ticket…", .send, enabled: eligible, primary: true) }
@@ -74,8 +73,7 @@ extension StripContents {
     }
 
     private func outcome(_ decision: WatchValue) -> String {
-        let winner = review.choices.first { $0.id.opaqueID == decision["winner_id"].string.opaqueID }
-        let name = review.candidates.count > 1 ? winner.map { " · " + StripText.quoted($0.name) } : nil
+        let name = review.name(ofCandidate: decision["winner_id"].string).map { " · " + StripText.quoted($0) }
         return StripText.verb(decision["disposition"].string ?? "") + (name ?? "")
     }
 
@@ -100,16 +98,11 @@ extension StripContents {
 }
 
 extension StripSelection {
-    var summary: String {
-        let states = ["accepted", "changes_requested", "needs_look", "excluded"]
-        let values = states.map { Int(counts[$0].string ?? "") ?? 0 }
+    /// One line. The page above has the count of each outcome, and the Close sheet warns about what was not sent.
+    func summary(unsent: Int) -> String {
         let total = Int(header["item_count"].string ?? "") ?? 0
-        guard total > 0 else { return "All decided" }
-        guard values.reduce(0, +) == total else { return "All decided · \(total) of \(total)" }
-        let parts = zip(states, values).compactMap { state, value in
-            value == 0 ? nil : "\(value) " + state.replacingOccurrences(of: "_", with: " ")
-        }
-        return "All decided · " + parts.joined(separator: ", ")
+        let decided = total > 1 ? "All \(total) decided" : "All decided"
+        return unsent > 0 ? decided + " · \(unsent) unsent" : decided
     }
 
     var nextTitle: String {

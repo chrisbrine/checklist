@@ -1,6 +1,7 @@
 /* The cards of a review round: the pictures first, then what an agent advises, then what helps to judge them. */
 import {choiceWord, glyph, stateMark} from "./glyphs.js";
 import {button, el, note} from "./dom.js";
+import {desktop} from "./media-host.js";
 import {arrangement, documentsOf, pictureSlot, smallSlot, soundsOf} from "./media-pieces.js";
 import {downloadLink, originalItem} from "./media-view.js";
 
@@ -29,8 +30,19 @@ export function suggestionLine(advice, shown, {isQuiet = false, author = true} =
     author ? el("span", {className: "quiet", text: ` ${advice.source === "check" ? "From checks. " : ""}Advice from ${from}.`}) : null));
 }
 
+/** Whether the strip of the desktop app shows all advice for this item now. Then the card does not say it again. The details always do. */
+function isInStrip(row, {rounds, header: {summary}}) {
+  return desktop().can("strip") && row.id === rounds.currentId && ["pending", "stale"].includes(row.disposition) && ["draft", "open"].includes(summary.state) && !summary.type_retired;
+}
+
+function adviceParts(row, shown, ctx) {
+  const advice = row.review.suggestion;
+  if (!advice || isInStrip(row, ctx)) return [];
+  return [suggestionLine(advice, shown, {isQuiet: Boolean(advice.candidate) && !ctx.layout.loops}), ...otherAdvice(row, shown, ctx)];
+}
+
 /** All current suggestions of an item, each with its own choice, note and author. The newest stands there already. */
-function adviceList(row, shown, ctx) {
+function otherAdvice(row, shown, ctx) {
   const {details} = ctx.rounds, more = row.advice_count - 1, isOpen = details.openAdvice.has(row.id), read = details.items.get(row.id);
   if (more < 1) return [];
   const words = isOpen ? "Hide the other suggestions" : `${more} more suggestion${more === 1 ? "" : "s"}`;
@@ -56,6 +68,9 @@ function earlierDecision({decision}) {
   return el("p", {className: "small quiet"}, el("span", {text: words}), decision.note ? el("span", {className: "take-note", text: ` “${decision.note}”`}) : null);
 }
 
+/** The name of a file or text: its candidate when there are several, else its own. */
+const partName = (row, {candidate, reference}, own) => (reference?.label ?? (candidate && row.review.candidates > 1 ? `Candidate ${candidate}` : own));
+
 const stateWords = disposition => ({accepted: "Accepted", changes_requested: "Changes requested", needs_look: "Needs look", excluded: "Excluded"})[disposition];
 
 function otherPieces(row, shown, ctx) {
@@ -64,7 +79,7 @@ function otherPieces(row, shown, ctx) {
 }
 
 function soundRow(row, file, ctx) {
-  const item = originalItem(row, file, ctx.selector), label = file.candidate && !file.reference ? `Candidate ${file.candidate}` : file.reference?.label ?? file.filename;
+  const item = originalItem(row, file, ctx.selector), label = partName(row, file, file.filename);
   return el("li", {className: "sound"}, el("span", {className: "take-label", text: label}), ctx.sounds.player(item), el("span", {className: "micro quiet", text: file.filename}), downloadLink(item));
 }
 
@@ -75,7 +90,7 @@ function textColumns(row) {
   if (!row.texts.length) return null;
   const all = row.texts.map(({text}) => new Set(paragraphs(text))), isSame = part => all.length > 1 && all.every(parts => parts.has(part));
   return el("div", {className: "texts"}, ...row.texts.map(one => el("section", {className: one.reference ? "text reference" : "text"},
-    el("h4", {text: one.candidate && !one.reference ? `Candidate ${one.candidate}` : one.reference?.label ?? one.label}),
+    el("h4", {text: partName(row, one, one.label)}),
     ...paragraphs(one.text).map(part => el("p", {className: isSame(part) ? "same" : null, text: part})),
     one.truncated ? el("p", {className: "small quiet", text: "This is the start of the text. Details has the rest."}) : null)));
 }
@@ -107,7 +122,7 @@ function examples(row, ctx) {
   if (!found) return null;
   const more = () => void details.lookForExamples(row);
   return el("section", {className: "examples", attrs: {"aria-label": "Past approved examples"}},
-    el("p", {className: "small"}, el("b", {text: "Past approved examples "}), el("span", {className: "quiet", text: "For comparison only. They approve nothing here."})),
+    el("p", {className: "small"}, el("b", {text: "Past approved examples "}), el("span", {className: "quiet", text: "For comparison only."})),
     found.rows.length ? el("ul", {}, ...found.rows.map(one => example(one, ctx))) : null,
     searchWords(found),
     !found.isLooking && (found.next || found.error) ? button(found.error ? "Try again" : "More", more, {className: "link", data: {key: `examples:more:${row.id}`}}) : null);
@@ -129,9 +144,8 @@ function decided({disposition, decision}, shown) {
 
 /** One item of the round. The card of the current one is marked, and a press on any other makes it the current one. */
 export function itemCard(row, ctx) {
-  const {rounds, core, layout, level} = ctx, shown = arrangement(core, row, layout), advice = row.review.suggestion, id = `item-${row.id}`, isCurrent = row.id === rounds.currentId;
-  const notes = [advice ? suggestionLine(advice, shown, {isQuiet: Boolean(advice.candidate) && !layout.loops}) : null, ...adviceList(row, shown, ctx), hint(row, ctx),
-    otherPieces(row, shown, ctx), earlierDecision(row)].filter(Boolean);
+  const {rounds, core, layout, level} = ctx, shown = arrangement(core, row, layout), id = `item-${row.id}`, isCurrent = row.id === rounds.currentId;
+  const notes = [...adviceParts(row, shown, ctx), hint(row, ctx), otherPieces(row, shown, ctx), earlierDecision(row)].filter(Boolean);
   const pictures = pictureSlot(row, shown, ctx), sounds = soundsOf(row).filter(file => !layout.loops || shown.rest.includes(file));
   return el("article", {className: `card ${layout.loops ? "take" : "still"}`, data: {item: row.id}, attrs: {"aria-labelledby": id, "aria-current": isCurrent ? "true" : null},
     on: {click: event => { if (!event.target.closest("button, a, audio, .opens")) rounds.select(row.id); }}},

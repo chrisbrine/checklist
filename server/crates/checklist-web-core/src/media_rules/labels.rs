@@ -122,6 +122,10 @@ pub(super) fn candidate_names(files: &mut [File], count: Option<usize>) {
     let count = count
         .or_else(|| files.iter().filter_map(|f| f.original.candidate).max())
         .unwrap_or(0);
+    // An only candidate is no choice, so it keeps the plain name of a take.
+    if count < 2 {
+        return;
+    }
     let labels = names(files, count).unwrap_or_default();
     for file in files {
         if let Some(place) = file.original.candidate.filter(|n| *n > 0) {

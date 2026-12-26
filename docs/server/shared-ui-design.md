@@ -319,8 +319,8 @@ The name of a take is "Character · Action · Direction · Take", made only from
 | Texts | Columns of plain text at reading size, 65 characters wide | Equal parts can be folded |
 | Mixed and general types | Pictures first, then text, then other files by name | Download, or Open in on the desktop |
 
-- **Candidate names** follow `TakeKind.names`: plain file names when they tell all of them apart, else "Candidate 1". The number in the caption is the key on the desktop. The browser shows no key.
-- **Watched loop.** A 3 px line runs along the foot of the new take. When one full loop and at least one second were seen, the strip says "Watched one full loop". A clip under one second goes on looping, and the line starts again. There is no ring, no percentage and no badge.
+- **Candidate names** follow `TakeKind.names`: plain file names when they tell all of them apart, else "Candidate 1". An only candidate is "Take", or "New take" beside a reference, and never "Candidate 1". The number in the caption is the key on the desktop. The browser shows no key.
+- **Watched loop.** A 3 px line runs along the foot of the new take. When one full loop and at least one second were seen, the buttons of the strip become active. A clip under one second goes on looping, and the line starts again. There is no ring, no percentage and no badge.
 - **Takes load** when their card comes near, at most two files at once, and give their memory back when they leave.
 
 ### Directions
@@ -337,17 +337,18 @@ A table: picture, item, state, suggestion, note, ticket, and up to eight columns
 
 | Place | Content |
 | --- | --- |
-| First line | Verified picture of the take (takes), name, what was seen, note, **More decisions** |
+| First line | Small verified pictures (36 pt, 32 pt from four on), the name on the card, why a decision is not possible yet, note, **More decisions** |
 | Second line | The decisions, see [below](#suggestions-and-the-owners-own-choice) |
 
 - **The note is shown whole.** A suggestion's note stands in the field in quieter ink with the advice mark. What the owner types replaces it and becomes the owner's. The field grows to four lines and then scrolls. While any part is out of sight, **More note text** stands below the field. It is always visible then, VoiceOver and Narrator read it, and a press shows the rest in the strip. What is signed is the whole note.
 - **Changes requested needs a note.** Without one, the press goes to the field and the strip says "Write what should change, then press Changes requested again." With several candidates it means that none fits.
-- **More decisions** holds Exclude (needs a note), Link item ticket and Withdraw.
+- **More decisions** holds Exclude (needs a note), Link item ticket and Verification info: the whole target, basis and suggestion ID.
+- **Each thing once.** The strip shows the note of the suggestion, so the card of the current waiting item leaves it out and keeps only the badge **Suggested**. The other cards, decided items, closed rounds, a browser and Details show the text.
 - **After a press** the page goes on at once, and the receipt says "Sending…" and then what was recorded. **Withdraw** takes the decision back with one more press. The receipt stays eight seconds, longer under the pointer or with focus. Pressing the checked choice of a decided item withdraws it too. The receipt is a native control of its own: it is bound to the decision that it names, not to the current item, and shows its item, choice and note. If CL-861's audit wants more, the press opens the native confirmation.
 - **A refusal** never moves the page away. The receipt says why and offers **Go back**.
 - **No answer yet:** "It is not certain that this decision arrived." with **Check receipt** and **Retry original**.
-- **While not possible** the strip says why in place of "seen": "Watching…", "This picture did not load", "The round’s context changed. An agent must update the round first."
-- **Last item:** "All decided: 4 accepted, 2 changes requested." While decisions of the round were not sent to a linked ticket, the filled button is **Send result to ticket…**, because [a closed round cannot send](#options). Else it is **Next round: …**. Beside it is **Close round…**.
+- **While not possible** the strip says why: "Watching…", "This picture did not load", "The round’s context changed. An agent must update the round first." When the take is ready, it says nothing.
+- **Last item:** "All 6 decided · 6 unsent". The page has the count of each outcome, and the Close sheet warns about what is unsent. While decisions of the round were not sent to a linked ticket, the filled button is **Send result to ticket…**, because [a closed round cannot send](#options). Else it is **Next round: …**. Beside it is **Close round…**.
 - **Closed, canceled and archived rounds** have no decisions in the strip. It says "This round is closed. Its decisions stay as they are." A closed round offers **Create follow-up round…**.
 - **Go on to the next item** can be turned off under Options.
 
@@ -355,7 +356,7 @@ A table: picture, item, state, suggestion, note, ticket, and up to eight columns
 
 An item can have several current suggestions: an agent may suggest Accept for candidate A and for candidate B, or first a flag and later Accept. The service keeps all of them current, and each one can be kept. So can the strip:
 
-- It starts with the newest. With several it says "Suggestion 1 of 2" with ‹ and › (`S`). One press changes the note, the filled button and the choice together.
+- It starts with the newest. It says who gave it: "Suggested by Painter", or for a flag "Changes requested · Painter". With several it says "1 of 2" with ‹ and › (`S`). One press changes the note, the filled button and the choice together.
 - **Keep is always the filled button and always signs the suggestion that the strip shows**, with its own ID. The host takes choice, candidate and note from its own native read of that suggestion. It never combines the note of one suggestion with the candidate of another.
 - When the shown suggestion stops being current, the strip says "This suggestion was replaced", shows the newest and signs nothing.
 - **Accept is always there for the owner's own choice**, also when Keep means Changes requested. It never needs a menu.

@@ -21,10 +21,9 @@ struct StripReceipt: Equatable {
     }
 
     var label: String {
-        let name = MediaTakeLabel.text(review.metadata) ?? review.target["title"].string ?? review.targetID
         let decision = review.item["decision"]
-        let winner = review.choices.first { $0.id.opaqueID == decision["winner_id"].string.opaqueID }?.name
-        return ["Recorded", name, StripText.verb(decision["disposition"].string ?? ""), winner.map(StripText.quoted), decision["note"].string]
+        let winner = review.name(ofCandidate: decision["winner_id"].string)
+        return ["Recorded", review.displayTitle, StripText.verb(decision["disposition"].string ?? ""), winner.map(StripText.quoted), decision["note"].string]
             .compactMap { $0.map(StripText.plain) }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
@@ -92,6 +91,18 @@ extension StripSession {
 }
 
 extension MediaReview {
+    /// The name on the card of the page, by the same rule: the take, then the title of the shown target, then that of the item.
+    /// A newer draft can rename the item before its target is published.
+    var displayTitle: String {
+        let names = [MediaTakeLabel.text(metadata), target["title"].string, item["title"].string].compactMap { $0.map(StripText.plain) }
+        return names.first { !$0.allSatisfy(\.isWhitespace) } ?? StripText.plain(targetID)
+    }
+
+    /// An only candidate was no choice, so it has no name.
+    func name(ofCandidate id: String?) -> String? {
+        candidates.count > 1 ? choices.first { $0.id.opaqueID == id.opaqueID }?.name : nil
+    }
+
     func records(_ original: MediaReview) -> Bool {
         recorded && state == "open" && entry.id == original.entry.id &&
             targetID.opaqueID == original.targetID.opaqueID && basis == original.basis &&

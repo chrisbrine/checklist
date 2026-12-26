@@ -75,7 +75,47 @@ final class StripRegressionTests: XCTestCase {
         }
     }
 
-    private func pictures(_ files: [String]) throws -> MediaReview {
+    func testTheStripHasTheTitleOfTheCard() throws {
+        let files = ["Amber sky.png", "Blue shadows.png"], palettes = ["title": "Forest palettes"]
+        XCTAssertEqual(try pictures(files, target: palettes, item: ["title": "Renamed in a draft"]).displayTitle, "Forest palettes")
+        XCTAssertEqual(try pictures(files, target: ["title": " "], item: palettes).displayTitle, "Forest palettes")
+        XCTAssertEqual(try pictures(files).displayTitle, "t")
+        let facts = ["metadata": ["character": "juniper", "animation_label": "jump", "direction": "SE", "take": "1"]]
+        XCTAssertEqual(try pictures(files, target: palettes.merging(["metadata": ""]) { $1 }).displayTitle, "Forest palettes")
+        XCTAssertEqual(try pictures(files, target: facts).displayTitle, "Juniper · Jump · South-east · Take 1")
+    }
+
+    func testOnlySeveralCandidatesHaveNames() throws {
+        XCTAssertNil(try pictures(["Sunrise.png"]).name(ofCandidate: "c0"))
+        let two = try pictures(["Sunrise.png", "Sunset.png"])
+        XCTAssertEqual(two.name(ofCandidate: "c1"), "Candidate 2")
+        XCTAssertNil(two.name(ofCandidate: nil))
+    }
+
+    func testEachSuggestionSaysOnceWhoGaveIt() throws {
+        let cases = [
+            ("accepted", "Animation review", "agent", "Suggested by Animation review"),
+            ("accepted", "Recorded worker", "agent", "Suggested by an agent"),
+            ("changes_requested", "Animation review", "agent", "Changes requested · Animation review"),
+            ("needs_look", "Animation review", "agent", "Needs look · Animation review"),
+            ("needs_look", " ", "check", "Needs look · an agent, from checks"),
+            ("excluded", "Owner\u{202E}", "agent", "Exclude · Owner"),
+        ]
+        for (index, (choice, author, source, words)) in cases.enumerated() {
+            let row = ["id": "s\(index)", "disposition": choice, "note": "Why", "author_display": author, "source": source]
+            let item = try value(["disposition": "pending", "agent_suggestions": [["id": "other", "author_display": "Somebody else"], row]])
+            let advice = try XCTUnwrap(MediaSuggestion(item, selecting: "s\(index)"))
+            XCTAssertEqual(StripText.attribution(advice, in: item), words)
+        }
+    }
+
+    func testTheEndOfARoundIsOneLine() throws {
+        let one = try MediaPageNetwork.selection(0, waiting: 1), two = try MediaPageNetwork.selection(0, waiting: 2)
+        XCTAssertEqual([two.summary(unsent: 2), two.summary(unsent: 0)], ["All 2 decided · 2 unsent", "All 2 decided"])
+        XCTAssertEqual([one.summary(unsent: 1), one.summary(unsent: 0)], ["All decided · 1 unsent", "All decided"])
+    }
+
+    private func pictures(_ files: [String], target: [String: Any] = [:], item more: [String: Any] = [:]) throws -> MediaReview {
         let entry = InboxEntry(mediaReceipt: "p", round: "r", item: "i", target: "t")
         let digest = String(repeating: "a", count: 64)
         let round: [String: Any] = [
@@ -90,10 +130,10 @@ final class StripRegressionTests: XCTestCase {
         let ids = files.indices.map { "c\($0)" }
         let item: [String: Any] = [
             "project_id": "p", "round_id": "r", "id": "i", "revision": 3, "published": true, "owner_dispositions": ["accepted"],
-            "target": ["id": "t", "candidate_ids": ids, "review_basis_signature": digest, "manifest_id": "m"] as [String: Any],
+            "target": ["id": "t", "candidate_ids": ids, "review_basis_signature": digest, "manifest_id": "m"].merging(target) { $1 },
             "originals": originals, "candidates": files.indices.map { ["id": ids[$0], "slots": [originals[$0]]] as [String: Any] },
         ]
-        return try MediaReview.of(entry, round: value(round), item: value(item), checkListedTarget: true)
+        return try MediaReview.of(entry, round: value(round), item: value(item.merging(more) { $1 }), checkListedTarget: true)
     }
 
     private func value(_ object: [String: Any]) throws -> WatchValue {

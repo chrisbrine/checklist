@@ -7,10 +7,10 @@ import XCTest
 
 /// Exercise the real SwiftUI binding. AppKit can write its value back on focus alone.
 @MainActor final class StripFieldTests: XCTestCase {
-    private let praise = "The warm one is better."
+    let praise = "The warm one is better."
 
-    private func withStrip(_ note: String, waiting: Int = 1,
-                           _ test: (HostedView, StripCard, OwnerFixture, MediaPageNetwork) async throws -> Void) async throws {
+    func withStrip(_ note: String, waiting: Int = 1,
+                   _ test: (HostedView, StripCard, OwnerFixture, MediaPageNetwork) async throws -> Void) async throws {
         let take = MediaPageNetwork.Take(suggestion: ("accepted", note), files: [("take", "Warm.png"), ("take", "Cool.png")], isPair: true)
         let network = try await MediaPageNetwork(Array(repeating: take, count: waiting), sheet: (64, 64))
         try await network.open(windows: 0) { _, fixture in
@@ -28,7 +28,7 @@ import XCTest
         }
     }
 
-    private func button(_ key: String, _ view: HostedView) -> DecisionButton? {
+    func button(_ key: String, _ view: HostedView) -> DecisionButton? {
         view.views(DecisionButton.self).first { $0.key == key }
     }
 
@@ -179,10 +179,12 @@ extension StripFieldTests {
             session.propose(try MediaPageNetwork.selection(0, revision: 4, waiting: 0), client: fixture.client)
             try await view.wait("Send result") { self.button("send", view)?.isEnabled == true }
             XCTAssertNil(button("next", view))
-            XCTAssertTrue(view.shows("All decided · 1 accepted"))
+            XCTAssertTrue(view.shows("All decided · 1 unsent"))
+            XCTAssertFalse(view.texts.contains { $0.contains("cannot send") || $0.contains("Watching") })
             session.propose(try MediaPageNetwork.selection(0, revision: 4, waiting: 0, sent: true), client: fixture.client)
             try await view.wait("Next round") { self.button("next", view)?.isEnabled == true }
             XCTAssertNil(button("send", view))
+            XCTAssertTrue(view.shows("All decided"))
             let next = try XCTUnwrap(button("next", view))
             XCTAssertEqual(next.title, "Next round · Foxglove meadow")
             XCTAssertTrue(next.primary)

@@ -12,7 +12,6 @@ struct StripSelection: Equatable {
     let revision: Int64
     let header: WatchValue
     let result: WatchValue
-    let counts: WatchValue
     let nextRound: WatchValue?
 
     init(_ fields: [String: String], media: DisplayedMedia, project: String) throws {
@@ -22,7 +21,6 @@ struct StripSelection: Equatable {
               row.revision == revision, row.target == target.opaqueID else { throw WatchIssue.denied }
         (self.project, self.round, self.item) = (project, round, item)
         (self.target, self.revision, header, result) = (target, number, media.header, media.result)
-        counts = media.counts
         nextRound = media.waitingRounds.first { $0["id"].string.opaqueID != round.opaqueID }
     }
 
@@ -182,6 +180,15 @@ enum StripText {
     }
 
     static func quoted(_ name: String) -> String { "“" + plain(name) + "”" }
+
+    /// Who gave the advice, and what a flag asks for. The Keep button names an accepted choice.
+    static func attribution(_ advice: MediaSuggestion, in item: WatchValue) -> String {
+        let row = item["agent_suggestions"].array.first { $0["id"].string == advice.id }
+        let name = plain(row?["author_display"].string ?? "").trimmingCharacters(in: .whitespaces)
+        // The server has no name for a worker and says so with these words.
+        let who = (name.isEmpty || name == "Recorded worker" ? "an agent" : name) + (row?["source"].string == "check" ? ", from checks" : "")
+        return advice.disposition == "accepted" ? "Suggested by " + who : verb(advice.disposition) + " · " + who
+    }
 
     static func verb(_ value: String) -> String {
         ["accepted": "Accept", "changes_requested": "Changes requested", "needs_look": "Needs look",

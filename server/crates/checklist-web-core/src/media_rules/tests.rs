@@ -108,6 +108,34 @@ fn still_names_are_all_or_none_and_unique_by_case() {
 }
 
 #[test]
+fn an_only_candidate_is_a_take_and_never_candidate_one() {
+    let labels = |count: Value, earlier: bool, name: &str| {
+        let mut files = vec![json!({"filename":name,"candidate":1,"take":true})];
+        if earlier {
+            files.push(
+                json!({"filename":"earlier.mp4","reference":{"place":1,"label":"Earlier take"}}),
+            );
+        }
+        let out = render(json!({"review":{"candidates":count},"originals":files}));
+        out["main"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|piece| piece["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for count in [json!(1), Value::Null] {
+        for name in ["Sunrise.mp4", "Painted theater.png"] {
+            assert_eq!(labels(count.clone(), false, name), ["Take"]);
+            assert_eq!(
+                labels(count.clone(), true, name),
+                ["New take", "Earlier take"]
+            );
+        }
+    }
+}
+
+#[test]
 fn labels_and_rate_precedence() {
     let mut row = json!({"layout":{"frame_rate_field_id":"fps","frame_rate":12},"native_rate":30,
         "metadata":{"character":"_blue__fox ","animation_label":"slow_walk","direction":"n-e","take":2,

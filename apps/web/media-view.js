@@ -94,7 +94,7 @@ function plainName(file) {
 function withNames(files, count) {
   const takes = files.filter(file => !file.reference).sort((a, b) => (a.candidate ?? 0) - (b.candidate ?? 0)), names = takes.map(plainName);
   const isClear = takes.length === count && takes.every((file, at) => file.candidate === at + 1 && names[at]) && new Set(names.map(name => name.toLowerCase())).size === count;
-  return files.map(file => ({...file, name: !file.candidate ? "" : isClear ? names[file.candidate - 1] : `Candidate ${file.candidate}`}));
+  return files.map(file => ({...file, name: !file.candidate || count < 2 ? "" : isClear ? names[file.candidate - 1] : `Candidate ${file.candidate}`}));
 }
 
 /**

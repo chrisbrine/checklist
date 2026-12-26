@@ -136,6 +136,42 @@ test("a desktop app gets the sheets of the state of the round, the closer look a
   assert.deepEqual(await tab.run(() => window.asked.at(-1)), ["selection", {...ids, item_id: "s4", target_id: "target-s4", revision: "1"}]);
 });
 
+test("the card of the current item leaves its advice to the app's strip, and every other place still says it in full", {skip}, async () => {
+  const says = () => tab.run(() => [...document.querySelectorAll(".card")].filter(card => card.querySelector(".suggestion, [data-key^='advice:']")).map(card => card.dataset.item));
+  const all = ["s0", "s1", "s2", "s3", "s4", "s5"], others = all.slice(1), strip = {host: {capabilities: ["strip"]}}, more = R.suggest("b0", "needs_look", "The gem is dark");
+  const two = (options = {}) => { const round = stills(options); round.items[0].advice = R.item("x", {advice: [round.items[0].advice[0].suggestion, more]}).advice; return round; };
+  await page.openRounds([two()], strip);
+  assert.deepEqual(await says(), others);
+  assert.deepEqual(await page.texts(".card:first-child figcaption"), ["Old master oils1", "Painted theater2Suggested", "Soft watercolor3", "Approved picture"], "the badge stays");
+  assert.deepEqual(await page.texts(".card:first-child .notes"), ["Look at: The gem"]);
+  await page.press(".card:first-child button", "Details");
+  await tab.until("both suggestions in the details", () => /The warm fire stands out best\..*The gem is dark/s.test(document.querySelector("#detail-body").textContent));
+  await page.press("#back", "Close");
+  // The strip says nothing about advice for a decided item, so its card does. It follows the current item.
+  for (const [item, silent] of [["s1", null], ["s4", "s4"], ["s0", "s0"]]) {
+    await tab.run(id => window.__checklistPage.select(id), item);
+    await tab.until(`the card ${item}`, id => document.querySelector(".card[aria-current=true]")?.dataset.item === id, item);
+    assert.deepEqual(await says(), all.filter(one => one !== silent), item);
+  }
+  const retired = {type: {...R.stillType, retired: true}}, hash = "&round=stills&item=s0";
+  for (const [options, how] of [[{}, {}], [{}, {host: {capabilities: ["native_page", "closer_look"]}}], [{state: "closed"}, strip], [retired, strip]]) {
+    await page.openRounds([two(options)], {hash, ...how});
+    assert.deepEqual(await says(), all, JSON.stringify([options.state, how]));
+  }
+  assert.match((await page.texts(".card:first-child .suggestion p"))[0], /The warm fire stands out best\. Advice from the agent that prepared this round\.$/);
+});
+
+test("an only candidate is a take, and its number stands nowhere", {skip}, async () => {
+  const place = {candidate: 1}, clip = (at, name = "take.mp4") => R.file(name, bytes("take.mp4"), {id: `solo${at}`, file: place}), text = {...place, reference: null, label: "Line", text: "He waits.", truncated: false, size: "9"};
+  await page.openRounds([R.round("solo", {items: [R.takeOf(1, [clip(1)]), R.takeOf(2, [clip(2), R.reference("earlier.mp4", bytes("earlier.mp4"), 2, "Earlier take", "o2")])]})]);
+  assert.deepEqual(await page.texts(".take-label"), ["Take", "New take", "Earlier take"]);
+  await page.openRounds([R.round("words", {type: R.typeOf("text_compare", {}), items: [R.item("w", {title: "Words", files: [clip(3, "steps.mp3")], texts: [text]})]})]);
+  assert.deepEqual([await page.texts(".text h4"), await page.texts(".sound .take-label")], [["Line"], ["steps.mp3"]]);
+  await page.press(".links button", "Details");
+  await tab.until("the text in the details", () => /He waits\./.test(document.querySelector("#detail-body").textContent));
+  assert.doesNotMatch((await page.texts("body"))[0], /candidate \d/i);
+});
+
 test("a closed round shows its receipt instead of Send, and a retired type offers no change at all", {skip}, async () => {
   const host = {capabilities: ["round_sheets", "strip"]}, menu = async () => { await page.key("o"); await tab.until("the options", () => document.querySelector(".pop.options:popover-open")); return page.texts(".menu-column:last-child .menu-row"); };
   const sent = {sent_at: R.time(), tickets: [R.ticket(1)], unsent: "0", without_ticket: "0"};

@@ -50,7 +50,7 @@ struct StripContents: View {
     @Environment(\.colorScheme) private var scheme
     private var ink: StripInk { StripInk(dark: scheme == .dark) }
     @Environment(\.accessibilityReduceMotion) private var reduced
-    private var title: String { StripText.plain(MediaTakeLabel.text(review.metadata) ?? review.target["title"].string ?? review.targetID) }
+    private var title: String { review.displayTitle }
     private var schema: WatchValue { review.round["type_revision"]["schema"] }
     private var loop: Bool { schema["layout"]["loop"].bool == true }
     private var pictures: [MediaOriginal] { review.stripPictures }
@@ -66,16 +66,8 @@ struct StripContents: View {
         VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             Divider()
             previousReceipt
-            HStack(spacing: 12) {
-                previews
-                VStack(alignment: .leading, spacing: 3) {
-                    HostButton(gate: card.gate, key: "title", title: title)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(status).foregroundStyle(Color(nsColor: ink.detail)).font(.callout)
-                    details
-                }
-                more
-            }
+            HStack(spacing: 12) { previews; heading; more }
+            if card.verifying { verification }
             if let problem {
                 Text(verbatim: problem).foregroundStyle(Color(nsColor: ink.warning)).font(.callout).accessibilityAddTraits(.isStaticText)
             }
@@ -95,7 +87,7 @@ struct StripContents: View {
         }
         .onChange(of: card.editing) { writing = card.editing }
         .onChange(of: writing) { card.editing = writing; card.gate.reset() }
-        .onChange(of: fullNote) { card.gate.reset() }
+        .onChange(of: [fullNote, card.verifying]) { card.gate.reset() }
         .onChange(of: card.feedback) { card.gate.reset() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { change in
             if let window = change.object as? NSWindow, window === card.gate.surface?.window { fit(window) }
@@ -130,36 +122,42 @@ extension StripContents {
 
     private var problem: String? { StripText.noteIssue(card.note) ?? card.state.problems.first ?? card.feedback }
 
-    private var status: String {
+    /// The room for the status stays, so that nothing moves when the take is ready.
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HostButton(gate: card.gate, key: "title", title: title, help: displayed.identity)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let status { Text(status).foregroundStyle(Color(nsColor: ink.detail)).font(.callout) }
+        }.frame(minHeight: 42)
+    }
+
+    private var decided: Bool { review.recorded && !card.state.decision.isUnknown }
+
+    /// Why the owner cannot decide yet. A take that is ready or decided says nothing.
+    private var status: String? {
         if card.state.isSending { return "Sending…" }
         if review.hasContextAttention { return "The round’s context changed. An agent must update it first." }
         if card.failed { return "Preview unavailable. Inspect the verified original in Closer look." }
-        if inspected { return loop && pictures.contains(where: { TakeKind(name: $0.name) == .movie }) ? "Watched one full loop" : "Originals inspected" }
+        if inspected || decided { return nil }
         if needsPlay && !card.play { return "Play the verified preview first." }
         if pictures.count != review.evidence.count { return "Inspect each original in Closer look." }
         return "Watching verified originals…"
     }
 
-    private var details: some View {
-        let target = "Target " + StripText.plain(review.targetID)
-        let basis = "Basis \(review.basis.prefix(10))…\(review.basis.suffix(6))"
-        return ViewThatFits(in: .horizontal) {
-            Text(verbatim: target + "  ·  " + basis).fixedSize()
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: target).lineLimit(1).truncationMode(.middle)
-                Text(verbatim: basis).lineLimit(1).truncationMode(.middle)
-            }
+    /// The exact target, basis and suggestion of the next press, whole and only on request.
+    private var verification: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // Each line reads its own words. SwiftUI never ends when it is asked for a label on selectable text, and the app stops.
+            ForEach(displayed.identity.split(separator: "\n"), id: \.self) { Text(verbatim: String($0)) }
         }
-            .font(.caption.monospaced()).foregroundStyle(Color(nsColor: ink.detail))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Target \(review.targetID), basis \(review.basis)")
-            .help("Target \(review.targetID)\nBasis \(review.basis)")
+        .font(.caption.monospaced()).foregroundStyle(Color(nsColor: ink.detail))
+        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var previews: some View {
         if !pictures.isEmpty {
             let columns = compact ? 4 : StripGrid.columns(width: noteWidth)
-            let size: CGFloat = compact ? 36 : (noteWidth < 620 && pictures.count > 2 ? 50 : 64)
+            let size: CGFloat = compact || pictures.count > 3 ? 32 : 36
             VStack(spacing: 5) {
                 ForEach(StripGrid.rows(pictures, columns: columns), id: \.self) { row in
                     previewRow(row, size: size)
@@ -175,7 +173,7 @@ extension StripContents {
         HStack(spacing: 5) {
             ForEach(row, id: \.self) { file in
                 thumbnail(file).frame(width: size, height: size)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
             }
         }
     }
@@ -199,6 +197,7 @@ extension StripContents {
                 Button("Exclude…", action: revealExclude)
             }
             Button("Closer look…") { card.inspecting = true }
+            Toggle("Verification info", isOn: $card.verifying)
             if let session = card.session {
                 @Bindable var settings = session
                 Toggle("Go on to the next item", isOn: $settings.advance)
@@ -226,7 +225,8 @@ extension StripContents {
         if card.advice.count > 1 {
             HStack(spacing: 6) {
                 Button { card.cycle(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous suggestion")
-                Text("Suggestion \(card.index + 1) of \(card.advice.count)").fontWeight(.medium)
+                Text("\(card.index + 1) of \(card.advice.count)").fontWeight(.medium)
+                    .accessibilityLabel("Suggestion \(card.index + 1) of \(card.advice.count)")
                 Button { card.cycle(1) } label: { Image(systemName: "chevron.right") }.accessibilityLabel("Next suggestion")
             }
         }
@@ -236,7 +236,7 @@ extension StripContents {
         if let shown = displayed.advice {
             WatchFlowLayout {
                 suggestions
-                Label(StripText.plain(shown.reason), systemImage: "text.bubble")
+                Label(StripText.attribution(shown, in: displayed.item), systemImage: "text.bubble")
                     .foregroundStyle(Color(nsColor: ink.suggestion))
                     .frame(maxWidth: max(200, noteWidth - 40), minHeight: 22, alignment: .leading)
                     .help("Suggestion " + StripText.plain(shown.id))

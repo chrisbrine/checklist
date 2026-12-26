@@ -17,6 +17,13 @@ struct StripSnapshot: Equatable {
     let plan: MediaPublication?
     let previous: StripReceipt?
     let publicationID: String?
+
+    /// What the next press names, whole: the tooltip, VoiceOver and Verification info give it.
+    var identity: String {
+        let target = item["target"]
+        return [("Target", target["id"].string), ("Basis", target["review_basis_signature"].string), ("Suggestion", advice?.id)]
+            .compactMap { name, id in id.map { name + " " + StripText.plain($0) } }.joined(separator: "\n")
+    }
 }
 
 enum StripChoice: Equatable {
@@ -41,6 +48,7 @@ enum StripChoice: Equatable {
     var play = false
     var failed = false
     var inspecting = false
+    var verifying = false
     var editing = false
     var waiting = "changes_requested"
     @ObservationIgnored private var permit: StripPermission?

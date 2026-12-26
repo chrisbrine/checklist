@@ -22,13 +22,18 @@ refreshes the review types, round and review context as they change.
 Older services can still show the waiting list. Use Native to decide in that list.
 
 In an open round the Mac draws the decision strip below the shared page.
-It shows the take, target, basis and verified preview. Inspection comes
+It shows a small verified preview and the name on the card. While you
+cannot decide yet, it says why. When the take is ready, it says nothing.
+The target, basis and suggestion ID are in the tooltip of the name. To
+read them in full, choose **More decisions › Verification info**. Inspection comes
 from native playback or opening the verified original in **Closer look**.
 A web preview by itself earns no credit. Use Play for a non-looping movie
 or when Reduce Motion is on. If the preview cannot show all the files,
 use **More decisions** to inspect them.
 
-**Keep** signs the suggestion on display. For a suggested picture,
+**Keep** signs the suggestion on display. The strip shows its text and
+who gave it, so the selected card does not repeat them. **Details** still
+has every suggestion. For a suggested picture,
 **Keep · Pick 1 “Warm”** takes the place of the matching Pick button.
 Use the arrows or S to change suggestions. Clicking in the note, pressing
 Tab or N, or opening **More note text** leaves Keep available. Picking
@@ -53,7 +58,8 @@ Selecting or reloading the shared card cannot do that. After advancing, the prev
 receipt stays for eight seconds and while hovered or focused. An uncertain
 decision offers **Check receipt** and **Retry original**. All windows
 use the same round desk and the same saved command. When the last item
-is decided, **All decided** shows the counts for each outcome.
+is decided, one line says how many results are unsent, for example
+**All 2 decided · 2 unsent**. The page has the count of each outcome.
 Use **Send result to ticket…** before **Close round…**. A closed round
 cannot send results. When there is nothing left to send, **Next round**
 names the next waiting round. If none is waiting, **Create next round…**

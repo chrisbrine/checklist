@@ -52,7 +52,6 @@ struct DisplayedMedia: Sendable {
     }
 
     private(set) var waitingRounds: [WatchValue] = []
-    private(set) var counts: WatchValue = .null
     private(set) var result: WatchValue = .null
     private(set) var header: WatchValue = .null
     // Cards, the character picker and Directions can read different lists
@@ -144,7 +143,6 @@ struct DisplayedMedia: Sendable {
     private mutating func list(_ data: WatchValue, round: OpaqueID, query: ProjectionQuery, more: Bool) throws {
         let rows = try data.requireArray("rows").map { try Item($0) }
         guard rows.allSatisfy({ $0.round == round }) else { throw WatchIssue.denied }
-        if !more { counts = data["counts"] }
         let scope = try DesktopProjection.scope(query.path, query.arguments, "cursor")
         let index = lists.firstIndex { $0.scope == scope }
         var pages = index.map { lists.remove(at: $0) } ?? Pages(scope: scope)
