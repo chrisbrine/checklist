@@ -111,38 +111,24 @@ async fn folder_bind_promotes_creator_grant_and_new_conversation_captures_its_pr
     let project = create(&case, "Folder workspace").await;
     let (status, first) = set_folder(&case, PATH, &project).await;
     assert_eq!(status, StatusCode::OK, "{first}");
+    let d = &first["data"];
+    assert_eq!((&d["configured"], &d["bound"], &d["binding_mode"], &d["current_session_rebound"]), (&json!(false), &json!(true), &json!("dynamic_folder"), &json!(false)));
+    assert!(d["next_step"].as_str().is_some_and(|s| s.contains("fresh conversation")), "{first}");
     assert_eq!(set_folder(&case, PATH, &project).await, (status, first));
-    assert!(
-        resolve(&case, &case.machine, &case.binding, 'a')
-            .await
-            .is_none()
-    );
+    assert!(resolve(&case, &case.machine, &case.binding, 'a').await.is_none());
 
-    let selected = resolve(&case, &case.machine, &fresh(&case.binding), 'a')
-        .await
-        .unwrap();
-    assert_eq!(
-        selected.workspace_id,
-        format!("agent-project:{project}:{}", case.machine.issuer_id)
-    );
+    let selected = resolve(&case, &case.machine, &fresh(&case.binding), 'a').await.unwrap();
+    assert_eq!(selected.workspace_id, format!("agent-project:{project}:{}", case.machine.issuer_id));
     assert_ne!(selected.root_fingerprint, case.binding.root_fingerprint);
     let worker = enroll(&case.fixture, &case.machine, &case.key, &selected).await;
     assert_primary(&case, &worker, &project).await;
     let (_, resolved) = case.http.get(&worker, "/v1/queries/project_resolve").await;
-    assert_eq!(resolved["data"]["binding_source"], "folder", "{resolved}");
-    assert_eq!(resolved["data"]["selected_by"], "binding", "{resolved}");
+    assert_eq!((&resolved["data"]["binding_source"], &resolved["data"]["selected_by"]), (&json!("folder"), &json!("binding")));
     let task = "folder-capture-work";
     let claim = work::claim(&case, &project, &worker, task).await;
-    let path = format!("/v1/projects/{project}/tickets/{task}?source_attempt=true");
-    let (status, result) = case.http.get(&worker, &path).await;
+    let (status, result) = case.http.get(&worker, &format!("/v1/projects/{project}/tickets/{task}?source_attempt=true")).await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    assert_eq!(
-        result["data"]["source_attempt"],
-        json!({
-            "id":claim["id"],"project_id":project,
-            "workspace_id":selected.workspace_id,"workspace_project_id":project
-        })
-    );
+    assert_eq!(result["data"]["source_attempt"], json!({"id":claim["id"],"project_id":project,"workspace_id":selected.workspace_id,"workspace_project_id":project}));
 }
 
 async fn sibling(case: &Case) -> (Key, Credentials, BrokerBinding) {
@@ -169,56 +155,33 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
         .await
         .unwrap();
     let (key, machine, fallback) = sibling(&case).await;
-    assert!(resolve(&case, &machine, &fallback, 'b').await.is_none());
-    let second = resolve(&case, &machine, &fallback, 'a').await.unwrap();
-    assert_eq!(second.root_ref, original.root_ref);
-    assert_eq!(second.root_fingerprint, original.root_fingerprint);
+    let existing = enroll(&case.fixture, &machine, &key, &fallback).await;
+    let explicit = format!("/v1/queries/project_resolve?project_id={project}");
+    assert_eq!(case.http.get(&existing, &explicit).await.0, StatusCode::FORBIDDEN);
+    assert!(resolve(&case, &machine, &fresh(&fallback), 'b').await.is_none());
+    let second = resolve(&case, &machine, &fresh(&fallback), 'a').await.unwrap();
+    assert_eq!((&second.root_ref, &second.root_fingerprint), (&original.root_ref, &original.root_fingerprint));
     assert_ne!(second.workspace_id, original.workspace_id);
     let bound = enroll(&case.fixture, &machine, &key, &second).await;
     assert_primary(&case, &bound, &project).await;
+    assert_eq!(case.http.get(&existing, &explicit).await.0, StatusCode::OK);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
-        .fetch_one(&case.fixture.pool)
-        .await
-        .unwrap();
+        .fetch_one(&case.fixture.pool).await.unwrap();
     assert_eq!(count, 3);
 
     let args = json!({"project_id":project,"root_ref":original.root_ref});
     let path = format!("/v1/auth/container-workspaces/{}/revoke", original.root_ref);
-    let (status, result) = case
-        .http
-        .signed(
-            &case.fixture,
-            &path,
-            REVOKE,
-            &args,
-            &json!({"project_id":project}),
-        )
-        .await;
+    let (status, result) = case.http.signed(&case.fixture, &path, REVOKE, &args, &json!({"project_id":project})).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["data"]["revoked_grants"], 2);
-    // CL-637: the bound conversation's next call is refused; its binding is gone.
-    let (status, refused) = case.http.get(&bound, "/v1/queries/project_resolve").await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
-    assert!(
-        resolve(&case, &machine, &fresh(&fallback), 'a')
-            .await
-            .is_none()
-    );
-    assert!(
-        resolve(&case, &case.machine, &fresh(&case.binding), 'a')
-            .await
-            .is_none()
-    );
-    assert_primary(
-        &case,
-        &enroll(&case.fixture, &machine, &key, &fresh(&fallback)).await,
-        PROJECT,
-    )
-    .await;
-    assert_eq!(
-        set_folder(&case, PATH, &project).await.0,
-        StatusCode::CONFLICT
-    );
+    // CL-637 & CL-903: revocation fences both the folder session and propagated cross-project access.
+    assert_eq!(case.http.get(&bound, "/v1/queries/project_resolve").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(case.http.get(&existing, &explicit).await.0, StatusCode::FORBIDDEN);
+    assert_primary(&case, &existing, PROJECT).await;
+    assert!(resolve(&case, &machine, &fresh(&fallback), 'a').await.is_none());
+    assert!(resolve(&case, &case.machine, &fresh(&case.binding), 'a').await.is_none());
+    assert_primary(&case, &enroll(&case.fixture, &machine, &key, &fresh(&fallback)).await, PROJECT).await;
+    assert_eq!(set_folder(&case, PATH, &project).await.0, StatusCode::CONFLICT);
 }
 
 #[tokio::test]

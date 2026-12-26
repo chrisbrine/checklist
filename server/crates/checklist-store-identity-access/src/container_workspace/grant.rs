@@ -96,6 +96,7 @@ pub(super) async fn attach(
     request: &ContainerWorkspace,
     scope: GrantScope,
     folder: Option<&FolderGrant>,
+    propagate_peer: bool,
 ) -> Result<Option<String>, Error> {
     if let Some(id) = folder.and_then(|found| found.own_id(machine)) {
         return Ok(Some(id.to_owned()));
@@ -114,7 +115,25 @@ pub(super) async fn attach(
         .bind(&scope.permission)
         .bind(&scope.capabilities)
         .bind(folder.map(|found| found.id.as_str()))
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await?;
+    if propagate_peer
+        && let Some(workspace_id) = stored.as_deref()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM checklist.project_grants
+             WHERE project_id=$1 AND issuer_id=$2 AND workspace_id=$3 AND revoked_at IS NULL)",
+        )
+        .bind(project)
+        .bind(machine)
+        .bind(workspace_id)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        sqlx::query("SELECT checklist.add_container_session_projects($1,$2,NULL,false)")
+            .bind(machine)
+            .bind(project)
+            .execute(&mut *db)
+            .await?;
+    }
     Ok(stored)
 }

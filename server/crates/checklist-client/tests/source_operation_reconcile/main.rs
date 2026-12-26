@@ -7,6 +7,7 @@ mod harness;
 mod interrupted;
 mod local_files;
 mod refresh_before_capture;
+mod report_text;
 
 use checklist_client::commands::mcp::channel::{SharedEnrollment, SourceCapture};
 use harness::{

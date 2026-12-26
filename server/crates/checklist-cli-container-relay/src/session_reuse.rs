@@ -73,6 +73,8 @@ pub struct ReuseTarget<'a> {
     pub catalogs: &'a Catalogs,
     /// Cache key `(workspace, scope, target)`.
     pub key: SessionKey,
+    /// Only writable capture-capable enrollments overwrite an existing workspace catalog (CL-903).
+    pub store_catalog: bool,
 }
 
 enum EnrollmentStep {
@@ -132,6 +134,7 @@ pub async fn resume_or_enroll(
         sessions,
         catalogs,
         key,
+        store_catalog,
     } = target;
     let ro_lease = sessions.acquire_read_only_lease(&key).await;
     let cached = try_resume(
@@ -152,7 +155,11 @@ pub async fn resume_or_enroll(
                 fresh,
             })?,
     };
-    let schemas = catalogs.remember(&key.0, schemas);
+    let schemas = if store_catalog {
+        catalogs.remember(&key.0, schemas)
+    } else {
+        catalogs.remember_if_empty(&key.0, schemas)
+    };
     let registration = register(&session);
     let active = ActiveSession {
         parent_identity: None,

@@ -19,7 +19,7 @@ struct CallerInputs<'a> {
 /// Replay a managed `attachment_add` with an explicit `command_id`: use in-memory
 /// stage receipts when present, or recover from durable server `command_status` after restart.
 pub(super) async fn replay_attachment(
-    (mcp, source, check): (&mut Mcp, &Arc<dyn SourceCapture>, &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>),
+    (mcp, source, check): (&mut Mcp, Option<&Arc<dyn SourceCapture>>, &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>),
     (id, request, intent, command, basis): (Value, Value, ToolIntent, Uuid, Digest),
     (deadline, dispatch): (Instant, impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>),
 ) -> Value {
@@ -79,7 +79,7 @@ fn resumable_recovery(data: &Value) -> Option<&Value> {
 }
 
 async fn handle_committed(
-    (local, source, inputs): (&mut LocalInput, &Arc<dyn SourceCapture>, &CallerInputs<'_>),
+    (local, source, inputs): (&mut LocalInput, Option<&Arc<dyn SourceCapture>>, &CallerInputs<'_>),
     (id, status_reply): (Value, Value),
     deadline: Instant,
 ) -> Value {
@@ -103,7 +103,7 @@ async fn handle_committed(
 }
 
 async fn build_resumed_args(
-    (local, source, inputs): (&mut LocalInput, &Arc<dyn SourceCapture>, &CallerInputs<'_>),
+    (local, source, inputs): (&mut LocalInput, Option<&Arc<dyn SourceCapture>>, &CallerInputs<'_>),
     (ar, request, arg_field): (&Value, &Value, Option<Value>),
     deadline: Instant,
 ) -> Result<Value, CaptureFailure> {
@@ -152,7 +152,7 @@ fn validate_fields(
 }
 
 async fn verify_local_source(
-    local: &mut LocalInput, source: &Arc<dyn SourceCapture>, expected_sha: Option<&str>, deadline: Instant,
+    local: &mut LocalInput, source: Option<&Arc<dyn SourceCapture>>, expected_sha: Option<&str>, deadline: Instant,
 ) -> Result<(), CaptureFailure> {
     match local.prepare(Asset::Attachment, source, deadline).await {
         Ok((_, _, digest)) if expected_sha.is_some_and(|sha| digest.to_string() != sha) => Err(refusal("SOURCE_CHANGED")),

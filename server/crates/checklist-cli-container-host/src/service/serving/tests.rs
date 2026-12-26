@@ -326,6 +326,35 @@ async fn a_bindable_folder_whose_cwd_moved_after_admission_lists_no_work_source_
     assert!(!lists(&tools, "work_source_capture"));
 }
 
+#[tokio::test]
+async fn stored_catalog_recovers_work_source_capture_for_capture_capable_channels_only() {
+    let fixture = Fixture::new();
+    let worker_without_capture = vec![
+        json!({"name":"work_submit","annotations":{"readOnlyHint":false}}),
+        json!({"name":"attachment_add","annotations":{"readOnlyHint":false}}),
+        json!({"name":"task_get","annotations":{"readOnlyHint":true}}),
+    ];
+    for (label, cwd, read_only, sibling, host_can, expected) in [
+        ("approved writable", APPROVED, false, false, true, true),
+        ("bindable writable", FOLDER, false, false, true, true),
+        ("approved without host git", APPROVED, false, false, false, false),
+        ("read-only approved", APPROVED, true, false, true, false),
+        ("read-only bindable", FOLDER, true, false, true, false),
+        ("linked outside workspaces", LINKED, false, false, true, false),
+        ("scratch outside workspaces", SCRATCH, false, false, true, false),
+        ("sibling-approved folder", SIBLING, false, true, true, false),
+    ] {
+        let serving = fixture.channel(cwd, read_only, sibling);
+        serving.2.catalogs.remember(APPROVED, worker_without_capture.clone());
+        serving.2.catalogs.remember(FOLDER, worker_without_capture.clone());
+        let tools = fixture.initial_tools(&serving, if host_can { || true } else { || false }).await;
+        assert_eq!(lists(&tools, "work_source_capture"), expected, "{label}");
+    }
+    let restricted = fixture.channel(APPROVED, false, false);
+    restricted.2.catalogs.remember(APPROVED, vec![json!({"name":"task_get","annotations":{"readOnlyHint":true}})]);
+    assert!(!lists(&fixture.initial_tools(&restricted, || true).await, "work_source_capture"));
+}
+
 mod ended_tests;
 mod proof_tests;
 mod relay_tests;

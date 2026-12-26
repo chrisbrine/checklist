@@ -114,19 +114,20 @@ impl Catalogs {
             .unwrap_or_default()
     }
 
-    /// Keep the catalog that an enrollment in `workspace` discovered and return its
-    /// shared copy for the enrolled conversation. The catalog is interned once; an
-    /// unchanged catalog is then the stored copy itself, recognized by its address and
-    /// not written again. A failed write keeps it in memory for this host run.
+    /// Keep the catalog that an enrollment in `workspace` discovered and return its shared copy.
     pub fn remember(&self, workspace: &str, schemas: Vec<Value>) -> Arc<[Value]> {
+        self.store(workspace, schemas, true)
+    }
+
+    /// Store `schemas` only if `workspace` has no cached catalog yet (CL-903).
+    pub fn remember_if_empty(&self, workspace: &str, schemas: Vec<Value>) -> Arc<[Value]> {
+        self.store(workspace, schemas, false)
+    }
+
+    fn store(&self, workspace: &str, schemas: Vec<Value>, overwrite: bool) -> Arc<[Value]> {
         let shared = intern(schemas);
-        let Ok(mut entries) = self.entries.lock() else {
-            return shared;
-        };
-        if entries
-            .get(workspace)
-            .is_some_and(|known| Arc::ptr_eq(known, &shared))
-        {
+        let Ok(mut entries) = self.entries.lock() else { return shared };
+        if entries.get(workspace).is_some_and(|k| if overwrite { Arc::ptr_eq(k, &shared) } else { !k.is_empty() }) {
             return shared;
         }
         entries.insert(workspace.to_owned(), Arc::clone(&shared));
@@ -339,5 +340,27 @@ pub(crate) mod tests {
         assert!(!Arc::ptr_eq(&shared, &intern(reordered)));
         assert!(!Arc::ptr_eq(&shared, &intern(catalog[..1].to_vec())));
         assert_eq!(*intern(changed.clone()), changed);
+    }
+
+    #[test]
+    fn remember_if_empty_seeds_once_and_never_overwrites_capture_catalog() {
+        let dir = Dir::new();
+        let catalogs = Catalogs::open(&dir.0, dir.uid());
+        let no_capture = vec![json!({"name": "task_get"})];
+        let with_capture = vec![
+            json!({"name": "task_get"}),
+            json!({"name": "work_source_capture"}),
+        ];
+        assert_eq!(
+            *catalogs.remember_if_empty(WORKSPACE, no_capture.clone()),
+            no_capture
+        );
+        assert_eq!(*catalogs.get(WORKSPACE), no_capture);
+        catalogs.remember(WORKSPACE, with_capture.clone());
+        assert_eq!(*catalogs.get(WORKSPACE), with_capture);
+        let returned = catalogs.remember_if_empty(WORKSPACE, no_capture.clone());
+        assert_eq!(*returned, no_capture);
+        assert_eq!(*catalogs.get(WORKSPACE), with_capture);
+        assert_eq!(*Catalogs::open(&dir.0, dir.uid()).get(WORKSPACE), with_capture);
     }
 }

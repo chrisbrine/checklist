@@ -9,9 +9,11 @@ attach another worker's report as your own or put secrets into tool arguments.
 ## Managed text
 
 After enrollment refresh tool discovery if needed. A cached catalog can predate
-the session. A workspace-less fallback has no file stager. If you receive
-`FILE_ACCESS_REQUIRED`, retain the report and check the binding in your
-original session.
+the session. A workspace-less fallback refuses file-backed uploads (`path`,
+`workspace_file`, `attempt_evidence`, `external_reference`) with
+`FILE_ACCESS_REQUIRED`, while `report_text` opens no local file and runs on any
+verified live worker session with `attachment_add` write access. On
+`FILE_ACCESS_REQUIRED`, keep the report and check binding in a fresh session.
 
 If the native `attachment_add` description advertises `report_text`, supply your
 own non-secret UTF-8 text directly. The broker opens no source file. This also

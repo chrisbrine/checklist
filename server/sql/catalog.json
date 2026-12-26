@@ -17918,6 +17918,12 @@
           "kind": "query"
         },
         {
+          "crate": "checklist-store-identity-access",
+          "file": "server/crates/checklist-store-identity-access/src/container_workspace/grant.rs",
+          "function": "attach",
+          "kind": "query"
+        },
+        {
           "crate": "checklist-store-project-service",
           "file": "server/crates/checklist-store-project-service/src/projects/records/agent.rs",
           "function": "grant_creator_machine",
@@ -19080,6 +19086,18 @@
           "crate": "checklist-store-authority",
           "file": "server/crates/checklist-store-authority/src/work/attempts.rs",
           "function": "history",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "b78153b03ac2",
+      "sql": "SELECT EXISTS (SELECT FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2 AND workspace_id=$3 AND revoked_at IS NULL)",
+      "sites": [
+        {
+          "crate": "checklist-store-identity-access",
+          "file": "server/crates/checklist-store-identity-access/src/container_workspace/grant.rs",
+          "function": "attach",
           "kind": "query_scalar"
         }
       ]

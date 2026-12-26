@@ -52,7 +52,7 @@ pub(super) async fn broker_exchange(
     let source = check.source;
     let params = &request["params"];
     if let Some(asset) = Asset::local_call(&request) {
-        let replay = source.and(requested_write_id(&request));
+        let replay = requested_write_id(&request).filter(|_| source.is_some() || asset.allows_sourceless(&request));
         let reply = exchange_asset(asset, (mcp, binding), check, request, (deadline, dispatch)).await;
         return super::super::asset_replay_reply(reply, replay);
     }

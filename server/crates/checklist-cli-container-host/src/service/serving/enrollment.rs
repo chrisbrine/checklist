@@ -158,6 +158,7 @@ impl Sessions<'_> {
             sessions: Arc::clone(&self.store.sessions),
             catalogs: &self.store.catalogs,
             key,
+            store_catalog: !self.channel.read_only && location.workspace.git_capture_allowed(),
         };
         let (mut active, schemas) =
             resume_or_enroll(target, machine, &binding, verify, make_source, |session| {
