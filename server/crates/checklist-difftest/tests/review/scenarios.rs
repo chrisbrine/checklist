@@ -1,28 +1,15 @@
-use crate::identity_fixture::{Fixture, PROJECT, native_binding, sign_command};
+use crate::identity_fixture::{PROJECT, native_binding, sign_command};
+pub(super) use crate::setup::{Case, auth, id, receipt_body};
 use checklist_domain::identity::{Audience, Digest};
-use checklist_store_admission::{
-    CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome, Terminal, TransactionWork,
-};
-use checklist_store_authority::prepare;
+use checklist_store_admission::{CommandOutcome, Receipt, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
-use checklist_store_identity::Credentials;
 use checklist_store_project_service::triages;
 use checklist_store_projects::ReadError;
-use checklist_store_runtime::authority::Subject;
 use checklist_store_runtime::{authority, identity, review};
 use checklist_store_triage::WorkAttribution;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
-
-pub(super) struct Case {
-    pub(super) fixture: Fixture,
-    pub(super) agents: Vec<Credentials>,
-}
-
-pub(super) fn id(value: &Value) -> &str {
-    value["id"].as_str().expect("record id")
-}
 
 pub(super) fn denied(result: Result<Value, ReadError>) -> &'static str {
     match result {
@@ -32,137 +19,12 @@ pub(super) fn denied(result: Result<Value, ReadError>) -> &'static str {
     }
 }
 
-pub(super) fn auth(claim: &Value) -> Value {
-    json!({"attempt_id":id(claim),"claim_token":claim["claim_token"]})
-}
-
-fn receipt_body(receipt: Receipt) -> Value {
-    match receipt.outcome {
-        ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(body))) => body,
-        other => panic!("expected committed inline result {other:?}"),
-    }
-}
-
 impl Case {
-    pub(super) fn subject(&self, n: usize) -> Subject<'_> {
-        let session = &self.agents[n];
-        Subject::Agent {
-            session: &session.issuer_id,
-            principal: &session.issuer_id,
-            generation: session.issuer_generation.parse().unwrap(),
-        }
-    }
-
-    pub(super) async fn task(&self, title: &str) -> Value {
-        let id = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness,kind,details)
-          VALUES ($1,$2,$2,1,'epic','queued',$3,'ready','question','{\"acceptance_revision\":1,\"acceptance\":[]}')")
-            .bind(PROJECT).bind(&id).bind(title).execute(&self.fixture.pool).await.unwrap();
-        self.ticket(&id).await
-    }
-
-    async fn ticket(&self, id: &str) -> Value {
-        sqlx::query_scalar("SELECT t.details || jsonb_build_object('id',t.id,'revision',t.revision,
-           'active_attempt_id',t.active_attempt_id,'current_manifest_id',t.current_manifest_id,
-           'status_category',s.category,'key',t.key) FROM checklist.tickets t JOIN checklist.statuses s
-            ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND t.id=$2")
-            .bind(PROJECT).bind(id).fetch_one(&self.fixture.pool).await.unwrap()
-    }
-
     pub(super) async fn status(&self, task: &Value) -> String {
         self.ticket(id(task)).await["status_category"]
             .as_str()
             .unwrap()
             .into()
-    }
-
-    pub(super) async fn command(
-        &self,
-        agent: usize,
-        method: &str,
-        args: Value,
-    ) -> Result<Value, ReadError> {
-        let mut db = self.fixture.pool.begin().await.unwrap();
-        let subject = self.subject(agent);
-        sqlx::raw_sql("SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'")
-            .execute(&mut *db)
-            .await
-            .unwrap();
-        let result = if method == "batch_get" || method == "review_batch_inputs" {
-            let outcome = review::batches::read(&mut db, PROJECT, method, &args, subject).await?;
-            Ok(TransactionWork::new(outcome))
-        } else if method.starts_with("batch_") {
-            let prepared = review::batches::prepare(&mut db, PROJECT, method, &args).await?;
-            review::batches::apply_with_context(
-                &mut db,
-                &prepared,
-                method,
-                &args,
-                subject,
-                review::batches::Context {
-                    files: &[],
-                    store: Some(&self.fixture.store),
-                },
-            )
-            .await
-        } else if checklist_api::authority::COMMANDS.contains(&method) {
-            Ok(self
-                .authority_command(&mut db, agent, method, &args, subject)
-                .await?)
-        } else {
-            let prepared = review::prepare(&mut db, PROJECT, method, &args).await?;
-            review::apply_with_store(
-                &mut db,
-                &prepared,
-                method,
-                &args,
-                subject,
-                &self.fixture.store,
-            )
-            .await
-        };
-        match result {
-            Ok(value) => {
-                db.commit().await.unwrap();
-                Ok(value.outcome)
-            }
-            Err(error) => {
-                db.rollback().await.unwrap();
-                Err(error)
-            }
-        }
-    }
-
-    async fn authority_command(
-        &self,
-        db: &mut PgConnection,
-        agent: usize,
-        method: &str,
-        args: &Value,
-        subject: Subject<'_>,
-    ) -> Result<TransactionWork<Value>, ReadError> {
-        let prepared = prepare(db, method, PROJECT, args, None).await?;
-        if method == "work_claim" && args["phase"] == "review" {
-            review::validate_claim_target(db, PROJECT, args, &subject).await?;
-        }
-        let mut result =
-            authority::apply(db, &prepared, method, args, self.subject(agent), None).await?;
-        if method == "work_claim" && args["phase"] == "review" {
-            result.outcome["review_requirement_snapshot"] =
-                review::pin_review_requirements(db, PROJECT, id(&result.outcome), &subject).await?;
-        }
-        Ok(result)
-    }
-
-    pub(super) async fn claim(&self, task: &Value, agent: usize) -> Value {
-        let ticket = self.ticket(id(task)).await;
-        self.command(
-            agent,
-            "work_claim",
-            json!({"task_id":id(&ticket),"expected_revision":ticket["revision"]}),
-        )
-        .await
-        .unwrap()
     }
 
     pub(super) async fn submit(&self, task: &Value, agent: usize) -> Value {
@@ -174,29 +36,6 @@ impl Case {
         )
         .await
         .unwrap()
-    }
-
-    async fn submit_evidence(
-        &self,
-        attempt: &Value,
-        agent: usize,
-        evidence: Value,
-    ) -> Result<Value, ReadError> {
-        let mut args = auth(attempt);
-        args["acceptance_revision"] = 1.into();
-        args["evidence_manifest"] = evidence;
-        self.command(agent, "work_submit", args).await
-    }
-
-    pub(super) async fn selector(&self, submitted: &Value, gate: &str) -> Value {
-        let task = self.ticket(id(&submitted["task"])).await;
-        let request: String = sqlx::query_scalar(
-            "SELECT id::text FROM checklist.review_requests WHERE project_id=$1 AND task_id=$2 AND manifest_id=$3
-              AND gate=$4 AND state='queued' ORDER BY created_at DESC,id DESC LIMIT 1")
-            .bind(PROJECT).bind(id(&task)).bind(submitted["manifest_id"].as_str()).bind(gate)
-            .fetch_one(&self.fixture.pool).await.unwrap();
-        json!({"task_id":id(&task),"expected_revision":task["revision"],"phase":"review",
-            "review_request_id":request,"target_manifest_id":submitted["manifest_id"],"gate":gate})
     }
 
     async fn review(&self, submitted: &Value, agent: usize) -> Value {
@@ -554,7 +393,9 @@ pub(crate) use verdict_and_return::{
 #[path = "immutable_evidence.rs"]
 pub(super) mod immutable_evidence;
 pub(crate) use immutable_evidence::{
-    assessment_references_and_reason, exact_acceptance_map, exact_direction_cursor, playtest_cited_files,
-    release_set_requires_exact_observed_members, return_never_reacquires_a_conflicting_file, review_draft_with_reason,
-    review_rubric_stays_pinned_until_next_claim, reviewer_report_uses_exact_finalized_upload, source_reference_names_the_exact_verified_capture,
+    assessment_references_and_reason, exact_acceptance_map, exact_direction_cursor,
+    playtest_cited_files, release_set_requires_exact_observed_members,
+    return_never_reacquires_a_conflicting_file, review_draft_with_reason,
+    review_rubric_stays_pinned_until_next_claim, reviewer_report_uses_exact_finalized_upload,
+    source_reference_names_the_exact_verified_capture,
 };

@@ -15,14 +15,16 @@ const DETAIL:&str=concat!("SELECT jsonb_build_object('summary',",
              'sha256',encode(r.target_digest,'hex')) END) ",
     include_str!("joins.sql"),
     " LEFT JOIN checklist.manifests m ON (m.project_id,m.task_id,m.id)=(r.project_id,r.task_id,r.target_manifest_id)
-        AND t.current_manifest_id=m.id AND (r.target_attachment_id IS NULL OR v.id IS NOT NULL)
-        AND m.acceptance_revision::text=coalesce(t.details->>'acceptance_revision','1') ",
+        AND (r.state IN ('answered','resolved','canceled','cancelled') OR
+            (t.current_manifest_id=m.id AND (r.target_attachment_id IS NULL OR v.id IS NOT NULL)
+             AND m.acceptance_revision::text=coalesce(t.details->>'acceptance_revision','1'))) ",
     " CROSS JOIN (SELECT $3::bool AS owner,$4::bool AS tickets,$5::bool AS agents,$6::bool AS more) scope
      WHERE r.project_id=$1 AND r.id=$2 AND (scope.more OR r.state NOT IN ('canceled','cancelled')) AND ",
     include_str!("../../checklist-store-core/src/readable_request.sql"));
 
 // The writer binds an approval to the attachment digest. The manifest has
 // its own canonical digest and must still name this exact attachment.
+// Only an open request depends on the ticket's current approval gate.
 fn verified_target(row: &Value) -> &Value {
     let target = &row["target"];
     if target["manifest_id"].is_null() {

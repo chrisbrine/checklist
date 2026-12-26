@@ -1,7 +1,9 @@
 //! Real owner-web, browser and stream reads against disposable PostgreSQL 19.
 #[path = "browser_reader_m2/caching_fixture.rs"]
 mod caching_fixture;
-#[path = "identity_support/agent.rs"]
+#[path = "browser_requests/finished.rs"]
+mod finished;
+#[path = "identity/fixtures.rs"]
 pub mod fixtures;
 #[path = "browser_requests/live.rs"]
 mod live;
@@ -11,6 +13,10 @@ mod measure;
 pub mod net;
 #[path = "browser_reader/reader.rs"]
 pub mod reader;
+#[path = "review/setup.rs"]
+mod setup;
+
+use fixtures as identity_fixture;
 
 use caching_fixture::MeasuredFixture;
 use checklist_domain::{browser_selector, identity::Digest};

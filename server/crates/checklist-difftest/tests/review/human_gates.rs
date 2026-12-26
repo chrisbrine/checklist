@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) use crate::setup::install_gate_artifact;
 use checklist_store_identity::owner::VerifiedOwner;
 
 const REQUEST: &str = "review-human-request";
@@ -89,29 +90,6 @@ async fn assert_frozen_original(case: &Case, submitted: &Value, artifact: &str, 
     assert_eq!(original["attachment_revision"], 1);
     assert_eq!(original["object_version"], 1);
     assert_eq!(original["sha256"], json!(sha));
-}
-
-pub(crate) async fn install_gate_artifact(
-    case: &Case,
-    task: &Value,
-    artifact: &str,
-    sha: &Digest,
-    mime: &str,
-) {
-    let object = Uuid::new_v4();
-    sqlx::query("INSERT INTO checklist.attachments(project_id,id,revision,task_id,artifact_id,name,mode,availability,sha256,size,details)
-        VALUES ($1,$2,1,$3,$2,'candidate','managed','available',$4,29,$5)")
-        .bind(PROJECT).bind(artifact).bind(id(task)).bind(sha.as_bytes()).bind(json!({"content_type":mime}))
-        .execute(&case.fixture.pool).await.unwrap();
-    sqlx::query("INSERT INTO checklist.objects(id,object_series_id,project_id,ticket_id,kind,revision,object_version,bucket,
-        object_key,display_name,size,sha256,state,created_at,updated_at)
-        VALUES($1,$1,$2,$3,'original',1,1,'fixture',$5,'candidate',29,$4,'available',
-          statement_timestamp(),statement_timestamp())")
-        .bind(object).bind(PROJECT).bind(id(task)).bind(sha.as_bytes()).bind(artifact)
-        .execute(&case.fixture.pool).await.unwrap();
-    sqlx::query("INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
-        VALUES($1,'attachment',$2,'original',$3,$4,true)")
-        .bind(object).bind(artifact).bind(PROJECT).bind(id(task)).execute(&case.fixture.pool).await.unwrap();
 }
 
 async fn approve_human_gate(
