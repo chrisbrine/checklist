@@ -20,19 +20,19 @@ const spy = (delay, late) => {
     if (window.itemReads.length === late) await new Promise(done => setTimeout(done, delay));
     try {
       const reply = await send(...args);
-      read.isRefused = reply.status === 409;
+      Object.assign(read, {isHere: reply.ok, isRefused: reply.status === 409});
       return reply;
     } finally { read.end = performance.now(); }
   };
 };
-/** Opens the page again with a note, as the app does. The round changes before the request for items number `refuse`, so its cursor is refused, and number `fail` fails. */
-const reopen = async (rounds, place, {delay = 0, late = 1, refuse = 0, fail = 0} = {}) => {
+/** Opens the page again with a note, as the app does. The round changes before each request for items that `refuse` numbers, so its cursor is refused, and number `fail` fails. */
+const reopen = async (rounds, place, {delay = 0, late = 1, refuse = [], fail = 0} = {}) => {
   const reads = [], {identifier} = await tab.send("Page.addScriptToEvaluateOnNewDocument", {source: `if (location.protocol === "http:") (${spy})(${delay}, ${late})`});
   let count = 0;
   reads.push = read => {
     if (/^rounds\/looks\/items\?/.test(read)) count += 1;
     else return Array.prototype.push.call(reads, read);
-    if (count === refuse) state.version += 1;
+    if (refuse.includes(count)) state.version += 1;
     if (count === fail) state.failsOnce = "/items";
     return Array.prototype.push.call(reads, read);
   };
@@ -55,6 +55,11 @@ const assertBudget = async () => {
   assert.deepEqual(found.map(reads => reads.length).filter(count => count > most), [], `requests of the parts: ${found.map(reads => reads.length)}`);
   assert.deepEqual(found.map(reads => Math.round(reads.at(-1).at - reads[0].at)).filter(late => late > half), [], "no request after half of the deadline");
   return found;
+};
+/** Between two parts the compass keeps what it has: only the first page of each answer is read again. */
+const assertNoneTwice = async () => {
+  const pages = (await parts()).flat().filter(({isGroup, isHere, from}) => isGroup && isHere && from).map(({isFiltered, from}) => `${isFiltered}:${from}`);
+  assert.equal(new Set(pages).size, pages.length, `further pages of the group: ${pages}`);
 };
 const isLooking = () => tab.until("the search", words => document.querySelector("#list").textContent === words, lookingFor);
 const groupsNow = async () => (await compassNow()).groups.length;
@@ -106,8 +111,8 @@ for (const takes of [112, 240]) {
     rounds[1].items.splice(1_200, 0, ...walk(takes, 4));
     await reopen(rounds, place);
     await assertBack("w4", takes);
-    const found = await assertBudget(), pages = found.flat().filter(({isGroup, from}) => isGroup && from).map(({isFiltered, from}) => `${isFiltered}:${from}`);
-    assert.equal(new Set(pages).size, pages.length, "no further page of the group is read twice");
+    await assertBudget();
+    await assertNoneTwice();
   });
 }
 
@@ -129,20 +134,38 @@ for (const last of [29, 30, 31]) {
     const rounds = longRound(3), place = await leave(rounds);
     rounds[1].items.splice(1, 3);
     rounds[1].items.push(step("w4", "Walk", "W"));
-    await reopen(rounds, place, {refuse: last});
+    await reopen(rounds, place, {refuse: [last]});
     await assertBack("w4", 1);
     assert.equal((await assertBudget()).flat().filter(({isRefused}) => isRefused).length, 1);
   });
+
+  test(`the same at request ${last} for an item far down in the list`, {skip}, async () => {
+    const rounds = longRound(0), note = {round: "looks", item: "r1640", view: "list", options: {}, setAside: null, group: null, picks: {}, groups: 0, anchors: [{item: "r1650", top: 300}]};
+    await reopen(rounds, JSON.stringify(note), {refuse: [last]});
+    await until("the item", async () => await page.current() === "r1640");
+    assert.deepEqual([await proposals(), await page.texts(".notice")], [["r1640"], []]);
+    await assertBudget();
+  });
 }
+
+test("two refused cursors in one part count for two requests each", {skip}, async () => {
+  const rounds = longRound(3), place = await leave(rounds);
+  rounds[1].items.splice(1, 3);
+  rounds[1].items.push(step("w4", "Walk", "W"));
+  await reopen(rounds, place, {refuse: [32, 36]});
+  await assertBack("w4", 1);
+  assert.equal((await assertBudget()).flat().filter(({isRefused}) => isRefused).length, 2);
+});
 
 test("a cursor that is refused after the time of a part starts nothing again before the next one", {skip}, async () => {
   const rounds = longRound(3), place = await leave(rounds);
   rounds[1].items.splice(1, 3);
   rounds[1].items.push(step("w4", "Walk", "W"));
-  await reopen(rounds, place, {delay: 7_600, late: 5, refuse: 5});
+  await reopen(rounds, place, {delay: 7_600, late: 5, refuse: [5]});
   await tab.until("the refusal", () => window.itemReads[4]?.isRefused);
   await wait(300);
-  assert.deepEqual((await assertBudget()).map(reads => reads.length), [5]);
+  // That is no failure of the page, so it goes on to say that it looks.
+  assert.deepEqual([await tab.run(() => document.querySelector("#list").textContent), (await assertBudget()).map(reads => reads.length)], [lookingFor, [5]]);
   await assertBack("w4", 1);
   await assertBudget();
 });
@@ -155,6 +178,7 @@ for (const at of [3, 5, 29]) {
     await reopen(rounds, place, {fail: at});
     await assertBack("w4", 240);
     await assertBudget();
+    await assertNoneTwice();
   });
 }
 
@@ -170,5 +194,21 @@ test("a take that comes while the compass is half read is there at the end", {sk
   page.change();
   await assertBack("w4", 241);
   await until("the new take", async () => (await compassNow()).takes.includes("w999"));
+  await assertBudget();
+});
+
+test("a filtered answer that is whole already is compared again before it counts", {skip}, async () => {
+  // Only the first of 240 takes waits, so the answer with the filter has one page. The other one goes on in the next part.
+  const rounds = longRound(3), place = await leave(rounds), takes = walk(240, 4).map((take, at) => (at ? {...take, disposition: "accepted"} : take));
+  rounds[1].items.splice(1, 3);
+  rounds[1].items.splice(1_200, 0, ...takes);
+  await reopen(rounds, place);
+  await isLooking();
+  assert.deepEqual((await parts()).flat().filter(({isGroup, isFiltered, from}) => isGroup && isFiltered && from), []);
+  rounds[1].items.splice(1_200, 0, step("w999", "Walk", "E", 999));
+  page.change();
+  await until("the new take", async () => (await compassNow()).takes.includes("w999"));
+  const {takes: shown, dim} = await compassNow();
+  assert.deepEqual([dim.includes("w999"), dim.length, await page.current(), await proposals()], [false, shown.length - 2, "w4", ["w4"]], "only what waits is bright");
   await assertBudget();
 });
