@@ -171,7 +171,7 @@ test("a press looks at the file, one press compares it with the version before, 
   await until("the see-through picture", () => document.querySelector(".ask-picture.clear"));
   assert.equal(await tab.run(() => getComputedStyle(document.querySelector(".ask-picture")).backgroundColor), "rgb(148, 148, 148)", "on the gray that shows black and white outlines");
   await bench.press("file:compare");
-  await until("both", () => document.querySelectorAll(".ask-stage img").length === 2);
+  await until("both", () => [...document.querySelectorAll(".ask-stage img")].filter(image => image.complete && image.naturalWidth > 0).length === 2);
   assert.deepEqual([await bench.text(".ask-stage figcaption"), await tab.run(() => new Set([...document.querySelectorAll(".ask-stage img")].map(image => Math.round(image.getBoundingClientRect().width))).size)], [["Now", "Before"], 1]);
   await bench.key("Escape");
   await until("the page again", () => !document.querySelector("dialog"));
