@@ -4,6 +4,8 @@ import SwiftUI
 /// Only these AppKit entry points can consume the displayed intent.
 package final class DecisionButton: NSButton {
     var key = ""
+    var textScale: CGFloat?
+    var wraps = false
     var primary = false {
         didSet { if primary != oldValue { needsDisplay = true } }
     }
@@ -24,14 +26,15 @@ package final class DecisionButton: NSButton {
         let heading = key == "title"
         if !heading { drawBezel(ink) }
         let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
+        style.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
         style.alignment = heading ? .left : .center
-        let face = NSFont.systemFont(ofSize: heading ? 14 : 13, weight: heading ? .semibold : .medium)
+        let face = NSFont.systemFont(ofSize: (heading ? 14 : 13) * (textScale ?? 1), weight: heading ? .semibold : .medium)
         let text = NSAttributedString(string: title, attributes: [
             .font: face, .foregroundColor: isEnabled ? (primary ? NSColor.white : ink.title) : ink.detail,
             .paragraphStyle: style,
         ])
-        let height = ceil(text.size().height)
+        let limit = CGSize(width: max(1, bounds.width - 14), height: .greatestFiniteMagnitude)
+        let height = ceil(wraps ? text.boundingRect(with: limit, options: [.usesLineFragmentOrigin, .usesFontLeading]).height : text.size().height)
         let box = NSRect(x: bounds.minX, y: floor(bounds.midY - height / 2), width: bounds.width, height: height)
         text.draw(in: box.insetBy(dx: heading ? 0 : 7, dy: 0))
     }
@@ -115,6 +118,15 @@ package struct HostButton: NSViewRepresentable {
     var primary = false
     var enabled = true
     var help = ""
+    private var textScale: CGFloat?
+    private var wraps = false
+    private var spoken: String?
+
+    package func label(_ accessibility: String, scale: CGFloat, wrap: Bool = false) -> Self {
+        var copy = self
+        (copy.textScale, copy.wraps, copy.spoken) = (scale, wrap, accessibility)
+        return copy
+    }
     var activate: () -> Void = {}
 
     package init(gate: StripGuard, key: String, title: String, style: (primary: Bool, enabled: Bool) = (false, true),
@@ -140,6 +152,15 @@ package struct HostButton: NSViewRepresentable {
     }
 
     package func sizeThatFits(_ proposal: ProposedViewSize, nsView: DecisionButton, context: Context) -> CGSize? {
+        if wraps, let width = proposal.width, let height = proposal.height {
+            return .init(width: width, height: height)
+        }
+        if let textScale {
+            let font = NSFont.systemFont(ofSize: 13 * textScale, weight: .medium)
+            let size = (title as NSString).size(withAttributes: [.font: font])
+            return .init(width: min(proposal.width ?? .infinity, ceil(size.width) + 22),
+                         height: max(26, ceil(size.height) + 8))
+        }
         let size = nsView.intrinsicContentSize
         let limit = key == "title" ? proposal.width ?? size.width : min(360, proposal.width ?? 360)
         return CGSize(width: min(size.width + 8, max(0, limit)), height: max(size.height, 24))
@@ -148,7 +169,9 @@ package struct HostButton: NSViewRepresentable {
     package func updateNSView(_ button: DecisionButton, context: Context) {
         if button.key != key || button.title != title || button.allowed != enabled { gate.reset() }
         (button.key, button.title, button.allowed, button.activate) = (key, title, enabled, activate)
-        button.setAccessibilityLabel(title)
+        (button.textScale, button.wraps) = (textScale, wraps)
+        button.setAccessibilityLabel(spoken ?? title)
+        button.needsDisplay = true
         button.setAccessibilityHelp(help.isEmpty ? title : help)
         button.toolTip = help.isEmpty ? nil : help
         button.isBordered = key != "title"

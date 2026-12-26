@@ -49,7 +49,7 @@ private struct SentFields: Codable {
 
 extension RequestDesk {
     func plan(_ response: RequestResponse, with proposed: RequestDraft? = nil) throws -> AnswerPlan {
-        guard let request, !changed, !sending, result?.isPending != true,
+        guard let request, fresh, !changed, !sending, result?.isPending != true,
               !draft.history.unresolved else { throw WatchIssue.changed }
         let answers = proposed ?? draft
         let action = try request.action(response, draft: answers, inspected: inspected, client: client)
@@ -59,7 +59,7 @@ extension RequestDesk {
     /// Reserve synchronously. Presentation is checked on the transport actor
     /// after the final context read, immediately before using the device signer.
     func reserve(_ plan: AnswerPlan) throws -> AnswerPermission {
-        guard let installation, plan.version == version, !changed, !sending, result?.isPending != true else {
+        guard let installation, fresh, plan.version == version, !changed, !sending, result?.isPending != true else {
             throw WatchIssue.changed
         }
         let permit = AnswerPermission(installation)

@@ -18,7 +18,7 @@ struct OwnerRequestForm<Evidence: View, Attachments: View>: View {
         VStack(alignment: .leading, spacing: Spacing.section) {
             heading
             evidence()
-            if !request.allowed.isEmpty {
+            if !request.allowed.isEmpty && request.short == nil {
                 answerFields.disabled(!canRespond)
             }
             OwnerResponseHistory(request: request, client: client)

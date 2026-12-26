@@ -14,13 +14,15 @@ struct OwnerRequestView: View {
     @State private var changed: OwnerRequest?
     @State private var desk: RequestDesk
     @State private var source = NativeDraftSource()
-    @State private var plan: AnswerPlan?
+    @State private var session: AnswerSession
     private var draft: RequestDraft { desk.draft }
     private var inspected: Set<EvidenceTarget> { desk.inspected }
 
     init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping (Bool) -> Void) {
         (self.entry, self.client, self.didSend) = (entry, client, didSend)
-        _desk = State(initialValue: .of(client, RequestTarget(entry)))
+        let desk = RequestDesk.of(client, RequestTarget(entry))
+        _desk = State(initialValue: desk)
+        _session = State(initialValue: AnswerSession(desk: desk))
     }
 
     private var binding: Binding<RequestDraft> {
@@ -33,7 +35,6 @@ struct OwnerRequestView: View {
     @State private var busy = false
     @State private var receipt: OwnerResult?
     @State private var retiredDraft: DraftScope?
-    @State private var confirmation: RequestResponse?
     @State private var showImporter = false
     @State private var panel: FileNote?
 
@@ -43,24 +44,25 @@ struct OwnerRequestView: View {
                 VStack(alignment: .leading, spacing: Spacing.group) { stateFeedback; requestContent }
                     .ownerDetailWidth()
             }
-            if let request, !request.allowed.isEmpty {
-                Divider()
-                OwnerRequestFooter(actions: request.allowed, unavailable: unavailable(for: request),
-                                   guidance: request.guidance(draft: draft, inspected: inspected)) {
-                    plan = try? desk.plan($0)
-                    confirmation = plan?.response
-                }
-                    .disabled(!canRespond)
-            }
+            Divider()
+            AnswerStrip(session: session)
         }
-        .task { await refresh() }
+        .task {
+            session.didSend = handleAnswer
+            await refresh()
+        }
+        .onChange(of: desk.request?.draftScope) { _, _ in
+            request = desk.request
+            changed = desk.replacement
+        }
         .onDisappear { desk.permission?.revoke() }
-        .confirmationDialog(confirmation?.title ?? "Review request action", isPresented: Binding(
-            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
-        ), presenting: confirmation) { response in
-            Button(response.title, role: response == .cancel ? .destructive : nil) { Task { await submit(response) } }
-        } message: { Text(confirmationText(for: $0)) }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], onCompletion: importFile)
+    }
+
+    private func handleAnswer(_ leaves: Bool) {
+        receipt = desk.result
+        didSend(leaves)
+        if !leaves { Task { await refresh() } }
     }
 
     private var canRespond: Bool {
@@ -70,7 +72,6 @@ struct OwnerRequestView: View {
 
     @ViewBuilder private var stateFeedback: some View {
         if let issue { OwnerIssueBanner(issue) }
-        DraftWarnings(desk: desk)
         if let changed, let request {
             OwnerIssueBanner("Form revision \(changed.record["form_revision"].integer ?? 0) is available. Review it before responding.")
             Button("Use current form") { Task { await reconcile(request, to: changed) } }.disabled(busy)
@@ -87,13 +88,6 @@ struct OwnerRequestView: View {
         Button("Check for changes") { Task { await refresh() } }.disabled(busy)
     }
 
-    private func confirmationText(for response: RequestResponse) -> String {
-        guard let request else { return entry.title }
-        return request.guidance(draft: draft, inspected: inspected).confirmationMessage(
-            for: response, title: request.title, formRevision: request.record["form_revision"].integer ?? 0
-        )
-    }
-
     private func form(_ request: OwnerRequest) -> some View {
         let guidance = request.guidance(draft: draft, inspected: inspected)
         return OwnerRequestForm(
@@ -101,17 +95,17 @@ struct OwnerRequestView: View {
             missingQuestionIDs: guidance.missingQuestionIDs, needsExplanation: guidance.needsNotCheckedReason
         ) {
             let targets = request.evidence + request.previousEvidence
-            OwnerInspectionView(targets: targets, client: client, inspected: Binding(get: { inspected }, set: { desk.inspected = $0 })).id(targets)
+            ForEach(Array(targets.enumerated()), id: \.offset) { index, target in
+                Button((inspected.contains(target) ? "Looked at · " : "Look at ") + target.name.stripText) {
+                    desk.look(at: [index])
+                }
+            }
             ForEach(Array(request.unretainedEvidence.enumerated()), id: \.offset) { _, row in OwnerUnretainedFileRow(record: row) }
         } attachments: {
             ForEach(request.fileQuestions, id: \.id.opaqueID) { question in
                 fileFields(question, for: request, missing: guidance.missingFileIDs.contains(question.id.opaqueID))
             }
         }
-    }
-
-    private func unavailable(for request: OwnerRequest) -> Set<RequestResponse> {
-        Set(request.allowed.filter { (try? request.action($0, draft: draft, inspected: inspected, client: client)) == nil })
     }
 
     private func importFile(_ result: Result<URL, any Error>) {
@@ -200,15 +194,6 @@ struct OwnerRequestView: View {
             try await desk.accept(current)
             request = current; changed = nil; issue = nil; receipt = nil
         } catch { issue = ownerIssue(error) }
-    }
-
-    private func submit(_ response: RequestResponse) async {
-        guard let plan, let request, plan.response == response, canRespond else { return }
-        await perform {
-            let permit = try desk.reserve(plan)
-            let outcome = try await desk.send(plan, permit: permit)
-            await apply(outcome, response: response, request: request)
-        }
     }
 
     private func recover(_ id: String) async {

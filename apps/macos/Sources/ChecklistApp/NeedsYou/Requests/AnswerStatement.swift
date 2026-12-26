@@ -1,0 +1,120 @@
+import ChecklistOwner
+import Foundation
+
+extension String {
+    var stripText: String {
+        let plain = unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t"
+        }
+        return String(plain)
+    }
+
+    var quotedOption: String { "“" + stripText + "”" }
+}
+
+extension OwnerRequest {
+    var short: RequestQuestion? {
+        guard questions.count == 1, fileQuestions.isEmpty, let first = questions.first else { return nil }
+        if first.type != "choice" { return first }
+        guard !first.multiple, (1...8).contains(first.options.count),
+              first.options.allSatisfy({ $0.title.count <= 60 }) else { return nil }
+        return first
+    }
+
+    var heading: String { (short?.prompt ?? title).stripText }
+
+    var subtitle: String? {
+        func words(_ value: String) -> [Substring] { value.split(whereSeparator: \.isWhitespace) }
+        return words(heading) == words(title) ? nil : title.stripText
+    }
+
+    var place: String {
+        let ticket = entry.ticketKey ?? entry.requester ?? record.text("requester_display", "requester") ?? "Request"
+        let date = record.text("created_at") ?? ""
+        return [entry.projectName, ticket, date].filter { !$0.isEmpty }.joined(separator: " · ").stripText
+    }
+
+    var commands: [WatchValue] {
+        let spec = record["spec"] == .null ? record : record["spec"]
+        return ([spec["command"]] + spec["questions"].array.map { $0["command"] }).filter { $0["text"].string != nil }
+    }
+
+    func verification(_ draft: RequestDraft) -> String {
+        let details = fence.fields.keys.sorted().compactMap { key -> String? in
+            guard key != "direction_cursor" else { return nil }
+            let field = fence[key]
+            return (field.string ?? field.integer.map(String.init)).map { key + "  " + $0 }
+        }
+        let targets = evidence.map { $0.name + "  " + ($0.sha256 ?? "") }
+        let files = draft.files.values.flatMap { $0.map { $0.name + "  " + $0.sha256 } }
+        return ([place] + details + targets + files).joined(separator: "\n").stripText
+    }
+}
+
+/// Read exactly the body in the reserved intent. Native records supply only display
+/// labels for IDs and immutable file metadata. A failed join disables the action.
+struct AnswerStatement {
+    let arguments: WatchValue
+    let lines: [String]
+    let effect: String
+
+    init(_ plan: AnswerPlan, for form: OwnerRequest) throws {
+        let args = try JSONDecoder().decode(WatchValue.self, from: plan.action.intent.arguments)
+        arguments = args
+        effect = Self.effect(args)
+        let answers = try args["answers"].array.map { try Self.answer($0, form) }
+        let files = try Self.files(args["files"].array, form, plan.draft.files)
+        let extra = args["response"].string != "answered" && (!answers.isEmpty || !files.isEmpty)
+        let full = form.short == nil && args["response"].string != nil
+        let reason = [args["explanation"].string].compactMap { $0?.stripText }.filter { !$0.isEmpty }
+        lines = full || extra || args["partial"].bool == true ? answers + files + reason : []
+    }
+
+    private static func effect(_ args: WatchValue) -> String {
+        guard let response = args["response"].string else { return "" }
+        let unchecked = args["answers"].array.contains { $0["result"].string == "not_checked" }
+        if response == "clarification" || args["partial"].bool == true || unchecked { return "The request stays open." }
+        return "The request closes."
+    }
+
+    private static func answer(_ row: WatchValue, _ form: OwnerRequest) throws -> String {
+        guard let question = form.questions.first(where: { $0.id.opaqueID == row["question_id"].string.opaqueID })
+        else { throw WatchIssue.changed }
+        func label(_ id: WatchValue) throws -> String {
+            guard let choice = question.options.first(where: { $0.id.opaqueID == id.string.opaqueID })
+            else { throw WatchIssue.changed }
+            return choice.title
+        }
+        var parts = try row["option_ids"].array.map { try label($0).quotedOption }
+        if row["result"] != .null { parts.append(try label(row["result"])) }
+        if let text = row["text"].string ?? row["custom_text"].string { parts.append(text.stripText) }
+        guard !parts.isEmpty else { throw WatchIssue.changed }
+        return question.prompt.stripText + " " + parts.joined(separator: " · ")
+    }
+
+    private static func files(_ rows: [WatchValue], _ form: OwnerRequest, _ catalog: [OpaqueID: [AnswerFile]]) throws -> [String] {
+        let names = Dictionary(grouping: catalog.values.flatMap { $0 }, by: \.name)
+        var lines: [String] = []
+        for row in rows {
+            let id = try row.requiredText("file_request_id").opaqueID
+            guard let question = form.fileQuestions.first(where: { $0.id.opaqueID == id }) else { throw WatchIssue.changed }
+            for ref in try row.requireArray("object_refs") {
+                guard let file = catalog[id]?.first(where: { $0.wire == ref }), let bytes = file.size else {
+                    throw WatchIssue.changed
+                }
+                var line = question.prompt.stripText + " " + file.name.stripText + " · " + size(bytes)
+                if names[file.name, default: []].count > 1 {
+                    line += " · " + (file.added?.formatted() ?? "Earlier upload") + " · " + file.sha256.prefix(8)
+                }
+                lines.append(line)
+            }
+            if let note = row["explanation"].string { lines.append(note.stripText) }
+        }
+        return lines
+    }
+
+    private static func size(_ bytes: Int64) -> String {
+        if bytes < 1024 { return "\(bytes) bytes" }
+        return String(format: "%.3g KB", Double(bytes) / 1024)
+    }
+}

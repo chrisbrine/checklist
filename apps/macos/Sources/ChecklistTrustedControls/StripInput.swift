@@ -85,6 +85,9 @@ struct ClickHistory {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     package weak var surface: NSView?
     package var shortcut: (String) -> Void = { _ in }
+    package var handleKey: (NSEvent) -> Bool = { _ in false }
+    package var scrolls = false
+    package var focusedKey: String? { (surface?.window?.firstResponder as? DecisionButton)?.key }
     package var refused: () -> Void = {}
     package var current: () -> Bool = { false }
 
@@ -104,7 +107,13 @@ struct ClickHistory {
             }
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .keyDown, .leftMouseDown, .flagsChanged]) { [weak self] event in
-            MainActor.assumeIsolated { self?.observe(event) }
+            let handled = MainActor.assumeIsolated {
+                self?.observe(event)
+                guard let self, event.type == .keyDown, let window = self.surface?.window,
+                      window === event.window, window.isKeyWindow, window.attachedSheet == nil else { return false }
+                return self.handleKey(event)
+            }
+            if handled { return nil }
             return event
         }
     }
@@ -137,6 +146,7 @@ struct ClickHistory {
 
     package func focus(_ key: String) {
         guard let target = controls.allObjects.first(where: { $0.window != nil && $0.key == key && $0.isEnabled }) else { return }
+        if scrolls { target.scrollToVisible(target.bounds) }
         target.window?.makeFirstResponder(target)
         reset()
     }
@@ -157,6 +167,10 @@ struct ClickHistory {
 
     private var lastClick: (time: Double, single: Bool)?
 
+    private func clipped(_ button: DecisionButton) -> Bool {
+        scrolls && !button.visibleRect.contains(button.bounds)
+    }
+
     func sample() -> Bool {
         let time = now
         guard let surface, visible(surface), let window = surface.window, current() else {
@@ -166,6 +180,7 @@ struct ClickHistory {
         let position = window.firstResponder.map(ObjectIdentifier.init)
         var frames = [String: CGRect]()
         for button in controls.allObjects where button.window === window {
+            if clipped(button) { continue }
             guard button.hit, frames[button.key] == nil else { reset(); return false }
             frames[button.key] = window.convertToScreen(button.convert(button.bounds, to: nil))
         }

@@ -33,6 +33,9 @@ package final class RequestDesk {
     private(set) var problem: String?
     var draft = RequestDraft()
     var inspected = Set<EvidenceTarget>()
+    var viewing: EvidenceVisit?
+    private(set) var fresh = false
+    @ObservationIgnored private var installID = UUID()
     var result: OwnerResult?
     var sending = false
     var version = UUID()
@@ -76,18 +79,22 @@ package final class RequestDesk {
             invalidate()
             return
         }
+        let reading = UUID()
+        installID = reading
         let snapshot = try await client.draftSnapshot(latest.draftScope, in: scope)
+        guard reading == installID else { throw CancellationError() }
         guard installation == nil || installation == scope else { throw ClientError.stale }
         if request == nil {
             draft = try snapshot.data.map { try JSONDecoder().decode(RequestDraft.self, from: $0) } ?? RequestDraft()
             installation = scope
             meter = snapshot.capacity
         }
-        if request?.fence != latest.fence || request?.record != latest.record {
+        if request?.fence != latest.fence || request?.record != latest.record || request?.review != latest.review {
             invalidate()
         }
         request = latest
         replacement = nil
+        fresh = true
     }
 
     func accept(_ latest: OwnerRequest) async throws {
@@ -108,10 +115,14 @@ package final class RequestDesk {
         meter = snapshot.capacity
         attempts = [:]
         invalidate()
+        fresh = true
         edited()
     }
 
     package func invalidate() {
+        fresh = false
+        installID = UUID()
+        viewing = nil
         permission?.revoke()
         presentation = UUID().uuidString
         inspected = []
