@@ -10,7 +10,7 @@ The design, the read contract and the ticket split for the shared pages of ticke
 | Status | A design. It changes no product code, removes no function and authorizes no release. No prototype was drawn, so sizes in this page are targets that the tickets must measure |
 | Gate | No answer of the owner is awaited. On 26 December 2026 the owner gave the comparison of CL-862 "Let the owner compare the shared Media review page with the native one, and get a yes or no for the rest" to an independent agent, and let the work run in parallel. CL-862 says so since its acceptance revision 2, and CL-863 and CL-864 have no prerequisite any more. What remains is an order of files: T0 needs the files of [the tickets of CL-863](#order-in-practice) |
 
-Code facts come from local `main` at `5ca62b89` and, for the points of the first review, at `90dc6a31`, both of 26 December 2026.
+Code facts come from local `main` at `5ca62b89` and, for the points of the first review, at `90dc6a31`, both of 26 December 2026. The host follows CL-899 as revised in `4912a554`.
 
 ## The design in eight decisions
 
@@ -60,6 +60,8 @@ Blocked · 1
 ◆ CL-864  Work with tickets, Epics and Triages on shared pages                           3d
           Waits for CL-862
 ```
+
+The tickets in the drawings of this page are examples. Their states and waits are invented.
 
 | Part | Rule |
 | --- | --- |
@@ -211,8 +213,9 @@ The function goes down the lines and takes the first one that is true.
 
 **What is missing is never guessed.** `step.known` names every input that the server has checked for this reader. For those, `null` means that there is none. An input that is not in `known` is not known.
 
-- An unknown `owner_requests` skips its line, because every line below stays true without it. A reader without `needs_you_read` has this case.
-- Any other unknown input ends the walk at its line. There is then no sentence and no button. An older server that sends no `step` therefore gives none. The facts of the ticket stand above in any case.
+- **An unknown input ends the walk at its line, and `owner_requests` is no exception.** There is then no sentence and no button. A question may wait for the owner, and "Mark Ready" on that ticket would be wrong advice. The facts of the ticket stand above in any case.
+- `owner_requests` is a number whenever it is in `known`, and `"0"` means that no question waits. It is left out when the reader lacks `needs_you_read`, and also when its read failed. The page cannot tell these two apart, does not try, and says nothing about a hidden question. A reader without that right therefore gets no next step.
+- An older server that sends no `step` gives none either.
 - A closed ticket whose category is neither done nor canceled gets the name of its status, never "Done".
 - A holder without a name is "an agent".
 - The clock decides only the line about a quiet holder. The page compares `quiet_after` with its own time and draws again at that moment, so a stored answer never says it too late.
@@ -241,7 +244,7 @@ The bar replaces the pills while tickets are selected:
 
 A press opens the native bulk sheet with that kind of change chosen. **It opens without a preview.** The preview is a signed command of its own today, because the server freezes the selection with it. So the owner asks for it:
 
-1. **Status…** offers Mark Ready, Back to Draft, Queue, Defer, Block, Cancel… and Reopen…. The other kinds have their present choices.
+1. **Status…** opens with **Queue** chosen, as the sheet does today. It also offers Mark Ready, Back to Draft, Defer, Block, Cancel… and Reopen…. The other kinds have their present choices, and **Archive…** opens with Archive chosen.
 2. **Preview** is a guarded button. The sheet then lists what will change and names every ticket that cannot, with its reason.
 3. **Apply to 11 eligible tickets** is the only filled button and appears after the preview. The strip then says "11 tickets changed · Undo…".
 
@@ -293,7 +296,7 @@ Presses in the Mac app are counted from its code, with the list or the ticket al
 | Queue `n` selected tickets | `n` + 4 | `n` + **3** |
 | Open a link that stands in a text | 1 | 2 |
 
-The three presses of a bulk change are the kind, **Preview** and **Apply**. Archive and cleanup, removing a link, canceling, finishing an orchestration and every bulk change keep their confirmation.
+The three presses of a bulk change are the kind, **Preview** and **Apply**, for the choice that the sheet opens with: Queue for a status, Archive for an archive. Any other choice adds the presses of its picker, as in the Mac app today. Archive and cleanup, removing a link, canceling, finishing an orchestration and every bulk change keep their confirmation.
 
 Two things cost more than the smallest number, on purpose. A link needs a second press, because the first one happens on the page and [proves nothing](#leaving-the-app). A preview needs its own press, because it signs.
 
@@ -376,7 +379,7 @@ CL-863 turns `DesktopHost` into a host for several pages and several projects. W
 | Changes that matter | Tickets, Triages, batches, Epics, taxonomy, projects, notes, and [requests, files, links, attempts and reviews](#what-makes-an-answer-old) |
 
 - The rules for a foreign project, a revoked one, an old view and a browser link are those of [CL-899](shared-needs-you.md#several-pages-several-projects). A window has one web view at a time, as today.
-- **Two conditions for ticket C of CL-863.** The interface is `package`, and the host does not name its surfaces in one closed list. Then the Tickets surface can live in a module of its own. `ChecklistSharedWeb` has no room for it: after C it has about 4,800 of 5,000 lines. And a surface gets a small reader, not the `ChecklistClient`: it can ask for a listed read and for the bytes of a listed file, and nothing else.
+- **What this page asked of CL-863 is now in CL-899.** `PageSurface` is `package` and is registered from outside, so the Tickets surface lives in a module of its own and changes nothing in `ChecklistSharedWeb`. A surface gets a `PageReader` and not the `ChecklistClient`: it can ask for a listed read and for the bytes of a listed file, and nothing else. `ChecklistTicketPages` registers the surface.
 - `open_ticket` of Needs You opens the shared ticket when its switch is on Shared. Until now it opens the native one.
 - An owner request opens through `openInbox` with project, kind and ID, as CL-899 repairs it. Today such a link fails.
 - The app may ask the page for `refresh`, `move`, `select` and `find`, as on Needs You, and for `back`, `close` and `preview`. None of them changes anything.
@@ -396,8 +399,9 @@ Every request carries the view, its number, the `project_id` and only the fields
 | `files_add` | `task_id` | Finder panel, paste, drop, queue | `attachment_add` |
 | `file_manage` | `task_id`, the handle of a file or of an earlier file | Description, unlink, restore link, keep original, release hold. The sheet reads the link again and refuses when its revision is not the displayed one | `attachment_update` |
 | `file_lookup`, `source_lookup` | `task_id` | The present forms "Find attachment link" and "Source execution", with an empty field. The ID is typed there. The page gives none | `attachment_update` for the first |
+| `handles` | `task_id` or `message_id` | Returns the handles of the files, earlier files and links in what it delivered for this record | |
 | `hand_out` | The handle of a file or link | The [native panel](#leaving-the-app) with that file or address | |
-| `row_menu` | `task_id`, `anchor` | A native menu with Open and Copy Key, only within one second after a real secondary press or `⇧F10` in this window | |
+| `row_menu` | `task_id`, `anchor` | A [native menu](#the-menu-of-a-row) with Open and Copy Key, for a displayed row in the front window | |
 | `copy_text` | `task_id` or `message_id`, `part` (source, id) | The same native panel with the whole text and **Copy** | |
 | `group_form` | `group` (epic, triage), `group_id` or empty, `revision`, `form` (new, edit, archive, members, move_in, move_out, status, orchestrate, finish) | The present group sheets. `orchestrate` only copies an instruction | `epic_create`, `epic_edit`, `triage_create`, `triage_edit`, `group_membership`, `triage_transition`, `triage_orchestrate` with `finish` |
 | `bulk_form` | `task_ids` (1 to 200) and `change` (status, tags, assignee, epic, triage, archive), or `change` alone for undo and recover | The bulk sheet with that kind chosen and [no preview](#opening-is-not-pressing) | `task_bulk_edit`, also for its preview, `task_bulk_undo` |
@@ -422,17 +426,33 @@ A request of the page can be forged. So opening has no effect that outlives the 
 | **Bulk** | Reads the choices | **Preview** signs `task_bulk_edit` with `preview`, **Apply** signs it without |
 | Work, decision, review, waive, release, access | Reads, and its own draft. The review form asks `review_prepare`, which is a read without a signature | On its last button |
 | Hand-out panel | Checks that the handle still belongs to the view | Never |
+| Row menu | Nothing | Never. Copy Key writes the key only when it is chosen |
 
 - Today `TicketArchiveSheet` asks for its preview as soon as it appears, through `.task(id: target.revision?.version)`. That start stays for the native page, where a real press opened the sheet. A sheet that was opened by a request of a page gets `entry: .page`, and then nothing starts by itself, also not after a change of the revision.
 - **Preview** and every last button of a sheet with `entry: .page` is a `CommitButton`: 400 ms of rest, all keys and buttons released, one fresh press.
 - A pending command from before is shown with **Check receipt**. Opening does not check it.
 - **Proof, one test for all kinds.** A scripted page asks for each kind of the table, waits two seconds, asks again with the same and with an older number, reloads, and asks again. A recording client and a counting signer then show zero admissions, zero signatures, zero new lines in the journal, zero writes to the pasteboard and zero calls to open anything. The test takes the kinds from the list of the code, so a new kind is in it by itself. *Fault that must fail it:* give the archive sheet its old start.
 
+### The menu of a row
+
+Every row has a **⋯** button. It shows with the pointer or the focus on the row, and always for a coarse pointer. Its name is "Actions for CL-12", and it says that it opens a menu.
+
+| Way | Desktop | Browser |
+| --- | --- | --- |
+| Press on **⋯**, by pointer, by `Return` or `Space`, or by VoiceOver | Native menu at the button | The page's own menu |
+| Secondary press on the row, `⇧F10` | Native menu at the pointer or row | The page's own menu |
+
+- All of these ways send the same `row_menu`. It does not ask for the real press that the [host](shared-needs-you.md#what-the-page-may-ask) can demand for a kind, because VoiceOver can press a button of a page without a mouse or key event that the host sees. It needs none either: opening the menu changes nothing.
+- The items are native. No item is chosen when the menu opens, and a choice in its first 400 ms is ignored. So a menu that a hostile page puts under a press takes nothing from it. While a menu, panel or sheet is open, a second request is refused.
+- After it closes, the focus is on **⋯** or on the row, where it was.
+
+*Test:* each way opens the menu on the ticket of its row, with keys alone and with VoiceOver. A scripted page that asks a hundred times opens at most one menu at a time, and the pasteboard stays as it was.
+
 ### Leaving the app
 
 Quick Look, **Open in…**, **Show in Finder**, an address on the web and the pasteboard are outside the page. That a file or an address was displayed proves only that it exists. It does not prove that the owner pressed.
 
-1. **A handle for each target.** With every reply that it delivers, the host lists the files and links in it. Each gets a random number of 128 bits, valid for this view and this generation. It is bound to the exact record: project, ticket or note, attachment, version and digest, or to the exact address. The handles stand beside the reply. The reply itself stays byte for byte what the server sent.
+1. **A handle for each target.** With every reply that it delivers, the host lists the files and links in it. Each gets a random number of 128 bits, valid for this view and this generation. It is bound to the exact record: project, ticket or note, attachment, version and digest, or to the exact address. The page gets them with the request `handles`, because a surface answers requests and cannot add to a reply. The reply itself stays byte for byte what the server sent.
 2. **The host finds the links.** It reads the text that it delivers by the rule in `links.json`, the common cases of host and page. Only `https` without a user name, password or control character gets a handle. The page draws a link when its address has one, and it can name only the handle. A page never sends an address.
 3. **`hand_out` opens a native panel** in the same window. For a file it shows name, size, type and version. For a link it shows the whole address with its host in bold, without direction marks and with every character outside ASCII also in its encoded form. Below stand the actions that fit: Quick Look, Open in…, Show in Finder, Open link, Copy.
 4. **Each action is a trusted button** with the rest and release rules of the strip. It takes the target from the panel and not from the page. The file is checked for version, size and digest first, and its copy is released when the preview closes.
@@ -525,7 +545,7 @@ The browser reads through the gateway, the desktop host the same path behind `/v
 
 | Path after `/v1` | New query names | New fields, all optional |
 | --- | --- | --- |
-| `/tickets`, `/projects/{p}/tickets` | `filter.view.surface` also `trash` | In the row: `trashed`, `status_reason`, `waits_for`, `waits_count`, `waits_ids`, `request_count`, `file_count`, `entered_at`, `created_at`, `planned_kind`, `quiet_after`. In a Triage: `status_counts`, `matched_counts` |
+| `/tickets`, `/projects/{p}/tickets` | `filter.view.surface` also `trash` | In the row: `trashed`, `status_reason`, `waits_for`, `waits_count`, `waits_ids`, `waits_more`, `request_count`, `file_count`, `entered_at`, `created_at`, `planned_kind`, `quiet_after`. In a Triage: `status_counts`, `matched_counts` |
 | `/projects` | `state=archived` | None |
 | `/projects/{p}` | `more=1` | Only with `more=1`: `default_view {group_by, order_by}` |
 | `/projects/{p}/triages` | `state=current\|past\|all`, `text` | `status_counts`, `orchestration {state, connection, progress, started_at}`, `created_at` |
@@ -567,7 +587,7 @@ record!(GateCounts { required: String, open: String, passed: String, failed: Str
 
 | Input | Where the server takes it from |
 | --- | --- |
-| `owner_requests` | Open requests of this ticket for the owner, by the [one rule for the count](shared-needs-you.md#one-rule-for-the-count) of Needs You |
+| `owner_requests` | Open requests of this ticket for the owner, by the [one rule for the count](shared-needs-you.md#one-rule-for-the-count) of Needs You. Always a number in `known`. A missing right and a failed read both leave it out |
 | `life`, `closed_as`, `ended_at` | Ticket and category of its status. `completed` is done, `cancelled` is canceled, any other closed category is `other` |
 | `waits_for`, `waits_count` | Required prerequisites that are not satisfied, by the rule that also gates a claim: Done, not in the Trash, not replaced. The first by its key |
 | `holder` | The active attempt. `is_owner` is true only when the owner's own claim holds it. `quiet_after` is the last sign plus the limit in the work-health settings of the project. It is `null` when the check is off or the server withholds it |
@@ -578,7 +598,18 @@ record!(GateCounts { required: String, open: String, passed: String, failed: Str
 - The server lists an input in `known` only after it has read it. A part that fails or is not allowed leaves its name out, and the rest of the detail is still sent.
 - `step` is a statement about one moment for the eye. No command is built from it. The native sheet reads the ticket again.
 
-*Tests:* one stored case for each line of the table, one for each input taken out of `known`, and one for each pair of lines that can both be true, all in `next-step.json`. The server test makes each case in a real store and compares its `step` with the file. Named faults that must fail: treat `canceled` as `done`, treat a missing `gates` as passed, take the gates of an earlier submission, take the claim of another ticket of the owner.
+*Tests:* one stored case for each line of the table, one for each input taken out of `known`, and one for each pair of lines that can both be true, all in `next-step.json`. The server test makes each case in a real store and compares its `step` with the file.
+
+*The request count, on one and the same open Draft with a brief, with every other input known:*
+
+| `owner_requests` | Sentence and button |
+| --- | --- |
+| Left out, because the right is missing | None |
+| Left out, because its read failed | None |
+| `"0"` | "Not ready for pickup yet." **Mark Ready** |
+| `"1"` | "A question waits for you." **Answer in Needs You** |
+
+Named faults that must fail: go on to the next line when the count is unknown, take an unknown count as 0, treat `canceled` as `done`, treat a missing `gates` as passed, take the gates of an earlier submission, take the claim of another ticket of the owner.
 
 ### New reads
 
@@ -686,7 +717,7 @@ The app reaches two kinds of records that no web read shows. Both ways stay, and
 
 ### Where each route is checked
 
-A route works only when every one of these places knows it. T0 changes all of them in one commit, and that commit compiles: in `capability()` the compiler asks for every kind, and everywhere else a kind that is not built yet falls into the present arm that answers `InvalidInput`.
+A route works only when every one of these places knows it. T0 changes all of them, each in the commit whose folder is free by then: the server part with Contract, the page and the edge with Page, the surface with Mac. The page asks for a new route only from Page on, so no route is asked before the edge knows it. Each commit compiles: in `capability()` the compiler asks for every kind, and everywhere else a kind that is not built yet falls into the present arm that answers `InvalidInput`.
 
 | Place | What it holds |
 | --- | --- |
@@ -750,13 +781,35 @@ The frame already has a list `tickets`. The present decoder takes up to 50 diffe
 **3 · The page.**
 
 - `tickets` with IDs: it reads these rows again through `ids`, at most 50 in one request, as today.
-- **Prerequisites.** A row carries `waits_ids`, the IDs of up to 20 required prerequisites, open or done. When a ticket changes, the page also reads the loaded rows that name it. So a row learns that its prerequisite was finished, reopened, renamed or moved to the Trash, although nothing happened to the row's own ticket. A row with more than 20 is read again at every change in its project.
+- **Prerequisites.** A row carries `waits_ids`, the IDs of up to 20 required prerequisites, open or done. When a ticket changes, the page also reads the loaded rows that name it. So a row learns that its prerequisite was finished, reopened, renamed or moved to the Trash, although nothing happened to the row's own ticket. With more than 20, or with one that may not be named, `waits_more` is true, and the row is read again at every change of a ticket in its project.
 - `tickets` without an ID: all loaded rows are old. The drawn ones are read at once, in one request, the others when they come near the window.
-- The open ticket is read again for each change that names it or has no ID.
+- **The open ticket has its own list of what it depends on.** It does not come from a row, so it also works when the ticket is filtered out, was opened by a link or lies on a page that is not loaded. It holds the ticket itself, the `waits_ids` in the `summary` of its detail, `waits_for` and `canonical` of its `step`, and the other ticket of every loaded link, in both directions.
+
+| Change | The open ticket |
+| --- | --- |
+| Names a ticket of this list | The detail with its `step`, and the loaded links, are read again together. That the event does not name the open ticket makes no difference |
+| Names another ticket, and `waits_more` is true or not all links are loaded | The same. The list is not complete, so every change of a ticket in the project counts |
+| Has no ID, or the first reply is not there yet | The same |
+| Has the class `policy`, `projects` or `taxonomy` of its project | The same, because gates, the limit for a quiet holder and names of states come from there |
+| Names another ticket, and the list is complete | Nothing |
+
+- These reads use the validators, which already count every change of a ticket in the project. Changes that arrive during a read are taken together into one next read, as today. The place, open parts and typed text stay.
+- `live.js` asks the pane with one call, `detail.touches(batch)`, as it asks the rounds today. T0 puts the call in with the present behavior, and T3 writes the list behind it.
 
 **On the Mac** the events of the app name the record and not its ticket. The surface holds this table as its own list of families. For `task` and `ticket` it passes the ID. For `request`, `human_request`, `attachment`, `object`, `relation`, `attempt`, `review`, `review_request`, `finding`, `manifest` and `batch` it sends `tickets` without an ID, at most once in 500 ms. The app's own list treats almost all of these families as changes of the ticket list today (`ProjectionInvalidationRules.entityClasses`), so this is no new kind of load. T2 measures it on the 1,500 tickets. A shared test holds the families of the server, of the page and of the surface equal, and fails for a family that only one of them knows.
 
 *Proof, one test for each family by itself:* the store gets exactly one change, with **no** `task` or `ticket` event beside it. Then, for the list row, the member row of an open Triage and the detail: the old `If-None-Match` gets a 200 with the new value, the event names the right ticket, the page shows the new value without a reload, and a long list keeps its cursor. The same with the change arriving during a running read. *Faults that must fail it:* take one family out of the validator, and send the event without its class.
+
+*Proof for prerequisites.* B waits for A, and B is open. A is finished, and later reopened. Each time the event names **only A**. There is no event of B and none of a link. After the first, B's sentence no longer says that it waits for A, and the link shows A as done. After the second, both are back. The same in each of these cases, with the stream of the browser and with that of the Mac:
+
+| B | A |
+| --- | --- |
+| Is in the loaded list | Is its only prerequisite |
+| Is filtered out of the list, or was opened by a link from another project's list | The same |
+| Has 21 required prerequisites | Is the one that `waits_ids` does not name |
+| Is still loading when the event arrives | Is its only prerequisite |
+
+*Faults that must fail it:* take the list from the loaded rows, ignore `waits_more`, and read the detail again without its links.
 
 ### Saved views
 
@@ -777,7 +830,7 @@ The Mac's reader already includes archived projects. The browser's grant query e
 
 ### Edge rules
 
-The edge answers an unknown name with its own 404, and no log shows it. Change `apps/web/testing/edge.js` and Fleet's `stacks/checklist/web-active.caddy.tmpl` together, and **release the edge first**. `SEG` and `Q(…)` have the [meaning of CL-891](shared-ui-design.md#edge-rules).
+The edge answers an unknown name with its own 404, and no log shows it. Change `apps/web/testing/edge.js` and Fleet's `stacks/checklist/web-active.caddy.tmpl` together, in the [Page commit](#order-in-practice) of T0, and **release the edge first**. `SEG` and `Q(…)` have the [meaning of CL-891](shared-ui-design.md#edge-rules).
 
 | Path after `^/v1` | Names in `Q` |
 | --- | --- |
@@ -858,7 +911,7 @@ All 93 rows of the [function map](shared-mac-web-functions.md) in the scope of C
 | 59 | Manual, priority, recent. Status, Epic, flat | View | Page | Page | T2 |
 | 60 | Personal views and project default | View | Kept by the app | This browser | T2 |
 | 61 | Focus by press and key, Space preview, stable refresh | Row, inspector, [held list](#the-list) | Page, H for Quick Look | Page | T2, T4 |
-| 62 | Row menu Open and Copy Key | Row menu by secondary press, ⇧F10 and **⋯** on the row | H, a native menu | Open, Copy key by the browser's clipboard | T0, T2 |
+| 62 | Row menu Open and Copy Key | [Row menu](#the-menu-of-a-row) by a press on **⋯**, by secondary press and by ⇧F10 | H, a native menu | Open, Copy key by the browser's clipboard | T0, T2 |
 | 63 | Select, ranges, shown, clear, eligible count | Select, bulk bar | Page | — | T2 |
 | 64 | Bulk status, Ready, cancel, reopen | Bulk bar · Status…, with [Mark Ready and Back to Draft](#ready-for-several-tickets) | S | — | T1, T6 |
 | 65 | Bulk tags, assignee, Epic, Triage, archive | Bulk bar | S | — | T6 |
@@ -982,7 +1035,7 @@ CL-864 asks for every line of the map, so the later rows that touch these pages 
 | Module | Content | Imports, beside Foundation and SwiftUI | Lines, planned | Written by |
 | --- | --- | --- | --- | --- |
 | `ChecklistTrustedControls`, from CL-863 D | `StripInput`, `StripVisibility`, `DecisionButton`, `StripInk`. New: `CommitButton` | Unchanged | 60 more | T0 |
-| `ChecklistSharedWeb`, from CL-863 C | The host and its surface interface | Unchanged | None. It is nearly full | |
+| `ChecklistSharedWeb`, from CL-863 C | The host and its surface interface | Unchanged | None | |
 | `ChecklistTicketIntents`, new | **Values only:** the closed list of requests, the displayed targets, and two small protocols, the sink and the window | None | 250 | T0 |
 | `ChecklistSharedTickets`, new | The Tickets surface: reads, field names, `DisplayedTickets`, handles, change families, saved views as values | `ChecklistSharedWeb`, `ChecklistTicketIntents` | 1,200 | T0 |
 | `ChecklistTicketPanels`, new | Router, frame of sheets and quick panels, interface of the strip | `ChecklistTicketIntents`, `ChecklistTrustedControls`, `ChecklistStyle` | 450 | T0 |
@@ -1077,7 +1130,14 @@ The record of the pass has 17,978 source lines and CL-899 counts 17,911. The thr
 
 The sizes below are planning figures from these numbers. They can be wrong by half or double, and each ticket records its real ones. Tests are planned near the measured share of 0.63 lines for each source line.
 
-**The server is the least certain part.** CL-893 needed 6,621 source lines for seven reads, about 950 for each. At that price the eleven new reads alone would need more than 10,000. T8 plans about 270 for each, because none of them holds files, frames or drafts, and records, routes and decoders are in T0. If the first three reads of T8 need more than 450 each, it is cut in two at once: requests, health, notes and deliveries in one ticket, the rest in the other. Their files are already separate.
+**The server is the least certain part.** CL-893 needed 6,621 source lines for seven reads, about 950 for each. At that price the eleven new reads alone would need more than 10,000. T8 plans about 270 for each, because none of them holds files, frames or drafts, and records, routes and decoders are in T0. A crate has room for 5,000 lines, and eleven reads of 455 lines would already be more. So the limit of the crate decides, not only the size of the ticket. When the first three reads of T8 need more than 400 lines each, or the crate passes 4,000, T8 is cut in two at once:
+
+| | Reads | Crate and tests |
+| --- | --- | --- |
+| T8 | Stays, batches, submissions, source runs, earlier files, seven reads | `checklist-store-ticket-records`, as before |
+| A new ticket | Requests, health, notes and deliveries, four reads | `checklist-store-ticket-notes` and `browser_ticket_notes/`. The name is reserved here. The present [holder of the manifests](#one-order-for-the-manifests) makes both in one commit, only when they are needed |
+
+`checklist-store-ticket-records` stays the one way in for all eleven kinds and passes four of them on. T8 alone owns that dispatch, so `rich.rs` of T1 does not change.
 
 ## The tickets
 
@@ -1113,7 +1173,7 @@ CL-863 A to D ─▶ T0 ─┬─▶ T1 lists, groups, freshness ─┐
 
 | | Web, in `apps/web/` | Mac, in `apps/macos/` | Server, in `server/` |
 | --- | --- | --- | --- |
-| T0 | `index.html`, `style.css`, `tokens.css`, `glyphs.js`, `dom.js`, `popover.js`, `layout.js`, `navigation.js`, `routes.js`, `app.js`, `list-page.js`, `project-view.js`, `live.js`, `live-frontier.js`, `events.js`, `media-host.js`, +`ticket-routes.js`, +`ticket-intents.js`, +`detail-segments.js`, `testing/edge.js`, +`testing/ticket-server.js`, +`testing/tickets/` | `Package.swift`, `scripts/affected_checks.py`, `Sources/ChecklistTrustedControls/`, +`Sources/ChecklistTicketIntents/`, +`Sources/ChecklistSharedTickets/`, +`Sources/ChecklistTicketPanels/`, +`Sources/ChecklistTicketPages/`, `Sources/ChecklistApp/App/`, `Sources/ChecklistApp/Tickets/Model/`, +`Tests/ChecklistSharedTicketsTests/`, +`Tests/ChecklistTicketPanelsTests/`, +`Tests/Shared/links.json`, +`Tests/Shared/next-step.json`, +`Tests/Shared/change-families.json` | `Cargo.toml`, `Cargo.lock`, `sql/`, `.sqlx/`, `crates/checklist-wire/`, `crates/checklist-api-identity/`, `crates/checklist-api-registry/`, `crates/checklist-web-core/`, `crates/checklist-difftest/Cargo.toml`, +`crates/checklist-store-core/src/visible_note.sql` |
+| T0 | `index.html`, `style.css`, `tokens.css`, `glyphs.js`, `dom.js`, `popover.js`, `layout.js`, `navigation.js`, `routes.js`, `app.js`, `list-page.js`, `project-view.js`, `live.js`, `live-frontier.js`, `events.js`, `media-host.js`, +`ticket-routes.js`, +`ticket-intents.js`, +`detail-segments.js`, `testing/edge.js`, +`testing/ticket-server.js` | `Package.swift`, `scripts/affected_checks.py`, `Sources/ChecklistTrustedControls/`, +`Sources/ChecklistTicketIntents/`, +`Sources/ChecklistSharedTickets/`, +`Sources/ChecklistTicketPanels/`, +`Sources/ChecklistTicketPages/`, `Sources/ChecklistApp/App/`, `Sources/ChecklistApp/Tickets/Model/`, +`Tests/ChecklistSharedTicketsTests/`, +`Tests/ChecklistTicketPanelsTests/`, +`Tests/Shared/links.json`, +`Tests/Shared/next-step.json`, +`Tests/Shared/change-families.json` | `Cargo.toml`, `Cargo.lock`, `sql/`, `.sqlx/`, `crates/checklist-wire/`, `crates/checklist-api-identity/`, `crates/checklist-api-registry/`, `crates/checklist-web-core/`, `crates/checklist-difftest/Cargo.toml`, +`crates/checklist-store-core/src/visible_note.sql` |
 | T1 | None | None | +`crates/checklist-store-ticket-browser/`, `crates/checklist-store-project-access/`, `crates/checklist-store-project-service/src/projects/ticket_page/`, `crates/checklist-store-identity-access/src/browser/`, `crates/checklist-store-activity-service/src/activity/`, `crates/checklist-store-tickets/`, `crates/checklist-domain/src/tickets/`, `crates/checklist-api-catalog/`, +`crates/checklist-difftest/tests/browser_tickets/` |
 | T2 | `tickets-view.js`, `ticket-groups.js`, `filters-view.js`, `main-pane.js`, `loader.js`, `cache.js`, +`ticket-row.js`, +`row-heights.js`, +`ticket-filter.js`, +`ticket-views.js`, +`ticket-select.js`, +`past-triages.js`, +`rail.js`, +`lists.css` | None | None |
 | T3 | `detail-pane.js`, `detail-view.js`, `media-view.js`, `inspector-model.js`, +`detail-ticket.js`, +`detail-links.js`, +`next-step.js`, +`rich-text.js`, +`rich-draw.js`, +`rich-chart.js`, +`test-results.js`, +`detail.css`, +`rich.css` | +`Tests/ChecklistRichTextTests/`, +`Tests/Shared/rich-text.json`, +`Tests/Shared/test-results.json` | None |
@@ -1125,9 +1185,10 @@ CL-863 A to D ─▶ T0 ─┬─▶ T1 lists, groups, freshness ─┐
 | Join | None | `Bundle/WebApp.sha256` | None |
 
 - **One Swift module, one writer.** The present native pages in `ChecklistApp/Tickets/`, `Epics/` and `Agents/` outside these folders are changed by nobody. The panel for the primary Epic is in T5 and uses `GroupTicket`, `GroupGateway`, `GroupMutationState` and `PreparedMembership` of `ChecklistGroups`. They are internal today. T0 makes these four `package`, and T6 keeps their names and meaning.
-- **Documents have two writers, and no worker is one.** T0 writes [architecture.md](architecture.md), because the quality guard reads the crate map there and wants it in the commit of the new crates. The join writes [ui.md](ui.md), [web-client.md](web-client.md), [api.md](api.md), [mcp-contract.md](../mcp-contract.md) and this page. The join is the role of whoever leads CL-864, from the first commit of T0 to the release. T0 to T8 put their text for these five into the hand-in as one file each. The join merges it in the same round, so no code goes out without its documents. A worker who finds an error in this contract says so in the hand-in.
+- **Documents have two writers, and no worker is one.** T0 writes [architecture.md](architecture.md) in its [turn](#one-order-for-the-manifests), because the quality guard reads the crate map there and wants it in the commit of the new crates. The join writes [ui.md](ui.md), [web-client.md](web-client.md), [api.md](api.md), [mcp-contract.md](../mcp-contract.md) and this page. The join is the role of whoever leads CL-864, from the first commit of T0 to the release. T0 to T8 put their text for these five into the hand-in as one file each. The join merges it in the same round, so no code goes out without its documents. A worker who finds an error in this contract says so in the hand-in.
 - **Generated files have one writer.** `sql/` and `.sqlx/` come from the statements of all crates together. T1 and T8 test theirs with a catalog overlay and hand in the list. T0 refreshes the catalog, in one turn for each landing. `WebApp.sha256` is written by the join, once for each round. Nobody edits `quality/` to pass.
-- **The edge.** T0 changes `testing/edge.js` and, in Fleet, `stacks/checklist/web-active.caddy.tmpl`, from the one [table above](#edge-rules).
+- **The edge.** T0 changes `testing/edge.js`, `edge.test.js` and, in Fleet, `stacks/checklist/web-active.caddy.tmpl`, from the one [table above](#edge-rules), all in its Page commit. They belong with `routes.js`, because `edge.test.js` fails for a route of the page without its rule.
+- **Example replies** lie in `crates/checklist-web-core/tests/ticket-replies/`, a folder of T0 in `server/`. The decoders test against them there, and `testing/ticket-server.js` reads the same files. So the Contract commit writes nothing in `apps/web/`.
 - **Tests.** New cases go into the new files and targets of a ticket. On the web, `cache.test.js`, `facets.test.js`, `facets-races.test.js`, `large-board.test.js`, `long-lists.test.js` and `pagination.test.js` belong to T2, `write.test.js` and `messaging.test.js` to T4, and `core.test.js`, `edge.test.js`, `events.test.js`, `session.test.js` and `workspace.test.js` to T0. `ChecklistWatchTests` and all other present tests stay as they are and must pass.
 - A ticket that needs a change in a foreign file asks its owner for it in a note. It does not edit the file.
 
@@ -1135,31 +1196,48 @@ CL-863 A to D ─▶ T0 ─┬─▶ T1 lists, groups, freshness ─┐
 
 T0 works in folders that belong to others later. It does so before they start, and never after.
 
-| T0 leaves in place | Then belongs to | State at the handover |
-| --- | --- | --- |
-| Records, kinds, paths and query names, rights in `capability()`, decoders, families of the new kinds, example replies, `visible_note.sql` | Stays with T0 | Complete, with tests. Every `match` over the kinds compiles |
-| `checklist-store-ticket-browser` with the moved statements, which use `visible_note.sql` at once | T1 | A pure move. All present replies are byte for byte the same, and the plan catalog changes only in its places |
-| The line in `checklist-store-project-access/src/browser/rich.rs` that sends new kinds on | T1 | Works |
-| `checklist-store-ticket-records` with one arm for each new kind | T8 | Each arm answers `InvalidInput`, so the path gives 400, as an unknown kind does today. T8 replaces one arm after the other, and every step compiles |
-| Two entries `[[test]]` in `checklist-difftest/Cargo.toml` with one first case each, both new crates in `Cargo.lock` | T1 and T8 | Run and pass |
-| The new page files, each with its present content or an empty part, linked and listed | T2 to T7 | The page looks and works as before |
-| One provider file in each of the four panel modules, with its target and test target | T4 to T7 | Returns no form. The router then says "Open this in the native page" |
-| `T3Ticket.swift` and `T3TicketActions.swift` in `Sources/ChecklistApp/NativeHandoff/` | T7 | A pure move. The native page calls them as before |
-| `package` on the types that a panel module needs, in `DetailFeatures`, `Actions`, `Groups`, `ListOptions`, `WorkReview`, `NativeHandoff` and `Capture` | T4 to T7 | Only the word `package`. No behavior changes |
+**No worker from T1 to T8 ever writes these:**
+
+- **What stays with T0 to the release:** `crates/checklist-difftest/Cargo.toml` with its two entries `[[test]]`, `sql/`, `.sqlx/`, and the whole contract: records, kinds, paths, rights in `capability()`, decoders, example replies and `visible_note.sql`. With Contract it is complete and tested, and every `match` over the kinds compiles.
+- **The five manifests:** `Cargo.toml`, `Cargo.lock`, `architecture.md`, `Package.swift` and `scripts/affected_checks.py`. T0 holds them in its turn of [one order for all three plans](#one-order-for-the-manifests), and that turn ends with its Mac commit.
+
+| T0 hands over | To | With | State at the handover |
+| --- | --- | --- | --- |
+| `crates/checklist-store-ticket-browser/` with the moved statements | T1 | Contract | A pure move. The history of a ticket already includes the shared rule for notes. All present replies are byte for byte the same, and the plan catalog changes only in its places |
+| `crates/checklist-store-project-access/`, where one line in `src/browser/rich.rs` now sends the new kinds on, and the families of the new kinds stand in the page fence | T1 | Contract | Works |
+| `crates/checklist-difftest/tests/browser_tickets/`, with its main file and one first case | T1 | Contract | Runs and passes |
+| `crates/checklist-store-ticket-records/` with one arm for each new kind | T8 | Contract | Each arm answers `InvalidInput`, so the path gives 400, as an unknown kind does today. T8 replaces one arm after the other, and every step compiles |
+| `crates/checklist-difftest/tests/browser_ticket_records/`, with its main file and one first case | T8 | Contract | Runs and passes |
+| The new page files, each with its present content or an empty part, linked and listed | T2 to T7, each its own line of the table above | Page | The page looks and works as before |
+| One provider file in each of the four panel modules, with its folder for tests | T4 to T7, one module each | Mac | Returns no form. The router then says "Open this in the native page" |
+| `Tests/ChecklistRichTextTests/` with one first case | T3 | Mac | Runs and passes |
+| `T3Ticket.swift` and `T3TicketActions.swift` in `Sources/ChecklistApp/NativeHandoff/` | T7 | Mac | A pure move. The native page calls them as before |
+| `package` on the types that a panel module needs, in `DetailFeatures`, `Actions`, `Groups`, `ListOptions`, `WorkReview`, `NativeHandoff` and `Capture` | T4 to T7, each its own folders | Mac | Only the word `package`. No behavior changes |
+
+**Who writes at each stage.** A stage ends with a reviewed commit on `main`. Only then does the next writer of a path start.
+
+| Stage | `server/` | `apps/web/` | `apps/macos/` |
+| --- | --- | --- | --- |
+| Before | CL-863 A, CL-744 | CL-863 B | CL-863 C and D |
+| **Contract** | T0 alone | CL-863 B may still work. T0 writes nothing | CL-863 C and D may still work. T0 writes only its two new files `next-step.json` and `change-families.json` in `Tests/Shared/` |
+| **Page** | T1 and T8 in their folders. T0 in what stays with it | T0 alone, after CL-863 B | The same. T0 adds only `links.json` in `Tests/Shared/` |
+| **Mac** | The same | T2 and T3 in their files. T0 in its line. The files of T4 to T7 wait | T0 alone, after CL-863 C and D. T3 adds only its two case files in `Tests/Shared/` |
+| **Work** | T1 and T8 in their folders. T0 for the catalog. CL-863 E in the manifests and in its own files | T2 to T7 in their files. T0 in its line | T3 to T7 in their folders. T0 in its line, without the manifests. CL-863 E in the manifests and in its own files |
+| **Join** | T0 for the catalog, then nobody | Nobody | `WebApp.sha256` |
 
 1. T0 has three commits: contract, page, Mac. Each one builds, passes all present tests, is reviewed by itself and lies on `main`.
 2. With the commit T0 sends one note to the workers it frees: the commit, the paths that it hands over, and the example replies.
-3. From then on T0 does not write in these paths. The worker claims them as its file scope, and Checklist refuses a second writer.
-4. A new dependency between crates or modules changes `Cargo.lock` and the crate map, or `Package.swift`. T0 puts in all that this page names. A later one is a note to T0.
+3. From then on T0 does not write in the paths that it handed over. The worker claims them as its file scope, and Checklist refuses a second writer.
+4. A new dependency between crates or modules changes `Cargo.lock` and the crate map, or `Package.swift`. T0 puts in all that this page names. For a later one the worker sends a note to the present [holder of the manifests](#one-order-for-the-manifests) and does not edit the file.
 
 ### What each ticket must prove
 
 | | Proof beside the common limits |
 | --- | --- |
 | T0 | Media review and Needs You are unchanged: all their web and Mac tests pass, and their pages are the same picture for picture. With all switches on Native there is no web process. Hostile requests are refused: unknown kind, extra field, foreign ticket, old revision, wrong frame, unknown handle. The [test of opening](#opening-is-not-pressing) counts zero, and the [four checks of the border](#the-border-between-page-and-signature) each fail for their fault. Between two commits of T0, `main` builds and runs with an old page and with an old app. `ChecklistApp` stays under its limit after each commit. If CL-863 A has not done it, the route test in `routes.rs` is repaired: it still expects 20 paths where CL-893 made 27, and its sample does not replace `{i}` |
-| T1 | Browser and owner web return the same JSON. Without `more=1` the two replies that Media review reads are byte for byte the same. The [counts](#counts-of-a-triage) and every case of [`step`](#the-step-record). [Each family by itself](#what-makes-an-answer-old) makes row, member row and detail new, and no long list loses its cursor. The five tickets of [Ready for several](#ready-for-several-tickets). A second project, a missing right, a revoked grant and a Trash ticket reach no reply and no 304. Fixed statement counts, `sql_plans` without a new exception. Archived projects can be read, and cannot be written or streamed |
+| T1 | Browser and owner web return the same JSON. Without `more=1` the two replies that Media review reads are byte for byte the same. The [counts](#counts-of-a-triage) and every case of [`step`](#the-step-record). [Each family by itself](#what-makes-an-answer-old) makes row, member row and detail new, and no long list loses its cursor. The five tickets of [Ready for several](#ready-for-several-tickets). A second project, a missing right and a revoked grant reach no reply and no 304. A ticket in the Trash answers in the Trash list and with its basic detail, and each of its protected sections, files and notes stays closed, also for a 304. Fixed statement counts, `sql_plans` without a new exception. Archived projects can be read, and cannot be written or streamed |
 | T2 | First pictures of five main states in light and dark, with a UI review before the rest. The 1,500 tickets of CL-695. The [table of heights, touch and focus](#accessibility) in both engines and with VoiceOver. Each filter against the native list with the same answer: the same tickets in the same order. Old saved views appear. The browser stores no search text |
-| T3 | First pictures of a ticket, a Draft, a blocked one, a done one and a canceled one, with a UI review before the rest. Shared cases for text, links and test results in Swift and on the page, with one wrong rule that must fail. `next-step.json` with every unknown input. Hostile text: markup, scripts, `javascript:` links, an address without a handle, bidirectional marks, entities, 2,001 elements. No digest or ID outside Details, checked by a test over all example replies |
+| T3 | First pictures of a ticket, a Draft, a blocked one, a done one and a canceled one, with a UI review before the rest. Shared cases for text, links and test results in Swift and on the page, with one wrong rule that must fail. `next-step.json` with every unknown input, and the [four request counts](#the-step-record) on one Draft. The open ticket follows its [prerequisites](#what-makes-an-answer-old) when only they are named. Hostile text: markup, scripts, `javascript:` links, an address without a handle, bidirectional marks, entities, 2,001 elements. No digest or ID outside Details, checked by a test over all example replies |
 | T4 | A changed receiver stops the note. A lost answer leads to one note. The draft survives a reload, a drop and a restart. A dropped file shows the page nothing. The browser can send a plain note and nothing else. [A valid handle launches nothing](#leaving-the-app) without a native press. A stale restore is refused, and both lookups find what the lists show |
 | T5 | Every change with a held answer and a second press. The panel refuses presses at 399 ms and in a double click. A change of the ticket behind an open panel refuses. Cancel and reopen need their reason. The archive sheet makes no preview by itself from a page, and still makes one from the native page |
 | T6 | 200 tickets, some refused, previewed, applied, undone. Opening, choosing a kind and reloading sign nothing. Ready and Back to Draft with their Undo. A Triage member that leaves between preview and apply. One status for all members, or for none. Epic progress equals the native number |
@@ -1170,21 +1248,39 @@ CL-864 itself then checks the whole: every row used by a reviewer who did not bu
 
 ### Order in practice
 
-- **After CL-863 A to D, because of files.** A owns `server/`, B `apps/web/`, C `ChecklistSharedWeb/` and `App/`, D `Package.swift`. T0 therefore starts each commit when its part is free:
+- **After CL-863 A to D, because of files.** By its [table of writers](shared-needs-you.md#who-changes-which-file), A has `server/` and the edge template, B `apps/web/`, C `Package.swift`, `ChecklistSharedWeb/` and `App/`, and D the trusted controls and `Evidence/`. T0 starts each commit when **all** of the named work is on `main`:
 
 | Commit of T0 | Starts after | Then can start |
 | --- | --- | --- |
-| Contract: records, routes, decoders, example replies, both crates, edge rules | CL-863 A, and CL-744, which also changes `Cargo.toml`, `Cargo.lock` and the crate map | T1, T8 |
-| Page: places, registry, routes, test server | Contract, and CL-863 B | T2, T3 |
-| Mac: intents, surface, panels, switches, menu | Page, and CL-863 C and D | T4, T5, T6, T7 |
+| **Contract:** records, kinds, rights and families, decoders, example replies, both crates, both test folders | CL-863 A, and CL-744, which also changes `Cargo.toml`, `Cargo.lock` and the crate map | T1, T8 |
+| **Page:** places, registry, `routes.js` together with `testing/edge.js`, `edge.test.js` and the edge template in Fleet, test server | Contract, and CL-863 B | T2, T3 |
+| **Mac:** intents, surface, panels, switches, menu | Page, and CL-863 C and D | T4, T5, T6, T7 |
 
 - **CL-862 runs beside this work.** If its evaluator records "Change first", the points become tickets of the plan. They change T0 to T8 only where they name something that these tickets share.
-- **CL-865 follows in the files that both need.** Its foundation ticket F writes the server manifests, routes, decoders and crate map, the web registry and `main-pane.js`, `Package.swift` and `App/`. As its [design](shared-workspace-pages.md#f--prepare-the-reads-modules-and-switches) says, F starts each part after the last writer here: T0 and T1 on the server, T0 and T2 on the page, T0 and T7 on the Mac. T3 writes nothing in `checklist-web-core`, so F need not wait for it there. If F should come first in one part, the orchestrator turns the order around for the whole part and never lets both write.
-- **If tickets should come before Needs You,** the first commit of D and the surface part of C move into T0, with the names and the interface of CL-899. There is never a second host.
+- **CL-865 follows in the files that both need.** Its foundation ticket F writes the server manifests, routes, decoders and crate map, the web registry and `main-pane.js`, `Package.swift` and `App/`. As its [design](shared-workspace-pages.md#f--prepare-the-reads-modules-and-switches) says, F starts each part after the last overlapping commit: for the manifests that is CL-863 E, and here T0 and T1 on the server, T0 and T2 on the page, T0 and T7 on the Mac. T3 writes nothing in `checklist-web-core`, so F need not wait for it there.
 - **Files allow eight workers at once. Build places do not.** T1 and T8 share the one warm server tree, and T4 to T7 the one warm Mac tree. T2 and T3 need neither. So run T1, T2, T3 and T5 first, then T8, T4, T6 and T7. Web tests run while the others build.
 - T2 to T7 work against the example replies of T0 until T1 and T8 are in. The first combined round runs all of them against the real server chain.
 - Release: edge rules, then server, then web, then the Mac app. New pages with an older server show what that server sends.
 - Each ticket can ship alone behind the switch. The switch stays on Native until the evaluation of the whole page says Go.
+
+### One order for the manifests
+
+Five files are needed by all three plans. They have one holder at a time, and the turn passes in this order only:
+
+```text
+CL-744 ─▶ CL-863 A, C, D ─▶ CL-864 T0 ─▶ CL-863 E ─▶ CL-865 F
+```
+
+| File | Turns, one after the other |
+| --- | --- |
+| `Cargo.toml`, `Cargo.lock`, `architecture.md` | CL-744 → CL-863 A → CL-864 T0 → CL-863 E → CL-865 F |
+| `Package.swift`, `scripts/affected_checks.py` | CL-863 D → CL-863 C → CL-864 T0 → CL-863 E → CL-865 F |
+
+- A turn ends with a reviewed commit on `main`. The next holder starts from that commit.
+- **The turn of T0** begins with Contract for the first three files and with Mac for the other two. For all five it ends with the Mac commit, which frees T4 to T7 and lets E begin.
+- **E works beside T1 to T8 and meets none of them.** They hold no manifest, and E's other files stand in none of the [lines above](#who-owns-which-files).
+- **A late line,** such as a dependency that nobody foresaw or the second crate of T8, is written by the holder of that moment from a note: T0 until its Mac commit, then E until F starts. When E is already done, the orchestrator adds the line in the combined round, before F starts.
+- F comes last. It also waits for T1 to T8 wherever it shares one of their files.
 
 ## Open points
 
@@ -1196,7 +1292,6 @@ CL-864 itself then checks the whole: every row used by a reviewer who did not bu
 | `⌥⌘↑/↓` in a browser | Whether browsers use it was not tested | Not taken. `↑` and `↓` do the same |
 | Row heights and pane widths | No prototype was drawn. The [table of heights](#the-list) is computed from line heights | Measured in T2 and T3. A height is never a rule |
 | A second press to open a link or Quick Look | The page cannot prove a press. A direct way would need a native control over the page at the place of the link | Two presses. T4 may propose the direct way with its own security review |
-| Size of T8 | One comparison, CL-893, says it could be more than three times as much | Cut in two after three reads, as [described](#what-the-first-page-has-cost) |
+| Size of T8 | One comparison, CL-893, says it could be more than three times as much | Cut in two after three reads, with a second crate, as [described](#what-the-first-page-has-cost) |
 | Links and HTML blocks in a browser | The present contract forbids both. Opening them would need a change of that contract with its own security review | Text only, as today |
-| The surface interface | It must be open to other modules and hand out a reader, not a client | CL-863 C makes both so. Else T0 does |
 | Windows | No host and no audit | Reading only |
