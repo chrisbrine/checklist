@@ -142,6 +142,16 @@ public final class OwnerInboxModel {
         }
     }
 
+    /// The row can stand on a later page. Reads on until the list holds it, or ends, or shows something else.
+    func reach(_ row: RequestTarget, using client: ChecklistClient) async {
+        while !Task.isCancelled, isOpen, status == .open, searchTerm == nil {
+            if entries.contains(where: { let item = RequestTarget($0); return item.project == row.project && item.request == row.request }) { return }
+            if loading { try? await Task.sleep(for: .milliseconds(20)) }
+            else if next != nil, issue == nil { try? await read(using: client, more: true) }
+            else { return }
+        }
+    }
+
     private func publishPage(_ page: OwnerInboxPage?, entries: [InboxEntry], history: [InboxEntry], count: Int?, issue: String?) {
         if isOpen {
             self.entries = entries

@@ -20,6 +20,9 @@ final class PageScope: @unchecked Sendable {
 
     func project(_ id: String?) -> PageProject? { lock.withLock { id.flatMap { known[$0.opaqueID] } } }
 
+    /// A request that names a project can only be about one of these.
+    func allows(_ request: PageRequest) -> Bool { request.fields["project_id"].map { project($0) != nil } ?? true }
+
     /// A list from before the end of a grant cannot bring its project back. A list without it ends that.
     /// More projects than the limit leave none, so a page never shows a part as if it were all.
     @discardableResult

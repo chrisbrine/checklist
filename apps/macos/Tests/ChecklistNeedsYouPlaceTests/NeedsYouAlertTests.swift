@@ -67,16 +67,17 @@ final class NeedsYouAlertTests: XCTestCase {
         let visit = NeedsYouVisit(window: UUID(), defaults: UserDefaults()), target = RequestTarget(project: project.opaqueID, request: id.opaqueID, review: review.opaqueID)
         visit.show(target)
         let bridge = NeedsYouBridge(client, visit: visit, links: .init(ticket: { _ in }, project: { _ in }, sheet: { _ in }))
-        try await bridge.select(target.shared)
+        let versions = try await assertPage(name, id, recording, client)
+        try await bridge.select(target.shared, at: versions)
         XCTAssertEqual(bridge.session?.desk.target.request, id.opaqueID, name)
         XCTAssertEqual(visit.notice, name == "rebound" ? "This request changed since the alert." : nil, name)
         let status: [String: InboxStatus] = ["open": .open, "rebound": .open, "snoozed": .snoozed, "answered": .answered, "canceled": .answered]
         XCTAssertEqual(bridge.session?.desk.request?.entry.status, status[name], name)
         if ["answered", "canceled"].contains(name) { XCTAssertEqual(bridge.session?.desk.request?.allowed.isEmpty, true, "\(name) can only be read") }
-        try await assertPage(name, id, recording, client)
     }
 
-    private func assertPage(_ name: String, _ id: String, _ recording: Recording, _ client: ChecklistClient) async throws {
+    /// What the page reads, and the strip that it may ask for. Gives the versions that it shows.
+    private func assertPage(_ name: String, _ id: String, _ recording: Recording, _ client: ChecklistClient) async throws -> NeedsYouVersions {
         let desk = ScriptedDesk(), project = PageProject(id: recording.project, name: "Recorded")
         let surface = NeedsYouSurface(projects: [project], desk: desk)
         let reads = DesktopReads(surface: surface, rules: PageRules(surface), scope: PageScope([project]), view: "v", source: PageSource(fetch: { query in
@@ -88,10 +89,19 @@ final class NeedsYouAlertTests: XCTestCase {
         let words = ["open": "open", "rebound": "open", "snoozed": "snoozed", "answered": "answered", "canceled": "canceled"]
         XCTAssertEqual(body["data"]["item"]["summary"]["status"].string, words[name], name)
         XCTAssertEqual(body["data"]["item"]["summary"]["id"].string, id)
-        let ask = PageRequest(kind: "request_selection", fields: ["project_id": project.id, "request_id": id, "revision": "1", "form_revision": "1"], view: UUID(), number: 1)
-        _ = try surface.received(ask)
-        let shown = try await surface.perform(ask)
+        let summary = body["data"]["item"]["summary"], moved = ["open": "1", "rebound": "3"][name] ?? "2"
+        let versions = try NeedsYouVersions(revision: summary.requiredText("revision"), form: summary.requiredText("form_revision"))
+        XCTAssertEqual(versions.revision, moved, "The real server counted each change of \(name)")
+        func select(_ revision: String, _ number: Int) async throws -> [String: String] {
+            let ask = PageRequest(kind: "request_selection", fields: ["project_id": project.id, "request_id": id, "revision": revision, "form_revision": versions.form],
+                                  view: UUID(), number: number)
+            _ = try surface.received(ask)
+            return try await surface.perform(ask)
+        }
+        do { _ = try await select("9", 1); XCTFail("A version that no reply had") } catch {}
+        let shown = try await select(versions.revision, 2)
         XCTAssertNotNil(shown["presentation"], "The page may select a request in the state \(name)")
+        return versions
     }
 
     func testAlertsOpenTheirRequestInEveryStateWithTheRepliesOfTheRealServer() async throws {

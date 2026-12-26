@@ -153,6 +153,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         if let rule = request.rule {
             guard scheme.adapterReady else { throw WatchIssue.denied }
             let asked = PageRequest(kind: request.kind, fields: request.fields, view: view, number: request.number)
+            guard scope.allows(asked) else { throw WatchIssue.denied }
             if rule.press, page?.press.take() != true {
                 surface.offer(asked)
                 return finish(request, ["offered": "native"], reply: reply)
@@ -187,7 +188,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     }
 
     private func result(of request: DesktopRequest, _ action: PageRequest?) async throws -> Wire {
-        if let action { return try await surface.perform(action) }
+        if let action { return try await perform(action) }
         if request.operation == .open, !scheme.adapterReady {
             scheme.adapterReady = true
             await surface.prepare()
@@ -326,11 +327,18 @@ extension DesktopHost {
         stream.restart()
     }
 
+    /// A project can leave the window while the surface still works for it. Then the page hears nothing more about it.
+    private func perform(_ action: PageRequest) async throws -> Wire {
+        let reply = try await surface.perform(action)
+        guard scope.allows(action) else { throw WatchIssue.stale }
+        return reply
+    }
+
     private func keepPlace(_ request: DesktopRequest) {
         let note = request.text("place")
         guard request.number > placed, let value = try? JSONDecoder().decode(WatchValue.self, from: Data(note.utf8)),
-              surface.keeps(PageValue(value)) else { return }
+              let kept = surface.kept(of: PageValue(value)) else { return }
         placed = request.number
-        keep(note)
+        keep(kept)
     }
 }

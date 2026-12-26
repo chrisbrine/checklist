@@ -5,7 +5,8 @@ import SwiftUI
 
 public struct OwnerInboxLink: Equatable, Sendable {
     package enum Arrival: Equatable, Sendable {
-        case tickets, row(RequestTarget)
+        /// `requests`: the open requests from the start, without a selection or a search.
+        case requests, tickets, row(RequestTarget)
     }
 
     package let target: OwnerInboxTarget?
@@ -106,7 +107,10 @@ public struct OwnerInboxView: View {
         model.search("")
         model.select(.open)
         linkIssue = nil
-        if case .row(let row) = link.arrival { rowTarget = row }
+        if case .row(let row) = link.arrival {
+            rowTarget = row
+            await model.reach(row, using: client)
+        }
         guard let target = link.target else { return }
         await open(target)
     }

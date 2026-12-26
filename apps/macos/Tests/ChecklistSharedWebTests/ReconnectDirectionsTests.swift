@@ -149,14 +149,17 @@ extension WebPageTests {
             try await openLooks(window)
             try await window.wait("the note") { window.note.contains(#""round":"looks""#) && window.note.contains("pending") }
             let good = window.note, place = window.state.sharedMedia.place
-            // The app ignores a note about anything else than the round on the screen, and refuses a longer one.
+            // The app ignores a note about anything else than the round on the screen, and refuses a longer one. It keeps only known names.
             let refused = try await window.page?.callAsyncJavaScript("""
                 const tell = place => __checklistHost.request("place", {project_id: "p", place}).then(() => "taken", () => "refused");
-                const long = length => { const whole = JSON.stringify({round: "looks", more: ""}); return JSON.stringify({round: "looks", more: "x".repeat(length - whole.length)}); };
+                const long = length => { const whole = JSON.stringify({round: "looks", item: ""}); return JSON.stringify({round: "looks", item: "x".repeat(length - whole.length)}); };
                 return [await tell('{"round":".."}'), await tell('{"round":"newer"}'), await tell("no note"), await tell(long(8001)), long(8000).length, await tell(long(8000))];
                 """, contentWorld: .page) as? [AnyHashable]
             XCTAssertEqual(refused, ["taken", "taken", "taken", "refused", 8000, "taken"])
             XCTAssertEqual(window.note.utf8.count, 8000)
+            _ = try await window.page?.callAsyncJavaScript("await __checklistHost.request('place', {project_id: 'p', place: note}); return true",
+                                                          arguments: ["note": #"{"round":"looks","item":"i5","more":"an answer"}"#], contentWorld: .page)
+            XCTAssertEqual(window.note, #"{"item":"i5","round":"looks"}"#)
             // Each note waits for the next page only when the one before is closed. An open page tells its own place.
             for note in [#"{"round":".."}"#, #"{"round":"a/b","item":"i5"}"#, "[", String(repeating: "x", count: 9000)] {
                 try await drop(window, network, fixture) { place.keep(note, project: "p", client: fixture.client) }

@@ -44,6 +44,7 @@ package struct NeedsYouPlace: View {
         }
         .environment(\.evidencePlayback, .init(image: { AnyView(EvidenceFramePreview(url: $0)) },
                                                 comparison: EvidenceFramePreview.comparison))
+        .environment(\.requestProjectNames, Dictionary(watcher.projects.value?.map { ($0.id.project.opaqueID, $0.title) } ?? []) { first, _ in first })
         .task(id: visit.turn) { await follow() }
         .onChange(of: nativeRequest) { _, target in if let target, !isShared { visit.open = target } }
         .onChange(of: visit.preference.shared) { if let open = visit.open { visit.show(open) } }
@@ -73,11 +74,13 @@ package struct NeedsYouPlace: View {
         guard let wish = visit.takeWish() else { return }
         switch wish {
         case .count:
-            let arrival = await visit.arrival(client, visible: visibleProjects)
+            let arrival = await visit.arrival(client, visible: visibleProjects, shared: isShared)
             if !Task.isCancelled { visit.lead(to: arrival) }
-        case .link(nil): visit.notice = "Open the request from the list."
+        case .link(nil):
+            visit.lead(to: .list)
+            visit.notice = "Open the request from the list."
         case .link(let target?):
-            // An alert can start the app. Before the projects are read nobody knows better than the request itself.
+            // An alert can start the app. Before the projects are read only the request itself knows better.
             if visibleProjects?.contains(target.project) != false { visit.show(target) }
             else { visit.notice = "This request is no longer available." }
         }
@@ -110,11 +113,15 @@ private struct SharedNeedsYou: View {
     var body: some View {
         VStack(spacing: Spacing.none) {
             SharedPage("needs_you", in: pages, projects: projects, host: (client, events), window: (visit.preference, bridge.commands))
+            if let offer = bridge.offered { NeedsYouOfferBar(offer) { bridge.offered = nil }.id(offer.id) }
             if let session = bridge.session { AnswerStrip(session: session).id(ObjectIdentifier(session.desk)) }
         }
         .focusedSceneValue(\.sharedPage, bridge.commands)
         .onChange(of: bridge.draft) { _, draft in bridge.commands.ask(.draft, draft) }
         .onChange(of: refreshID) { bridge.reread() }
+        .task(id: bridge.ahead) { // The page may still have to read the new version, so one call is not enough.
+            while let call = bridge.ahead, !Task.isCancelled { bridge.commands.ask(.select, call); try? await Task.sleep(for: .milliseconds(400)) }
+        }
         .onChange(of: visit.call, initial: true) { if let call = visit.takeCall()?.call { bridge.commands.ask(.select, call.json) } }
     }
 
@@ -128,6 +135,7 @@ private struct SharedNeedsYou: View {
 extension OwnerInboxLink {
     var call: NeedsYouCall? {
         switch arrival {
+        case .requests: .list
         case .tickets: .tickets
         case .row(let target): .row(target.shared)
         case nil: target?.requestTarget.map { .open($0.shared) }

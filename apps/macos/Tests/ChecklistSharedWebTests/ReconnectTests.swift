@@ -12,7 +12,7 @@ final class ReviewWindow {
     let runtime = ChecklistRuntime()
     let state: WorkspaceWindowState
     let client: ChecklistClient
-    private let window: MovieWindow
+    let window: MovieWindow
 
     struct Surface: View {
         @Bindable var state: WorkspaceWindowState

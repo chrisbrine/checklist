@@ -8,6 +8,13 @@ package struct NeedsYouRequest: Hashable, Sendable {
     package init(project: PageID, id: PageID) { (self.project, self.id) = (project, id) }
 }
 
+/// What a reader saw: the revision of the request and the one of its form, as the replies write them.
+package struct NeedsYouVersions: Equatable, Sendable {
+    package let revision: String
+    package let form: String
+    package init(revision: String, form: String) { (self.revision, self.form) = (revision, form) }
+}
+
 /// Who changed the draft. The host fills in both parts, so a page cannot write as another one.
 package struct NeedsYouSource: Hashable, Sendable {
     package let view: UUID
@@ -60,9 +67,13 @@ package protocol NeedsYouDesk: AnyObject {
 
     /// The native lists that have something to show: `approval` and `media_receipts`.
     func sheets() async -> Set<String>
-    /// The app reads the request itself and shows it on the strip.
-    func select(_ request: NeedsYouRequest) async throws
+    /// The app reads the request itself and shows it on the strip, but only in the versions that the page shows.
+    func select(_ request: NeedsYouRequest, at versions: NeedsYouVersions) async throws
+    /// The window may read only these projects now. The strip, a selection under way and the drafts of all others go.
+    func keep(_ projects: Set<PageID>)
     func deselect()
+    /// Something that the page shows changed. The strip needs a read from after that too.
+    func reread()
     /// Takes the value over before it returns. Nothing: the app refused it.
     func edit(_ field: String, _ change: NeedsYouChange, from source: NeedsYouSource, seen: Int) -> NeedsYouReceipt?
     func file(_ action: NeedsYouFileAction, field: String, from source: NeedsYouSource, seen: Int) throws

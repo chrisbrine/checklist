@@ -76,9 +76,9 @@ final class MediaSurface: HomeSurface {
     func end() { strip?.clear() }
 
     /// A note can only name the round that this page shows. Anything else is ignored, and the last good note stays.
-    func keeps(_ place: PageValue) -> Bool {
-        guard let shown = displayed.media.header["id"].string.opaqueID else { return false }
-        return place["round"].text.opaqueID == shown
+    func kept(of place: PageValue) -> String? {
+        guard let shown = displayed.media.header["id"].string.opaqueID, place["round"].text.opaqueID == shown else { return nil }
+        return place.json(only: ["round", "item", "view", "options", "setAside", "group", "picks", "groups", "anchors"])
     }
 
     func received(_ request: PageRequest) -> [String: String]? {

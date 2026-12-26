@@ -68,16 +68,19 @@ struct NeedsYouShown {
     private struct Detail {
         /// The fields that take an edit: true for a choice, false for words. A file field takes none.
         var choices: [String: Bool] = [:]
+        var versions: NeedsYouVersions?
         var files: [String: [NeedsYouFile?]] = [:]
     }
     private static let kept = 8
     private(set) var requests = Set<NeedsYouRequest>()
-    private var tickets = Set<NeedsYouRequest>()
+    private(set) var tickets = Set<NeedsYouRequest>()
     private var details: [NeedsYouRequest: Detail] = [:]
     private var order: [NeedsYouRequest] = []
 
     func hasTicket(_ id: PageID, in project: PageID) -> Bool { tickets.contains(.init(project: project, id: id)) }
     func isChoice(_ field: String, of request: NeedsYouRequest) -> Bool? { details[request]?.choices[field] }
+    /// Those of the newest reply about this request.
+    func versions(of request: NeedsYouRequest) -> NeedsYouVersions? { details[request]?.versions }
     func file(_ list: String, _ place: Int, of request: NeedsYouRequest) -> NeedsYouFile? {
         guard let files = details[request]?.files[list], files.indices.contains(place) else { return nil }
         return files[place]
@@ -128,6 +131,9 @@ struct NeedsYouShown {
         requests.insert(request)
         if let ticket = summary["task_id"].id { tickets.insert(.init(project: request.project, id: ticket)) }
         var detail = details[request] ?? Detail()
+        detail.versions = summary["revision"].text.flatMap { revision in
+            summary["form_revision"].text.map { NeedsYouVersions(revision: revision, form: $0) }
+        }
         detail.choices = [:]
         for field in item["fields"].rows {
             guard let id = field["id"].text, let kind = field["kind"].text, !["file", "directory"].contains(kind) else { continue }

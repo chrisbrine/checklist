@@ -14,12 +14,19 @@ package final class NeedsYouSurface: PageSurface {
     private var sheets = Set<String>()
     private var shown = NeedsYouShown()
     private var selected: NeedsYouRequest?
+    /// The app still reads this one.
+    private var opening: NeedsYouRequest?
     /// The newest selection. An older one that the app is still reading cannot take its place.
     private var turn = 0
 
     package init(projects: [PageProject], desk: any NeedsYouDesk) { (self.projects, self.desk) = (projects, desk) }
 
-    package func prepare() async { sheets = await desk?.sheets() ?? [] }
+    package func prepare() async {
+        desk?.keep(ids)
+        sheets = await desk?.sheets() ?? []
+    }
+
+    private var ids: Set<PageID> { Set(projects.map { PageID($0.id) }) }
 
     package var capabilities: [String] { requests.keys.sorted() + sheets.sorted() }
 
@@ -41,26 +48,24 @@ package final class NeedsYouSurface: PageSurface {
     package func lists(_ file: PageFile) -> Bool { shown.lists(file) }
     package func classes(of change: PageChange) -> [String] { NeedsYouReads.classes(change.family, kind: change.kind) }
 
-    /// List, filter, request and the rows on the screen. A search text or an answer has no name here, so a note with one is not kept.
-    package func keeps(_ place: PageValue) -> Bool {
-        guard place.names.isSubset(of: ["segment", "status", "project", "request", "isOpen", "anchors"]),
-              place["anchors"].rows.allSatisfy({ $0.names.isSubset(of: ["item", "top"]) }) else { return false }
-        guard let id = place["request"]["id"].id, let project = place["request"]["project"].id else { return true }
-        return shown.requests.contains(.init(project: project, id: id))
-    }
+    package func kept(of place: PageValue) -> String? { shown.note(of: place, in: ids) }
 
     package func scope(to projects: [PageProject]) {
         self.projects = projects
-        let left = Set(projects.map { PageID($0.id) })
-        shown.keep(left)
-        if let selected, !left.contains(selected.project) { release() }
+        shown.keep(ids)
+        desk?.keep(ids)
+        if let selected, !ids.contains(selected.project) { self.selected = nil }
+        guard let opening, !ids.contains(opening.project) else { return }
+        self.opening = nil
+        turn += 1
     }
 
+    package func changed() { desk?.reread() }
     package func end() { release() }
 
     private func release() {
         turn += 1
-        selected = nil
+        (selected, opening) = (nil, nil)
         desk?.deselect()
     }
 
@@ -83,18 +88,22 @@ package final class NeedsYouSurface: PageSurface {
     }
 
     package func offer(_ request: PageRequest) {
-        guard let action = try? action(request) else { return }
+        guard (try? action(request)) != nil else { return }
         let titles = ["choose_file": "Choose file…", "remove_file": "Remove the file", "check_file": "Check the upload again",
                       "look": "Look at the file", "compare": "Compare the files", "open_ticket": "Open the ticket",
                       "open_project": "Open the project", "native_sheet": "Open the list"]
-        desk?.offer(titles[request.kind] ?? "Go on") { try? action() }
+        // The press can come much later, so everything is checked again then.
+        desk?.offer(titles[request.kind] ?? "Go on") { [weak self] in try? self?.action(request)() }
     }
 
     private func select(_ request: PageRequest) async throws -> [String: String] {
         let wanted = NeedsYouRequest(project: PageID(request.text("project_id")), id: PageID(request.text("request_id")))
-        guard shown.requests.contains(wanted), let desk else { throw PageRefusal() }
-        try await desk.select(wanted)
-        guard turn == request.number, let presentation = desk.presentation else { throw PageRefusal() }
+        let versions = NeedsYouVersions(revision: request.text("revision"), form: request.text("form_revision"))
+        guard let desk, shown.versions(of: wanted) == versions else { throw PageRefusal() }
+        opening = wanted
+        defer { if turn == request.number { opening = nil } }
+        try await desk.select(wanted, at: versions)
+        guard turn == request.number, ids.contains(wanted.project), let presentation = desk.presentation else { throw PageRefusal() }
         selected = wanted
         return ["presentation": presentation, "draft": desk.draft]
     }

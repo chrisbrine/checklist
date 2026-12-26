@@ -72,6 +72,34 @@ extension WebPageTests {
         XCTAssertEqual([last.text("field"), last.text("value"), String(last.number)], ["q", "é", result?.last])
     }
 
+    /// The surface can still work for a project when it leaves the window. The page hears nothing about it, and the other goes on.
+    @MainActor
+    func testARequestOfAProjectThatLeftIsNotAnswered() async throws {
+        let (host, surface, page) = try board(BoardService())
+        defer { surface.reading = {}; host.close() }
+        try await wait(shows("a") + " && " + shows("b"), in: page)
+        surface.reading = { host.end("a") }
+        let told = try await page.callAsyncJavaScript("""
+            const answer = async project => { try { await __checklistHost.request("show", {project_id: project}); return "answered"; } catch { return "refused"; } };
+            return [await answer("a"), await answer("a"), await answer("b"), await answer("secret")];
+            """, contentWorld: .page) as? [String]
+        XCTAssertEqual(told, ["refused", "refused", "answered", "refused"])
+        XCTAssertEqual(surface.asked.map { $0.text("project_id") }, ["a", "b"], "Only a project of the window reaches the surface")
+    }
+
+    @MainActor
+    func testTheAppKeepsOnlyTheNoteThatTheSurfaceBuilt() async throws {
+        let (host, _, page) = try board(BoardService())
+        defer { host.close() }
+        var kept: [String] = []
+        host.keep = { kept.append($0) }
+        try await wait(shows("a") + " && " + shows("b"), in: page)
+        for note in [#"{"list":"open","answer":"secret plan"}"#, #"{"list":"secret plan"}"#, "secret plan"] {
+            _ = try await page.callAsyncJavaScript("await __checklistHost.request('place', {place: note}); return true", arguments: ["note": note], contentWorld: .page)
+        }
+        XCTAssertEqual(kept, [#"{"list":"open"}"#])
+    }
+
     /// An alert can come before the web view, while it loads and later. The page gets every call once and in order.
     @MainActor
     func testCallsWaitUntilThePageStandsOnTheScreen() async throws {

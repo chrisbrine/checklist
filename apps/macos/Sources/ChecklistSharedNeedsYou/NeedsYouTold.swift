@@ -37,21 +37,22 @@ package struct NeedsYouDraft {
     package var json: String { NeedsYouCall.text(["presentation": presentation, "fields": fields, "files": files, "drafts": drafts]) }
 }
 
-/// What the app asks the open page: a request, its row in the list, or Your tickets.
+/// What the app asks the open page: a request, its row in the list, the list from its start without a search, or Your tickets.
 package enum NeedsYouCall {
-    case open(NeedsYouRequest), row(NeedsYouRequest), tickets
+    case open(NeedsYouRequest), row(NeedsYouRequest), list, tickets
 
     package var json: String {
         func names(_ request: NeedsYouRequest) -> [String: Any] { ["project_id": request.project.text, "request_id": request.id.text] }
         return switch self {
         case .open(let request): Self.text(names(request))
         case .row(let request): Self.text(names(request).merging(["opens": false]) { $1 })
+        case .list: Self.text(["segment": "requests", "opens": false] as [String: Any])
         case .tickets: Self.text(["segment": "tickets"])
         }
     }
 
     /// Equal values give equal texts, so the page hears of a draft only when it changed.
     package static func text(_ value: Any) -> String {
-        (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed])).map { String(decoding: $0, as: UTF8.self) } ?? "null"
+        (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) } ?? "null"
     }
 }

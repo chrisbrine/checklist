@@ -57,11 +57,11 @@ package struct PageSwitch: View {
 @MainActor @Observable
 package final class PageCommands {
     /// What the app may ask of a page, and the draft that it tells. None of them decides anything.
-    package enum Call: String { case move, select, find, draft, showField = "show_field" }
+    package enum Call: String { case refresh, move, select, find, draft, showField = "show_field" }
 
     weak var page: WKWebView? { didSet { isOpen = false } }
     @ObservationIgnored private var isOpen = false
-    @ObservationIgnored private var waiting: [(call: Call, json: String)] = []
+    @ObservationIgnored private(set) var waiting: [(call: Call, json: String)] = []
     package var window: NSWindow? { page?.window }
     var finding = false
     var query = ""

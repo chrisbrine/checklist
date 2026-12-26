@@ -22,30 +22,6 @@ final class NeedsYouVisitTests: XCTestCase {
         return defaults
     }
 
-    private func entry(_ id: String, _ kind: String = "request", blocking: Bool = false, request: String? = nil) throws -> InboxEntry {
-        var row = fixtureEntry(kind, id)
-        row["blocking"] = blocking
-        row["request_id"] = request
-        return try InboxEntry(wire(row))
-    }
-
-    func testEachRowOfTheRuleForTheCount() throws {
-        let one = try entry("one"), two = try entry("two"), blocks = try entry("blocks", blocking: true)
-        let review = try entry("review", "review", blocking: true, request: "asked"), key = try entry("key", "approval")
-        func target(_ id: String, _ review: String? = nil) -> RequestTarget { .init(project: "p".opaqueID, request: id.opaqueID, review: review.opaqueID) }
-        let rule = NeedsYouArrival.of
-        XCTAssertEqual(rule(target("two"), [one, two], 2, 3), .request(target("two")), "still open in this window")
-        XCTAssertEqual(rule(nil, [one], 1, 3), .request(target("one")), "exactly one")
-        XCTAssertEqual(rule(nil, [review], 1, 0), .request(target("asked", "review")), "a review opens its request")
-        XCTAssertEqual(rule(nil, [one, blocks, two], 3, 0), .row(target("blocks")), "the first that blocks work")
-        XCTAssertEqual(rule(nil, [one, two], 2, 9), .row(target("one")), "else the first")
-        XCTAssertEqual(rule(nil, [key, two], 2, 0), .row(target("two")), "a key approval has no request")
-        XCTAssertEqual(rule(nil, [one], 60, 0), .row(target("one")), "one visible row of many")
-        XCTAssertEqual(rule(nil, [], 0, 2), .tickets)
-        XCTAssertEqual(rule(nil, [], 0, 0), .nothing)
-        XCTAssertEqual(rule(nil, [], 4, 2), .nothing, "open requests that this window may not read are not the same as none")
-    }
-
     func testNativeIsTheDefaultAndEachWindowKeepsItsOwnSwitch() throws {
         let defaults = try defaults(), visit = NeedsYouVisit(window: nil, defaults: defaults)
         XCTAssertFalse(visit.preference.shared)
@@ -76,7 +52,7 @@ final class NeedsYouVisitTests: XCTestCase {
         XCTAssertNil(visit.takeCall())
         visit.lead(to: .tickets)
         XCTAssertEqual(visit.takeCall()?.call?.json, #"{"segment":"tickets"}"#)
-        XCTAssertEqual(visit.open, exact, "Your tickets do not forget the request")
+        XCTAssertNil(visit.open, "The rule found that request closed")
     }
 
     func testDockMenuNamesTheCountOfTheBadge() throws {
@@ -115,29 +91,18 @@ final class NeedsYouVisitTests: XCTestCase {
         }
     }
 
-    func testARequestThatWasOpenHereComesBackOnlyWhileItIsOpen() async throws {
-        for (state, wanted) in [("pending", NeedsYouArrival.request(ask)), ("answered", .tickets), ("canceled", .tickets)] {
-            let fixture = try service(state), visit = NeedsYouVisit(window: nil, defaults: try defaults())
-            try await fixture.withSession { _ in
-                visit.open = ask
-                let arrival = await visit.arrival(fixture.client, visible: ["p".opaqueID])
-                XCTAssertEqual(arrival, wanted, state)
-            }
-        }
-    }
-
     private func bridge(_ fixture: OwnerFixture, _ visit: NeedsYouVisit) -> NeedsYouBridge {
         NeedsYouBridge(fixture.client, visit: visit, links: .init(ticket: { _ in }, project: { _ in }, sheet: { _ in }))
     }
 
-    private let shown = NeedsYouRequest(project: PageID("p"), id: PageID("request-1"))
+    private let shown = NeedsYouRequest(project: PageID("p"), id: PageID("request-1")), versions = NeedsYouVersions(revision: "11", form: "7")
 
     func testTheBridgeHandsAnEditToTheDeskAndTellsTheDraftOfAllSources() async throws {
         let fixture = try service(), visit = NeedsYouVisit(window: nil, defaults: try defaults())
         try await fixture.withSession { _ in
             let bridge = bridge(fixture, visit), page = UUID()
             XCTAssertEqual(bridge.draft, "{}")
-            try await bridge.select(shown)
+            try await bridge.select(shown, at: versions)
             let desk = try XCTUnwrap(bridge.session?.desk)
             XCTAssertEqual(bridge.presentation, desk.presentation)
             XCTAssertEqual(visit.open, ask)
@@ -166,7 +131,7 @@ final class NeedsYouVisitTests: XCTestCase {
         let fixture = try service(), visit = NeedsYouVisit(window: nil, defaults: try defaults())
         try await fixture.withSession { _ in
             let bridge = bridge(fixture, visit), page = UUID()
-            try await bridge.select(shown)
+            try await bridge.select(shown, at: versions)
             var asked = 0
             bridge.pick = { _ in asked += 1; return nil }
             try bridge.file(.choose(nil), field: "support", from: .init(view: page, sequence: 1), seen: 0)
@@ -195,7 +160,7 @@ final class NeedsYouVisitTests: XCTestCase {
             for (review, notice) in [("review-1", nil), ("review-0", "This request changed since the alert.")] as [(String, String?)] {
                 let visit = NeedsYouVisit(window: nil, defaults: try defaults()), bridge = bridge(fixture, visit)
                 visit.show(RequestTarget(project: "p".opaqueID, request: "request-1".opaqueID, review: review.opaqueID))
-                try await bridge.select(shown)
+                try await bridge.select(shown, at: versions)
                 XCTAssertEqual(visit.notice, notice, review)
             }
         }

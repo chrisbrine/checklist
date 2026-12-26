@@ -12,6 +12,8 @@ package final class BoardSurface: PageSurface {
     package private(set) var asked: [PageRequest] = []
     package private(set) var offered: [String] = []
     package private(set) var ended = false
+    /// The surface works for a request of one project until this returns.
+    package var reading: @MainActor () async -> Void = {}
 
     package init(_ reader: any PageReader, projects: [PageProject]) { (self.reader, self.projects) = (reader, projects) }
 
@@ -48,7 +50,7 @@ package final class BoardSurface: PageSurface {
     ]
     package let requests: [String: PageRequestRule] = [
         "typed": .init(["field", "value"], optional: ["place"], limits: ["value": 65_536], immediate: true),
-        "open_ticket": .init(["task_id"], press: true), "slow": .init(),
+        "open_ticket": .init(["task_id"], press: true), "slow": .init(), "show": .init(["project_id"]),
     ]
 
     package func accepts(_ address: PageAddress) -> Bool { address.query["limit"] != "49" }
@@ -76,12 +78,13 @@ package final class BoardSurface: PageSurface {
 
     package func perform(_ request: PageRequest) async throws -> [String: String] {
         if request.kind == "slow" { try await Task.sleep(for: .seconds(60)) }
+        if request.kind == "show" { await reading() }
         asked.append(request)
         return [:]
     }
 
     package func offer(_ request: PageRequest) { offered.append(request.kind) }
-    package func keeps(_ place: PageValue) -> Bool { place["list"].text == "open" }
+    package func kept(of place: PageValue) -> String? { place["list"].text == "open" ? #"{"list":"open"}"# : nil }
 
     package func scope(to projects: [PageProject]) {
         self.projects = projects

@@ -67,6 +67,9 @@ package final class AnswerSession {
         gate.refused = { [weak self] in self?.say("Wait a moment, then press again.") }
     }
 
+    /// Whether the strip has its row of buttons now. Without it an offer needs another place.
+    package var takesOffers: Bool { !desk.unavailable && desk.request.map { !$0.allowed.isEmpty || desk.changed } == true }
+
     package func offer(_ title: String, action: @escaping () -> Void) {
         offered = title.stripText
         let view = desk.presentation

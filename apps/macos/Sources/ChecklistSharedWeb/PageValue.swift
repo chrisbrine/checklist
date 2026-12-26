@@ -28,8 +28,16 @@ package struct PageValue: Equatable, Sendable {
     package var text: String? { raw.string }
     package var id: PageID? { raw.string.map(PageID.init) }
     package var flag: Bool? { raw.bool }
+    package var number: Int64? { raw.integer }
     package var rows: [PageValue] { raw.array.map(PageValue.init) }
     package var names: Set<String> { Set(raw.fields.keys) }
+
+    /// This object as JSON, with only these of its fields.
+    func json(only names: Set<String>) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(raw.fields.filter { names.contains($0.key) })).map { String(decoding: $0, as: UTF8.self) }
+    }
 }
 
 /// One read as the page writes it, `/v1/…`. The host fills in the parts after it has checked them.

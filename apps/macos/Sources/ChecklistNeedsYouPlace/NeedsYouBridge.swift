@@ -21,7 +21,13 @@ final class NeedsYouBridge: NeedsYouDesk {
     private let links: Links
     let commands = PageCommands(hasSearch: true)
     private(set) var session: AnswerSession?
+    /// What VoiceOver asked for while the strip has no place for it.
+    var offered: NeedsYouOffer?
     private var drafts: [RequestTarget] = []
+    /// The projects of the window, or nothing before the page opened.
+    private var scope: Set<PageID>?
+    /// What the page showed when it got the strip.
+    private var agreed: NeedsYouVersions?
     @ObservationIgnored private var wanted: NeedsYouRequest?
     /// The Finder panel. A test answers in its place.
     @ObservationIgnored var pick: @MainActor (NSWindow?) async -> URL? = NeedsYouBridge.finder
@@ -36,19 +42,43 @@ final class NeedsYouBridge: NeedsYouDesk {
         (try? await MediaDecisionHistory.entries(using: client))?.isEmpty == false ? ["media_receipts"] : []
     }
 
-    func select(_ request: NeedsYouRequest) async throws {
-        wanted = request
-        let next = RequestDesk.of(client, RequestTarget(project: request.project.text.opaqueID, request: request.id.text.opaqueID))
-        try await next.open()
+    /// The strip stands only on the versions that the page shows. Another one is read again there first, and nothing can be edited
+    /// before. The project, or another selection, can have ended this one during each read.
+    func select(_ request: NeedsYouRequest, at versions: NeedsYouVersions) async throws {
+        (wanted, offered) = (request, nil)
+        if desk?.target.shared != request { session = nil }
+        let next = RequestDesk.of(client, request.target)
+        while try await !isRead(next), wanted == request { try Task.checkCancellation() }
+        if wanted == request, next.changed, let revision = Int64(versions.revision), let form = Int64(versions.form) {
+            try await next.showNewVersion(revision: revision, form: form)
+        }
         guard wanted == request else { throw CancellationError() }
+        guard next.versions == versions, !next.changed else {
+            commands.ask(.refresh)
+            throw WatchIssue.changed
+        }
+        agreed = versions
         if desk !== next { session = connected(next) }
         visit.opened(next)
         await readDrafts()
     }
 
-    func deselect() { (wanted, session) = (nil, nil) }
+    /// A live change can begin a newer read of the same desk. Then only that one counts, and a selection asks again.
+    private func isRead(_ desk: RequestDesk) async throws -> Bool {
+        do { try await desk.open(); return true } catch is CancellationError { return false }
+    }
 
-    /// Something about a request changed. The strip then stands on a read from after that.
+    func deselect() { (wanted, session, offered) = (nil, nil, nil) }
+
+    func keep(_ projects: Set<PageID>) {
+        (scope, offered) = (projects, nil)
+        if let wanted, !projects.contains(wanted.project) { self.wanted = nil }
+        if let desk, !projects.contains(desk.target.shared.project) { session = nil }
+    }
+
+    /// While the page still shows the version before "Show the new version" on the strip: the call that brings it along.
+    var ahead: String? { desk.flatMap { $0.versions?.form == agreed?.form ? nil : NeedsYouCall.open($0.target.shared).json } }
+
     func reread() {
         guard let desk else { return }
         Task { try? await desk.open(); await readDrafts() }
@@ -66,7 +96,10 @@ final class NeedsYouBridge: NeedsYouDesk {
     func openTicket(_ ticket: PageID, in project: PageID) { links.ticket(WatchID(project.text, ticket.text)) }
     func openProject(_ project: PageID) { links.project(project.text) }
     func openSheet(_ name: String) { links.sheet(name) }
-    func offer(_ title: String, _ action: @escaping @MainActor () -> Void) { session?.offer(title, action: action) }
+    func offer(_ title: String, _ action: @escaping @MainActor () -> Void) {
+        if let session, session.takesOffers { session.offer(title, action: action) }
+        else { offered = NeedsYouOffer(title: title, action: action) }
+    }
 
     func look(at files: [NeedsYouFile]) throws {
         guard let desk else { throw WatchIssue.missing }
@@ -110,7 +143,7 @@ extension NeedsYouBridge {
     var draft: String {
         guard let desk else { return "{}" }
         let told = desk.projection
-        var draft = NeedsYouDraft(presentation: desk.presentation, drafts: drafts.map(\.shared))
+        var draft = NeedsYouDraft(presentation: desk.presentation, drafts: drafts.map(\.shared).filter { scope?.contains($0.project) ?? true })
         for (id, field) in told.fields {
             let own = field.value["text"].string ?? "", ids = field.value["selections"].array.compactMap(\.string)
             draft.add(id.rawValue, field.value.string.map { .text($0) } ?? .choice(ids, own: own), second: field.second,
@@ -124,6 +157,14 @@ extension NeedsYouBridge {
 
 extension RequestTarget {
     var shared: NeedsYouRequest { .init(project: PageID(project.rawValue), id: PageID(request.rawValue)) }
+}
+
+extension NeedsYouRequest {
+    var target: RequestTarget { .init(project: project.text.opaqueID, request: id.text.opaqueID) }
+}
+
+extension RequestDesk {
+    var versions: NeedsYouVersions? { revision.flatMap { revision in formRevision.map { .init(revision: String(revision), form: String($0)) } } }
 }
 
 /// Files of an answer. The page names a place in the list that it was told, and the desk checks who changed the list since.

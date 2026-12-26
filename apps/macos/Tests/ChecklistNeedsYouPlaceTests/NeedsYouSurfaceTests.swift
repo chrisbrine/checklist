@@ -13,12 +13,22 @@ final class ScriptedDesk: NeedsYouDesk {
     var beforeSelect: () async -> Void = {}
 
     func sheets() async -> Set<String> { ["media_receipts"] }
-    func select(_ request: NeedsYouRequest) async throws {
+    private var strip: NeedsYouRequest?
+    private(set) var scope: Set<PageID> = []
+
+    func select(_ request: NeedsYouRequest, at versions: NeedsYouVersions) async throws {
         await beforeSelect()
-        calls.append("select \(request.project.text)/\(request.id.text)")
-        presentation = "shown-\(request.project.text)-\(request.id.text)"
+        calls.append("select \(request.project.text)/\(request.id.text) \(versions.revision)/\(versions.form)")
+        (strip, presentation) = (request, "shown-\(request.project.text)-\(request.id.text)")
+    }
+    /// A desk that forgets to clear its strip. The page must get nothing from it all the same.
+    var isCareless = false
+    func keep(_ projects: Set<PageID>) {
+        scope = projects
+        if !isCareless, let strip, !projects.contains(strip.project) { (self.strip, presentation) = (nil, nil) }
     }
     func deselect() { calls.append("deselect"); presentation = nil }
+    func reread() { calls.append("reread") }
     func edit(_ field: String, _ change: NeedsYouChange, from source: NeedsYouSource, seen: Int) -> NeedsYouReceipt? {
         calls.append("edit \(field) \(change) \(source.sequence) \(seen)")
         return .init(version: seen + 1, state: "held", reason: nil)
@@ -75,16 +85,26 @@ final class NeedsYouSurfaceTests: XCTestCase {
         #"{"attachment_id":"\#(id)","task_id":"t","name":"\#(id)","version":"\#(version)","sha256":"\#(String(repeating: "3", count: 64))","kept":\#(kept)}"#
     }
 
+    /// `versions`: the revision of the request and the one of its form. `parts`: its files and fields.
+    private func detail(_ id: String, _ project: String = "p", _ versions: (Int, Int) = (4, 2), parts: String = #""files":[],"fields":[]"#) throws {
+        try deliver("""
+            {"item":{"summary":{"id":"\(id)","project_id":"\(project)","task_id":"t","revision":"\(versions.0)","form_revision":"\(versions.1)"},\(parts)}}
+            """, "/v1/projects/p1_\(project == "p" ? "70" : "71")/requests/\(id)?more=1")
+    }
+
+    private func selection(_ id: String, _ project: String = "p", revision: String = "4", form: String = "2") -> [String: String] {
+        ["project_id": project, "request_id": id, "revision": revision, "form_revision": form]
+    }
+
     /// The page opened one request with a text, a choice, a file question and one target file.
     private func open() async throws {
         XCTAssertFalse(surface.capabilities.contains("media_receipts"), "The app was not asked yet")
         await surface.prepare()
         XCTAssertTrue(surface.capabilities.contains("media_receipts"))
-        try deliver("""
-            {"item":{"summary":{"id":"r","project_id":"p","task_id":"t"},"files":[\(file("now"))],
-            "fields":[{"id":"words","kind":"text"},{"id":"pick","kind":"choice"},{"id":"upload","kind":"file"}]}}
-            """, "/v1/projects/p1_70/requests/r?more=1")
-        try await ask("request_selection", ["project_id": "p", "request_id": "r", "revision": "4", "form_revision": "2"])
+        let fields = #"{"id":"words","kind":"text"},{"id":"pick","kind":"choice"},{"id":"upload","kind":"file"}"#
+        try detail("r", parts: "\"files\":[\(file("now"))],\"fields\":[\(fields)]")
+        try await ask("request_selection", selection("r"))
+        XCTAssertEqual(desk.calls, ["select p/r 4/2"])
         desk.calls = []
     }
 
@@ -217,33 +237,113 @@ final class NeedsYouSurfaceTests: XCTestCase {
         XCTAssertEqual(desk.offers.count, 7)
         desk.offers.forEach { $0.1() }
         XCTAssertEqual(desk.calls.count, 7)
+        // The press comes after the request went away.
+        surface.scope(to: [projects[1]])
+        desk.calls = []
+        desk.offers.forEach { $0.1() }
+        XCTAssertEqual(desk.calls, ["sheet media_receipts"], "Only that list belongs to no project")
+    }
+
+    /// An agent can change the request between two reads. The page gets the strip only for what its newest reply showed.
+    func testASelectionHasToNameTheVersionsOfTheNewestReply() async throws {
+        try await open()
+        for wrong in [selection("r", revision: "3"), selection("r", form: "1"), selection("r", revision: "04"), selection("r", revision: "", form: "")] {
+            await assertRefused("request_selection", wrong)
+        }
+        try detail("r", "p", (5, 3))
+        await assertRefused("request_selection", selection("r"))
+        await assertRefused("request_selection", selection("r", revision: "5"))
+        try await ask("request_selection", selection("r", revision: "5", form: "3"))
+        XCTAssertEqual(desk.calls, ["select p/r 5/3"])
+        try deliver(#"{"rows":[{"id":"r9","project_id":"p","task_id":null}]}"#, "/v1/workspace?surface=requests")
+        await assertRefused("request_selection", selection("r9"))
+    }
+
+    func testAProjectThatLeavesDuringTheFirstSelectionLeavesNoStripAndTheOtherWorks() async throws {
+        try detail("r")
+        try detail("r2", "q")
+        desk.beforeSelect = { [surface, projects] in surface.scope(to: [projects[1]]) }
+        do { _ = try await ask("request_selection", selection("r")); XCTFail("The page got a strip for a project that is gone") } catch {}
+        await assertRefused("draft_edit", ["presentation": "shown-p-r", "field_id": "words", "seen": "0", "value": "x"])
+        desk.beforeSelect = {}
+        await assertRefused("request_selection", selection("r"))
+        let other = try await ask("request_selection", selection("r2", "q"))
+        XCTAssertEqual(other["presentation"], "shown-q-r2")
+        XCTAssertEqual(desk.scope, [PageID("q")])
+    }
+
+    func testAStripOfAProjectThatLeftTakesNothingMore() async throws {
+        try await open()
+        desk.isCareless = true
+        surface.scope(to: [projects[1]])
+        let file = ["presentation": "shown-p-r", "field_id": "upload", "files_seen": "0"]
+        await assertRefused("choose_file", file)
+        await assertRefused("remove_file", file.merging(["file": "0"]) { $1 })
+        await assertRefused("draft_edit", ["presentation": "shown-p-r", "field_id": "words", "seen": "0", "value": "x"])
+    }
+
+    func testALiveChangeOfThePageReachesTheStripToo() async throws {
+        try await open()
+        surface.changed()
+        XCTAssertEqual(desk.calls, ["reread"])
+    }
+
+    func testAnotherProjectThatLeavesDoesNotDisturbASelection() async throws {
+        try detail("r")
+        desk.beforeSelect = { [surface, projects] in surface.scope(to: [projects[0]]) }
+        let shown = try await ask("request_selection", selection("r"))
+        XCTAssertEqual(shown["presentation"], "shown-p-r")
     }
 
     func testANewerSelectionWinsAndARevokedProjectClearsTheStrip() async throws {
         try await open()
-        try deliver(#"{"rows":[{"id":"r2","project_id":"q","task_id":null}]}"#, "/v1/workspace?surface=requests")
-        let late = request("request_selection", ["project_id": "p", "request_id": "r", "revision": "4", "form_revision": "2"])
-        let next = request("request_selection", ["project_id": "q", "request_id": "r2", "revision": "1", "form_revision": "1"])
+        try detail("r2", "q", (1, 1))
+        let late = request("request_selection", selection("r")), next = request("request_selection", selection("r2", "q", revision: "1", form: "1"))
         _ = try surface.received(late)
         _ = try surface.received(next)
         do { _ = try await surface.perform(late); XCTFail("The older selection answered") } catch {}
         let shown = try await surface.perform(next)
         XCTAssertEqual(shown["presentation"], "shown-q-r2")
         surface.scope(to: [projects[0]])
-        XCTAssertEqual(desk.calls.last, "deselect")
         XCTAssertNil(desk.presentation)
-        await assertRefused("request_selection", ["project_id": "q", "request_id": "r2", "revision": "1", "form_revision": "1"])
+        await assertRefused("request_selection", selection("r2", "q", revision: "1", form: "1"))
         await assertRefused("open_project", ["project_id": "q"])
     }
 
-    func testANoteAboutThePlaceNeverHoldsWords() async throws {
+}
+
+extension NeedsYouSurfaceTests {
+    /// The app builds the note anew. Only the names of the contract and what a reply named can stand in it.
+    func testANoteAboutThePlaceIsBuiltFromKnownPartsOnly() async throws {
         try await open()
-        func keeps(_ json: String) throws -> Bool { try surface.keeps(PageValue(JSONDecoder().decode(WatchValue.self, from: Data(json.utf8)))) }
-        let anchors = #"[{"item":"request:[\"p\",\"r\"]","top":4}]"#
-        XCTAssertTrue(try keeps(#"{"segment":"requests","status":"open","project":"","request":{"project":"p","id":"r"},"isOpen":true,"anchors":\#(anchors)}"#))
-        XCTAssertTrue(try keeps(#"{"segment":"tickets","status":"all","project":"","request":null,"isOpen":false}"#))
-        for bad in [#"{"segment":"requests","text":"secret plan"}"#, #"{"request":{"project":"p","id":"foreign"}}"#, #"{"anchors":[{"item":"a","words":"x"}]}"#] {
-            XCTAssertFalse(try keeps(bad), bad)
+        try deliver(#"{"tickets_page":{"units":[{"ticket":{"project_id":"q","id":"t2"}}]}}"#, "/v1/tickets?filter=\(NeedsYouReads.ownTickets)&facets=none")
+        func kept(_ json: String) throws -> WatchValue? {
+            let text = try surface.kept(of: PageValue(JSONDecoder().decode(WatchValue.self, from: Data(json.utf8))))
+            return try text.map { try JSONDecoder().decode(WatchValue.self, from: Data($0.utf8)) }
         }
+        let rows = #"[{"item":"request:[\"p\",\"r\"]","top":4},{"item":"ticket:[\"q\",\"t2\"]","top":-12}]"#
+        let whole = #"{"segment":"tickets","status":"answered","project":"q","request":{"project":"p","id":"r"},"isOpen":true,"anchors":\#(rows)}"#
+        XCTAssertEqual(try kept(whole), try JSONDecoder().decode(WatchValue.self, from: Data(whole.utf8)), "A good note stays as it is")
+
+        let empty = #"{"segment":"requests","status":"open","project":"","request":null,"isOpen":false,"anchors":[]}"#
+        let start = try JSONDecoder().decode(WatchValue.self, from: Data(empty.utf8)), secret = "secret plan"
+        for bad in [#"{"text":"secret plan"}"#, #"{"segment":"secret plan","status":"secret plan","project":"secret plan","isOpen":"secret plan"}"#,
+                    #"{"request":"secret plan","isOpen":true}"#, #"{"request":{"project":"p","id":"foreign"},"isOpen":true}"#, #"{"request":{"project":"p"}}"#,
+                    #"{"request":{"project":["p"],"id":"r"}}"#, #"{"anchors":"secret plan"}"#, #"{"anchors":[{"item":"secret plan","top":1}]}"#,
+                    #"{"anchors":[{"item":"request:[\"p\",\"secret plan\"]","top":1},{"item":"request:[\"p\", \"r\"]","top":1}]}"#,
+                    #"{"anchors":[{"item":"request:[\"p\",\"r\"]","top":"secret plan"},{"item":"request:[\"p\",\"r\"]","top":9223372036854775807}]}"#] {
+            XCTAssertEqual(try kept(bad), start, bad)
+        }
+        let mixed = #"{"request":{"project":"p","id":"r","answer":"secret plan","text":{"deep":"secret plan"}},"isOpen":true,"search":"secret plan","anchors":[{"item":"request:[\"p\",\"r\"]","top":4,"words":"secret plan"}]}"#
+        let left = try XCTUnwrap(kept(mixed))
+        XCTAssertFalse(String(describing: left).contains(secret))
+        XCTAssertEqual(left["request"], .object(["project": .string("p"), "id": .string("r")]))
+        XCTAssertEqual(left["anchors"].array, [.object(["item": .string(#"request:["p","r"]"#), "top": .integer(4)])])
+        XCTAssertEqual(left["isOpen"], .boolean(true))
+        let many = #"{"anchors":[\#(Array(repeating: #"{"item":"request:[\"p\",\"r\"]","top":4}"#, count: 9).joined(separator: ","))]}"#
+        XCTAssertEqual(try kept(many)?["anchors"].array.count, 3)
+        for none in ["[]", "null", "\"secret plan\"", "{}"] { XCTAssertNil(try kept(none), none) }
+        surface.scope(to: [projects[1]])
+        XCTAssertEqual(try kept(whole)?["request"], .null, "The project of the request is gone")
     }
 }

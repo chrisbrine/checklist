@@ -23,6 +23,9 @@ package final class HostedView {
 
     private init(_ window: NSWindow, _ host: NSView) { (self.window, self.host) = (window, host) }
 
+    /// Reads and presses the views of a window that the test made itself, and closes itself.
+    package convenience init(of window: NSWindow) throws { self.init(window, try XCTUnwrap(window.contentView)) }
+
     /// The sheet that a press has just opened. Like its parent it never appears on the screen, but it can be pressed.
     package func openedSheet() async throws -> HostedView {
         for _ in 0..<150 {

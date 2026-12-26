@@ -27,11 +27,7 @@ final class ReconnectNetwork: @unchecked Sendable {
     }
 
     func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
-        if request.path == "/v1/events" {
-            reply.stream()
-            reply.write(ActivityFrame.ready("ready-\(streams.add(reply))"))
-            return true
-        }
+        if streams.open(request, reply) { return true }
         if request.path.hasPrefix("/checklist-managed/") { return transfer(request, reply) }
         if request.path == "/v1/commands/media_original_read" { return lease(request, reply, service) }
         let parts = request.path.split(separator: "/").map(String.init), items = Self.arguments(request)

@@ -65,6 +65,8 @@ extension WebPageTests {
         let result = try await page.callAsyncJavaScript("""
             const video = document.querySelector('.take-card video');
             const times = new Set();
+            // WebKit corrects the time of a stopped movie once more, a moment after the stop.
+            if (video.paused) await new Promise(resolve => setTimeout(resolve, 250));
             for (let i = 0; i < 8; i++) {
               await new Promise(resolve => setTimeout(resolve, 85));
               times.add(video.currentTime);

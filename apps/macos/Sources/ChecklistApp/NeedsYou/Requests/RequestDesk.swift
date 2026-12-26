@@ -139,6 +139,14 @@ package final class RequestDesk {
         }
     }
 
+    /// The page shows this version already, as after another alert about the open request. The strip then comes along without its
+    /// button "Show the new version". A version that the page does not show stays waiting.
+    package func showNewVersion(revision: Int64, form: Int64) async throws {
+        guard let replacement, replacement.record["revision"].integer == revision,
+              replacement.record["form_revision"].integer == form else { return }
+        try await accept(replacement)
+    }
+
     private func differs(_ latest: OwnerRequest) -> Bool {
         request?.fence != latest.fence || request?.record != latest.record || request?.review != latest.review
     }
