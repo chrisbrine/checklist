@@ -117,6 +117,7 @@ final class AnswerRenderTests: XCTestCase {
         print("STRIP \(path) headingY=\(y) optionHeights=\(heights) stripHeight=\(Int(surface.bounds.height))")
         if hidden { XCTAssertTrue(buttons.contains { $0.key == "open" && $0.hit }, path) }
         for option in options {
+            if path.hasSuffix("-low") { XCTAssertTrue(option.hit, path) }
             XCTAssertTrue(option.accessibilityLabel()?.contains("of \(count)") == true)
             option.gate?.focus(option.key)
             XCTAssertTrue(option.window?.firstResponder === option)

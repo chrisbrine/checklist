@@ -47,7 +47,7 @@ package struct DraftField: Sendable {
 
 struct DraftClock: Codable, Equatable, Sendable {
     var version = 0
-    private var writer: UUID?
+    private(set) var writer: UUID?
     private var boundary = 0
 
     // Only the most recent uninterrupted run by one source can be newer than seen.
@@ -65,6 +65,7 @@ struct DraftHistory: Codable, Equatable, Sendable {
     struct Alternate: Codable, Equatable, Sendable {
         var writer: UUID
         var text: String
+        var first: UUID?
     }
     var fields: [OpaqueID: DraftClock] = [:]
     var lists: [OpaqueID: DraftClock] = [:]

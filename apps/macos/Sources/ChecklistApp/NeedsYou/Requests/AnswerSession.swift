@@ -49,6 +49,7 @@ package final class AnswerSession {
     let writer = NativeDraftSource()
     var expanded = false
     var note = false
+    var showsPending = false
     var mode = AnswerMode.answer {
         didSet { if mode != oldValue { feedback = nil; reset() } }
     }
@@ -97,7 +98,8 @@ package final class AnswerSession {
     func binding(_ id: OpaqueID) -> Binding<String> {
         let seen = desk.draft.history.fields[id]?.version ?? 0
         return Binding(get: {
-            id == RequestDraft.note ? self.desk.draft.explanation : self.desk.draft.text[id] ?? ""
+            let draft = self.writer.displayed(self.desk.draft, form: self.desk.request)
+            return id == RequestDraft.note ? draft.explanation : draft.text[id] ?? ""
         }, set: { text in
             let receipt = self.desk.nativeEdit(id.rawValue, .string(text), from: self.writer.next(), seen: seen)
             if !receipt.accepted { self.say("That edit could not be kept. Check the form and text length.") }
@@ -107,6 +109,11 @@ package final class AnswerSession {
     func plan(_ response: RequestResponse, option: RequestQuestion.Option? = nil) -> AnswerPlan? {
         guard let form = desk.request, desk.meter?.pending != 16 else { return nil }
         var draft = desk.draft
+        if mode == .own && response == .answer {
+            guard let question = form.short, question.custom,
+                  draft.text[question.id.opaqueID]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return nil }
+            draft.selections[question.id.opaqueID] = nil
+        }
         if let option, let question = form.short {
             draft.chooseOption(option.id.opaqueID, for: question.id.opaqueID, multiple: false, selected: false)
         }
@@ -127,7 +134,7 @@ package final class AnswerSession {
             Task {
                 do {
                     let outcome = try await desk.send(plan, permit: permit)
-                    await self.complete(outcome, verb: plan.response)
+                    await self.complete(outcome, plan: plan)
                 } catch { await self.failed(error) }
             }
         } catch { say("The request changed. Nothing was sent.") }
@@ -137,7 +144,7 @@ package final class AnswerSession {
         do {
             let permit = try desk.reserveRetry(id, plan)
             Task {
-                do { await complete(try await desk.retryOriginal(id, plan, permit), verb: plan.response) }
+                do { await complete(try await desk.retryOriginal(id, plan, permit), plan: plan) }
                 catch { await failed(error) }
             }
         } catch { say("Check the receipt again.") }
@@ -145,23 +152,25 @@ package final class AnswerSession {
 
     func check(_ id: String, form: OwnerRequest) {
         Task {
-            do { await complete(try await desk.recover(id, for: form), verb: nil) }
+            do { await complete(try await desk.recover(id, for: form), plan: nil) }
             catch { await failed(error) }
         }
     }
 
-    private func complete(_ outcome: RequestCommitOutcome?, verb: RequestResponse?) async {
+    private func complete(_ outcome: RequestCommitOutcome?, plan: AnswerPlan?) async {
         guard let outcome else { say("It is not certain that this answer arrived."); return }
         mode = .answer
         expanded = false
-        say(verb == .partial ? "Part sent." : "Answered · " + (desk.request?.heading ?? "Request"))
+        if let plan, plan.response == .partial, let form = desk.request {
+            say("Part sent." + form.remaining(plan.draft))
+        } else { say("Answered · " + (desk.request?.heading ?? "Request")) }
         let advance = UserDefaults.standard.object(forKey: "checklist.nextAnswer") as? Bool ?? true
         didSend(outcome.leavesQueue && advance)
         if !outcome.leavesQueue { try? await desk.open() }
     }
 
     private func failed(_ error: any Error) async {
-        if (error as? ClientError) == .journalFull { say("Check an uncertain answer first."); return }
+        if (error as? ClientError) == .journalFull { say(AnswerScene.noRoom); return }
         say(answerIssue(error))
         try? await desk.open()
     }
@@ -174,24 +183,35 @@ struct AnswerScene {
     let version, generation: UUID
     let plan: AnswerPlan?
     let statement: AnswerStatement?
+    var shownLines: [String] {
+        guard let statement else { return [] }
+        let reason = statement.arguments["explanation"].string?.stripText
+        return !statement.lines.isEmpty && statement.lines.last == reason ? Array(statement.lines.dropLast()) : statement.lines
+    }
     let options: [RequestQuestion.Option]
     let look: Int?
     let reason: String?
     let note: Bool
     let text: Bool
     let state: String?
+    static let noRoom = "Check an uncertain answer first."
     let offered: Bool
     let feedback: String?
     let requester: String
 
-    init(_ session: AnswerSession, _ form: OwnerRequest) {
+    let place: String
+    let measured: CGFloat?
+
+    init(_ session: AnswerSession, _ form: OwnerRequest, project: String? = nil, measured: CGFloat? = nil) {
+        self.measured = measured
         let desk = session.desk
         let mode = session.mode
         self.mode = mode
         self.form = form
         version = desk.version
         generation = session.generation
-        requester = (form.entry.requester ?? form.record.text("requester") ?? "the requester").stripText
+        requester = form.requester
+        place = form.location(project: project, duplicate: desk.ambiguous(form))
         let guidance = form.guidance(draft: desk.draft, inspected: desk.inspected)
         let waiting = form.evidence.firstIndex { !desk.inspected.contains($0) }
         let mustLook = mode == .answer && !guidance.hasNotChecked
@@ -206,18 +226,19 @@ struct AnswerScene {
         let choice = mode == .unchecked ? question?.options.first { $0.id == "not_checked" } : nil
         let candidate = session.plan(mode.verb, option: choice)
         let full = candidate.map { !session.fits($0) } ?? false
-        state = Self.status(desk) ?? (full ? "Check an uncertain answer first." : nil)
+        state = Self.status(desk, session.feedback) ?? (full ? Self.noRoom : nil)
         let display = candidate.flatMap { try? AnswerStatement($0, for: form) }
         statement = display
         plan = display == nil ? nil : candidate
     }
 
-    private static func status(_ desk: RequestDesk) -> String? {
+    private static func status(_ desk: RequestDesk, _ feedback: String?) -> String? {
+        if desk.unavailable { return "This request is no longer available." }
         if desk.changed { return "The agent changed this request. Nothing was sent." }
         if desk.sending { return "Sending…" }
         if desk.result?.isPending == true { return "It is not certain that this answer arrived." }
         if !desk.fresh { return "Checking this request…" }
-        if desk.meter?.pending == 16 { return "Check an uncertain answer first." }
+        if desk.meter?.pending == 16 || feedback == noRoom { return noRoom }
         if desk.projection.conflict { return "Choose one of two texts first." }
         if desk.draft.history.unresolved { return "Choose which files to keep first." }
         return nil
@@ -230,7 +251,7 @@ struct AnswerScene {
     }
 
     var spoken: String {
-        let context = [form.heading, form.subtitle, form.place, requester, form.entry.blocking ? "blocks work" : nil]
+        let context = [form.heading, form.subtitle, place, requester, form.entry.blocking ? "blocks work" : nil]
         return context.compactMap { $0 }.joined(separator: ", ")
     }
 }

@@ -30,7 +30,19 @@ final class AnswerContractTests: XCTestCase {
             for key in form.fence.fields.keys { XCTAssertEqual(body.removeValue(forKey: key), form.fence[key], name) }
             XCTAssertEqual(body.removeValue(forKey: "project_id"), .string("p"))
             XCTAssertEqual(WatchValue.object(body), example["arguments"], name)
+            XCTAssertEqual(statement.effect, expectedEffect(name), name)
             XCTAssertEqual(statement.lines, example["lines"].array.compactMap(\.string), name)
+        }
+    }
+
+    private func expectedEffect(_ name: String) -> String {
+        switch name {
+        case "cancel": "The request is canceled."
+        case "snooze": "The request is snoozed."
+        case "unsnooze": "The request reopens."
+        case "not_checked", "part", "cannot_do", "cannot_do filled", "clarification", "clarification filled":
+            "The request stays open."
+        default: "The request closes."
         }
     }
 

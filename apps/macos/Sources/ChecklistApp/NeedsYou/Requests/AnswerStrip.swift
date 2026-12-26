@@ -3,23 +3,42 @@ import ChecklistTrustedControls
 import SwiftUI
 import ChecklistStyle
 
+package extension EnvironmentValues {
+    @Entry var requestProjectNames: [OpaqueID: String] = [:]
+}
+
 package struct AnswerStrip: View {
     let session: AnswerSession
     @Environment(\.checklistTextScale) private var scale
+    @Environment(\.requestProjectNames) private var names
+    @State private var measured: CGFloat?
     @State private var size = CGSize(width: 900, height: 598)
     package init(session: AnswerSession) { self.session = session }
 
+    private func unavailable(_ desk: RequestDesk) -> some View {
+        VStack(alignment: .leading) {
+            Text("This request is no longer available.")
+            if !desk.draft.isEmpty { ScrollView { Text(verbatim: desk.draft.plainText).textSelection(.enabled) } }
+            if desk.result?.isPending == true { Text("It is not certain that this answer arrived.") }
+            DraftWarnings(desk: desk)
+        }.padding()
+    }
+
     package var body: some View {
         let desk = session.desk
-        if let form = desk.request, !form.allowed.isEmpty || desk.changed {
-            let scene = AnswerScene(session, form)
+        if desk.unavailable {
+            unavailable(desk)
+        } else if let form = desk.request, !form.allowed.isEmpty || desk.changed {
+            let scene = AnswerScene(session, form, project: names[desk.target.project], measured: measured)
             let layout = AnswerLayout(scene, size: size, scale: min(1.8, max(1, scale)),
                                       open: session.expanded, draft: desk.draft)
-            AnswerBar(session: session, scene: scene, layout: layout)
-                .background(StripBounds(size: $size))
-                .sheet(item: Binding(get: { desk.viewing }, set: { desk.viewing = $0 })) {
-                    InspectionViewer(visit: $0, desk: desk)
+            VStack(spacing: 0) {
+                if let visit = desk.viewing, !session.expanded {
+                    InspectionViewer(visit: visit, desk: desk, gate: session.gate).id(visit.id)
                 }
+                AnswerBar(session: session, scene: scene, layout: layout, measured: $measured)
+                    .background(StripBounds(size: $size))
+            }
         }
     }
 }
@@ -28,7 +47,12 @@ private struct AnswerBar: View {
     let session: AnswerSession
     let scene: AnswerScene
     let layout: AnswerLayout
-    @State private var verify = false
+    @Binding var measured: CGFloat?
+    @Environment(\.colorScheme) private var scheme
+    @State private var showActions = false
+    @State private var bottom = CGFloat.infinity
+    private var atEnd: Bool { bottom <= layout.viewport + 1 }
+    private var detail: Color { Color(nsColor: StripInk(dark: scheme == .dark).detail) }
     @State private var scrolled = false
     @FocusState private var field: OpaqueID?
     @AppStorage("checklist.answerKeys") private var keys = true
@@ -54,6 +78,9 @@ private struct AnswerBar: View {
         .background(StripSurface(gate: gate))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Answer to \(scene.spoken)")
+        .sheet(isPresented: Binding(get: { session.showsPending }, set: { session.showsPending = $0; session.feedback = nil })) {
+            UncertainAnswers(desk: desk)
+        }
         .onAppear { configure() }
         .onChange(of: signature) { configure() }
         .onDisappear { gate.current = { false }; gate.handleKey = { _ in false }; desk.permission?.revoke() }
@@ -61,20 +88,24 @@ private struct AnswerBar: View {
 
     private var scrolling: some View {
         ScrollView {
-            content.frame(maxWidth: .infinity, alignment: .leading)
-                .background(GeometryReader { box in
-                    Color.clear.onChange(of: box.frame(in: .named("strip")).minY) { _, value in
-                        gate.reset()
-                        scrolled = value < -8
-                    }
-                })
+            VStack(alignment: .leading, spacing: 6) {
+                content.fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { measured = $0 }
+                if scene.state == nil && !layout.opener && scene.look == nil { actions.options.id("options") }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("strip")) } action: { box in
+                gate.reset()
+                scrolled = box.minY < -8
+                bottom = box.maxY
+            }
         }.coordinateSpace(name: "strip")
     }
 
     private var signature: String {
         [scene.version.uuidString, scene.generation.uuidString, String(describing: layout),
          scene.state ?? "", scene.mode.button, scene.note.description, session.feedback ?? "",
-         desk.state.rawValue, keys.description].joined(separator: "|")
+         desk.state.rawValue, keys.description, scene.spoken, atEnd.description].joined(separator: "|")
     }
 
     private func configure() {
@@ -97,15 +128,18 @@ private struct AnswerBar: View {
             gate.focus(scene.destination(opener: layout.opener))
             return true
         }
-        if closes(event, flags) {
-            guard session.expanded || scene.mode != .answer else { return false }
-            session.back()
-            return true
-        }
+        if closes(event, flags) { return dismissTopView() }
         guard flags.isEmpty, let focused = gate.focusedKey else { return false }
         if event.keyCode == 48 && focused == "title" { gate.focus(actions.first); return true }
         guard keys, !event.isARepeat else { return false }
         return shortcut(event, focused)
+    }
+
+    private func dismissTopView() -> Bool {
+        if desk.viewing != nil { desk.closeViewer(gate); return true }
+        guard session.expanded || scene.mode != .answer else { return false }
+        session.back()
+        return true
     }
 
     private func shortcut(_ event: NSEvent, _ focused: String) -> Bool {
@@ -127,36 +161,45 @@ private struct AnswerBar: View {
 
     private var place: some View {
         HStack {
-            HostButton(gate: gate, key: "title", title: scrolled ? form.heading : form.place, help: scene.spoken)
+            HostButton(gate: gate, key: "title", title: scrolled ? form.heading : scene.place, help: scene.spoken)
                 .label(scene.spoken + ". " + actions.hint, scale: scale)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if scrolled { Text(verbatim: form.place).lineLimit(1).truncationMode(.middle) }
-            if desk.state == .saved && !desk.draft.isEmpty { Text("Saved").foregroundStyle(.secondary) }
+            if scrolled { Text(verbatim: scene.place).lineLimit(1).truncationMode(.middle) }
+            if desk.state == .saved && !desk.draft.isEmpty { Text("Saved").foregroundStyle(detail) }
             menu
         }.frame(height: layout.footer)
     }
 
     private var menu: some View {
-        Menu {
-            if form.allowed.contains(.partial) { Button("Send part…") { actions.begin(.part) } }
-            if form.allowed.contains(.cannotDo) { Button("Cannot do…") { actions.begin(.cannot) } }
-            if form.allowed.contains(.cancel) { Button("Cancel request…") { actions.begin(.cancel) } }
-            Button("Open project") { session.openProject() }
+        HostButton(gate: gate, key: "more", title: "⋯") { showActions = true }
+            .label("More actions", scale: scale)
+            .popover(isPresented: $showActions) { actionMenu }
+    }
+
+    private func menuEntry(_ name: String, _ action: @escaping () -> Void) -> some View {
+        Button(name) { showActions = false; action() }
+    }
+
+    private var actionMenu: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if form.allowed.contains(.partial) { menuEntry("Send part…") { actions.begin(.part) } }
+            if form.allowed.contains(.cannotDo) { menuEntry("Cannot do…") { actions.begin(.cannot) } }
+            if form.allowed.contains(.cancel) { menuEntry("Cancel request…") { actions.begin(.cancel) } }
+            menuEntry("Open project") { session.openProject() }
             Toggle("Go on to the next request", isOn: $next)
             Toggle("Single-key shortcuts", isOn: $keys)
-            Button("Verification info") { verify = true }
-        } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("More actions") }
-        .menuStyle(.borderlessButton).fixedSize()
-        .popover(isPresented: $verify) {
-            ScrollView { Text(verbatim: form.verification(desk.draft)).textSelection(.enabled).padding() }
-                .frame(width: 480, height: 320)
+            DisclosureGroup("Verification info") {
+                ScrollView { Text(verbatim: form.verification(desk.draft)).textSelection(.enabled) }
+                    .frame(width: 460, height: 280)
+            }
         }
+        .buttonStyle(.plain).padding()
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: form.heading).fontWeight(.semibold).textSelection(.enabled)
-            if let subtitle = form.subtitle { Text(verbatim: subtitle).foregroundStyle(.secondary) }
+            if let subtitle = form.subtitle { Text(verbatim: subtitle).foregroundStyle(detail) }
             if let message = scene.state ?? session.feedback { Text(verbatim: message).fontWeight(.medium) }
             DraftWarnings(desk: desk)
             if let retry = desk.retry, let info = try? AnswerStatement(retry, for: form) {
@@ -166,7 +209,6 @@ private struct AnswerBar: View {
                 actions.commands
                 fields
                 statement
-                if !layout.opener && scene.look == nil { actions.options.id("options") }
             }
         }
     }
@@ -187,17 +229,17 @@ private struct AnswerBar: View {
 
     private func editor(_ label: String, _ id: OpaqueID) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: label).foregroundStyle(.secondary)
-            TextField(label, text: session.binding(id), axis: .vertical)
+            Text(verbatim: label).foregroundStyle(detail)
+            TextField("", text: session.binding(id), axis: .vertical)
                 .textFieldStyle(.roundedBorder).focused($field, equals: id)
                 .accessibilityLabel(label).accessibilityHint(desk.state == .saved ? "Saved" : "")
         }
     }
 
     @ViewBuilder private var statement: some View {
-        if let statement = scene.statement, !statement.lines.isEmpty {
+        if let statement = scene.statement, !scene.shownLines.isEmpty {
             Text(scene.mode.verb == .answer ? "You send" : "Also sent").fontWeight(.semibold)
-            ForEach(Array(statement.lines.enumerated()), id: \.offset) { _, line in Text(verbatim: line).textSelection(.enabled) }
+            ForEach(Array(scene.shownLines.enumerated()), id: \.offset) { _, line in Text(verbatim: line).textSelection(.enabled) }
             Text(verbatim: statement.effect).fontWeight(.medium)
         }
     }
@@ -210,10 +252,10 @@ private struct AnswerBar: View {
 
     @ViewBuilder private var alternatives: some View {
         if session.expanded || scene.mode != .answer {
-            Button("Back") { session.back() }
+            actions.button("Back") { session.back() }
         } else if scene.state == nil {
-            if !scene.note && form.allowed.contains(.answer) { Button("Add a note") { showNote() } }
-            if form.allowed.contains(.clarification) { Button("Ask a question…") { actions.begin(.ask) } }
+            if !scene.note && form.allowed.contains(.answer) { actions.button("Add a note") { showNote() } }
+            if form.allowed.contains(.clarification) { actions.button("Ask a question…") { actions.begin(.ask) } }
             actions.snooze
         }
     }
@@ -221,9 +263,9 @@ private struct AnswerBar: View {
     private func footer(_ proxy: ScrollViewProxy) -> some View {
         HStack(spacing: 8) {
             actions.primary
-            if let more = layout.more { Text(verbatim: more).foregroundStyle(.secondary).lineLimit(1) }
-            if session.expanded && layout.scroll && !scene.options.isEmpty {
-                Button("Go to the options") { gate.reset(); proxy.scrollTo("options", anchor: .top) }
+            if let more = layout.more, !atEnd { Text(verbatim: more).foregroundStyle(detail).lineLimit(1) }
+            if session.expanded && layout.scroll && !scene.options.isEmpty && !atEnd {
+                actions.button("Go to the options") { gate.reset(); proxy.scrollTo("options", anchor: .top) }
             }
             Spacer(minLength: 0)
             alternatives

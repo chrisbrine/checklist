@@ -48,6 +48,7 @@ package final class RequestDesk {
     var inspected = Set<EvidenceTarget>()
     var viewing: EvidenceVisit?
     var earlierPanels: [UUID: (FileNote, URL)] = [:]
+    private(set) var unavailable = false
     private(set) var fresh = false
     @ObservationIgnored private var installID = UUID()
     var retry: AnswerPlan?
@@ -67,7 +68,7 @@ package final class RequestDesk {
     }
 
     package var projection: DraftProjection {
-        guard let request else { return DraftProjection(fields: [:], state: state) }
+        guard let request, !unavailable else { return DraftProjection(fields: [:], state: state) }
         let ids = request.questions.map(\.id.opaqueID) + request.fileQuestions.map(\.id.opaqueID) + [RequestDraft.note]
         var fields: [OpaqueID: DraftField] = [:]
         for id in ids { fields[id] = draft.field(id, state: state) }
@@ -83,14 +84,29 @@ package final class RequestDesk {
         let id = UUID()
         readID = id
         let scope = try await client.currentScope()
-        let latest = try await target.read(client)
+        let latest: OwnerRequest
+        do { latest = try await target.read(client) }
+        catch {
+            if id == readID { readFailed(error) }
+            throw error
+        }
         guard id == readID else { throw CancellationError() }
         try await install(latest, for: scope)
+    }
+
+    func readFailed(_ error: any Error) {
+        if (error as? ClientError)?.isUnavailableProjection == true {
+            invalidate()
+            unavailable = true
+            replacement = nil
+        } else if WatchIssue(error) == .denied || (error as? ClientError) == .revoked { revoke() }
+        else { invalidate() }
     }
 
     func install(_ latest: OwnerRequest, for scope: InstallationScope) async throws {
         guard installation == nil || installation == scope else { revoke(); throw ClientError.revoked }
         if let request, latest.draftScope != request.draftScope {
+            unavailable = false
             replacement = latest
             invalidate()
             return
@@ -108,9 +124,19 @@ package final class RequestDesk {
         }
         if differs(latest) { invalidate() }
         request = latest
+        unavailable = false
         replacement = nil
         fresh = true
         if first { try await restoreCommands(latest) }
+    }
+
+    func ambiguous(_ form: OwnerRequest) -> Bool {
+        Self.places.values.contains { place in
+            guard let other = place.desk, other !== self, other.client === client,
+                  let previous = other.request else { return false }
+            return previous.title == form.title && previous.heading == form.heading &&
+                previous.place == form.place && previous.requester == form.requester
+        }
     }
 
     private func differs(_ latest: OwnerRequest) -> Bool {
@@ -156,6 +182,7 @@ package final class RequestDesk {
         invalidate()
         readID = UUID()
         request = nil
+        unavailable = false
         earlierPanels = [:]
         attempts = [:]
         panels = [:]

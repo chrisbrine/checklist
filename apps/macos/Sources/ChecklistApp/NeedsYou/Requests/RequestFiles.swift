@@ -3,7 +3,7 @@ import Foundation
 
 extension RequestDesk {
     private func note(_ id: OpaqueID, _ source: DraftSource, _ seen: Int) throws -> FileNote {
-        guard let request, !changed, consume(source), request.fileQuestions.contains(where: { $0.id.opaqueID == id }),
+        guard let request, !unavailable, !changed, consume(source), request.fileQuestions.contains(where: { $0.id.opaqueID == id }),
               draft.history.lists[id, default: DraftClock()].permits(source, seen) else { throw WatchIssue.changed }
         return FileNote(source: source, scope: request.draftScope, field: id, seen: seen, id: UUID())
     }
@@ -70,7 +70,7 @@ extension RequestDesk {
     }
 
     private func placement(_ note: FileNote, _ question: RequestFileQuestion) -> FilePlace {
-        guard request?.draftScope == note.scope, !changed else { return .earlierForm }
+        guard request?.draftScope == note.scope, !unavailable, !changed else { return .earlierForm }
         return draft.place(note, question)
     }
 

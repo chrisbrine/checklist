@@ -207,7 +207,9 @@ public struct OwnerInboxView: View {
         } content: {
             switch entry.id.kind {
             case .request, .review:
-                OwnerRequestView(entry: entry, client: client) { handleRequestSend(entry: entry, leftQueue: $0) }
+                OwnerRequestView(entry: entry, client: client,
+                                 openProject: { _ = entry.id.project.map(openProject) },
+                                 move: { move(from: entry, by: $0) }) { handleRequestSend(entry: entry, leftQueue: $0) }
             case .approval:
                 OwnerApprovalView(entry: entry, client: client, didSend: model.invalidate)
             case .media:
@@ -241,6 +243,13 @@ public struct OwnerInboxView: View {
             return entry.id.project.opaqueID.map { visibleProjects?.contains($0) == true } == true
         }
         return true
+    }
+
+    private func move(from entry: InboxEntry, by step: Int) {
+        let rows = model.entries.filter { allows($0) && [.request, .review].contains($0.id.kind) }
+        guard let index = rows.firstIndex(where: { $0.id == entry.id }), rows.indices.contains(index + step) else { return }
+        linked = nil
+        selected = rows[index + step]
     }
 
     private func selectStatus(_ status: InboxStatus) {

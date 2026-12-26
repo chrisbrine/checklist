@@ -40,7 +40,7 @@ struct OwnerRequestForm<Evidence: View, Attachments: View>: View {
                 Text(instructions).checklistFont(.body).lineSpacing(Spacing.tight)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
-            OwnerCheckInstructions(command: spec["command"])
+            OwnerCheckInstructions(command: spec["command"].visibleCommand)
             exactTarget
         }
     }
@@ -73,12 +73,13 @@ struct OwnerRequestForm<Evidence: View, Attachments: View>: View {
             ForEach(request.questions, id: \.id.opaqueID) { question in
                 OwnerQuestionView(question: question, draft: $draft, command: command(for: question),
                                   missingRequired: missingQuestionIDs.contains(question.id.opaqueID))
+                    .id(question.id.opaqueID)
             }
             attachments()
             OwnerDetailSection(title: "Explanation or evidence notes") {
                 if needsExplanation { OwnerRequiredLabel("Required: explain why this item was marked Not checked.") }
                 TextField("Add an explanation…", text: $draft.explanation, axis: .vertical)
-                    .accessibilityLabel("Explanation or evidence notes").textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Explanation or evidence notes").textFieldStyle(.roundedBorder).id(RequestDraft.note)
                 if draft.selections.values.joined().contains("not_checked".opaqueID) {
                     Text("Give a reason. The required check stays open.")
                         .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
@@ -103,7 +104,7 @@ private struct OwnerQuestionView: View {
     var body: some View {
         OwnerDetailSection(title: question.prompt + (question.required ? " *" : "")) {
             if missingRequired { OwnerRequiredLabel("Required — answer this question to enable Send answer.") }
-            OwnerCheckInstructions(command: command)
+            OwnerCheckInstructions(command: command.visibleCommand)
             if question.type != "text" { ForEach(question.options, id: \.id.opaqueID, content: optionButton) }
             if question.type == "text" || question.custom {
                 TextField(question.type == "text" ? "Your answer…" : "Or give a custom answer…",

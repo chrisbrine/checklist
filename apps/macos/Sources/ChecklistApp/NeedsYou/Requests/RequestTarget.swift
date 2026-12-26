@@ -28,7 +28,7 @@ package struct RequestTarget: Codable, Hashable, Sendable {
     func entry(_ row: WatchValue) throws -> InboxEntry {
         var fields = row.fields
         fields["kind"] = .string("request")
-        fields["project_name"] = .string(row.text("project_name") ?? project.rawValue)
+        fields["project_name"] = .string(row.text("project_name") ?? "Project")
         fields["title"] = .string(row.text("title") ?? "Request")
         let closed = ["answered", "canceled", "cancelled"].contains(row["state"].string ?? "")
         fields["status"] = .string(closed ? "answered" : (row["owner_snoozed"].bool == true ? "snoozed" : "open"))

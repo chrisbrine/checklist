@@ -9,6 +9,8 @@ struct OwnerRequestView: View {
     let entry: InboxEntry
     let client: ChecklistClient
     let didSend: (Bool) -> Void
+    let openProject: () -> Void
+    let move: (Int) -> Void
 
     @State private var request: OwnerRequest?
     @State private var changed: OwnerRequest?
@@ -18,7 +20,9 @@ struct OwnerRequestView: View {
     private var draft: RequestDraft { desk.draft }
     private var inspected: Set<EvidenceTarget> { desk.inspected }
 
-    init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping (Bool) -> Void) {
+    init(entry: InboxEntry, client: ChecklistClient, openProject: @escaping () -> Void = {},
+         move: @escaping (Int) -> Void = { _ in }, didSend: @escaping (Bool) -> Void) {
+        (self.openProject, self.move) = (openProject, move)
         (self.entry, self.client, self.didSend) = (entry, client, didSend)
         let desk = RequestDesk.of(client, RequestTarget(entry))
         _desk = State(initialValue: desk)
@@ -26,37 +30,49 @@ struct OwnerRequestView: View {
     }
 
     private var binding: Binding<RequestDraft> {
-        let snapshot = draft
-        return Binding(get: { draft }, set: { source.update($0, from: snapshot, on: desk) })
+        let snapshot = source.displayed(draft, form: request)
+        return Binding(get: { source.displayed(draft, form: request) }, set: { source.update($0, from: snapshot, on: desk) })
     }
     @State private var issue: String?
     @State private var stayOpenNotice: String?
     @State private var unavailable = false
     @State private var busy = false
     @State private var receipt: OwnerResult?
-    @State private var retiredDraft: DraftScope?
     @State private var showImporter = false
     @State private var panel: FileNote?
+    @State private var comparing: Int?
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.group) { stateFeedback; requestContent }
-                    .ownerDetailWidth()
+            ScrollViewReader { proxy in
+                details.onAppear { connect(proxy) }
             }
             Divider()
             AnswerStrip(session: session)
         }
         .task {
             session.didSend = handleAnswer
+            session.openProject = openProject
+            session.move = move
             await refresh()
         }
         .onChange(of: desk.request?.draftScope) { _, _ in
+            comparing = nil
             request = desk.request
             changed = desk.replacement
         }
         .onDisappear { desk.permission?.revoke() }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], onCompletion: importFile)
+    }
+
+    private func connect(_ proxy: ScrollViewProxy) {
+        session.showField = { proxy.scrollTo($0.opaqueID, anchor: .center) }
+    }
+
+    private var details: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.group) { stateFeedback; requestContent }.ownerDetailWidth()
+        }
     }
 
     private func handleAnswer(_ leaves: Bool) {
@@ -67,7 +83,7 @@ struct OwnerRequestView: View {
 
     private var canRespond: Bool {
         if case .pending = receipt { return false }
-        return !busy && changed == nil && !desk.changed && !desk.sending && !draft.history.unresolved
+        return !busy && changed == nil && !desk.changed && !desk.sending
     }
 
     @ViewBuilder private var stateFeedback: some View {
@@ -83,8 +99,7 @@ struct OwnerRequestView: View {
 
     @ViewBuilder private var requestContent: some View {
         if let request { form(request) }
-        else if unavailable { Text("No request available").foregroundStyle(.secondary) }
-        else if issue == nil { ProgressView("Opening request…") }
+        else if !unavailable && issue == nil { ProgressView("Opening request…") }
         Button("Check for changes") { Task { await refresh() } }.disabled(busy)
     }
 
@@ -96,16 +111,31 @@ struct OwnerRequestView: View {
         ) {
             let targets = request.evidence + request.previousEvidence
             ForEach(Array(targets.enumerated()), id: \.offset) { index, target in
-                Button((inspected.contains(target) ? "Looked at · " : "Look at ") + target.name.stripText) {
-                    desk.look(at: [index])
-                }
+                inspection(target, index: index, compare: targets.count > 1)
             }
             ForEach(Array(request.unretainedEvidence.enumerated()), id: \.offset) { _, row in OwnerUnretainedFileRow(record: row) }
         } attachments: {
             ForEach(request.fileQuestions, id: \.id.opaqueID) { question in
                 fileFields(question, for: request, missing: guidance.missingFileIDs.contains(question.id.opaqueID))
+                    .id(question.id.opaqueID)
             }
         }
+    }
+
+    private func inspection(_ target: EvidenceTarget, index: Int, compare: Bool) -> some View {
+        HStack {
+            Button((inspected.contains(target) ? "Looked at · " : "Look at ") + target.name.stripText) {
+                desk.look(at: [index])
+            }
+            if compare { Button(comparing == index ? "Cancel comparison" : "Compare") { self.compare(index) } }
+        }
+    }
+
+    private func compare(_ index: Int) {
+        if let first = comparing {
+            comparing = nil
+            if first != index { desk.look(at: [first, index]) }
+        } else { comparing = index }
     }
 
     private func importFile(_ result: Result<URL, any Error>) {
@@ -164,7 +194,7 @@ struct OwnerRequestView: View {
             try await desk.install(latest, for: client.currentScope())
             try Task.checkCancellation()
             if let request, request.draftScope != latest.draftScope {
-                if retiredDraft != request.draftScope { try await desk.flush() }
+                if desk.state == .held { try? await desk.flush() }
                 changed = latest
             } else {
                 if request == nil, let prior = desk.result {
@@ -175,7 +205,7 @@ struct OwnerRequestView: View {
                 if receipt == nil, let link = try await client.featureCommand(for: latest.draftScope) {
                     let outcome = try await desk.recover(link.id, for: latest)
                     receipt = desk.result
-                    if outcome?.leavesQueue == true { retiredDraft = latest.draftScope; didSend(true) }
+                    if outcome?.leavesQueue == true { didSend(true) }
                 }
             }
             unavailable = false; issue = nil
@@ -185,7 +215,8 @@ struct OwnerRequestView: View {
 
     private func presentReadFailure(_ error: any Error) {
         unavailable = (error as? ClientError)?.isUnavailableProjection == true
-        if unavailable || WatchIssue(error) == .denied { request = nil; changed = nil; receipt = nil; desk.revoke() }
+        desk.readFailed(error)
+        if unavailable || desk.request == nil { request = nil; changed = nil; receipt = nil }
         issue = unavailable ? nil : answerIssue(error)
     }
 
@@ -193,7 +224,7 @@ struct OwnerRequestView: View {
         do {
             try await desk.accept(current)
             request = current; changed = nil; issue = nil; receipt = nil
-        } catch { issue = answerIssue(error) }
+        } catch { issue = desk.problem ?? answerIssue(error) }
     }
 
     private func recover(_ id: String) async {
@@ -207,7 +238,6 @@ struct OwnerRequestView: View {
     private func apply(_ outcome: RequestCommitOutcome?, response: RequestResponse?, request: OwnerRequest) async {
         receipt = desk.result
         guard let outcome else { return }
-        if outcome.resolved { retiredDraft = request.draftScope }
         if outcome.leavesQueue { stayOpenNotice = nil; didSend(true); return }
         didSend(false)
         await refresh()

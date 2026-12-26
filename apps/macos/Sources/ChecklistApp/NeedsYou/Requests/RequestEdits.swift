@@ -21,7 +21,7 @@ extension RequestDesk {
             EditReceipt(version: draft.history.fields[id]?.version ?? 0, state: state,
                         conflict: draft.history.alternatives[id] != nil, accepted: accepted)
         }
-        guard let request, !changed, !request.allowed.isEmpty, consume(source) else { return receipt(false) }
+        guard let request, !unavailable, !changed, !request.allowed.isEmpty, consume(source) else { return receipt(false) }
         let clock = draft.history.fields[id] ?? DraftClock()
         guard (0...clock.version).contains(seen) else { return receipt(false) }
         let question = request.questions.first { $0.id.opaqueID == id }
@@ -58,18 +58,19 @@ extension RequestDesk {
                      from source: DraftSource, current: Bool) -> Bool {
         if let existing = draft.history.alternatives[id], existing.writer == source.view {
             draft.history.alternatives[id]?.text = text
-        } else if current {
+        } else if (current && draft.history.alternatives[id] == nil) || draft.history.alternatives[id]?.first == source.view {
             draft.write(text, to: id, as: question)
         } else {
             guard draft.history.alternatives[id] == nil else { return false }
-            draft.history.alternatives[id] = .init(writer: source.view, text: text)
+            let first = draft.history.fields[id]?.writer
+            draft.history.alternatives[id] = .init(writer: source.view, text: text, first: first)
         }
         return true
     }
 
     package func resolve(_ field: String, seen: Int, useSecond: Bool) {
         let id = field.opaqueID
-        guard let request, draft.history.fields[id]?.version == seen,
+        guard let request, !unavailable, !changed, draft.history.fields[id]?.version == seen,
               let other = draft.history.alternatives.removeValue(forKey: id) else { return }
         if useSecond { draft.write(other.text, to: id, as: request.questions.first { $0.id.opaqueID == id }) }
         draft.history.fields[id, default: DraftClock()].tick(.init(view: UUID(), sequence: 0))
@@ -79,11 +80,19 @@ extension RequestDesk {
 
 @MainActor
 final class NativeDraftSource {
-    private let id = UUID()
+    let id = UUID()
     private var sequence = 0
     func next() -> DraftSource {
         sequence += 1
         return .init(view: id, sequence: sequence)
+    }
+
+    func displayed(_ draft: RequestDraft, form: OwnerRequest?) -> RequestDraft {
+        var result = draft
+        for (key, second) in draft.history.alternatives where second.writer == id {
+            result.write(second.text, to: key, as: form?.questions.first { $0.id.opaqueID == key })
+        }
+        return result
     }
 
     func update(_ value: RequestDraft, from displayed: RequestDraft, on desk: RequestDesk) {

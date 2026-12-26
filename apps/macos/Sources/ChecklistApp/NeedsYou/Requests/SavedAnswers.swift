@@ -75,7 +75,7 @@ struct SavedAnswer: Identifiable, Sendable {
     let draft: RequestDraft
     var date: Date { draft.history.edited ?? .distantPast }
     var title: String {
-        let place = draft.history.project ?? id.projectID ?? "Earlier request"
+        let place = draft.history.project.flatMap { UUID(uuidString: $0) == nil && $0 != id.projectID ? $0 : nil } ?? "Earlier request"
         return [place, draft.history.name].filter { !$0.isEmpty }.joined(separator: " · ").stripText
     }
 }
@@ -125,5 +125,60 @@ struct SavedAnswers: View {
             catch { message = "Check the draft and any uncertain answer before removing it." }
             items = await desk.savedAnswers()
         }
+    }
+}
+
+struct UncertainAnswers: View {
+    let desk: RequestDesk
+    @State private var commands: [String] = []
+    @State private var names: [String: String] = [:]
+    @State private var checking = false
+    @State private var message = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack {
+            Text("Uncertain answers and actions").font(.headline)
+            List(Array(commands.enumerated()), id: \.element) { index, id in
+                item(index, id)
+            }
+            Text(verbatim: message)
+            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+        .frame(width: 440, height: 320).padding().task { await refresh() }
+    }
+
+    private func item(_ index: Int, _ id: String) -> some View {
+        HStack {
+            Text("\(index + 1). \(names[id] ?? "Action")")
+            Spacer()
+            Button("Check receipt") { Task { await check(id) } }.disabled(checking)
+        }
+    }
+
+    private func refresh() async {
+        do {
+            commands = try await desk.client.pendingCommandIDs()
+            for id in commands {
+                guard let feature = try? await desk.client.pendingFeature(for: id) else { continue }
+                names[id] = switch feature.method {
+                case "human_request_answer": "Answer"
+                case "human_request_snooze": "Change snooze"
+                case "human_request_cancel": "Cancel request"
+                default: "Other action"
+                }
+            }
+        } catch { message = answerIssue(error) }
+    }
+
+    private func check(_ id: String) async {
+        checking = true
+        defer { checking = false }
+        do {
+            let found = try await OwnerResult.reconcilePendingCommand(id, using: desk.client)
+            message = found ? "Receipt found." : "No receipt yet."
+            await refresh()
+            desk.version = UUID()
+        } catch { message = answerIssue(error) }
     }
 }

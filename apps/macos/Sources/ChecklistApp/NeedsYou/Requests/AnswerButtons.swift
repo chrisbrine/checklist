@@ -15,6 +15,7 @@ struct AnswerButtons {
 
     var first: String {
         if session.offered != nil { return "offer" }
+        if scene.state == AnswerScene.noRoom { return "Show them" }
         if scene.state != nil { return "status" }
         if scene.look != nil { return "look" }
         if layout.opener { return "open" }
@@ -28,6 +29,10 @@ struct AnswerButtons {
         if !scene.options.isEmpty { return "\(scene.options.count) options. None is chosen for you." }
         if scene.mode == .cancel { return "Cancel is open. Press Tab to reach it." }
         return scene.reason ?? scene.mode.button
+    }
+
+    func button(_ title: String, action: @escaping () -> Void) -> some View {
+        HostButton(gate: gate, key: title, title: title, activate: action).label(title, scale: scale)
     }
 
     func begin(_ mode: AnswerMode) {
@@ -47,7 +52,7 @@ struct AnswerButtons {
             HostButton(gate: gate, key: "look", title: "Look at the file", style: (true, true)) { desk.look(at: [index]) }
                 .label(hint, scale: scale)
             if form.short?.options.contains(where: { $0.id == "not_checked" }) == true {
-                Button("Not checked") { begin(.unchecked) }
+                button("Not checked") { begin(.unchecked) }
             }
         } else if layout.opener {
             HostButton(gate: gate, key: "open", title: opener, style: (true, true)) {
@@ -58,12 +63,14 @@ struct AnswerButtons {
         } else if scene.options.isEmpty && form.allowed.contains(scene.mode.verb) {
             send
         } else if form.short?.custom == true {
-            Button("Other answer…") { begin(.own) }
+            button("Other answer…") { begin(.own) }
         }
     }
 
     @ViewBuilder private var status: some View {
-        if let newer = desk.replacement {
+        if scene.state == AnswerScene.noRoom {
+            button("Show them") { session.showsPending = true }
+        } else if let newer = desk.replacement {
             HostButton(gate: gate, key: "status", title: "Show the new version", style: (true, true)) {
                 accept(newer)
             }
@@ -78,7 +85,7 @@ struct AnswerButtons {
     private func accept(_ newer: OwnerRequest) {
         Task {
             do { try await desk.accept(newer); begin(.answer) }
-            catch { session.say(answerIssue(error)) }
+            catch { session.say(desk.problem ?? answerIssue(error)) }
         }
     }
 
@@ -133,7 +140,8 @@ struct AnswerButtons {
 
     func goToMissing() {
         let guidance = form.guidance(draft: desk.draft, inspected: desk.inspected)
-        if let id = guidance.missingQuestionIDs.first ?? guidance.missingFileIDs.first {
+        if guidance.needsNotCheckedReason { session.showField(RequestDraft.note.rawValue) }
+        else if let id = guidance.missingQuestionIDs.first ?? guidance.missingFileIDs.first {
             session.showField(id.rawValue)
         }
     }
@@ -160,7 +168,7 @@ struct AnswerButtons {
     private func copy(_ title: String, _ key: String, _ value: String) -> some View {
         HostButton(gate: gate, key: key, title: title) {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(value, forType: .string)
+            NSPasteboard.general.setString(value.stripText, forType: .string)
         }.label(title + " " + value.stripText, scale: scale)
     }
 }

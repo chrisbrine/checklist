@@ -12,6 +12,16 @@ extension String {
     var quotedOption: String { "“" + stripText + "”" }
 }
 
+extension WatchValue {
+    var visibleCommand: WatchValue {
+        var clean = fields
+        for key in ["text", "working_directory"] {
+            if let value = self[key].string { clean[key] = .string(value.stripText) }
+        }
+        return .object(clean)
+    }
+}
+
 extension OwnerRequest {
     var short: RequestQuestion? {
         guard questions.count == 1, fileQuestions.isEmpty, let first = questions.first else { return nil }
@@ -28,15 +38,41 @@ extension OwnerRequest {
         return words(heading) == words(title) ? nil : title.stripText
     }
 
-    var place: String {
-        let ticket = entry.ticketKey ?? entry.requester ?? record.text("requester_display", "requester") ?? "Request"
-        let date = record.text("created_at") ?? ""
-        return [entry.projectName, ticket, date].filter { !$0.isEmpty }.joined(separator: " · ").stripText
+    var requester: String {
+        guard let name = entry.requester ?? record.text("requester_display"),
+              UUID(uuidString: name) == nil, name != record.text("requester") else { return "Agent" }
+        return name.stripText
+    }
+
+    var created: Date? {
+        guard let raw = record.text("created_at") else { return nil }
+        return (try? Date(raw, strategy: .iso8601.time(includingFractionalSeconds: true)))
+            ?? (try? Date(raw, strategy: .iso8601))
+    }
+
+    var place: String { location(project: nil) }
+
+    func location(project: String?, duplicate: Bool = false) -> String {
+        let name = project ?? entry.projectName
+        let safe = name == entry.id.project || UUID(uuidString: name) != nil ? "Project" : name
+        var pieces = [safe, entry.ticketKey ?? requester]
+        if let created {
+            if entry.ticketKey == nil { pieces.append(created.formatted(.relative(presentation: .numeric))) }
+            if duplicate { pieces.append(created.formatted(date: .abbreviated, time: .standard)) }
+        }
+        return pieces.joined(separator: " · ").stripText
+    }
+
+    func remaining(_ draft: RequestDraft) -> String {
+        let guidance = guidance(draft: draft, inspected: [])
+        let items = guidance.missingQuestions + guidance.missingFiles
+        return items.isEmpty ? " The request stays open." : " Still to answer: " + items.map(\.quotedOption).joined(separator: ", ")
     }
 
     var commands: [WatchValue] {
         let spec = record["spec"] == .null ? record : record["spec"]
-        return ([spec["command"]] + spec["questions"].array.map { $0["command"] }).filter { $0["text"].string != nil }
+        let commands = [spec["command"]] + spec["questions"].array.map { $0["command"] }
+        return commands.filter { $0["text"].string != nil }.map(\.visibleCommand)
     }
 
     func verification(_ draft: RequestDraft) -> String {
@@ -62,7 +98,7 @@ struct AnswerStatement {
     init(_ plan: AnswerPlan, for form: OwnerRequest) throws {
         let args = try JSONDecoder().decode(WatchValue.self, from: plan.action.intent.arguments)
         arguments = args
-        effect = Self.effect(args)
+        effect = Self.effect(args, plan.response)
         let answers = try args["answers"].array.map { try Self.answer($0, form) }
         let files = try Self.files(args["files"].array, form, plan.draft.files)
         let extra = args["response"].string != "answered" && (!answers.isEmpty || !files.isEmpty)
@@ -74,11 +110,12 @@ struct AnswerStatement {
             .joined(separator: "\n")
     }
 
-    private static func effect(_ args: WatchValue) -> String {
-        guard let response = args["response"].string else { return "" }
+    private static func effect(_ args: WatchValue, _ verb: RequestResponse) -> String {
+        if verb == .cancel { return "The request is canceled." }
+        if let snoozed = args["snoozed"].bool { return snoozed ? "The request is snoozed." : "The request reopens." }
+        let complete = args["response"].string == "answered" && args["partial"].bool != true
         let unchecked = args["answers"].array.contains { $0["result"].string == "not_checked" }
-        if response == "clarification" || args["partial"].bool == true || unchecked { return "The request stays open." }
-        return "The request closes."
+        return complete && !unchecked ? "The request closes." : "The request stays open."
     }
 
     private static func answer(_ row: WatchValue, _ form: OwnerRequest) throws -> String {
