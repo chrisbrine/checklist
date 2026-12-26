@@ -194,5 +194,7 @@ package struct StripSurface: NSViewRepresentable {
         return view
     }
     package func updateNSView(_ view: NSView, context: Context) {}
-    package static func dismantleNSView(_ view: NSView, coordinator: StripGuard) { coordinator.stop() }
+    package static func dismantleNSView(_ view: NSView, coordinator: StripGuard) {
+        if coordinator.surface === view { coordinator.stop() }
+    }
 }

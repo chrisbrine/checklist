@@ -28,6 +28,16 @@ struct RequestDraft: Codable, Equatable, Sendable {
         text[id] = value
         if custom && !multiple && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { selections[id] = [] }
     }
+    func choices(in form: OwnerRequest) -> [OpaqueID: String] {
+        var result: [OpaqueID: String] = [:]
+        for question in form.questions {
+            let key = question.id.opaqueID
+            let labels = question.options.filter { selections[key]?.contains($0.id.opaqueID) == true }
+            if !labels.isEmpty { result[key] = labels.map(\.title).joined(separator: ", ") }
+        }
+        return result
+    }
+
     func clearingCommitted() -> Self { Self(pendingFiles: pendingFiles) }
 
     func reconciled(from old: OwnerRequest, to current: OwnerRequest) -> Self {

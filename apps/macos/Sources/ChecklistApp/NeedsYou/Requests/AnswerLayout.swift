@@ -57,7 +57,7 @@ struct AnswerLayout: Equatable {
             let heights = measure(lines, width, font)
             return Part(name: title, height: heights.reduce(extra) { $0 + $1 + 6 })
         }
-        var prompts = [scene.form.heading, scene.form.subtitle, scene.state].compactMap { $0 }
+        var prompts = [scene.form.heading, scene.form.subtitle, scene.state ?? scene.feedback].compactMap { $0 }
         prompts += scene.form.commands.compactMap { $0["working_directory"].string ?? $0["text"].string }
         var result = [part("More question text", prompts)]
         if scene.text, let key = scene.form.short?.id.opaqueID {

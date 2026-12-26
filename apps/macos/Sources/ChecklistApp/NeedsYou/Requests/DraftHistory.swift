@@ -20,7 +20,18 @@ package struct EditReceipt: Sendable {
 package struct DraftProjection: Sendable {
     package let fields: [OpaqueID: DraftField]
     package let state: DraftState
+    package var reason: String?
     package var conflict: Bool { fields.values.contains { $0.second != nil } }
+}
+
+package struct DraftFile: Sendable, Equatable {
+    package let name: String
+    package let size: Int64?
+
+    init(_ file: AnswerFile) {
+        name = file.name.stripText
+        size = file.size
+    }
 }
 
 package struct DraftField: Sendable {
@@ -28,9 +39,9 @@ package struct DraftField: Sendable {
     package let value: WatchValue
     package let second: String?
     package let filesSeen: Int
-    package let files: [String]
-    package let pending: [String]
-    package let beside: [String]
+    package let files: [DraftFile]
+    package let pending: [DraftFile]
+    package let beside: [DraftFile]
     package let state: DraftState
 }
 
@@ -62,6 +73,8 @@ struct DraftHistory: Codable, Equatable, Sendable {
     var uploads: [OpaqueID: FileNote] = [:]
     var edited: Date?
     var name = ""
+    var project: String?
+    var priorChoices: [OpaqueID: String]?
     var request: OpaqueID?
 
     var unresolved: Bool { !alternatives.isEmpty || !beside.isEmpty }
@@ -85,9 +98,9 @@ extension RequestDraft {
             value = .object(["selections": .array(items.map { .string($0.rawValue) }), "text": .string(text[id] ?? "")])
         } else { value = .string(text[id] ?? fileNotes[id] ?? "") }
         return DraftField(version: history.fields[id]?.version ?? 0, value: value, second: history.alternatives[id]?.text,
-                          filesSeen: history.lists[id]?.version ?? 0, files: files[id, default: []].map(\.name),
-                          pending: pendingFiles.filter { $0.questionID.opaqueID == id }.map(\.file.name),
-                          beside: history.beside[id, default: []].map(\.name), state: state)
+                          filesSeen: history.lists[id]?.version ?? 0, files: files[id, default: []].map(DraftFile.init),
+                          pending: pendingFiles.filter { $0.questionID.opaqueID == id }.map { DraftFile($0.file) },
+                          beside: history.beside[id, default: []].map(DraftFile.init), state: state)
     }
 
     mutating func write(_ text: String, to id: OpaqueID, as question: RequestQuestion?) {

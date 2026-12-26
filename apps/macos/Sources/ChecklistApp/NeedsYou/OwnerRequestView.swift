@@ -133,7 +133,7 @@ struct OwnerRequestView: View {
                 Button("Remove") {
                     guard let index = draft.files[id]?.firstIndex(of: file) else { return }
                     do { try desk.remove(index, in: question.id, from: source.next(), filesSeen: seen) }
-                    catch { issue = ownerIssue(error) }
+                    catch { issue = answerIssue(error) }
                 }
             }
         }
@@ -146,7 +146,7 @@ struct OwnerRequestView: View {
             do {
                 panel = try desk.beginFiles(question.id, from: source.next(), filesSeen: seen)
                 showImporter = true
-            } catch { issue = ownerIssue(error) }
+            } catch { issue = answerIssue(error) }
         }.disabled(busy || changed != nil || draft.pendingFiles.contains(where: { $0.questionID.opaqueID == id }) ||
                    (draft.files[id]?.count ?? 0) >= (question.multiple ? 100 : 1))
         ForEach(draft.pendingFiles.filter { $0.questionID.opaqueID == id }, id: \.id.opaqueID) { pending in
@@ -186,14 +186,14 @@ struct OwnerRequestView: View {
     private func presentReadFailure(_ error: any Error) {
         unavailable = (error as? ClientError)?.isUnavailableProjection == true
         if unavailable || WatchIssue(error) == .denied { request = nil; changed = nil; receipt = nil; desk.revoke() }
-        issue = unavailable ? nil : ownerIssue(error)
+        issue = unavailable ? nil : answerIssue(error)
     }
 
     private func reconcile(_ old: OwnerRequest, to current: OwnerRequest) async {
         do {
             try await desk.accept(current)
             request = current; changed = nil; issue = nil; receipt = nil
-        } catch { issue = ownerIssue(error) }
+        } catch { issue = answerIssue(error) }
     }
 
     private func recover(_ id: String) async {
@@ -227,6 +227,6 @@ private extension OwnerRequestView {
     func perform(_ operation: () async throws -> Void) async {
         guard !busy else { return }
         busy = true; defer { busy = false }; issue = nil
-        do { try await operation() } catch { issue = ownerIssue(error) }
+        do { try await operation() } catch { issue = answerIssue(error) }
     }
 }

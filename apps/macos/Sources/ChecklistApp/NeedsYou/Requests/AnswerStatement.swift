@@ -57,6 +57,7 @@ struct AnswerStatement {
     let arguments: WatchValue
     let lines: [String]
     let effect: String
+    let retrySummary: String
 
     init(_ plan: AnswerPlan, for form: OwnerRequest) throws {
         let args = try JSONDecoder().decode(WatchValue.self, from: plan.action.intent.arguments)
@@ -67,7 +68,10 @@ struct AnswerStatement {
         let extra = args["response"].string != "answered" && (!answers.isEmpty || !files.isEmpty)
         let full = form.short == nil && args["response"].string != nil
         let reason = [args["explanation"].string].compactMap { $0?.stripText }.filter { !$0.isEmpty }
-        lines = full || extra || args["partial"].bool == true ? answers + files + reason : []
+        let all = answers + files + reason
+        lines = full || extra || args["partial"].bool == true ? all : []
+        retrySummary = ([plan.response.title] + all + [args["reason"].string?.stripText, effect].compactMap { $0 })
+            .joined(separator: "\n")
     }
 
     private static func effect(_ args: WatchValue) -> String {

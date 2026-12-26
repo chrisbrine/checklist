@@ -9,6 +9,13 @@ extension RequestDesk {
     }
 
     package func edit(_ field: String, _ value: WatchValue, from source: DraftSource, seen: Int) -> EditReceipt {
+        guard request?.short == nil else {
+            return EditReceipt(version: 0, state: state, conflict: false, accepted: false)
+        }
+        return nativeEdit(field, value, from: source, seen: seen)
+    }
+
+    func nativeEdit(_ field: String, _ value: WatchValue, from source: DraftSource, seen: Int) -> EditReceipt {
         let id = field.opaqueID
         func receipt(_ accepted: Bool) -> EditReceipt {
             EditReceipt(version: draft.history.fields[id]?.version ?? 0, state: state,
@@ -81,7 +88,7 @@ final class NativeDraftSource {
 
     func update(_ value: RequestDraft, from displayed: RequestDraft, on desk: RequestDesk) {
         func send(_ key: OpaqueID, _ change: WatchValue) {
-            _ = desk.edit(key.rawValue, change, from: next(), seen: displayed.history.fields[key]?.version ?? 0)
+            _ = desk.nativeEdit(key.rawValue, change, from: next(), seen: displayed.history.fields[key]?.version ?? 0)
         }
         if displayed.explanation.opaqueID != value.explanation.opaqueID { send(RequestDraft.note, .string(value.explanation)) }
         for (key, text) in value.fileNotes where displayed.fileNotes[key].opaqueID != text.opaqueID {

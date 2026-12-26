@@ -72,6 +72,7 @@ final class AnswerRenderTests: XCTestCase {
         let low = AnswerLayout(scene, size: size, scale: scale, open: false, draft: session.desk.draft)
         for mode in [ColorScheme.light, .dark] {
             for open in low.opener ? [false, true] : [false] {
+                let session = AnswerSession(desk: session.desk)
                 session.expanded = open
                 let view = VStack(spacing: 0) {
                     Color(nsColor: .underPageBackgroundColor).frame(minHeight: 0)
@@ -83,12 +84,26 @@ final class AnswerRenderTests: XCTestCase {
                 let image = try host.image()
                 let path = "\(name)-\(mode)-\(open ? "open" : "low")"
                 try check(host, path: path, hidden: !open && low.opener, count: scene.options.count)
-                let file = URL(fileURLWithPath: folder).appending(path: path + ".png")
-                let pixels = NSBitmapImageRep(cgImage: image)
-                try XCTUnwrap(pixels.representation(using: .png, properties: [:])).write(to: file)
+                try save(image, path, folder)
+                if open && scene.form.heading.utf8.count == 4000 {
+                    try await captureLast(host, path, folder)
+                }
             }
         }
         session.expanded = false
+    }
+
+    private func save(_ image: CGImage, _ path: String, _ folder: String) throws {
+        let file = URL(fileURLWithPath: folder).appending(path: path + ".png")
+        let pixels = NSBitmapImageRep(cgImage: image)
+        try XCTUnwrap(pixels.representation(using: .png, properties: [:])).write(to: file)
+    }
+
+    private func captureLast(_ host: HostedView, _ path: String, _ folder: String) async throws {
+        try await Task.sleep(for: .milliseconds(125))
+        let last = try XCTUnwrap(host.views(DecisionButton.self).first { $0.key == "8" })
+        XCTAssertTrue(last.visibleRect.contains(last.bounds), path)
+        try save(host.image(), path + "-options", folder)
     }
 
     private func check(_ host: HostedView, path: String, hidden: Bool, count: Int) throws {
@@ -98,7 +113,8 @@ final class AnswerRenderTests: XCTestCase {
         XCTAssertEqual(options.count, hidden ? 0 : count, path)
         let heights = options.map { Int($0.bounds.height) }
         let y = Int(host.place(heading).minY)
-        print("STRIP \(path) headingY=\(y) optionHeights=\(heights)")
+        let surface = try XCTUnwrap(heading.gate?.surface)
+        print("STRIP \(path) headingY=\(y) optionHeights=\(heights) stripHeight=\(Int(surface.bounds.height))")
         if hidden { XCTAssertTrue(buttons.contains { $0.key == "open" && $0.hit }, path) }
         for option in options {
             XCTAssertTrue(option.accessibilityLabel()?.contains("of \(count)") == true)

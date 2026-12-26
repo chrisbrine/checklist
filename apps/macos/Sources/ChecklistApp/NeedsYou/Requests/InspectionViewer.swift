@@ -13,9 +13,14 @@ struct EvidenceVisit: Identifiable {
 }
 
 extension RequestDesk {
+    package var evidence: [EvidenceTarget] {
+        guard let request else { return [] }
+        return request.evidence + request.previousEvidence
+    }
+
     package func look(at files: [Int]) {
-        guard let request, fresh, !changed, (1...2).contains(files.count), Set(files).count == files.count else { return }
-        let all = request.evidence + request.previousEvidence
+        guard request != nil, fresh, !changed, (1...2).contains(files.count), Set(files).count == files.count else { return }
+        let all = evidence
         guard files.allSatisfy(all.indices.contains) else { return }
         viewing = EvidenceVisit(presentation: presentation, files: files.map { all[$0] })
         version = UUID()
@@ -140,29 +145,41 @@ private struct InspectionPane: View {
         }
     }
 
+    private var pinnedBytes: Int64? {
+        guard let form = desk.request else { return nil }
+        let current = form.record["inspection_targets"].array + form.review["inspection_targets"].array
+        let all = current + form.previousEvidenceRows
+        return all.first { row in
+            let id = row.text("attachment_id", "artifact_id")
+            return id.opaqueID == target.attachment.opaqueID && row["object_version"].integer == target.objectVersion
+        }?["size"].integer
+    }
+
     private func open() async {
         do {
             let file = try await EvidenceReader(client: desk.client).read(target, as: .original)
             guard !Task.isCancelled, visit.id == desk.viewing?.id, target.objectVersion == file.version,
-                  target.sha256 == file.sha256 else { file.discard(); return }
+                  target.sha256 == file.sha256 else { file.discard(); failed = true; return }
             original = file
-            content = try InspectionContent(file.url, name: target.name)
+            content = try InspectionContent(file.url, name: target.name, bytes: pinnedBytes)
         } catch { failed = true }
     }
 }
 
 @MainActor
-private final class InspectionContent {
+final class InspectionContent {
     var witness: LookWitness
     var kind: LookWitness.Kind { witness.kind }
     var picture: NSImage?
     var player: AVPlayer?
     var video: AVPlayerLayer?
     var text: String?
+    weak var canvas: NSView?
 
-    init(_ url: URL, name: String) throws {
-        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+    init(_ url: URL, name: String, bytes: Int64? = nil) throws {
+        let size = try Self.fileSize(url)
         guard size > 0 else { throw WatchIssue.missing }
+        guard (bytes ?? Int64(size)) == Int64(size) else { throw WatchIssue.changed }
         let type = UTType(filenameExtension: (name as NSString).pathExtension) ?? .data
         if type.conforms(to: .pdf) {
             guard let page = PDFDocument(url: url)?.page(at: 0) else { throw WatchIssue.missing }
@@ -187,15 +204,28 @@ private final class InspectionContent {
         } else { witness = LookWitness(.quickLook) }
     }
 
+    private static func fileSize(_ url: URL) throws -> Int {
+        try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+    }
+
     func observe(_ surface: NSView?) -> Bool {
         guard let surface else { witness = LookWitness(kind); return false }
         if let video { witness.drawn = video.isReadyForDisplay && player?.status == .readyToPlay }
         if kind == .quickLook { witness.drawn = true }
-        return witness.sample(ProcessInfo.processInfo.systemUptime, clear: StripVisibility.clear(surface), size: surface.bounds.size)
+        let visible = canvas ?? surface
+        let inFront = kind == .quickLook || centeredHit(visible)
+        return witness.sample(ProcessInfo.processInfo.systemUptime, clear: inFront && StripVisibility.clear(visible),
+                              size: visible.bounds.size)
+    }
+
+    private func centeredHit(_ view: NSView) -> Bool {
+        guard let canvas, let content = view.window?.contentView else { return false }
+        let midpoint = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        return content.hitTest(view.convert(midpoint, to: content.superview)) === canvas
     }
 }
 
-private struct InspectionDrawing: NSViewRepresentable {
+struct InspectionDrawing: NSViewRepresentable {
     let content: InspectionContent
     class Canvas: NSView {
         var content: InspectionContent?
@@ -222,6 +252,7 @@ private struct InspectionDrawing: NSViewRepresentable {
     func makeNSView(context: Context) -> Canvas {
         let view = Canvas()
         view.content = content
+        content.canvas = view
         if let video = content.video { view.wantsLayer = true; view.layer?.addSublayer(video) }
         return view
     }

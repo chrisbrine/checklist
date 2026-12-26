@@ -99,6 +99,7 @@ package final class DraftCapacity: @unchecked Sendable {
         let bytes: Int
         let entries: [DraftScope: Int]
         let pending: Int
+        var commands = 0
     }
     private struct Slot { weak var capacity: DraftCapacity? }
     private final class Registry: @unchecked Sendable {
@@ -121,6 +122,7 @@ package final class DraftCapacity: @unchecked Sendable {
     private var totals = Totals(bytes: 0, entries: [:], pending: 0)
     package static let changed = Notification.Name("ChecklistDraftCapacityChanged")
     package var room: Int { lock.withLock { 512 * 1024 - totals.bytes } }
+    package var targets: [DraftScope] { lock.withLock { Array(totals.entries.keys) } }
     package var pending: Int { lock.withLock { totals.pending } }
 
     @discardableResult static func record(_ journal: Journal, scope: InstallationScope, bytes: Int) -> DraftCapacity {
@@ -129,8 +131,17 @@ package final class DraftCapacity: @unchecked Sendable {
         var entries: [DraftScope: Int] = [:]
         for item in journal.drafts { entries[item.target] = try? encoder.encode(item).count }
         let pending = journal.commands.filter { $0.settled != true }.count
-        meter.lock.withLock { meter.totals = Totals(bytes: bytes, entries: entries, pending: pending) }
+        meter.lock.withLock { meter.totals = Totals(bytes: bytes, entries: entries, pending: pending, commands: journal.commands.count) }
         return meter
+    }
+
+    package func canAdmit(_ intent: OwnerIntent, feature: CommandFeature) -> Bool {
+        let snapshot = lock.withLock { totals }
+        let admission = Admission(command_id: UUID().uuidString, command_admission: String(repeating: "x", count: 512))
+        let command = Journal.Command(admission: admission, intent: intent, feature: feature)
+        guard let size = try? JSONEncoder().encode(command).count else { return false }
+        let comma = snapshot.commands == 0 ? 0 : 1
+        return snapshot.pending < 16 && snapshot.bytes + size + comma <= 512 * 1024
     }
 
     package func fits(_ content: Data, at target: DraftScope) -> Bool {
@@ -156,6 +167,35 @@ extension ChecklistClient {
     package func storeDraft(_ data: Data?, at target: DraftScope, in scope: InstallationScope) throws {
         guard binding?.scope == scope else { throw ClientError.stale }
         try updateDraft(target) { _ in data }
+    }
+
+    package func savedRequestData(in scope: InstallationScope) throws -> [(OpaqueID, Data)] {
+        guard binding?.scope == scope else { throw ClientError.stale }
+        return try journal(scope).drafts.compactMap { item in
+            guard let project = item.target.projectID, item.target.form.hasPrefix("request:"),
+                  (try? checkJournalTarget(item.target)) != nil else { return nil }
+            return (project.opaqueID, item.content)
+        }
+    }
+
+    package func answerAbsent(_ id: String, at target: DraftScope) async throws -> Bool {
+        guard let scope = binding?.scope, let item = try featureCommand(for: target),
+              id.opaqueID == item.id.opaqueID, !commandFlights.contains(id.opaqueID) else { throw ClientError.stale }
+        let reply = try await fetchCommandReply(id, fenceAuth: true)
+        try checkJournalTarget(target)
+        return binding?.scope == scope && reply.isAuthoritativeCommandAbsence && !commandFlights.contains(id.opaqueID)
+    }
+
+    package func earlierRequestCommands(_ request: OpaqueID, excluding target: DraftScope) throws -> [(String, CommandFeature)] {
+        try checkJournalTarget(target)
+        guard let scope = binding?.scope else { throw ClientError.stale }
+        return try journal(scope).commands.compactMap { command in
+            guard let feature = command.feature, feature.scope.projectID.opaqueID == target.projectID.opaqueID,
+                  feature.scope != target, feature.scope.form.hasPrefix("request:"),
+                  let body = try? JSONDecoder().decode(WatchValue.self, from: command.intent.arguments),
+                  body["request_id"].string.opaqueID == request else { return nil }
+            return (command.admission.command_id, feature)
+        }
     }
 
     package func checkRoom(_ intent: OwnerIntent, feature: CommandFeature, in scope: InstallationScope) throws {

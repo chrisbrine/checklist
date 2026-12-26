@@ -4,10 +4,23 @@ import ChecklistTransport
 import SwiftUI
 
 public struct OwnerInboxLink: Equatable, Sendable {
-    package let target: OwnerInboxTarget
+    package enum Arrival: Equatable, Sendable {
+        case tickets, row(RequestTarget)
+    }
+
+    package let target: OwnerInboxTarget?
+    package let arrival: Arrival?
     private let activation = UUID()
 
-    public init(target: OwnerInboxTarget) { self.target = target }
+    public init(target: OwnerInboxTarget) { self.target = target; arrival = nil }
+    package init(arrival: Arrival) { target = nil; self.arrival = arrival }
+}
+
+package struct CurrentOwnerRequest: PreferenceKey {
+    package static var defaultValue: RequestTarget? { nil }
+    package static func reduce(value: inout RequestTarget?, nextValue: () -> RequestTarget?) {
+        value = nextValue() ?? value
+    }
 }
 
 public extension EnvironmentValues {
@@ -25,6 +38,7 @@ public struct OwnerInboxView: View {
     @State private var linkIssue: String?
     @Environment(\.ownerInboxLink) private var link
     @State private var showTickets = false
+    @State private var rowTarget: RequestTarget?
     @FocusState private var searchFocused: Bool
 
     public init(
@@ -54,6 +68,7 @@ public struct OwnerInboxView: View {
         } detail: {
             if let selection { detail(for: selection) }
         }
+        .preference(key: CurrentOwnerRequest.self, value: currentRequest)
         .onAppear { model.setOpen(true) }
         .onChange(of: model.revokedProjects, discardInvisibleSelection)
         .onChange(of: model.scopeRefused, discardInvisibleSelection)
@@ -69,24 +84,44 @@ public struct OwnerInboxView: View {
         }
     }
 
+    private var currentRequest: RequestTarget? {
+        guard let selection, [.request, .review].contains(selection.id.kind) else { return nil }
+        return RequestTarget(selection)
+    }
+
+    private var focusRow: InboxEntry.ID? {
+        guard let rowTarget, currentRequest == nil else { return nil }
+        return model.entries.first {
+            let item = RequestTarget($0)
+            return item.project == rowTarget.project && item.request == rowTarget.request && allows($0)
+        }?.id
+    }
+
     private func followLink() async {
         guard let link else { return }
         selected = nil
-        showTickets = false
+        rowTarget = nil
+        showTickets = link.arrival == .tickets
         linked = nil
         model.search("")
         model.select(.open)
         linkIssue = nil
+        if case .row(let row) = link.arrival { rowTarget = row }
+        guard let target = link.target else { return }
+        await open(target)
+    }
+
+    private func open(_ target: OwnerInboxTarget) async {
         do {
-            if let target = link.target.requestTarget {
+            if let target = target.requestTarget {
                 try await openRequest(target)
                 return
             }
-            if link.target.id.kind == .review {
+            if target.id.kind == .review {
                 linkIssue = "Open the request from the list."
                 return
             }
-            let entry = try await OwnerInboxPage.exact(client, id: link.target.id, status: .open, namespace: model.namespace)
+            let entry = try await OwnerInboxPage.exact(client, id: target.id, status: .open, namespace: model.namespace)
             try Task.checkCancellation()
             guard allows(entry) else { throw WatchIssue.denied }
             if !model.entries.contains(where: { $0.id == entry.id }) { model.invalidate() }
@@ -136,7 +171,8 @@ public struct OwnerInboxView: View {
     private var queue: some View {
         OwnerInboxQueue(status: Binding(get: { model.status }, set: selectStatus),
                         entries: model.entries.filter(allows), history: model.mediaHistory.filter(allows),
-                        selected: selection?.id) { linked = nil; selected = $0 }
+                        selected: selection?.id) { linked = nil; rowTarget = nil; selected = $0 }
+            .environment(\.ownerFocusRow, focusRow)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if model.next != nil { pagingButton }
             }

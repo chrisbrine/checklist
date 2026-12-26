@@ -19,9 +19,13 @@ struct AnswerPlan {
     let response: RequestResponse
     let action: OwnerAction
     let draft: RequestDraft
+
+    func feature(_ scope: DraftScope) throws -> CommandFeature {
+        try CommandFeature(scope: scope, content: JSONEncoder().encode(SentFields(self)))
+    }
 }
 
-private struct SentFields: Codable {
+struct SentFields: Codable, Sendable {
     let verb: String
     let fields: [OpaqueID: Int]
     let lists: [OpaqueID: Int]
@@ -32,15 +36,15 @@ private struct SentFields: Codable {
         lists = plan.draft.history.lists.mapValues(\.version)
     }
 
-    func clear(_ draft: inout RequestDraft, for request: OwnerRequest) {
+    func clear(_ draft: inout RequestDraft) {
         let note = RequestDraft.note
         if fields[note] == draft.history.fields[note]?.version { draft.explanation = "" }
         guard verb != RequestResponse.cancel.rawValue else { return }
-        for key in request.questions.map(\.id.opaqueID) where fields[key] == draft.history.fields[key]?.version {
+        for key in Set(draft.text.keys).union(draft.selections.keys) where fields[key] == draft.history.fields[key]?.version {
             draft.text[key] = nil
             draft.selections[key] = nil
         }
-        for key in request.fileQuestions.map(\.id.opaqueID) where lists[key] == draft.history.lists[key]?.version {
+        for key in Array(draft.files.keys) where lists[key] == draft.history.lists[key]?.version {
             draft.files[key] = nil
             if fields[key] == draft.history.fields[key]?.version { draft.fileNotes[key] = nil }
         }
@@ -71,8 +75,8 @@ extension RequestDesk {
     func send(_ plan: AnswerPlan, permit: AnswerPermission) async throws -> RequestCommitOutcome? {
         guard permit === permission, let request, let installation else { throw WatchIssue.changed }
         defer { sending = false; permission = nil }
-        let feature = try CommandFeature(scope: request.draftScope, content: JSONEncoder().encode(SentFields(plan)))
-        if state == .held { try await flush() }
+        let feature = try plan.feature(request.draftScope)
+        if state == .held { try? await flush() }
         try permit.check(installation)
         try await client.checkRoom(plan.action.intent, feature: feature, in: installation)
         let receipt = try await ChecklistClient.$checkPresentation.withValue(permit.check) {
@@ -82,13 +86,19 @@ extension RequestDesk {
     }
 
     func recover(_ id: String, for request: OwnerRequest) async throws -> RequestCommitOutcome? {
-        guard !sending, let link = try await client.featureCommand(for: request.draftScope),
+        guard !sending else { throw WatchIssue.changed }
+        sending = true
+        defer { sending = false }
+        guard let link = try await client.featureCommand(for: request.draftScope),
               link.id.opaqueID == id.opaqueID else { throw WatchIssue.changed }
         let receipt = try await OwnerResult.recoverFeature(id, target: request.draftScope, using: client)
+        if receipt.isPending, try await client.answerAbsent(id, at: request.draftScope) {
+            retry = try? original(content: link.content, arguments: link.arguments, form: request)
+        } else { retry = nil }
         return try await apply(receipt, content: link.content, for: request)
     }
 
-    private func apply(_ receipt: OwnerResult, content: Data?, for form: OwnerRequest) async throws -> RequestCommitOutcome? {
+    func apply(_ receipt: OwnerResult, content: Data?, for form: OwnerRequest) async throws -> RequestCommitOutcome? {
         guard form.draftScope == request?.draftScope else { throw WatchIssue.changed }
         result = receipt
         guard case .committed(let id, let data) = receipt else { return nil }
@@ -98,7 +108,7 @@ extension RequestDesk {
         let resolved = body["id"] == form.record["id"] && ["answered", "canceled", "cancelled"].contains(body["state"].string ?? "")
         let clear = OwnerRequestGuidance.clearsDraft(response: verb, result: receipt, resolved: resolved)
         if clear, let sent {
-            sent.clear(&draft, for: form)
+            sent.clear(&draft)
             edited()
             try await flush()
         }

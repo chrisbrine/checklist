@@ -5,6 +5,7 @@ import SwiftUI
 struct DraftWarnings: View {
     let desk: RequestDesk
     @State private var saving = false
+    @State private var showSaved = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -12,10 +13,13 @@ struct DraftWarnings: View {
                 OwnerIssueBanner(problem)
                 recovery
             } else if saving { Text("Saving…") }
+            capacity
+            ForEach(Array(desk.earlierPanels.keys), id: \.self) { id in earlier(id, desk.version) }
             ForEach(desk.projection.fields.keys.sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { key in
                 if let field = desk.projection.fields[key] { conflicts(key, field) }
             }
         }
+        .sheet(isPresented: $showSaved) { SavedAnswers(desk: desk) }
         .task(id: desk.state) {
             saving = false
             guard desk.state == .held else { return }
@@ -27,6 +31,15 @@ struct DraftWarnings: View {
         }
     }
 
+    @ViewBuilder private var capacity: some View {
+        if desk.problem != nil || (desk.meter?.room ?? .max) < 65_536 {
+            HStack {
+                if desk.problem == nil { Text("Little room for drafts on this Mac.") }
+                Button("Show saved drafts…") { showSaved = true }
+            }
+        }
+    }
+
     private var recovery: some View {
         HStack {
             Button("Copy my text") { copyText() }
@@ -35,6 +48,8 @@ struct DraftWarnings: View {
     }
 
     @ViewBuilder private func conflicts(_ key: OpaqueID, _ field: DraftField) -> some View {
+        let version = desk.version
+        if let prior = desk.draft.history.priorChoices?[key] { Text(verbatim: "Before: " + prior.stripText) }
         if let text = field.second {
             Text(verbatim: "Also written in another window: “\(text)”").textSelection(.enabled)
             HStack {
@@ -42,20 +57,31 @@ struct DraftWarnings: View {
                 Button("Remove") { desk.resolve(key.rawValue, seen: field.version, useSecond: false) }
             }
         }
-        ForEach(Array(field.beside.enumerated()), id: \.offset) { index, name in
-            Text(verbatim: "Not added, because the list changed: “\(name)”")
+        ForEach(Array(field.beside.enumerated()), id: \.offset) { index, file in
+            Text(verbatim: "Not added, because the list changed: “\(file.name)”")
             HStack {
-                Button("Use it here") { desk.resolveFile(index, field: key, use: true) }
-                Button("Remove") { desk.resolveFile(index, field: key, use: false) }
+                Button("Use it here") { desk.resolveFile(index, field: key, use: true, version: version) }
+                Button("Remove") { desk.resolveFile(index, field: key, use: false, version: version) }
             }
         }
     }
 
+    @ViewBuilder private func earlier(_ id: UUID, _ version: UUID) -> some View {
+        if let (note, url) = desk.earlierPanels[id], desk.projection.fields[note.field] != nil {
+            HStack {
+                Text(verbatim: "From the version before · " + url.lastPathComponent.stripText)
+                Button("Use it here") { useEarlier(id, version) }
+                Button("Remove") { desk.earlierPanels[id] = nil }
+            }
+        }
+    }
+
+    private func useEarlier(_ id: UUID, _ version: UUID) {
+        Task { try? await desk.useEarlier(id, version) }
+    }
+
     private func copyText() {
-        let draft = desk.draft
-        let parts = Array(draft.text.values) + Array(draft.fileNotes.values) +
-            draft.history.alternatives.values.map(\.text) + [draft.explanation]
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(parts.filter { !$0.isEmpty }.joined(separator: "\n"), forType: .string)
+        NSPasteboard.general.setString(desk.draft.plainText, forType: .string)
     }
 }

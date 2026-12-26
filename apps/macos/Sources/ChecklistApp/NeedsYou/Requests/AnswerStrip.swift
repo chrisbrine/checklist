@@ -159,6 +159,9 @@ private struct AnswerBar: View {
             if let subtitle = form.subtitle { Text(verbatim: subtitle).foregroundStyle(.secondary) }
             if let message = scene.state ?? session.feedback { Text(verbatim: message).fontWeight(.medium) }
             DraftWarnings(desk: desk)
+            if let retry = desk.retry, let info = try? AnswerStatement(retry, for: form) {
+                Text(verbatim: info.retrySummary)
+            }
             if scene.state == nil {
                 actions.commands
                 fields

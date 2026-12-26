@@ -3,10 +3,13 @@ import ChecklistTransport
 import SwiftUI
 
 package extension EnvironmentValues {
+    @Entry var ownerFocusRow: InboxEntry.ID? = nil
     @Entry var ownerInboxReadNamespace: String? = nil
 }
 
 package struct OwnerInboxQueue: View {
+    @Environment(\.ownerFocusRow) private var requested
+    @FocusState private var focused: InboxEntry.ID?
     @Binding var status: InboxStatus
     let entries: [InboxEntry]
     let history: [InboxEntry]
@@ -22,7 +25,19 @@ package struct OwnerInboxQueue: View {
     package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             filters
+            queue
+        }
+    }
+
+    private var queue: some View {
+        ScrollViewReader { proxy in
             ScrollView { rows }
+                .task(id: requested) {
+                    guard let requested else { return }
+                    proxy.scrollTo(requested, anchor: .center)
+                    await Task.yield()
+                    if !Task.isCancelled { focused = requested }
+                }
         }
     }
 
@@ -59,6 +74,8 @@ package struct OwnerInboxQueue: View {
             OwnerInboxRow(entry: entry, selected: selected == entry.id)
         }
         .buttonStyle(.plain)
+        .focused($focused, equals: entry.id)
+        .id(entry.id)
         .accessibilityAddTraits(selected == entry.id ? .isSelected : [])
     }
 }

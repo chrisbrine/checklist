@@ -69,13 +69,16 @@ struct AnswerButtons {
             }
         } else if case let .pending(id) = desk.result {
             HostButton(gate: gate, key: "status", title: "Check receipt") { session.check(id, form: form) }
+            if let retry = desk.retry, retry.version == desk.version {
+                HostButton(gate: gate, key: "retry", title: "Retry original") { session.retry(id, retry) }
+            }
         }
     }
 
     private func accept(_ newer: OwnerRequest) {
         Task {
             do { try await desk.accept(newer); begin(.answer) }
-            catch { session.say(ownerIssue(error)) }
+            catch { session.say(answerIssue(error)) }
         }
     }
 
@@ -108,10 +111,11 @@ struct AnswerButtons {
     private func optionButton(_ index: Int, _ option: RequestQuestion.Option) -> some View {
         let plan = session.plan(.answer, option: option)
         let reason = option.id == "not_checked" && plan == nil
+        let enabled = plan.map(session.fits) ?? reason
         let label = layout.labels[index]
         let effect = option.id == "not_checked" ? "The request stays open." : "Closes the request."
         let spoken = "Answer \(label) to \(scene.spoken). \(effect) \(index + 1) of \(scene.options.count)."
-        return HostButton(gate: gate, key: String(index + 1), title: label, style: (false, reason || plan != nil)) {
+        return HostButton(gate: gate, key: String(index + 1), title: label, style: (false, enabled)) {
             if reason { begin(.unchecked) }
             else if let plan { session.press(plan) }
         }.label(spoken, scale: scale, wrap: true)
@@ -120,7 +124,7 @@ struct AnswerButtons {
 
     @ViewBuilder var snooze: some View {
         let verb: RequestResponse = form.allowed.contains(.unsnooze) ? .unsnooze : .snooze
-        if let plan = session.plan(verb) {
+        if let plan = session.plan(verb), session.fits(plan) {
             let title = verb == .unsnooze ? "Back to open" : "Snooze"
             HostButton(gate: gate, key: "snooze", title: title) { session.press(plan) }
                 .label("\(title) · \(scene.spoken)", scale: scale)

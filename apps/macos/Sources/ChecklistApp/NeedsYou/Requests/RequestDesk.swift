@@ -12,9 +12,21 @@ package final class RequestDesk {
     }
     private struct Place { weak var desk: RequestDesk? }
     private static var places: [Key: Place] = [:]
-    private static var dirty: [ObjectIdentifier: RequestDesk] = [:]
+    static var dirty: [ObjectIdentifier: RequestDesk] = [:]
+
+    private static let storeWatch = NotificationCenter.default.addObserver(
+        forName: DraftCapacity.changed, object: nil, queue: nil
+    ) { notice in
+        guard let meter = notice.object as? DraftCapacity else { return }
+        Task { @MainActor in
+            for desk in dirty.values where desk.meter === meter && desk.state == .unsaved {
+                desk.retryWhenPossible()
+            }
+        }
+    }
 
     package static func of(_ client: ChecklistClient, _ target: RequestTarget) -> RequestDesk {
+        _ = storeWatch
         places = places.filter { $0.value.desk != nil }
         let key = Key(client: ObjectIdentifier(client), project: target.project, request: target.request)
         if let desk = places[key]?.desk { return desk }
@@ -31,11 +43,14 @@ package final class RequestDesk {
     private(set) var replacement: OwnerRequest?
     private(set) var state = DraftState.saved
     private(set) var problem: String?
+    private var reason: String?
     var draft = RequestDraft()
     var inspected = Set<EvidenceTarget>()
     var viewing: EvidenceVisit?
+    var earlierPanels: [UUID: (FileNote, URL)] = [:]
     private(set) var fresh = false
     @ObservationIgnored private var installID = UUID()
+    var retry: AnswerPlan?
     var result: OwnerResult?
     var sending = false
     var version = UUID()
@@ -56,9 +71,10 @@ package final class RequestDesk {
         let ids = request.questions.map(\.id.opaqueID) + request.fileQuestions.map(\.id.opaqueID) + [RequestDraft.note]
         var fields: [OpaqueID: DraftField] = [:]
         for id in ids { fields[id] = draft.field(id, state: state) }
-        return DraftProjection(fields: fields, state: state)
+        return DraftProjection(fields: fields, state: state, reason: reason)
     }
 
+    package var review: OpaqueID? { request?.record["review_request_id"].string.opaqueID }
     package var revision: Int64? { request?.record["revision"].integer }
     package var formRevision: Int64? { request?.record["form_revision"].integer }
     package var changed: Bool { replacement != nil }
@@ -84,17 +100,21 @@ package final class RequestDesk {
         let snapshot = try await client.draftSnapshot(latest.draftScope, in: scope)
         guard reading == installID else { throw CancellationError() }
         guard installation == nil || installation == scope else { throw ClientError.stale }
-        if request == nil {
+        let first = request == nil
+        if first {
             draft = try snapshot.data.map { try JSONDecoder().decode(RequestDraft.self, from: $0) } ?? RequestDraft()
             installation = scope
             meter = snapshot.capacity
         }
-        if request?.fence != latest.fence || request?.record != latest.record || request?.review != latest.review {
-            invalidate()
-        }
+        if differs(latest) { invalidate() }
         request = latest
         replacement = nil
         fresh = true
+        if first { try await restoreCommands(latest) }
+    }
+
+    private func differs(_ latest: OwnerRequest) -> Bool {
+        request?.fence != latest.fence || request?.record != latest.record || request?.review != latest.review
     }
 
     func accept(_ latest: OwnerRequest) async throws {
@@ -105,9 +125,11 @@ package final class RequestDesk {
         var next = try snapshot.data.map { try JSONDecoder().decode(RequestDraft.self, from: $0) }
             ?? prior.reconciled(from: request, to: latest)
         for file in latest.fileQuestions.map(\.id.opaqueID) {
-            next.history.beside[file, default: []].append(contentsOf: prior.files[file] ?? [])
+            let carried = (prior.files[file] ?? []) + (prior.history.beside[file] ?? [])
+            next.history.beside[file, default: []].append(contentsOf: carried)
             if next.history.beside[file]?.isEmpty == true { next.history.beside[file] = nil }
         }
+        next.history.priorChoices = prior.choices(in: request)
         self.request = latest
         replacement = nil
         result = nil
@@ -124,6 +146,7 @@ package final class RequestDesk {
         installID = UUID()
         viewing = nil
         permission?.revoke()
+        retry = nil
         presentation = UUID().uuidString
         inspected = []
         version = UUID()
@@ -133,8 +156,15 @@ package final class RequestDesk {
         invalidate()
         readID = UUID()
         request = nil
+        earlierPanels = [:]
+        attempts = [:]
+        panels = [:]
         replacement = nil
         result = nil
+        installation = nil
+        state = .saved
+        problem = nil
+        reason = nil
         draft = RequestDraft()
         Self.dirty[ObjectIdentifier(self)] = nil
     }
@@ -142,10 +172,12 @@ package final class RequestDesk {
     func edited() {
         guard let request else { return }
         permission?.revoke()
+        retry = nil
         version = UUID()
         draft.history.edited = Date()
         draft.history.request = target.request
         draft.history.name = request.title
+        draft.history.project = request.entry.projectName
         Self.dirty[ObjectIdentifier(self)] = self
         guard let data = try? encoded(), meter?.fits(data, at: request.draftScope) == true else {
             if draft.isEmpty { queueWrite(); return }
@@ -157,6 +189,11 @@ package final class RequestDesk {
 
     private func encoded() throws -> Data? {
         draft.isEmpty ? nil : try JSONEncoder().encode(draft)
+    }
+
+    private func retryWhenPossible() {
+        guard let request, let data = try? encoded(), meter?.fits(data, at: request.draftScope) == true else { return }
+        queueWrite()
     }
 
     private func queueWrite() {
@@ -174,6 +211,7 @@ package final class RequestDesk {
                 guard version == writingVersion else { continue }
                 state = .saved
                 problem = nil
+                reason = nil
                 Self.dirty[ObjectIdentifier(self)] = nil
             } catch {
                 guard version == writingVersion else { continue }
@@ -184,6 +222,7 @@ package final class RequestDesk {
 
     private func failed(full: Bool) {
         state = .unsaved
+        reason = full ? "full" : "disk"
         problem = full ? "Not saved. The store for drafts on this Mac is full. If Checklist stops, this text is lost."
             : "Not saved. The disk refused it. If Checklist stops, this text is lost."
     }
