@@ -1,20 +1,20 @@
+/* The Needs You part of the page of today, with its list in the middle and its request on the side. `NeedsYouPage` of needs-you.js takes its place as soon as the
+ * app registers it (CL-863), and then this file goes. Both name a request by the same key, and both send the same four commands. */
 import {badge, button, el, facts, note, paragraphs} from "./dom.js";
 import {record, when} from "./detail-view.js";
 import {inboxToolbar} from "./filters-view.js";
 import {nextCursor} from "./loader.js";
-import {mediaCards, originalItem} from "./media-view.js";
-import {scopedKey} from "./routes.js";
+import {requestKey} from "./needs-you-reads.js";
 import {formStatus, macOnly, requestArgs, requestControls, textArea, unresolvedNotice} from "./write-view.js";
+
+export {mediaSummary} from "./inbox-media.js";
+export {requestKey};
 
 const resultChoices = {
   approval: [["approved", "Approve"], ["changes_requested", "Request changes"], ["declined", "Decline"], ["not_checked", "Not checked"]],
   check: [["passed", "Passed"], ["failed", "Failed"], ["declined", "Declined"], ["not_checked", "Not checked"]],
 };
 const answerKinds = new Set(["text", "choice", "approval", "check"]);
-
-export function requestKey(row) {
-  return `request:${scopedKey(row.project_id, row.id)}`;
-}
 
 /** Needs You rows; selecting one opens its detail. */
 export function requestRows(page, ctx) {
@@ -269,28 +269,5 @@ export function requestDetail(detail, ctx) {
       : note("No answers yet.", "hint"),
     detail.target ? facts([["Target manifest", detail.target.manifest_id], ["Target attachment", detail.target.attachment_id],
       ["Target SHA-256", detail.target.sha256]]) : null,
-  ];
-}
-
-function originals(row, media) {
-  const items = (row.originals ?? []).map(original => originalItem(row, original, media.selector));
-  if (!items.length) return note("No originals are available for this review target.", "hint");
-  const cards = mediaCards(items, media);
-  return el("ul", {className: "records"}, ...items.map((item, index) => record({
-    title: item.label,
-    pairs: [["Type", item.mime ?? "Unknown type"], ["Size", item.size ? `${item.size} bytes` : null], ["Version", item.version],
-      ["SHA-256", item.sha256]],
-    children: [cards[index]],
-  })));
-}
-
-/** A media review target: read-only facts plus its verified originals for inspection and comparison. */
-export function mediaSummary(row, ctx, media) {
-  return [
-    note("Read-only. Decide in the Checklist Mac app: open the project, then Media review.", "notice"),
-    facts([["Project", ctx.projectName(row.project_id)], ["Status", row.status], ["Round", row.round_id], ["Target", row.target_id],
-      ["Created", when(row.created_at)]]),
-    el("h3", {text: "Originals"}),
-    originals(row, media),
   ];
 }
