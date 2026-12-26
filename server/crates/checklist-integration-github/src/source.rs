@@ -9,14 +9,14 @@ use checklist_integration_core::{
 use reqwest::Method;
 
 use crate::actions::apply_github_action;
-use crate::app_manifest::{GitHubAppConversionResult, app_install_url};
+use crate::app_manifest::convert_app_manifest_code;
 use crate::attachments::download_attachment;
-use crate::auth::{GitHubAppCredential, ResolvedAuth, TokenCache, resolve_auth};
+use crate::auth::{ResolvedAuth, TokenCache, resolve_auth, resolve_auth_fresh};
 use crate::http::{ApiRequest, GitHubHttpClient, NotFoundKind, parse_github_expiration_header};
 use crate::intake::{self, IntakeCtx};
 use crate::manifest::{GITHUB_DEFAULT_API_BASE_URL, github_manifest};
 use crate::mapping::map_github_item_to_draft;
-use crate::wire::{GhAppConversionResponse, GhUser};
+use crate::wire::GhUser;
 
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -47,59 +47,14 @@ pub struct GitHubIssueSource {
     token_cache: TokenCache,
 }
 
-/// Exchange a GitHub App manifest callback `code` for App credentials and install URL (§7.1 #4).
-pub async fn convert_app_manifest_code(
-    source: &GitHubIssueSource,
-    ctx: &EdgeRequestContext,
-    code: &str,
-) -> Result<GitHubAppConversionResult, SourceError> {
-    let trimmed = code.trim();
-    let valid_code = !trimmed.is_empty()
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !valid_code {
-        return Err(SourceError::InvalidInput {
-            field: "code",
-            message: "invalid GitHub App manifest conversion code".to_owned(),
-        });
-    }
-    let resp = source
-        .http
-        .send_api(
-            ctx,
-            ApiRequest {
-                method: Method::POST,
-                path_and_query: format!("/app-manifests/{trimmed}/conversions"),
-                bearer_token: None,
-                if_none_match: None,
-                json_body: Some(b"{}".to_vec()),
-                not_found: NotFoundKind::Installation,
-            },
-        )
-        .await?;
-    let converted: GhAppConversionResponse = GitHubHttpClient::parse_json(&resp.body)?;
-    let install_url = app_install_url(&converted.slug);
-    let credential = GitHubAppCredential {
-        app_id: converted.id,
-        private_key_pem: converted.pem,
-        installation_id: None,
-        app_slug: Some(converted.slug.clone()),
-        account_login: None,
-    };
-    Ok(GitHubAppConversionResult {
-        credential,
-        app_slug: converted.slug,
-        app_name: converted.name,
-        install_url,
-        html_url: converted.html_url,
-    })
-}
-
 impl GitHubIssueSource {
     /// Construct a production `GitHubIssueSource` targeting `https://api.github.com`.
     pub fn new() -> Result<Self, SourceError> {
         Self::with_config(GitHubClientConfig::default())
+    }
+
+    pub(crate) fn http_client(&self) -> &GitHubHttpClient {
+        &self.http
     }
 
     /// Construct a `GitHubIssueSource` with custom transport configuration.
@@ -135,7 +90,7 @@ impl GitHubIssueSource {
                 ),
             });
         }
-        let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
+        let auth = resolve_auth_fresh(&self.http, &self.token_cache, ctx, credential).await?;
         if auth.is_app_installation {
             return Ok(build_app_validated_account(auth, ctx));
         }
@@ -268,7 +223,11 @@ impl IssueSource for GitHubIssueSource {
     ) -> SourceFuture<'a, Result<DownloadedAttachment, SourceError>> {
         Box::pin(async move {
             let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
-            download_attachment(&self.http, &auth.bearer_token, request, sink).await
+            let res = download_attachment(&self.http, &auth.bearer_token, request, sink).await;
+            self.token_cache
+                .evict_on_auth_error(auth.app_cache_key, &res)
+                .await;
+            res
         })
     }
 
@@ -282,7 +241,7 @@ impl IssueSource for GitHubIssueSource {
     ) -> SourceFuture<'a, Result<ExternalActionReceipt, SourceError>> {
         Box::pin(async move {
             let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
-            apply_github_action(
+            let res = apply_github_action(
                 &self.http,
                 &auth.bearer_token,
                 ctx,
@@ -290,7 +249,11 @@ impl IssueSource for GitHubIssueSource {
                 external_id,
                 action,
             )
-            .await
+            .await;
+            self.token_cache
+                .evict_on_auth_error(auth.app_cache_key, &res)
+                .await;
+            res
         })
     }
 

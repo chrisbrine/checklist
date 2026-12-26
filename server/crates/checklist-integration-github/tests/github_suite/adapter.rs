@@ -259,3 +259,102 @@ async fn app_installation_missing_and_permission_missing_diagnostics() {
         Some(IntegrationReasonCode::InstallationMissing)
     );
 }
+
+fn app_cred_with_pem(installation_id: u64, pem: String) -> ResolvedCredential {
+    let payload = GitHubAppCredential {
+        app_id: 778899,
+        private_key_pem: pem,
+        installation_id: Some(installation_id),
+        app_slug: Some("checklist-app".to_owned()),
+        account_login: None,
+    };
+    ResolvedCredential::new(
+        CredentialKind::GithubAppInstallation,
+        serde_json::to_string(&payload).expect("serialize app cred"),
+        "api.github.com",
+    )
+}
+
+#[tokio::test]
+async fn app_token_cache_rejects_wrong_private_key_for_same_installation() {
+    let server = FakeGitHubServer::start().await;
+    let source = server.source();
+    let ctx = default_ctx(1_798_281_000);
+    let valid_cred = app_cred_with_pem(4455, fixtures::test_pkcs1_pem());
+    source
+        .validate_credential(&ctx, &valid_cred)
+        .await
+        .expect("initial app validation caches token");
+    assert_eq!(server.state.app_token_mints().await, 1);
+
+    let bad_key_cred = app_cred_with_pem(4455, "not-a-valid-private-key".to_owned());
+    let list_err = source
+        .list_scopes(&ctx, &bad_key_cred, None, None, 10)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        list_err.reason_code(),
+        Some(IntegrationReasonCode::CredentialRejected)
+    );
+    let validate_err = source
+        .validate_credential(&ctx, &bad_key_cred)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        validate_err.reason_code(),
+        Some(IntegrationReasonCode::CredentialRejected)
+    );
+    assert_eq!(server.state.app_token_mints().await, 1);
+}
+
+#[tokio::test]
+async fn validate_credential_bypasses_cache_and_evicts_revoked_or_uninstalled_app() {
+    let server = FakeGitHubServer::start().await;
+    let source = server.source();
+    let ctx = default_ctx(1_798_281_000);
+    let cred = app_cred_with_pem(4455, fixtures::test_pkcs1_pem());
+    source
+        .validate_credential(&ctx, &cred)
+        .await
+        .expect("initial app validation succeeds");
+    assert_eq!(server.state.app_token_mints().await, 1);
+
+    server
+        .state
+        .set_installation_permissions(BTreeMap::from([("metadata".to_owned(), "read".to_owned())]))
+        .await;
+    let perm_err = source.validate_credential(&ctx, &cred).await.unwrap_err();
+    assert_eq!(
+        perm_err.reason_code(),
+        Some(IntegrationReasonCode::PermissionMissing)
+    );
+    assert_eq!(perm_err.missing_permissions(), &["issues:write"]);
+
+    server
+        .state
+        .set_installation_permissions(BTreeMap::from([
+            ("issues".to_owned(), "write".to_owned()),
+            ("metadata".to_owned(), "read".to_owned()),
+        ]))
+        .await;
+    source
+        .validate_credential(&ctx, &cred)
+        .await
+        .expect("restored permissions revalidate live");
+    assert_eq!(server.state.app_token_mints().await, 2);
+
+    server.state.set_installation_installed(false).await;
+    let inst_err = source.validate_credential(&ctx, &cred).await.unwrap_err();
+    assert_eq!(
+        inst_err.reason_code(),
+        Some(IntegrationReasonCode::InstallationMissing)
+    );
+    let scope_err = source
+        .list_scopes(&ctx, &cred, None, None, 10)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        scope_err.reason_code(),
+        Some(IntegrationReasonCode::InstallationMissing)
+    );
+}

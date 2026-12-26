@@ -2,10 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use checklist_integration_core::SourceError;
+use checklist_integration_core::{EdgeRequestContext, SourceError};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::GitHubAppCredential;
+use crate::http::{ApiRequest, GitHubHttpClient, NotFoundKind};
+use crate::source::GitHubIssueSource;
+use crate::wire::GhAppConversionResponse;
 
 /// Inputs required to construct a GitHub App registration manifest for the loopback flow.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -108,6 +112,55 @@ pub fn app_install_url(app_slug: &str) -> String {
     } else {
         "https://github.com/settings/installations".to_owned()
     }
+}
+
+/// Exchange a GitHub App manifest callback `code` for App credentials and install URL (§7.1 #4).
+pub async fn convert_app_manifest_code(
+    source: &GitHubIssueSource,
+    ctx: &EdgeRequestContext,
+    code: &str,
+) -> Result<GitHubAppConversionResult, SourceError> {
+    let trimmed = code.trim();
+    let valid_code = !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !valid_code {
+        return Err(SourceError::InvalidInput {
+            field: "code",
+            message: "invalid GitHub App manifest conversion code".to_owned(),
+        });
+    }
+    let resp = source
+        .http_client()
+        .send_api(
+            ctx,
+            ApiRequest {
+                method: Method::POST,
+                path_and_query: format!("/app-manifests/{trimmed}/conversions"),
+                bearer_token: None,
+                if_none_match: None,
+                json_body: Some(b"{}".to_vec()),
+                not_found: NotFoundKind::Installation,
+            },
+        )
+        .await?;
+    let converted: GhAppConversionResponse = GitHubHttpClient::parse_json(&resp.body)?;
+    let install_url = app_install_url(&converted.slug);
+    let credential = GitHubAppCredential {
+        app_id: converted.id,
+        private_key_pem: converted.pem,
+        installation_id: None,
+        app_slug: Some(converted.slug.clone()),
+        account_login: None,
+    };
+    Ok(GitHubAppConversionResult {
+        credential,
+        app_slug: converted.slug,
+        app_name: converted.name,
+        install_url,
+        html_url: converted.html_url,
+    })
 }
 
 fn is_valid_loopback_redirect(url: &str) -> bool {

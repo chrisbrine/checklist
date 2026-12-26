@@ -37,12 +37,9 @@ impl IntakeCtx<'_> {
     pub(crate) async fn send(&self, mut req: ApiRequest<'_>) -> Result<ApiResponse, SourceError> {
         req.bearer_token = Some(&self.auth.bearer_token);
         let res = self.http.send_api(self.ctx, req).await;
-        if let Err(SourceError::CredentialRejected { .. } | SourceError::CredentialExpired { .. }) =
-            &res
-            && let Some(key) = self.auth.app_cache_key
-        {
-            self.cache.evict(key).await;
-        }
+        self.cache
+            .evict_on_auth_error(self.auth.app_cache_key, &res)
+            .await;
         res
     }
 }
@@ -55,10 +52,16 @@ pub(crate) async fn list_scopes(
 ) -> Result<ScopePage, SourceError> {
     let page = parse_page_cursor(cursor)?;
     let per_page = limit.clamp(1, 100);
-    let path_and_query = if ic.auth.is_app_installation {
-        format!("/installation/repositories?per_page={per_page}&page={page}")
+    let (path_and_query, not_found) = if ic.auth.is_app_installation {
+        (
+            format!("/installation/repositories?per_page={per_page}&page={page}"),
+            NotFoundKind::Installation,
+        )
     } else {
-        format!("/user/repos?per_page={per_page}&page={page}&sort=updated")
+        (
+            format!("/user/repos?per_page={per_page}&page={page}&sort=updated"),
+            NotFoundKind::Scope("repositories".to_owned()),
+        )
     };
     let resp = ic
         .send(ApiRequest {
@@ -67,7 +70,7 @@ pub(crate) async fn list_scopes(
             bearer_token: None,
             if_none_match: None,
             json_body: None,
-            not_found: NotFoundKind::Installation,
+            not_found,
         })
         .await?;
     let repos = parse_repos_response(ic.auth.is_app_installation, &resp.body)?;

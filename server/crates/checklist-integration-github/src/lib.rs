@@ -17,10 +17,11 @@ mod wire;
 
 pub use app_manifest::{
     GitHubAppConversionResult, GitHubAppHookAttributes, GitHubAppManifest,
-    GitHubAppManifestRequest, app_install_url, build_app_manifest, manifest_registration_url,
+    GitHubAppManifestRequest, app_install_url, build_app_manifest, convert_app_manifest_code,
+    manifest_registration_url,
 };
 pub use auth::{GitHubAppCredential, mint_app_jwt};
 pub use manifest::{
     GITHUB_API_VERSION, GITHUB_DEFAULT_API_BASE_URL, GITHUB_PROVIDER_ID, github_manifest,
 };
-pub use source::{GitHubClientConfig, GitHubIssueSource, convert_app_manifest_code};
+pub use source::{GitHubClientConfig, GitHubIssueSource};

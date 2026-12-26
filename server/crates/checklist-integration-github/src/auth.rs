@@ -9,6 +9,7 @@ use checklist_integration_core::{
     CredentialKind, EdgeRequestContext, ResolvedCredential, SourceError,
 };
 use reqwest::Method;
+use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
@@ -53,16 +54,19 @@ struct CachedInstallationToken {
     account_login: Option<String>,
 }
 
+/// Cache key binding installation tokens to `(app_id, installation_id, sha256(private_key_pem))`.
+pub(crate) type AppCacheKey = (u64, u64, [u8; 32]);
+
 /// In-memory installation token cache with automatic expiry renewal.
 #[derive(Default)]
 pub(crate) struct TokenCache {
-    entries: Mutex<BTreeMap<(u64, u64), CachedInstallationToken>>,
+    entries: Mutex<BTreeMap<AppCacheKey, CachedInstallationToken>>,
 }
 
 impl TokenCache {
     pub(crate) async fn get_fresh(
         &self,
-        key: (u64, u64),
+        key: AppCacheKey,
         now: OffsetDateTime,
     ) -> Option<ResolvedAuth> {
         let guard = self.entries.lock().await;
@@ -83,19 +87,32 @@ impl TokenCache {
         })
     }
 
-    async fn put(&self, key: (u64, u64), entry: CachedInstallationToken) {
+    async fn put(&self, key: AppCacheKey, entry: CachedInstallationToken) {
         self.entries.lock().await.insert(key, entry);
     }
 
-    pub(crate) async fn evict(&self, key: (u64, u64)) {
+    pub(crate) async fn evict(&self, key: AppCacheKey) {
         self.entries.lock().await.remove(&key);
+    }
+
+    pub(crate) async fn evict_on_auth_error<T>(
+        &self,
+        key: Option<AppCacheKey>,
+        res: &Result<T, SourceError>,
+    ) {
+        if let Err(SourceError::CredentialRejected { .. } | SourceError::CredentialExpired { .. }) =
+            res
+            && let Some(cache_key) = key
+        {
+            self.evict(cache_key).await;
+        }
     }
 }
 
 pub(crate) struct ResolvedAuth {
     pub(crate) bearer_token: String,
     pub(crate) is_app_installation: bool,
-    pub(crate) app_cache_key: Option<(u64, u64)>,
+    pub(crate) app_cache_key: Option<AppCacheKey>,
     pub(crate) account_display: Option<String>,
     pub(crate) permissions: BTreeMap<String, String>,
     pub(crate) expires_at: Option<OffsetDateTime>,
@@ -106,6 +123,25 @@ pub(crate) async fn resolve_auth(
     cache: &TokenCache,
     ctx: &EdgeRequestContext,
     credential: &ResolvedCredential,
+) -> Result<ResolvedAuth, SourceError> {
+    resolve_auth_inner(http, cache, ctx, credential, true).await
+}
+
+pub(crate) async fn resolve_auth_fresh(
+    http: &GitHubHttpClient,
+    cache: &TokenCache,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+) -> Result<ResolvedAuth, SourceError> {
+    resolve_auth_inner(http, cache, ctx, credential, false).await
+}
+
+async fn resolve_auth_inner(
+    http: &GitHubHttpClient,
+    cache: &TokenCache,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+    use_cache: bool,
 ) -> Result<ResolvedAuth, SourceError> {
     if let Some(expires_at) = credential.expires_at
         && expires_at <= ctx.observed_at
@@ -118,13 +154,13 @@ pub(crate) async fn resolve_auth(
     match credential.kind {
         CredentialKind::GithubAppInstallation => {
             let app_cred = parse_app_credential(credential.secret())?;
-            resolve_app_auth(http, cache, ctx, &app_cred).await
+            resolve_app_auth(http, cache, ctx, &app_cred, use_cache).await
         }
         CredentialKind::FineGrainedPat => Ok(resolve_pat_auth(credential)),
         CredentialKind::VaultReference => {
             if credential.secret().trim_start().starts_with('{') {
                 let app_cred = parse_app_credential(credential.secret())?;
-                resolve_app_auth(http, cache, ctx, &app_cred).await
+                resolve_app_auth(http, cache, ctx, &app_cred, use_cache).await
             } else {
                 Ok(resolve_pat_auth(credential))
             }
@@ -153,19 +189,46 @@ fn parse_app_credential(secret: &str) -> Result<GitHubAppCredential, SourceError
     })
 }
 
+fn pem_fingerprint(private_key_pem: &str) -> [u8; 32] {
+    let hash = digest(&SHA256, private_key_pem.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(hash.as_ref());
+    out
+}
+
 async fn resolve_app_auth(
     http: &GitHubHttpClient,
     cache: &TokenCache,
     ctx: &EdgeRequestContext,
     app_cred: &GitHubAppCredential,
+    use_cache: bool,
 ) -> Result<ResolvedAuth, SourceError> {
-    if let Some(inst_id) = app_cred.installation_id
-        && let Some(fresh) = cache
-            .get_fresh((app_cred.app_id, inst_id), ctx.observed_at)
-            .await
+    let key_fp = pem_fingerprint(&app_cred.private_key_pem);
+    let requested_key = app_cred
+        .installation_id
+        .map(|inst_id| (app_cred.app_id, inst_id, key_fp));
+    if use_cache
+        && let Some(key) = requested_key
+        && let Some(fresh) = cache.get_fresh(key, ctx.observed_at).await
     {
         return Ok(fresh);
     }
+    let result = mint_and_cache_app_auth(http, cache, ctx, app_cred, key_fp).await;
+    if result.is_err()
+        && let Some(key) = requested_key
+    {
+        cache.evict(key).await;
+    }
+    result
+}
+
+async fn mint_and_cache_app_auth(
+    http: &GitHubHttpClient,
+    cache: &TokenCache,
+    ctx: &EdgeRequestContext,
+    app_cred: &GitHubAppCredential,
+    key_fp: [u8; 32],
+) -> Result<ResolvedAuth, SourceError> {
     let jwt_token = mint_app_jwt(app_cred.app_id, &app_cred.private_key_pem, ctx.observed_at)?;
     let inst = jwt::resolve_installation(http, ctx, app_cred, &jwt_token).await?;
     check_required_app_permissions(&inst.permissions)?;
@@ -177,7 +240,7 @@ async fn resolve_app_auth(
     };
     check_required_app_permissions(&effective_perms)?;
     let expires_at = parse_rfc3339(&token_resp.expires_at, "expires_at")?;
-    let key = (app_cred.app_id, inst.id);
+    let key = (app_cred.app_id, inst.id, key_fp);
     cache
         .put(
             key,
