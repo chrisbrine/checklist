@@ -62,6 +62,8 @@ for (const isLate of [false, true]) {
     assert.deepEqual(await targets(), none, "one session on Mill, and the list names two");
     if (isLate) await arrives("machine_id=mill", mill);
     assert.deepEqual(await targets(), none, "still under way");
+    bench.release("received");
+    assert.equal(await Promise.race([change.end, nap(150).then(() => "waits")]), "waits", "the second read belongs to this live change");
     assert.equal(await finished(change), "current");
     assert.deepEqual(await targets(), none);
     assert.deepEqual(state.reads.slice(from).map(path => /machine_id=\w+/.exec(path)?.[0]), ["machine_id=mill"], "the list was read once more by itself, and nothing else");
