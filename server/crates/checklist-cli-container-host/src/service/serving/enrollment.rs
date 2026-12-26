@@ -171,7 +171,7 @@ impl Sessions<'_> {
 }
 
 pub(super) fn catalog_mode(read_only: bool, git_capture_allowed: bool) -> CatalogMode {
-    if read_only { CatalogMode::ReadOnly } else if git_capture_allowed { CatalogMode::Full } else { CatalogMode::PreserveCapture }
+    if !read_only && git_capture_allowed { CatalogMode::Full } else { CatalogMode::PreserveCapture }
 }
 
 fn stager(

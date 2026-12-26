@@ -345,7 +345,7 @@ async fn stored_catalog_recovers_work_source_capture_for_capture_capable_channel
         ("sibling-approved folder", SIBLING, false, true, true, false),
     ] {
         let serving = fixture.channel(cwd, read_only, sibling);
-        let want_mode = if read_only { checklist_cli_container_relay::CatalogMode::ReadOnly } else if serving.1.git_capture_allowed() { checklist_cli_container_relay::CatalogMode::Full } else { checklist_cli_container_relay::CatalogMode::PreserveCapture };
+        let want_mode = if !read_only && serving.1.git_capture_allowed() { checklist_cli_container_relay::CatalogMode::Full } else { checklist_cli_container_relay::CatalogMode::PreserveCapture };
         assert_eq!(super::enrollment::catalog_mode(read_only, serving.1.git_capture_allowed()), want_mode, "{label}");
         serving.2.catalogs.remember(APPROVED, worker_without_capture.clone());
         serving.2.catalogs.remember(FOLDER, worker_without_capture.clone());

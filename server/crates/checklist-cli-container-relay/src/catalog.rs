@@ -6,7 +6,7 @@
 use checklist_client::commands::mcp::WORKSPACE_ADAPTED;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs::{self, File, OpenOptions, Permissions},
     io::{self, ErrorKind, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -31,7 +31,7 @@ thread_local! {
 
 /// How an enrollment updates the workspace's persisted `catalog.json` (CL-903).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CatalogMode { Full, PreserveCapture, ReadOnly }
+pub enum CatalogMode { Full, PreserveCapture }
 
 /// The tools of one conversation: the shared catalog that discovery read, then the
 /// few tools that the host adds itself. Only the shared part is interned or stored.
@@ -98,12 +98,12 @@ impl Catalogs {
     }
 
     /// Persist `schemas` using `mode` (refreshing changed/added/removed tools while preserving
-    /// `work_source_capture`/adapted/write entries per mode) and return this enrollment's own copy.
+    /// `work_source_capture` and workspace-adapted definitions) and return this enrollment's own copy.
     pub fn remember_with_mode(&self, workspace: &str, schemas: Vec<Value>, mode: CatalogMode) -> Arc<[Value]> {
         let own = intern(schemas);
         let Ok(mut entries) = self.entries.lock() else { return own };
         let persisted = match entries.get(workspace) {
-            Some(prev) if mode != CatalogMode::Full && !prev.is_empty() => intern(merge_catalog(prev, &own, mode)),
+            Some(prev) if mode == CatalogMode::PreserveCapture && !prev.is_empty() => intern(merge_catalog(prev, &own)),
             _ => Arc::clone(&own),
         };
         if entries.get(workspace).is_some_and(|k| Arc::ptr_eq(k, &persisted)) {
@@ -115,13 +115,7 @@ impl Catalogs {
     }
 }
 
-fn merge_catalog(existing: &[Value], fresh: &[Value], mode: CatalogMode) -> Vec<Value> {
-    if mode == CatalogMode::ReadOnly {
-        let seen: HashSet<&str> = fresh.iter().filter_map(|t| t["name"].as_str()).collect();
-        let mut out = fresh.to_vec();
-        out.extend(existing.iter().filter(|t| t["annotations"]["readOnlyHint"] != true && t["name"].as_str().is_some_and(|n| !seen.contains(n))).cloned());
-        return out;
-    }
+fn merge_catalog(existing: &[Value], fresh: &[Value]) -> Vec<Value> {
     let old: BTreeMap<&str, &Value> = existing.iter().filter_map(|t| Some((t["name"].as_str()?, t))).collect();
     let mut out: Vec<Value> = fresh.iter().map(|t| {
         t["name"].as_str().filter(|n| WORKSPACE_ADAPTED.contains(n) && !is_ws_adapted(t))
@@ -331,42 +325,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn non_capture_and_read_only_refresh_definitions_while_preserving_capture_and_write_tools() {
+    fn preserve_capture_refreshes_definitions_while_keeping_capture_and_workspace_adapted_tools() {
         let dir = Dir::new();
         let catalogs = Catalogs::open(&dir.0, dir.uid());
         let ws_att = json!({"name":"attachment_add","annotations":{"readOnlyHint":false},"inputSchema":{"properties":{"mode":{"enum":["managed","external_reference"]}}}});
         let no_ws_att = json!({"name":"attachment_add","annotations":{"readOnlyHint":false},"inputSchema":{"properties":{"mode":{"enum":["managed"]}}}});
+        let ws_imp = json!({"name":"import_preview","annotations":{"readOnlyHint":false},"inputSchema":{"properties":{"path":{"type":"string"},"staged_upload":{"type":"string"}}}});
+        let no_ws_imp = json!({"name":"import_preview","annotations":{"readOnlyHint":false},"inputSchema":{"properties":{"staged_upload":{"type":"string"}}}});
         let v1 = vec![
             json!({"name":"work_submit","description":"v1","annotations":{"readOnlyHint":false}}),
             ws_att.clone(),
+            ws_imp.clone(),
             json!({"name":"task_get","description":"v1","annotations":{"readOnlyHint":true}}),
-            json!({"name":"removed_tool","annotations":{"readOnlyHint":true}}),
+            json!({"name":"removed_write_tool","annotations":{"readOnlyHint":false}}),
             json!({"name":"work_source_capture","annotations":{"readOnlyHint":false}}),
         ];
         catalogs.remember(WORKSPACE, v1);
-        let v2_non_cap = vec![
+        // Non-capture / read-only channel discovers the worker catalog without workspace adaptations or work_source_capture.
+        let v2 = vec![
             json!({"name":"work_submit","description":"v2","annotations":{"readOnlyHint":false}}),
             no_ws_att.clone(),
+            no_ws_imp.clone(),
             json!({"name":"task_get","description":"v2","annotations":{"readOnlyHint":true}}),
             json!({"name":"added_tool","annotations":{"readOnlyHint":true}}),
         ];
-        let own = catalogs.remember_with_mode(WORKSPACE, v2_non_cap.clone(), super::CatalogMode::PreserveCapture);
-        assert_eq!(*own, v2_non_cap);
+        let own = catalogs.remember_with_mode(WORKSPACE, v2.clone(), super::CatalogMode::PreserveCapture);
+        assert_eq!(*own, v2);
         let reopened = Catalogs::open(&dir.0, dir.uid()).get(WORKSPACE);
         let by_name = |name: &str| reopened.iter().find(|t| t["name"] == name).cloned();
         assert_eq!(by_name("work_submit").unwrap()["description"], "v2");
-        assert!(by_name("added_tool").is_some() && by_name("removed_tool").is_none());
+        assert_eq!(by_name("task_get").unwrap()["description"], "v2");
+        assert!(by_name("added_tool").is_some() && by_name("removed_write_tool").is_none());
         assert_eq!(by_name("attachment_add").unwrap(), ws_att);
+        assert_eq!(by_name("import_preview").unwrap(), ws_imp);
         assert!(by_name("work_source_capture").is_some());
-        let v3_ro = vec![
-            json!({"name":"task_get","description":"v3","annotations":{"readOnlyHint":true}}),
-            json!({"name":"ro_new","annotations":{"readOnlyHint":true}}),
-        ];
-        let ro_own = catalogs.remember_with_mode(WORKSPACE, v3_ro.clone(), super::CatalogMode::ReadOnly);
-        assert_eq!(*ro_own, v3_ro);
-        let after_ro = Catalogs::open(&dir.0, dir.uid()).get(WORKSPACE);
-        assert_eq!(after_ro.iter().find(|t| t["name"] == "task_get").unwrap()["description"], "v3");
-        assert!(after_ro.iter().any(|t| t["name"] == "ro_new") && !after_ro.iter().any(|t| t["name"] == "added_tool"));
-        assert!(after_ro.iter().any(|t| t["name"] == "work_submit") && after_ro.iter().any(|t| t["name"] == "work_source_capture"));
     }
 }
