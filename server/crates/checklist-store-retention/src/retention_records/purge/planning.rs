@@ -21,7 +21,7 @@ pub(super) async fn select(
 ) -> Result<Selection, Fault> {
     let owned = owned_rows(db, project, &task.id).await?;
     let ignored = ignored_sources(db, project, &task.id).await?;
-    let earlier_previews = earlier.and_then(|scan| scan.previews.as_ref());
+    let earlier_previews = earlier.and_then(|scan| scan.previews.as_deref());
     let earlier_receipts = earlier.and_then(|scan| scan.receipts.as_ref());
     let graph = references(
         db,

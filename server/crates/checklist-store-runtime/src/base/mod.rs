@@ -21,6 +21,8 @@ pub struct Store {
     pub(crate) identity: Identity,
     pub(crate) admission_key: std::sync::Arc<AdmissionKey>,
     pub(crate) admission: std::sync::Arc<checklist_store_admission::AdmissionStore>,
+    pub(crate) retention_sweep:
+        std::sync::Arc<checklist_store_production_service::production::RetentionSweep>,
 }
 
 impl Store {
@@ -43,6 +45,9 @@ impl Store {
                 primary.clone(),
                 admission_key.clone(),
             )),
+            retention_sweep: std::sync::Arc::new(
+                checklist_store_production_service::production::RetentionSweep::new(),
+            ),
             primary,
             admission_key,
         }

@@ -206,20 +206,6 @@ ticket = "CL-803"
 max_worst_cost = 125000000.0
 
 [[allow]]
-id = "5247f1ebd9e3"
-rule = "limit_hope"
-reason = "Pre-B1 retention query (limit_hope) at receipts.rs"
-ticket = "CL-691"
-max_worst_cost = 6980.0
-
-[[allow]]
-id = "5247f1ebd9e3"
-rule = "ordered_index_walk_filter"
-reason = "Pre-B1 retention query (ordered_index_walk_filter) at receipts.rs"
-ticket = "CL-691"
-max_worst_cost = 6980.0
-
-[[allow]]
 id = "528b3e3e1627"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop clear_schedules (uuid_text_cast) at worker.rs"
@@ -561,13 +547,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at private_operations.rs"
 ticket = "CL-691"
 max_worst_cost = 60.0
-
-[[allow]]
-id = "ba2e23cb32b1"
-rule = "ordered_index_walk_filter"
-reason = "Pre-B1 retention query (ordered_index_walk_filter) at receipts.rs"
-ticket = "CL-691"
-max_worst_cost = 21190.0
 
 [[allow]]
 id = "bf48b3665d7f"

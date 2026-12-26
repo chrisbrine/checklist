@@ -276,8 +276,8 @@ async fn guard_age(pool: &PgPool) -> Duration {
     Duration::from_secs_f64(seconds)
 }
 
-/// A due ticket whose receipt match sleeps for a second at every 1,500th receipt: at most four
-/// times in a page of 5,000, below the statement timeout, and about 40 s for the whole store.
+/// A due ticket whose preview prescan sleeps for a second once per 64-row page:
+/// well below the 5 s statement timeout per page, and about 40 s across 40 pages.
 async fn seed(pool: &PgPool) {
     migrate(pool, checklist_store_migrations::migrator())
         .await

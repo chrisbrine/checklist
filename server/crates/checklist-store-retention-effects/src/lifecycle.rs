@@ -72,7 +72,7 @@ pub async fn ticket_status_changed(
     Ok(())
 }
 
-#[derive(Debug, PartialEq, sqlx::FromRow)]
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct DueTicket {
     pub id: String,
     pub done_evidence: bool,
@@ -88,6 +88,20 @@ pub async fn due_ticket_page(
         .bind(after)
         .bind(Option::<&str>::None)
         .bind(32_i64)
+        .fetch_all(db)
+        .await
+}
+
+pub async fn purge_lookahead_ids(
+    db: &mut PgConnection,
+    project: &str,
+    lookahead_secs: i64,
+    limit: i64,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(include_str!("purge_scan/lookahead.sql"))
+        .bind(project)
+        .bind(lookahead_secs)
+        .bind(limit)
         .fetch_all(db)
         .await
 }

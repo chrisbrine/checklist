@@ -3,6 +3,7 @@ mod archive;
 mod fences;
 mod lifecycle;
 mod preview_payloads;
+pub mod purge_scan;
 mod receipt_scan;
 pub mod record_proofs;
 
@@ -12,7 +13,7 @@ pub use archive::{
 };
 pub use fences::{advance_removal, lock_corpus, lock_project_removal, lock_removal};
 pub use lifecycle::{
-    DueTicket, closed_policy, due_ticket, due_ticket_page, save_closed_policy,
+    DueTicket, closed_policy, due_ticket, due_ticket_page, purge_lookahead_ids, save_closed_policy,
     ticket_status_changed,
 };
 pub use preview_payloads::{discard_unowned, remove_previews, retire_exclusive_previews};

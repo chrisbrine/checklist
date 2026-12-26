@@ -5,6 +5,7 @@ mod media_wait;
 mod operations;
 mod private_operations;
 mod retention;
+mod retention_sweep;
 mod service_backup;
 pub use health::{HealthFailure, observe_due_health};
 pub use lanes::{
@@ -24,6 +25,7 @@ pub use retention::{
     CLOSED_EVIDENCE, automatic_clear_turn, closed_evidence_turn, rearm_backup_waiters,
     recheck_retention_object, retention_scan_turn,
 };
+pub use retention_sweep::RetentionSweep;
 pub use service_backup::{
     BackupSchedule, SERVICE_BACKUP_PRINCIPAL, Started, is_service_backup, private_caller,
     service_backup_turn,

@@ -8071,6 +8071,18 @@
       ]
     },
     {
+      "id": "4d5f433b1fe4",
+      "sql": "SELECT t.id::text FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id) JOIN checklist.projects p ON p.id = t.project_id WHERE t.project_id = $1 AND p.closed_purge_enabled AND NOT t.purged AND t.closed_at IS NOT NULL AND t.updated_at IS NOT NULL AND s.category IN ('done', 'completed', 'canceled', 'cancelled') AND GREATEST(t.updated_at, COALESCE(t.close_activity_at, t.updated_at)) + (p.closed_days * interval '24 hours') <= statement_timestamp() + ($2::bigint * interval '1 second') ORDER BY t.id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/lifecycle.rs",
+          "function": "purge_lookahead_ids",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "4d78b97a9fff",
       "sql": "SELECT jsonb_build_object('id',id,'task_id',task_id,'revision',revision,'digest',encode(digest,'hex')) FROM checklist.manifests WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -8515,18 +8527,6 @@
       ]
     },
     {
-      "id": "5247f1ebd9e3",
-      "sql": "SELECT principal::text,command_id::text FROM checklist.commands WHERE $1::text IS NULL OR (principal,command_id) > ($1::text COLLATE \"C\",$2::text COLLATE \"C\") ORDER BY principal,command_id OFFSET $3 LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/receipts.rs",
-          "function": "all_pages",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "526ae406e51a",
       "sql": "SELECT revision,confirmation_seq AS confirmation,last_revocation_seq AS revocation, current_designation_id AS designation FROM checklist.orchestrator_head FOR UPDATE",
       "sites": [
@@ -8763,6 +8763,18 @@
           "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
           "function": "query_file_candidates",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "560340424e25",
+      "sql": "WITH named AS MATERIALIZED ( SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[]) ), indexed AS ( INSERT INTO checklist.epic_incoming_refs (source_kind,source_id,source_project_id,target) SELECT $1,$2,$3,n.id FROM named n ON CONFLICT DO NOTHING ) SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))",
+      "sites": [
+        {
+          "crate": "checklist-store-records",
+          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
+          "function": "epic_references",
+          "kind": "query"
         }
       ]
     },
@@ -11974,18 +11986,6 @@
       ]
     },
     {
-      "id": "744e5fa5f6eb",
-      "sql": "WITH named AS MATERIALIZED ( SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[]) ) SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))",
-      "sites": [
-        {
-          "crate": "checklist-store-records",
-          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
-          "function": "epic_references",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "7451c79b01e6",
       "sql": "SELECT h.object_id,h.details-'closed',g.source_scope FROM checklist.storage_holds h JOIN checklist.transfer_grants g ON g.hold_id=h.id AND g.object_id=h.object_id WHERE h.project_id=$1 AND h.id=$2 AND h.kind='reader' AND h.owner_reference_id=$3 AND h.details ? 'media_target_id' AND g.method='GET' AND g.issuer_id=$4 AND g.issuer_generation=$5 AND g.generation=$6",
       "sites": [
@@ -14482,8 +14482,8 @@
       "sql": "SELECT pg_snapshot_xmin(s)::text,s::text FROM (SELECT pg_current_snapshot() AS s) cur",
       "sites": [
         {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/mod.rs",
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/purge_scan/sql.rs",
           "function": "snapshot_state",
           "kind": "query_as"
         }
@@ -18641,6 +18641,18 @@
       ]
     },
     {
+      "id": "b5deece71388",
+      "sql": "WITH page AS MATERIALIZED ( SELECT c.principal, c.command_id, c.project_id, c.method, c.digest, c.legacy_digest, c.state, c.protected_refcount, c.result, c.payload_id, c.receipt_kind, row_number() OVER (ORDER BY c.principal, c.command_id) AS place FROM checklist.commands c WHERE (c.principal, c.command_id) > ($3::text COLLATE \"C\", $4::text COLLATE \"C\") ORDER BY c.principal, c.command_id LIMIT $5::bigint ), terminal AS MATERIALIZED ( SELECT p.principal, p.command_id, p.project_id, p.method, p.digest, p.legacy_digest, p.protected_refcount, p.result, p.payload_id, p.receipt_kind, payload.bytes AS payload_bytes FROM page p LEFT JOIN checklist.payloads payload ON payload.id = p.payload_id WHERE p.state IN ('succeeded', 'failed') ) , checked AS MATERIALIZED ( SELECT t.principal, t.command_id, t.protected_refcount > 0 AS protected, t.payload_id, t.payload_bytes, ( (t.receipt_kind = 'operation_error' OR t.method = 'import_preview' OR COALESCE(t.payload_bytes, octet_length(t.result::text)) > 4194304) AND EXISTS ( SELECT FROM (SELECT 1) AS once LEFT JOIN LATERAL ( SELECT o.id, o.removal_scope, o.project_id FROM checklist.operations o WHERE (o.principal, o.error_command_id) = (t.principal, t.command_id) OFFSET 0 ) slot ON true LEFT JOIN LATERAL ( SELECT o.id, o.removal_scope, o.project_id, o.method, o.intent_digest, o.legacy_intent_digest FROM checklist.operations o WHERE (o.principal, o.command_id) = (t.principal, t.command_id) OFFSET 0 ) canonical ON true WHERE ( t.receipt_kind = 'operation_error' OR t.method = 'import_preview' OR ((canonical.id IS NOT NULL OR COALESCE(t.method, '') = ANY(ARRAY[ 'backup_create','restore_create','restore_preview','backup_prune_preview','backup_prune', 'backup_incomplete_preview','backup_incomplete_retire','import_commit','import_rollback', 'export_project','media_intake_preview','media_round_delete','task_purge','task_purge_preview' ])) AND COALESCE(t.payload_bytes, octet_length(t.result::text)) > 4194304) ) AND CASE WHEN slot.id IS NOT NULL THEN slot.removal_scope = 'store' OR slot.project_id = $1 WHEN canonical.id IS NOT NULL AND t.receipt_kind = 'command' AND canonical.method = t.method AND canonical.project_id IS NOT DISTINCT FROM t.project_id AND ((canonical.intent_digest IS NOT NULL AND canonical.intent_digest = t.digest) OR (canonical.legacy_intent_digest IS NOT NULL AND canonical.legacy_intent_digest = t.legacy_digest)) THEN canonical.removal_scope = 'store' OR canonical.project_id = $1 ELSE true END ) ) AS scope_match, CASE WHEN t.result IS NOT NULL AND cardinality($2::text[]) > 0 THEN ARRAY( SELECT DISTINCT tok.val FROM jsonb_path_query(t.result, 'strict $.**') AS tree(token) CROSS JOIN LATERAL ( SELECT key AS val FROM jsonb_object_keys(token) AS key WHERE jsonb_typeof(token) = 'object' UNION ALL SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string' ) tok WHERE tok.val COLLATE \"C\" = ANY($2::text[]) ) ELSE ARRAY[]::text[] END AS matched_keys FROM terminal t ) SELECT p.principal::text, p.command_id::text, COALESCE(c.protected, false) AS protected, COALESCE(c.scope_match, false) AS scope_match, COALESCE(c.matched_keys, ARRAY[]::text[]) AS matched_keys, c.payload_id, c.payload_bytes::bigint AS bytes, (SELECT count(*) FROM page) = $5::bigint AS more FROM page p LEFT JOIN checked c ON (c.principal, c.command_id) = (p.principal, p.command_id) AND (c.scope_match OR cardinality(c.matched_keys) > 0 OR c.payload_id IS NOT NULL) WHERE c.command_id IS NOT NULL OR p.place = (SELECT count(*) FROM page) ORDER BY p.place",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/purge_scan/sql.rs",
+          "function": "query_page",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "b5eb00aad84d",
       "sql": "SELECT t.id::text,t.revision::bigint,s.revision::bigint FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND (t.id=$2 OR t.key=$2) ORDER BY (t.id=$2) DESC LIMIT 2",
       "sites": [
@@ -19069,18 +19081,6 @@
           "file": "server/crates/checklist-store-review-mutations/src/review/batches/frozen.rs",
           "function": "persist",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "ba2e23cb32b1",
-      "sql": "WITH candidates AS NOT MATERIALIZED ( SELECT c.* FROM checklist.commands c WHERE c.state IN ('succeeded','failed') AND ($4::text IS NULL OR (c.principal,c.command_id) > ($4::text COLLATE \"C\",$5::text COLLATE \"C\")) AND ($6::text IS NULL OR (c.principal,c.command_id) <= ($6::text COLLATE \"C\",$7::text COLLATE \"C\")) )     SELECT c.principal::text,c.command_id::text, c.protected_refcount>0 AS protected FROM candidates c LEFT JOIN checklist.operations slot ON (slot.principal,slot.error_command_id)=(c.principal,c.command_id) LEFT JOIN checklist.operations canonical ON (canonical.principal,canonical.command_id)=(c.principal,c.command_id) LEFT JOIN checklist.payloads payload ON payload.id=c.payload_id WHERE ( ((c.receipt_kind='operation_error' OR c.method='import_preview' OR ((canonical.id IS NOT NULL OR COALESCE(c.method,'') = ANY(ARRAY[ 'backup_create','restore_create','restore_preview','backup_prune_preview','backup_prune', 'backup_incomplete_preview','backup_incomplete_retire','import_commit','import_rollback', 'export_project','media_intake_preview','media_round_delete','task_purge','task_purge_preview' ])) AND COALESCE(payload.bytes,octet_length(c.result::text)) > 4194304)) AND CASE WHEN slot.id IS NOT NULL THEN slot.removal_scope='store' OR slot.project_id=$1 WHEN canonical.id IS NOT NULL AND c.receipt_kind='command' AND canonical.method=c.method AND canonical.project_id IS NOT DISTINCT FROM c.project_id AND ((canonical.intent_digest IS NOT NULL AND canonical.intent_digest=c.digest) OR (canonical.legacy_intent_digest IS NOT NULL AND canonical.legacy_intent_digest=c.legacy_digest)) THEN canonical.removal_scope='store' OR canonical.project_id=$1 ELSE true END) OR checklist.retention_references(c.result,$2) OR (c.payload_id IS NOT NULL AND COALESCE( checklist.retention_references(checklist.retention_receipt_payload(c.payload_id),$2),true)) ) ORDER BY c.principal,c.command_id LIMIT $3",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/receipts.rs",
-          "function": "all_pages",
-          "kind": "query_as"
         }
       ]
     },
@@ -19940,6 +19940,18 @@
           "file": "server/crates/checklist-store-project-transfer/src/history.rs",
           "function": "retire_for_purged_ticket",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "c300c84154a4",
+      "sql": "WITH decoded AS MATERIALIZED ( SELECT c.principal, c.command_id, checklist.retention_receipt_payload(c.payload_id) AS doc FROM unnest($1::text[], $2::text[], $3::uuid[]) AS c(principal, command_id, payload_id) ), checked AS MATERIALIZED ( SELECT d.principal, d.command_id, d.doc IS NULL AS corrupt, CASE WHEN d.doc IS NOT NULL AND cardinality($4::text[]) > 0 THEN ARRAY( SELECT DISTINCT tok.val FROM jsonb_path_query(d.doc, 'strict $.**') AS tree(token) CROSS JOIN LATERAL ( SELECT key AS val FROM jsonb_object_keys(token) AS key WHERE jsonb_typeof(token) = 'object' UNION ALL SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string' ) tok WHERE tok.val COLLATE \"C\" = ANY($4::text[]) ) ELSE ARRAY[]::text[] END AS matched_keys FROM decoded d ) SELECT principal, command_id, corrupt, matched_keys FROM checked WHERE corrupt OR cardinality(matched_keys) > 0",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/purge_scan/sql.rs",
+          "function": "query_body_batch",
+          "kind": "query_as"
         }
       ]
     },
@@ -24150,6 +24162,18 @@
           "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
           "function": "create_project",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "ed8f451c0d13",
+      "sql": "WITH changed AS MATERIALIZED ( SELECT principal, command_id FROM checklist.commands WHERE write_xid >= $3::xid8 AND write_xid < pg_snapshot_xmax(pg_current_snapshot()) UNION SELECT principal, command_id FROM checklist.operations WHERE write_xid >= $3::xid8 AND write_xid < pg_snapshot_xmax(pg_current_snapshot()) UNION SELECT principal, error_command_id FROM checklist.operations WHERE error_command_id IS NOT NULL AND write_xid >= $3::xid8 AND write_xid < pg_snapshot_xmax(pg_current_snapshot()) ), terminal AS MATERIALIZED ( SELECT c.principal, c.command_id, c.project_id, c.method, c.digest, c.legacy_digest, c.protected_refcount, c.result, c.payload_id, c.receipt_kind, payload.bytes AS payload_bytes FROM changed ch CROSS JOIN LATERAL ( SELECT * FROM checklist.commands WHERE (principal, command_id) = (ch.principal, ch.command_id) AND state IN ('succeeded', 'failed') OFFSET 0 ) c LEFT JOIN checklist.payloads payload ON payload.id = c.payload_id ) , checked AS MATERIALIZED ( SELECT t.principal, t.command_id, t.protected_refcount > 0 AS protected, t.payload_id, t.payload_bytes, ( (t.receipt_kind = 'operation_error' OR t.method = 'import_preview' OR COALESCE(t.payload_bytes, octet_length(t.result::text)) > 4194304) AND EXISTS ( SELECT FROM (SELECT 1) AS once LEFT JOIN LATERAL ( SELECT o.id, o.removal_scope, o.project_id FROM checklist.operations o WHERE (o.principal, o.error_command_id) = (t.principal, t.command_id) OFFSET 0 ) slot ON true LEFT JOIN LATERAL ( SELECT o.id, o.removal_scope, o.project_id, o.method, o.intent_digest, o.legacy_intent_digest FROM checklist.operations o WHERE (o.principal, o.command_id) = (t.principal, t.command_id) OFFSET 0 ) canonical ON true WHERE ( t.receipt_kind = 'operation_error' OR t.method = 'import_preview' OR ((canonical.id IS NOT NULL OR COALESCE(t.method, '') = ANY(ARRAY[ 'backup_create','restore_create','restore_preview','backup_prune_preview','backup_prune', 'backup_incomplete_preview','backup_incomplete_retire','import_commit','import_rollback', 'export_project','media_intake_preview','media_round_delete','task_purge','task_purge_preview' ])) AND COALESCE(t.payload_bytes, octet_length(t.result::text)) > 4194304) ) AND CASE WHEN slot.id IS NOT NULL THEN slot.removal_scope = 'store' OR slot.project_id = $1 WHEN canonical.id IS NOT NULL AND t.receipt_kind = 'command' AND canonical.method = t.method AND canonical.project_id IS NOT DISTINCT FROM t.project_id AND ((canonical.intent_digest IS NOT NULL AND canonical.intent_digest = t.digest) OR (canonical.legacy_intent_digest IS NOT NULL AND canonical.legacy_intent_digest = t.legacy_digest)) THEN canonical.removal_scope = 'store' OR canonical.project_id = $1 ELSE true END ) ) AS scope_match, CASE WHEN t.result IS NOT NULL AND cardinality($2::text[]) > 0 THEN ARRAY( SELECT DISTINCT tok.val FROM jsonb_path_query(t.result, 'strict $.**') AS tree(token) CROSS JOIN LATERAL ( SELECT key AS val FROM jsonb_object_keys(token) AS key WHERE jsonb_typeof(token) = 'object' UNION ALL SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string' ) tok WHERE tok.val COLLATE \"C\" = ANY($2::text[]) ) ELSE ARRAY[]::text[] END AS matched_keys FROM terminal t ) SELECT ch.principal::text, ch.command_id::text, c.command_id IS NOT NULL AS terminal, COALESCE(c.protected, false) AS protected, COALESCE(c.scope_match, false) AS scope_match, COALESCE(c.matched_keys, ARRAY[]::text[]) AS matched_keys, c.payload_id, c.payload_bytes::bigint AS bytes FROM changed ch LEFT JOIN checked c ON (c.principal, c.command_id) = (ch.principal, ch.command_id)",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/purge_scan/sql.rs",
+          "function": "query_changed",
+          "kind": "query_as"
         }
       ]
     },

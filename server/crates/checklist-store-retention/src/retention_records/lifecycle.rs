@@ -2,17 +2,24 @@ mod previews;
 
 pub use previews::{PreviewCheck, PreviewPage, preview_retire_candidates, retire_cleanup_previews};
 
-use super::{bytes, passes, preview_refs, purge, safe_ticket, ticket};
+pub use super::purge::PurgePrecheck;
+use super::{bytes, passes, preview_refs, purge, receipts, safe_ticket, ticket};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
 use checklist_store_projects::Fault;
-use checklist_store_retention_effects::due_ticket;
+use checklist_store_retention_effects::{due_ticket, purge_scan::TicketReceiptScan};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct SharedPreviews(Arc<preview_refs::PreviewScan>);
 
 pub enum ClosedTurn {
     Skip,
+    NeedsPrescan,
     Keep(Value),
     Retained(Value),
     Applied {
@@ -22,17 +29,69 @@ pub enum ClosedTurn {
     },
 }
 
-/// The store-wide `preview_refs` and (for purges) receipt matches of a due
-/// ticket, made at a snapshot before any fence. A closed turn under the fences
-/// verifies unchanged rows and rereads only what can differ from this snapshot.
-pub struct ClosedScan {
-    pub done_evidence: bool,
-    previews: Option<preview_refs::PreviewScan>,
-    purge: Option<purge::PurgePrescan>,
+pub struct ClosedScan(ScanKind);
+
+enum ScanKind {
+    DoneEvidence(Option<preview_refs::PreviewScan>),
+    PurgeBlocked,
+    Purge(purge::PurgePrescan),
 }
 
-/// Run at the caller's snapshot, before `closed_turn` takes any fence, so a
-/// ticket that is not due takes none. `None` means the ticket is not due.
+impl ClosedScan {
+    pub fn done_evidence(&self) -> bool {
+        matches!(self.0, ScanKind::DoneEvidence(_))
+    }
+    pub fn blocked_purge() -> Self {
+        Self(ScanKind::PurgeBlocked)
+    }
+    pub fn prepared_purge(
+        previews: Option<SharedPreviews>,
+        receipts: Option<TicketReceiptScan>,
+    ) -> Self {
+        Self(ScanKind::Purge(purge::PurgePrescan {
+            previews: previews.map(|s| s.0),
+            receipts: receipts.map(receipts::ReceiptScan::from_ticket_scan),
+        }))
+    }
+    pub async fn narrow_overflow(
+        &mut self,
+        db: &mut PgConnection,
+        project: &str,
+        task: &str,
+    ) -> Result<(), Error> {
+        let ScanKind::Purge(purge) = &mut self.0 else {
+            return Ok(());
+        };
+        ignore_rule(purge::narrow_overflow(db, (project, task), None, purge).await)?;
+        Ok(())
+    }
+}
+
+fn ignore_rule<T>(result: Result<T, Fault>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Fault::Rule(..)) => Ok(None),
+        Err(Fault::Store(error)) => Err(error),
+    }
+}
+
+pub async fn precheck_purge_ticket(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+) -> Result<PurgePrecheck, Error> {
+    purge::precheck(db, project, task)
+        .await
+        .map_err(store_error)
+}
+
+pub async fn prescan_shared_previews(
+    db: &mut PgConnection,
+    targets: HashSet<String>,
+) -> Result<Option<SharedPreviews>, Error> {
+    Ok(ignore_rule(preview_refs::prescan(db, targets).await)?.map(|s| SharedPreviews(Arc::new(s))))
+}
+
 pub async fn closed_due(
     db: &mut PgConnection,
     project: &str,
@@ -41,30 +100,17 @@ pub async fn closed_due(
     let Some(due) = due_ticket(db, project, task).await? else {
         return Ok(None);
     };
-    if due.done_evidence {
-        let previews = match prescan_done_evidence(db, project, task).await {
-            Ok(scan) => scan,
-            Err(Fault::Rule(..)) => None,
-            Err(Fault::Store(error)) => return Err(error),
-        };
-        return Ok(Some(ClosedScan {
-            done_evidence: true,
-            previews,
-            purge: None,
-        }));
-    }
-    let purge = match purge::prescan(db, project, task).await {
-        Ok(scan) => Some(scan),
-        // Owned-row PURGE_LIMIT fails immediately under the fence before any
-        // store-wide scan; receipt PURGE_LIMIT is returned as an overflow scan.
-        Err(Fault::Rule(..)) => None,
-        Err(Fault::Store(error)) => return Err(error),
+    let kind = if due.done_evidence {
+        ScanKind::DoneEvidence(
+            ignore_rule(prescan_done_evidence(db, project, task).await)?.flatten(),
+        )
+    } else {
+        match ignore_rule(purge::prescan(db, project, task).await)? {
+            Some(scan) => ScanKind::Purge(scan),
+            None => ScanKind::PurgeBlocked,
+        }
     };
-    Ok(Some(ClosedScan {
-        done_evidence: false,
-        previews: None,
-        purge,
-    }))
+    Ok(Some(ClosedScan(kind)))
 }
 
 async fn prescan_done_evidence(
@@ -92,16 +138,20 @@ pub async fn closed_turn(
     let Some(due) = due_ticket(db, project, task).await? else {
         return Ok(ClosedTurn::Skip);
     };
-    if scan.done_evidence && !due.done_evidence {
+    if scan.done_evidence() && !due.done_evidence {
         return Ok(ClosedTurn::Skip);
     }
     if !inputs_ready {
         return record_refusal(db, project, task, "fenced_by_concurrent_write").await;
     }
     if due.done_evidence {
-        close_done_evidence(db, project, task, scan.previews.as_ref()).await
+        let earlier = match &scan.0 {
+            ScanKind::DoneEvidence(previews) => previews.as_ref(),
+            _ => None,
+        };
+        close_done_evidence(db, project, task, earlier).await
     } else {
-        purge_closed_ticket(db, project, task, incarnation, scan.purge.as_ref()).await
+        purge_closed_ticket(db, project, task, incarnation, &scan.0).await
     }
 }
 
@@ -139,8 +189,19 @@ async fn purge_closed_ticket(
     project: &str,
     task: &str,
     incarnation: Uuid,
-    earlier: Option<&purge::PurgePrescan>,
+    scan: &ScanKind,
 ) -> Result<ClosedTurn, Error> {
+    if matches!(scan, ScanKind::PurgeBlocked) {
+        return match purge::precheck_settled(db, project, task).await {
+            Ok(_) => Ok(ClosedTurn::NeedsPrescan),
+            Err(Fault::Rule(code, _)) => record_refusal(db, project, task, code).await,
+            Err(Fault::Store(error)) => Err(error),
+        };
+    }
+    let earlier = match scan {
+        ScanKind::Purge(purge) => Some(purge),
+        _ => None,
+    };
     let sweep = purge::Caller::Sweep(earlier);
     let plan = match purge::plan(db, project, task, incarnation, sweep).await {
         Ok(plan) => plan,

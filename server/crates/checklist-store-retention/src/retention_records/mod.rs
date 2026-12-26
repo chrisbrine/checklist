@@ -32,7 +32,7 @@ pub use checklist_store_retention_effects::{
     DueTicket, advance_removal, closed_policy, save_closed_policy, ticket_status_changed,
 };
 
-const LIMIT: i64 = 20_000;
+pub const LIMIT: i64 = 20_000;
 
 /// Call after any required removal fences. Project writers lock the corpus
 /// before the work row.
@@ -51,16 +51,6 @@ async fn snapshot_horizon(db: &mut PgConnection) -> Result<String, Error> {
             .fetch_one(db)
             .await?,
     )
-}
-
-/// Both the oldest invisible xid (`xmin`) and the full snapshot string of the
-/// current snapshot, read atomically from one `pg_current_snapshot()` call.
-async fn snapshot_state(db: &mut PgConnection) -> Result<(String, String), Error> {
-    Ok(sqlx::query_as(
-        "SELECT pg_snapshot_xmin(s)::text,s::text FROM (SELECT pg_current_snapshot() AS s) cur",
-    )
-    .fetch_one(db)
-    .await?)
 }
 
 fn digest(value: &impl Serialize) -> Result<String, Fault> {

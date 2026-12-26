@@ -16,7 +16,7 @@ impl Store {
         service::closed_evidence_turn(&self.primary, &self.admission, owner).await
     }
     pub async fn retention_scan_turn(&self) -> Result<(), Error> {
-        service::retention_scan_turn(&self.primary).await
+        service::retention_scan_turn(&self.primary, &self.retention_sweep).await
     }
     pub async fn service_backup(&self, plan: BackupSchedule) -> Result<Option<Started>, Error> {
         service::service_backup_turn(&self.primary, &self.admission, plan).await
