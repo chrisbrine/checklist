@@ -1,15 +1,12 @@
 import {badge, button, disclosure, el, heading, note} from "./dom.js";
 import {purposeLabel, record, when} from "./detail-view.js";
 import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
-import {paths, scopedKey} from "./routes.js";
+import {paths} from "./routes.js";
+import {computerKey as machineKey, sessionKey} from "./workspace-agents-reads.js";
 
-function sessionKey(agent) {
-  return `session:${scopedKey(agent.project_id, agent.id)}`;
-}
-
-export function machineKey(computer) {
-  return `machine:${scopedKey(computer.project_id, computer.id)}`;
-}
+/** The grouped page that takes the place of this roster as soon as the workspace pages are registered (CL-904). Both name a row by the same key. */
+export {AgentsPage} from "./workspace-agents.js";
+export {machineKey};
 
 function sessionRows(state, ctx) {
   if (!state || state.status === "loading") return [note("Loading sessions…", "hint")];

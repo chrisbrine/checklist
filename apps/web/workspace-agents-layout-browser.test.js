@@ -1,0 +1,107 @@
+/* Both pages in every room: the three layouts, enlarged text, zoom, light and dark. Nothing is cut, everything can be hit and read. */
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {agent, computer, event, minutesAgo, received, skip, useBench, work} from "./workspace-agents-bench.test.js";
+
+const long = "Repaint the harbor at dusk with the new light table and compare it with the approved picture", word = "Donaudampfschifffahrtsgesellschaftskapitän";
+const rooms = {
+  wide: {width: 1440, height: 900}, "just wide": {width: 1100, height: 740}, compact: {width: 900, height: 650}, narrow: {width: 700, height: 800},
+  phone: {width: 390, height: 844, isPhone: true}, "small phone": {width: 320, height: 640, isPhone: true},
+  "1,280 px at 200 percent zoom": {width: 640, height: 400}, "text at 180 percent": {width: 1440, height: 900, scale: 1.8}, "text at 180 percent in a small window": {width: 576, height: 700, scale: 1.8},
+};
+const states = [["queued"], ["relayed"], ["fenced"], ["failed"], ["uncertain"], ["saved_for_pickup"], ["acknowledged", minutesAgo(2)]];
+const agents = () => ({
+  computers: [computer("mill", `Mill ${word}`, [agent("one", {label: `Painter ${word}`, stated_role: {role: "tester", note: long, stated_at: minutesAgo(9)}, work: [work("HARBOR-1200", long), work("HL-2", long, {role: "reviewer"}), work("HL-3", long)]}),
+    agent("two", {work: [work("HL-4", long, {role: "reviewer"})]}), agent("three", {activity: "quiet"}), agent("four", {work: [work("HL-T1", long, {role: "orchestrator", kind: "triage"})]})])],
+  sessions: [agent("gone", {lifecycle: "ended"})],
+  received: states.map(([delivery_state, acknowledged_at = null], at) => received(`n${at}`, {task_id: at % 2 ? "t1" : null, task_key: at % 2 ? "HARBOR-1200" : null, task_title: long, status_category: "active", purpose: "blocker", action_requested: long,
+    expected_response_state: "partially_answered", text_preview: `${long} ${word}`, sender: `Sender ${word}`, delivery_state, acknowledged_at})),
+});
+const events = () => ({events: Array.from({length: 60}, (_, at) => event(`e${at}`, at % 2 ? "review_recorded" : `${word}_changed`, at * 40, {task_id: "t1", data: {reason: at % 3 ? `${long} ${word}` : undefined}}))});
+let bench, tab;
+
+useBench(given => { ({bench, tab} = given); });
+
+/** Runs in the page: the parts that are cut, stand outside, or are too small to hit. */
+function cutParts(least) {
+  const isCut = node => node.clientWidth && node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).display !== "inline" && !node.matches("input, select, .pane");
+  const isOutside = ({left, right, width}) => width && (left < -0.5 || right > innerWidth + 0.5);
+  const isSmall = (node, {width, height}) => node.matches("button, select, input") && (width < 24 || height < least);
+  const shown = [...document.querySelectorAll("#main *, #detail *")].filter(node => node.checkVisibility() && !node.closest(".visually-hidden, svg"));
+  const found = shown.flatMap(node => {
+    const box = node.getBoundingClientRect(), faults = [isCut(node) && "cut", isOutside(box) && "outside", isSmall(node, box) && "too small"].filter(Boolean);
+    return faults.map(fault => `${fault}: ${node.textContent.trim().slice(0, 40) || node.className} ${Math.round(box.width)} x ${Math.round(box.height)} at ${Math.round(box.left)}`);
+  });
+  return {found: document.scrollingElement.scrollWidth > innerWidth ? [...found, "the window scrolls sideways"] : found, count: shown.length};
+}
+
+/** Runs in the page: words with less than 4.5 to 1 against what is behind them, and the lowest contrast there is. */
+function weakWords() {
+  const pen = Object.assign(document.createElement("canvas"), {width: 1, height: 1}).getContext("2d", {willReadFrequently: true});
+  const light = color => {
+    pen.clearRect(0, 0, 1, 1);
+    pen.fillStyle = color;
+    pen.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = [...pen.getImageData(0, 0, 1, 1).data].map(part => (part / 255 <= 0.04045 ? part / 255 / 12.92 : ((part / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  };
+  const isClear = node => /^transparent$|, 0\)$/.test(getComputedStyle(node).backgroundColor);
+  const behind = node => (node && isClear(node) ? behind(node.parentElement) : getComputedStyle(node ?? document.body).backgroundColor);
+  const contrast = (node, part) => { const [one, other] = [light(getComputedStyle(node, part).color), light(behind(node))].sort((a, b) => b - a); return (one + 0.05) / (other + 0.05); };
+  const hasWords = node => node.checkVisibility() && !node.closest(".visually-hidden") && [...node.childNodes].some(part => part.nodeType === Node.TEXT_NODE && part.textContent.trim());
+  const all = [...[...document.querySelectorAll("#main *, #detail *")].filter(hasWords).map(node => [node.textContent.slice(0, 40), contrast(node)]), ...[...document.querySelectorAll("[placeholder]")].map(node => [node.placeholder, contrast(node, "::placeholder")])];
+  return {found: all.filter(([, ratio]) => ratio < 4.5).map(([words, ratio]) => `hard to read: ${words} ${ratio.toFixed(2)}`), least: Math.min(...all.map(([, ratio]) => ratio))};
+}
+
+/** Runs in the page: headings that repeat or skip a level, and buttons that open a part that is not there. */
+function wrongNames() {
+  const headings = [...document.querySelectorAll("h1, h2, h3, h4, h5")].filter(node => node.checkVisibility() && !node.closest(".rail")), words = headings.map(node => node.textContent), levels = [1, ...headings.map(node => Number(node.tagName[1]))];
+  const lost = [...document.querySelectorAll("[aria-controls]")].map(node => node.getAttribute("aria-controls")).filter(id => !document.getElementById(id));
+  return [...words.filter((text, at) => words.indexOf(text) !== at).map(text => `repeats: ${text}`), ...words.filter((_text, at) => levels[at + 1] > levels[at] + 1).map(text => `skips a level: ${text}`), ...lost.map(id => `no part ${id}`)];
+}
+
+async function looked(isPhone) {
+  const cut = await tab.run(cutParts, isPhone ? 43.5 : 23.5), weak = await tab.run(weakWords);
+  assert.deepEqual([...cut.found, ...weak.found, ...await tab.run(wrongNames)], []);
+  return {count: cut.count, least: weak.least};
+}
+
+for (const [name, room] of Object.entries(rooms)) {
+  for (const isDark of [false, true]) {
+    test(`Agents, ${name}, ${isDark ? "dark" : "light"}: nothing is cut, and all of it can be hit and read`, {skip}, async t => {
+      const isWide = room.width >= 1100 && !room.scale;
+      await bench.open("agents", agents(), {...room, isDark});
+      await bench.press("scope:quiet");
+      await tab.until("the quiet one", () => document.querySelectorAll(".agent-row").length === 4);
+      await looked(room.isPhone);
+      assert.equal(await tab.run(() => document.getElementById("detail").checkVisibility()), false, "no empty pane");
+      await bench.press('session:["alpha","one"]');
+      await tab.until("the notes", () => document.querySelector(".note-group"));
+      for (const key of ["note:n0", "note:n1", "session:details"]) await bench.press(key);
+      const {count, least} = await looked(room.isPhone);
+      assert.ok(count > 100, `${count} parts looked at`);
+      assert.equal(await tab.run(() => document.getElementById("main").checkVisibility()), isWide, "the session stands beside the list only where there is room");
+      t.diagnostic(`lowest contrast ${least.toFixed(2)}`);
+    });
+    test(`Activity, ${name}, ${isDark ? "dark" : "light"}: nothing is cut, and all of it can be hit and read`, {skip}, async () => {
+      const given = events();
+      await bench.open("activity", given, {...room, isDark});
+      await looked(room.isPhone);
+      await bench.press("page:next_cursor");
+      await tab.until("the second page", () => document.querySelector("[data-key='page:next_cursor'][aria-disabled]"));
+      given.events.unshift(event("new", "brand_new", 0));
+      await bench.live();
+      await bench.press("times:exact");
+      assert.equal((await bench.text(".newer")).length, 1);
+      await looked(room.isPhone);
+    });
+  }
+}
+
+test("the page has its landmarks, and a reader hears each change once", {skip}, async () => {
+  await bench.open("agents", agents());
+  assert.deepEqual(await tab.run(() => ["main", "aside", "nav", "header"].map(name => document.querySelectorAll(name).length > 0)), [true, true, true, true]);
+  assert.equal(await tab.run(() => document.querySelectorAll("[aria-live]").length), 1);
+  await bench.open("activity", events());
+  assert.deepEqual(await tab.run(() => [document.querySelector("[role=search] input").getAttribute("aria-label"), document.querySelector(".page-steps").getAttribute("aria-label")]), ["Search events and reasons", "Pages"]);
+});

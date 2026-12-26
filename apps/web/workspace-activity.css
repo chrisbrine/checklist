@@ -1,0 +1,26 @@
+/* The Activity page: a quiet timeline by day. What it shares with Agents stands in workspace-agents.css. */
+.shell[data-surface="activity"] #list { max-width: 56rem; gap: var(--s5); }
+.shell[data-surface="activity"] .list-pane > .pane-head { max-width: 56rem; }
+.shell[data-surface="activity"] .scope-bar input { flex: 1 1 15rem; min-height: var(--hit); border-color: var(--edge); }
+.shell[data-surface="activity"] .list-pane > .pane-head #toolbar { flex: 1 1 24rem; }
+.shell[data-surface="activity"] section > h2 { margin: 0 0 var(--s3); font-size: .9rem; color: var(--ink-2); }
+.shell[data-surface="activity"] .scope-bar input::placeholder { color: var(--ink-3); opacity: 1; }
+.count-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); }
+.count-line .tally { font-size: .9rem; }
+.count-line .switch { margin-left: var(--s2); }
+.event { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr) auto; grid-template-areas: "kind links when" "reason reason reason"; align-items: baseline; gap: .15rem var(--s4); padding: .65rem var(--s5); }
+.event .title { grid-area: kind; }
+.event .when { grid-area: when; }
+.event-links { grid-area: links; display: flex; flex-wrap: wrap; gap: 0 var(--s4); min-width: 0; color: var(--ink-2); font-size: .8667rem; }
+.event-links .link { min-height: 1.6rem; padding: 0; text-align: left; }
+.event-reason { grid-area: reason; margin: 0; max-width: 46rem; color: var(--ink-2); font-size: .9rem; white-space: pre-wrap; }
+.shell[data-surface="activity"] #list > .newer { position: sticky; top: var(--s3); z-index: 2; width: 100%; margin: 0; box-shadow: var(--shadow-float); }
+.page-steps { display: flex; justify-content: center; gap: var(--s3); }
+.page-steps [aria-disabled] { color: var(--ink-3); background: none; cursor: default; }
+
+/* In a narrow list the links stand below the words, with room for a finger. */
+@container roster (max-width: 34rem) {
+  .event { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "kind when" "reason reason" "links links"; }
+  .event-links .link { min-height: 24px; }
+}
+@media (pointer: coarse) { .event-links .link, .page-steps button { min-height: 44px; } .event:has(.event-links) { padding-bottom: 0; } }

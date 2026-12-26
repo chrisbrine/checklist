@@ -1,0 +1,137 @@
+/* The Agents page, and the parts that it shares with Activity: the bar with the project, sheets with hairlines, folds, counts and what failed. */
+.shell:is([data-surface="agents"], [data-surface="activity"]) .pane { overflow-anchor: none; --room: var(--s4); }
+.shell:is([data-surface="agents"], [data-surface="activity"]) #list { display: grid; gap: var(--s6); min-width: 0; max-width: 78rem; padding-bottom: var(--s7); container: roster / inline-size; }
+.shell:is([data-surface="agents"], [data-surface="activity"]) #list > * { min-width: 0; }
+.shell:is([data-surface="agents"], [data-surface="activity"]) :is(.pager, .read-only) { display: none; }
+.shell:is([data-surface="agents"], [data-surface="activity"]) .list-pane > .pane-head { gap: var(--s3) var(--s4); max-width: 78rem; margin-bottom: var(--s5); }
+.shell:is([data-surface="agents"], [data-surface="activity"]) .list-pane > .pane-head h1 { margin-right: auto; }
+.scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); min-width: 0; }
+.scope-bar .pick { max-width: 16rem; }
+.scope-bar .switch { margin-left: var(--s2); }
+
+.sheet { min-width: 0; margin: 0; padding: 0; list-style: none; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); overflow: clip; }
+.sheet > li + li { border-top: 1px solid var(--line); }
+.tally { margin: 0; color: var(--ink-3); font-size: .8667rem; font-weight: 400; font-variant-numeric: tabular-nums; }
+.when { color: var(--ink-3); font-size: .8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.part-note { margin: 0; padding: .55rem 0; color: var(--ink-3); font-size: .8667rem; }
+.sheet .part-note { padding-inline: var(--s5); }
+.trouble { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); padding: .6rem 0; color: var(--stale); font-size: .9rem; }
+.sheet .trouble { padding-inline: var(--s5); }
+.trouble p { flex: 1 1 14rem; margin: 0; }
+.trouble button { color: var(--ink); }
+.page-more { justify-self: center; }
+.relayed, .leads { color: var(--ink-2); }
+/* A state stands on the line of the words beside it, and not on that of its sign. */
+.shell[data-surface="agents"] .state > span { align-self: baseline; }
+:is(.scope-bar, .count-line) .quiet-button { padding-right: 0; }
+
+/* A fold keeps its sign in one column, so that names stand below each other. */
+.fold-press { display: flex; align-items: center; gap: .6rem; width: 100%; min-height: 2.6rem; padding: .55rem var(--s5); border: 0; border-radius: 0; background: none; text-align: left; font: inherit; }
+.fold-press:hover { background: var(--well); }
+.fold-press:focus-visible { outline-offset: -2px; }
+.fold-press > .glyph { font-size: .8rem; color: var(--ink-3); transform: rotate(-90deg); }
+.fold-press[aria-expanded="true"] > .glyph { transform: none; }
+.fold > :is(h2, h3, h4) { margin: 0; font-size: 1rem; }
+.fold .tally { margin-left: auto; white-space: nowrap; }
+.fold-quiet > .fold-press { color: var(--ink-2); font-size: .8667rem; }
+
+.agent-project > h2 { margin: 0 0 var(--s3); font-size: 1.0667rem; }
+.agent-project > h2 .link { min-height: 24px; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; }
+.computer-name { min-width: 0; font-weight: 600; }
+.agent-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name when" "state state" "work work"; align-items: baseline; gap: .15rem var(--s4);
+  width: 100%; min-height: 2.75rem; padding: .6rem var(--s5) .6rem calc(var(--s5) + 1.4rem); border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; text-align: left;
+}
+.agent-row:hover { background: var(--well); }
+.agent-row:focus-visible { outline-offset: -2px; }
+.agent-row[aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.agent-name { grid-area: name; display: grid; min-width: 0; }
+.agent-row .state { grid-area: state; }
+.agent-row .when { grid-area: when; }
+.agent-row .title { font-weight: 560; }
+.agent-facts { color: var(--ink-3); }
+.agent-work { grid-area: work; display: grid; gap: .1rem; min-width: 0; font-size: .9rem; }
+.agent-work:empty { display: none; }
+.work-line { display: flex; align-items: baseline; gap: .5rem; min-width: 0; }
+.work-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.shell[data-surface="agents"] .key { flex: none; font-size: .8rem; color: var(--ink-3); }
+/* On the color of the chosen row the quiet gray would be too weak. */
+.agent-row[aria-current] :is(.when, .agent-facts, .key, .micro) { color: var(--ink-2); }
+.part-more { display: block; padding-inline: calc(var(--s5) + 1.4rem); border-radius: 0; }
+
+/* The session: what it does now and what it received, below each other. */
+.shell[data-surface="agents"] .detail-pane .pane-head { flex-flow: row nowrap; align-items: center; gap: var(--s4); top: calc(-1 * var(--room)); margin: calc(-1 * var(--room)) calc(-1 * var(--room)) 0; padding: var(--room) var(--room) var(--s4); }
+.shell[data-surface="agents"] .detail-pane .back { flex: none; align-items: center; }
+.shell[data-surface="agents"] #detail-body { display: grid; gap: var(--s6); min-width: 0; padding-bottom: var(--s7); }
+.shell[data-surface="agents"] #detail-body > * { min-width: 0; margin: 0; }
+.session-head, .session-state, .group-head { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem var(--s4); min-width: 0; }
+.session-head { justify-content: space-between; }
+.session-state .small { color: var(--ink-2); }
+.panel-part > h3, .panel-part .group-head :is(h3, h4, h5) { margin: 0; font-size: 1rem; color: var(--ink); }
+.panel-part > .group-head { justify-content: space-between; margin-bottom: var(--s3); }
+.note-group { margin-top: var(--s4); }
+.note-group .group-head { margin-bottom: var(--s3); }
+.panel-part .group-head :is(h4, h5) { min-width: 0; font-size: .9rem; font-weight: 560; }
+.group-head h4 .link, .group-head h5 .link { padding: .15rem 0; font: inherit; text-align: left; }
+.group-head > .link { margin-left: auto; padding: .15rem 0; }
+.work-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: .1rem .6rem; width: 100%; min-height: 2.75rem; padding: .6rem var(--s5); border: 0; border-radius: 0; background: none; text-align: left; }
+button.work-row:hover { background: var(--well); }
+button.work-row:hover .title { color: var(--accent); }
+button.work-row:focus-visible { outline-offset: -2px; }
+.work-facts { grid-column: 2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s3); color: var(--ink-2); }
+
+.note-fold > .fold-press { align-items: flex-start; }
+.note-fold > .fold-press > .glyph { align-self: flex-start; margin-top: .4rem; }
+.note-lines { flex: 1; display: grid; gap: .2rem; min-width: 0; }
+.note-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; }
+.note-head .when { margin-left: auto; }
+.note-sender { font-weight: 560; }
+.note-kind { color: var(--ink-2); }
+.note-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .9rem; color: var(--ink-2); }
+.note-asks { font-size: .9rem; }
+.note-asks b { font-weight: 560; }
+.note-state { display: flex; flex-wrap: wrap; gap: 0 var(--s4); color: var(--ink-2); }
+.note-fold > .fold-part { padding: 0 var(--s5) var(--s4) calc(var(--s5) + 1.4rem); }
+.note-text { margin: 0 0 var(--s4); max-width: 46rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-fold .facts { grid-template-columns: max-content minmax(0, 1fr); margin: 0; padding-top: var(--s4); border-top: 1px solid var(--line); font-size: .8667rem; }
+.panel-part.fold > h3 > .fold-press, .panel-part > .fold > h4 > .fold-press { padding-inline: 0; font-size: .9rem; }
+.panel-part > .fold { margin-top: var(--s4); border-top: 1px solid var(--line); }
+.panel-part.fold { border-top: 1px solid var(--line); }
+.proofs { display: grid; gap: .55rem; margin: 0 0 var(--s4); font-size: .8667rem; }
+.proofs > div { display: grid; grid-template-columns: 7rem minmax(0, 1fr) auto; align-items: baseline; gap: 0 var(--s4); }
+.proofs dt { color: var(--ink-3); }
+.proofs dd { margin: 0; min-width: 0; }
+.proofs .proof { grid-column: -2; }
+.computer-changes { display: flex; flex-wrap: wrap; gap: var(--s3); }
+
+/* In a wide list everything about a session stands in one line. */
+@container roster (min-width: 46rem) {
+  .agent-row { grid-template-columns: minmax(0, 1fr) 8.5rem minmax(0, 1.5fr) 6.5rem; grid-template-areas: "name state work when"; gap: 0 var(--s5); }
+  .agent-row .when { text-align: right; }
+  .work-title { -webkit-line-clamp: 1; }
+}
+
+/* Without a chosen session the list gets the room. No empty pane stands beside it. */
+@container page (min-width: 73.3rem) {
+  .shell:is([data-surface="agents"], [data-surface="activity"])[data-view="list"] { grid-template: "rail bar" auto "rail main" minmax(0, 1fr) / 13rem minmax(0, 1fr); }
+  .shell:is([data-surface="agents"], [data-surface="activity"])[data-view="list"] .detail-pane { display: none; }
+  .shell:is([data-surface="agents"], [data-surface="activity"]) .list-pane { padding: var(--s6); }
+  .shell[data-surface="agents"] .detail-pane { padding: var(--s6); --room: var(--s6); }
+  .shell[data-surface="agents"] .back { display: inline-flex; }
+}
+@container page (min-width: 48rem) and (max-width: 73.29rem) { .shell[data-surface="agents"] .detail-pane { --room: var(--s5); } }
+/* Below the widest layout the window scrolls, and there the head sticks to its edge. */
+@container page (max-width: 73.29rem) { .shell[data-surface="agents"] .detail-pane .pane-head { top: 0; padding-top: var(--s3); } }
+@container page (max-width: 47.99rem) {
+  .shell:is([data-surface="agents"], [data-surface="activity"]) #toolbar { flex: 1 1 100%; min-width: 0; }
+  .scope-bar { justify-content: space-between; }
+  .scope-bar .pick { flex: 1 1 9rem; max-width: 100%; }
+  .agent-row { padding-left: var(--s5); }
+  .part-more { padding-inline: var(--s5); }
+  .note-fold > .fold-part { padding-left: var(--s5); }
+  .proofs > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .proofs .proof { grid-area: 1 / 2; }
+  .proofs dd:not(.proof) { grid-column: 1 / -1; }
+}
+@media (pointer: coarse) { .agent-project > h2 .link, .fold-press, .agent-row, .work-row, .group-head .link, .part-more { min-height: 44px; } }
+@media (forced-colors: active) { .agent-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
