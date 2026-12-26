@@ -201,19 +201,25 @@ export class AgentsPage {
     if (hadFocus) ui.mainHeading.focus();
   }
 
-  /** Every session of every list, with the number of the read that it came with. */
+  /** Every session of every list, with the number of the read that it came with. A list that could not be read again still has its old rows, to read and not to act on. */
   #entries() {
     const lists = [[this.list, this.list.rows.flatMap(computer => computer.sessions ?? [])], ...[...this.parts.values()].map(part => [part, part.rows])];
     return lists.flatMap(([{number}, agents]) => agents.map(agent => ({agent, number})));
   }
 
   /**
-   * What the lists know about a session: its newest entry, and whether all of them name the same computer. A list that could not be read again can still have it where it was
-   * before, and then nobody can be sure.
+   * What the lists know about a session: its newest entry with the number of that read, and whether its computer is certain. It is when all entries name the same one and the
+   * lists of that computer confirm it.
    */
   lookUp(key) {
-    const found = this.#entries().filter(({agent}) => sessionKey(agent) === key).sort((a, b) => b.number - a.number).map(({agent}) => agent);
-    return found.length ? {agent: found[0], isCertain: found.every(agent => agent.machine_id === found[0].machine_id)} : null;
+    const found = this.#entries().filter(({agent}) => sessionKey(agent) === key).sort((a, b) => b.number - a.number), [newest] = found;
+    return newest ? {...newest, isCertain: found.every(({agent}) => agent.machine_id === newest.agent.machine_id) && this.#isConfirmed(newest)} : null;
+  }
+
+  /** Whether the last read of all computers and of each list of this one went well, and no newer list lacks the session. One that ended lacks in the list of those that did not. */
+  #isConfirmed({agent, number}) {
+    const start = computerKey({project_id: agent.project_id, id: agent.machine_id ?? "unknown"}), lists = [...this.parts].filter(([key]) => key.startsWith(start));
+    return !this.list.error && lists.every(([, list]) => !list.error && (list.number <= number || list.next || agent.lifecycle === "ended"));
   }
 
   /** After each read, of the whole page or of one list: the open session follows, and then everything is drawn. */
@@ -222,14 +228,14 @@ export class AgentsPage {
     this.draw();
   }
 
-  /** The open session shows what the newest read says about it. */
+  /** The open session shows what the newest read says about it. An older entry can confirm where it is, but it never brings the session back to where it was before. */
   #follow() {
     const {panel} = this;
     this.#dropIdle();
     if (!panel.agent) return;
-    const found = this.lookUp(panel.key);
-    panel.isListed = found !== null;
-    if (found) panel.agent = found.agent;
+    const found = this.lookUp(panel.key), isNewest = found?.number >= panel.number;
+    panel.isListed = found !== null && (isNewest || found.agent.machine_id === panel.agent.machine_id);
+    if (isNewest) Object.assign(panel, {agent: found.agent, number: found.number});
   }
 
   computerOf(agent) { return this.list.rows.find(computer => computer.project_id === agent.project_id && computer.id === (agent.machine_id ?? "unknown")) ?? null; }
@@ -237,12 +243,12 @@ export class AgentsPage {
   isSelected(agent) { return this.panel.key === sessionKey(agent); }
 
   open(key) {
-    const agent = this.lookUp(key)?.agent;
-    if (!agent) return null;
+    const {panel} = this, found = this.lookUp(key);
+    if (!found) return null;
     this.notice = null;
     if (ui.shell.dataset.view === "list") this.#listTop = scrollerOf(ui.list).scrollTop;
-    const read = this.panel.open(agent);
-    this.draw();
+    const read = panel.open(panel.key === key && panel.number > found.number ? panel : found);
+    this.settle();
     return read;
   }
 

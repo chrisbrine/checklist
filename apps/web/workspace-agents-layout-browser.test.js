@@ -120,11 +120,13 @@ async function movedWhileListsFail() {
   await tab.until("both lists", () => document.querySelectorAll(".agent-row").length === 3);
   await bench.press(one);
   await bench.press("session:details");
+  await tab.run(() => { window.firstButtons = [...document.querySelectorAll(".computer-changes button")]; });
   state.refuse = path => (path.startsWith("/v1/agents?") ? 503 : null);
   Object.assign(session, {machine_id: "ridge", label: "Moved one"});
   state.computers = [computer("mill", "Mill", [stay]), computer("ridge", "Ridge", [session, other])];
   assert.equal(await bench.live(), "TemporaryReadFailure");
   state.refuse = () => null;
+  return {session, stay, other};
 }
 const retried = async (key, left) => {
   await bench.press(`${key}:retry`);
@@ -147,6 +149,98 @@ test("a session that moved is followed when the list of its new computer is trie
   assert.deepEqual(await details(), {computer: "Ridge", head: "Moved one", targets: [], isGone: false}, "the old list still has it on Mill, so nobody can be sure");
   await retried(mill, 0);
   assert.deepEqual((await details()).targets, ["ridge", "ridge", "ridge"]);
+});
+
+/* The finding of the third review: a list that cannot be read is no proof of a computer, however long that takes. */
+const failing = wanted => { state.refuse = path => (path.includes(wanted) ? 503 : null); };
+/** What the buttons that stand there now, and then those that stood there before the move, ask for. */
+const pressedAll = () => tab.run(() => {
+  const nodes = [...document.querySelectorAll(".computer-changes button")];
+  for (const node of [...nodes, ...window.firstButtons]) node.click();
+  return window.asked.splice(0).map(([, kind, target]) => `${kind} ${target.machine}`);
+});
+
+test("the list of the old computer fails again and again: no computer can be changed until both lists are read", {skip}, async () => {
+  await movedWhileListsFail();
+  assert.deepEqual([(await details()).targets, await pressedAll()], [[], []], "both lists failed");
+  failing("/v1/agents?");
+  for (const key of [mill, mill, ridge]) await retried(key, 2);
+  assert.deepEqual([(await details()).targets, await pressedAll()], [[], []], "every Retry failed too");
+  failing("nothing");
+  await retried(mill, 1);
+  await retried(ridge, 0);
+  assert.deepEqual([await details(), await pressedAll()], [{computer: "Ridge", head: "Moved one", targets: ["ridge", "ridge", "ridge"], isGone: false}, ["grant ridge", "rename ridge", "revoke ridge"]]);
+});
+
+for (const isEnded of [true, false]) {
+  test(`the old computer never comes back from a failed list after the session ${isEnded ? "ended" : "moved on"}`, {skip}, async () => {
+    const {session, stay, other} = await movedWhileListsFail(), last = {computer: "Ridge", head: "Moved one", targets: [], isGone: true};
+    failing("machine_id=mill");
+    await retried(ridge, 1);
+    assert.deepEqual([await details(), await pressedAll()], [{...last, isGone: false}, []]);
+    Object.assign(session, isEnded ? {lifecycle: "ended"} : {machine_id: "harbor", label: "On Harbor"});
+    state.computers = [computer("mill", "Mill", [stay]), computer("ridge", "Ridge", [other]), ...(isEnded ? [] : [computer("harbor", "Harbor", [session])])];
+    assert.equal(await bench.live(), "TemporaryReadFailure");
+    assert.deepEqual([await details(), await pressedAll()], [last, []], "Ridge lost it, and the old row of Mill proves nothing");
+    await retried(mill, 1);
+    assert.deepEqual([await details(), await pressedAll()], [last, []], "another failed Retry");
+    await bench.press(one);
+    assert.deepEqual(await bench.text("#detail-heading"), ["Moved one"], "the old row, pressed again, does not bring the old computer back either");
+    await bench.press("session:details");
+    if (!isEnded) {
+      await bench.press('machine:["alpha","harbor"]');
+      await tab.until("Harbor", () => document.getElementById("detail-heading").textContent === "On Harbor");
+      assert.deepEqual([(await details()).targets, await pressedAll()], [[], []], "Mill still says something else");
+    }
+    failing("nothing");
+    await retried(mill, 0);
+    assert.deepEqual([await details(), await pressedAll()], isEnded ? [last, []]
+      : [{computer: "Harbor", head: "On Harbor", targets: ["harbor", "harbor", "harbor"], isGone: false}, ["grant harbor", "rename harbor", "revoke harbor"]]);
+    assert.deepEqual(tab.problems, []);
+  });
+}
+
+test("with the work view too, a computer can be changed only while the last read of each of its lists went well", {skip}, async () => {
+  const session = agent("one"), given = [computer("mill", "Mill", [session]), computer("ridge", "Ridge", [agent("other", {machine_id: "ridge"})])];
+  await bench.open("agents", {computers: given, sessions: [session, agent("gone", {lifecycle: "ended"})]});
+  for (const key of ["scope:quiet", one, "session:details", `${mill}:ended`]) await bench.press(key);
+  await tab.until("the ended one", () => document.querySelectorAll(".agent-row").length === 3);
+  assert.deepEqual((await details()).targets, ["mill", "mill", "mill"]);
+  for (const part of ["/roster", "machine_id=mill"]) {
+    failing(part);
+    assert.equal(await bench.live(), "TemporaryReadFailure");
+    assert.deepEqual([(await details()).targets, (await bench.text(".agent-row")).length], [[], 3], `${part}: the rows stay to read`);
+    failing("nothing");
+    assert.equal(await bench.live(), "current");
+    assert.deepEqual((await details()).targets, ["mill", "mill", "mill"]);
+  }
+});
+
+test("a newer list without the session takes the buttons, though an older one still has it", {skip}, async () => {
+  const session = agent("one"), stay = agent("stay");
+  await bench.open("agents", {computers: [computer("mill", "Mill", [session, stay])], sessions: [session, stay]}, {hasWork: false});
+  for (const key of ["scope:quiet", mill, one, "session:details", `${mill}:ended`]) await bench.press(key);
+  await tab.until("both lists", () => window.page.parts.size === 2 && [...window.page.parts.values()].every(part => part.isRead));
+  assert.deepEqual((await details()).targets, ["mill", "mill", "mill"]);
+  Object.assign(session, {machine_id: "ridge"});
+  await tab.run(key => window.page.readPart(key), mill);
+  assert.deepEqual((await details()).targets, [], "the list with the ended ones is older");
+  assert.equal(await bench.live(), "current");
+  assert.deepEqual([(await details()).targets, (await details()).isGone], [[], true]);
+});
+
+test("an open session stays in the list while the newest list that had it is closed", {skip}, async () => {
+  const session = agent("one");
+  await bench.open("agents", {computers: [computer("mill", "Mill", [session])], sessions: [session]}, {hasWork: false});
+  for (const key of ["scope:quiet", mill, one, "session:details", `${mill}:ended`]) await bench.press(key);
+  await tab.until("both lists", () => window.page.parts.size === 2 && [...window.page.parts.values()].every(part => part.isRead));
+  state.held = [];
+  await bench.press("scope:quiet");
+  await bench.holds(3);
+  bench.release("roster");
+  await tab.until("the computers", () => !window.page.list.isLoading);
+  assert.deepEqual(await details(), {computer: "Mill", head: "Session one", targets: ["mill", "mill", "mill"], isGone: false}, "the list of Mill is older, and it says the same");
+  bench.release("", true);
 });
 
 test("a folded computer still tells where its open session is, and its lists open again", {skip}, async () => {

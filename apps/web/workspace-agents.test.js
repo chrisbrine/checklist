@@ -204,6 +204,32 @@ test("a list that changes with every page is read a few times and no more", asyn
   assert.ok(asked.length < 12, `${asked.length} reads`);
 });
 
+test("a computer is certain only while the last read of each list that knows it went well", () => {
+  const page = new old.AgentsPage({state: {projects: []}}), failed = new TemporaryReadFailure("later"), ended = agent({lifecycle: "ended"}), moved = agent({machine_id: "m2"});
+  const m1 = computerKey({project_id: "p1", id: "m1"}), m2 = computerKey({project_id: "p1", id: "m2"}), list = (number, rows, more) => ({number, rows, error: null, next: null, ...more});
+  const known = (parts, error = null) => {
+    page.list = {rows: [], number: 1, error};
+    page.parts = new Map(parts);
+    const {agent: {machine_id: machine}, number, isCertain} = page.lookUp(sessionKey(agent())) ?? {agent: {}};
+    return machine ? `${machine} of ${number}${isCertain ? "" : "?"}` : "nowhere";
+  };
+  for (const [name, wanted, ...given] of [
+    ["no list has it", "nowhere", [[m1, list(2, [])]]],
+    ["one list, read well", "m1 of 2", [[m1, list(2, [agent()])]]],
+    ["one list that failed", "m1 of 2?", [[m1, list(2, [agent()], {error: failed})]]],
+    ["the list of all computers failed", "m1 of 2?", [[m1, list(2, [agent()])]], failed],
+    ["two lists that agree", "m1 of 3", [[m1, list(2, [agent()])], [`${m1}:ended`, list(3, [agent()])]]],
+    ["one of two that agree failed", "m1 of 3?", [[m1, list(2, [agent()], {error: failed})], [`${m1}:ended`, list(3, [agent()])]]],
+    ["a list of its computer without it failed", "m1 of 3?", [[m1, list(2, [], {error: failed})], [`${m1}:ended`, list(3, [agent()])]]],
+    ["a list of another computer without it failed", "m1 of 3", [[m2, list(2, [], {error: failed})], [m1, list(3, [agent()])]]],
+    ["an older list has it elsewhere", "m2 of 3?", [[m1, list(2, [agent()])], [m2, list(3, [moved])]]],
+    ["an older list that failed has it elsewhere", "m2 of 3?", [[m1, list(2, [agent()], {error: failed})], [m2, list(3, [moved])]]],
+    ["a newer list lacks it", "m1 of 2?", [[`${m1}:ended`, list(2, [agent()])], [m1, list(3, [])]]],
+    ["a newer list lacks it so far", "m1 of 2", [[`${m1}:ended`, list(2, [agent()])], [m1, list(3, [], {next: "c"})]]],
+    ["it ended, so the list of the others lacks it", "m1 of 2", [[`${m1}:ended`, list(2, [ended])], [m1, list(3, [])]]],
+  ]) assert.equal(known(...given), wanted, name);
+});
+
 test("the style sheets of both pages change no part of another page", () => {
   const read = name => readFileSync(new URL(name, import.meta.url), "utf8"), isOwn = name => /^workspace-a|^agents-view/.test(name);
   const names = text => text.match(/(?<=\.)[a-z][a-z-]*/g) ?? [], css = ["workspace-agents.css", "workspace-activity.css"].map(read).join("").replaceAll(/\/\*[^]*?\*\//g, "");

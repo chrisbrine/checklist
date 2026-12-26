@@ -51,6 +51,8 @@ function workRow(work, {ports}) {
 
 export class SessionPanel {
   agent = null;
+  /** The number of the read that the session came with. */
+  number = 0;
   notes = null;
   texts = new Map();
   /** Whether the session still stands in the list. Silence never ends one, so an open session stays open without it. */
@@ -62,20 +64,20 @@ export class SessionPanel {
 
   get key() { return this.agent && sessionKey(this.agent); }
 
-  #reset(agent = null) {
+  #reset(agent = null, number = 0) {
     this.notes?.abort();
     for (const lane of this.#lanes.values()) lane.abort();
     this.#lanes.clear();
     this.#folds.clear();
-    Object.assign(this, {agent, texts: new Map(), isListed: true, notes: null});
+    Object.assign(this, {agent, number, texts: new Map(), isListed: true, notes: null});
     if (!agent) return;
     const {project_id: project, id} = agent;
     this.notes = new PagedList(this.page.app, () => sources.received(project, id), {isOver: isGone, onDenied: error => this.page.denied(error, project), needs: () => this.#openNotes()});
   }
 
   /** Opens a session. Its work is known already, so it shows before the notes are read. */
-  open(agent) {
-    this.#reset(agent);
+  open({agent, number}) {
+    this.#reset(agent, number);
     showDetail(agent.label);
     this.draw(false);
     document.getElementById("detail").scrollTop = 0;
@@ -193,7 +195,7 @@ export class SessionPanel {
     ];
   }
 
-  /** The computer that can be changed now: the verified one that stands under Details, as long as no list has the session on another one. */
+  /** The computer that can be changed now: the verified one that stands under Details, as long as the lists are current and none has the session on another one. */
   #changeable() {
     const {page} = this, now = page.lookUp(this.key), machine = this.agent.machine_id;
     if (!page.ports.changeComputer || !machine || !now?.isCertain || now.agent.machine_id !== machine || !page.computerOf(now.agent)) return null;
