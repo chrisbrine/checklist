@@ -52,16 +52,17 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         teardown = { events.remove(key) }
     }
 
-    func start(pin: String, timeout: Duration = .seconds(15)) -> WKWebView? {
+    func start(pin: String, timeout: Duration = .seconds(15), content: WKUserContentController = .init()) -> WKWebView? {
         guard scheme.bundle.verified(against: pin) else { fail(.assets); return nil }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = [.audio]
         config.setURLSchemeHandler(scheme, forURLScheme: WebBundle.scheme)
-        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "desktop")
-        config.userContentController.addUserScript(.init(source: DesktopAdapter.source(view: view),
-                                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController = content
+        content.addScriptMessageHandler(self, contentWorld: .page, name: "desktop")
+        content.addUserScript(.init(source: DesktopAdapter.source(view: view),
+                                    injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let page = WKWebView(frame: .zero, configuration: config)
         self.page = page
         scheme.page = page

@@ -80,13 +80,42 @@ enum DesktopAdapter {
                 const button = e.target.closest(".take-head button");
                 if (button) void request("select", {item: button.dataset.key});
               });
-              const match = window.matchMedia("(prefers-reduced-motion: reduce)");
-              const pause = () => {
-                if (match.matches) document.querySelectorAll("video").forEach(video => video.pause());
+              // TakeDeck reads the initial preference and remembers explicit playback
+              // choices across scrolling. Change its state only when the OS setting changes.
+              window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", event => {
+                const toggle = document.querySelector('[data-key="takes:pause"]');
+                if (event.matches && toggle?.textContent === "Pause all takes") toggle.click();
+              });
+              const offerNative = link => {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = "Open in Native";
+                button.onclick = async () => {
+                  const item = button.closest(".take-card")?.querySelector(".take-head button")?.dataset.key;
+                  try {
+                    if (item) await request("select", {item});
+                    await request("native");
+                  } catch {
+                    button.textContent = "This take changed. Refresh to try again.";
+                  }
+                };
+                link.replaceWith(button);
               };
-              match.addEventListener("change", pause);
-              document.addEventListener("play", pause, true);
-              pause();
+              // The reviewed browser package uses a new browsing context for downloads.
+              // Keep the host closed to popups and offer the same take on the native desk.
+              new MutationObserver(changes => {
+                for (const change of changes) for (const node of change.addedNodes) {
+                  if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                  if (node.matches("a.download")) offerNative(node);
+                  node.querySelectorAll("a.download").forEach(offerNative);
+                  for (const note of node.querySelectorAll(".take-fault p, .hint")) {
+                    if (note.textContent.startsWith("This browser does not show files of this format.") ||
+                        note.textContent.startsWith("Download only.")) {
+                      note.textContent = "Switch to Native to open this format.";
+                    }
+                  }
+                }
+              }).observe(find("shell"), {childList: true, subtree: true});
               let restored = false;
               new MutationObserver(() => {
                 const hint = find("list").querySelector(".hint");

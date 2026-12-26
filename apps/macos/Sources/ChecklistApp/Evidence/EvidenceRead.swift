@@ -266,6 +266,7 @@ public struct EvidenceReader: Sendable {
             return url
         } catch {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            if error as? ClientError == .invalidRequest, grant.expiresAt <= .now { throw WatchIssue.expired }
             throw error
         }
     }
@@ -277,8 +278,7 @@ public struct EvidenceReader: Sendable {
         case "application/pdf": "pdf"
         default: nil
         }
-        let nameExtension = (name as NSString).pathExtension
-        let safe = (ext ?? nameExtension).lowercased()
+        let safe = (ext ?? (name as NSString).pathExtension).lowercased()
         let valid = (1...10).contains(safe.utf8.count) && safe.utf8.allSatisfy {
             (48...57).contains($0) || (97...122).contains($0)
         }

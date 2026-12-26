@@ -108,12 +108,24 @@ struct NativeAssets: Sendable {
 
     func load(_ key: AssetKey, size: Int64?) async throws -> VerifiedAsset {
         let scope = try await client.currentProjectScope(project)
-        let asset = try await OwnerReadNamespace.$current.withValue(view + UUID().uuidString) {
-            try await acquire(key, scope: scope, size: size)
+        let asset: VerifiedAsset
+        do { asset = try await fetch(key, scope: scope, size: size) }
+        catch WatchIssue.expired {
+            // A short lease can expire behind two long downloads. Recheck the project
+            // and acquire once more, with fresh metadata and a new place in the FIFO.
+            try Task.checkCancellation()
+            guard try await client.currentProjectScope(project) == scope else { throw WatchIssue.changed }
+            asset = try await fetch(key, scope: scope, size: size)
         }
         try Task.checkCancellation()
         guard try await client.currentProjectScope(project) == scope else { throw WatchIssue.changed }
         return asset
+    }
+
+    private func fetch(_ key: AssetKey, scope: InstallationScope, size: Int64?) async throws -> VerifiedAsset {
+        try await OwnerReadNamespace.$current.withValue(view + UUID().uuidString) {
+            try await acquire(key, scope: scope, size: size)
+        }
     }
 
     private func acquire(_ key: AssetKey, scope: InstallationScope, size: Int64?) async throws -> VerifiedAsset {

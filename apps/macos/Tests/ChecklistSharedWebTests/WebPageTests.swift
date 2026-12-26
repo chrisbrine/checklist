@@ -5,7 +5,7 @@ import XCTest
 
 import ChecklistTransport
 
-private actor Fixture {
+actor Fixture {
     static let pixel = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
     let media: Data
     let filename: String
@@ -71,7 +71,7 @@ final class WebPageTests: XCTestCase {
     }
 
     @MainActor
-    private func start(_ fixture: Fixture) throws -> (DesktopHost, WKWebView) {
+    func start(_ fixture: Fixture, content: WKUserContentController = .init()) throws -> (DesktopHost, WKWebView) {
         let bundle = try builtPage()
         let host = DesktopHost(bundle: bundle, project: .init(id: "p", name: "Painted project"),
                                fetch: { try await fixture.read($0) }, load: { key, size in
@@ -89,7 +89,7 @@ final class WebPageTests: XCTestCase {
         }
         host.onFailure = { XCTFail($0.rawValue) }
         let pin = try Data(contentsOf: bundle.root.appendingPathComponent("asset-manifest.json")).sha256
-        let page = try XCTUnwrap(host.start(pin: pin))
+        let page = try XCTUnwrap(host.start(pin: pin, content: content))
         page.frame = CGRect(x: 0, y: 0, width: 1100, height: 740)
         return (host, page)
     }
@@ -113,7 +113,7 @@ final class WebPageTests: XCTestCase {
     }
 
     @MainActor
-    private func wait(_ script: String, in page: WKWebView) async throws {
+    func wait(_ script: String, in page: WKWebView) async throws {
         let end = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < end {
             if try await page.evaluateJavaScript(script) as? Bool == true { return }
@@ -368,7 +368,7 @@ extension WebPageTests {
     }
 
     @MainActor
-    private func projectBounds(_ page: WKWebView) async throws -> CGRect {
+    func projectBounds(_ page: WKWebView) async throws -> CGRect {
         let deadline = ContinuousClock.now + .seconds(10)
         let script = """
             (() => {

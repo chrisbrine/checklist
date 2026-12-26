@@ -36,7 +36,7 @@ The server owns records, policy, identity and authority. PostgreSQL holds domain
 | `checklist-web-gateway` | `server/crates/checklist-web-gateway` | Private browser session proxy between the Authelia-protected web origin and the server. [Web client](docs/server/web-client.md) |
 | `checklist` CLI and brokers | `server/crates/checklist-cli*` | Command line, stdio MCP shim, macOS machine host and the Linux container host (`checklist-cli-container-host`) that proves container, provider and conversation identity. [Auth](docs/server/auth.md#machines-and-sessions) |
 | macOS client | `apps/macos/` | `ChecklistApp` (SwiftUI, package `ChecklistRemoteMac`, macOS 14+). The bundle ships the signed Rust `checklist` CLI and machine host and no local database. Owner signing uses a device-only Secure Enclave key. [macOS client](docs/server/ui.md) |
-| Private web client | `apps/web/`, `server/crates/checklist-web-core` | One static frontend plus the `checklist-web-core` WebAssembly decoder. It reads projects, tickets, Needs You, media and Agents, and follows live events. When enabled, it offers four basic owner writes (answer, snooze or cancel a Needs You request, and send a note or agent message). The same frontend also builds into the Mac `ChecklistWebShell` WKWebView shell. [Web client](docs/server/web-client.md#shared-web-and-mac-interface) |
+| Private web client | `apps/web/`, `server/crates/checklist-web-core` | One static frontend plus the `checklist-web-core` WebAssembly decoder. It reads projects, tickets, Needs You, media and Agents, and follows live events. When enabled, it offers four basic owner writes (answer, snooze or cancel a Needs You request, and send a note or agent message). On the Mac, `ChecklistApp` can open a reviewed build of the same frontend for read-only Media review. Native is the default. [Web client](docs/server/web-client.md#shared-web-and-mac-interface) |
 | Worker skill | `skills/checklist/` | The `checklist` agent skill: quick start, worker, coordinator and reviewer guides, deploy and diagnosis references. [SKILL.md](skills/checklist/SKILL.md) |
 | Quality checker | `server/crates/checklist-quality*`, `quality/` | Enforces file size, complexity, crate, dead-code and copy limits on `server/` and `apps/macos/`, and keeps the frozen legacy baseline. [Code quality limits](docs/agents/code-quality-limits.md) |
 
@@ -87,7 +87,7 @@ Use warm, incremental builds and run only the affected checks. Never create a fr
 | Static Linux binaries | `cd server && ./scripts/build-linux.sh` |
 | macOS client (on a Mac, fixed warm build) | `./apps/macos/scripts/check.sh` |
 | Web client tests | `node --test apps/web/*.test.js` |
-| Web bundle (or the Mac shell's WebApp) | `./apps/web/build.sh --target web` (or `--target macos`) |
+| Web bundle or staged WebApp for ChecklistApp | `./apps/web/build.sh --target web` (or `--target macos`) |
 | Skill references, repository links and private identifiers | `python3 scripts/skill_references.py` |
 | Skill install and package tests | `python3 -m unittest discover -s scripts -p 'test_install_skill*.py'` |
 | Code and instruction quality ratchet (Nalgrove hosts) | `/shared/quality/fleet-quality check --changed` |

@@ -162,14 +162,23 @@ required files are `index.html`, `style.css`, `manifest.webmanifest`, `main.js`,
 `.js`, `.css` or `.wasm`. Keep test scripts under `testing/` or name them `*.test.js`.
 Fleet retains the four fixed inventories for verifying releases built before this format.
 
-Run the shared page in a windowless Mac web view by setting `CHECKLIST_WEB_APP_DIR`
-to the directory printed by `bash apps/web/build.sh --target macos` and running
-`swift test --package-path apps/macos --filter ChecklistWebShellTests` on the Mac.
-The scripted native backend supplies a project and an empty ticket list. The test
-checks the rendered text and the actual pixels of the project name. Without a staged
-page the Swift-only checks skip this integration test.
+On macOS, `ChecklistApp` embeds the shared Media review page through
+`ChecklistSharedWeb`. The [page switch](ui.md#shared-media-review) defaults to
+Native. Opening Shared creates a nonpersistent web view at
+`checklist-app://localhost`. The [desktop host](shared-mac-web.md#cross-platform-desktop-host-contract-web-mac-windows)
+uses the window’s existing client and its reconciled event stream. Browser
+sessions and owner credentials stay outside the page.
 
-The page uses same-origin project and ticket GETs and a bounded streaming
+Set `CHECKLIST_WEB_APP_DIR` on the Mac to the reviewed release directory
+whose manifest matches `apps/macos/Bundle/WebApp.sha256`. The staging and
+installation checks reject missing, extra or changed files. Run
+`swift test --package-path apps/macos --filter ChecklistSharedWebTests` on
+the Mac. A scripted project and generated clips exercise rendering, verified
+ranges, playback and live updates. The tests sample rendered pixels and use
+an offscreen window for video. Tests that need web assets skip if neither
+the environment variable nor the package’s WebApp directory is present.
+
+The browser uses same-origin project and ticket GETs and a bounded streaming
 read of `/v1/events`. It coalesces invalidations during an active read, reconciles
 the visible project and ticket page before advancing its replay cursor, and keeps
 that page visible during a live refresh timeout, overload response or server error.

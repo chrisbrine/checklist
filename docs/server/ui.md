@@ -10,6 +10,29 @@ cross-platform direction keeps the installed client responsible for trust,
 drafts and decisions. Retain native playback until cold entry and independent
 inspection pass the [card gates](shared-mac-web.md#measurement-contract).
 
+## Shared Media review
+
+The **Shared | Native** switch at the top right of Media review remembers
+the choice for this page in each window. **Native** is the default. With
+all pages set to Native the app creates no web view. Choosing **Shared**
+opens the reviewed page inside the same window and keeps the project,
+selected take and native drafts. Switch back at any time to inspect
+originals or make decisions. The shared page is read-only. Its **Options**
+menu opens the native New round and Review types sheets.
+
+With the shared page focused, **Find** (⌘F) searches the page, **Back** (⌘[)
+returns from a detail to the list and **Refresh** (⌘R) updates the page.
+Copy, Paste, Close Window and the app’s text size commands still work.
+VoiceOver identifies the page and switch state. The page follows the
+window’s appearance. With Reduce Motion on, takes wait for **Play** or
+**Play all takes**. **Open in Native** takes the owner to the selected
+take when the shared page cannot display its format.
+
+If the bundled files are missing or changed, the page cannot start in
+time, access changes or the web process stops, the app returns to Native
+and explains why above the page. The [desktop host contract](shared-mac-web.md#cross-platform-desktop-host-contract-web-mac-windows)
+keeps pairing, signing and live updates in the app.
+
 ## Package, bundle and transition
 
 The installed SwiftUI client uses `apps/macos/Package.swift`. The root Swift

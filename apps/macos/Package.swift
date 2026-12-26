@@ -125,7 +125,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistTransportTests",
-            dependencies: ["ChecklistTransport"]
+            dependencies: ["ChecklistTransport", "ChecklistSharedWeb"]
         ),
         // One hosted view for the test targets that press and draw real views.
         .target(name: "ChecklistTestViews", path: "Tests/ChecklistTestViews"),

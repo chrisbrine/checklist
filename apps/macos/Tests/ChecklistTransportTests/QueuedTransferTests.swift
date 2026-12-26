@@ -49,7 +49,7 @@ extension TransportTests {
         await client.close()
     }
 
-    private func waitForQueue(_ client: ChecklistClient, count: Int) async throws {
+    func waitForQueue(_ client: ChecklistClient, count: Int) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while await client.transferQueue.queued != count, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))

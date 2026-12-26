@@ -177,7 +177,6 @@ private struct EmbeddedMedia: NSViewRepresentable {
     let failed: (DesktopFailure) -> Void
     @AppStorage("checklist.textScale") private var scale = 1.0
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> DesktopHost {
         let bundle = WebBundle(root: Bundle.main.bundleURL.appending(path: "Contents/Resources/WebApp"))
@@ -205,9 +204,6 @@ private struct EmbeddedMedia: NSViewRepresentable {
         guard let page = view as? WKWebView else { return }
         page.pageZoom = scale
         page.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        if reduceMotion && context.coordinator.ready {
-            page.evaluateJavaScript("document.querySelectorAll('video').forEach(video => video.pause())")
-        }
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: DesktopHost) { coordinator.close() }

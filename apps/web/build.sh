@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the single Checklist frontend.
 #   --target web    (default) Package the hash-addressed Nalgrove web release directory and print its path.
-#   --target macos  Build the same package, then stage it as the WKWebView shell's WebApp directory (ignored by
-#                   git) and print that path. Set CHECKLIST_WEB_APP_DIR to choose another untracked location.
+#   --target macos  Stage the same package as ChecklistApp's WebApp in an ignored directory and print its path.
+#                   Set CHECKLIST_WEB_APP_DIR to choose another untracked location.
 set -euo pipefail
 
 target=web

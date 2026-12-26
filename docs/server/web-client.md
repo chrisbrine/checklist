@@ -329,19 +329,58 @@ Migration `070216_browser_session_writes.sql` adds `owner_proofs.proof_kind` wit
 ### Shared web and Mac interface
 
 The [shared page architecture](shared-mac-web.md) and
-[function map](shared-mac-web-functions.md) govern the proposed transition.
-Use the [host contract](shared-mac-web.md#cross-platform-desktop-host-contract-web-mac-windows)
-for the common player and platform adapters. The browser keeps its existing grants.
-The following M4 contract describes the separate `ChecklistWebShell` prototype.
-The installed app still uses native pages. A future embedded page must reuse
-the installed app’s client and durable journal. The prototype’s four-write
-adapter cannot authorize media decisions. Browser permissions stay unchanged.
+[function map](shared-mac-web-functions.md) describe the transition.
+Build the single `apps/web/` frontend with `checklist-web-core` for
+`wasm32-unknown-unknown`. Desktop and iPhone browsers load a pinned release
+over HTTPS and use same-origin GET, POST and SSE through the gateway.
+Embedding a page on the Mac does not change browser grants.
 
-Build the single `apps/web/` frontend with the `checklist-web-core` WASM target (`wasm32-unknown-unknown`). The web build serves the pinned static files on Nalgrove HTTPS for desktop and iPhone browsers and uses same-origin GET/POST/SSE through the gateway. The macOS build bundles the same frontend and Wasm assets in a `WKWebView` shell. The shell bridges its requests and events to native `ChecklistTransport`, keeping native owner credentials and device signing in the shell. Browser and Mac adapters provide the appropriate command scope, receipt translation and capabilities to the same UI. The Mac bridge forwards each page read to the native server's owner-authenticated `/v1/owner/web/v1/...` projection, which runs the same browser read engine and returns the exact `checklist-wire` browser DTO (or `text/plain; charset=utf-8` for a `message_id` read); the bridge reshapes nothing. It accepts only the 20 browser read routes and checks the raw path before any percent-decoding: it refuses control characters, fragments, empty, `.` and `..` segments and escaped `/` with 404, and a `/v1/projects/{p}/...` segment must already be the canonical lowercase `p1_` selector, so an escaped spelling such as `/v1/projects/%701_61/tickets` or a raw project ID is 404. A `project_id` query value must likewise be the raw canonical selector (else `400 INVALID_INPUT`). Ticket, request and session segments follow the gateway's path-ID rule and are decoded once before native encoding; a decoded `+` in a query value is refused because native query encoding cannot carry it. The bridge signs each owner command with `project_id` in the HTTP body and outside the signed arguments, under the native journal form `web:<command_id>`. It binds each page `command_id`, for the bridge's lifetime, to its exact method, project and arguments and to its native command ID. A retry joins the running native command, returns the cached receipt (the newest 128 bodies are kept) or, after eviction, reads the committed receipt again from `GET /v1/commands/{id}` without resubmitting. An ambiguous failure keeps the binding, and the next retry reconciles the same native command; only a definite refusal of a command with no native journal entry forgets the `command_id`. A retry that changes method, project or arguments is refused with `409 IDEMPOTENCY_CONFLICT` in every state. A lost or aborted bridge reply is an unconfirmed outcome. While a Needs You action is unconfirmed, the page replaces that action's controls with "Retry exact request", which resends the retained command unchanged, and "Discard"; a passive refresh never rebuilds its arguments or allocates a new command ID. The choice stays after a refresh revokes the grant, binds a target or adds a field the browser cannot answer, and after the request detail answers 404; a 404 request detail is a settled missing view, not a retried failure. `decodeProjects` and `decodeBootstrap` default omitted `writable_actions` to an empty list. `decodeCommandReceipt(body, scope)` accepts JSON strings, with `scope` containing `project_id`, `method` and an optional expected `command_id`.
+**Mac host.** In `ChecklistApp`, the [Shared | Native switch](ui.md#shared-media-review)
+opens read-only Media review in a `WKWebView` in the current window. Native
+is the default. The app stages a reviewed build of the same frontend and
+Wasm in the signed bundle. The manifest digest in
+`apps/macos/Bundle/WebApp.sha256` selects that build independently of the
+browser release. The current Mac pin covers the waiting list. Before
+advancing it to the [whole-round page](#whole-rounds-cl-860), add and
+verify the corresponding host reads and file permissions. Missing,
+unexpected or modified files fail verification.
+If the page fails verification, startup or its handshake, loses project
+access or exits, the host explains why and restores Native.
+
+Only the main document at `checklist-app://localhost` can use the
+[versioned desktop host](shared-mac-web.md#cross-platform-desktop-host-contract-web-mac-windows).
+The page gets no network access, popups, device credentials, signing
+operation or write methods. The app keeps its pairing, client and durable
+journal. It supplies the current project and bootstrap locally and forwards
+only the selected project’s media list, project metadata and ticket attachment
+list to the owner-authenticated `/v1/owner/web/v1/...` projections. It checks
+raw paths before decoding, requires the canonical lowercase `p1_` selector
+and rejects unknown routes, malformed segments and foreign projects.
+
+The host filters response fields, scopes cursors and validators to the view
+and supports conditional reads. The app’s existing event stream supplies
+reconciled record changes and heartbeats. A file request must match visible
+metadata. Native downloads share two transfer slots and verify the version,
+length and SHA-256 before returning whole files, single ranges or bounded
+RGBA frames. File handles expire and close with the view or grant. Options
+can request native New round and Review types sheets. Decisions and
+inspection credit stay native.
+
+**Browser writes.** A lost or aborted command reply leaves the outcome
+unconfirmed. For an unconfirmed Needs You action the page offers “Retry
+exact request” and “Discard”. Retry sends the retained command unchanged.
+A passive refresh never rebuilds its arguments or allocates a new command
+ID. The choice stays after a refresh revokes the grant, binds a target or
+adds a field the browser cannot answer. It also stays if the detail returns
+404. The page treats that detail as missing and stops retrying the read.
+`decodeProjects` and `decodeBootstrap` default omitted `writable_actions`
+to an empty list. `decodeCommandReceipt(body, scope)` accepts JSON strings
+and a scope containing `project_id`, `method` and an optional expected
+`command_id`.
 
 ### M4 exit evidence
 
-Check all four actions on the real gateway and private TLS service with installed Authelia policy and CSRF. Exercise disabled switches, missing or mismatched CSRF and origin, unsupported commands, published transport, expired and reused challenges, exact retry, live grant changes and parent-read refusal. Inspect native request state, ticket history, queued delivery and stored proof provenance, and qualify the deployment and restore against the protected-copy procedure below. Test iPhone and desktop interaction and the native WKWebView bridge on their own release targets.
+Check all four actions on the real gateway and private TLS service with installed Authelia policy and CSRF. Exercise disabled switches, missing or mismatched CSRF and origin, unsupported commands, published transport, expired and reused challenges, exact retry, live grant changes and parent-read refusal. Inspect native request state, ticket history, queued delivery and stored proof provenance, and qualify the deployment and restore against the protected-copy procedure below. Test iPhone and desktop browser interaction on their own release targets. Qualify the separate read-only desktop adapter in the [Mac host tests](architecture.md).
 
 A compromised same-origin page can submit writes granted to its current Authelia session. Compromise of the enrolled gateway can impersonate its verified login within its granted browser scope. CSP, pinned assets, restrictive ingress, closed grants and operator revocation bound that exposure. Authelia policy, session handling and gateway key custody are part of this release’s trust boundary.
 
