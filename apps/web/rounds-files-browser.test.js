@@ -31,8 +31,23 @@ function small() {
   return data;
 }
 
+/** A GIF of two pictures, red and blue, that changes every tenth of a second. */
+function flame() {
+  const folder = mkdtempSync(join(tmpdir(), "checklist-gif-")), path = join(folder, "flame.gif");
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=red:s=16x16:r=10:d=0.1", "-f", "lavfi", "-i", "color=blue:s=16x16:r=10:d=0.1", "-filter_complex", "[0][1]concat=n=2", "-loop", "0", path]);
+  const data = readFileSync(path);
+  rmSync(folder, {recursive: true});
+  return data;
+}
+
+/** A clip whose list of pictures is whole while the pictures themselves are none. */
+function broken() {
+  const data = clip({rate: 8, seconds: 1}), at = data.indexOf("mdat");
+  return data.fill(0, at + 4, at + 4 + data.readUInt32BE(at - 4) - 8);
+}
+
 let page, tab, state, bytes;
-useRounds(made => { ({page, tab, state, bytes} = made); }, () => ({...fourteen(), "small.mp4": small(), "long.mp4": clip({rate: 30, seconds: 12})}));
+useRounds(made => { ({page, tab, state, bytes} = made); }, () => ({...fourteen(), "small.mp4": small(), "long.mp4": clip({rate: 30, seconds: 12}), "flame.gif": flame(), "broken.mp4": broken()}));
 
 const file = (name, id, more) => R.clipOf(bytes, name, id, more), take = R.takeOf, pair = (at, rate) => R.pairOf(bytes, at, rate);
 const words = () => page.texts(".take-status:not([hidden]), .take-fault p");
@@ -117,6 +132,74 @@ test("a clip that is too long for the canvas plays as a video, and other formats
   assert.deepEqual(await page.texts(".take-fault p"), [other, "This item came without a separate file of the new take. An agent must add it.", "“take.mp4” is not here. An agent must add it."]);
   assert.deepEqual(await tab.run(() => [...document.querySelectorAll(".card")].map(card => card.querySelector(".take-label").textContent)), ["Take", "New take", "New take", "take.mp4"]);
   assert.match(await tab.run(() => document.querySelector(".take-fault a").getAttribute("href")), /mov\?object_version=1&sha256=[0-9a-f]{64}&download=1$/);
+});
+
+test("an earlier take never stands alone, whatever other file is missing", {skip}, async () => {
+  const gone = [{label: "Model sheet", take: false, reason: "unavailable"}, {label: "Original file", take: false, reason: "missing"}, {label: "Take", take: true, reason: "missing"}].map(one => ({candidate: null, ...one}));
+  await page.openRounds([R.round("r", {items: gone.map((one, at) => take(at, [R.reference("earlier.mp4", bytes("earlier.mp4"), 2, "Earlier take", `o${at}`)], {missing: [one]}))})], {height: 2600});
+  await page.drawing(3);
+  const none = "This item came without a separate file of the new take. An agent must add it.";
+  assert.deepEqual(await tab.run(() => [...document.querySelectorAll(".card")].map(card => [...card.querySelectorAll("figure")].map(node => [node.querySelector(".take-label").textContent, node.querySelector(".take-fault p")?.textContent ?? null]))),
+    [[["New take", none], ["Earlier take", null]], [["New take", none], ["Earlier take", null]], [["Take", "“Take” is not here. An agent must add it."], ["Earlier take", null]]]);
+});
+
+/** Counts every decoded picture that the page makes, and each one that it gives back. */
+const countPictures = `const made = globalThis.made = {pictures: new Set(), closed: new Set(), frames: 0, closedFrames: 0};
+  const take = OffscreenCanvas.prototype.transferToImageBitmap, close = ImageBitmap.prototype.close, closeFrame = VideoFrame.prototype.close;
+  OffscreenCanvas.prototype.transferToImageBitmap = function () { const picture = take.call(this); made.pictures.add(picture); return picture; };
+  ImageBitmap.prototype.close = function () { if (made.pictures.has(this)) made.closed.add(this); return close.call(this); };
+  VideoFrame.prototype.close = function () { made.closedFrames += 1; return closeFrame.call(this); };`;
+
+test("a card gives back every decoded picture, also when one of its takes is broken or the card leaves while it decodes", {skip}, async () => {
+  const three = (id, bad) => R.item(id, {title: id, candidates: 3, facts: {frame_rate: 8}, files: [1, 2, 3].map(place => R.file(place === bad ? "broken.mp4" : "take.mp4", bytes(place === bad ? "broken.mp4" : "take.mp4"), {id: `${id}-${place}`, file: {candidate: place}}))});
+  const count = () => tab.run(() => ({pictures: globalThis.made.pictures.size, closed: globalThis.made.closed.size, frames: globalThis.made.closedFrames}));
+  const leave = async () => {
+    await tab.run(() => { location.hash = "#project=project-one&tab=tickets"; });
+    await tab.until("no card", () => !document.querySelector(".card"));
+    await wait(300);
+    return count();
+  };
+  for (const [bad, pictures] of [[0, 24], [1, 16], [2, 16], [3, 16]]) {
+    await page.openRounds([R.round("r", {items: [three("card", bad)]})], {script: countPictures, width: 1700});
+    if (bad) await tab.until("the videos in place of the pictures", () => document.querySelectorAll(".card video").length === 2 && document.querySelectorAll(".take-fault").length === 1);
+    else await page.drawing(3);
+    const {closed} = await count(), after = await leave();
+    assert.deepEqual([closed, after], [bad ? pictures : 0, {pictures, closed: pictures, frames: pictures}], `broken take: ${bad}`);
+  }
+  // The card goes while two players are still at work.
+  await page.openRounds([R.round("r", {items: [three("card", 0)]})], {script: `${countPictures} const flush = VideoDecoder.prototype.flush; VideoDecoder.prototype.flush = async function () { await flush.call(this); await new Promise(done => setTimeout(done, 400)); };`, width: 1700});
+  await tab.until("decoded pictures", () => globalThis.made.pictures.size === 24);
+  assert.equal(await tab.run(() => globalThis.drawn().length), 0);
+  const {closed, pictures} = await leave();
+  await tab.until("all of them given back", () => globalThis.made.closed.size === 24);
+  assert.ok(closed <= pictures && pictures === 24);
+});
+
+test("a moving GIF moves in the desktop app, and stays a download in a browser", {skip}, async () => {
+  const gif = R.file("flame.gif", bytes("flame.gif"), {id: "gif"}), looks = [R.round("r", {type: R.stillType, items: [R.item("g", {title: "Flame", files: [gif]})]}), R.round("t", {items: [take(1, [gif])]})];
+  /** What the screen shows. A canvas would always copy the first picture of a GIF. */
+  const colors = async () => {
+    const {left, top, width, height} = await tab.run(() => document.querySelector(".card .take-screen").getBoundingClientRect().toJSON()), seen = new Set();
+    for (let look = 0; look < 40 && seen.size < 2; look += 1) {
+      const shot = (await tab.picture({x: left + width / 2, y: top + height / 2, width: 4, height: 4})).toString("base64");
+      seen.add(await tab.run(async data => {
+        const pen = new OffscreenCanvas(1, 1).getContext("2d");
+        pen.drawImage(await createImageBitmap(new Blob([Uint8Array.from(atob(data), one => one.charCodeAt(0))])), 0, 0);
+        const [red, , blue] = pen.getImageData(0, 0, 1, 1).data;
+        return red > 120 && blue < 60 ? "red" : blue > 120 && red < 60 ? "blue" : `${red} ${blue}`;
+      }, shot));
+    }
+    return [...seen].sort();
+  };
+  for (const hash of ["&round=r", "&round=t"]) {
+    await page.openRounds(looks, {hash});
+    await tab.until("the refusal", () => document.querySelector(".take-fault p")?.textContent === "This browser does not show files of this format. Download it, or look at it in the Mac app.");
+    assert.deepEqual([state.media, await tab.run(() => document.querySelectorAll(".card img").length)], [[], 0]);
+    await page.openRounds(looks, {hash, host: {capabilities: ["frames"]}});
+    await tab.until("the picture", () => document.querySelector(".card img")?.naturalWidth === 16);
+    assert.deepEqual([await colors(), await page.texts(".take-fault"), await tab.run(() => window.asked)], [["blue", "red"], [], []]);
+    assert.match(await tab.run(() => document.querySelector(".card img").getAttribute("src")), /\/media\/[^?]+\?object_version=1&sha256=[0-9a-f]{64}$/, "the address that the app opens has no download mark");
+  }
 });
 
 test("a file with other bytes than the listed ones never reaches the canvas, and a busy server is asked again", {skip}, async () => {

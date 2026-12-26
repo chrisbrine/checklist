@@ -327,7 +327,7 @@ The name of a take is "Character · Action · Direction · Take", made only from
 
 A compass of nine places. Eight hold the directions and the middle holds the name, "7 of 8 directions" and **Play together**. All takes run from one clock. A press on a direction makes it the current item, and the strip follows. With more than one take for a direction the newest is shown, and small numbers switch between them. The same compass works at 320 px, three across.
 
-A filter does not remove a direction from the compass. It dims it, because a hole would look like a missing take.
+A filter does not remove a direction from the compass. It dims it, because a hole would look like a missing take. That holds for each filter: state, suggestions and notes.
 
 ### List
 
@@ -514,7 +514,7 @@ The number is the row's place in the table "Media review and decision recovery".
 
 | Gap | Place |
 | --- | --- |
-| Keep all recommendations | Options · Group decisions… opens with every item that has a suggestion chosen (N) |
+| Keep all recommendations | Options · Group decisions… (N). The shared page only opens that native sheet. Today it opens with nothing chosen, and the owner chooses the items there. Opening it with every suggested item chosen would be a change of the native sheet, not of this page |
 | Cards for missing directions | The empty place in Directions |
 | Details popover | Details, `I` |
 | Ticket controls from a card | Details shows the linked ticket and opens it. Strip · More · Link item ticket |

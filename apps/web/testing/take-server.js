@@ -16,7 +16,7 @@ export const project = "project-one";
 /** The policy of docs/server/web-client.md. A page that needs more than this fails here. */
 const policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; "
   + "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'; frame-ancestors 'none'; worker-src 'none'";
-const types = {".mp4": "video/mp4", ".png": "image/png"};
+const types = {".mp4": "video/mp4", ".png": "image/png", ".gif": "image/gif"};
 
 /** Whether ffmpeg can write the clips. */
 export function encoder() {
@@ -101,7 +101,7 @@ async function sendRange(request, response, bytes, type, {speed, stall}) {
 }
 
 /** The state of a server that answers at once. */
-export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null, epics: [], units: null, asked: 0, version: 1, rounds: null, reads: [], views: [], failsReads: null, moreTypes: [], pageRows: undefined, examplePlaces: undefined});
+export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null, epics: [], units: null, asked: 0, version: 1, rounds: null, reads: [], views: [], failsReads: null, failsOnce: null, moreTypes: [], pageRows: undefined, examplePlaces: undefined});
 
 /** The lists of the page: Needs You is empty, and Media review has the rows. `state.types` null is a server that does not count reviews yet. */
 function workspace(url, state) {

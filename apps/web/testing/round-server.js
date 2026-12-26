@@ -196,6 +196,10 @@ export class RoundReads {
     const [kind, id, ...inside] = url.pathname.slice(root.length + 1).split("/").map(decodeURIComponent);
     this.state.reads.push(url.pathname.slice(root.length + 1) + url.search);
     if (this.state.failsReads) return {status: this.state.failsReads, body: {}};
+    if (this.state.failsOnce && url.pathname.endsWith(this.state.failsOnce)) {
+      this.state.failsOnce = null;
+      return {status: 503, body: {}};
+    }
     if (kind === "types" && !id) return this.#types(url);
     if (kind === "rounds" && !id) return this.#rounds(url);
     const owner = this.state.rounds.find(one => one.id === id);

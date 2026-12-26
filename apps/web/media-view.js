@@ -35,12 +35,13 @@ function attempt(build) {
   }
 }
 
-/** One display item. `build(download)` makes the exact original path; `thumb()` an optional preview path. */
+/** One display item. `build(download)` makes the exact original path; `thumb()` an optional preview path. `src` is there only for what a browser may show,
+ * and `path` is the same address for a desktop app, which shows more. */
 function mediaItem(meta, build, thumb) {
   const src = attempt(() => build(false));
   const kind = src ? inlineKind(meta.mime) : null;
   const image = kind === "image" ? (thumb && attempt(thumb)) || src : null;
-  return {...meta, kind, src: kind ? src : null, thumb: image, download: src ? attempt(() => build(true)) : null};
+  return {...meta, kind, src: kind ? src : null, path: src, thumb: image, download: src ? attempt(() => build(true)) : null};
 }
 
 /** A ticket attachment; the thumbnail uses its exact preview when one is available. */

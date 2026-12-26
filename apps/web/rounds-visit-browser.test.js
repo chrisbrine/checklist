@@ -62,6 +62,76 @@ test("a saved filter counts from the start, rests while it hides the item of a l
   assert.deepEqual(await page.texts(".notice"), []);
 });
 
+test("the first waiting item opens although it stands behind the first page of a very long round, or of a filtered one", {skip}, async () => {
+  const padded = (count, done, more = {}) => R.round("looks", {title: "Looks", type: R.stillType, items: Array.from({length: count}, (_, at) => still(at, at < done ? "accepted" : "pending", {title: `Card ${String(at).padStart(3, "0")}`, ...more}))});
+  // A round of more than 200 items comes without marks.
+  const long = padded(201, 70);
+  await page.openRounds([long]);
+  assert.deepEqual([await page.current(), (await shown()).length, await page.texts(".notice")], ["i70", 100, []]);
+  await tab.run(() => { document.querySelector(".card[data-item=i73] header").click(); });
+  long.items[3].title = "Card 003 again";
+  page.change();
+  await tab.until("the new title", () => document.querySelector(".card[data-item=i3] h2").textContent === "Card 003 again");
+  assert.equal(await page.current(), "i73", "the owner's own choice stays");
+  await page.openRounds([padded(78, 59, {advice: [R.suggest("a", "accepted", "Good")]})], {saved: saved({suggestions: "has"})});
+  assert.deepEqual([await page.current(), await page.texts(".notice")], ["i59", []]);
+  // Nothing waits: the counts say so, and no further page is asked for.
+  await page.openRounds([padded(201, 201)], {hash: "&round=looks"});
+  assert.deepEqual([await page.current(), (await shown()).length], ["i0", 50]);
+});
+
+test("each visit of a round starts with the saved filter, and an exception for one link stays in its visit", {skip}, async () => {
+  const other = R.round("other", {title: "Other", type: R.stillType, items: Array.from({length: 9}, (_, at) => still(at, at < 4 ? "accepted" : "pending"))}), to = async (id, title) => {
+    await page.tap("[data-key='round:choose']");
+    await page.tap(`.pop.rounds [data-key='round:${id}']`);
+    await tab.until(`the round ${title}`, wanted => document.querySelector("#main-heading").textContent === wanted, title);
+  };
+  const now = async () => [(await shown()).length, await page.current(), await page.texts(".pill[aria-pressed=true]"), await page.texts(".notice")];
+  await page.openRounds([looks(12), other], {saved: saved({disposition: "accepted"}), hash: "&round=looks&item=i9"});
+  assert.deepEqual((await now()).slice(0, 3), [12, "i9", ["All12"]]);
+  await to("other", "Other");
+  assert.deepEqual(await now(), [4, "i0", ["Accepted4"], []]);
+  await to("looks", "Looks");
+  assert.deepEqual(await now(), [5, "i0", ["Accepted5"], []]);
+  // Another window saves another filter. The open visit keeps its own through a refresh, and the next one starts with it.
+  await tab.run(() => { localStorage.setItem("checklist.media.lists.v1", JSON.stringify({'["project-one","looks"]': {disposition: "pending"}})); });
+  page.change();
+  await wait(400);
+  assert.deepEqual((await now()).slice(0, 3), [5, "i0", ["Accepted5"]]);
+  await to("other", "Other");
+  assert.deepEqual(await now(), [5, "i4", ["Waiting5"], []]);
+});
+
+test("an item outside the chosen group is found too, and the saved filter that rests is not lost", {skip}, async () => {
+  const walk = (at, action) => R.item(`w${at}`, {title: `Take ${at}`, disposition: at ? "pending" : "accepted", facts: {character: "Bram", animation_label: action, direction: "N", take: at + 1}, files: [R.file("sheet.png", bytes("sheet.png"), {id: `w${at}`})]});
+  await page.openRounds([R.round("r", {items: [walk(0, "Walk"), walk(1, "Walk"), walk(2, "Run")]})], {saved: {'["project-one","takes"]': {disposition: "accepted"}}, hash: "&round=r&item=w1"});
+  assert.deepEqual(await page.texts(".notice button"), ["Use saved filter"]);
+  await tab.run(() => { const pick = document.querySelector("[data-key='round:group']"); pick.value = [...pick.options].find(one => one.textContent === "Bram · Walk").value; pick.dispatchEvent(new Event("change")); });
+  await until("the group", async () => (await shown()).length === 2);
+  await tab.run(() => { window.__checklistPage.select("w2"); });
+  await until("the item of the other group", async () => await page.current() === "w2");
+  assert.deepEqual([(await shown()).length, await page.texts(".notice button")], [3, ["Use saved filter"]]);
+  await page.press(".notice button", "Use saved filter");
+  await until("the saved filter", async () => (await shown()).join() === "w0");
+});
+
+test("a link still finds its item after one read of it failed, and an owner who went on is not called back", {skip}, async () => {
+  const round = looks(15), link = {saved: saved({disposition: "accepted"}), hash: "&round=looks&item=i12", ready: "body"}, notice = ["Your saved filter hides this item, so every item is shown for now."];
+  const counts = () => state.reads.filter(read => read.includes("/counts")).length;
+  await page.openRounds([round], {...link, state: {failsOnce: "/counts"}});
+  await until("the item of the link", async () => await page.current() === "i12");
+  assert.deepEqual([(await shown()).length, await page.texts(".notice p"), counts()], [15, notice, 2]);
+  // The list of all items fails instead. The filter of the page changes only together with its list.
+  await page.openRounds([round], link);
+  await until("the item again", async () => await page.current() === "i12");
+  // A press on the ribbon looks for an item too, and also comes back by itself.
+  await page.openRounds([round], {saved: saved({disposition: "accepted"})});
+  state.failsOnce = "/counts";
+  await page.tap("[data-key='mark:i13']");
+  await until("the item of the ribbon", async () => await page.current() === "i13");
+  assert.deepEqual([(await shown()).length, await page.texts(".notice p")], [15, notice]);
+});
+
 test("a filter that nothing matches says so and offers all items", {skip}, async () => {
   await page.openRounds([looks()], {saved: saved({disposition: "excluded"})});
   assert.match((await page.texts("#list .empty"))[0], /^No item matches this filter\.Show all$/);

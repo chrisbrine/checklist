@@ -100,6 +100,29 @@ test("the compass shows each direction where it points, keeps missing ones empty
   await page.tap("[data-key='filter:accepted']");
   await tab.until("dim cells", () => document.querySelectorAll(".cell.dim").length === 2);
   assert.equal(await tab.run(() => document.querySelectorAll(".cell:not(.none)").length), 3, "a filter makes no hole");
+  // Every other filter counts here too. North has a suggestion with a note, and the newer of the two takes for South one without.
+  round.items[0].advice = R.item("x", {advice: [R.suggest("n", "accepted", "Good")]}).advice;
+  round.items[3].advice = R.item("x", {advice: [R.suggest("s", "changes_requested")]}).advice;
+  const dimmed = async options => {
+    await page.openRounds([round], {hash: "&view=directions", saved: {'["project-one","takes"]': options}});
+    return tab.run(() => [...document.querySelectorAll(".cell.dim")].map(cell => cell.dataset.place).sort());
+  };
+  assert.deepEqual([await dimmed({suggestions: "has"}), await dimmed({hasNote: true}), await dimmed({suggestions: "none"}), await dimmed({suggestions: "no_changes_requested"}), await dimmed({})],
+    [["SE"], ["S", "SE"], ["N"], ["S"], []]);
+  // A filter that was set in another view counts when the compass comes back.
+  await page.press(".segments button", "Cards");
+  await page.tap("[data-key='filter:accepted']");
+  await tab.until("one card", () => document.querySelectorAll(".card").length === 1);
+  await page.press(".segments button", "Directions");
+  await tab.until("dim cells again", () => document.querySelectorAll(".cell.dim").length === 2 && !document.querySelector(".cell.dim[data-place=SE]"));
+  // A decision that was made while another view stood there shows when the compass comes back.
+  await page.press(".segments button", "List");
+  await tab.until("the table", () => document.querySelector(".table-frame"));
+  round.items[0].disposition = "accepted";
+  page.change();
+  await tab.until("two rows", () => document.querySelectorAll(".table-frame tr[data-item]").length === 2);
+  await page.press(".segments button", "Directions");
+  await tab.until("one dim cell", () => [...document.querySelectorAll(".cell.dim")].map(cell => cell.dataset.place).join() === "S");
   // Another group, and a reload of this one alone.
   await tab.run(() => { const pick = document.querySelector("[data-key='round:group']"); pick.value = [...pick.options].find(one => one.textContent === "Bram · Walk").value; pick.dispatchEvent(new Event("change")); });
   await tab.until("the other group", () => document.querySelector(".hub").textContent.includes("Bram · Walk1 of 8"));

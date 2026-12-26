@@ -39,13 +39,14 @@ export class Rounds extends RoundReads {
 
   #read() {
     this.app.persistNav();
-    return this.app.main.load("filter");
+    return this.app.reread("filter");
   }
 
   /** Opens another round at its first waiting item. */
   open(round) {
     Object.assign(this.app.state, {round, item: null});
-    Object.assign(this, {group: null, compass: null, notice: null, visit: {item: null, round: null}});
+    Object.assign(this, {group: null, compass: null, notice: null});
+    this.begin();
     this.catalog = new Map();
     this.details.clear();
     return this.#read();
@@ -58,6 +59,7 @@ export class Rounds extends RoundReads {
     savedLists.write(this.project, this.type, this.setAside ? filteredLike(options, this.setAside) : options);
     this.options = options;
     this.landing = "top";
+    this.settle();
     return this.#read();
   }
 
@@ -67,13 +69,14 @@ export class Rounds extends RoundReads {
     this.group = this.catalog.get(key) ?? null;
     if (this.group && this.view === "directions") this.app.state.item = null;
     this.landing = "top";
+    this.settle();
     return this.#read();
   }
 
   show(view) {
     Object.assign(this.app.state, {view});
     this.landing = this.currentId;
-    if (view === "directions" && this.compass?.group.key !== this.compassGroup?.key) return this.#read();
+    if (view === "directions" && this.compass?.key !== this.compassKey) return this.#read();
     this.app.persistNav();
     return this.app.main.render("filter");
   }
@@ -81,6 +84,7 @@ export class Rounds extends RoundReads {
   /** Makes an item the current one. `land` brings it into view. */
   select(item, {land = false} = {}) {
     if (!item || (item === this.currentId && !land)) return;
+    this.settle();
     this.app.state.item = item;
     this.landing = land ? item : null;
     this.app.persistNav();

@@ -81,6 +81,8 @@ final class VerifiedAsset: Sendable {
         if data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) { return "image/png" }
         if data.starts(with: [255, 216, 255]) { return "image/jpeg" }
         if data.dropFirst(8).starts(with: "WEBP".utf8) { return "image/webp" }
+        // The browser gateway only offers a GIF as a download. WebKit moves it by itself.
+        if data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8) { return "image/gif" }
         if data.dropFirst(4).starts(with: "ftyp".utf8) {
             return data.dropFirst(8).starts(with: "qt  ".utf8) ? "video/quicktime" : "video/mp4"
         }

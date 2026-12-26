@@ -285,11 +285,11 @@ export class App {
     setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
     if (state.surface === "project") this.#learnProject(state.project);
     focusMain();
-    return this.#open("enter");
+    return this.reread("enter");
   }
 
   /** Read a place or a filter that the owner chose. When that fails, the page tries again by itself. */
-  #open(mode) {
+  reread(mode) {
     return quiet(this.main.load(mode).then(result => {
       if (result instanceof Error) this.onFailed(result);
       return result;
@@ -304,13 +304,13 @@ export class App {
     if (this.state.surface === "all" && facet) return this.go({surface: "project", project: facet[0], filters});
     this.state.filters = filters;
     this.persistNav();
-    return this.#open("filter");
+    return this.reread("filter");
   }
 
   filterInbox(filters) {
     this.state.inbox = filters;
     this.persistNav();
-    return this.#open("filter");
+    return this.reread("filter");
   }
 
   loadMore(manual = false) {

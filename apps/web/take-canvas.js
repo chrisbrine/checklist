@@ -132,9 +132,7 @@ export class CanvasStage extends TakeStage {
       if (!rate) throw new Error("The clip has no even rate");
       this.shape(Math.min(...times.map(time => time.ratio ?? 1)));
       clips.forEach((piece, at) => { piece.ratio = times[at].ratio; });
-      const pairs = clips.reduce((all, piece, at) => (at % 2 ? all : [...all, clips.slice(at, at + 2)]), []);
-      const players = await Promise.all(pairs.map(pair => createTakePlayer(pair.map(({node, bytes, name, target}) =>
-        ({canvas: node, bytes, filename: name, target})), {rate, hostFrameFallback: this.#hostFrames(clips)})));
+      const players = await this.#players(createTakePlayer, clips, rate);
       if (turn !== this.#building) return players.forEach(player => player.dispose());
       this.#building = null;
       this.#reel = {players, rate, count: Math.max(...times.map(time => time.count ?? 1)), at: 0, since: null};
@@ -142,6 +140,17 @@ export class CanvasStage extends TakeStage {
       this.#fit();
       this.deck.together(this);
     } catch { if (turn === this.#building) this.#play(clips); }
+  }
+
+  /** A player for every two clips: all of them or none. After a broken take those that did get ready, also later than it, give their pictures back at once. */
+  async #players(createTakePlayer, clips, rate) {
+    const pairs = clips.reduce((all, piece, at) => (at % 2 ? all : [...all, clips.slice(at, at + 2)]), []);
+    const made = await Promise.allSettled(pairs.map(pair => createTakePlayer(pair.map(({node, bytes, name, target}) =>
+      ({canvas: node, bytes, filename: name, target})), {rate, hostFrameFallback: this.#hostFrames(clips)})));
+    const players = made.flatMap(({value}) => value ?? []), fault = made.find(({status}) => status === "rejected");
+    if (!fault) return players;
+    players.forEach(player => player.dispose());
+    throw fault.reason;
   }
 
   #hostFrames(clips) {

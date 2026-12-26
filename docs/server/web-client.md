@@ -246,7 +246,12 @@ The page above is what a reader gets from a server that does not know the seven 
 - **One rule for pieces, names, rates and reasons.** `mediaDisplay` in `checklist-web-core` decides them. `apps/web/media-decoders.test.js` runs the shared cases of `apps/macos/Tests/Shared/take-pieces.json` against it, and a deliberately wrong order must fail.
 - **Sharp takes.** A clip of at most 16 MiB is fetched whole and checked against its listed size and SHA-256. Then the shared player draws it on a canvas that has the pixels of the screen. Decoded pictures go when the card leaves the view. The bytes of the last clips stay, at most 48 MiB, so a return needs no request. What the player cannot decode plays in a video element, or says why not, with Download.
 - **The place of the owner stays.** A live change keeps the filter, the current item and what is on the screen. A refused cursor starts the list again behind the same item. A failed read leaves the last good page and says so.
-- **A saved filter** counts from the start of a visit. When it hides the item of a link, it rests for this visit and stays saved.
+- **A visit** starts when the tab or another round opens. It reads the saved options once and opens the item of the link, else the first one that waits. The counts tell whether the list has one, and then the page reads on for it, at most 30 pages. After a failed read the visit goes on with the next read, unless the owner chose something else on that round.
+- **A saved filter** counts from the start of a visit. When it hides the item of a link, it rests for this visit and stays saved. The next round starts with it again.
+- **A filter in Directions** makes no hole. The page reads the group once without and once with the filter, and shows dim what the second answer leaves out.
+- **A take that is missing** keeps its place. Only the name of a missing take replaces the words there. Another missing file, such as a model sheet, never does.
+- **Nothing decoded stays behind.** When one take of a card cannot be decoded, or the card leaves meanwhile, every player that got ready gives its pictures back at once.
+- **A GIF** is a download in a browser, as [verified delivery](#verified-browser-delivery) says. In a desktop app with `frames` the page asks for it like any picture, and the engine of the app moves it.
 - **Only reading.** `writeMethods` in `host.js` still has four names. No decision key does anything, and the page has no control for a decision.
 
 A desktop app sets `window.__checklistHost` before the page starts: `{version: 1, capabilities, modifier, request(kind, args)}`. The page asks for capabilities, never for a platform.
@@ -256,7 +261,7 @@ A desktop app sets `window.__checklistHost` before the page starts: `{version: 1
 | `native_page` | `native_page`. The switch Shared and Native shows. |
 | `round_sheets` | `round_sheet` with the name of the native sheet. Options lists those that the service accepts in the state of the round. A closed round never offers Send. |
 | `closer_look` | `closer_look` with the IDs of the item and, after a press on a picture, of the file. |
-| `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. |
+| `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. The page also shows a GIF then, from its own address without a request here. |
 | `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. |
 | `chrome` | None. The app draws the rail and the tabs. |
 

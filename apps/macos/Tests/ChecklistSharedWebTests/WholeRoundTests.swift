@@ -5,15 +5,18 @@ import XCTest
 
 /// Use the same projections in the real, pinned WebKit page as in the route
 /// tests. A captured synthetic server response can also be replayed unchanged.
-private actor RoundService {
+actor RoundService {
     let project = DesktopProject(id: "project-identity", name: "Lantern")
     let replies: [String: String]
     let images: URL?
+    let picture: Data
+    let filename: String
     var changed = false
     var state = "open"
     var visited = Set<String>()
 
-    init() throws {
+    init(picture: Data = Fixture.pixel, filename: String = "art.png") throws {
+        (self.picture, self.filename) = (picture, filename)
         guard let path = ProcessInfo.processInfo.environment["CHECKLIST_ROUND_REPLIES"] else {
             replies = [:]
             images = nil
@@ -58,8 +61,8 @@ private actor RoundService {
         "title":"\(id)","order":"\(accepted ? 1 : 0)","disposition":"\(accepted ? "accepted" : "pending")","ready":true,
         "published":true,"metadata":[],"group_path":[],"hint":null,"task":null,"advice_count":0,"advised_candidates":[],
         "review":{"round_title":"Pick a look for the hall","candidates":1,"frame_rate":null,"suggestion":null},
-        "originals":[{"reference_id":"ref","version":"1","filename":"art.png","sha256":"\(Fixture.pixel.sha256)",
-        "size":"\(Fixture.pixel.count)","candidate":1,"reference":null,"take":true}],"missing":[],"texts":[],"decision":null}
+        "originals":[{"reference_id":"ref","version":"1","filename":"\(filename)","sha256":"\(picture.sha256)",
+        "size":"\(picture.count)","candidate":1,"reference":null,"take":true}],"missing":[],"texts":[],"decision":null}
         """
     }
 

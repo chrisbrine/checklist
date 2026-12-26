@@ -12,9 +12,9 @@ const isVisual = name => isVideo(name) || isPicture(name);
 
 const missingWords = {missing: "An agent must add it.", unavailable: "Its file cannot be read now."};
 
-/** The files that only a desktop app can decode are no refusal there. */
+/** The files that only a desktop app can show are no refusal there: it decodes a MOV, and its own web engine moves a GIF. */
 function forRules(file) {
-  return {...file, filename: file.filename.normalize("NFC"), host_supported: desktop().can("frames") && /\.(mov|m4v)$/i.test(file.filename)};
+  return {...file, filename: file.filename.normalize("NFC"), host_supported: desktop().can("frames") && /\.(mov|m4v|gif)$/i.test(file.filename)};
 }
 
 /** The pieces, the plain name and the rate of an item by the shared rule. A list of sounds or texts has no pictures to arrange. */
@@ -29,9 +29,10 @@ export function arrangement(core, row, layout) {
   };
 }
 
-/** A take whose file is missing keeps its place, so that nobody takes the earlier one for the new one. */
+/** A take whose file is missing keeps its place, so that nobody takes the earlier one for the new one. Only the name of a missing take replaces the place
+ * that the rule keeps free for one: another missing file, such as a model sheet, says nothing about the take. */
 function withMissing({main}, row) {
-  const pieces = main.filter(piece => piece.file || !row.missing.length), gone = row.missing.filter(file => file.take !== false && file.label);
+  const gone = row.missing.filter(file => file.take !== false && file.label), pieces = main.filter(piece => piece.file || !gone.length);
   const places = gone.map(file => ({label: file.candidate && row.review.candidates > 1 ? `Candidate ${file.candidate}` : file.label, file: null, candidate: file.candidate,
     reason: `“${file.label}” is not here. ${missingWords[file.reason]}`}));
   const takes = pieces.filter(piece => !piece.file?.reference), references = pieces.filter(piece => piece.file?.reference);
@@ -44,7 +45,7 @@ const targetOf = (row, file) => ({project_id: row.project_id, round_id: row.roun
 
 function pieceOf(row, {file, label, reason, kind}, selector) {
   const item = file && originalItem({...row, id: row.item_id ?? row.id}, file, selector), isShown = Boolean(item?.src) || (Boolean(file) && desktop().can("frames"));
-  return {label, name: file?.filename ?? "", src: reason || !isShown ? null : item.src ?? item.download, reason, video: kind === "video", size: file?.size, sha256: file?.sha256,
+  return {label, name: file?.filename ?? "", src: reason || !isShown ? null : item.src ?? item.path, reason, video: kind === "video", size: file?.size, sha256: file?.sha256,
     target: file && targetOf(row, file), candidate: file?.candidate ?? null, className: file?.reference ? "reference" : null, help: () => item && downloadLink(item)};
 }
 

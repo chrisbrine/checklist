@@ -20,7 +20,7 @@ function takeNumbers(code, takes, row, ctx) {
 
 function directionCell(code, takes, ctx) {
   const {rounds, core, layout} = ctx, row = takes.find(take => take.id === rounds.currentId) ?? takes.find(take => take.id === rounds.pickedTakes.get(code)) ?? takes[0];
-  const shown = arrangement(core, row, layout), piece = shown.main[0], isDim = rounds.options.disposition && rounds.options.disposition !== row.disposition;
+  const shown = arrangement(core, row, layout), piece = shown.main[0], isDim = rounds.compass.dim.has(row.id);
   const isCurrent = row.id === rounds.currentId;
   return el("div", {className: isDim ? "cell dim" : "cell", attrs: {role: "listitem"}, data: {place: code}},
     button("", () => rounds.select(row.id), {className: "cell-press", data: {key: `cell:${code}`, item: row.id}, attrs: {"aria-pressed": isCurrent ? "true" : "false", "aria-label": `${directionNames[code]}, ${shown.label}`}}),

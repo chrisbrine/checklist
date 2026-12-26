@@ -201,7 +201,8 @@ button.badge.chip[aria-pressed="true"] { background: var(--accent-soft); box-sha
   background: var(--well); border: 1px solid var(--line); border-radius: var(--r-control);
 }
 .take-screen:has(.take-fault) { overflow: visible; }
-.take-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+/* While a picture loads, Safari's engine writes its description into the empty place. A screen reader still has it. */
+.take-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; color: transparent; }
 .take-status { position: relative; margin: 0; padding: .3rem .6rem; border-radius: var(--r-control); background: var(--sheet); color: var(--ink-3); font-size: .85rem; text-align: center; }
 .take-fault { display: grid; gap: .5rem; justify-items: center; padding: .6rem; text-align: center; font-size: .85rem; }
 .take-fault p { margin: 0; }
