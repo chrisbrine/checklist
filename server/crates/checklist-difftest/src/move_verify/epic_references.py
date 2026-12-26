@@ -31,6 +31,13 @@ epic_ref_edges epic_ref_shape_keys epic_ref_shapes epic_ref_sources epic_ref_tar
 STORAGE_JOB_FAMILIES = {"storage_job", "cleanup_job"}
 # Lifecycle columns masked to null by maintain_epic_reference_row() (CL-693 / 070220).
 EPIC_TRIGGER_MASKED = {
+    "integration_links": (
+        "webhook_secret_ciphertext",
+        "cursor_state",
+        "last_run_summary",
+        "last_error_code",
+        "updated_at",
+    ),
     "objects": ("retain_until",),
 }
 

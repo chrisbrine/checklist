@@ -5,8 +5,12 @@ mod promotion;
 #[cfg(any(test, feature = "difftest-fixture"))]
 pub mod fixture;
 
+use checklist_store_admission::AdmissionStore;
 use checklist_store_core::{Installation, Primary};
+use checklist_store_integrations::IntegrationStore;
+use checklist_store_production_service::production::RetentionSweep;
 use sqlx::{PgPool, Postgres, Transaction};
+use std::sync::Arc;
 
 use crate::admission::AdmissionKey;
 
@@ -17,12 +21,12 @@ pub use checklist_store_core::{
 pub use promotion::CutoverProof;
 
 pub struct Store {
-    pub(crate) primary: std::sync::Arc<Primary>,
+    pub(crate) primary: Arc<Primary>,
+    pub(crate) integrations: IntegrationStore,
     pub(crate) identity: Identity,
-    pub(crate) admission_key: std::sync::Arc<AdmissionKey>,
-    pub(crate) admission: std::sync::Arc<checklist_store_admission::AdmissionStore>,
-    pub(crate) retention_sweep:
-        std::sync::Arc<checklist_store_production_service::production::RetentionSweep>,
+    pub(crate) admission_key: Arc<AdmissionKey>,
+    pub(crate) admission: Arc<AdmissionStore>,
+    pub(crate) retention_sweep: Arc<RetentionSweep>,
 }
 
 impl Store {
@@ -37,18 +41,19 @@ impl Store {
     }
 
     fn with_primary(primary: Primary, admission_key: AdmissionKey) -> Self {
-        let primary = std::sync::Arc::new(primary);
-        let admission_key = std::sync::Arc::new(admission_key);
+        let integrations = IntegrationStore::from_primary(&primary);
+        let (identity, primary, admission_key) = (
+            primary.identity(),
+            Arc::new(primary),
+            Arc::new(admission_key),
+        );
+        let admission = Arc::new(AdmissionStore::new(primary.clone(), admission_key.clone()));
         Self {
-            identity: primary.identity(),
-            admission: std::sync::Arc::new(checklist_store_admission::AdmissionStore::new(
-                primary.clone(),
-                admission_key.clone(),
-            )),
-            retention_sweep: std::sync::Arc::new(
-                checklist_store_production_service::production::RetentionSweep::new(),
-            ),
+            identity,
+            admission,
+            retention_sweep: Arc::new(RetentionSweep::new()),
             primary,
+            integrations,
             admission_key,
         }
     }
@@ -75,11 +80,16 @@ impl Store {
     /// whether the previous database can still be reached to persist a fence.
     pub fn block_primary(&self) {
         self.primary.block();
+        self.integrations.block();
+    }
+
+    pub fn integrations(&self) -> &IntegrationStore {
+        &self.integrations
     }
 
     /// This verified primary for a service task's own write admission (CL-784), so
     /// `block_primary` and the store's fences stop that task too.
-    pub fn primary(&self) -> std::sync::Arc<Primary> {
+    pub fn primary(&self) -> Arc<Primary> {
         self.primary.clone()
     }
 

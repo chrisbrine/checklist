@@ -146,8 +146,7 @@ pub async fn verify_isolated_restore(
         .map_err(|_| Error::RetentionUnproved)?;
     let outcome = if let Some(restore_id) = create {
         let store_incarnation = Uuid::new_v4();
-        checklist_store_admission::restore_operations(&mut tx).await?;
-        sqlx::raw_sql(crate::RESTORE_SQL).execute(&mut *tx).await?;
+        apply_restore_fencing(&mut tx).await?;
         sqlx::query(
             "UPDATE checklist.installation SET incarnation=$1,admission_mode='fenced',
                authority_epoch=authority_epoch+1,event_window_epoch=event_window_epoch+1 WHERE singleton",
@@ -173,6 +172,15 @@ pub async fn verify_isolated_restore(
     };
     tx.commit().await?;
     Ok(outcome)
+}
+
+async fn apply_restore_fencing(tx: &mut PgConnection) -> Result<(), Error> {
+    checklist_store_admission::restore_operations(tx).await?;
+    sqlx::raw_sql(crate::RESTORE_SQL).execute(&mut *tx).await?;
+    sqlx::raw_sql(crate::INTEGRATIONS_RESTORE_SQL)
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 async fn isolated_preview(

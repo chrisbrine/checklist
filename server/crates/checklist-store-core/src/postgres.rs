@@ -9,8 +9,22 @@ use std::time::Duration;
 /// Sized above sqlx's 100-statement default so connections stop thrashing plans.
 pub const STATEMENT_CACHE_CAPACITY: usize = 1024;
 
+/// Dedicated bounded connection ceiling for external integration queries
+/// (`docs/external-integrations.md` §2.2), mirroring the 4-connection delivery-hint pool.
+pub const INTEGRATION_POOL_MAX_CONNECTIONS: u32 = 4;
+
 pub fn configure_connect_options(options: PgConnectOptions) -> PgConnectOptions {
     options.statement_cache_capacity(STATEMENT_CACHE_CAPACITY)
+}
+
+/// Derive a dedicated lazy bounded 4-connection pool for integration queries from
+/// the primary pool's connection options so integration work cannot starve the API pool.
+pub fn integration_pool_from(primary: &Pool) -> Pool {
+    let options = configure_connect_options((*primary.connect_options()).clone());
+    PgPoolOptions::new()
+        .max_connections(INTEGRATION_POOL_MAX_CONNECTIONS)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy_with(options)
 }
 
 pub fn connect_lazy(database_url: &str) -> Result<Pool, &'static str> {

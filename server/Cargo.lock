@@ -1486,6 +1486,77 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-integration-edge"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-server",
+ "base64 0.22.1",
+ "checklist-domain",
+ "checklist-integration-core",
+ "checklist-object-operations",
+ "clap",
+ "futures-util",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "tikv-jemallocator",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-integration-gitea"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-integration-core",
+ "futures-util",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "checklist-integration-github"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "checklist-integration-core",
+ "futures-util",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "checklist-integration-sentry"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-integration-core",
+ "futures-util",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "checklist-move-json"
 version = "0.1.0"
 dependencies = [
@@ -1878,6 +1949,31 @@ dependencies = [
  "checklist-store-review-mutations",
  "checklist-store-tickets",
  "ring",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-integrations"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-integration-core",
+ "checklist-object-recovery",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-migrations",
+ "checklist-store-project-transfer",
+ "checklist-store-projects",
+ "checklist-store-retention",
+ "checklist-store-tickets",
+ "checklist-store-triage",
+ "ring",
+ "serde",
  "serde_json",
  "sqlx",
  "time",
@@ -2346,6 +2442,7 @@ dependencies = [
  "checklist-store-identity",
  "checklist-store-identity-access",
  "checklist-store-identity-service",
+ "checklist-store-integrations",
  "checklist-store-media-authoring",
  "checklist-store-media-decisions",
  "checklist-store-media-intake",

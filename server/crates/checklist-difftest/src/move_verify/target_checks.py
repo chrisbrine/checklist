@@ -254,7 +254,7 @@ handoffs accepted_attempt_id created_at details from_attempt_id id project_id re
 historical_file_scopes attempt_id canonical_path declared_path ordinal permission project_id
 human_requests blocking created_at details form form_revision id owner_snoozed project_id requester_generation requester_kind requester_label requester_session_id revision state storage_order target_attachment_id target_digest target_manifest_id task_id updated_at
 import_records details id import_receipt_id payload_id project_id receipt_family revision source_digest source_family source_id source_namespace
-installation admission_mode authority_epoch backup_keep_count codex_desktop_activated_at event_floor event_head event_window_epoch incarnation server_id singleton
+installation admission_mode authority_epoch backup_keep_count codex_desktop_activated_at event_floor event_head event_window_epoch incarnation integration_check_interval_hours integration_settings_revision server_id singleton
 internal_receipts created_at details family id payload_id project_id revision state subject_id
 legacy_command_ids command_id
 manifest_contributors execution_domain manifest_id ordinal principal project_id session_id snapshot
@@ -324,9 +324,9 @@ for reason, names in (
     ("Destination machine enrollment supplies host records and capability history.", """
         machine_capability_history roster_host_history roster_machine_host_history roster_physical_hosts"""),
     ("Operational state starts empty. Retained semantics use the typed history tables.", """
-        backup_capture_barriers backup_capture_locators backup_generation_deltas backup_object_pins backup_objects
-        backup_retention_confirmations backup_sealed_objects clear_schedule_items clear_schedules delivery_effect_attempts
-        media_terminal_grant_changes media_terminal_grant_epoch object_removal_intents portable_export_items portable_exports
+        backup_capture_barriers backup_capture_locators backup_generation_deltas backup_object_pins backup_objects external_items
+        backup_retention_confirmations backup_sealed_objects clear_schedule_items clear_schedules delivery_effect_attempts integration_actions
+        integration_check_run_observers integration_check_runs integration_connections integration_links media_terminal_grant_changes media_terminal_grant_epoch object_removal_intents portable_export_items portable_exports
         query_snapshots reservation_path_prefixes reservation_storage reservations retention_record_proofs transfer_admissions transfer_grants uploads worker_jobs"""),
 ):
     EMPTY_RELATIONS.update(dict.fromkeys(names.split(), reason))
@@ -400,7 +400,7 @@ def verify_empty_destination(db, destination):
         "installation": f"server_id={literal(destination['server'])}::uuid AND "
                         f"incarnation={literal(destination['incarnation'])}::uuid AND "
                         "admission_mode='importing' AND event_head=0 AND event_floor=0 AND event_window_epoch=0"
-                        " AND authority_epoch=1 AND backup_keep_count=2 AND codex_desktop_activated_at IS NULL",
+                        " AND authority_epoch=1 AND backup_keep_count=2 AND codex_desktop_activated_at IS NULL AND integration_check_interval_hours=48 AND integration_settings_revision=1",
         "epic_reference_fence": "singleton AND index_ready",
         "store_removal_fence": "singleton AND epoch=0",
     }

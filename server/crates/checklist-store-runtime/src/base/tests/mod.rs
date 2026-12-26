@@ -1,8 +1,8 @@
 use self::promotion::stage_cutover;
 mod admission_fence;
 mod context_notices;
-
 mod events_and_queues;
+mod integration_pool;
 mod operations;
 mod promotion;
 mod receipts;

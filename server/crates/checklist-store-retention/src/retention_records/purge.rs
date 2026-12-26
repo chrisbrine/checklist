@@ -132,7 +132,9 @@ pub(super) async fn require_settled_work(
             WHERE m.project_id=$1 AND m.task_id=$2
               AND (d.external_outcome='unknown' OR EXISTS (
                 SELECT FROM checklist.delivery_effect_attempts effect
-                WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id) AND effect.outcome='unknown')))",
+                WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id) AND effect.outcome='unknown')))
+         OR EXISTS (SELECT FROM checklist.integration_actions
+            WHERE project_id=$1 AND task_id=$2 AND state IN ('pending','leased'))",
     ).bind(project).bind(task).fetch_one(db).await?;
     if outstanding {
         return Err(failure("CLAIM_CONFLICT"));
@@ -293,6 +295,8 @@ async fn scrub_ticket_records(
         "DELETE FROM checklist.batch_members WHERE project_id=$1 AND task_id=$2",
         "DELETE FROM checklist.ticket_tags WHERE project_id=$1 AND ticket_id=$2",
         "DELETE FROM checklist.ticket_search_grams WHERE project_id=$1 AND source_id=$2 AND source_kind IN ('worker_ticket','owner_ticket')",
+        "DELETE FROM checklist.integration_actions WHERE project_id=$1 AND task_id=$2 AND state NOT IN ('pending','leased')",
+        "UPDATE checklist.external_items SET disposition='tombstone_purged',latest_activity_summary=NULL,snapshot_attachment_id=NULL,checklist_closed_by_action_id=NULL,last_error_code=NULL,updated_at=clock_timestamp() WHERE project_id=$1 AND task_id=$2 AND disposition<>'tombstone_purged'",
     ] {
         sqlx::query(sql)
             .bind(project)

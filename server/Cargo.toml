@@ -40,9 +40,14 @@ checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }
 checklist-cli-skill-status = { path = "crates/checklist-cli-skill-status" }
 checklist-client-session = { path = "crates/checklist-client-session" }
 checklist-integration-core = { path = "crates/checklist-integration-core" }
+checklist-integration-edge = { path = "crates/checklist-integration-edge" }
+checklist-integration-gitea = { path = "crates/checklist-integration-gitea" }
+checklist-integration-github = { path = "crates/checklist-integration-github" }
+checklist-integration-sentry = { path = "crates/checklist-integration-sentry" }
 checklist-quality-compiler = { path = "crates/checklist-quality-compiler" }
 checklist-quality-sql = { path = "crates/checklist-quality-sql" }
 checklist-store-identity-access = { path = "crates/checklist-store-identity-access" }
+checklist-store-integrations = { path = "crates/checklist-store-integrations" }
 checklist-store-migrations = { path = "crates/checklist-store-migrations" }
 checklist-store-project-access = { path = "crates/checklist-store-project-access" }
 crc32fast = "=1.5.6"

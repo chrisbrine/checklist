@@ -38,6 +38,10 @@ impl Primary {
         self.identity
     }
 
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     pub fn block(&self) {
         self.blocked.store(true, Ordering::Release);
         self.cache.flush();

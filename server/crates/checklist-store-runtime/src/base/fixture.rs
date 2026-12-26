@@ -35,7 +35,13 @@ pub async fn recover_fenced(
         &fresh_key,
     )
     .await?;
-    Ok(Store::with_primary(primary, fresh_key))
+    let recovered = Store::with_primary(primary, fresh_key);
+    recovered
+        .integrations
+        .pause_all_links_after_restore()
+        .await
+        .map_err(|e| e.into_store_error())?;
+    Ok(recovered)
 }
 
 /// Execute a fixture's exact leased operation with its originally recorded issuer.

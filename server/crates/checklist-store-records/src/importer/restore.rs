@@ -1,7 +1,7 @@
 //! Admit a separately verified PostgreSQL restore only as a fenced incarnation.
 
 use super::{Digest, Error, Result, Signed, canonical, hex};
-use checklist_store_backup_records::RESTORE_SQL;
+use checklist_store_backup_records::{INTEGRATIONS_RESTORE_SQL, RESTORE_SQL};
 use checklist_store_core::{Identity, begin_exclusive};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
@@ -106,6 +106,9 @@ async fn apply_restore(
 ) -> Result<()> {
     checklist_store_admission::restore_operations(&mut *db).await?;
     sqlx::raw_sql(RESTORE_SQL).execute(&mut *db).await?;
+    sqlx::raw_sql(INTEGRATIONS_RESTORE_SQL)
+        .execute(&mut *db)
+        .await?;
     sqlx::query(
         "INSERT INTO checklist.internal_receipts (id,family,revision,state,created_at,details)
          VALUES ($1,'application_restore',1,'fenced',clock_timestamp(),$2)",

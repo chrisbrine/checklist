@@ -2,6 +2,8 @@
 
 /// Schema-preserving SQL shared by private restore paths.
 pub const RESTORE_SQL: &str = include_str!("restore.sql");
+/// Post-restore external integration pause SQL executed beside `RESTORE_SQL` (`CL-744`).
+pub const INTEGRATIONS_RESTORE_SQL: &str = include_str!("restore_integrations.sql");
 
 pub mod attention;
 pub mod generations;

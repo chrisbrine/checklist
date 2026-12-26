@@ -1,0 +1,61 @@
+//! Provider-neutral PostgreSQL 19 store layer for external issue integrations
+//! (`docs/external-integrations.md` §2).
+
+pub mod actions;
+mod codec;
+pub mod connections;
+pub mod error;
+pub mod intake;
+pub mod items;
+pub mod links;
+pub mod restore;
+pub mod runs;
+mod store;
+pub mod types;
+
+pub use actions::{
+    EnqueueActionInput, RETRY_BACKOFF_SECONDS, enqueue_action, lease_due_actions,
+    list_ticket_actions, record_action_receipt, record_action_retry, retry_backoff_seconds,
+};
+pub use checklist_integration_core::{
+    CredentialKind, ExternalVisibility, LinkFilterConfig, SetupMethodKind, StartMode,
+};
+pub use codec::deterministic_intake_command_id;
+pub use connections::{
+    CreateConnectionInput, EditConnectionInput, RevokeConnectionOutcome, create_connection,
+    edit_connection, get_connection, list_connections, load_connection_credential,
+    revoke_connection, set_connection_health,
+};
+pub use error::IntegrationStoreError;
+pub use intake::{
+    AtomicIntakeInput, IntakeOutcome, IntakeTxResult, import_item_atomic, import_item_in_tx,
+};
+pub use items::{
+    LinkExistingTicketInput, RecordSkippedItemInput, UpdateItemObservationInput,
+    allocate_regression_generation, link_existing_ticket, list_ticket_external_items,
+    lookup_external_item, lookup_latest_external_item, record_item_checklist_close,
+    record_skipped_item, unlink_external_item, update_item_observation,
+};
+pub use links::{
+    CreateLinkInput, EditLinkInput, RemoveLinkOutcome, create_link, edit_link, get_link,
+    list_active_links, list_links_for_project, remove_link, set_link_health, update_link_cursor,
+};
+pub use restore::{
+    IncarnationReconcileOutcome, RestorePauseOutcome, pause_all_links_after_restore,
+    reconcile_incarnation, resume_paused_links,
+};
+pub use runs::{
+    StartCheckRunInput, StartCheckRunOutcome, finish_check_run, get_check_run,
+    get_installation_settings, latest_check_run, list_run_observers, mark_check_run_running,
+    mark_check_run_waiting, save_installation_settings, start_or_join_check_run,
+    update_check_run_progress,
+};
+pub use store::IntegrationStore;
+pub use types::{
+    ActionOutboxState, ActionTriggerEvent, CheckRunCounts, CheckRunLinkResult,
+    CheckRunObserverRecord, CheckRunRecord, CheckRunScopeKind, CheckRunState, CheckRunTrigger,
+    CheckRunWaitReason, ConnectionRecord, ConnectionState, CredentialStorage, EpicMode,
+    ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord,
+    InstallationIntegrationSettings, IntegrationActionRecord, IntegrationLinkRecord,
+    LinkHealthState, LinkState,
+};

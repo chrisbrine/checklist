@@ -1,0 +1,33 @@
+[package]
+name = "checklist-integration-edge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+axum-server.workspace = true
+base64.workspace = true
+checklist-domain = { path = "../checklist-domain" }
+checklist-integration-core.workspace = true
+checklist-object-operations = { path = "../checklist-object-operations" }
+clap.workspace = true
+futures-util.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+
+[lints]
+workspace = true

@@ -267,6 +267,23 @@ the restricted admin socket (class **Operator**, no HTTP forward). See the
 [deployment boundary](architecture.md#network-route-and-log-boundary) for the private
 shim ingress, operator listener and transfer origin.
 
+#### Integration edge bridge (private internal network)
+
+The dedicated `checklist-integration-edge` process serves the exact paths below
+exclusively on the private internal server↔edge bridge (class **Integration edge**).
+Every `/internal/integration-edge/*` path requires HMAC-SHA256 bridge authentication
+(`X-Checklist-Edge-Timestamp`, `X-Checklist-Edge-Signature`), rejects percent-encoded
+or non-canonical paths, responds with `Cache-Control: no-store`, and is refused on
+client and browser origins.
+
+| HTTP surface | Class | Access and result |
+|---|---|---|
+| `GET /health/live`, `GET /health/ready` | Integration edge | Process liveness and readiness probes on the edge listener. |
+| `GET /internal/integration-edge/health` | Integration edge | Bridge-authenticated health, pinned `server_id`/`store_incarnation`, active key version and registered provider list. |
+| `POST /internal/integration-edge/stage-credential` | Integration edge | Bridge-authenticated credential staging or app-flow code exchange inside the edge; returns a single-use 5-minute `credential_handle` (never plaintext). |
+| `POST /internal/integration-edge/consume-handle` | Integration edge | Bridge-authenticated atomic handle consumption bound to caller, provider and `connection_id`; returns opaque AEAD `credential_ciphertext` and key version for PostgreSQL storage. |
+| `POST /internal/integration-edge/execute` | Integration edge | Bridge-authenticated dispatch for leased provider work (`validate_credential`, `list_scopes`, `list_changed_items`, `fetch_item_full`, `download_attachment`, `apply_action`) using edge-only AEAD decryption or in-memory Fleet vault resolution. |
+
 The owner reauthentication challenge route admits up to eight requests at once per API
 process and returns 429 when those slots are busy. It issues up to four challenges for
 one device in a 120-second window. At the limit it returns a current, unused

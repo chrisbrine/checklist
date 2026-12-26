@@ -1,0 +1,260 @@
+//! Gitea credential validation, scope paging and incremental issue listing.
+
+mod full_item;
+
+use checklist_integration_core as core;
+use time::format_description::well_known::Rfc3339;
+
+use crate::http::{
+    GiteaRequest, GiteaTransport, MissingPolicy, build_query, compute_next_page, read_header,
+};
+use crate::normalize::{
+    is_gitea_pull_request, map_issue_summary, map_repo_to_scope, split_owner_repo,
+};
+use crate::wire::{GiteaIssue, GiteaRepo, GiteaRepoSearchResponse, GiteaUser};
+
+pub(crate) use full_item::fetch_gitea_item_full;
+
+pub(crate) async fn validate_gitea_credential(
+    transport: &GiteaTransport,
+    ctx: &core::EdgeRequestContext,
+    credential: &core::ResolvedCredential,
+) -> Result<core::ValidatedAccount, core::SourceError> {
+    if let Some(exp) = credential.expires_at
+        && exp <= ctx.observed_at
+    {
+        return Err(core::SourceError::CredentialExpired {
+            expired_at: Some(exp),
+            message: "Gitea access token has expired".to_owned(),
+        });
+    }
+    let host = transport.resolve_host(ctx, credential)?;
+    let user_resp = transport
+        .send(
+            ctx,
+            credential,
+            GiteaRequest::get("/user".to_owned(), MissingPolicy::Scope("user".to_owned())),
+        )
+        .await?;
+    let granted_scopes = check_oauth_scope_header(&user_resp.headers)?;
+    let user: GiteaUser = GiteaTransport::decode_json(&user_resp.body)?;
+    let _repo_probe = transport
+        .send(
+            ctx,
+            credential,
+            GiteaRequest::get(
+                "/user/repos?limit=1&page=1".to_owned(),
+                MissingPolicy::Scope("repositories".to_owned()),
+            ),
+        )
+        .await?;
+    Ok(core::ValidatedAccount {
+        account_display: format!("@{}", user.login),
+        host: host.clone(),
+        resolved_api_host: Some(host),
+        granted_scopes,
+        missing_permissions: Vec::new(),
+        permission_summary:
+            "Gitea token verified (read:repository, write:issue). Comments appear as this user."
+                .to_owned(),
+        expires_at: credential.expires_at,
+    })
+}
+
+fn check_oauth_scope_header(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<Vec<String>, core::SourceError> {
+    let Some(raw) = read_header(headers, "x-oauth-scopes") else {
+        return Ok(vec!["read:repository".to_owned(), "write:issue".to_owned()]);
+    };
+    let granted: Vec<String> = raw
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_repo = granted.iter().any(|s| {
+        matches!(
+            s.as_str(),
+            "all" | "repo" | "read:repository" | "write:repository"
+        )
+    });
+    let has_issue = granted
+        .iter()
+        .any(|s| matches!(s.as_str(), "all" | "repo" | "write:issue"));
+    let mut missing = Vec::new();
+    if !has_repo {
+        missing.push("read:repository".to_owned());
+    }
+    if !has_issue {
+        missing.push("write:issue".to_owned());
+    }
+    if !missing.is_empty() {
+        return Err(core::SourceError::PermissionMissing {
+            missing_permissions: missing,
+            message: "Gitea token is missing required scopes".to_owned(),
+        });
+    }
+    Ok(granted)
+}
+
+pub(crate) async fn list_gitea_scopes(
+    transport: &GiteaTransport,
+    ctx: &core::EdgeRequestContext,
+    credential: &core::ResolvedCredential,
+    query: Option<&str>,
+    cursor: Option<&str>,
+    limit: u32,
+) -> Result<core::ScopePage, core::SourceError> {
+    let host = transport.resolve_host(ctx, credential)?;
+    let page = parse_page_number(cursor)?;
+    let per_page = limit.clamp(1, 50);
+    let trimmed_query = query.map(str::trim).filter(|q| !q.is_empty());
+    let (api_path, is_search) = match trimmed_query {
+        Some(q) => {
+            let qs = build_query(&[
+                ("q", q.to_owned()),
+                ("limit", per_page.to_string()),
+                ("page", page.to_string()),
+            ]);
+            (format!("/repos/search?{qs}"), true)
+        }
+        None => (format!("/user/repos?limit={per_page}&page={page}"), false),
+    };
+    let resp = transport
+        .send(
+            ctx,
+            credential,
+            GiteaRequest::get(api_path, MissingPolicy::Scope("repositories".to_owned())),
+        )
+        .await?;
+    let repos = decode_repo_list(&resp.body, is_search)?;
+    let returned = repos.len();
+    let scopes = filter_scopes(repos, trimmed_query, &host);
+    let next_page = compute_next_page(&resp.headers, page, per_page, returned);
+    Ok(core::ScopePage {
+        scopes,
+        has_more: next_page.is_some(),
+        next_cursor: next_page.map(|n| n.to_string()),
+    })
+}
+
+fn decode_repo_list(body: &[u8], is_search: bool) -> Result<Vec<GiteaRepo>, core::SourceError> {
+    if is_search {
+        let wrapped: GiteaRepoSearchResponse = GiteaTransport::decode_json(body)?;
+        Ok(wrapped.data)
+    } else {
+        GiteaTransport::decode_json(body)
+    }
+}
+
+fn filter_scopes(
+    repos: Vec<GiteaRepo>,
+    query: Option<&str>,
+    host: &str,
+) -> Vec<core::ExternalScope> {
+    let needle = query.map(str::to_ascii_lowercase);
+    repos
+        .into_iter()
+        .filter(|repo| {
+            needle
+                .as_deref()
+                .is_none_or(|q| repo.full_name.to_ascii_lowercase().contains(q))
+        })
+        .map(|repo| map_repo_to_scope(repo, host))
+        .collect()
+}
+
+pub(crate) async fn list_gitea_changed_items(
+    transport: &GiteaTransport,
+    ctx: &core::EdgeRequestContext,
+    credential: &core::ResolvedCredential,
+    request: core::ChangedItemsRequest<'_>,
+) -> Result<core::ChangedItemsPage, core::SourceError> {
+    let (owner, repo) = split_owner_repo(request.scope)?;
+    let page = parse_page_number(request.cursor.opaque_cursor.as_deref())?;
+    let per_page = request.limit.clamp(1, 50);
+    let query = build_issue_list_query(request, page, per_page);
+    let resp = transport
+        .send(
+            ctx,
+            credential,
+            GiteaRequest::get(
+                format!("/repos/{owner}/{repo}/issues?{query}"),
+                MissingPolicy::Scope(request.scope.canonical_id.clone()),
+            ),
+        )
+        .await?;
+    let raw_issues: Vec<GiteaIssue> = GiteaTransport::decode_json(&resp.body)?;
+    let raw_len = raw_issues.len();
+    let mut items = Vec::with_capacity(raw_len);
+    let mut high_water = request.cursor.since_timestamp;
+    for issue in raw_issues {
+        if is_gitea_pull_request(&issue) {
+            continue;
+        }
+        let summary = map_issue_summary(request.scope, &issue, &transport.manifest)?;
+        if high_water.is_none_or(|prev| summary.updated_at > prev) {
+            high_water = Some(summary.updated_at);
+        }
+        items.push(summary);
+    }
+    let next_page = compute_next_page(&resp.headers, page, per_page, raw_len);
+    Ok(core::ChangedItemsPage {
+        items,
+        has_more: next_page.is_some(),
+        next_cursor: next_page.map(|n| n.to_string()),
+        not_modified: false,
+        etag: None,
+        high_water_updated_at: high_water,
+    })
+}
+
+fn build_issue_list_query(
+    request: core::ChangedItemsRequest<'_>,
+    page: u32,
+    per_page: u32,
+) -> String {
+    let mut pairs: Vec<(&str, String)> = Vec::with_capacity(6);
+    pairs.push((
+        "state",
+        if request.filters.include_closed {
+            "all"
+        } else {
+            "open"
+        }
+        .to_owned(),
+    ));
+    pairs.push(("type", "issues".to_owned()));
+    pairs.push(("limit", per_page.to_string()));
+    pairs.push(("page", page.to_string()));
+    if let Some(since_ts) = request
+        .cursor
+        .effective_since()
+        .and_then(|ts| ts.format(&Rfc3339).ok())
+    {
+        pairs.push(("since", since_ts));
+    }
+    if !request.filters.labels.is_empty() {
+        pairs.push(("labels", request.filters.labels.join(",")));
+    }
+    build_query(&pairs)
+}
+
+fn parse_page_number(cursor: Option<&str>) -> Result<u32, core::SourceError> {
+    let Some(raw) = cursor.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(1);
+    };
+    let page = raw
+        .parse::<u32>()
+        .map_err(|_| core::SourceError::InvalidInput {
+            field: "cursor",
+            message: format!("invalid Gitea page cursor '{raw}'"),
+        })?;
+    if page == 0 {
+        return Err(core::SourceError::InvalidInput {
+            field: "cursor",
+            message: "Gitea page cursor must be >= 1".to_owned(),
+        });
+    }
+    Ok(page)
+}

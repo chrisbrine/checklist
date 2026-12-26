@@ -23,6 +23,7 @@ epics details=small_json id=entity_id key=text name=text project_id=entity_id re
 event_fence_counters event_count=bigint family=text max_seq=bigint owner_max_seq=bigint project_id=text project_max_seq=bigint
 event_ids id=entity_id seq=bigint
 events actor=entity_id entity_id=entity_id entity_kind=text entity_revision=revision_number id=entity_id kind=text payload=small_json project_id=entity_id seq=bigint visibility=text visibility_key=entity_id
+external_items checklist_closed_by_action_id=entity_id counts=jsonb disposition=text external_id=text external_key=text external_scope=text host=text id=entity_id last_error_code=text latest_activity_summary=text link_id=entity_id normalized_state=text project_id=entity_id provider_id=text regression_generation=integer relation_kind=text short_ref=text snapshot_attachment_id=entity_id state_label=text task_id=entity_id url=text visibility=text
 findings details=small_json first_review_id=entity_id gate=text id=entity_id latest_resolution_id=entity_id project_id=entity_id revision=revision_number severity=text state=text task_id=entity_id
 handoffs accepted_attempt_id=entity_id details=small_json from_attempt_id=entity_id id=entity_id project_id=entity_id revision=revision_number state=text target_domain=entity_id target_generation=revision_number target_session_id=entity_id task_id=entity_id
 historical_file_scopes attempt_id=entity_id canonical_path=text declared_path=text ordinal=integer permission=text project_id=entity_id
@@ -30,7 +31,12 @@ human_requests details=small_json form=small_json form_revision=revision_number 
 identity_owner_state principal=entity_id
 identity_token_families authority_epoch=revision_number issuer_id=entity_id
 import_records details=small_json id=entity_id import_receipt_id=entity_id project_id=entity_id receipt_family=text revision=revision_number source_family=text source_id=text source_namespace=text
-installation admission_mode=text authority_epoch=revision_number backup_keep_count=integer event_floor=bigint event_head=bigint event_window_epoch=bigint
+installation admission_mode=text authority_epoch=revision_number backup_keep_count=integer event_floor=bigint event_head=bigint event_window_epoch=bigint integration_check_interval_hours=integer integration_settings_revision=revision_number
+integration_actions action_kind=text attempts=integer comment_body=text commit_sha=text connection_id=entity_id external_item_id=entity_id id=entity_id idempotency_marker=text last_error_code=text lease_owner=text link_id=entity_id max_attempts=integer project_id=entity_id receipt_json=jsonb state=text task_id=entity_id trigger_event=text
+integration_check_run_observers project_id=entity_id run_id=entity_id scope_kind=text
+integration_check_runs counts=jsonb current_scope=text id=entity_id links_done=integer links_total=integer per_link_results=jsonb project_id=entity_id scope_kind=text state=text trigger=text triggered_by=text wait_reason=text
+integration_connections account_display=text created_by=text credential_key_version=smallint credential_kind=text granted_scopes=jsonb host=text id=entity_id missing_permissions=jsonb permission_summary=text provider_id=text reason_code=text revision=revision_number setup_method=text state=text vault_secret_name=text
+integration_links connection_id=entity_id created_by=text cursor_state=jsonb epic_id=entity_id epic_mode=text epic_name_template=text external_scope=text filters=jsonb health_state=text host=text id=entity_id last_error_code=text last_run_summary=jsonb per_run_cap=integer project_id=entity_id provider_id=text revision=revision_number scope_display=text start_mode=text state=text triage_id=entity_id visibility=text write_back_config=jsonb
 internal_receipts details=small_json family=text id=entity_id project_id=entity_id revision=revision_number state=text subject_id=entity_id
 issuer_bindings display_label=text generation=revision_number id=entity_id kind=text principal=entity_id
 issuer_keys generation=revision_number issuer_id=entity_id purpose=text

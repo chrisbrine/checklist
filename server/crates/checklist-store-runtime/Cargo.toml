@@ -15,6 +15,7 @@ checklist-store-project-access.workspace = true
 checklist-store-identity-access.workspace = true
 checklist-store-identity = { path = "../checklist-store-identity" }
 checklist-store-identity-service = { path = "../checklist-store-identity-service" }
+checklist-store-integrations.workspace = true
 checklist-store-agent-service = { path = "../checklist-store-agent-service" }
 checklist-store-authority = { path = "../checklist-store-authority" }
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }

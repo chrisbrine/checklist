@@ -27,6 +27,7 @@ pub mod activity;
 pub mod authority;
 pub mod backup_records;
 pub mod communication;
+pub use checklist_store_integrations as integrations;
 pub mod media_authoring;
 pub mod media_decisions;
 pub mod media_intake;

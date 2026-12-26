@@ -140,6 +140,18 @@
       ]
     },
     {
+      "id": "01156e7eae73",
+      "sql": "SELECT a.id::text, a.project_id::text, a.task_id::text, a.external_item_id::text, a.link_id::text, a.connection_id::text, a.trigger_event, a.action_kind, a.idempotency_marker, a.comment_body, a.commit_sha, a.state, a.attempts, a.max_attempts, a.due_at, a.lease_owner, a.lease_expires_at, a.last_error_code, a.receipt_json, a.created_at, a.updated_at, a.completed_at FROM checklist.integration_actions a WHERE a.idempotency_marker = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions.rs",
+          "function": "enqueue_action",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "011b82e2359b",
       "sql": "INSERT INTO checklist.media_records(id,project_id,revision,family,storage_order,state,details) SELECT id,$1,revision,family,storage_order,'deleting','{}' FROM jsonb_to_recordset($2::jsonb) AS shell(id text,revision bigint,family text,storage_order bigint)",
       "sites": [
@@ -1145,6 +1157,18 @@
           "file": "server/crates/checklist-store-owner-service/src/owner_settings_slice/mod.rs",
           "function": "update_policy",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "0c5d0dba93fe",
+      "sql": "UPDATE checklist.integration_links SET state = 'paused_restore', last_error_code = 'paused_after_restore', revision = revision + 1, updated_at = clock_timestamp() WHERE state = 'active' AND removed_at IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "pause_all_links_after_restore",
+          "kind": "query"
         }
       ]
     },
@@ -3626,6 +3650,18 @@
       ]
     },
     {
+      "id": "213cb357dfbd",
+      "sql": "SELECT id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at FROM checklist.integration_links WHERE id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "get_link",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "2147faa52b48",
       "sql": "SELECT COALESCE(c.method=$3 AND c.project_id=$4 AND c.digest::bytea=$5 AND c.state='accepted' AND c.receipt_kind='command' AND NOT COALESCE(c.replay_until<=clock_timestamp() AND c.protected_refcount=0, false) AND NOT COALESCE(o.interruption_replay_until<=clock_timestamp(), false) AND o.state='failed' AND o.recoverable AND NOT o.outcome_unknown AND o.incarnation=$6, false) FROM checklist.commands c LEFT JOIN checklist.operations o ON o.principal=c.principal AND o.command_id=c.command_id WHERE c.principal=$1 AND c.command_id=$2",
       "sites": [
@@ -3963,6 +3999,18 @@
           "crate": "checklist-store-projects",
           "file": "server/crates/checklist-store-projects/src/lib.rs",
           "function": "owner_task_project",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "23e049690013",
+      "sql": "UPDATE checklist.integration_links SET state = 'active', last_error_code = CASE WHEN last_error_code = 'paused_after_restore' THEN NULL ELSE last_error_code END, revision = revision + 1, updated_at = clock_timestamp() WHERE state = 'paused_restore' AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "resume_paused_links",
           "kind": "query_as"
         }
       ]
@@ -4313,6 +4361,18 @@
           "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
           "function": "freeze_incremental",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "26b42e3d7e7b",
+      "sql": "WITH due AS ( SELECT a.id FROM checklist.integration_actions a JOIN checklist.integration_links l ON l.id = a.link_id JOIN checklist.integration_connections c ON c.id = a.connection_id WHERE a.state = 'pending' AND a.due_at <= clock_timestamp() AND l.state = 'active' AND l.removed_at IS NULL AND c.state = 'active' ORDER BY a.due_at, a.id LIMIT $3 FOR UPDATE OF a SKIP LOCKED ), expired AS ( SELECT a.id FROM checklist.integration_actions a JOIN checklist.integration_links l ON l.id = a.link_id JOIN checklist.integration_connections c ON c.id = a.connection_id WHERE a.state = 'leased' AND a.lease_expires_at <= clock_timestamp() AND l.state = 'active' AND l.removed_at IS NULL AND c.state = 'active' ORDER BY a.due_at, a.id LIMIT $3 FOR UPDATE OF a SKIP LOCKED ), picked AS ( SELECT id FROM due UNION ALL SELECT id FROM expired LIMIT $3 ) UPDATE checklist.integration_actions AS a SET state = 'leased', attempts = a.attempts + 1, lease_owner = $1, lease_expires_at = clock_timestamp() + make_interval(secs => $2), updated_at = clock_timestamp() FROM picked WHERE a.id = picked.id RETURNING a.id::text, a.project_id::text, a.task_id::text, a.external_item_id::text, a.link_id::text, a.connection_id::text, a.trigger_event, a.action_kind, a.idempotency_marker, a.comment_body, a.commit_sha, a.state, a.attempts, a.max_attempts, a.due_at, a.lease_owner, a.lease_expires_at, a.last_error_code, a.receipt_json, a.created_at, a.updated_at, a.completed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions.rs",
+          "function": "lease_due_actions",
+          "kind": "query_as"
         }
       ]
     },
@@ -4833,6 +4893,18 @@
       ]
     },
     {
+      "id": "2aed5809c7fc",
+      "sql": "SELECT id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at FROM checklist.external_items WHERE project_id = $1 AND task_id = $2 ORDER BY id",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items/queries.rs",
+          "function": "list_ticket_external_items",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "2af215080f83",
       "sql": "SELECT (s.value - ARRAY['object_id','object_version','attachment_revision','attachment_id','artifact_id','size']) || CASE WHEN original.id IS NULL THEN jsonb_build_object( 'recorded_attachment_id',coalesce(s.value->>'attachment_id',s.value->>'artifact_id'), 'availability','not_retained','availability_label','file not retained') ELSE jsonb_build_object( 'attachment_id',a.id,'object_version',original.object_version, 'attachment_revision',s.value->'attachment_revision','size',original.size, 'availability','available','mode','managed') END FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY s(value,ordinal) LEFT JOIN checklist.attachments a ON (a.project_id,a.task_id,a.id)=($1::text,$2::text,coalesce(s.value->>'attachment_id',s.value->>'artifact_id')) AND a.mode='managed' AND NOT a.unlinked AND (NOT s.value ? 'project_id' OR s.value->>'project_id'=a.project_id) AND (NOT s.value ? 'task_id' OR s.value->>'task_id'=a.task_id) LEFT JOIN LATERAL ( SELECT o.id,o.object_version,o.size FROM checklist.object_references r JOIN checklist.objects o ON (o.project_id,o.ticket_id,o.id)=(r.project_id,r.ticket_id,r.object_id) WHERE (r.project_id,r.ticket_id,r.ref_id)=(a.project_id,a.task_id,a.id) AND r.ref_kind='attachment' AND r.representation='original' AND (NOT r.active OR a.availability='available') AND o.state='available' AND o.bucket_role='managed' AND o.provider_version IS NULL AND o.object_version::bigint>0 AND to_jsonb(o.object_version)=s.value->'object_version' AND jsonb_typeof(s.value->'attachment_revision')='number' AND s.value->>'attachment_revision' ~ '^[1-9][0-9]{0,18}$' AND s.value->'attachment_revision' BETWEEN '1'::jsonb AND to_jsonb(a.revision) AND to_jsonb(o.size)=s.value->'size' AND encode(o.sha256,'hex')=s.value->>'sha256' AND (NOT s.value ? 'object_id' OR s.value->>'object_id'=o.id::text) AND NOT EXISTS (SELECT FROM checklist.object_removal_intents d WHERE d.object_id=o.id AND d.state='admitted') AND NOT EXISTS (SELECT 1 FROM checklist.object_references competing JOIN checklist.objects version ON version.id=competing.object_id WHERE (competing.project_id,competing.ticket_id,competing.ref_id, competing.ref_kind,competing.representation) =(r.project_id,r.ticket_id,r.ref_id,r.ref_kind,r.representation) AND competing.object_id<>o.id AND version.object_version=o.object_version) ) original ON true ORDER BY s.ordinal",
       "sites": [
@@ -4894,6 +4966,18 @@
       ]
     },
     {
+      "id": "2b79240a2e65",
+      "sql": "INSERT INTO checklist.integration_actions AS a ( id, project_id, task_id, external_item_id, link_id, connection_id, trigger_event, action_kind, idempotency_marker, comment_body, commit_sha, state, attempts, max_attempts, due_at, created_at, updated_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', 0, $12, clock_timestamp(), clock_timestamp(), clock_timestamp() ) ON CONFLICT (idempotency_marker) DO NOTHING RETURNING a.id::text, a.project_id::text, a.task_id::text, a.external_item_id::text, a.link_id::text, a.connection_id::text, a.trigger_event, a.action_kind, a.idempotency_marker, a.comment_body, a.commit_sha, a.state, a.attempts, a.max_attempts, a.due_at, a.lease_owner, a.lease_expires_at, a.last_error_code, a.receipt_json, a.created_at, a.updated_at, a.completed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions.rs",
+          "function": "enqueue_action",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "2b86af286c51",
       "sql": "SELECT count(*) FROM checklist.move_import_parts",
       "sites": [
@@ -4925,6 +5009,18 @@
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/reads/received/page.rs",
           "function": "load",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "2bc8ff6f4f1a",
+      "sql": "INSERT INTO checklist.integration_connections ( id, provider_id, host, account_display, setup_method, credential_kind, credential_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision, created_at, created_by, updated_at, revoked_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, clock_timestamp(), 1, clock_timestamp(), $16, clock_timestamp(), NULL ) RETURNING id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections.rs",
+          "function": "create_connection",
           "kind": "query_as"
         }
       ]
@@ -5573,6 +5669,18 @@
       ]
     },
     {
+      "id": "3172d7de3d8b",
+      "sql": "SELECT o.operation_id, op.principal::text, op.command_id::text, o.scope_kind, o.project_id::text FROM checklist.integration_check_run_observers o JOIN checklist.operations op ON op.id = o.operation_id WHERE o.run_id = $1 AND op.state IN ('queued', 'running') ORDER BY o.operation_id",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "settle_run_observers",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "31c79f829a07",
       "sql": "UPDATE checklist.auth_tokens SET revoked_at=clock_timestamp() WHERE family_id=$1 AND kind='access' AND revoked_at IS NULL",
       "sites": [
@@ -5585,6 +5693,18 @@
       ]
     },
     {
+      "id": "31f62c817cc9",
+      "sql": "DELETE FROM checklist.integration_actions WHERE project_id=$1 AND task_id=$2 AND state NOT IN ('pending','leased')",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/purge.rs",
+          "function": "scrub_ticket_records",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "320d676f46cf",
       "sql": "SELECT EXISTS(SELECT 1 FROM checklist.sessions s JOIN checklist.identity_broker_sessions b ON b.session_id=s.id JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.machine_id=s.machine_id WHERE s.id=$1 AND s.authorization_generation=$2 AND w.project_id<>$3 AND w.revoked_at IS NULL AND w.revision=b.workspace_revision)",
       "sites": [
@@ -5593,6 +5713,18 @@
           "file": "server/crates/checklist-store-native/src/file_scopes/batch.rs",
           "function": "classify_missing_binding",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "321db4398567",
+      "sql": "UPDATE checklist.external_items SET disposition='tombstone_purged',latest_activity_summary=NULL,snapshot_attachment_id=NULL,checklist_closed_by_action_id=NULL,last_error_code=NULL,updated_at=clock_timestamp() WHERE project_id=$1 AND task_id=$2 AND disposition<>'tombstone_purged'",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/purge.rs",
+          "function": "scrub_ticket_records",
+          "kind": "query"
         }
       ]
     },
@@ -5976,6 +6108,18 @@
       ]
     },
     {
+      "id": "3553d01ef04d",
+      "sql": "UPDATE checklist.integration_links SET cursor_state = $2, last_run_summary = COALESCE($3, last_run_summary), start_mode_locked = start_mode_locked OR $4, updated_at = clock_timestamp() WHERE id = $1 AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "update_link_cursor",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "35a5d8d79839",
       "sql": "SELECT intent::jsonb, recoverable, outcome_unknown FROM checklist.operations WHERE principal=$1 AND command_id=$2",
       "sites": [
@@ -5984,6 +6128,18 @@
           "file": "server/crates/checklist-store-native/src/attachment_recovery.rs",
           "function": "project",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "35cfcf0e6371",
+      "sql": "UPDATE checklist.operations op SET state = 'failed', recoverable = false, interruption_code = $2, terminal_at = clock_timestamp(), interruption_replay_until = clock_timestamp() + interval '30 days', revision = op.revision + 1 FROM checklist.integration_check_run_observers o WHERE o.run_id = ANY($1::text[]) AND o.operation_id = op.id AND op.state IN ('queued', 'running')",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "fail_inflight_runs",
+          "kind": "query"
         }
       ]
     },
@@ -6086,6 +6242,18 @@
           "file": "server/crates/checklist-store-admission/src/operations/start.rs",
           "function": "capture_removal_epoch",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "372cdcb77119",
+      "sql": "SELECT credential_ciphertext, credential_key_version, vault_secret_name FROM checklist.integration_connections WHERE id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "load_connection_credential",
+          "kind": "query_as"
         }
       ]
     },
@@ -6524,6 +6692,18 @@
           "file": "server/crates/checklist-store-projects/src/compatibility_policy.rs",
           "function": "policy_rows",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "3b7cc3fa6aa2",
+      "sql": "INSERT INTO checklist.internal_receipts (id, family, revision, state, created_at, details) VALUES ($1, $2, 1, 'active', clock_timestamp(), $3) ON CONFLICT (id) DO UPDATE SET revision = checklist.internal_receipts.revision + 1, details = EXCLUDED.details",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "upsert_incarnation_receipt",
+          "kind": "query"
         }
       ]
     },
@@ -7188,6 +7368,18 @@
       ]
     },
     {
+      "id": "42aa8c067436",
+      "sql": "INSERT INTO checklist.commands ( principal, command_id, project_id, method, digest, incarnation, admitted_at, terminal_at, replay_until, state, result, receipt_kind, semantic_committed ) VALUES ( $1, $2, $3, 'integration_intake', $4, $5, clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '30 days', 'succeeded', $6, 'command', true ) ON CONFLICT (principal, command_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/persist.rs",
+          "function": "record_intake_command",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "42bcea21d198",
       "sql": "SELECT i.incarnation,i.authority_epoch::bigint,g.generation::bigint FROM checklist.installation i JOIN checklist.project_grants g ON g.project_id=$1 WHERE i.singleton AND g.issuer_id=$2 AND g.revoked_at IS NULL",
       "sites": [
@@ -7777,18 +7969,6 @@
       ]
     },
     {
-      "id": "486a0618a316",
-      "sql": "SELECT EXISTS(SELECT FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND state IN ('queued','pending','running','leased','suspended') AND kind<>'ticket_object_delete') OR EXISTS (SELECT FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id JOIN checklist.object_removal_intents r ON r.object_id=i.object_id AND r.state='admitted' WHERE j.project_id=$1 AND j.task_id=$2 AND i.state NOT IN ('removed','already_missing','retained','canceled')) OR EXISTS (SELECT FROM checklist.deliveries d JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id) WHERE m.project_id=$1 AND m.task_id=$2 AND (d.external_outcome='unknown' OR EXISTS ( SELECT FROM checklist.delivery_effect_attempts effect WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id) AND effect.outcome='unknown')))",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/purge.rs",
-          "function": "require_settled_work",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "487d68bc94cb",
       "sql": "SELECT e.seq, to_char(e.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), COALESCE(e.payload->>'orchestration_id', $3) FROM checklist.events e WHERE e.project_id = $1 AND e.entity_id = $2 AND e.kind = 'triage_orchestration_checkpoint' AND (e.payload->>'orchestration_id' IS NULL OR e.payload->>'orchestration_id' = $3) AND e.occurred_at >= $4::timestamptz - interval '5 seconds' AND e.occurred_at <= $5::timestamptz + interval '5 seconds' ORDER BY e.seq DESC LIMIT 1",
       "sites": [
@@ -7845,6 +8025,18 @@
           "file": "server/crates/checklist-store-review/src/evidence_attachment.rs",
           "function": "attachment",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "48fac86b2579",
+      "sql": "UPDATE checklist.integration_links SET state = 'no_account', revision = revision + 1, updated_at = clock_timestamp() WHERE connection_id = $1 AND removed_at IS NULL AND state <> 'no_account'",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections.rs",
+          "function": "revoke_connection",
+          "kind": "query"
         }
       ]
     },
@@ -7965,6 +8157,18 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/host_notices.rs",
           "function": "open_route_conflicts",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "4acb6d9c3516",
+      "sql": "UPDATE checklist.integration_actions AS a SET state = $3, lease_owner = NULL, lease_expires_at = NULL, last_error_code = $4, receipt_json = $5, completed_at = clock_timestamp(), updated_at = clock_timestamp() WHERE a.id = $1 AND a.state = 'leased' AND a.lease_owner = $2 RETURNING a.id::text, a.project_id::text, a.task_id::text, a.external_item_id::text, a.link_id::text, a.connection_id::text, a.trigger_event, a.action_kind, a.idempotency_marker, a.comment_body, a.commit_sha, a.state, a.attempts, a.max_attempts, a.due_at, a.lease_owner, a.lease_expires_at, a.last_error_code, a.receipt_json, a.created_at, a.updated_at, a.completed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions.rs",
+          "function": "record_action_receipt",
+          "kind": "query_as"
         }
       ]
     },
@@ -8114,6 +8318,18 @@
           "crate": "checklist-store-agent-service",
           "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
           "function": "load_takeovers",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "4c8f0391a82c",
+      "sql": "UPDATE checklist.external_items SET normalized_state = $2, state_label = $3, visibility = $4, counts = $5, last_external_updated_at = COALESCE($6, last_external_updated_at), observed_at = $7, content_sha256 = $8, latest_activity_summary = COALESCE($9, latest_activity_summary), last_error_code = $10, updated_at = clock_timestamp() WHERE id = $1 AND disposition <> 'tombstone_purged' RETURNING id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items.rs",
+          "function": "update_item_observation",
           "kind": "query_as"
         }
       ]
@@ -8683,6 +8899,18 @@
       ]
     },
     {
+      "id": "52edfa2128df",
+      "sql": "UPDATE checklist.external_items SET disposition = 'resolved_then_regressed', updated_at = clock_timestamp() WHERE id = $1 AND disposition IN ('imported', 'linked') AND checklist_resolved_at IS NOT NULL RETURNING regression_generation + 1, task_id::text",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items.rs",
+          "function": "allocate_regression_generation",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "532585543e75",
       "sql": "UPDATE checklist.deliveries SET state='fenced',revision=revision+1,updated_at=clock_timestamp(), details=details || jsonb_build_object('fence_reason',CASE WHEN $3::text IS NULL THEN 'generation_rotated' ELSE 'native_closure' END,'carried_to_delivery_id',$4::text, 'fenced_at',floor(extract(epoch FROM clock_timestamp()))::bigint) WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
       "sites": [
@@ -8739,6 +8967,18 @@
           "file": "server/crates/checklist-store-identity/src/browser/scope.rs",
           "function": "check_projects",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "53972203094b",
+      "sql": "UPDATE checklist.operations SET state = 'failed', recoverable = false, interruption_code = $2, terminal_at = clock_timestamp(), interruption_replay_until = clock_timestamp() + interval '30 days', revision = revision + 1 WHERE id = $1 AND state IN ('queued', 'running')",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "settle_failed_observer",
+          "kind": "query"
         }
       ]
     },
@@ -9165,6 +9405,18 @@
           "file": "server/crates/checklist-store-communication/src/records.rs",
           "function": "delivery",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "5838d405f1ce",
+      "sql": "UPDATE checklist.tickets SET details = jsonb_set(details, '{origin}', '\"integration_import\"'::jsonb) WHERE project_id = $1 AND id = $2",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/persist.rs",
+          "function": "create_draft_ticket",
+          "kind": "query"
         }
       ]
     },
@@ -9610,6 +9862,18 @@
           "file": "server/crates/checklist-store-media-browser/src/examples_manifests.rs",
           "function": "verify_manifests_streamed",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "5c5165b66231",
+      "sql": "UPDATE checklist.triages SET archived = false, revision = revision + 1, updated_at = statement_timestamp() WHERE project_id = $1 AND id = $2 RETURNING revision::bigint",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "unarchive_triage",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -10232,6 +10496,18 @@
       ]
     },
     {
+      "id": "61f62477a939",
+      "sql": "SELECT attempts, max_attempts FROM checklist.integration_actions WHERE id = $1 AND state = 'leased' AND lease_owner = $2 FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions.rs",
+          "function": "record_action_retry",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "61fb08d7429f",
       "sql": "SELECT t.id::text, t.key, t.title, COALESCE(t.brief, '') AS brief, t.epic_id::text, e.key AS epic_key, COALESCE(t.kind, 'work') AS kind, COALESCE(t.readiness, 'draft') AS readiness, t.revision::bigint, COALESCE((t.details->>'acceptance_revision')::bigint, 1) AS acceptance_revision, t.current_manifest_id::text, COALESCE(s.name, 'Unknown') AS status_name, COALESCE(s.category, 'unknown') AS status_category, COALESCE(t.details->'acceptance', '[]'::jsonb) AS acceptance FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id = t.project_id AND s.id = t.status_id LEFT JOIN checklist.epics e ON e.project_id = t.project_id AND e.id = t.epic_id WHERE t.project_id = $1::text AND NOT t.purged AND NOT t.trashed AND NOT t.archived AND ($2::boolean OR COALESCE(s.category, 'unknown') NOT IN ('done', 'completed')) AND ((cardinality($3::text[]) > 0 AND t.id = ANY($3::text[])) OR ($4::text <> '' AND (to_tsvector('simple', COALESCE(t.title, '') || ' ' || COALESCE(t.key, '') || ' ' || COALESCE(t.brief, '') || ' ' || COALESCE(t.details->>'acceptance', '')) @@ websearch_to_tsquery('simple', $4::text)))) ORDER BY (cardinality($3::text[]) > 0 AND t.id = ANY($3::text[])) DESC, t.storage_order DESC LIMIT 200",
       "sites": [
@@ -10628,6 +10904,18 @@
       ]
     },
     {
+      "id": "657549105d43",
+      "sql": "UPDATE checklist.integration_actions SET state = 'canceled_disconnect', completed_at = clock_timestamp(), updated_at = clock_timestamp() WHERE link_id = $1 AND state = 'pending'",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "remove_link",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "658bc8d493d9",
       "sql": "UPDATE checklist.attempts SET revision=revision+1,token_verifier=NULL,token_epoch=token_epoch+1,details=details || $3::jsonb WHERE project_id=$1 AND id=$2 AND details->>$4::text IS DISTINCT FROM $5 RETURNING revision::bigint",
       "sites": [
@@ -10659,6 +10947,18 @@
           "crate": "checklist-store-retention-effects",
           "file": "server/crates/checklist-store-retention-effects/src/record_proofs.rs",
           "function": "add_matched",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "65c578a2c064",
+      "sql": "UPDATE checklist.integration_links SET triage_id = $3, updated_at = clock_timestamp() WHERE project_id = $1 AND provider_id = $2 AND removed_at IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "sync_provider_triage",
           "kind": "query"
         }
       ]
@@ -11253,6 +11553,18 @@
       ]
     },
     {
+      "id": "6cc375431b7b",
+      "sql": "INSERT INTO checklist.internal_receipts (id, family, revision, state, created_at, details) VALUES ($1, $2, 1, 'active', clock_timestamp(), $3) ON CONFLICT (id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "upsert_incarnation_receipt",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "6ce472ce20c3",
       "sql": "SELECT COALESCE(bool_and(first_item=previous_end),false) AND COALESCE(max(page_end),0)=$4 FROM (SELECT first_item,first_item+item_count AS page_end, lag(first_item+item_count,1,0) OVER(ORDER BY first_item) AS previous_end FROM checklist.storage_job_descriptor_pages WHERE project_id=$1 AND job_id=$2 AND page_generation=$3) pages",
       "sites": [
@@ -11381,6 +11693,18 @@
           "file": "server/crates/checklist-store-native/src/source_capture/submission.rs",
           "function": "bind_capture_revision",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "6dad2cf07796",
+      "sql": "UPDATE checklist.external_items SET disposition = 'unlinked', task_id = NULL, updated_at = clock_timestamp() WHERE id = $1 AND project_id = $2 AND disposition IN ('imported', 'linked') RETURNING id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items.rs",
+          "function": "unlink_external_item",
+          "kind": "query_as"
         }
       ]
     },
@@ -12154,6 +12478,18 @@
       ]
     },
     {
+      "id": "744dd204675a",
+      "sql": "SELECT id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at FROM checklist.integration_connections WHERE state = $1 ORDER BY updated_at DESC, id LIMIT $2",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "list_by_state",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "744e5fa5f6eb",
       "sql": "WITH named AS MATERIALIZED ( SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[]) ) SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))",
       "sites": [
@@ -12425,6 +12761,18 @@
           "crate": "checklist-store-native",
           "file": "server/crates/checklist-store-native/src/handoff/observation.rs",
           "function": "reserve_thread",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "7683e7e6e55a",
+      "sql": "UPDATE checklist.operations SET state = 'running', started_at = COALESCE(started_at, clock_timestamp()), revision = revision + 1 WHERE id = $1 AND state = 'queued'",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "attach_observer",
           "kind": "query"
         }
       ]
@@ -12832,6 +13180,18 @@
       ]
     },
     {
+      "id": "799c3cdbbfc1",
+      "sql": "UPDATE checklist.epics SET archived = false, revision = revision + 1, updated_at = statement_timestamp() WHERE project_id = $1 AND id = $2",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "ensure_epic_unarchived",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "7a65122024f3",
       "sql": "SELECT revision::bigint FROM checklist.media_records WHERE project_id=$1 AND id=$2 AND family='media_round' AND state IN ('draft','open','closed','canceled')",
       "sites": [
@@ -13060,6 +13420,18 @@
       ]
     },
     {
+      "id": "7c87c0a3edc1",
+      "sql": "SELECT id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at FROM checklist.integration_check_runs WHERE scope_kind = 'global' AND project_id IS NULL ORDER BY created_at DESC, id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "latest_check_run",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7c9f04fd4367",
       "sql": "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,workspace_id,capabilities) SELECT p.id,$1,1,NULL,$2 FROM checklist.projects p ORDER BY p.id ON CONFLICT (project_id,issuer_id) DO NOTHING",
       "sites": [
@@ -13092,6 +13464,18 @@
           "file": "server/crates/checklist-store-communication/src/messages/carry_over.rs",
           "function": "carry_pending",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "7cfdd5513d91",
+      "sql": "UPDATE checklist.operations SET state = 'succeeded', recoverable = false, outcome_unknown = false, interruption_code = NULL, interruption_replay_until = NULL, terminal_at = clock_timestamp(), revision = revision + 1 WHERE id = $1 AND state IN ('queued', 'running')",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "settle_succeeded_observer",
+          "kind": "query"
         }
       ]
     },
@@ -13210,7 +13594,7 @@
         {
           "crate": "checklist-store-backup-records",
           "file": "server/crates/checklist-store-backup-records/src/restore.rs",
-          "function": "verify_isolated_restore",
+          "function": "apply_restore_fencing",
           "kind": "raw_sql"
         },
         {
@@ -13438,6 +13822,36 @@
       ]
     },
     {
+      "id": "7fce6eabcfb7",
+      "sql": "UPDATE checklist.integration_links SET state='paused_restore', last_error_code='paused_after_restore', revision=revision+1, updated_at=clock_timestamp() WHERE state='active' AND removed_at IS NULL; UPDATE checklist.integration_check_runs SET state='failed', wait_reason=NULL, finished_at=clock_timestamp() WHERE state IN ('queued','waiting','running')",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/restore.rs",
+          "function": "apply_restore_fencing",
+          "kind": "raw_sql"
+        },
+        {
+          "crate": "checklist-store-records",
+          "file": "server/crates/checklist-store-records/src/importer/restore.rs",
+          "function": "apply_restore",
+          "kind": "raw_sql"
+        }
+      ]
+    },
+    {
+      "id": "7ff065faf6e6",
+      "sql": "UPDATE checklist.integration_connections SET state = $2, reason_code = $3, missing_permissions = $4, last_checked_at = clock_timestamp(), revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND state <> 'revoked' RETURNING id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections.rs",
+          "function": "set_connection_health",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7ff20d5ad084",
       "sql": "SELECT h.id::text AS offer_id, h.task_id::text, t.key, h.revision::bigint, h.from_attempt_id::text, h.target_session_id::text, h.target_generation::bigint AS recorded_generation, COALESCE(s.authorization_generation::bigint, 0) AS current_generation, COALESCE(s.ended_at IS NOT NULL OR s.state NOT IN ('active','connected'), true) AS target_ended, COALESCE(g.revoked_at IS NULL AND g.issuer_id IS NOT NULL, false) AS grant_active, t.active_attempt_id::text FROM checklist.handoffs h JOIN checklist.tickets t ON t.project_id=h.project_id AND t.id=h.task_id LEFT JOIN checklist.sessions s ON s.id=h.target_session_id LEFT JOIN checklist.project_grants g ON g.project_id=h.project_id AND g.issuer_id=h.target_session_id WHERE h.project_id=$1 AND h.task_id=ANY($2::text[]) AND h.state='offered' ORDER BY h.created_at DESC, h.id DESC LIMIT 50",
       "sites": [
@@ -13445,6 +13859,18 @@
           "crate": "checklist-store-projects",
           "file": "server/crates/checklist-store-projects/src/triage_deltas.rs",
           "function": "load_open_handoff_offers",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "800baa57da0d",
+      "sql": "SELECT id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at FROM checklist.integration_links WHERE state = 'active' AND removed_at IS NULL ORDER BY project_id, id",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "list_active_links",
           "kind": "query_as"
         }
       ]
@@ -14231,6 +14657,18 @@
       ]
     },
     {
+      "id": "87876c21aff9",
+      "sql": "SELECT id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at FROM checklist.integration_connections ORDER BY state, updated_at DESC, id LIMIT $1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "list_all",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "87e18ef251bf",
       "sql": "UPDATE checklist.internal_receipts SET details=details||jsonb_build_object('dispatch',$2::text) WHERE id=$1",
       "sites": [
@@ -14441,6 +14879,30 @@
       ]
     },
     {
+      "id": "89c2df0c5b75",
+      "sql": "SELECT EXISTS ( SELECT 1 FROM checklist.internal_receipts WHERE id = $1 AND family = $2 )",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "pause_all_links_after_restore",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "89cbb5a9244f",
+      "sql": "UPDATE checklist.integration_check_runs SET links_done = $2, current_scope = $3, counts = $4, per_link_results = $5 WHERE id = $1 AND state IN ('running', 'waiting') RETURNING id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs.rs",
+          "function": "update_check_run_progress",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "8a4b62d705ad",
       "sql": "WITH limited AS ( SELECT id, kind, seq, occurred_at FROM checklist.events WHERE project_id=$1 AND entity_id=$2 ORDER BY seq LIMIT 10001 ) SELECT id::text, kind, min(occurred_at) OVER ()::text, max(occurred_at) OVER ()::text FROM limited ORDER BY seq",
       "sites": [
@@ -14520,6 +14982,18 @@
           "crate": "checklist-store-records",
           "file": "server/crates/checklist-store-records/src/importer/proof.rs",
           "function": "record_promotion",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "8b3777d8777c",
+      "sql": "SELECT details->>'incarnation' FROM checklist.internal_receipts WHERE id = $1 AND family = $2 FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "reconcile_incarnation",
           "kind": "query_scalar"
         }
       ]
@@ -14874,6 +15348,18 @@
       ]
     },
     {
+      "id": "8e83aa617bfa",
+      "sql": "UPDATE checklist.integration_actions SET state = 'canceled_disconnect', completed_at = clock_timestamp(), updated_at = clock_timestamp() WHERE connection_id = $1 AND state = 'pending'",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections.rs",
+          "function": "revoke_connection",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "8ea209aceb37",
       "sql": "SELECT w.id::text,w.project_id::text,w.root_ref::text,w.root_fingerprint::bytea FROM checklist.workspace_grants w JOIN checklist.issuer_bindings m ON m.id=w.machine_id AND m.revoked_at IS NULL JOIN checklist.project_grants g ON g.issuer_id=m.id AND g.project_id=w.project_id AND (g.workspace_id IS NULL OR g.workspace_id=w.id) AND g.revoked_at IS NULL WHERE w.id=ANY($1) AND w.revoked_at IS NULL AND checklist.container_scope(w.binding_scope)",
       "sites": [
@@ -14930,6 +15416,18 @@
           "file": "server/crates/checklist-store-owner-service/src/owner_settings_slice/mod.rs",
           "function": "apply",
           "kind": "query_scalar!"
+        }
+      ]
+    },
+    {
+      "id": "901d2ba50b60",
+      "sql": "INSERT INTO checklist.integration_check_run_observers (run_id, operation_id, scope_kind, project_id, joined, created_at) VALUES ($1, $2, $3, $4, $5, clock_timestamp()) RETURNING run_id::text, operation_id, scope_kind, project_id::text, joined, created_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "attach_observer",
+          "kind": "query_as"
         }
       ]
     },
@@ -15404,6 +15902,18 @@
           "crate": "checklist-store-tickets",
           "file": "server/crates/checklist-store-tickets/src/mutations/bulk.rs",
           "function": "progress",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "93f196beb44c",
+      "sql": "UPDATE checklist.installation SET integration_check_interval_hours = $1, integration_settings_revision = integration_settings_revision + 1 WHERE singleton AND integration_settings_revision = $2 RETURNING integration_check_interval_hours, integration_settings_revision::bigint",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "save_installation_settings",
           "kind": "query_as"
         }
       ]
@@ -16341,6 +16851,18 @@
       ]
     },
     {
+      "id": "9c9c1591ed0c",
+      "sql": "UPDATE checklist.commands SET state = 'succeeded', semantic_committed = true, result = $3, terminal_at = clock_timestamp(), replay_until = clock_timestamp() + interval '30 days' WHERE principal = $1 AND command_id = $2",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "settle_succeeded_observer",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "9c9e52696637",
       "sql": "SELECT checklist.add_container_session_projects(NULL,NULL,$1,false)",
       "sites": [
@@ -16611,6 +17133,18 @@
       ]
     },
     {
+      "id": "9e8f696c543d",
+      "sql": "SELECT id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at FROM checklist.integration_check_runs WHERE scope_kind = 'project' AND project_id = $1 ORDER BY created_at DESC, id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "latest_check_run",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "9e99272e8bf7",
       "sql": "SELECT jsonb_strip_nulls(jsonb_build_object( 'project_id',sp.project_id,'task_id',t.id,'session_id',s.id,'installation',s.native_installation, 'authorization_generation',s.authorization_generation::text,'revision',s.revision,'provider',s.provider, 'proof_level',checklist.native_proof_level(s.conversation_proof_location,b.attestation->>'binding_scope'), 'readiness',CASE WHEN route.configured THEN 'unknown' ELSE 'unavailable' END, 'missing_capability',CASE WHEN route.configured THEN 'current_host_readiness' ELSE 'desktop_host_binding' END, 'last_host_observation',observation.value )) FROM checklist.session_projects sp JOIN checklist.tickets t ON t.project_id=sp.project_id AND t.id=$2 AND NOT t.purged AND NOT t.trashed JOIN checklist.sessions s ON s.id=sp.session_id JOIN checklist.issuer_bindings i ON i.id=s.id AND i.kind='agent_session' JOIN checklist.identity_broker_sessions b ON b.session_id=s.id AND b.workspace_id=sp.workspace_id JOIN checklist.issuer_bindings machine ON machine.id=s.machine_id AND machine.kind='machine' JOIN checklist.identity_machines host ON host.issuer_id=machine.id JOIN checklist.project_grants sg ON sg.issuer_id=s.id AND sg.project_id=sp.project_id JOIN checklist.project_grants mg ON mg.issuer_id=s.machine_id AND mg.project_id=sp.project_id JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.machine_id=s.machine_id AND w.project_id=sp.project_id AND w.id=sg.workspace_id CROSS JOIN LATERAL ( SELECT s.provider IN ('codex','claude') AND s.provider || '_desktop'=w.binding_scope AND host.providers ? s.provider AND checklist.capability_allows(sg.capabilities,'session_inbox',true) AS configured ) route LEFT JOIN LATERAL ( SELECT jsonb_build_object('delivery_id',d.id,'message_id',d.message_id, 'status',COALESCE(d.details->>'host_status',d.details#>>'{desktop_relay_result,kind}'), 'observed_at',COALESCE(d.details->'host_status_at',d.details->'desktop_relay_recorded_at')) AS value FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id AND m.task_id=t.id WHERE route.configured AND d.project_id=sp.project_id AND d.recipient_session_id=s.id AND d.recipient_generation=$5 AND EXISTS (SELECT FROM checklist.delivery_effect_attempts e JOIN checklist.worker_jobs j ON j.id=e.job_id WHERE e.project_id=d.project_id AND e.delivery_id=d.id AND e.recipient_generation=d.recipient_generation AND j.kind='desktop_delivery' AND j.project_id=d.project_id AND j.target_id=s.id AND j.machine_id=s.machine_id) AND ( (s.provider='claude' AND d.details->>'host_status' IN ('held','refused','expired') AND jsonb_typeof(d.details->'host_status_at')='string') OR (d.details->'host_status' IS NULL AND d.details#>>'{desktop_relay_result,kind}' IN ('provider_accepted','transport_written','refused','uncertain') AND jsonb_typeof(d.details->'desktop_relay_recorded_at')='string') ) ORDER BY COALESCE(d.details->>'host_status_at',d.details->>'desktop_relay_recorded_at') DESC, d.storage_order DESC LIMIT 1 ) observation ON true WHERE sp.project_id=$1 AND sp.session_id=$3 AND s.native_installation=$4 AND s.authorization_generation=$5 AND s.revision=$6 AND i.generation=$5 AND sp.generation=$5 AND i.principal=s.principal AND i.revoked_at IS NULL AND machine.revoked_at IS NULL AND machine.generation=b.machine_generation AND mg.generation=b.machine_grant_generation AND mg.revoked_at IS NULL AND sg.revoked_at IS NULL AND w.revoked_at IS NULL AND w.revision=b.workspace_revision AND w.binding_scope=b.attestation->>'binding_scope' AND b.attestation->'roles' ? 'worker' AND s.state IN ('active','connected') AND s.ended_at IS NULL AND sp.status='active' AND ( EXISTS (SELECT FROM checklist.workflow_records link WHERE link.project_id=sp.project_id AND link.task_id=t.id AND link.family='task_session' AND link.parent_id=s.id AND link.state='linked' AND link.details->>'session_authorization_generation'=$5::bigint::text) OR EXISTS (SELECT FROM checklist.attempts a WHERE a.project_id=sp.project_id AND a.task_id=t.id AND a.session_id=s.id AND a.authorization_generation=$5) )",
       "sites": [
@@ -16853,6 +17387,12 @@
           "file": "server/crates/checklist-store-identity-access/src/broker/session.rs",
           "function": "lock_native_scope",
           "kind": "query!"
+        },
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs.rs",
+          "function": "start_or_join_check_run",
+          "kind": "query"
         },
         {
           "crate": "checklist-store-native-service",
@@ -17151,6 +17691,18 @@
       ]
     },
     {
+      "id": "a3b2c5598122",
+      "sql": "UPDATE checklist.integration_check_runs SET state = 'running', wait_reason = NULL, links_total = $2, started_at = COALESCE(started_at, clock_timestamp()) WHERE id = $1 AND state IN ('queued', 'waiting') RETURNING id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs.rs",
+          "function": "mark_check_run_running",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "a3b9c6adb279",
       "sql": "SELECT to_jsonb(r) FROM checklist.review_requests r WHERE project_id=$1 ORDER BY id LIMIT 30001",
       "sites": [
@@ -17280,6 +17832,18 @@
           "file": "server/crates/checklist-store-backup-records/src/restore.rs",
           "function": "reconcile_restore_holds",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "a4bf6079a1a6",
+      "sql": "SELECT run_id::text, operation_id, scope_kind, project_id::text, joined, created_at FROM checklist.integration_check_run_observers WHERE run_id = $1 ORDER BY operation_id",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "list_run_observers",
+          "kind": "query_as"
         }
       ]
     },
@@ -17442,6 +18006,36 @@
           "file": "server/crates/checklist-store-projects/src/keys/mod.rs",
           "function": "resolve_id",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "a666dc0339b1",
+      "sql": "SELECT incarnation FROM checklist.installation WHERE singleton",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "pause_all_links_after_restore",
+          "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "stamp_incarnation_if_absent",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "a67febe79095",
+      "sql": "UPDATE checklist.integration_links SET epic_id = $2, updated_at = clock_timestamp() WHERE id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "resolve_epic",
+          "kind": "query"
         }
       ]
     },
@@ -17620,6 +18214,18 @@
       ]
     },
     {
+      "id": "a7ed09331de6",
+      "sql": "UPDATE checklist.external_items SET task_id = $2, disposition = 'imported', normalized_state = $3, state_label = $4, visibility = $5, counts = $6, last_external_updated_at = COALESCE($7, last_external_updated_at), observed_at = $8, content_sha256 = $9, snapshot_attachment_id = COALESCE($10, snapshot_attachment_id), last_error_code = NULL, updated_at = clock_timestamp() WHERE id = $1 AND disposition = 'skipped_closed' RETURNING id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/persist.rs",
+          "function": "upgrade_skipped_item",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "a7ef807b8daa",
       "sql": "UPDATE checklist.media_records SET revision=$5, task_id=$6, state=$7, details=$8, payload_id=$9 WHERE project_id=$1 AND id=$2 AND family=$3 AND revision=$4",
       "sites": [
@@ -17640,6 +18246,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project/metadata.rs",
           "function": "project_designation",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "a8128950c6bc",
+      "sql": "SELECT integration_check_interval_hours, integration_settings_revision::bigint FROM checklist.installation WHERE singleton",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "get_installation_settings",
+          "kind": "query_as"
         }
       ]
     },
@@ -17736,6 +18354,18 @@
           "file": "server/crates/checklist-store-communication/src/messages/persist.rs",
           "function": "append",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "a96d8638a528",
+      "sql": "UPDATE checklist.integration_links SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6, start_mode = $7, write_back_config = $8, activity_notes_enabled = $9, per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "edit_link",
+          "kind": "query_as"
         }
       ]
     },
@@ -17867,6 +18497,18 @@
           "crate": "checklist-store-authority",
           "file": "server/crates/checklist-store-authority/src/work.rs",
           "function": "binding",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "ab4ba1a9d804",
+      "sql": "UPDATE checklist.integration_links SET state = 'active', last_error_code = CASE WHEN last_error_code = 'paused_after_restore' THEN NULL ELSE last_error_code END, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND state = 'paused_restore' AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "resume_paused_links",
           "kind": "query_as"
         }
       ]
@@ -18209,6 +18851,18 @@
           "crate": "checklist-store-records",
           "file": "server/crates/checklist-store-records/src/importer/stage.rs",
           "function": "require_parts",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "aed7e3e74afb",
+      "sql": "SELECT EXISTS(SELECT FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND state IN ('queued','pending','running','leased','suspended') AND kind<>'ticket_object_delete') OR EXISTS (SELECT FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id JOIN checklist.object_removal_intents r ON r.object_id=i.object_id AND r.state='admitted' WHERE j.project_id=$1 AND j.task_id=$2 AND i.state NOT IN ('removed','already_missing','retained','canceled')) OR EXISTS (SELECT FROM checklist.deliveries d JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id) WHERE m.project_id=$1 AND m.task_id=$2 AND (d.external_outcome='unknown' OR EXISTS ( SELECT FROM checklist.delivery_effect_attempts effect WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id) AND effect.outcome='unknown'))) OR EXISTS (SELECT FROM checklist.integration_actions WHERE project_id=$1 AND task_id=$2 AND state IN ('pending','leased'))",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/purge.rs",
+          "function": "require_settled_work",
           "kind": "query_scalar"
         }
       ]
@@ -19229,6 +19883,18 @@
       ]
     },
     {
+      "id": "b873363a6eef",
+      "sql": "SELECT archived, revision::bigint FROM checklist.epics WHERE project_id = $1 AND id = $2",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "ensure_epic_unarchived",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "b8b28452c667",
       "sql": "UPDATE checklist.attachments SET availability='original_missing',revision=revision+1, details=(details-'availability_error')||jsonb_build_object('original_loss',$4::jsonb) WHERE project_id=$1 AND id=$2 AND revision=$3 AND mode='managed'",
       "sites": [
@@ -19236,6 +19902,18 @@
           "crate": "checklist-api-objects",
           "file": "server/crates/checklist-api-objects/src/object_routes/missing/settlement/record.rs",
           "function": "record_original",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "b8c47d29d60c",
+      "sql": "UPDATE checklist.operations op SET state = 'running', started_at = COALESCE(op.started_at, clock_timestamp()), revision = op.revision + 1 FROM checklist.integration_check_run_observers o WHERE o.run_id = $1 AND o.operation_id = op.id AND op.state = 'queued'",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/observers.rs",
+          "function": "start_run_observers",
           "kind": "query"
         }
       ]
@@ -19406,6 +20084,18 @@
           "file": "server/crates/checklist-store-backup-records/src/publish.rs",
           "function": "publish_incremental_sealed",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "bb22cc20e737",
+      "sql": "SELECT a.id::text, a.project_id::text, a.task_id::text, a.external_item_id::text, a.link_id::text, a.connection_id::text, a.trigger_event, a.action_kind, a.idempotency_marker, a.comment_body, a.commit_sha, a.state, a.attempts, a.max_attempts, a.due_at, a.lease_owner, a.lease_expires_at, a.last_error_code, a.receipt_json, a.created_at, a.updated_at, a.completed_at FROM checklist.integration_actions a WHERE a.project_id = $1 AND a.task_id = $2 ORDER BY a.created_at DESC, a.id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions.rs",
+          "function": "list_ticket_actions",
+          "kind": "query_as"
         }
       ]
     },
@@ -19614,6 +20304,18 @@
       ]
     },
     {
+      "id": "bdb8f0f28d90",
+      "sql": "UPDATE checklist.integration_actions AS a SET state = CASE WHEN $4 THEN 'failed' ELSE 'pending' END, lease_owner = NULL, lease_expires_at = NULL, last_error_code = $3, due_at = CASE WHEN $4 THEN due_at ELSE clock_timestamp() + make_interval(secs => $5) END, completed_at = CASE WHEN $4 THEN clock_timestamp() ELSE completed_at END, updated_at = clock_timestamp() WHERE a.id = $1 AND a.state = 'leased' AND a.lease_owner = $2 RETURNING a.id::text, a.project_id::text, a.task_id::text, a.external_item_id::text, a.link_id::text, a.connection_id::text, a.trigger_event, a.action_kind, a.idempotency_marker, a.comment_body, a.commit_sha, a.state, a.attempts, a.max_attempts, a.due_at, a.lease_owner, a.lease_expires_at, a.last_error_code, a.receipt_json, a.created_at, a.updated_at, a.completed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions.rs",
+          "function": "record_action_retry",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "bde047fe5f89",
       "sql": "SELECT payload_id FROM checklist.media_records WHERE project_id=$1 AND id=$2 AND family='media_round'",
       "sites": [
@@ -19622,6 +20324,18 @@
           "file": "server/crates/checklist-store-media-decisions/src/engine/deletion.rs",
           "function": "tombstone",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "be179487030d",
+      "sql": "INSERT INTO checklist.integration_check_runs ( id, scope_kind, project_id, trigger, triggered_by, state, created_at ) VALUES ($1, $2, $3, $4, $5, 'queued', clock_timestamp()) RETURNING id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs.rs",
+          "function": "insert_queued_run",
+          "kind": "query_as"
         }
       ]
     },
@@ -19711,6 +20425,18 @@
           "crate": "checklist-store-retention",
           "file": "server/crates/checklist-store-retention/src/retention_records/queued.rs",
           "function": "authorize",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "bec2660959d0",
+      "sql": "SELECT id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at FROM checklist.integration_check_runs WHERE id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "get_check_run",
           "kind": "query_as"
         }
       ]
@@ -20012,6 +20738,18 @@
           "file": "server/crates/checklist-store-identity/src/pairing/activation.rs",
           "function": "activate_successor",
           "kind": "query!"
+        }
+      ]
+    },
+    {
+      "id": "c09043a44d34",
+      "sql": "SELECT EXISTS ( SELECT 1 FROM checklist.integration_links WHERE state = 'active' AND removed_at IS NULL ) OR EXISTS ( SELECT 1 FROM checklist.integration_check_runs WHERE state IN ('queued', 'waiting', 'running') )",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "reconcile_incarnation",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -20406,6 +21144,18 @@
       ]
     },
     {
+      "id": "c4c992832d6d",
+      "sql": "SELECT id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at FROM checklist.integration_connections WHERE provider_id = $1 AND state = $2 ORDER BY id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "list_by_provider_state",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "c509347f377a",
       "sql": "WITH scoped AS NOT MATERIALIZED ( SELECT id,storage_order,created_at,kind,details->>'correction_of' AS original_id FROM checklist.messages WHERE project_id=$1 AND conversation_id=$3), selected AS ( SELECT id,storage_order,created_at FROM scoped WHERE id=ANY($2::text[]) ), linked AS ( SELECT r.id,p.id AS parent_id, row_number() OVER (PARTITION BY p.id ORDER BY r.storage_order DESC) AS position, count(*) OVER (PARTITION BY p.id) AS revision_count, bool_or(r.kind='retraction') OVER (PARTITION BY p.id) AS retracted FROM scoped r JOIN selected p ON r.original_id=p.id ), entries AS ( SELECT p.id,p.id AS parent_id,NULL::bigint AS position, COALESCE(l.revision_count,0) AS revision_count,COALESCE(l.retracted,false) AS retracted FROM selected p LEFT JOIN linked l ON l.parent_id=p.id AND l.position=1 UNION ALL SELECT id,parent_id,position,revision_count,retracted FROM linked WHERE position<=$4 ) SELECT jsonb_strip_nulls(jsonb_build_object( 'id',m.id,'project_id',m.project_id,'revision',m.revision,'body',m.body,'kind',m.kind, 'author',m.author,'author_session_id',COALESCE(m.author_session_id::text, CASE m.author_kind WHEN 'owner' THEN 'human' ELSE m.author END), 'author_display',CASE m.author_kind WHEN 'owner' THEN 'You' WHEN 'system' THEN 'Checklist' ELSE COALESCE(s.details->>'label','Worker') END, 'task_id',m.task_id,'triage_id',m.triage_id,'epic_id',m.epic_id,'conversation_id',m.conversation_id, 'reply_to',m.reply_to,'audience',m.audience,'requires_action',m.requires_action, 'origin',CASE m.origin WHEN 'owner_verified' THEN 'human_ui' ELSE m.origin END, 'created_at',m.created_at,'health_request',m.details->'health_request', 'protected_notice',m.details->'protected_notice','correction_of',m.details->'correction_of', 'corrected_origin',m.details->'corrected_origin','direction_effect',m.details->'direction_effect', 'direction_already_addressed',m.details->'direction_already_addressed', 'direction_already_acknowledged',m.details->'direction_already_acknowledged', 'purpose',m.details->'purpose','purpose_label',m.details->'purpose_label', 'action_requested',m.details->'action_requested', 'related_tickets',m.details->'related_tickets', 'evidence_refs',m.details->'evidence_refs', 'text_fallback',m.details->'text_fallback', 'grants_authority',m.details->'grants_authority', 'provenance',m.details->'provenance', 'expected_response',m.details->'expected_response', 'content_schema_version',m.details->'content_schema_version', 'content_digest',m.details->'content_digest'))::text, m.content_source,entry.position,entry.revision_count,entry.retracted FROM entries entry JOIN selected parent ON parent.id=entry.parent_id JOIN checklist.messages m ON m.project_id=$1 AND m.id=entry.id LEFT JOIN checklist.sessions s ON s.id=m.author_session_id ORDER BY parent.created_at,parent.storage_order,entry.position DESC NULLS FIRST",
       "sites": [
@@ -20545,6 +21295,30 @@
       ]
     },
     {
+      "id": "c62e5c60f83e",
+      "sql": "UPDATE checklist.integration_check_runs SET state = 'failed', wait_reason = NULL, finished_at = clock_timestamp() WHERE state IN ('queued', 'waiting', 'running') RETURNING id::text",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/restore.rs",
+          "function": "fail_inflight_runs",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "c64d1701a943",
+      "sql": "SELECT id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at FROM checklist.integration_check_runs WHERE state IN ('queued', 'waiting', 'running') ORDER BY created_at DESC, id FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs.rs",
+          "function": "find_joinable_run",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "c6576983f72f",
       "sql": "SELECT jsonb_build_object('id',id,'revision',revision,'policy',agent_rule_changes,'archived',archived) FROM checklist.projects WHERE id=$1 FOR NO KEY UPDATE",
       "sites": [
@@ -20677,6 +21451,18 @@
       ]
     },
     {
+      "id": "c82da2b56e0d",
+      "sql": "SELECT id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at FROM checklist.external_items WHERE provider_id = $1 AND host = $2 AND external_scope = $3 AND external_id = $4 AND ($5::integer IS NULL OR regression_generation = $5) ORDER BY regression_generation DESC LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items/queries.rs",
+          "function": "fetch_external_item_by_identity",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "c862ec94dc1a",
       "sql": "INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,sha256($3),$4)",
       "sites": [
@@ -20697,6 +21483,18 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/requests/answers/phases.rs",
           "function": "save_response",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "c89989feaba0",
+      "sql": "SELECT t.archived, EXISTS ( SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id = t.project_id AND o.triage_id = t.id AND o.ended_at IS NULL ) AS orchestrated FROM checklist.triages t WHERE t.project_id = $1 AND t.id = $2",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "unorchestrated_triage_state",
+          "kind": "query_as"
         }
       ]
     },
@@ -21021,6 +21819,18 @@
           "file": "server/crates/checklist-store-admission/src/exhausted.rs",
           "function": "set_exhausted_job_failed",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "cbb422c72ca8",
+      "sql": "UPDATE checklist.external_items SET checklist_closed_by_action_id = $2, checklist_resolved_at = CASE WHEN $3 THEN COALESCE(checklist_resolved_at, clock_timestamp()) WHEN $2 IS NULL THEN NULL ELSE checklist_resolved_at END, updated_at = clock_timestamp() WHERE id = $1 AND disposition <> 'tombstone_purged' RETURNING id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items.rs",
+          "function": "record_item_checklist_close",
+          "kind": "query_as"
         }
       ]
     },
@@ -21675,6 +22485,18 @@
           "file": "server/crates/checklist-store-activity-service/src/activity/health/reply.rs",
           "function": "verify_recipient",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "d1a717a04213",
+      "sql": "INSERT INTO checklist.integration_links ( id, connection_id, provider_id, host, external_scope, scope_display, visibility, project_id, epic_mode, epic_id, epic_name_template, triage_id, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, webhook_secret_ciphertext, state, health_state, last_error_code, cursor_state, last_run_summary, revision, created_at, created_by, updated_at, removed_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false, CASE WHEN $15 THEN clock_timestamp() ELSE NULL END, $16, $17, $18, $19, 'active', 'healthy', NULL, '{}'::jsonb, NULL, 1, clock_timestamp(), $20, clock_timestamp(), NULL ) RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "create_link",
+          "kind": "query_as"
         }
       ]
     },
@@ -22364,6 +23186,18 @@
           "crate": "checklist-store-events",
           "file": "server/crates/checklist-store-events/src/lib.rs",
           "function": "write_events",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "d83764822e1b",
+      "sql": "UPDATE checklist.integration_connections SET state = 'revoked', credential_ciphertext = NULL, credential_key_version = NULL, vault_secret_name = NULL, reason_code = NULL, revoked_at = clock_timestamp(), revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND state <> 'revoked' RETURNING id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections.rs",
+          "function": "revoke_connection",
           "kind": "query_as"
         }
       ]
@@ -23467,6 +24301,18 @@
       ]
     },
     {
+      "id": "e32b68669e26",
+      "sql": "SELECT id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at FROM checklist.integration_connections WHERE id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "get_connection",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "e339b0c620f5",
       "sql": "UPDATE checklist.sessions SET authorization_generation=$2,revision=revision+1,last_seen=clock_timestamp() WHERE id=$1",
       "sites": [
@@ -23595,6 +24441,18 @@
           "file": "server/crates/checklist-store-media-authoring/src/project_context.rs",
           "function": "read",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "e42d22759062",
+      "sql": "SELECT DISTINCT triage_id::text FROM checklist.integration_links WHERE project_id = $1 AND provider_id = $2 AND removed_at IS NULL AND triage_id IS NOT NULL ORDER BY 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "find_sibling_plan_triage",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -24346,6 +25204,18 @@
       ]
     },
     {
+      "id": "eb5b2e2b07d6",
+      "sql": "UPDATE checklist.integration_links SET removed_at = clock_timestamp(), webhook_secret_ciphertext = NULL, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "remove_link",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "eb5fd356d23e",
       "sql": "INSERT INTO checklist.worker_jobs(id,kind,dedupe_key,project_id,target_id,state,available_at) SELECT w.worker_id,'retention_bytes',w.job_id,w.project_id,w.job_id,'ready',clock_timestamp() FROM unnest($1::uuid[],$2::text[],$3::text[]) AS w(worker_id,project_id,job_id) ON CONFLICT (kind,dedupe_key) DO UPDATE SET state='ready',available_at=EXCLUDED.available_at,attempt_count=0, last_error_code=NULL,lease_owner=NULL,lease_until=NULL WHERE worker_jobs.state IN ('complete','failed','suspended')",
       "sites": [
@@ -24473,6 +25343,18 @@
           "crate": "checklist-store-project-service",
           "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
           "function": "create_project",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "ed8f3c5bc69d",
+      "sql": "INSERT INTO checklist.tags (project_id, id, revision, name, color, sort_order, retired) VALUES ($1, $2, 1, $3, NULL, 0, false)",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "resolve_source_tag",
           "kind": "query"
         }
       ]
@@ -24742,6 +25624,18 @@
       ]
     },
     {
+      "id": "f114f5156466",
+      "sql": "SELECT id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at FROM checklist.integration_links WHERE project_id = $1 AND removed_at IS NULL ORDER BY id",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "list_links_for_project",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "f131e6ca22b5",
       "sql": "UPDATE checklist.tickets SET archived=true,revision=revision+1,updated_at=statement_timestamp(), details=details||jsonb_build_object('archived_at',statement_timestamp()) WHERE project_id=$1 AND id=$2 AND revision=$3 AND NOT purged RETURNING jsonb_build_object('id',id,'project_id',project_id,'key',key,'revision',revision,'archived',archived)",
       "sites": [
@@ -24916,6 +25810,18 @@
       ]
     },
     {
+      "id": "f328e7a08ac6",
+      "sql": "UPDATE checklist.integration_connections SET account_display = $3, credential_ciphertext = CASE WHEN $4 THEN $5 ELSE credential_ciphertext END, credential_key_version = CASE WHEN $4 THEN $6 ELSE credential_key_version END, vault_secret_name = CASE WHEN $4 THEN $7 ELSE vault_secret_name END, granted_scopes = $8, missing_permissions = $9, permission_summary = $10, expires_at = $11, last_checked_at = $12, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND state <> 'revoked' RETURNING id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections.rs",
+          "function": "apply_connection_edit",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "f328ee849c71",
       "sql": "SELECT retirement FROM checklist.backup_generations WHERE id=$1 AND state='retiring' AND retirement IS NOT NULL",
       "sites": [
@@ -24947,6 +25853,18 @@
           "crate": "checklist-store-media-browser",
           "file": "server/crates/checklist-store-media-browser/src/examples.rs",
           "function": "load_window",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "f37d592175f0",
+      "sql": "SELECT id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at FROM checklist.integration_connections WHERE provider_id = $1 ORDER BY state, id LIMIT $2",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "list_by_provider",
           "kind": "query_as"
         }
       ]
@@ -25864,6 +26782,18 @@
       ]
     },
     {
+      "id": "fa9cd3a6f333",
+      "sql": "UPDATE checklist.integration_links SET health_state = $2, last_error_code = $3, updated_at = clock_timestamp() WHERE id = $1 AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "set_link_health",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "faba69736fa7",
       "sql": "INSERT INTO checklist.payloads (id,bytes,sha256,part_count) VALUES ($1,$2,$3,$4)",
       "sites": [
@@ -26134,6 +27064,18 @@
       ]
     },
     {
+      "id": "fd0cbd607aa4",
+      "sql": "UPDATE checklist.integration_check_runs SET state = 'waiting', wait_reason = $2 WHERE id = $1 AND state IN ('queued', 'running', 'waiting') RETURNING id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs.rs",
+          "function": "mark_check_run_waiting",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "fd0f0b035378",
       "sql": "UPDATE checklist.deliveries SET revision=revision+1,external_outcome=$3,push_state=$4, provider_effect_id=$5,updated_at=clock_timestamp(), details=details || jsonb_build_object('desktop_relay_result',$6::jsonb, 'desktop_relay_recorded_at',clock_timestamp(),'route_receipts',$9::jsonb) || CASE WHEN $7::jsonb='null' THEN '{}'::jsonb ELSE jsonb_build_object('transport_receipt',$7::jsonb) END || CASE WHEN $8::jsonb IS NULL OR details->>'native_sender_notice'='queued' THEN '{}'::jsonb ELSE jsonb_build_object('native_sender_notice',$8::jsonb) END WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
       "sites": [
@@ -26380,6 +27322,18 @@
       ]
     },
     {
+      "id": "ff5b5738d8a3",
+      "sql": "UPDATE checklist.integration_check_runs SET state = $2, wait_reason = NULL, current_scope = NULL, counts = $3, per_link_results = $4, finished_at = clock_timestamp() WHERE id = $1 AND state IN ('queued', 'waiting', 'running') RETURNING id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs.rs",
+          "function": "finish_check_run",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "ff9d32605e33",
       "sql": "INSERT INTO checklist.identity_browser_read_holds (hold_id,issuer_id,family_id,project_id,grant_generation,object_id,object_version, object_sha256,parent_capability,delivery_deadline,release_verifier) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
       "sites": [
@@ -26440,6 +27394,18 @@
       ]
     },
     {
+      "id": "ffcbabf166a8",
+      "sql": "INSERT INTO checklist.external_items ( id, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id, link_id, task_id, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id, created_at, updated_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $19, $21, $22, clock_timestamp(), clock_timestamp() ) RETURNING id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items/queries.rs",
+          "function": "insert_external_item",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "fffab0dfd105",
       "sql": "SELECT a.availability, encode(a.sha256, 'hex') AS sha256, a.unlinked, a.details FROM checklist.attachments a WHERE a.project_id=$1 AND a.task_id=$2 AND a.id=$3 AND a.mode='external_reference'",
       "sites": [
@@ -26448,6 +27414,18 @@
           "file": "server/crates/checklist-store-review/src/evidence_attachment.rs",
           "function": "load_external_row",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "fffe00aa49da",
+      "sql": "SELECT id::text FROM checklist.tags WHERE project_id = $1 AND NOT retired AND name = $2 ORDER BY sort_order, id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
+          "function": "resolve_source_tag",
+          "kind": "query_scalar"
         }
       ]
     }
