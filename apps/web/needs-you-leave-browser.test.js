@@ -111,7 +111,7 @@ const pending = {
     await bench.open(many(120));
     await begin(1, () => tab.run(() => { void window.page.steps.select({project_id: "alpha", request_id: "req-m110", opens: false}); }));
     bench.release("/requests/");
-    await bench.holds(1);
+    await bench.holds(2);
   },
   "a search that is still being typed": async () => {
     await bench.open(states.choice.given());

@@ -184,6 +184,7 @@ test("a refusal keeps every word and says what is wrong, and a busy form sends o
   await tab.run(() => { const send = document.querySelector("[data-key='action:answer']"); send.click(); send.click(); });
   await only("Sending", () => document.querySelector("[data-key='action:answer']").innerText === "Sending…");
   assert.equal(await tab.run(() => document.querySelector("[data-key='note']").readOnly), true);
+  await bench.holds(1, "/v1/commands/");
   const waiting = state.held.filter(({url}) => url.startsWith("/v1/commands/")).length;
   state.held.forEach(answerNow => answerNow());
   state.held = null;

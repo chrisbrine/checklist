@@ -26,7 +26,7 @@ async function revoke() {
 async function refuseRequest() {
   state.held = [];
   await tab.run(() => { void window.live(); });
-  await bench.holds(3);
+  for (const part of ["/requests/", "/v1/workspace", "/v1/tickets"]) await bench.holds(1, part);
   state.refuse = path => (path.includes("/requests/") ? 403 : null);
   bench.release("/requests/");
   await until("the refusal", () => window.page.pane.detail === null);
@@ -264,12 +264,12 @@ test("a refused review takes its pictures, its open viewer and its files along, 
   await until("the viewer", () => document.querySelector(".ask-viewer"));
   state.held = [];
   await tab.run(() => { void window.live(); });
-  await bench.holds(3);
+  for (const part of ["/requests/", "/v1/workspace", "/v1/tickets"]) await bench.holds(1, part);
   bench.release("/requests/");
-  await bench.holds(3);
+  await bench.holds(1, "/files?");
   bench.release("/files?");
   await until("no viewer", () => !document.querySelector("dialog"));
-  assert.deepEqual([await tab.run(() => document.querySelectorAll(".ask-picture").length), (await bench.text(".ask-files li")).length, state.held.length], [1, 0, 2], "the lists on the left are still on their way");
+  assert.deepEqual([await tab.run(() => document.querySelectorAll(".ask-picture").length), (await bench.text(".ask-files li")).length, state.held.filter(({url}) => /workspace|tickets\?/.test(url)).length], [1, 0, 2], "the lists on the left are still on their way");
   bench.release("", true);
   await bench.press("file:look");
   await refuseRequest();
