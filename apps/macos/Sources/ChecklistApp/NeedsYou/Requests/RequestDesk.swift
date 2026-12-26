@@ -1,0 +1,185 @@
+import ChecklistOwner
+import Foundation
+import Observation
+
+/// A review and its request have the same key. A page, an alert and a native view
+/// can each open a different representation without creating another writer.
+@MainActor @Observable
+package final class RequestDesk {
+    private struct Key: Hashable {
+        let client: ObjectIdentifier
+        let project, request: OpaqueID
+    }
+    private struct Place { weak var desk: RequestDesk? }
+    private static var places: [Key: Place] = [:]
+    private static var dirty: [ObjectIdentifier: RequestDesk] = [:]
+
+    package static func of(_ client: ChecklistClient, _ target: RequestTarget) -> RequestDesk {
+        places = places.filter { $0.value.desk != nil }
+        let key = Key(client: ObjectIdentifier(client), project: target.project, request: target.request)
+        if let desk = places[key]?.desk { return desk }
+        let desk = RequestDesk(client, target)
+        places[key] = Place(desk: desk)
+        return desk
+    }
+
+    let client: ChecklistClient
+    package let target: RequestTarget
+    package private(set) var presentation = UUID().uuidString
+    private(set) var request: OwnerRequest?
+    private(set) var installation: InstallationScope?
+    private(set) var replacement: OwnerRequest?
+    private(set) var state = DraftState.saved
+    private(set) var problem: String?
+    var draft = RequestDraft()
+    var inspected = Set<EvidenceTarget>()
+    var result: OwnerResult?
+    var sending = false
+    var version = UUID()
+    var permission: AnswerPermission?
+    @ObservationIgnored var sequences: [UUID: Int] = [:]
+    @ObservationIgnored var panels: [UUID: OwnerRequest] = [:]
+    @ObservationIgnored var attempts: [OpaqueID: AnswerFileUpload] = [:]
+    @ObservationIgnored private var writing: Task<Void, Never>?
+    @ObservationIgnored private var readID = UUID()
+    @ObservationIgnored var meter: DraftCapacity?
+
+    private init(_ client: ChecklistClient, _ target: RequestTarget) {
+        (self.client, self.target) = (client, target)
+    }
+
+    package var projection: DraftProjection {
+        guard let request else { return DraftProjection(fields: [:], state: state) }
+        let ids = request.questions.map(\.id.opaqueID) + request.fileQuestions.map(\.id.opaqueID) + [RequestDraft.note]
+        var fields: [OpaqueID: DraftField] = [:]
+        for id in ids { fields[id] = draft.field(id, state: state) }
+        return DraftProjection(fields: fields, state: state)
+    }
+
+    package var revision: Int64? { request?.record["revision"].integer }
+    package var formRevision: Int64? { request?.record["form_revision"].integer }
+    package var changed: Bool { replacement != nil }
+
+    package func open() async throws {
+        let id = UUID()
+        readID = id
+        let scope = try await client.currentScope()
+        let latest = try await target.read(client)
+        guard id == readID else { throw CancellationError() }
+        try await install(latest, for: scope)
+    }
+
+    func install(_ latest: OwnerRequest, for scope: InstallationScope) async throws {
+        guard installation == nil || installation == scope else { revoke(); throw ClientError.revoked }
+        if let request, latest.draftScope != request.draftScope {
+            replacement = latest
+            invalidate()
+            return
+        }
+        let snapshot = try await client.draftSnapshot(latest.draftScope, in: scope)
+        guard installation == nil || installation == scope else { throw ClientError.stale }
+        if request == nil {
+            draft = try snapshot.data.map { try JSONDecoder().decode(RequestDraft.self, from: $0) } ?? RequestDraft()
+            installation = scope
+            meter = snapshot.capacity
+        }
+        if request?.fence != latest.fence || request?.record != latest.record {
+            invalidate()
+        }
+        request = latest
+        replacement = nil
+    }
+
+    func accept(_ latest: OwnerRequest) async throws {
+        guard let request, let installation, latest.fence == replacement?.fence else { throw WatchIssue.changed }
+        try await flush()
+        let snapshot = try await client.draftSnapshot(latest.draftScope, in: installation)
+        let prior = draft
+        var next = try snapshot.data.map { try JSONDecoder().decode(RequestDraft.self, from: $0) }
+            ?? prior.reconciled(from: request, to: latest)
+        for file in latest.fileQuestions.map(\.id.opaqueID) {
+            next.history.beside[file, default: []].append(contentsOf: prior.files[file] ?? [])
+            if next.history.beside[file]?.isEmpty == true { next.history.beside[file] = nil }
+        }
+        self.request = latest
+        replacement = nil
+        result = nil
+        draft = next
+        meter = snapshot.capacity
+        attempts = [:]
+        invalidate()
+        edited()
+    }
+
+    package func invalidate() {
+        permission?.revoke()
+        presentation = UUID().uuidString
+        inspected = []
+        version = UUID()
+    }
+
+    package func revoke() {
+        invalidate()
+        readID = UUID()
+        request = nil
+        replacement = nil
+        result = nil
+        draft = RequestDraft()
+        Self.dirty[ObjectIdentifier(self)] = nil
+    }
+
+    func edited() {
+        guard let request else { return }
+        permission?.revoke()
+        version = UUID()
+        draft.history.edited = Date()
+        draft.history.request = target.request
+        draft.history.name = request.title
+        Self.dirty[ObjectIdentifier(self)] = self
+        guard let data = try? encoded(), meter?.fits(data, at: request.draftScope) == true else {
+            if draft.isEmpty { queueWrite(); return }
+            failed(full: true)
+            return
+        }
+        queueWrite()
+    }
+
+    private func encoded() throws -> Data? {
+        draft.isEmpty ? nil : try JSONEncoder().encode(draft)
+    }
+
+    private func queueWrite() {
+        state = .held
+        guard writing == nil else { return }
+        writing = Task { await self.writeLatest() }
+    }
+
+    private func writeLatest() async {
+        defer { writing = nil }
+        while state == .held, let request, let installation {
+            let writingVersion = version
+            do {
+                try await client.storeDraft(encoded(), at: request.draftScope, in: installation)
+                guard version == writingVersion else { continue }
+                state = .saved
+                problem = nil
+                Self.dirty[ObjectIdentifier(self)] = nil
+            } catch {
+                guard version == writingVersion else { continue }
+                failed(full: (error as? ClientError) == .journalFull)
+            }
+        }
+    }
+
+    private func failed(full: Bool) {
+        state = .unsaved
+        problem = full ? "Not saved. The store for drafts on this Mac is full. If Checklist stops, this text is lost."
+            : "Not saved. The disk refused it. If Checklist stops, this text is lost."
+    }
+
+    package func flush() async throws {
+        if state == .unsaved { queueWrite() }
+        while let writing { await writing.value }
+        guard state == .saved else { throw ClientError.journalFull }
+    }
+}

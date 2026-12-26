@@ -7,6 +7,8 @@ import Foundation
         let id: String
         let questionID: String
         let file: AnswerFile
+        var note: FileNote?
+        var beside: Bool?
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.id.opaqueID == rhs.id.opaqueID && lhs.questionID.opaqueID == rhs.questionID.opaqueID && lhs.file == rhs.file
@@ -60,7 +62,8 @@ import Foundation
         guard UUID(uuidString: uploadID) != nil,
               upload["size"].integer == size, upload["sha256"].string == digest else { throw WatchIssue.changed }
         let answer = try AnswerFile(objectID: upload.requiredText("object_id"),
-                                    objectVersion: upload.requiredRevision("object_version"), sha256: digest, name: name)
+                                    objectVersion: upload.requiredRevision("object_version"), sha256: digest, name: name,
+                                    size: size, added: Date())
         let grant = try EvidenceReader.transferGrant(upload["transfer"], project: project, scope: scope,
                                                       bytes: size, digest: digest)
         try await client.upload(file, with: grant)

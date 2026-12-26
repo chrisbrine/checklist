@@ -135,23 +135,8 @@ struct OwnerRequest: Sendable {
     private let namespace = OwnerReadNamespace.current
 
     static func read(_ client: ChecklistClient, entry: InboxEntry) async throws -> Self {
-        let project = try entry.requiredProject()
-        let base = ["v1", "projects", project]
-        let id = entry.id.kind == .review ? try entry.record.requiredText("request_id") : entry.id.id
-        let response = try await client.read(.init(base + ["requests", id], projectID: project,
-                                                  scopeGeneration: OwnerReadNamespace.current)).decode(WatchValue.self)
-        let request = response["request"] == .null ? response : response["request"]
-        guard request["id"].string.opaqueID == id.opaqueID, request["project_id"].string.opaqueID == project.opaqueID,
-              entry.taskID == nil || entry.taskID.opaqueID == request["task_id"].string.opaqueID else { throw WatchIssue.changed }
-        let review: WatchValue
-        if let reviewID = request["review_request_id"].string {
-            guard entry.id.kind != .review || entry.id.id.opaqueID == reviewID.opaqueID else { throw WatchIssue.changed }
-            review = try await client.ownerRead(base + ["review-requests", reviewID, "context"], project: project)
-        } else {
-            guard entry.id.kind != .review else { throw WatchIssue.changed }
-            review = .null
-        }
-        return try Self(entry: entry, request: request, review: review)
+        _ = try entry.requiredProject()
+        return try await RequestTarget(entry).read(client, entry: entry)
     }
 
     init(entry: InboxEntry, request: WatchValue, review: WatchValue) throws {
@@ -178,7 +163,7 @@ struct OwnerRequest: Sendable {
         var fields: [String: WatchValue] = ["request_id": .string(id), "expected_revision": .integer(revision),
                                            "form_revision": .integer(formRevision), "form_identity": .string(formIdentity)]
         let ticket = request["task_id"].string.map { WatchID(project, $0) }
-        let exactEvidence = try Self.exactEvidence(request, review: review, ticket: ticket, project: project, fields: &fields)
+        let exactEvidence = entry.status == .answered ? [] : try Self.exactEvidence(request, review: review, ticket: ticket, project: project, fields: &fields)
         evidence = try exactEvidence.map {
             guard let ticket, let target = EvidenceTarget($0, ticket: ticket, reference: true),
                   target.revision != nil, target.objectVersion != nil else { throw ClientError.invalidResponse }
@@ -297,7 +282,7 @@ struct OwnerRequest: Sendable {
             let current = try await OwnerReadNamespace.$current.withValue(namespace) {
                 try await Self.read(client, entry: entry)
             }
-            guard current.fence == fence, current.questions == questions, current.fileQuestions == fileQuestions,
+            guard current.fence == fence, current.record == record, current.review == review,
                   current.allowed.contains(response), current.evidence == evidence else { throw WatchIssue.changed }
         }
     }

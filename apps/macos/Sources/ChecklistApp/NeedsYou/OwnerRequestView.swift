@@ -12,8 +12,21 @@ struct OwnerRequestView: View {
 
     @State private var request: OwnerRequest?
     @State private var changed: OwnerRequest?
-    @State private var draft = RequestDraft()
-    @State private var inspected = Set<EvidenceTarget>()
+    @State private var desk: RequestDesk
+    @State private var source = NativeDraftSource()
+    @State private var plan: AnswerPlan?
+    private var draft: RequestDraft { desk.draft }
+    private var inspected: Set<EvidenceTarget> { desk.inspected }
+
+    init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping (Bool) -> Void) {
+        (self.entry, self.client, self.didSend) = (entry, client, didSend)
+        _desk = State(initialValue: .of(client, RequestTarget(entry)))
+    }
+
+    private var binding: Binding<RequestDraft> {
+        let snapshot = draft
+        return Binding(get: { draft }, set: { source.update($0, from: snapshot, on: desk) })
+    }
     @State private var issue: String?
     @State private var stayOpenNotice: String?
     @State private var unavailable = false
@@ -21,9 +34,8 @@ struct OwnerRequestView: View {
     @State private var receipt: OwnerResult?
     @State private var retiredDraft: DraftScope?
     @State private var confirmation: RequestResponse?
-    @State private var fileQuestion: RequestFileQuestion?
     @State private var showImporter = false
-    @State private var failedUploads: [OpaqueID: AnswerFileUpload] = [:]
+    @State private var panel: FileNote?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,12 +46,15 @@ struct OwnerRequestView: View {
             if let request, !request.allowed.isEmpty {
                 Divider()
                 OwnerRequestFooter(actions: request.allowed, unavailable: unavailable(for: request),
-                                   guidance: request.guidance(draft: draft, inspected: inspected)) { confirmation = $0 }
+                                   guidance: request.guidance(draft: draft, inspected: inspected)) {
+                    plan = try? desk.plan($0)
+                    confirmation = plan?.response
+                }
                     .disabled(!canRespond)
             }
         }
         .task { await refresh() }
-        .task(id: draft) { await autosaveDraft() }
+        .onDisappear { desk.permission?.revoke() }
         .confirmationDialog(confirmation?.title ?? "Review request action", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { response in
@@ -50,11 +65,12 @@ struct OwnerRequestView: View {
 
     private var canRespond: Bool {
         if case .pending = receipt { return false }
-        return !busy && changed == nil
+        return !busy && changed == nil && !desk.changed && !desk.sending && !draft.history.unresolved
     }
 
     @ViewBuilder private var stateFeedback: some View {
         if let issue { OwnerIssueBanner(issue) }
+        DraftWarnings(desk: desk)
         if let changed, let request {
             OwnerIssueBanner("Form revision \(changed.record["form_revision"].integer ?? 0) is available. Review it before responding.")
             Button("Use current form") { Task { await reconcile(request, to: changed) } }.disabled(busy)
@@ -81,11 +97,11 @@ struct OwnerRequestView: View {
     private func form(_ request: OwnerRequest) -> some View {
         let guidance = request.guidance(draft: draft, inspected: inspected)
         return OwnerRequestForm(
-            request: request, draft: $draft, canRespond: canRespond, client: client,
+            request: request, draft: binding, canRespond: canRespond, client: client,
             missingQuestionIDs: guidance.missingQuestionIDs, needsExplanation: guidance.needsNotCheckedReason
         ) {
             let targets = request.evidence + request.previousEvidence
-            OwnerInspectionView(targets: targets, client: client, inspected: $inspected).id(targets)
+            OwnerInspectionView(targets: targets, client: client, inspected: Binding(get: { inspected }, set: { desk.inspected = $0 })).id(targets)
             ForEach(Array(request.unretainedEvidence.enumerated()), id: \.offset) { _, row in OwnerUnretainedFileRow(record: row) }
         } attachments: {
             ForEach(request.fileQuestions, id: \.id.opaqueID) { question in
@@ -99,8 +115,10 @@ struct OwnerRequestView: View {
     }
 
     private func importFile(_ result: Result<URL, any Error>) {
-        guard let request, let fileQuestion, case .success(let url) = result else { return }
-        Task { await stage(url, request: request, question: fileQuestion) }
+        guard let panel else { return }
+        self.panel = nil
+        guard case .success(let url) = result else { desk.cancelFiles(panel); return }
+        Task { await perform { _ = try await desk.attach(url, panel) } }
     }
 
     private func fileFields(_ question: RequestFileQuestion, for request: OwnerRequest, missing: Bool) -> some View {
@@ -114,35 +132,33 @@ struct OwnerRequestView: View {
 
     @ViewBuilder private func fileUploads(_ question: RequestFileQuestion, for request: OwnerRequest) -> some View {
         let id = question.id.opaqueID
+        let seen = draft.history.lists[id]?.version ?? 0
         ForEach(draft.files[id] ?? [], id: \.objectID.opaqueID) { file in
             HStack {
                 Text(file.name)
                 Button("Remove") {
-                    draft.files[id]?.removeAll { $0 == file }
-                    if draft.files[id]?.isEmpty == true { draft.fileNotes[id] = nil }
+                    guard let index = draft.files[id]?.firstIndex(of: file) else { return }
+                    do { try desk.remove(index, in: question.id, from: source.next(), filesSeen: seen) }
+                    catch { issue = ownerIssue(error) }
                 }
             }
         }
         if question.allowsExplanation, draft.files[id]?.isEmpty == false {
             TextField("Attachment explanation (optional)",
-                      text: Binding(get: { draft.fileNotes[id] ?? "" }, set: { draft.fileNotes[id] = $0 }), axis: .vertical)
+                      text: Binding(get: { draft.fileNotes[id] ?? "" }, set: { binding.wrappedValue.fileNotes[id] = $0 }), axis: .vertical)
                 .accessibilityLabel("Attachment explanation for \(question.prompt)").textFieldStyle(.roundedBorder)
         }
-        Button(failedUploads[id] != nil ? "Choose the same file to retry…" : "Choose and upload file…") {
-            fileQuestion = question; showImporter = true
+        Button(desk.attempts[id] != nil ? "Choose the same file to retry…" : "Choose and upload file…") {
+            do {
+                panel = try desk.beginFiles(question.id, from: source.next(), filesSeen: seen)
+                showImporter = true
+            } catch { issue = ownerIssue(error) }
         }.disabled(busy || changed != nil || draft.pendingFiles.contains(where: { $0.questionID.opaqueID == id }) ||
                    (draft.files[id]?.count ?? 0) >= (question.multiple ? 100 : 1))
         ForEach(draft.pendingFiles.filter { $0.questionID.opaqueID == id }, id: \.id.opaqueID) { pending in
-            Button("Check upload for \(pending.file.name)") { Task { await recoverFile(pending, for: request) } }
+            Button("Check upload for \(pending.file.name)") { Task { await recoverFile(pending, seen: seen) } }
                 .disabled(busy || changed != nil)
         }
-    }
-
-    private func autosaveDraft() async {
-        guard let request, !request.allowed.isEmpty, canRespond, retiredDraft != request.draftScope, !Task.isCancelled else { return }
-        do { try await request.persistDraft(draft, using: client) }
-        catch is CancellationError { return }
-        catch { issue = "Could not save this draft." }
     }
 
     private func refresh() async {
@@ -151,19 +167,21 @@ struct OwnerRequestView: View {
                 try await OwnerRequest.read(client, entry: entry)
             }
             try Task.checkCancellation()
+            try await desk.install(latest, for: client.currentScope())
+            try Task.checkCancellation()
             if let request, request.draftScope != latest.draftScope {
-                if retiredDraft != request.draftScope { try await request.persistDraft(draft, using: client) }
+                if retiredDraft != request.draftScope { try await desk.flush() }
                 changed = latest
             } else {
-                if request == nil, let content = try await client.draft(for: latest.draftScope) {
-                    draft = try JSONDecoder().decode(RequestDraft.self, from: content)
+                if request == nil, let prior = desk.result {
+                    receipt = prior
                 }
-                if request?.evidence != latest.evidence { inspected = [] }
+                if request?.evidence != latest.evidence { desk.inspected = [] }
                 request = latest; changed = nil
                 if receipt == nil, let link = try await client.featureCommand(for: latest.draftScope) {
-                    let result = try await OwnerResult.recoverFeature(link.id, target: latest.draftScope, using: client)
-                    receipt = result
-                    if try await applyRecovered(result, for: latest) { retiredDraft = latest.draftScope }
+                    let outcome = try await desk.recover(link.id, for: latest)
+                    receipt = desk.result
+                    if outcome?.leavesQueue == true { retiredDraft = latest.draftScope; didSend(true) }
                 }
             }
             unavailable = false; issue = nil
@@ -171,55 +189,39 @@ struct OwnerRequestView: View {
         catch { presentReadFailure(error) }
     }
 
-    private func applyRecovered(_ result: OwnerResult, for latest: OwnerRequest) async throws -> Bool {
-        guard case .committed = result else { return false }
-        let (outcome, nextDraft) = try await latest.finishCommitted(result, response: nil, draft: draft, using: client)
-        draft = nextDraft
-        if outcome.leavesQueue { didSend(true) }
-        return outcome.resolved
-    }
-
     private func presentReadFailure(_ error: any Error) {
         unavailable = (error as? ClientError)?.isUnavailableProjection == true
-        if unavailable || WatchIssue(error) == .denied { request = nil; changed = nil; receipt = nil; inspected = [] }
+        if unavailable || WatchIssue(error) == .denied { request = nil; changed = nil; receipt = nil; desk.revoke() }
         issue = unavailable ? nil : ownerIssue(error)
     }
 
     private func reconcile(_ old: OwnerRequest, to current: OwnerRequest) async {
         do {
-            if retiredDraft != old.draftScope { try await old.persistDraft(draft, using: client) }
-            let replacement = try await client.draft(for: current.draftScope).map {
-                try JSONDecoder().decode(RequestDraft.self, from: $0)
-            } ?? draft.reconciled(from: old, to: current)
-            try await current.persistDraft(replacement, using: client)
-            request = current; draft = replacement; failedUploads.removeAll(); inspected = []; changed = nil; issue = nil
+            try await desk.accept(current)
+            request = current; changed = nil; issue = nil; receipt = nil
         } catch { issue = ownerIssue(error) }
     }
 
     private func submit(_ response: RequestResponse) async {
-        guard let request, changed == nil else { return }
+        guard let plan, let request, plan.response == response, canRespond else { return }
         await perform {
-            stayOpenNotice = nil
-            try await request.persistDraft(draft, using: client)
-            let action = try request.action(response, draft: draft, inspected: inspected, client: client)
-            let result = try await action.send(using: client, scope: client.currentScope(), feature: .init(scope: request.draftScope))
-            try await apply(result, response: response, request: request)
+            let permit = try desk.reserve(plan)
+            let outcome = try await desk.send(plan, permit: permit)
+            await apply(outcome, response: response, request: request)
         }
     }
 
     private func recover(_ id: String) async {
         guard let request else { return }
         await perform {
-            let result = try await OwnerResult.recoverFeature(id, target: request.draftScope, using: client)
-            try await apply(result, response: nil, request: request)
+            let outcome = try await desk.recover(id, for: request)
+            await apply(outcome, response: nil, request: request)
         }
     }
 
-    private func apply(_ result: OwnerResult, response: RequestResponse?, request: OwnerRequest) async throws {
-        receipt = result
-        guard case .committed = result else { return }
-        let (outcome, nextDraft) = try await request.finishCommitted(result, response: response, draft: draft, using: client)
-        draft = nextDraft
+    private func apply(_ outcome: RequestCommitOutcome?, response: RequestResponse?, request: OwnerRequest) async {
+        receipt = desk.result
+        guard let outcome else { return }
         if outcome.resolved { retiredDraft = request.draftScope }
         if outcome.leavesQueue { stayOpenNotice = nil; didSend(true); return }
         didSend(false)
@@ -231,44 +233,15 @@ struct OwnerRequestView: View {
 }
 
 private extension OwnerRequestView {
-    func stage(_ url: URL, request: OwnerRequest, question: RequestFileQuestion) async {
-        await perform {
-            let key = question.id.opaqueID
-            let retry = failedUploads[key].flatMap { $0.file == url && $0.request.fence == request.fence ? $0 : nil }
-            let attempt = retry ?? AnswerFileUpload(file: url, request: request, question: question, client: client)
-            failedUploads[key] = attempt
-            let result = try await attempt.stage()
-            failedUploads[key] = nil
-            guard self.request?.draftScope == request.draftScope else { throw WatchIssue.changed }
-            switch result {
-            case .uploaded(let file): add(file, to: question.id)
-            case .pending(let pending): draft.pendingFiles.append(pending)
-            }
-            try await request.persistDraft(draft, using: client)
-        }
-    }
-
-    func recoverFile(_ pending: AnswerFileUpload.Pending, for request: OwnerRequest) async {
-        guard changed == nil else { return }
-        await perform {
-            guard let uploaded = try await pending.recover(using: client, request: request) else {
-                issue = "The upload is still pending."; return
-            }
-            add(uploaded, to: pending.questionID)
-            draft.pendingFiles.removeAll { $0.id.opaqueID == pending.id.opaqueID }
-            try await request.persistDraft(draft, using: client)
-        }
+    func recoverFile(_ pending: AnswerFileUpload.Pending, seen: Int) async {
+        let files = draft.pendingFiles.filter { $0.questionID.opaqueID == pending.questionID.opaqueID }
+        guard let index = files.firstIndex(of: pending) else { return }
+        await perform { _ = try await desk.checkUpload(index, in: pending.questionID, from: source.next(), filesSeen: seen) }
     }
 
     func perform(_ operation: () async throws -> Void) async {
         guard !busy else { return }
         busy = true; defer { busy = false }; issue = nil
         do { try await operation() } catch { issue = ownerIssue(error) }
-    }
-
-    func add(_ file: AnswerFile, to questionID: String) {
-        var files = draft.files[questionID.opaqueID] ?? []
-        if !files.contains(file) { files.append(file) }
-        draft.files[questionID.opaqueID] = files
     }
 }

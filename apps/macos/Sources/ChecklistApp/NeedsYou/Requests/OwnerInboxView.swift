@@ -4,7 +4,7 @@ import ChecklistTransport
 import SwiftUI
 
 public struct OwnerInboxLink: Equatable, Sendable {
-    let target: OwnerInboxTarget
+    package let target: OwnerInboxTarget
     private let activation = UUID()
 
     public init(target: OwnerInboxTarget) { self.target = target }
@@ -21,6 +21,7 @@ public struct OwnerInboxView: View {
     let openTicket: (WatchID) -> Void
     let openProject: (String) -> Void
     @State private var selected: InboxEntry?
+    @State private var linked: InboxEntry.ID?
     @State private var linkIssue: String?
     @Environment(\.ownerInboxLink) private var link
     @State private var showTickets = false
@@ -72,21 +73,45 @@ public struct OwnerInboxView: View {
         guard let link else { return }
         selected = nil
         showTickets = false
+        linked = nil
+        model.search("")
         model.select(.open)
         linkIssue = nil
         do {
+            if let target = link.target.requestTarget {
+                try await openRequest(target)
+                return
+            }
+            if link.target.id.kind == .review {
+                linkIssue = "Open the request from the list."
+                return
+            }
             let entry = try await OwnerInboxPage.exact(client, id: link.target.id, status: .open, namespace: model.namespace)
             try Task.checkCancellation()
             guard allows(entry) else { throw WatchIssue.denied }
             if !model.entries.contains(where: { $0.id == entry.id }) { model.invalidate() }
             selected = entry
         } catch {
-            if !Task.isCancelled { linkIssue = "This Needs You item is unavailable." }
+            if !Task.isCancelled { linkIssue = "This request is no longer available." }
         }
     }
 
+    private func openRequest(_ target: RequestTarget) async throws {
+        guard visibleProjects?.contains(target.project) == true else { throw WatchIssue.denied }
+        let row = try await OwnerReadNamespace.$current.withValue(model.namespace) { try await target.record(client) }
+        let item = try target.entry(row)
+        try Task.checkCancellation()
+        guard allows(item), visibleProjects?.contains(target.project) == true else { throw WatchIssue.denied }
+        if let review = target.review, review != row["review_request_id"].string.opaqueID {
+            linkIssue = "This request changed since the alert."
+        }
+        model.select(item.status)
+        linked = item.id
+        selected = item
+    }
+
     private var selection: InboxEntry? {
-        selected.flatMap { allows($0) && model.keepsSelection($0) ? $0 : nil }
+        selected.flatMap { allows($0) && (linked == $0.id || model.keepsSelection($0)) ? $0 : nil }
     }
 
     private var inboxList: some View {
@@ -111,7 +136,7 @@ public struct OwnerInboxView: View {
     private var queue: some View {
         OwnerInboxQueue(status: Binding(get: { model.status }, set: selectStatus),
                         entries: model.entries.filter(allows), history: model.mediaHistory.filter(allows),
-                        selected: selection?.id) { selected = $0 }
+                        selected: selection?.id) { linked = nil; selected = $0 }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if model.next != nil { pagingButton }
             }
@@ -176,7 +201,7 @@ public struct OwnerInboxView: View {
 
     private func allows(_ entry: InboxEntry) -> Bool {
         guard !model.scopeRefused, model.allows(entry) else { return false }
-        if entry.id.kind == .media, entry.status == .answered {
+        if linked == entry.id || (entry.id.kind == .media && entry.status == .answered) {
             return entry.id.project.opaqueID.map { visibleProjects?.contains($0) == true } == true
         }
         return true

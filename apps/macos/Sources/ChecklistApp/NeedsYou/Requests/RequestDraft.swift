@@ -9,10 +9,12 @@ struct RequestDraft: Codable, Equatable, Sendable {
     var fileNotes: [OpaqueID: String] = [:]
     var pendingFiles: [AnswerFileUpload.Pending] = []
     var explanation = ""
+    var history = DraftHistory()
 
     var isEmpty: Bool {
         text.values.allSatisfy(\.isEmpty) && selections.values.allSatisfy(\.isEmpty) &&
-            files.isEmpty && fileNotes.isEmpty && pendingFiles.isEmpty && explanation.isEmpty
+            files.isEmpty && fileNotes.isEmpty && pendingFiles.isEmpty && explanation.isEmpty &&
+            !history.unresolved && history.uploads.isEmpty
     }
     mutating func chooseOption(_ option: OpaqueID, for id: OpaqueID, multiple: Bool, selected: Bool) {
         if multiple {
@@ -62,6 +64,7 @@ extension RequestDraft {
         if fields.contains(.fileNotes) { fileNotes = try readMap(.fileNotes) }
         pendingFiles = try fields.decode([AnswerFileUpload.Pending].self, forKey: .pendingFiles)
         explanation = try fields.decode(String.self, forKey: .explanation)
+        history = try fields.decodeIfPresent(DraftHistory.self, forKey: .history) ?? DraftHistory()
     }
 }
 
@@ -70,6 +73,8 @@ struct AnswerFile: Codable, Equatable, Sendable {
     let objectVersion: Int64
     let sha256: String
     let name: String
+    var size: Int64? = nil
+    var added: Date? = nil
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.objectID.opaqueID == rhs.objectID.opaqueID && lhs.objectVersion == rhs.objectVersion &&
             lhs.sha256 == rhs.sha256 && lhs.name == rhs.name

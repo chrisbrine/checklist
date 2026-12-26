@@ -2,7 +2,7 @@ import ChecklistTransport
 import Foundation
 
 public struct OwnerAction: Sendable {
-    let intent: OwnerIntent
+    package let intent: OwnerIntent
     let verify: @Sendable () async throws -> Void
 
     public init(
