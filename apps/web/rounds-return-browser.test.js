@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {crc32, deflateSync} from "node:zlib";
+import {noteBytes, noteOf, readNote} from "./place-note.js";
 import {R, skip, useRounds, wait} from "./testing/round-page.js";
 
 /* CL-896: a desktop app builds the page again when its dropped connection comes back. The new page has an empty storage and gets only what the old
@@ -126,6 +127,15 @@ test("what changed during the drop moves neither the owner's item nor the filter
   await page.tap("[data-key='filter:pending']");
   await until("all items", async () => (await shown()).length === 24);
   assert.equal(await page.current(), "i13", "it is still the owner's item");
+  // The item is deleted during the next drop. The first one of the screen takes its place, and nothing on the screen moves.
+  await until("the note", async () => JSON.parse((await told()).place).item === "i13");
+  await scrollTo("i12", 200);
+  const [{item: first, top}] = JSON.parse((await told()).place).anchors.filter(({item}) => item !== "i13");
+  round.items.splice(13, 1);
+  await comeBack(rounds);
+  await settled();
+  assert.deepEqual([await page.current(), await page.texts(".notice")], [first, []]);
+  await near(first, top, "the first item of the screen");
   await page.openRounds([newer()], {host: {capabilities: can, place: note}});
   assert.deepEqual(await now(), {title: ["Newer"], pill: ["All2"], item: "i200", notices: ["The round that you had open is no longer available. This is the next one."]});
 });
@@ -283,7 +293,7 @@ test("all groups can be chosen again, by the names that they have now", {skip}, 
   assert.deepEqual(await compassNow(), {title: "Bram · Walk", groups: all, chosen: "Bram · Walk", takes: ["w1", "w2"], dim: []});
   // The take that stood for the group belongs to another one now. The group of the owner stays.
   await tab.run(() => { document.querySelector(".cell-press[data-item=w2]").click(); });
-  await until("the note", async () => { const {item, group} = JSON.parse((await told()).place); return item === "w2" && group.item === "w1"; });
+  await until("the note", async () => { const {item, group} = JSON.parse((await told()).place); return item === "w2" && group.items.includes("w1"); });
   items[1].facts.animation_label = "Run";
   await comeBack(rounds);
   await until("all groups", async () => (await compassNow()).groups.length === 3);
@@ -306,6 +316,57 @@ test("all groups can be chosen again, by the names that they have now", {skip}, 
   await comeBack(rounds);
   assert.deepEqual(await page.texts(".notice p"), ["That group is no longer there. This is the current list."]);
   assert.deepEqual((await compassNow()).groups, ["Bram · Run", "Bram · Fly"]);
+});
+
+test("a group with a name of any length comes back with the chosen take", {skip}, async () => {
+  const long = `Walk ${"jump and turn ".repeat(580).trim()}`, rounds = steps(step("r", "Run", "N"), step("w1", long, "N"), step("w2", long, "E"));
+  await openLooks(rounds);
+  await inDirections();
+  await choose(`Bram · ${long}`);
+  await until("the group", async () => (await compassNow()).takes.join() === "w1,w2");
+  await tab.run(() => { document.querySelector(".cell-press[data-item=w2]").click(); });
+  await wait(300);
+  const before = await compassNow();
+  await comeBack(rounds);
+  assert.deepEqual([(await compassNow()).takes, await page.current(), await proposals(), await page.texts(".notice")], [["w1", "w2"], "w2", ["w2"], []]);
+  assert.deepEqual(await compassNow(), before);
+});
+
+for (const [name, view, filter] of [["in Directions", "Directions", null], ["in Directions under a filter that hides all takes", "Directions", "needs_look"], ["in Cards", "Cards", null]]) {
+  test(`a chosen group stays when its current take is gone, ${name}`, {skip}, async () => {
+    const walks = ["N", "E", "S", "W", "NE", "SW"].map((direction, at) => step(`w${at + 1}`, "Walk", direction)), rounds = steps(step("r", "Run", "N"), ...walks, step("f", "Fly", "N"));
+    await openLooks(rounds);
+    if (view === "Directions") await inDirections();
+    await choose("Bram · Walk");
+    const chosen = async () => (await compassNow()).chosen, takes = async () => (view === "Cards" ? shown() : (await compassNow()).takes.sort());
+    await until("the group", async () => (await takes()).join() === "w1,w2,w3,w4,w5,w6");
+    if (filter) await page.tap(`[data-key='filter:${filter}']`);
+    await until("the first take", async () => await page.current() === "w1");
+    await wait(300);
+    // First only the current take goes, and then each one that the note can name.
+    for (const [gone, left] of [[1, ["w2", "w3", "w4", "w5", "w6"]], [4, ["w6"]]]) {
+      rounds[1].items.splice(1, gone);
+      await comeBack(rounds);
+      assert.deepEqual([await chosen(), await takes(), await page.texts(".notice")], ["Bram · Walk", left, []], `${gone} gone`);
+      const now = await page.current();
+      assert.ok(left.includes(now), `${now} is current`);
+      assert.deepEqual(await proposals(), [now]);
+      await until("all groups", async () => (await compassNow()).groups.filter(group => group !== "Current list").join() === "Bram · Run,Bram · Walk,Bram · Fly");
+    }
+  });
+}
+
+test("a note always fits, and what the owner looks at is the last thing to go", () => {
+  const id = (name, bytes = 512) => name.padEnd(bytes, "x"), columns = Array.from({length: 8}, (_, at) => id(`column-${at}`)), rows = Array.from({length: 9}, (_, at) => ({id: id(`take-${at}`)}));
+  const place = {roundId: id("round"), currentId: id("item"), view: "directions", options: {disposition: "pending", sort: `field:${id("sort")}`, group: id("group"), subgroup: id("subgroup"), suggestions: "has", columns, hasNote: true},
+    setAside: null, group: {key: "k".repeat(200_000), title: "t".repeat(200_000), item: rows[0].id}, compass: {rows}, rows: [], pickedTakes: new Map(["N", "NE", "E", "SE", "S", "SW", "W", "NW"].map((code, at) => [code, rows[at].id])), catalog: new Map()};
+  const anchors = rows.slice(0, 4).map((row, at) => ({item: row.id, top: at + 0.123456789})), text = noteOf(place, anchors), note = readNote(text);
+  assert.ok(new TextEncoder().encode(text).byteLength <= noteBytes);
+  assert.deepEqual([note.round, note.item, note.view, note.anchors, note.group.isChosen, note.group.items], [place.roundId, place.currentId, "directions", anchors, true, [rows[0].id, rows[1].id]]);
+  assert.deepEqual([note.options.disposition, note.options.suggestions, note.options.hasNote], ["pending", "has", true]);
+  // A usual note keeps everything.
+  const usual = readNote(noteOf({...place, options: {...place.options, columns: ["mood"], sort: "title", group: "kind", subgroup: ""}, pickedTakes: new Map([["N", "a"]])}, anchors.slice(0, 1)));
+  assert.deepEqual([usual.options.columns, [...usual.picks]], [["mood"], [["N", "a"]]]);
 });
 
 test("a filter hides no group from the choice, and a list view of a group keeps the others too", {skip}, async () => {
@@ -336,7 +397,7 @@ test("a note that is not whole never keeps the page from opening, asks for littl
   await wait(150);
   assert.deepEqual([await page.texts("#main-heading"), await page.texts("#list .warning")], [["Newer"], []]);
   await open(JSON.stringify({...good, item: "..", anchors: Array.from({length: 22}, (_, at) => ({item: `gone-${at}`, top: at})), options: {disposition: "pending", secret: 1}, setAside: {hasNote: true, secret: 1},
-    group: {key: "k", title: "t", item: "..", secret: 1}, compass: {key: "k", title: "t", item: "/"}, picks: {N: "..", X: "i1"}, groups: "many", secret: 1}));
+    group: {mark: "m", items: ["..", "/", "i3"], isChosen: true, secret: 1}, picks: {N: "..", X: "i1"}, groups: "many", secret: 1}));
   assert.deepEqual([await page.texts("#main-heading"), (await shown()).length], [["Looks"], 18]);
   assert.ok(state.reads.filter(read => read.includes("/counts")).length <= 4, `${state.reads.length} reads`);
   const next = (await told()).place;

@@ -6,6 +6,7 @@ import {desktop} from "./media-host.js";
 import {PageSettings, defaultOptions, filteredLike, hasFilter, listView, savedLists, validated} from "./media-options.js";
 import {mediaReads} from "./media-routes.js";
 import {mediaPlace} from "./navigation.js";
+import {markOf} from "./place-note.js";
 import {ReadRefused} from "./read.js";
 import {RoundDetails} from "./round-details.js";
 
@@ -207,29 +208,62 @@ export class RoundReads {
    * It only reads on to the pages that the owner had reached.
    */
   async #comeBack(signal) {
-    const {visit} = this, {place} = visit, has = item => this.rows.some(row => row.id === item);
-    const reach = async item => has(item) || (await this.#shows(item, signal) && (await this.#loadUntil(row => row.id === item, signal), has(item)));
-    if (visit.item) await reach(visit.item);
-    for (const {item} of place.anchors) if (item && await reach(item)) break;
+    const {visit} = this, {place} = visit, {currentId} = this, seen = [];
+    const isLost = Boolean(currentId) && await this.#reach(currentId, signal) === null;
+    for (const {item} of place.anchors) if (!seen.length && item && await this.#reach(item, signal)) seen.push(item);
     if (this.visit !== visit) return;
     Object.assign(this, {visit: null, returned: place});
+    // Only an item that the round does not have any more gives way, to the first one of the screen.
+    if (isLost) this.app.state.item = seen[0] ?? null;
     this.app.state.item ??= this.#first();
   }
 
+  /** Reads on until the list has an item. False when a filter or a group hides it, null when it is gone. */
+  async #reach(item, signal) {
+    const isItem = row => row.id === item;
+    if (this.rows.some(isItem)) return true;
+    const isShown = await this.#shows(item, signal);
+    if (isShown) await this.#loadUntil(isItem, signal);
+    return isShown && this.rows.some(isItem);
+  }
+
   /**
-   * The direction group of a place, by what the server says now: it can have another name, and the take that stood for it can be gone or belong to
-   * another group. Any take that still has the key of a chosen group stands for it. Without a choice the compass follows the current item, also when a
-   * filter hides it. When that item is gone, another take of the compass takes its place.
+   * The direction group of a place, by what the server says now: it can have another name, and takes of it can be gone or belong to another group. A
+   * group stays while the round has any take of it. Without a choice of the owner the compass follows the current item, also when a filter hides it.
+   * When that item is gone, another take of the compass takes its place.
    */
-  async #renewGroup({group, compass}, signal) {
-    if (!this.hasDirections || (!group && this.view !== "directions")) return;
-    const {currentId} = this, rows = await this.#rowsOf(group ? [group.item, currentId] : [currentId, compass], signal), named = rows.filter(groupOf);
-    const row = named.find(one => groupOf(one).key === group?.key) ?? named[0];
-    if (!row) return void (group && this.#loseGroup());
-    if (group) return void (this.group = groupOf(row));
-    if (!currentId) return this.learnGroups([row]);
-    this.compass = {group: groupOf(row), key: null, rows: [row], dim: new Set(), ...compassOf([row])};
-    if (!rows.some(({id}) => id === currentId)) this.app.state.item = row.id;
+  async #renewGroup({group}, signal) {
+    if (!group || !this.hasDirections || (!group.isChosen && this.view !== "directions")) return;
+    const {currentId} = this, found = await this.#rowsOf([currentId, ...group.items], signal), own = found.find(({id}) => id === currentId);
+    const row = !group.isChosen && groupOf(own) ? own : await this.#takeOf(group, found, signal);
+    if (!row) return void (group.isChosen && this.#loseGroup());
+    this.#showGroup(row, group.isChosen);
+    if (currentId && !own && this.view === "directions") this.app.state.item = row.id;
+  }
+
+  /** The compass follows a chosen group, else the current item, else the first group that is known. */
+  #showGroup(row, isChosen) {
+    if (isChosen) this.group = groupOf(row);
+    else if (this.currentId) this.compass = {group: groupOf(row), key: null, rows: [row], dim: new Set(), ...compassOf([row])};
+    else this.learnGroups([row]);
+  }
+
+  /** A take of a noted group: a noted one, else any of the round. When nothing has its name any more, it has the one that a noted take has now. */
+  async #takeOf({mark}, found, signal) {
+    const isSame = row => markOf(groupOf(row)?.key) === mark;
+    return found.find(isSame) ?? (await this.readRound(signal)).find(isSame) ?? found.find(row => groupOf(row));
+  }
+
+  /** All items of the round, whatever the list shows. Their groups are known then. */
+  async readRound(signal) {
+    const {build, decoder, scope} = this.pageOf(this.roundId, listView(defaultOptions)), known = this.catalog, rows = await fetchAllRows(this.app.reader, build, decoder, scope, signal, searchPages);
+    if (this.catalog !== known) return rows;
+    // In the order of the round. Those that were known before stay as they are.
+    this.catalog = new Map();
+    this.learnGroups(rows);
+    for (const [key, group] of known) this.catalog.set(key, group);
+    this.catalog.isWhole = true;
+    return rows;
   }
 
   /** Items of the open round as they are now, without those that are gone. */

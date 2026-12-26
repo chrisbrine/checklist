@@ -1,9 +1,9 @@
 /* What the owner does on the Media review page: choose a round, a filter, a view and an item. Nothing here decides anything. */
 import {compassPlaces, directionCode, factsOf} from "./direction-groups.js";
-import {failureText, fetchAllRows, fetchLoadedPages, interrupted} from "./loader.js";
+import {failureText, fetchLoadedPages, interrupted} from "./loader.js";
 import {desktop} from "./media-host.js";
-import {defaultOptions, filteredLike, hasFilter, listView} from "./media-options.js";
-import {RoundReads, searchPages} from "./round-reads.js";
+import {filteredLike, hasFilter} from "./media-options.js";
+import {RoundReads} from "./round-reads.js";
 import {scopedKey} from "./routes.js";
 
 export const views = ["cards", "directions", "list"];
@@ -29,22 +29,12 @@ export class Rounds extends RoundReads {
   async learnAllGroups(known = Infinity) {
     const isAll = !this.list?.next && !hasFilter(this.options) && !this.group;
     if (isAll || this.catalog.isWhole || this.catalog.size >= known || !this.hasDirections) return;
-    const {build, decoder, scope} = this.pageOf(this.roundId, listView(defaultOptions)), {catalog} = this;
+    const {catalog} = this;
     catalog.isWhole = true;
     try {
-      const rows = await this.app.run(this.sideLane, signal => fetchAllRows(this.app.reader, build, decoder, scope, signal, searchPages));
-      if (this.catalog === catalog) this.#orderGroups(rows);
+      await this.app.run(this.sideLane, signal => this.readRound(signal));
       this.app.main.render("passive");
     } catch { catalog.isWhole = false; }
-  }
-
-  /** The groups in the order of the round. Those that were known before stay as they are. */
-  #orderGroups(rows) {
-    const known = this.catalog;
-    this.catalog = new Map();
-    this.learnGroups(rows);
-    for (const [key, group] of known) this.catalog.set(key, group);
-    this.catalog.isWhole = true;
   }
 
   #read() {

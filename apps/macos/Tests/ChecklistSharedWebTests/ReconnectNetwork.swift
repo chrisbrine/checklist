@@ -12,6 +12,8 @@ final class ReconnectNetwork: @unchecked Sendable {
     let accepted = Record<Int>()
     /// The last value is the new name of the second action.
     let renamed = Record<String>()
+    /// Items that left the round.
+    let gone = Record<Int>()
     private let pictures: [Data]
     private let directions: Bool
     private let grant = UUID().uuidString.lowercased()
@@ -81,7 +83,9 @@ final class ReconnectNetwork: @unchecked Sendable {
         ["schema_version": 1, "project_id": "p", "parent_id": NSNull(), "rows": rows, "has_more": false, "next_cursor": NSNull()].merging(more) { $1 }
     }
 
-    private func members(_ round: String) -> [Int] { round == "looks" ? Array(0..<(directions ? Self.takes.count : Self.count)) : [200, 201] }
+    private func members(_ round: String) -> [Int] {
+        round == "looks" ? (0..<(directions ? Self.takes.count : Self.count)).filter { !gone.values.contains($0) } : [200, 201]
+    }
     private func disposition(_ item: Int) -> String {
         (directions ? [1, 10].contains(item) : item % 4 == 0) || accepted.values.contains(item) ? "accepted" : "pending"
     }

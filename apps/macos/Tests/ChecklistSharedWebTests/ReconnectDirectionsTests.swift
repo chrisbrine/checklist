@@ -53,6 +53,25 @@ extension WebPageTests {
         try await window.run("document.querySelector(`\(selector)`).click()")
     }
 
+    /// Chooses the group of the second action in Directions, over all items of the older round.
+    @MainActor
+    private func chooseWalk(_ window: ReviewWindow) async throws -> Compass {
+        try await openLooks(window)
+        // Back to all items, so that the page knows the three groups.
+        try await click(window, "[data-key='filter:pending'][aria-pressed=true]")
+        try await click(window, "[data-key='view:directions']")
+        _ = try await compass(window)
+        try await window.run("""
+            (() => {
+              const pick = document.querySelector("[data-key='round:group']");
+              pick.value = [...pick.options].find(one => one.textContent.startsWith("Grub · Walk")).value;
+              pick.dispatchEvent(new Event("change"));
+            })()
+            """)
+        try await window.wait("the group") { try await window.holds("document.querySelector('.hub h2')?.textContent.startsWith('Grub · Walk')") }
+        return try await compass(window)
+    }
+
     @MainActor
     func testDirectionsKeepADimmedTakeItsGroupAndThePlaceInALowWindow() async throws {
         let network = try ReconnectNetwork(directions: true)
@@ -81,20 +100,7 @@ extension WebPageTests {
     func testAllGroupsCanBeChosenAgainByTheirNewNames() async throws {
         let network = try ReconnectNetwork(directions: true)
         try await review(network) { window, fixture in
-            try await openLooks(window)
-            // Back to all items, so that the page knows the three groups.
-            try await click(window, "[data-key='filter:pending'][aria-pressed=true]")
-            try await click(window, "[data-key='view:directions']")
-            _ = try await compass(window)
-            try await window.run("""
-                (() => {
-                  const pick = document.querySelector("[data-key='round:group']");
-                  pick.value = [...pick.options].find(one => one.textContent === "Grub · Walk").value;
-                  pick.dispatchEvent(new Event("change"));
-                })()
-                """)
-            try await window.wait("the group") { window.note.contains(#""group":{"#) }
-            let before = try await compass(window)
+            let before = try await chooseWalk(window)
             XCTAssertEqual([before.title, before.chosen], ["Grub · Walk", "Grub · Walk"])
             XCTAssertEqual(before.groups, ["Grub · Run", "Grub · Walk", "Grub · Fly"])
             try await drop(window, network, fixture)
@@ -103,6 +109,36 @@ extension WebPageTests {
             var after = before
             (after.title, after.chosen, after.groups[1]) = ("Grub · Jump", "Grub · Jump", "Grub · Jump")
             try await compass(window).assertStands(after)
+        }
+    }
+
+    @MainActor
+    func testAGroupWithALongNameComesBackWithItsTake() async throws {
+        let network = try ReconnectNetwork(directions: true)
+        network.renamed.add("Walk" + String(repeating: " jump and turn", count: 580))
+        try await review(network) { window, fixture in
+            _ = try await chooseWalk(window)
+            try await click(window, ".cell-press[data-item=i4]")
+            try await window.wait("the note") { window.note.contains(#""item":"i4""#) }
+            let before = try await compass(window)
+            XCTAssertGreaterThan(before.title.utf8.count, 8000)
+            XCTAssertEqual(before.current, "i4")
+            try await drop(window, network, fixture)
+            try await compass(window).assertStands(before)
+        }
+    }
+
+    @MainActor
+    func testAChosenGroupStaysWhenItsCurrentTakeIsGone() async throws {
+        let network = try ReconnectNetwork(directions: true)
+        try await review(network) { window, fixture in
+            var after = try await chooseWalk(window)
+            try await click(window, "[data-key='take:i1']")
+            try await window.wait("the note") { window.note.contains(#""item":"i1""#) }
+            try await drop(window, network, fixture) { _ = network.gone.add(1) }
+            let now = try await compass(window)
+            (after.takes, after.current, after.pill) = (["i2"] + (3...9).map { "i\($0)" }, "i2", "All10")
+            now.assertStands(after)
         }
     }
 

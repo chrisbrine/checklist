@@ -100,7 +100,7 @@ export class PlaceKeeper {
     if (!desktop().can("place") || visit || header?.summary.id !== roundId) return;
     if (ui.list.getClientRects().length) this.#seen = (this.#held ?? this.#onScreen()).slice(0, anchorCount);
     const place = noteOf(rounds, this.#seen);
-    if (!place || place === this.#told) return;
+    if (place === this.#told) return;
     this.#told = place;
     desktop().request("place", {project_id: rounds.project, place}).catch(() => { this.#told = null; });
   }

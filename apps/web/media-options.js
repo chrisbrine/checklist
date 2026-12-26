@@ -8,8 +8,10 @@ export const suggestionFilters = [["", "All"], ["has", "Has suggestions"], ["non
 const filterNames = ["disposition", "suggestions", "hasNote"];
 export const hasFilter = options => filterNames.some(name => Boolean(options[name]));
 
+export const filtersOf = options => Object.fromEntries(filterNames.map(name => [name, options[name]]));
+
 /** The same order, groups and columns with the filters of `other`. */
-export const filteredLike = (options, other) => ({...options, ...Object.fromEntries(filterNames.map(name => [name, other[name]]))});
+export const filteredLike = (options, other) => ({...options, ...filtersOf(other)});
 
 const sortField = sort => /^-?field:(.+)$/s.exec(sort)?.[1] ?? null;
 const text = value => (typeof value === "string" ? value : "");
