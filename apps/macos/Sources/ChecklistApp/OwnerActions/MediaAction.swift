@@ -1,42 +1,41 @@
 import ChecklistTransport
 import Foundation
 
-struct MediaInspection: Equatable, Sendable {
-    let targetID: String
-    let basis: String
-    let evidence: [MediaOriginal]
+package struct MediaInspection: Equatable, Sendable {
+    package let targetID: String
+    package let basis: String
+    package let evidence: [MediaOriginal]
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.targetID.opaqueID == rhs.targetID.opaqueID && lhs.basis == rhs.basis && lhs.evidence == rhs.evidence
     }
 }
 
-struct MediaReview: Sendable {
-    let entry: InboxEntry
-    let round: WatchValue
-    let item: WatchValue
-    let roundID: String
-    let roundRevision: Int64
-    let itemRevision: Int64
-    let state: String
+package struct MediaReview: Sendable {
+    package let entry: InboxEntry
+    package let round: WatchValue
+    package let item: WatchValue
+    package let roundID: String
+    package let roundRevision: Int64
+    package let itemRevision: Int64
+    package let state: String
     let contextToken: String
-    let targetID: String
-    let basis: String
+    package let targetID: String
+    package let basis: String
     let manifest: String?
     let manifestDigest: String?
-    let evidence: [MediaOriginal]
-    let fence: WatchValue
+    package let evidence: [MediaOriginal]
+    package let fence: WatchValue
 
-    var target: WatchValue { item["target"] }
-    var candidates: [String] { target["candidate_ids"].array.compactMap(\.string) }
-    var hasContextAttention: Bool { !round["attention"].array.isEmpty }
+    package var target: WatchValue { item["target"] }
+    package var candidates: [String] { target["candidate_ids"].array.compactMap(\.string) }
+    package var hasContextAttention: Bool { !round["attention"].array.isEmpty }
     var needsProjectContext: Bool { round["project_context_approval_required"].bool == true }
     var hasUnversionedOriginal: Bool { evidence.contains { !$0.canInspect } }
-    var inspection: MediaInspection? {
+    package var inspection: MediaInspection? {
         guard !evidence.isEmpty, !hasUnversionedOriginal else { return nil }
         return MediaInspection(targetID: targetID, basis: basis, evidence: evidence)
     }
-
     static func read(_ client: ChecklistClient, entry: InboxEntry, checkListedTarget: Bool = true) async throws -> Self {
         let project = try entry.requiredProject()
         let roundID = try entry.record.requiredText("round_id")
@@ -46,7 +45,7 @@ struct MediaReview: Sendable {
         return try await of(entry, round: header, item: selected, checkListedTarget: checkListedTarget)
     }
 
-    static func of(_ entry: InboxEntry, round: WatchValue, item: WatchValue, checkListedTarget: Bool) throws -> Self {
+    package static func of(_ entry: InboxEntry, round: WatchValue, item: WatchValue, checkListedTarget: Bool) throws -> Self {
         let project = try entry.requiredProject(), roundID = try entry.record.requiredText("round_id")
         guard round["id"].string.opaqueID == roundID.opaqueID, round["project_id"].string.opaqueID == project.opaqueID,
               item["id"].string.opaqueID == entry.id.id.opaqueID, item["project_id"].string.opaqueID == project.opaqueID,
@@ -109,7 +108,6 @@ struct MediaReview: Sendable {
         default: throw WatchIssue.changed
         }
     }
-
     static func originals(for item: WatchValue, scope targetScope: MediaOriginal.Target) throws -> [MediaOriginal] {
         let target = item["target"]
         let originals = try item.requireArray("originals")
@@ -166,10 +164,7 @@ struct MediaReview: Sendable {
         if disposition == "changes_requested", candidates.count > 1 { fields["none_fit"] = .boolean(true) }
         // The signed target and review basis bind the candidate slots the owner inspected.
         return try OwnerAction("media_decide", project: entry.id.project, subject: entry.id.id, fields: fields) {
-            let current = try await Self.read(client, entry: entry, checkListedTarget: false)
-            guard current.fence == fence, current.inspection == inspected,
-                  !current.hasContextAttention,
-                  current.item["owner_dispositions"].array.contains(.string(disposition)) else { throw WatchIssue.changed }
+            try await recheck(client)
         }
     }
 
@@ -333,17 +328,20 @@ package enum MediaOriginal: OwnerInspectionTarget {
     }
 }
 
-struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
-    let disposition: String
-    let note: String
-    let winner: String?
-    var suggestion: String?
+package struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
+    package let disposition: String
+    package let note: String
+    package let winner: String?
+    package var suggestion: String?
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package init(disposition: String, note: String, winner: String?, suggestion: String? = nil) {
+        (self.disposition, self.note, self.winner, self.suggestion) = (disposition, note, winner, suggestion)
+    }
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.disposition == rhs.disposition && lhs.note == rhs.note && lhs.winner.opaqueID == rhs.winner.opaqueID && lhs.suggestion == rhs.suggestion
     }
 
-    func action(review: MediaReview, inspected: MediaInspection?, client: ChecklistClient) throws -> OwnerAction {
+    package func action(review: MediaReview, inspected: MediaInspection?, client: ChecklistClient) throws -> OwnerAction {
         try review.action(for: self, inspected: inspected, client: client)
     }
 
@@ -424,10 +422,10 @@ struct MediaContextConfirmation: Codable, Equatable, Sendable {
     }
 }
 
-enum MediaFeature: String {
+package enum MediaFeature: String {
     case publication, decision, context
 
-    func scope(for entry: InboxEntry) -> DraftScope {
+    package func scope(for entry: InboxEntry) -> DraftScope {
         let subject = self == .decision ? entry.id.id : entry.record["round_id"].string ?? ""
         return scope(project: entry.id.project, subject: subject)
     }

@@ -17,14 +17,14 @@ final class PageSwitchTests: XCTestCase {
         XCTAssertTrue(view.views(WKWebView.self).isEmpty)
         XCTAssertFalse(preference.shared)
         try await view.press("Shared")
-        try await view.wait("Shared selected") { preference.shared && view.shows("Shared, read only") }
+        try await view.wait("Shared selected") { preference.shared && view.shows("Shared, native decisions") }
         XCTAssertTrue(PagePreference(window: nil, defaults: defaults).shared)
         try await view.press("Native")
         try await view.wait("Native selected") { !preference.shared && view.shows("Native") }
         try await view.press("Shared")
         try await view.wait("Shared reopened") { preference.shared }
         preference.fallback(.terminated)
-        try await view.wait("Native after the process stops") { !preference.shared && !view.shows("Shared, read only") }
+        try await view.wait("Native after the process stops") { !preference.shared && !view.shows("Shared, native decisions") }
         XCTAssertFalse(PagePreference(window: nil, defaults: defaults).shared)
     }
 }

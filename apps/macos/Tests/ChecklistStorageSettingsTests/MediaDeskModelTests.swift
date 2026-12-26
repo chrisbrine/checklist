@@ -203,7 +203,7 @@ extension MediaDeskRun {
     /// Each view shows what the owner's steps lead to, and would sign exactly that.
     private mutating func compare(_ name: String, _ state: MediaCardState) {
         guard let owner = owners[name] else { return }
-        for view in [MediaDeskView.card, .needsYou] {
+        for view in MediaDeskView.allCases {
             let face = Self.face(view, state)
             if face != owner.face(view) { faults.append("\(name) shows \(face) in \(view) instead of \(owner.face(view))") }
             for disposition in Self.dispositions where Self.choice(disposition, view, state) != owner.choice(disposition, on: view) {
@@ -249,6 +249,9 @@ extension MediaDeskRun {
         if !isPageOpen { enter() }
         names.forEach { show("0" + $0) }
         follow()
+        await drain()
+        // A shared view needs an explicit acknowledgment before the journal can be empty.
+        for name in names { if let state = state(name), state.decision.isReceipt { acknowledge(name, state) } }
         await drain()
         for name in names { try check(name) }
         for name in names where faults.isEmpty { try await decideOnceMore(name) }

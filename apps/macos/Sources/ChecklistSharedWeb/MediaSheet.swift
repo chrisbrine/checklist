@@ -126,6 +126,7 @@ struct DesktopRoundForm: View {
     let option: MediaRoundSheet
     let round: String
     let item: String?
+    var result: WatchValue? = nil
     let done: () -> Void
     @State private var form: AnyView?
     @State private var issue: String?
@@ -135,6 +136,13 @@ struct DesktopRoundForm: View {
 
     var body: some View {
         VStack {
+            if option == .close {
+                if let count = result?["unsent"].string, count != "0" {
+                    Text("\(count) decisions are unsent. Send the result before closing to reach the linked tickets.").padding()
+                } else if result == nil {
+                    Text("A closed round cannot send its result. Check for unsent decisions before closing.").padding()
+                }
+            }
             if option == .link, item != nil {
                 Picker("Link ticket to", selection: $linkItem) {
                     Text("Round").tag(false)

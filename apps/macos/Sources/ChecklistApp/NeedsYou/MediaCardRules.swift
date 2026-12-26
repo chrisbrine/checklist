@@ -18,7 +18,7 @@ package enum MediaTakeLabel {
     }
 
     /// The rate that the item states. Without one, a clip keeps its own.
-    static func rate(_ metadata: WatchValue, _ schema: WatchValue) -> Double? {
+    package static func rate(_ metadata: WatchValue, _ schema: WatchValue) -> Double? {
         let layout = schema["layout"], field = layout["frame_rate_field_id"].string ?? "frame_rate"
         return [metadata[field], layout["frame_rate"]].compactMap { $0.display.flatMap(Double.init) }.first { (1...240).contains($0) }
     }
@@ -29,48 +29,21 @@ package enum MediaTakeLabel {
     }
 }
 
-/// A value on the card that a suggestion may fill in. What the suggestion filled in belongs to it and leaves with it.
-/// What the owner typed or picked belongs to the owner: it stays, and only it is saved.
-struct MediaAdvised: Equatable {
-    private(set) var own = ""
-    private(set) var isOwn = false
-    private var advice = ""
-    private var suggestion: String?
-
-    var value: String { isOwn ? own : advice }
-
-    /// What the owner entered in a view. Only in a view that shows the advice, the suggestion's own words are the suggestion's again.
-    mutating func write(_ text: String, isAdvised: Bool) {
-        isOwn = !isAdvised || advice.isEmpty || text != advice
-        own = isOwn ? text : ""
-    }
-
-    /// What this Mac kept for the owner is the owner's, also when an agent says the same.
-    mutating func restore(_ text: String) { (own, isOwn) = (text, true) }
-
-    /// Fills in the advice of a new suggestion, once, where the owner has nothing.
-    mutating func follow(_ suggestion: String?, _ advice: String?) {
-        guard suggestion != self.suggestion else { return }
-        (self.suggestion, self.advice) = (suggestion, advice ?? "")
-        if own.isBlank { (own, isOwn) = ("", false) }
-    }
-}
-
 /// The newest current agent suggestion that the card can keep. It is advice and never a decision (CL-428).
-struct MediaSuggestion: Equatable {
+package struct MediaSuggestion: Equatable {
     static let choices = ["accepted", "changes_requested", "needs_look"]
 
-    let id: String
-    let disposition: String
-    let note: String
+    package let id: String
+    package let disposition: String
+    package let note: String
     /// The candidate that an approval of this suggestion signs.
-    let winner: String?
+    package let winner: String?
     private let author: String?
     private let fromCheck: Bool
 
-    init?(_ item: WatchValue) {
+    package init?(_ item: WatchValue, selecting selected: String? = nil) {
         guard ["", "pending", "stale"].contains(item["disposition"].string ?? ""),
-              let row = item["agent_suggestions"].array.first(where: { Self.choices.contains($0["disposition"].string ?? "") }),
+              let row = item["agent_suggestions"].array.first(where: { (selected == nil || $0["id"].string == selected) && (selected == nil ? Self.choices : Self.choices + ["excluded"]).contains($0["disposition"].string ?? "") }),
               let id = row["id"].string, !id.isEmpty, let disposition = row["disposition"].string else { return nil }
         self.id = id
         self.disposition = disposition
@@ -82,25 +55,30 @@ struct MediaSuggestion: Equatable {
         fromCheck = row["source"].string == "check"
     }
 
-    var isFlag: Bool { disposition != "accepted" }
+    package var isFlag: Bool { ["changes_requested", "needs_look"].contains(disposition) }
 
-    var reason: String {
+    package var reason: String {
         let who = author ?? "the agent that prepared this round"
+        if disposition == "excluded" { return "Exclude suggested by \(who)." }
         if isFlag { return "Flagged\(fromCheck ? " from checks" : "") by \(who). Keep it or change it." }
         return "Accept suggested by \(who). Keep it or change it."
     }
 
-    func clear(from review: MediaReview, using client: ChecklistClient) async throws {
-        let action = try OwnerAction("media_suggestion_dismiss", project: review.entry.id.project, subject: id, fields: [
+    package func dismissal(_ review: MediaReview, _ client: ChecklistClient) throws -> OwnerAction {
+        guard isFlag, Self(review.item, selecting: id) == self else { throw WatchIssue.changed }
+        return try OwnerAction("media_suggestion_dismiss", project: review.entry.id.project, subject: id, fields: [
             "round_id": .string(review.roundID), "suggestion_id": .string(id),
-        ]) {}
-        if case .pending(let command) = try await action.send(using: client, scope: client.currentScope()) {
+        ]) { try await review.recheck(client) }
+    }
+
+    func clear(from review: MediaReview, using client: ChecklistClient) async throws {
+        if case .pending(let command) = try await dismissal(review, client).send(using: client, scope: client.currentScope()) {
             throw ClientError.outcomeUnknown(command)
         }
     }
 
     /// The owner changed neither the choice nor the note, and picked no other candidate.
-    func keeps(_ disposition: String, note: String, winner: String?) -> Bool {
+    package func keeps(_ disposition: String, note: String, winner: String?) -> Bool {
         guard disposition == self.disposition, Self.trimmed(note) == self.note else { return false }
         return disposition != "accepted" || winner == nil || winner.opaqueID == self.winner.opaqueID
     }
@@ -109,22 +87,30 @@ struct MediaSuggestion: Equatable {
 }
 
 extension MediaReview {
-    var suggestion: MediaSuggestion? { MediaSuggestion(item) }
-    var metadata: WatchValue { target["metadata"] }
+    package var suggestion: MediaSuggestion? { MediaSuggestion(item) }
+    package var metadata: WatchValue { target["metadata"] }
 
     /// The owner's own decision, or exactly the suggestion that the owner keeps, with the same checks and fences.
     func action(for choice: MediaDecisionConfirmation, inspected: MediaInspection?, client: ChecklistClient) throws -> OwnerAction {
         let own = try decision(choice.disposition, note: choice.note, winner: choice.winner, inspected: inspected, client: client)
         guard let kept = choice.suggestion else { return own }
-        guard let suggestion, suggestion.id == kept, suggestion.keeps(choice.disposition, note: choice.note, winner: choice.winner)
+        guard let suggestion = MediaSuggestion(item, selecting: kept), suggestion.keeps(choice.disposition, note: choice.note, winner: choice.winner)
         else { throw WatchIssue.changed }
         var fields = fence.fields
         fields["suggestion_id"] = .string(suggestion.id)
         return try OwnerAction("media_adopt_suggestion", project: entry.id.project, subject: entry.id.id, fields: fields) {
-            let current = try await Self.read(client, entry: entry, checkListedTarget: false)
-            guard current.fence == fence, current.inspection == inspected, !current.hasContextAttention, current.suggestion == suggestion,
-                  current.dispositions.contains(choice.disposition) else { throw WatchIssue.changed }
+            try await recheck(client)
         }
+    }
+
+    package func recheck(_ client: ChecklistClient) async throws {
+        let current = try await Self.read(client, entry: entry, checkListedTarget: false)
+        guard matches(current), !current.hasContextAttention else { throw WatchIssue.changed }
+    }
+
+    package func matches(_ current: Self) -> Bool {
+        entry.id == current.entry.id && state == current.state && fence == current.fence &&
+            inspection == current.inspection && item == current.item && round["type_revision"] == current.round["type_revision"]
     }
 }
 
@@ -195,8 +181,8 @@ struct MediaPieces {
 
 private func words(_ slot: String) -> String { slot.prefix(1).uppercased() + slot.dropFirst().replacingOccurrences(of: "_", with: " ") }
 
-private extension MediaOriginal {
-    var reference: OpaqueID {
+extension MediaOriginal {
+    package var reference: OpaqueID {
         switch self {
         case .attachment(let id, _), .unversionedAttachment(let id, _, _), .managed(let id, _, _, _, _, _): id
         case .inline: "".opaqueID

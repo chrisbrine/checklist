@@ -22,9 +22,9 @@ import Foundation
     func clear(_ flag: MediaSuggestion, _ review: MediaReview) async throws
 }
 
-struct MediaSentDecision: Equatable {
-    let id: String
-    let choice: MediaDecisionConfirmation?
+package struct MediaSentDecision: Equatable {
+    package let id: String
+    package let choice: MediaDecisionConfirmation?
 }
 
 /// The port of the app: this Mac's journal and the server.

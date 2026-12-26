@@ -1,5 +1,4 @@
-/// Version 1 consumed by the shared media controls. Only advertise capabilities
-/// offered by this read-only view. Strip and decisions stay unavailable.
+/// Version 1 consumed by the shared media controls. Strip means selection reports only.
 enum PortablePort {
     static let source = """
         async function frames(target) {
@@ -33,6 +32,7 @@ enum PortablePort {
           round_sheet: ["sheet", "round_id", "item_id"],
           closer_look: ["round_id", "item_id", "target_id", "reference_id"],
           frames: ["round_id", "item_id", "target_id", "reference_id", "version", "sha256"],
+          deselect: [],
           selection: ["round_id", "item_id", "target_id", "revision"]
         };
         const portRequest = async (kind, args) => {
@@ -50,12 +50,13 @@ enum PortablePort {
             case "native_page": return !ids.round && !ids.item ? request("native") : request("navigate", ids);
             case "round_sheet": return request("sheet", {...ids, sheet: args.sheet});
             case "closer_look": return request("inspect", {...ids, target: args.target_id, reference: args.reference_id ?? ""});
+            case "deselect": return request("deselect");
             case "selection": return request("proposal", {...ids, target: args.target_id, revision: args.revision});
             case "frames": return frames(args);
           }
         };
         Object.defineProperty(window, "__checklistHost", {value: Object.freeze({
-          version: 1, modifier: "⌘", capabilities: Object.freeze(["native_page", "chrome", "frames", "round_sheets", "closer_look"]),
+          version: 1, modifier: "⌘", capabilities: Object.freeze(["native_page", "chrome", "frames", "round_sheets", "closer_look", "strip"]),
           request: portRequest
         })});
         """

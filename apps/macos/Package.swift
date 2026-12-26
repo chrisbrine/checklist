@@ -154,7 +154,7 @@ let package = Package(
         .testTarget(
             name: "ChecklistStorageSettingsTests",
             dependencies: ["ChecklistPreferences", "ChecklistOwner", "ChecklistTransport", "ChecklistStyle", "ChecklistMedia",
-                           "ChecklistTestViews"]
+                           "ChecklistTestViews", "ChecklistSharedWeb"]
         ),
     ]
 )

@@ -1,4 +1,20 @@
-import Foundation
+import WebKit
+
+/// WebKit may not open a separate surface over the host buttons.
+final class MediaBrowser: WKWebView {
+    static let isolation = """
+        for (const name of ["dragstart", "contextmenu"]) {
+          window.addEventListener(name, event => event.preventDefault(), true);
+        }
+        window.addEventListener("pointerover", event => {
+          for (const node of event.composedPath()) node.removeAttribute?.("title");
+        }, true);
+        """
+
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) { menu.cancelTracking() }
+    override func addToolTip(_ rect: NSRect, owner: Any, userData data: UnsafeMutableRawPointer?) -> NSView.ToolTipTag { 0 }
+}
 
 /// The reviewed host.js module exports useHost. Install the portable adapter before
 /// releasing main.js. Only this outer binding knows about the WebKit message port.

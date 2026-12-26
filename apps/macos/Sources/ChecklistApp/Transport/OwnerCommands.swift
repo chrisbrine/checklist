@@ -1,5 +1,4 @@
 import Foundation
-
 private extension HTTPReply {
     var ownerProofRefusal: ClientError? {
         guard response.statusCode == 403, response.mimeType == "application/json", noStore, (try? CanonicalJSON.validate(body)) != nil,
@@ -11,8 +10,8 @@ private extension HTTPReply {
         return .ownerProofRefused(reason.flatMap { $0.isEmpty ? nil : $0 })
     }
 }
-
 extension ChecklistClient {
+    @TaskLocal package static var checkPresentation: (@Sendable (InstallationScope) throws -> Void)?
     public func pendingCommandIDs(awaitingReceiptOnly: Bool = false) throws -> [String] {
         guard let scope = binding?.scope else { return [] }
         return try journal(scope).commands.filter { $0.settled != true && (!awaitingReceiptOnly || !$0.hasTerminalReceipt) }.map(\.admission.command_id)
@@ -45,7 +44,6 @@ extension ChecklistClient {
     public func retireFeature(_ target: DraftScope, commandID: String, removeDraft: Bool = false) throws {
         try retireFeature(target, commandID: commandID, removeDraft: removeDraft) { $0.hasTerminalReceipt }
     }
-
     private func retireFeature(_ target: DraftScope, commandID: String, removeDraft: Bool, when canRetire: (Journal.Command) throws -> Bool) throws {
         try checkJournalTarget(target)
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
@@ -87,6 +85,7 @@ extension ChecklistClient {
         }
         try await verifyTarget(); try await verifyCurrentAuthority()
         guard live, binding?.scope == scope else { throw ClientError.stale }
+        try Self.checkPresentation?(scope)
         try checkConflict(intent, feature: feature, in: journal(scope))
         let reply = try await post(["v1", "command-admissions"], token: token())
         noteRefusal(reply.response.statusCode, project: nil); try reply.validate()
@@ -247,6 +246,7 @@ extension ChecklistClient {
         let signer = try await authorizeOwnerSigning()
         try checkStamp(stamp); try await verifyTarget(); try checkStamp(stamp)
         guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+        try Self.checkPresentation?(scope)
         let accessToken = try token(), signature = try encodedSignature(for: proof.data, using: signer)
         var request = try http.request("POST", intent.route ?? ["v1", "commands", intent.method], token: accessToken)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")

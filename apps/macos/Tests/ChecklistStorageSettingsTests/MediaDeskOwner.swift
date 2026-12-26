@@ -1,8 +1,8 @@
 @testable import ChecklistOwner
 
-/// The three places where the owner reads and decides one item.
+/// The places where the owner reads and decides one item.
 enum MediaDeskView: String, CaseIterable {
-    case card, closerLook, needsYou
+    case card, shared, group, closerLook, needsYou
 }
 
 /// What a view of an item shows of the owner's note and pick.
@@ -55,14 +55,14 @@ struct MediaDeskOwner {
     }
 
     func face(_ view: MediaDeskView) -> MediaDeskFace {
-        guard view == .card else { return .init(note: note ?? "", pick: pick ?? "") }
+        guard view == .card || view == .shared else { return .init(note: note ?? "", pick: pick ?? "") }
         return .init(note: note ?? (isAnother || !advises.note ? "" : suggestion?.note ?? ""), pick: pick ?? (advises.pick ? suggested : ""))
     }
 
     /// A press signs what the view shows. It adopts the suggestion only on the card, and only when nothing else stands there.
     func choice(_ disposition: String, on view: MediaDeskView) -> MediaDecisionConfirmation {
         let face = face(view), winner = face.pick.isEmpty ? nil : face.pick
-        let keeps = view == .card && disposition == suggestion?.disposition && face.note.trimmed == suggestion?.note &&
+        let keeps = (view == .card || (view == .shared && note == nil && pick == nil)) && disposition == suggestion?.disposition && face.note.trimmed == suggestion?.note &&
             (disposition != "accepted" || winner == nil || winner == suggested)
         return .init(disposition: disposition, note: face.note, winner: winner, suggestion: keeps ? suggestion?.id : nil)
     }

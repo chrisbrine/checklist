@@ -95,8 +95,14 @@ export class Rounds extends RoundReads {
   /** Tells the app which item its own strip can show. It is a proposal: the app reads and checks the item itself. */
   propose() {
     const row = this.current;
-    if (!row || !desktop().can("strip")) return;
-    const key = scopedKey(row.id, `${row.target_id}:${row.revision}`);
+    if (!desktop().can("strip")) return;
+    if (!row) {
+      if (this.proposed) desktop().request("deselect", {project_id: this.proposedProject}).catch(() => {});
+      this.proposed = null;
+      return;
+    }
+    this.proposedProject = row.project_id;
+    const key = scopedKey(row.id, `${row.target_id}:${row.revision}:${this.header?.summary.revision}`);
     if (key === this.proposed) return;
     this.proposed = key;
     desktop().request("selection", {project_id: row.project_id, round_id: row.round_id, item_id: row.id, target_id: row.target_id, revision: row.revision}).catch(() => {});

@@ -30,6 +30,10 @@ use reader::{LOGIN, ORIGIN, Reader};
 use reqwest::{Method, RequestBuilder, StatusCode, header};
 use serde_json::{Value, json};
 
+#[path = "browser_owner/ceiling.rs"]
+mod ceiling;
+use ceiling::*;
+
 const ANSWER: BrowserAction = BrowserAction::HumanRequestAnswer;
 const SNOOZE: BrowserAction = BrowserAction::HumanRequestSnooze;
 const CANCEL: BrowserAction = BrowserAction::HumanRequestCancel;
@@ -129,9 +133,7 @@ async fn private_tls_writes_record_owner_proofs_and_return_scoped_receipts() {
     let reader = writer(&f).await;
     let (http, _server) = Http::with_options(&f, None, true).await;
     let browser = Browser(&http, &reader);
-    browser
-        .actions(&BrowserAction::ALL.map(BrowserAction::method))
-        .await;
+    browser.actions(&BROWSER_WRITES).await;
     check_signed_scope(&f, &browser).await;
 
     for (action, request, state) in [
@@ -145,7 +147,9 @@ async fn private_tls_writes_record_owner_proofs_and_return_scoped_receipts() {
     }
     check_messages(&browser, &agent).await;
     check_records(&f, &reader).await;
+    let before = counts(&f).await;
     check_forbidden_routes(&browser).await;
+    assert_eq!(counts(&f).await, before);
 }
 
 async fn check_signed_scope(f: &Fixture, browser: &Browser<'_>) {
@@ -288,6 +292,7 @@ async fn check_records(f: &Fixture, reader: &Reader) {
 }
 
 async fn check_forbidden_routes(browser: &Browser<'_>) {
+    check_media_ingress(browser).await;
     for path in [
         "/v1/commands/task_create",
         "/v1/commands/backup_create",

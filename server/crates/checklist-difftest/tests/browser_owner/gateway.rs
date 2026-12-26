@@ -18,12 +18,30 @@ const GATEWAY: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 78);
 const EDGE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 79);
 const EDGE_KEY: &str = "synthetic-loopback-fixture-edge-token";
 
+async fn check_media(gateway: &Gateway, csrf: &str, f: &Fixture) {
+    let before = counts(f).await;
+    for method in media_methods() {
+        for desktop in ["macos", "windows"] {
+            let path = format!("/v1/commands/{method}");
+            let request = gateway
+                .request(Method::POST, &path)
+                .header(header::ORIGIN, ORIGIN)
+                .header("x-checklist-web-csrf", csrf)
+                .header("x-checklist-desktop", desktop);
+            let input = json!({"project_id":PROJECT,"args":{}});
+            refused(json_post(request, input), StatusCode::FORBIDDEN, None).await;
+        }
+    }
+    assert_eq!(counts(f).await, before);
+}
+
 #[tokio::test]
 async fn real_gateway_through_private_tls_executes_the_four_actions() {
     let (f, agent) = seed_write_fixture().await;
     let (api, _tls) = Http::with_options(&f, None, true).await;
     let (gateway, _process) = Gateway::start(&f, &api).await;
     let csrf = gateway.establish().await;
+    check_media(&gateway, &csrf, &f).await;
     let plain = request_args("answer");
     for invalid in [None, Some("wrong-csrf")] {
         refused(

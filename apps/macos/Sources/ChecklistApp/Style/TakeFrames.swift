@@ -3,16 +3,16 @@ import ImageIO
 import VideoToolbox
 
 /// One picture of a take. `seconds` is how long it stays.
-struct TakeFrame: @unchecked Sendable {
-    let image: CGImage
-    let number: Int
-    let seconds: Double
-    var isLast = false
+package struct TakeFrame: @unchecked Sendable {
+    package let image: CGImage
+    package let number: Int
+    package let seconds: Double
+    package var isLast = false
 }
 
 /// Reads the pictures of a verified original in order and starts again at its end, away from the main thread.
 /// A short clip is decoded once and stays in memory. A longer one is decoded again in each loop, a few pictures ahead.
-actor TakeReel {
+package actor TakeReel {
     private struct Picture {
         let image: CGImage
         let time: Double
@@ -27,7 +27,7 @@ actor TakeReel {
     private static let imageEdge = 2_048
 
     nonisolated let size: CGSize
-    nonisolated let isStill: Bool
+    package nonisolated let isStill: Bool
     private let source: Source
     private var reader: AVAssetReader?
     private var output: AVAssetReaderOutput?
@@ -37,7 +37,7 @@ actor TakeReel {
     private var held: [TakeFrame] = []
     // Decoding blocks its thread, so it does not run on the shared ones.
     private nonisolated let queue = DispatchSerialQueue(label: "org.checklist.take")
-    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+    package nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     private init(_ source: Source, size: CGSize, isStill: Bool) {
         self.source = source
@@ -45,7 +45,7 @@ actor TakeReel {
         self.isStill = isStill
     }
 
-    static func open(_ url: URL, limit: MediaPlaybackBudget.Limit = MediaPlaybackBudget.group) async throws -> TakeReel {
+    package static func open(_ url: URL, limit: MediaPlaybackBudget.Limit = MediaPlaybackBudget.group) async throws -> TakeReel {
         switch TakeKind(name: url.lastPathComponent) {
         case .movie: try await movie(url, limit: limit)
         case .image: try images(url, limit: limit)
@@ -74,7 +74,7 @@ actor TakeReel {
     }
 
     /// The next pictures, without an end. `again` starts with the first one.
-    func next(_ count: Int, again: Bool = false) throws -> [TakeFrame] {
+    package func next(_ count: Int, again: Bool = false) throws -> [TakeFrame] {
         if again { (reader, pending, number, loop) = (nil, nil, 0, []) }
         return try (0..<count).map { _ in try next() }
     }

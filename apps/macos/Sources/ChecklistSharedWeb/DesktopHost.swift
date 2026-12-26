@@ -16,6 +16,9 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     let scheme: WebBundleSchemeHandler
     let stream: DesktopStream
     let project: DesktopProject
+    weak var strip: StripSession?
+    var proposal: (StripSelection) -> Void = { _ in }
+    private var latest = 0
     var selection: String
     var onFailure: (DesktopFailure) -> Void = { _ in }
     var sheet: (MediaSheet) -> Void = { _ in }
@@ -57,13 +60,16 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.preferences.isElementFullscreenEnabled = false
         config.mediaTypesRequiringUserActionForPlayback = [.audio]
         config.setURLSchemeHandler(scheme, forURLScheme: WebBundle.scheme)
         config.userContentController = content
         content.addScriptMessageHandler(self, contentWorld: .page, name: "desktop")
+        content.addUserScript(.init(source: MediaBrowser.isolation, injectionTime: .atDocumentStart,
+                                    forMainFrameOnly: true, in: .defaultClient))
         content.addUserScript(.init(source: DesktopAdapter.source(view: view),
                                     injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        let page = WKWebView(frame: .zero, configuration: config)
+        let page = MediaBrowser(frame: .zero, configuration: config)
         self.page = page
         scheme.page = page
         page.navigationDelegate = self
@@ -114,11 +120,15 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
-        guard authorized(message), let request = try? DesktopRequest(message.body, view: view.uuidString, after: lastNumber),
+        guard controller === page?.configuration.userContentController, authorized(message), let request = try? DesktopRequest(message.body, view: view.uuidString, after: lastNumber),
               pending.count < 32 else {
             replyHandler(nil, "Request refused")
             if !ready { fail(.handshake) }
             return
+        }
+        if request.operation == .proposal || request.operation == .deselect {
+            latest = request.number
+            strip?.willSelect(request.fields)
         }
         enqueue(request, reply: replyHandler)
     }
@@ -139,6 +149,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
                 trace(result)
                 replyHandler(result, nil)
             } catch {
+                if latest == request.number { strip?.clear() }
                 replyHandler(nil, "Request refused")
                 if !ready { fail(.handshake) }
             }
@@ -159,6 +170,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         switch request.operation {
         case .read: return try await read(fields)
         case .native: showNative()
+        case .deselect: if latest == request.number { strip?.clear() }
         case .subscribe:
             try stream.subscribe(after: fields["after"] ?? "")
             startClock()
@@ -181,8 +193,8 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         default:
             let (round, item) = try media.selection(fields)
             if request.operation == .proposal {
-                guard let item, let row = media.item(item.opaqueID), row.revision == fields["revision"],
-                      row.target == fields["target"].opaqueID else { throw WatchIssue.denied }
+                guard latest == request.number else { throw WatchIssue.denied }
+                proposal(try StripSelection(fields, media: media, project: project.id))
             }
             selection = item ?? ""
             select(selection, round)
@@ -230,6 +242,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
 
     private func push(_ event: Wire) {
         guard !closed, let page else { return }
+        if event["type"] as? String != "heartbeat" { strip?.change() }
         var frame = event
         frame["view"] = view.uuidString
         trace(frame)
@@ -248,6 +261,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     func close() {
         guard !closed else { return }
         closed = true
+        strip?.clear()
         watchdog?.cancel()
         clock?.cancel()
         pending.values.forEach { $0.cancel() }

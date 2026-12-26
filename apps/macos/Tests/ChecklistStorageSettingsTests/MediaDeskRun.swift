@@ -1,7 +1,7 @@
 @testable import ChecklistOwner
 @testable import ChecklistTransport
 
-/// One random run: two windows with three cards each, Closer look, and Needs You with or without the page.
+/// Two native windows, the shared page, Closer look, group decisions and Needs You.
 /// Every second run is a sharp one: after each answer it waits until nothing moves, and then compares every view with what the owner did.
 /// In the other runs the answers overlap in any way, and only the end is compared.
 @MainActor struct MediaDeskRun {
@@ -58,19 +58,19 @@
     mutating func enter() {
         (_, isPageOpen) = (useDesk(), true)
         follow()
-        for window in 0..<2 { for name in names { show("\(window)\(name)") } }
+        for window in 0..<3 { for name in names { show("\(window)\(name)") } }
     }
 
     mutating func show(_ card: String) {
         let name = String(card.suffix(1))
         guard isPageOpen, let desk, cards.insert(card).inserted, let state = state(name) else { return }
         if alone == name { alone = nil }
-        desk.open(state, isCard: true)
+        desk.open(state, isCard: true, strip: card.hasPrefix("2"))
     }
 
     private mutating func hide(_ card: String) {
         guard let desk, cards.remove(card) != nil, let state = state(String(card.suffix(1))) else { return }
-        desk.close(state, isCard: true)
+        desk.close(state, isCard: true, strip: card.hasPrefix("2"))
     }
 
     /// The owner closes the page, and often goes to Needs You.
@@ -135,7 +135,12 @@
     func state(_ name: String) -> MediaCardState? { (try? MediaDeskWorld.entry(name)).flatMap { (desk ?? last)?.state($0) } }
 
     private func views(of name: String) -> [MediaDeskView] {
-        (cards.contains { $0.hasSuffix(name) } ? [.card] : []) + (closerLook == name ? [.closerLook] : []) + (needsYou == name ? [.needsYou] : [])
+        var list: [MediaDeskView] = []
+        if cards.contains("0" + name) || cards.contains("1" + name) { list += [.card, .group] }
+        if cards.contains("2" + name) { list.append(.shared) }
+        if closerLook == name { list.append(.closerLook) }
+        if needsYou == name { list.append(.needsYou) }
+        return list
     }
 
     // MARK: Events
@@ -143,7 +148,7 @@
     mutating func step() async throws {
         // Needs You without the page is a visit of its own, so it lasts longer and most steps are on its item.
         let visited = isPageOpen ? nil : needsYou, isElsewhere = visited == nil || Int.random(in: 0..<3, using: &dice) == 0
-        let name = isElsewhere ? names.randomElement(using: &dice) ?? "a" : visited ?? "a", event = Int.random(in: 0..<34, using: &dice)
+        let name = isElsewhere ? names.randomElement(using: &dice) ?? "a" : visited ?? "a", event = Int.random(in: 0..<37, using: &dice)
         count += 1
         log.append("\(count): event \(event) on \(name)")
         remember()
@@ -167,7 +172,10 @@
         case 11..<17: press(name)
         case 17..<23: changeWorld(event - 17, name)
         case 23..<29: changeViews(event - 23, name)
-        case 30...: pressAnotherButton(event - 30, name)
+        case 34...: // Reload, a page crash, or a new selection beside a still-open native card.
+            hide("2" + name)
+            if event != 35 { show("2" + name) }
+        case 30...33: pressAnotherButton(event - 30, name)
         default: break
         }
     }
@@ -203,7 +211,7 @@
         }
     }
 
-    private func acknowledge(_ name: String, _ state: MediaCardState) {
+    func acknowledge(_ name: String, _ state: MediaCardState) {
         world.acknowledging.insert(name)
         Task { [world, desk] in
             await desk?.settle(state)
@@ -230,26 +238,31 @@
     }
 
     private mutating func pick(_ candidate: String, on view: MediaDeskView, _ state: MediaCardState) {
-        if view == .card { desk?.choose(candidate, in: state) } else { desk?.chooseOwn(candidate, in: state) }
+        if view == .card { desk?.choose(candidate, in: state) } else { desk?.chooseOwn(candidate, in: state, replacingAdvice: view == .shared) }
         owners[state.entry.id.id]?.picks(candidate, on: view)
     }
 
     private mutating func write(_ text: String, on view: MediaDeskView, _ state: MediaCardState) {
-        if view == .card { desk?.type(text, in: state) } else { desk?.typeOwn(text, in: state) }
+        if view == .card { desk?.type(text, in: state) } else { desk?.typeOwn(text, in: state, replacingAdvice: view == .shared) }
         owners[state.entry.id.id]?.writes(text, on: view)
     }
 
     /// Whether the view has boxes and buttons for a decision now.
-    private func offers(_ view: MediaDeskView, _ state: MediaCardState) -> Bool { view == .card ? !state.decision.isUnknown : state.decision == .none }
+    private func offers(_ view: MediaDeskView, _ state: MediaCardState) -> Bool { (view == .card || view == .shared) ? !state.decision.isUnknown : state.decision == .none }
 
     // MARK: What a view shows and signs
 
     static func face(_ view: MediaDeskView, _ state: MediaCardState) -> MediaDeskFace {
-        view == .card ? .init(note: state.text, pick: state.pick.value) : .init(note: state.note.own, pick: state.pick.own)
+        (view == .card || view == .shared) ? .init(note: state.text, pick: state.pick.value) : .init(note: state.note.own, pick: state.pick.own)
     }
 
     static func choice(_ disposition: String, _ view: MediaDeskView, _ state: MediaCardState) -> MediaDecisionConfirmation {
-        view == .card ? state.choice(disposition) :
+        if view == .shared {
+            var choice = state.choice(disposition)
+            if state.note.isOwn || state.pick.isOwn { choice.suggestion = nil }
+            return choice
+        }
+        return view == .card ? state.choice(disposition) :
             .init(disposition: disposition, note: state.note.own, winner: state.pick.own.isEmpty ? nil : state.pick.own)
     }
 

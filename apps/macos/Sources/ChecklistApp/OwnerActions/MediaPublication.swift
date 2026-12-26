@@ -159,7 +159,7 @@ public struct MediaPublication: Codable, Equatable, Sendable {
         return staged
     }
 
-    func verifySelection(review: MediaReview, inspected: MediaInspection?) throws {
+    package func verifySelection(review: MediaReview, inspected: MediaInspection?) throws {
         guard !review.hasUnversionedOriginal else { throw MediaInspectionIssue.heldVersionMissing }
         guard inspected == review.inspection, inspected != nil, review.state == "draft",
               !review.hasContextAttention, !review.needsProjectContext,
@@ -170,7 +170,7 @@ public struct MediaPublication: Codable, Equatable, Sendable {
               selected.basis == review.basis else { throw WatchIssue.changed }
     }
 
-    func action(review: MediaReview, client: ChecklistClient, inspected: MediaInspection?) throws -> OwnerAction {
+    package func action(review: MediaReview, client: ChecklistClient, inspected: MediaInspection?) throws -> OwnerAction {
         try verifySelection(review: review, inspected: inspected)
         let project = try review.entry.requiredProject()
         var fields: [String: WatchValue] = [
@@ -194,7 +194,7 @@ public struct MediaPublication: Codable, Equatable, Sendable {
         }
     }
 
-    func published(
+    package func published(
         from result: OwnerResult, client: ChecklistClient, entry: InboxEntry
     ) async throws -> MediaReview? {
         guard case .committed = result else { return nil }
@@ -203,7 +203,7 @@ public struct MediaPublication: Codable, Equatable, Sendable {
     }
 }
 
-struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
+package struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
     struct Target: Codable, Equatable, Sendable {
         let item: String
         let id: String
@@ -218,18 +218,18 @@ struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
     let selected: Target
     let stagedSelection: String?
     var item: String { selected.item }
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.summary == rhs.summary && lhs.selected == rhs.selected && lhs.stagedSelection.opaqueID == rhs.stagedSelection.opaqueID
     }
 
-    init(item: String, plan: MediaPublication) throws {
+    package init(item: String, plan: MediaPublication) throws {
         guard let selected = plan.items.first(where: { $0.id.opaqueID == item.opaqueID }) else { throw WatchIssue.changed }
         self.selected = Target(item: item, id: selected.target, basis: selected.basis)
         summary = try plan.summary()
         stagedSelection = plan.stagedSelection
     }
 
-    init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         // Earlier journals kept the full preview. Keep their saved admission usable.
         struct PreviousConfirmation: Decodable { let item: String; let plan: MediaPublication }
         if let previous = try? PreviousConfirmation(from: decoder) {
@@ -247,14 +247,14 @@ struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
         self.stagedSelection = stagedSelection
     }
 
-    func retryPlan(from current: MediaPublication) throws -> MediaPublication {
+    package func retryPlan(from current: MediaPublication) throws -> MediaPublication {
         guard try current.summary() == summary else { throw WatchIssue.changed }
         var plan = current
         plan.stagedSelection = stagedSelection
         return plan
     }
 
-    func published(
+    package func published(
         from result: OwnerResult, client: ChecklistClient, entry: InboxEntry
     ) async throws -> MediaReview? {
         guard case .committed(_, let data) = result else { return nil }

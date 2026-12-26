@@ -42,8 +42,8 @@ package struct PageSwitch: View {
         .pickerStyle(.segmented)
         .fixedSize()
         .accessibilityLabel("Media review page")
-        .accessibilityValue(preference.shared ? "Shared, read only" : "Native")
-        .help("Use Shared to view takes. Switch to Native to make decisions.")
+        .accessibilityValue(preference.shared ? "Shared, native decisions" : "Native")
+        .help("Use the Mac controls below the shared page to decide.")
     }
 }
 
@@ -74,6 +74,7 @@ package struct MediaPage: View {
     @State private var selection: MediaReviewLink?
     @State private var nativeTake: String?
     @State private var roundType: String?
+    @State private var strip = StripSession()
     @State private var commands = PageCommands()
     @State private var sheet: MediaSheet?
     @FocusState private var findFocus: Bool
@@ -146,10 +147,11 @@ package struct MediaPage: View {
         VStack {
             if commands.finding { findBar }
             EmbeddedMedia(project: .init(id: row.id.project, name: row.title), client: client,
-                          events: events, commands: commands, selection: nativeTake ?? (selection ?? link)?.take ?? "",
+                          events: events, commands: commands, strip: strip, selection: nativeTake ?? (selection ?? link)?.take ?? "",
                           select: { selection = MediaReviewLink(take: $0, round: $1) },
                           present: { if sheet == nil { sheet = $0 } },
                           native: { preference.shared = false }, failed: { preference.fallback($0) })
+            DecisionStrip(session: strip).fixedSize(horizontal: false, vertical: true)
         }
         .focusedSceneValue(\.sharedPage, commands)
         .sheet(item: $sheet) { choice in
@@ -162,7 +164,7 @@ package struct MediaPage: View {
                 }.padding().frame(width: 640, height: 500)
             case .newRound: newRound(project: row.id.project)
             case .round(let action, let round, let item):
-                DesktopRoundForm(workspace: native, option: action, round: round, item: item) {
+                DesktopRoundForm(workspace: native, option: action, round: round, item: item, result: strip.card?.selection.result) {
                     sheet = nil
                     watcher.refresh()
                     commands.refresh()
@@ -178,6 +180,7 @@ private struct EmbeddedMedia: NSViewRepresentable {
     let client: ChecklistClient
     let events: DesktopEvents
     let commands: PageCommands
+    let strip: StripSession
     let selection: String
     let select: (String, String?) -> Void
     let present: (MediaSheet) -> Void
@@ -196,7 +199,13 @@ private struct EmbeddedMedia: NSViewRepresentable {
         host.onFailure = { reason in Task { @MainActor in failed(reason) } }
         host.showNative = native
         host.select = select
-        host.sheet = present
+        host.sheet = { [weak strip] choice in
+            if case .inspect(let originals) = choice, strip?.inspect(originals) == true { return }
+            present(choice)
+        }
+        strip.present = present
+        host.strip = strip
+        host.proposal = { [weak strip] in strip?.propose($0, client: client) }
         host.connect(events, client: client)
         return host
     }
@@ -205,6 +214,7 @@ private struct EmbeddedMedia: NSViewRepresentable {
         let digest = Bundle.main.object(forInfoDictionaryKey: "ChecklistWebManifestSHA256") as? String ?? ""
         guard let page = context.coordinator.start(pin: digest) else { return NSView() }
         commands.page = page
+        strip.page = page
         return page
     }
 

@@ -2,7 +2,7 @@ import ChecklistTransport
 import Foundation
 
 enum DesktopOperation: String {
-    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, sheet, select, inspect, navigate, proposal
+    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, sheet, select, inspect, navigate, proposal, deselect
 }
 
 /// Wire values use decimal strings, so 64-bit identifiers, offsets and sequence numbers

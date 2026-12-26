@@ -51,6 +51,7 @@ struct DisplayedMedia: Sendable {
         }
     }
 
+    private(set) var result: WatchValue = .null
     private(set) var header: WatchValue = .null
     // Cards, the character picker and Directions can read different lists
     // concurrently. Share one current file identity for any overlapping rows.
@@ -79,6 +80,7 @@ struct DisplayedMedia: Sendable {
             guard summary["id"].string.opaqueID == path[2].opaqueID,
                   summary["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
             install(summary)
+            result = detail["result"]
         case .counts, .item:
             guard current(path[2]) else { return }
             try recordDetail(detail, path: path, project: project)

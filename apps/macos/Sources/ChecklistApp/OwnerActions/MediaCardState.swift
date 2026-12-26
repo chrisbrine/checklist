@@ -3,7 +3,7 @@ import ChecklistTransport
 import Observation
 
 /// What became of the owner's last decision on an item. While it is being sent, `MediaCardState.isSending` is true.
-enum MediaDecisionState: Equatable {
+package enum MediaDecisionState: Equatable {
     case none
     /// The reply is lost or not final. Nothing else can be sent until it arrives.
     case unknown(MediaSentDecision)
@@ -12,7 +12,7 @@ enum MediaDecisionState: Equatable {
     /// Recorded and settled. The view that sent it can still show the result.
     case settled(OwnerResult)
 
-    var result: OwnerResult? {
+    package var result: OwnerResult? {
         switch self {
         case .none: nil
         case .unknown(let sent): .pending(sent.id)
@@ -20,37 +20,39 @@ enum MediaDecisionState: Equatable {
         }
     }
 
-    var isUnknown: Bool { if case .unknown = self { true } else { false } }
-    var isReceipt: Bool { if case .receipt = self { true } else { false } }
+    package var isUnknown: Bool { if case .unknown = self { true } else { false } }
+    package var isReceipt: Bool { if case .receipt = self { true } else { false } }
 }
 
 /// One item of a round, as every view of it shows it. The desk of the round changes it, and the views only draw it.
-@MainActor @Observable final class MediaCardState {
+@MainActor @Observable package final class MediaCardState {
     @ObservationIgnored var entry: InboxEntry
-    private(set) var review: MediaReview?
-    private(set) var note = MediaAdvised()
-    private(set) var pick = MediaAdvised()
-    var decision = MediaDecisionState.none
-    var isSending = false
-    var isClearing = false
+    package private(set) var review: MediaReview?
+    package private(set) var note = MediaAdvised()
+    package private(set) var pick = MediaAdvised()
+    package var decision = MediaDecisionState.none
+    package var isSending = false
+    package var isClearing = false
     /// Why the last press did nothing.
-    var issue: String?
+    package var issue: String?
     /// Why the last read failed. It stays until a read succeeds.
-    var outdated: String?
+    package var outdated: String?
     /// Why the note is not saved. It stays until it is.
     var unsaved: String?
     /// Counts what this item changed on the server, for the lists around it.
-    var changes = 0
+    package var changes = 0
     /// Counts the changes that a form without a review can try again after.
     var chances = 0
 
     // How many views show the item, and how many of them are cards of the page.
     @ObservationIgnored var viewers = 0
     @ObservationIgnored var cards = 0
+    @ObservationIgnored var strips = 0
+    var autoSettle: Bool { cards > 0 && strips == 0 }
     /// The lists around views that closed while a decision was being sent. They hear when it ends.
     @ObservationIgnored var left: [() -> Void] = []
     @ObservationIgnored var isBehind = false
-    @ObservationIgnored var isReading = false
+    package var isReading = false
     /// How many reads began, and which of them the views show.
     @ObservationIgnored var reads = (begun: 0, shown: 0)
     /// What this Mac kept for the owner before this visit, once it is known.
@@ -61,14 +63,14 @@ enum MediaDecisionState: Equatable {
     init(_ entry: InboxEntry) { self.entry = entry }
 
     var id: OpaqueID { entry.id.id.opaqueID }
-    var isBusy: Bool { isSending || isClearing }
+    package var isBusy: Bool { isSending || isClearing }
     /// Every reason that the owner must read, the newest press first.
-    var problems: [String] { [issue, outdated, unsaved.map { "This note is not saved yet. \($0)" }].compactMap { $0 } }
+    package var problems: [String] { [issue, outdated, unsaved.map { "This note is not saved yet. \($0)" }].compactMap { $0 } }
 
     // MARK: The note and the pick
 
     /// The text of the card. The note of a suggestion argues for its own candidate, so it goes while the owner picks another one.
-    var text: String { note.isOwn || !picksAnother ? note.value : "" }
+    package var text: String { note.isOwn || !picksAnother ? note.value : "" }
 
     private var picksAnother: Bool {
         guard pick.isOwn, !pick.own.isEmpty, let suggested = review?.suggestion?.winner else { return false }
@@ -90,14 +92,14 @@ enum MediaDecisionState: Equatable {
     }
 
     /// The form of Closer look and Needs You shows no suggestion, so it shows only what the owner entered, and all of that is the owner's.
-    func typeOwn(_ text: String) -> Bool {
-        guard text != note.own else { return false }
+    func typeOwn(_ text: String, replacingAdvice: Bool = false) -> Bool {
+        guard text != note.own || replacingAdvice && !note.isOwn else { return false }
         note.write(text, isAdvised: false)
         return true
     }
 
-    func chooseOwn(_ candidate: String) -> Bool {
-        guard candidate.opaqueID != pick.own.opaqueID else { return false }
+    func chooseOwn(_ candidate: String, replacingAdvice: Bool = false) -> Bool {
+        guard candidate.opaqueID != pick.own.opaqueID || replacingAdvice && !pick.isOwn else { return false }
         pick.write(candidate, isAdvised: false)
         return true
     }

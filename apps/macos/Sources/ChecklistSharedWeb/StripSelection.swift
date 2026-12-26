@@ -1,0 +1,153 @@
+import ChecklistOwner
+import ChecklistStyle
+import ChecklistTransport
+import WebKit
+
+/// The page proposes a row only. All choices, notes and advice are native.
+struct StripSelection: Equatable {
+    let project: String
+    let round: String
+    let item: String
+    let target: String
+    let revision: Int64
+    let header: WatchValue
+    let result: WatchValue
+
+    init(_ fields: [String: String], media: DisplayedMedia, project: String) throws {
+        let (round, item) = try media.selection(fields)
+        guard let item, let row = media.item(item.opaqueID), let target = fields["target"],
+              let revision = fields["revision"], let number = Int64(revision), number > 0,
+              row.revision == revision, row.target == target.opaqueID else { throw WatchIssue.denied }
+        (self.project, self.round, self.item) = (project, round, item)
+        (self.target, self.revision, header, result) = (target, number, media.header, media.result)
+    }
+
+    func matches(_ review: MediaReview) -> Bool {
+        review.entry.id.project.opaqueID == project.opaqueID && review.roundID.opaqueID == round.opaqueID &&
+            review.entry.id.id.opaqueID == item.opaqueID && review.targetID.opaqueID == target.opaqueID &&
+            review.itemRevision == revision && review.state == header["state"].string &&
+            String(review.roundRevision) == header["revision"].string
+    }
+}
+
+/// Invalidated synchronously on a change of selection, scope or displayed intent.
+/// The transport checks it on its own actor immediately before using the signer.
+final class StripPermission: @unchecked Sendable {
+    private let lock = NSLock()
+    private var valid = true
+    let scope: InstallationScope
+    init(_ scope: InstallationScope) { self.scope = scope }
+    func revoke() { lock.withLock { valid = false } }
+    func check(_ current: InstallationScope) throws {
+        guard current == scope, lock.withLock({ valid }) else { throw WatchIssue.changed }
+    }
+}
+
+@MainActor @Observable final class StripSession {
+    private(set) var card: StripCard?
+    private(set) var notice: String?
+    var advance = true
+    var shortcuts = true
+    var previous: StripReceipt?
+    var hovering = false
+    var closedRound: String?
+    private var selected: StripSelection?
+    private var generation = UUID()
+    weak var page: WKWebView?
+    private var reading: Task<Void, Never>?
+    var present: (MediaSheet) -> Void = { _ in }
+    var refreshed: () -> Void = {}
+
+    func clear(keepReceipt: Bool = false) {
+        closedRound = nil
+        if !keepReceipt { previous = nil }
+        generation = UUID()
+        reading?.cancel()
+        card?.close()
+        card = nil
+        notice = nil
+        selected = nil
+    }
+
+    func willSelect(_ fields: [String: String]) {
+        guard let active = card else { return }
+        if fields["item"].opaqueID != active.selection.item.opaqueID ||
+            fields["round"].opaqueID != active.selection.round.opaqueID ||
+            fields["target"].opaqueID != active.selection.target.opaqueID ||
+            fields["revision"] != String(active.selection.revision) { active.invalidate() }
+    }
+
+    /// A page request can open an inspector. Only verified native viewing adds credit.
+    func inspect(_ originals: [DesktopOriginal]) -> Bool {
+        guard let card, let review = card.review, !originals.isEmpty,
+              originals.allSatisfy({ $0.belongs(to: review) }) else { return false }
+        card.invalidate()
+        card.inspecting = true
+        return true
+    }
+
+    func change() {
+        card?.invalidate()
+        card?.desk.follow()
+    }
+
+    func propose(_ next: StripSelection, client: ChecklistClient) {
+        guard selected != next else { return }
+        clear(keepReceipt: previous?.matches(next, client) == true)
+        selected = next
+        guard next.header["type_retired"].bool != true, ["draft", "open"].contains(next.header["state"].string) else {
+            if next.header["state"].string == "closed" { closedRound = next.round }
+            notice = "This round is closed. Its decisions stay as they are."
+            return
+        }
+        let token = generation
+        notice = "Checking the selected item…"
+        reading = Task {
+            do {
+                let scope = try await client.currentProjectScope(next.project)
+                guard token == generation else { return }
+                if previous?.scope != scope { previous = nil }
+                let opened = StripCard(next, client: client, scope: scope)
+                opened.session = self
+                card = opened
+                notice = nil
+            } catch { if token == generation { notice = "Access changed. Reopen this project." } }
+        }
+    }
+
+    func refresh() {
+        refreshed()
+        page?.evaluateJavaScript("window.__checklistPage?.refresh()")
+    }
+
+    func move(_ step: Int) { page?.evaluateJavaScript("window.__checklistPage?.move(\(step))") }
+}
+
+private extension DesktopOriginal {
+    func belongs(to review: MediaReview) -> Bool {
+        guard let key, key.example == nil, case let .media(round, item, target, reference) = key.source,
+              project == review.entry.id.project.opaqueID, round == review.roundID.opaqueID,
+              item == review.entry.id.id.opaqueID, target == review.targetID.opaqueID else { return false }
+        return review.evidence.contains {
+            $0.reference == reference && $0.objectVersion == key.version && $0.sha256 == key.digest
+        }
+    }
+}
+
+enum StripText {
+    static func plain(_ text: String) -> String {
+        String(text.unicodeScalars.filter { !$0.properties.isBidiControl && !$0.properties.isWhitespace || $0 == " " })
+    }
+
+    static func verb(_ value: String) -> String {
+        ["accepted": "Accept", "changes_requested": "Changes requested", "needs_look": "Needs look",
+         "excluded": "Exclude", "withdrawn": "Withdrawn"][value] ?? "Decision"
+    }
+
+    static func overflow(_ text: String, width: CGFloat) -> Bool {
+        let font = NSFont.systemFont(ofSize: 13)
+        let size = (text as NSString).boundingRect(with: CGSize(width: max(1, width - 24), height: .infinity),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+        return size.height > 60 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 4
+    }
+}

@@ -7,13 +7,13 @@ extension MediaReview {
     static let noteRequired = ["changes_requested", "excluded"]
 
     /// The dispositions that the server offers for this item and this app can sign.
-    var dispositions: [String] {
+    package var dispositions: [String] {
         item["owner_dispositions"].array.compactMap(\.string)
             .filter(["accepted", "changes_requested", "needs_look", "excluded"].contains)
     }
 
     /// The candidates with the names that their pictures have, in the order of the pictures.
-    var choices: [(id: String, name: String)] {
+    package var choices: [(id: String, name: String)] {
         zip(candidates, MediaPieces(evidence, item: item, schema: round["type_revision"]["schema"]).names).map { ($0, $1) }.sorted { $0.name < $1.name }
     }
 
@@ -35,7 +35,7 @@ package enum MediaDecisionStep {
         return "Open each original above first: \(left.map(\.name).joined(separator: ", "))."
     }
 
-    static func decision(_ review: MediaReview, inspected: Set<MediaOriginal>, choice: MediaDecisionConfirmation) -> String? {
+    package static func decision(_ review: MediaReview, inspected: Set<MediaOriginal>, choice: MediaDecisionConfirmation) -> String? {
         any(review, inspected: inspected) ?? disposition(choice, for: review) ?? note(choice.note, for: choice.disposition)
     }
 

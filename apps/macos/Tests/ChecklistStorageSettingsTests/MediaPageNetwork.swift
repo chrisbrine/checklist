@@ -1,73 +1,9 @@
-import AVFoundation
-import ImageIO
 import SwiftUI
 @_exported import ChecklistTestViews
-import UniformTypeIdentifiers
 @testable import ChecklistMedia
 @testable import ChecklistOwner
 @testable import ChecklistStyle
 @testable import ChecklistTransport
-
-/// A clip like the waiting ones: H.264, 512 x 512, 8 frames, 8 frames per second, 1.0 second, no sound.
-/// Its background tells the clip, and a white bar in one of eight columns tells the frame.
-enum PageClip {
-    static let shades: [CGFloat] = [0.1, 0.3, 0.5, 0.7]
-    /// How a video without colour information shows these shades.
-    static let drawnShades = [0.16, 0.41, 0.6, 0.76]
-
-    static func movie(_ clip: Int, size: (width: Int, height: Int) = (512, 512)) async throws -> Data {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
-        ])
-        let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferCGImageCompatibilityKey as String: true,
-        ])
-        writer.add(input)
-        writer.startWriting()
-        writer.startSession(atSourceTime: .zero)
-        for number in 0..<8 {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
-            var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, size.width, size.height, kCVPixelFormatType_32BGRA, nil, &buffer)
-            guard let buffer else { throw CocoaError(.fileWriteUnknown) }
-            CVPixelBufferLockBaseAddress(buffer, [])
-            draw(clip, number, size: size, into: CVPixelBufferGetBaseAddress(buffer), row: CVPixelBufferGetBytesPerRow(buffer))
-            CVPixelBufferUnlockBaseAddress(buffer, [])
-            frames.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(number), timescale: 8))
-        }
-        input.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(value: 1, timescale: 1))
-        await writer.finishWriting()
-        return try Data(contentsOf: url)
-    }
-
-    /// A model sheet, much wider or much taller than a take.
-    static func sheet(width: Int, height: Int) throws -> Data {
-        var pixels = Data(count: width * height * 4)
-        let image = pixels.withUnsafeMutableBytes { draw(3, 0, size: (width, height), into: $0.baseAddress, row: width * 4)?.makeImage() }
-        let data = NSMutableData()
-        guard let image, let target = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
-        else { throw CocoaError(.fileWriteUnknown) }
-        CGImageDestinationAddImage(target, image, nil)
-        CGImageDestinationFinalize(target)
-        return data as Data
-    }
-
-    @discardableResult
-    private static func draw(_ clip: Int, _ number: Int, size: (Int, Int), into base: UnsafeMutableRawPointer?, row: Int) -> CGContext? {
-        let (width, height) = size
-        let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8, bytesPerRow: row, space: CGColorSpaceCreateDeviceRGB(),
-                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        context?.setFillColor(gray: shades[clip % shades.count], alpha: 1)
-        context?.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context?.setFillColor(gray: 1, alpha: 1)
-        context?.fill(CGRect(x: number * width / 8, y: height / 4, width: width / 8, height: height / 2))
-        return context
-    }
-}
 
 /// One open round of animation takes on the server, shaped like the waiting ones.
 final class MediaPageNetwork: @unchecked Sendable {
@@ -102,6 +38,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     let decisions = Record<(method: String, fields: [String: String])>()
     /// An item whose target changed, a path that fails now, and one that answers late.
     let replaced = Record<Int>(), failing = Record<String?>(), slow = Record<String?>()
+    let alternatives = Record<Advice>()
     let advice = Record<Advice>(), contexts = Record<String>()
     /// Other bytes for the take of an item. The item names their digest, or still that of the right file.
     let faults = Record<(item: Int, bytes: Data?, isNamed: Bool)>()
@@ -180,7 +117,7 @@ final class MediaPageNetwork: @unchecked Sendable {
                                                "rows": takes.indices.map(row)])
         case "/v1/queries/media_item_get": item(request, reply)
         case "/v1/commands/media_original_read": return lease(request, reply, service)
-        case "/v1/commands/media_decide", "/v1/commands/media_adopt_suggestion", "/v1/commands/media_suggestion_dismiss":
+        case "/v1/commands/media_decide", "/v1/commands/media_adopt_suggestion", "/v1/commands/media_suggestion_dismiss", "/v1/commands/media_decision_withdraw":
             command(request, reply, service)
         default: return lookUp(request, reply)
         }
@@ -229,7 +166,7 @@ final class MediaPageNetwork: @unchecked Sendable {
         return bytes(index, name)
     }
 
-    private func bytes(_ index: Int, _ name: String) -> Data {
+    func bytes(_ index: Int, _ name: String) -> Data {
         name.hasSuffix(".png") ? sheet : clips[(index + (name.contains("earlier") ? 1 : 0)) % clips.count]
     }
 
@@ -270,9 +207,10 @@ final class MediaPageNetwork: @unchecked Sendable {
         ]
         if disposition(index) != "pending" { detail["decision"] = ["disposition": disposition(index), "origin": "human_ui"] }
         if let advice = advised(index) {
-            detail["agent_suggestions"] = [["id": advice.id, "disposition": advice.disposition, "note": advice.note,
-                                            "author_display": "Recorded worker", "source": "agent"]]
-            detail["suggestions"] = [["id": advice.id, "winner_id": advice.winner ?? candidate]]
+            let current = [advice] + alternatives.values.filter { $0.item == index }
+            detail["agent_suggestions"] = current.map { ["id": $0.id, "disposition": $0.disposition, "note": $0.note,
+                                                        "author_display": "Recorded worker", "source": "agent"] }
+            detail["suggestions"] = current.map { ["id": $0.id, "winner_id": $0.winner ?? candidate] }
         }
         return detail
     }
@@ -332,10 +270,10 @@ final class MediaPageNetwork: @unchecked Sendable {
             if let suggested { dismissed.add(suggested) }
             return OwnerFixture.accept(request, using: service, reply, data: ["id": "round"], allowed: suggested != nil)
         }
-        guard let index = fencedItem(fields), method == "media_decide" || suggested == index, denied.values.last != true else {
+        guard let index = fencedItem(fields), ["media_decide", "media_decision_withdraw"].contains(method) || suggested == index, denied.values.last != true else {
             return OwnerFixture.accept(request, using: service, reply, data: [:], allowed: false)
         }
-        let choice = fields["disposition"] as? String ?? advised(index)?.disposition ?? ""
+        let choice = method == "media_decision_withdraw" ? "withdrawn" : fields["disposition"] as? String ?? advised(index)?.disposition ?? ""
         let id = request.headers["checklist-command-id"] ?? ""
         let decision = ["item": item(index), "disposition": choice, "note": fields["note"] as? String ?? "",
                         "winner": fields["winner_id"] as? String ?? "", "suggestion": fields["suggestion_id"] as? String ?? ""]

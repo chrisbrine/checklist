@@ -19,14 +19,43 @@ opens the reviewed page inside the same window and keeps the project,
 selected take and native drafts. The shared page reads whole rounds,
 including decided items, model sheets and past approved examples. It
 refreshes the review types, round and review context as they change.
-Older services can still show the waiting list. Switch back at any time
-to make decisions.
+Older services can still show the waiting list. Use Native to decide in that list.
+
+In an open round the Mac draws the decision strip below the shared page.
+It shows the take, target, basis and verified preview. Inspection comes
+from native playback or opening the verified original in **Closer look**.
+A web preview by itself earns no credit. Use Play for a non-looping movie
+or when Reduce Motion is on. If the preview cannot show all the files,
+use **More decisions** to inspect them.
+
+**Keep** signs the suggestion on display. Change suggestions with the
+arrows or S. Editing the note makes it your own, even if you restore the
+same words. Pick a different candidate to leave the suggestion’s note
+behind. **More note text** opens the rest of a long note. A flag can be
+cleared without accepting a candidate. The service dismisses flags for
+the take together. A draft first shows the exact ready set. Publishing
+that set and deciding on a published item require separate presses.
+
+In the strip, K, A, C, L and the candidate numbers move focus to the
+corresponding button. N focuses the note. With an empty note, C goes
+there first. Command-Return in the field moves to the waiting choice.
+After the control has settled for 400 ms, use Space or Return to act.
+Automatic focus goes to the item name. On an already stable strip, one
+click on a button works without first giving it keyboard focus.
+
+A recorded decision offers **Withdraw**. **Done** acknowledges a recovered receipt.
+Selecting or reloading the shared card cannot do that. After advancing, the previous
+receipt stays for eight seconds and while hovered or focused. An uncertain
+decision offers **Check receipt** and **Retry original**. All windows
+use the same round desk and the same saved command. When the last item
+is decided, use **Send result to ticket…** before **Close round…**.
+A closed round cannot send results.
 
 Shared has one **Options** menu. It opens the app’s own New round and
 Review types sheets and the actions available in the current round.
 For example, **Link ticket** can link the round or the selected item.
-**Closer look** opens a native comparison without granting inspection
-credit. The app checks the current record before opening a round form.
+**Closer look** opens the native inspector for the exact selected originals.
+Past examples and unmatched comparisons give no inspection credit. The app checks the current record before opening a round form.
 Only the native controls can submit changes. Returning to **Native**
 restores its own Options menu.
 

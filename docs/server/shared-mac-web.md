@@ -192,6 +192,33 @@ Use the [shared player](#add-a-separate-cross-platform-take-player-ticket) and k
 
 Keep the command path in native code. Put view adaptation in a separate module with room under the module limit. Bind each page to the existing client’s MediaRoundDesk for that round. Reflect edits immediately across native cards, shared cards, Closer look and group decisions. Flush owner text durably before losing the view. Use the native journal for uncertain sends, including after restart. Implement every [protection case](#test-contract-for-a-decision-on-a-shared-page) below and compare press-to-recorded time. The browser has no decision capability. Until an independent host witness exists, require native inspection, even after successful canvas rendering.
 
+#### Mac implementation in CL-861
+
+The `strip` capability has a narrower wire contract than the general
+proposal described below. Only an existing row can be proposed. The
+signed bundle’s page never supplies a verb, suggestion, candidate, note,
+command ID, raw arguments, activation or inspection trace. The native
+strip resolves those from the exact selected review, the current desk
+and its journal. The WebKit controller, main document, project, view
+generation and increasing request number are checked before dispatch.
+
+`DecisionStrip` is a sibling of the web view. Its `DecisionButton` controls
+use AppKit input and accessibility. Shortcuts move focus only. Titles
+take automatic focus. `StripGuard` checks local bounds and hit targets,
+the active window, sheet, screen, session and WindowServer order.
+`VerifiedThumbnail` reads and draws a verified native original. Timed
+inspection needs a continuous visible second and final frame dwell for
+a full loop. A web frame report never counts. Explicit inspection uses
+the existing native original viewer.
+
+The client checks a revocable presentation permission at admission and
+again immediately before signing. The decision, its retry and the receipt
+use the round’s existing desk. A retry also checks the pending identity
+after any queued receipt lookup. Page loss revokes the presentation
+without discarding desk edits or allocating another command. A separate
+reviewer must exercise hostile content and native input before release.
+This work grants no WebView2 decision capability.
+
 ### CL-862 "Let the owner compare the shared Media review page with the native one, and get a yes or no for the rest"
 
 STOP 2 requires a separately authorized, verified installation. Compare the same round in both modes with light and dark captures at ordinary and smallest sizes. Show worse numbers and missing rows first. Exercise switching with a draft and synthetic decision, never alter a real decision. Present one owner choice with impact and costs. Go on makes the shared page default with the switch retained. Change first creates the requested fixes before expansion. Stop leaves it off and records what can be retained. Only the owner’s actual words authorize parking or canceling later work. Replace estimates with measured costs and split subsequent work before starting.

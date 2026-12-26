@@ -33,19 +33,21 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         for holder in places.values where holder.client === changedClient { holder.desk?.syncPendingEnded() }
     }
 
-    func state(_ entry: InboxEntry) -> MediaCardState {
+    package func state(_ entry: InboxEntry) -> MediaCardState {
         if let state = states[entry.id.id.opaqueID] { state.entry = entry; return state }
         let state = MediaCardState(entry); states[state.id] = state; return state
     }
 
     // MARK: Views
-    func open(_ state: MediaCardState, isCard: Bool) {
+    package func open(_ state: MediaCardState, isCard: Bool, strip: Bool = false) {
+        if strip { state.strips += 1 }
         state.viewers += 1; if isCard { state.cards += 1 }
         if case .settled = state.decision { state.decision = .none }
         if isCard { need(state) } // A form reads by itself, because it checks the entry that the owner opened.
     }
     /// A decision that is being sent goes on without its view. `didSend` still tells the lists around it.
-    func close(_ state: MediaCardState, isCard: Bool, didSend: @escaping () -> Void = {}) {
+    package func close(_ state: MediaCardState, isCard: Bool, strip: Bool = false, didSend: @escaping () -> Void = {}) {
+        if strip { state.strips -= 1 }
         state.viewers -= 1; if isCard { state.cards -= 1 }
         if state.isSending { state.left.append(didSend) }
     }
@@ -61,7 +63,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         }
         return self
     }
-    func need(_ state: MediaCardState) { state.isBehind = true; read(state) }
+    package func need(_ state: MediaCardState) { state.isBehind = true; read(state) }
 
     /// One read of an item at a time. A change during a read makes it read once more.
     private func read(_ state: MediaCardState) {
@@ -130,9 +132,9 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     }
 
     func type(_ text: String, in state: MediaCardState) { if state.type(text) { save(state) } }
-    func typeOwn(_ text: String, in state: MediaCardState) { if state.typeOwn(text) { save(state) } }
+    package func typeOwn(_ text: String, in state: MediaCardState, replacingAdvice: Bool = false) { if state.typeOwn(text, replacingAdvice: replacingAdvice) { save(state) } }
     func choose(_ candidate: String, in state: MediaCardState) { if state.choose(candidate) { save(state) } }
-    func chooseOwn(_ candidate: String, in state: MediaCardState) { if state.chooseOwn(candidate) { save(state) } }
+    package func chooseOwn(_ candidate: String, in state: MediaCardState, replacingAdvice: Bool = false) { if state.chooseOwn(candidate, replacingAdvice: replacingAdvice) { save(state) } }
 
     /// Writes one after another. A write changes its own item in the latest record and no other.
     private func save(_ state: MediaCardState) {
@@ -152,25 +154,25 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     // MARK: Decisions
 
     /// `review` is the one that the pressed view shows. When the item has changed since, the check before the signature refuses.
-    func decide(_ choice: MediaDecisionConfirmation, on review: MediaReview, _ inspected: Set<MediaOriginal>, in state: MediaCardState) async {
+    package func decide(_ choice: MediaDecisionConfirmation, on review: MediaReview, _ inspected: Set<MediaOriginal>, in state: MediaCardState) async {
         guard !state.isBusy, !state.decision.isUnknown else { return }
         await send(choice, review, inspected, retry: nil, in: state)
     }
 
     /// Sends an open decision once more, under its own command.
-    func retry(on review: MediaReview, _ inspected: Set<MediaOriginal>, in state: MediaCardState) async {
+    package func retry(on review: MediaReview, _ inspected: Set<MediaOriginal>, in state: MediaCardState) async {
         guard !state.isBusy, case .unknown(let sent) = state.decision, let choice = sent.choice else { return }
         await send(choice, review, inspected, retry: sent, in: state)
     }
 
     /// The owner has seen the receipt. One that is already gone counts as settled.
-    func settle(_ state: MediaCardState) async {
+    package func settle(_ state: MediaCardState) async {
         guard case .receipt(let result) = state.decision else { return }
         do { try await take(result, state); state.decision = .settled(result) }
         catch { state.issue = ownerIssue(error) }
     }
 
-    func clear(_ flag: MediaSuggestion, in state: MediaCardState) {
+    package func clear(_ flag: MediaSuggestion, in state: MediaCardState) {
         guard !state.isBusy, let review = state.review else { return }
         (state.isClearing, state.issue) = (true, nil)
         Task {
@@ -184,17 +186,28 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
 
 private extension MediaRoundDesk {
     func send(_ choice: MediaDecisionConfirmation, _ review: MediaReview, _ inspected: Set<MediaOriginal>, retry: MediaSentDecision?, in state: MediaCardState) async {
-        (state.isSending, state.issue) = (true, nil)
+        state.isSending = true
+        await sendReserved(choice, review, inspected, retry: retry, in: state)
+    }
+}
+
+extension MediaRoundDesk {
+    package func sendReserved(_ choice: MediaDecisionConfirmation, _ review: MediaReview, _ inspected: Set<MediaOriginal>, retry: MediaSentDecision?, in state: MediaCardState) async {
+        state.issue = nil
         defer { state.isSending = false; state.left.forEach { $0() }; state.left = [] }
         let shown = review.inspection.flatMap { Set($0.evidence).isSubset(of: inspected) ? $0 : nil }
         do {
             try await state.steps.take {
+                // A queued receipt check may already have settled this attempt while retry waited for its turn.
+                if let retry, state.decision != .unknown(retry) { return }
                 if retry == nil, try await isHeldUp(state) { return }
-                await arrived(try await port.send(choice, review, inspected: shown, retry: retry?.id), choice, in: state)
+                await arrived(try await port.send(choice, review, inspected: shown, retry: retry?.id), choice, in: state, direct: true)
             }
         } catch { await retryFailed(error, retry: retry, in: state) }
     }
+}
 
+private extension MediaRoundDesk {
     func retryFailed(_ error: any Error, retry: MediaSentDecision?, in state: MediaCardState) async {
         if let sent = retry {
             if await isGone(state) { return endLost(resolveLost(error, for: sent, in: state), changed: true, in: state) }
@@ -258,7 +271,7 @@ private extension MediaRoundDesk {
     func reconcile(_ state: MediaCardState) async {
         guard !state.isSending else { return }
         try? await state.steps.take {
-            if case .receipt = state.decision { return await state.cards > 0 ? settle(state) : () }
+            if case .receipt = state.decision { return await state.autoSettle ? settle(state) : () }
             guard let sent = try await port.sent(state.entry) else { return finishMissing(state) }
             guard let result = await outcome(of: sent, state) else { return state.decision = .none }
             await arrived(result, sent.choice, in: state)
@@ -273,12 +286,13 @@ private extension MediaRoundDesk {
         (state.decision, state.changes) = (.none, state.changes + 1)
     }
 
-    func arrived(_ result: OwnerResult, _ choice: MediaDecisionConfirmation?, in state: MediaCardState) async {
+    func arrived(_ result: OwnerResult, _ choice: MediaDecisionConfirmation?, in state: MediaCardState, direct: Bool = false) async {
         guard case .committed = result else { return state.decision = .unknown(.init(id: result.id, choice: choice)) }
         let isNew = state.isSending || state.decision.isUnknown
         if state.sent(choice) { save(state) }
         state.decision = .receipt(result); change += 1
-        if state.cards > 0 { await settle(state) }
+        // Finish the originating press as on a native card. A shared page read cannot acknowledge a recovered receipt.
+        if state.autoSettle || direct && state.cards > 0 { await settle(state) }
         if isNew, state.decision.isReceipt { state.changes += 1 }
         need(state)
     }

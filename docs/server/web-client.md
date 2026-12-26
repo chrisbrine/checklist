@@ -341,7 +341,7 @@ over HTTPS and use same-origin GET, POST and SSE through the gateway.
 Embedding a page on the Mac does not change browser grants.
 
 **Mac host.** In `ChecklistApp`, the [Shared | Native switch](ui.md#shared-media-review)
-opens read-only Media review in a `WKWebView` in the current window. Native
+opens a read-only `WKWebView` with native decision controls below it. Native
 is the default. The app stages a reviewed build of the same frontend and
 Wasm in the signed bundle. The manifest digest in
 `apps/macos/Bundle/WebApp.sha256` selects that build independently of the
@@ -379,6 +379,14 @@ single ranges or bounded RGBA frames. File handles expire and close with
 the view or grant. Options requests a named native sheet for the displayed
 round and state. Closer look requests native comparison. The host accepts
 no decision, administration command or inspection credit from the page.
+
+The version 1 `strip` capability lets the page report the selected row
+through `selection` with project, round, item, target and decimal item
+revision. The adapter verifies the project and sends only `round`, `item`,
+`target` and `revision` in a `proposal`. Losing the row sends `deselect`.
+The Mac derives every choice from its own read. Even the note field is
+outside WebKit. In a browser there is no strip capability, media write
+grant or decision button. WebView2 decisions remain disabled.
 
 **Browser writes.** A lost or aborted command reply leaves the outcome
 unconfirmed. For an unconfirmed Needs You action the page offers “Retry
