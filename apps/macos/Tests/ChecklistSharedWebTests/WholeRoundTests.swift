@@ -129,7 +129,26 @@ extension WebPageTests {
         XCTAssertTrue(host.ready && !host.closed && host.stream.subscribed)
         print("Whole round, \(replay ? 6 : 2) cards, \(replay ? 800 : 1) px original, one Options, context refresh in place, no fallback")
         if !replay { try await verifyMenus(host, page: page, service: service) }
+        try await verifyStaleSelection(host, page: page)
         try await verifyActions(host, page: page)
+    }
+
+    @MainActor
+    private func verifyStaleSelection(_ host: DesktopHost, page: WKWebView) async throws {
+        var forms = [MediaSheet]()
+        host.sheet = { forms.append($0) }
+        let path = "/v1/projects/\(host.project.selector)/media/rounds/looks/items?cursor=" + String(repeating: "0", count: 64)
+        let recovered = try await page.callAsyncJavaScript("""
+            const reply = await checklistDesktop.request("read", {path, validator:""});
+            const ids = {project_id:"project-identity", round_id:"looks", item_id:"no-longer-waiting"};
+            for (const sheet of ["close", "link_ticket", "new_round", "review_types"]) {
+              await __checklistHost.request("round_sheet", {...ids, sheet});
+            }
+            return reply.status === 409 && JSON.parse(reply.body).error.code === "CURSOR_RESET";
+            """, arguments: ["path": path], contentWorld: .page)
+        XCTAssertEqual(recovered as? Bool, true)
+        XCTAssertTrue(host.ready && !host.closed)
+        XCTAssertEqual(forms, [.round(.close, "looks", nil), .round(.link, "looks", nil), .newRound, .reviewTypes])
     }
 
     /// Use the exact names exported by the pinned package. Every entry must
@@ -171,7 +190,7 @@ extension WebPageTests {
             const valid = {project_id:"project-identity",round_id:"looks",item_id:"look-1",sheet:"close"};
             let count = 0;
             for (const patch of [{method:"sign"}, {sheet:"decide"}, {round_id:"other"}, {project_id:"other"},
-              {item_id:"other"}, {sheet:"publish"}, {item_id:1}]) {
+              {item_id:"other", sheet:"link_item_ticket"}, {sheet:"publish"}, {item_id:1}]) {
               try { await __checklistHost.request("round_sheet", {...valid,...patch}); } catch { count++; }
             }
             return count;

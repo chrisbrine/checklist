@@ -85,4 +85,25 @@ final class MediaReadTests: XCTestCase {
             do { _ = try await service.read(bad, validator: ""); XCTFail(bad) } catch {}
         }
     }
+
+    func testOnlyOldestCursorExpiresAndRestartsWithoutRevokingProject() throws {
+        var projection = DesktopProjection()
+        let address = root + "rounds/r/items"
+        let route = try NativeProjection.route(address)
+        let query = ProjectionQuery(route.path, projectID: "p", scopeGeneration: "view")
+        var handles = [String]()
+        for number in 0...512 {
+            let reply = #"{"data":{"next_cursor":"page-\#(number)"}}"#
+            let value = try projection.project(Data(reply.utf8), query: query)
+            handles.append(try value.requiredText("next_cursor"))
+        }
+        let oldest = try NativeProjection.route(address + "?cursor=" + handles[0])
+        XCTAssertThrowsError(try projection.resolve(oldest)) { error in
+            XCTAssertEqual(error as? ClientError, .refused(status: 409, code: "CURSOR_RESET"))
+        }
+        for index in [1, 255, 511, 512] {
+            let next = try NativeProjection.route(address + "?cursor=" + handles[index])
+            XCTAssertEqual(try projection.resolve(next).first?.value, "page-\(index)")
+        }
+    }
 }

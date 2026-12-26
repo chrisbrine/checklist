@@ -78,7 +78,11 @@ extension MediaWorkspace {
         }
         let page = MediaItemsModel()
         if [.bulk, .rework, .successor].contains(option) {
-            guard await page.load(api: api, round: round, options: .init(), more: false) else { throw WatchIssue.changed }
+            var seen = Set<OpaqueID>()
+            repeat {
+                guard await page.load(api: api, round: round, options: .init(), more: page.next != nil) else { throw WatchIssue.changed }
+                if let next = page.next, !seen.insert(next.opaqueID).inserted { throw WatchIssue.changed }
+            } while page.next != nil
         }
         return MediaRoundForm(api: api, roundID: round, header: header, option: option, rows: page.rows,
                               listing: .init(), item: record) { _ in done() }

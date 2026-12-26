@@ -26,21 +26,27 @@ enum MediaSheet: Identifiable, Equatable, Sendable {
 }
 
 extension DisplayedMedia {
-    func selection(_ fields: [String: String]) throws -> (String, String?) {
+    func selection(_ fields: [String: String], optionalItem: Bool = false) throws -> (String, String?) {
         guard let round = fields["round"], header["id"].string.opaqueID == round.opaqueID,
               let id = fields["item"] else { throw WatchIssue.denied }
         if id.isEmpty { return (round, nil) }
-        guard item(id.opaqueID)?.round == round.opaqueID else { throw WatchIssue.denied }
+        guard NativeProjection.identifierValid(id) else { throw WatchIssue.denied }
+        // A live change can remove the current card from a filtered list.
+        // Never offer that card as a link target or block a round action on it.
+        guard item(id.opaqueID)?.round == round.opaqueID else {
+            if optionalItem { return (round, nil) }
+            throw WatchIssue.denied
+        }
         return (round, id)
     }
 
     func sheet(_ fields: [String: String]) throws -> MediaSheet {
         guard let name = fields["sheet"] else { throw WatchIssue.denied }
         if name == "new_round" || name == "review_types" {
-            if fields["round"] != "" || fields["item"] != "" { _ = try selection(fields) }
+            if fields["round"] != "" || fields["item"] != "" { _ = try selection(fields, optionalItem: true) }
             return name == "new_round" ? .newRound : .reviewTypes
         }
-        let (round, item) = try selection(fields)
+        let (round, item) = try selection(fields, optionalItem: true)
         guard let action = MediaRoundSheet(rawValue: name), action.permits(header["state"].string ?? ""),
               header["type_retired"].bool == false, action != .linkItem || item != nil else { throw WatchIssue.denied }
         return .round(action, round, item)

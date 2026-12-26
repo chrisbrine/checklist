@@ -9,6 +9,7 @@ struct DesktopProjection {
         let cursor: String
     }
     private var cursors: [String: Continuation] = [:]
+    private var issued: [String] = []
     private static let paging: Set<String> = ["cursor", "directions", "tickets"]
 
     private func scope(_ path: [String], _ args: [URLQueryItem], _ name: String) throws -> Data {
@@ -19,8 +20,12 @@ struct DesktopProjection {
     func resolve(_ route: NativeProjection.Route) throws -> [URLQueryItem] {
         try route.arguments.map { argument in
             guard Self.paging.contains(argument.name) else { return argument }
-            guard let key = argument.value, let entry = cursors[key],
-                  try entry.scope == scope(route.path, route.arguments, argument.name) else { throw WatchIssue.denied }
+            guard let key = argument.value, let entry = cursors[key] else {
+                // The page may outlive a cached continuation. Restart that list
+                // through the same 409 response as an expired service cursor.
+                throw ClientError.refused(status: 409, code: "CURSOR_RESET")
+            }
+            guard try entry.scope == scope(route.path, route.arguments, argument.name) else { throw WatchIssue.denied }
             return URLQueryItem(name: argument.name, value: entry.cursor)
         }
     }
@@ -55,7 +60,10 @@ struct DesktopProjection {
     private mutating func mask(_ cursor: String, name: String, query: ProjectionQuery) throws -> WatchValue {
         let binding = try scope(query.path, query.arguments, name)
         let key = (Data((query.scopeGeneration ?? "").utf8) + binding + Data(cursor.utf8)).sha256
-        if cursors.count >= 512 { cursors.removeAll() }
+        if cursors[key] == nil {
+            if issued.count == 512 { cursors[issued.removeFirst()] = nil }
+            issued.append(key)
+        }
         cursors[key] = Continuation(scope: binding, cursor: cursor)
         return .string(key)
     }

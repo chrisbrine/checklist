@@ -25,10 +25,31 @@ struct DisplayedMedia: Sendable {
         }
     }
 
+    /// The page reuses later rows when page one leads to the same continuation.
+    /// DesktopProjection binds that handle to this view, round and list query.
+    private struct Pages: Sendable {
+        var first: [OpaqueID: Item] = [:]
+        var later: [OpaqueID: Item] = [:]
+        var continuation: String?
+
+        subscript(_ id: OpaqueID) -> Item? { first[id] ?? later[id] }
+
+        mutating func record(_ rows: [Item], more: Bool, next: String?) {
+            if more {
+                for row in rows { later[row.id] = row }
+            } else {
+                if next == nil || next != continuation { later.removeAll() }
+                continuation = next
+                first.removeAll()
+                for row in rows { first[row.id] = row }
+            }
+        }
+    }
+
     private(set) var header: WatchValue = .null
-    private var items: [OpaqueID: Item] = [:]
+    private var items = Pages()
     private var examples: [OpaqueID: [Item]] = [:]
-    private var group: [OpaqueID: Item] = [:]
+    private var group = Pages()
 
     func item(_ id: OpaqueID) -> Item? { items[id] ?? group[id] }
 
@@ -66,7 +87,8 @@ struct DisplayedMedia: Sendable {
             let row = try Item(summary)
             guard row.id == path[4].opaqueID, row.round == path[2].opaqueID,
                   summary["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
-            items[row.id] = row
+            if items.later[row.id] != nil { items.later[row.id] = row }
+            else { items.first[row.id] = row }
         }
     }
 
@@ -83,13 +105,14 @@ struct DisplayedMedia: Sendable {
     private mutating func list(_ data: WatchValue, round: OpaqueID, arguments: [URLQueryItem], more: Bool) throws {
         let rows = try data.requireArray("rows").map { try Item($0) }
         guard rows.allSatisfy({ $0.round == round }) else { throw WatchIssue.denied }
-        // The directions grid makes a second, same_as-filtered query alongside the list.
+        // Directions have their own list. Open examples are kept independently
+        // until a new round is installed or that example list is read again.
+        let next = data["next_cursor"].string
         if arguments.contains(where: MediaRead.isGroup) {
-            if !more { group.removeAll() }
-            for row in rows { group[row.id] = row }
+            group.record(rows, more: more, next: next)
         } else {
-            if !more { items.removeAll(); examples.removeAll(); group.removeAll() }
-            for row in rows { items[row.id] = row }
+            if !more { group = Pages() }
+            items.record(rows, more: more, next: next)
         }
     }
 

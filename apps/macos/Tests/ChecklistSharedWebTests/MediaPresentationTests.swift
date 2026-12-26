@@ -43,9 +43,31 @@ final class MediaPresentationTests: XCTestCase {
         }
     }
 
+    func testWaitingItemLeavingListKeepsRoundActionsButCannotBeLinkedOrInspected() throws {
+        let path = ["v1", "owner", "web", "v1", "projects", "p1_70", "media", "rounds", "r", "items"]
+        let waiting = Data(#"{"dispositions":["pending"]}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        let query = ProjectionQuery(path, arguments: [.init(name: "filter", value: waiting)], projectID: "p")
+        let page: WatchValue = .object(["project_id": .string("p"), "parent_id": .string("r"), "rows": .array([])])
+        for (state, forms) in options {
+            var media = try display(state)
+            let stale = ["round": "r", "item": "i"]
+            XCTAssertEqual(try media.selection(stale).1, "i")
+            try media.record(page, for: query, kind: .items)
+            for (name, option) in forms {
+                let request = ["sheet": name, "round": "r", "item": "i"]
+                XCTAssertEqual(try media.sheet(request), .round(option, "r", nil))
+            }
+            XCTAssertEqual(try media.sheet(["sheet": "new_round", "round": "r", "item": "i"]), .newRound)
+            XCTAssertEqual(try media.sheet(["sheet": "review_types", "round": "r", "item": "i"]), .reviewTypes)
+            XCTAssertThrowsError(try media.selection(stale))
+            XCTAssertThrowsError(try media.sheet(["sheet": "link_item_ticket", "round": "r", "item": "i"]))
+            XCTAssertThrowsError(try media.inspect(["round": "r", "item": "i", "target": "t", "reference": ""], project: "p"))
+        }
+    }
+
     func testUnknownStaleAndMalformedActionsStayClosed() throws {
         let media = try display("open")
-        for fields in [["round": "other", "item": "i", "sheet": "close"], ["round": "r", "item": "other", "sheet": "close"],
+        for fields in [["round": "other", "item": "i", "sheet": "close"], ["round": "r", "item": "\n", "sheet": "close"],
                        ["round": "r", "item": "", "sheet": "link_item_ticket"], ["sheet": "close"], ["item": "i", "round": "r"]] {
             XCTAssertThrowsError(try media.sheet(fields))
         }
