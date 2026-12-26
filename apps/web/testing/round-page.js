@@ -4,9 +4,9 @@ import {TakePage, skip} from "./take-page.js";
 
 const usual = {hash: "", width: 1280, height: 860, isPhone: false, state: {}, ready: ".card, .compass, .table-frame, .empty, #list .warning"};
 
-/** The desktop app around the page. It writes down what the page asks. */
-const hostScript = ({version = 1, modifier = "⌘", capabilities, answer = ""}) => `window.asked = []; window.__checklistHost = Object.freeze({version: ${version}, modifier: "${modifier}",
-  capabilities: ${JSON.stringify(capabilities)}, request: async (kind, args) => { window.asked.push([kind, args]); ${answer} }});`;
+/** The desktop app around the page. It writes down what the page asks. `place` is what a page before this one told it. */
+const hostScript = ({version = 1, modifier = "⌘", capabilities, answer = "", place = null}) => `window.asked = []; window.__checklistHost = Object.freeze({version: ${version}, modifier: "${modifier}",
+  place: ${JSON.stringify(place)}, capabilities: ${JSON.stringify(capabilities)}, request: async (kind, args) => { window.asked.push([kind, args]); ${answer} }});`;
 
 /** What runs before the page: the saved lists, the app, and shorter waiting times. */
 function startScript({saved, host, patience, script = ""}) {

@@ -421,6 +421,8 @@ Each entry opens the present native sheet. The menu shows the entries of the rou
 | File does not load | The reason, and Retry only when it can help | Retry |
 | Round is gone | "This round is no longer available." | Choose a round |
 | Reading fails | Last good page stays, with "Not up to date" and when it tries again | Try now |
+| The connection of the desktop app drops | The app closes the page. Afterwards the same round, filter, item and [scroll position](web-client.md#the-place-after-a-dropped-connection) are there again, without a notice | |
+| The round is gone after such a drop | "The round that you had open is no longer available. This is the next one." | Close |
 | Access refused | Pictures are cleared at once | Sign in |
 
 A new take without a picture always keeps its place, so nobody takes the earlier one for the new one.

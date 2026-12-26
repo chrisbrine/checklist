@@ -20,6 +20,8 @@ selected take and native drafts. The shared page reads whole rounds,
 including decided items, model sheets and past approved examples. It
 refreshes the review types, round and review context as they change.
 Older services can still show the waiting list. Use Native to decide in that list.
+When the connection drops, the window closes the page. After the reconnect the
+page comes back to [the same round, filter, item and scroll position](web-client.md#the-place-after-a-dropped-connection).
 
 In an open round the Mac draws the decision strip below the shared page.
 It shows a small verified preview and the name on the card. While you

@@ -1,0 +1,178 @@
+import Foundation
+import ChecklistTestViews
+@testable import ChecklistTransport
+
+/// A project with two rounds of pictures. The newer one opens first. Three candidates share the width of a card, and
+/// every third item has the same shape. So a card gets its real height only with its pictures.
+final class ReconnectNetwork: @unchecked Sendable {
+    static let count = 80
+    let streams = Record<LoopbackHTTPS.Reply>()
+    /// Items that an agent or another window accepted in the meantime.
+    let accepted = Record<Int>()
+    private let pictures: [Data]
+    private let grant = UUID().uuidString.lowercased()
+
+    init() throws {
+        pictures = try [(200, 400), (400, 200), (300, 300)].map { try PageClip.sheet(width: $0, height: $1) }
+    }
+
+    func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
+        if request.path == "/v1/events" {
+            reply.stream()
+            reply.write(ActivityFrame.ready("ready-\(streams.add(reply))"))
+            return true
+        }
+        if request.path.hasPrefix("/checklist-managed/") { return transfer(request, reply) }
+        if request.path == "/v1/commands/media_original_read" { return lease(request, reply, service) }
+        let parts = request.path.split(separator: "/").map(String.init), items = Self.arguments(request)
+        guard let data = parts.starts(with: ["v1", "owner", "web"]) ? web(Array(parts.dropFirst(4)), items) : native(request.path, items) else { return false }
+        OwnerFixture.respond(reply, data: data)
+        return true
+    }
+
+    private static func arguments(_ request: LoopbackHTTPS.Request) -> [String: String] {
+        let items = URLComponents(string: "?" + (request.query ?? ""))?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }) { $1 }
+    }
+
+    private func native(_ path: String, _ items: [String: String]) -> [String: Any]? {
+        switch path {
+        case "/v1/projects": ["projects": [["id": "p", "name": "Lantern", "grant_generation": "1"]]]
+        case "/v1/orchestrator": ["designation": NSNull()]
+        case "/v1/tickets", "/v1/projects/p/tickets":
+            ["schema_version": 1, "tickets_page": [
+                "tasks": [], "triages": [], "ordinary_ids": [], "matched_count": 0, "scoped_count": 1, "next_cursor": NSNull(),
+                "previous_cursor": NSNull(), "has_more": false, "statuses": [], "tags": [], "epics": [], "filter_triages": [],
+            ]]
+        case "/v1/workspace":
+            ["owner_inbox": ["version": 1, "status": "open", "actionable_count": 0, "has_more": false, "next_cursor": NSNull(), "rows": []]]
+        case "/v1/queries/media_navigation": ["types": [["id": "looks", "title": "Looks", "project_id": "p", "enabled": true]]]
+        case "/v1/queries/media_item_get": items["item_id"].flatMap(Self.number).map(original)
+        default: nil
+        }
+    }
+
+    // MARK: - The projections of the shared page
+
+    private func web(_ path: [String], _ items: [String: String]) -> [String: Any]? {
+        if path == ["workspace"] {
+            return page([], ["review_count": "2", "review_type_count": "1", "open_count": "0", "snoozed_count": "0", "answered_count": "0"])
+        }
+        guard path.starts(with: ["projects", "p1_70"]) else { return nil }
+        switch Array(path.dropFirst(2)) {
+        case []: return ["item": ["icon": NSNull()]]
+        case ["media", "types"]:
+            return page([["id": "art", "project_id": "p", "revision": "1", "title": "Art", "state": "adopted", "enabled": true]])
+        case ["media", "rounds"]: return page([summary("newer"), summary("looks")])
+        case let part where part.starts(with: ["media", "rounds"]): return round(part[2], Array(part.dropFirst(3)), items)
+        default: return nil
+        }
+    }
+
+    private func page(_ rows: [[String: Any]], _ more: [String: Any] = [:]) -> [String: Any] {
+        ["schema_version": 1, "project_id": "p", "parent_id": NSNull(), "rows": rows, "has_more": false, "next_cursor": NSNull()].merging(more) { $1 }
+    }
+
+    private func members(_ round: String) -> [Int] { round == "looks" ? Array(0..<Self.count) : [200, 201] }
+    private func disposition(_ item: Int) -> String { item % 4 == 0 || accepted.values.contains(item) ? "accepted" : "pending" }
+
+    private func summary(_ round: String) -> [String: Any] {
+        ["id": round, "project_id": "p", "revision": "1", "type_id": "art", "type_title": "Art", "type_retired": false, "title": round.capitalized,
+         "state": "open", "item_count": String(members(round).count), "waiting_count": String(members(round).count { disposition($0) == "pending" }),
+         "task": NSNull(), "created_at": "2026-12-25T10:00:00Z"]
+    }
+
+    private func round(_ id: String, _ part: [String], _ items: [String: String]) -> [String: Any]? {
+        guard ["newer", "looks"].contains(id) else { return nil }
+        let wanted = Self.dispositions(items["filter"]), rows = members(id).filter { wanted.isEmpty || wanted.contains(disposition($0)) }
+        switch part {
+        case []: return ["schema_version": 1, "item": header(id)]
+        case ["counts"]:
+            let item = items["item_id"].flatMap(Self.number)
+            return ["schema_version": 1, "item": ["project_id": "p", "round_id": id, "counts": counts(id, rows.count),
+                                                  "item": item.map { ["id": "i\($0)", "shown": rows.contains($0)] as Any } ?? NSNull()]]
+        case ["items"]:
+            let start = items["cursor"].flatMap { Int($0.dropFirst()) } ?? 0, end = min(start + 50, rows.count), more = end < rows.count
+            return page(rows[start..<end].map { row($0, in: id) }, [
+                "parent_id": id, "has_more": more, "next_cursor": more ? "c\(end)" : NSNull(), "counts": counts(id, rows.count), "marks": [],
+            ])
+        default: return nil
+        }
+    }
+
+    private static func dispositions(_ filter: String?) -> [String] {
+        guard let filter else { return [] }
+        let text = filter.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let data = Data(base64Encoded: text + String(repeating: "=", count: (4 - text.count % 4) % 4)) ?? Data()
+        let view = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return view?["dispositions"] as? [String] ?? []
+    }
+
+    private func counts(_ round: String, _ shown: Int) -> [String: Any] {
+        let all = members(round), pending = all.count { disposition($0) == "pending" }
+        return ["total": String(all.count), "shown": String(shown), "pending": String(pending), "accepted": String(all.count - pending),
+                "changes_requested": "0", "needs_look": "0", "stale": "0", "excluded": "0"]
+    }
+
+    private func header(_ round: String) -> [String: Any] {
+        ["summary": summary(round), "fields": [], "slots": [["id": "image", "label": "Picture", "kind": "image"]], "rubric": "",
+         "layout": ["kind": "image_compare", "loops": false, "review_in_draft": false, "frame_rate": NSNull(), "frame_rate_field_id": NSNull(),
+                    "primary_slot_id": "image", "reference_slot_ids": []],
+         "direction_count": "0", "directions": [], "more_directions": NSNull(), "context_changed": false, "cancel_reason": NSNull(),
+         "predecessor_round_id": NSNull(),
+         "result": ["sent_at": NSNull(), "ticket_count": "0", "tickets": [], "more_tickets": NSNull(), "unsent": "0", "without_ticket": "0"]]
+    }
+
+    private func row(_ item: Int, in round: String) -> [String: Any] {
+        let picture = pictures[item % 3]
+        return ["id": "i\(item)", "project_id": "p", "round_id": round, "revision": "1", "target_id": "t\(item)", "title": "Look \(1000 + item)",
+                "order": String(item), "disposition": disposition(item), "ready": true, "published": true, "metadata": [], "group_path": [],
+                "hint": NSNull(), "task": NSNull(), "advice_count": 0, "advised_candidates": [],
+                "review": ["round_title": round, "candidates": 3, "frame_rate": NSNull(), "suggestion": NSNull()],
+                "originals": (1...3).map { candidate -> [String: Any] in
+                    ["reference_id": Self.reference(item, candidate), "version": "1", "filename": "look-\(candidate).png", "sha256": picture.sha256,
+                     "size": String(picture.count), "candidate": candidate, "reference": NSNull(), "take": true]
+                },
+                "missing": [], "texts": [], "decision": NSNull()]
+    }
+
+    // MARK: - The pictures, over the native lease
+
+    private static func number(_ id: String) -> Int? { Int(id.dropFirst()) }
+    private static func reference(_ item: Int, _ candidate: Int) -> String { String(format: "00000000-0000-4000-8000-%011d%d", item, candidate) }
+    /// The item and the candidate of a reference.
+    private static func place(_ reference: some StringProtocol) -> (Int, Int)? { Int(reference.suffix(12)).map { ($0 / 10, $0 % 10) } }
+
+    private func original(_ item: Int) -> [String: Any] {
+        let picture = pictures[item % 3]
+        let originals = (1...3).map { candidate -> [String: Any] in
+            let id = Self.reference(item, candidate)
+            return ["reference_id": id, "object_id": id, "object_version": 1, "name": "look-\(candidate).png", "size": picture.count,
+                    "sha256": picture.sha256, "availability": "available"]
+        }
+        return ["id": "i\(item)", "project_id": "p", "round_id": item < 200 ? "looks" : "newer", "revision": 1, "published": true,
+                "target": ["id": "t\(item)"], "originals": originals,
+                "candidates": originals.enumerated().map { ["id": "c\($0)", "slots": [$1]] as [String: Any] }]
+    }
+
+    private func lease(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
+        guard let id = request.fields["reference_id"] as? String, let (item, candidate) = Self.place(id) else { return false }
+        let picture = pictures[item % 3], expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(180))
+        OwnerFixture.respond(reply, data: [
+            "lease_id": UUID().uuidString.lowercased(), "expires_at": expires, "reference_id": id,
+            "attachment": ["id": id, "name": "look-\(candidate).png", "object_version": 1, "size": picture.count, "sha256": picture.sha256],
+            "transfer": ["url": service.origin.description + "/checklist-managed/projects/p/" + id + "?shape=fixture", "headers": ["x-checklist-grant": grant],
+                         "expires_at": expires],
+        ])
+        return true
+    }
+
+    private func transfer(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
+        guard request.headers["x-checklist-grant"] == grant, let (item, _) = Self.place(request.path) else { return false }
+        // Late, so that the page has to hold its place while the cards change their height.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) { [self] in
+            reply.send(200, bytes: pictures[item % 3], headers: ["Cache-Control": "no-store"])
+        }
+        return true
+    }
+}

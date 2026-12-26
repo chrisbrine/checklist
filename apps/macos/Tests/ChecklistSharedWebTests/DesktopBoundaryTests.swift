@@ -62,7 +62,7 @@ final class DesktopBoundaryTests: XCTestCase {
         let icon = try await service.read("/v1/projects/p1_70", validator: tag)
         XCTAssertNotEqual(icon["etag"] as? String, tag)
         for message in [initial, unchanged, different, icon, try project.bootstrap(sequence: 9),
-                        project.capabilities(view: "one", selection: "i")] {
+                        project.capabilities(view: "one", selection: "i", place: "")] {
             XCTAssertFalse(String(describing: message).contains(secret))
         }
         for bad in [path + "&cursor=raw", path + "&project_id=p1_70", "/v1/projects/p1_71", "/v1/agents",

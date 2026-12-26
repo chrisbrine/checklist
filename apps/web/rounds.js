@@ -2,7 +2,7 @@
 import {compassPlaces, directionCode, factsOf} from "./direction-groups.js";
 import {failureText, fetchAllRows, fetchLoadedPages, interrupted} from "./loader.js";
 import {desktop} from "./media-host.js";
-import {defaultOptions, filteredLike, hasFilter, listView, savedLists} from "./media-options.js";
+import {defaultOptions, filteredLike, hasFilter, listView} from "./media-options.js";
 import {RoundReads, searchPages} from "./round-reads.js";
 import {scopedKey} from "./routes.js";
 
@@ -56,8 +56,8 @@ export class Rounds extends RoundReads {
   setOptions(change) {
     const options = {...this.options, ...change};
     if (hasFilter(options)) this.setAside = null;
-    savedLists.write(this.project, this.type, this.setAside ? filteredLike(options, this.setAside) : options);
     this.options = options;
+    this.save();
     this.landing = "top";
     this.settle();
     return this.#read();

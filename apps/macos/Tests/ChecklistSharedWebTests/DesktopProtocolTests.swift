@@ -79,6 +79,11 @@ final class DesktopProtocolTests: XCTestCase {
             bad[key] = value
             XCTAssertThrowsError(try DesktopRequest(bad, view: "v", after: 2))
         }
+        let note = ["number": "3", "version": "1", "operation": "place", "view": "v", "place": String(repeating: "a", count: 8192)]
+        XCTAssertEqual(try DesktopRequest(note, view: "v", after: 2).fields, ["place": note["place"]])
+        for change in [["place": note["place"]! + "a"], ["round": "r"], ["operation": "open"]] {
+            XCTAssertThrowsError(try DesktopRequest(note.merging(change) { $1 }, view: "v", after: 2))
+        }
     }
 
     @MainActor

@@ -20,6 +20,9 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     var proposal: (StripSelection) -> Void = { _ in }
     private var latest = 0
     var selection: String
+    /// What the page before this one told about its place, or nothing.
+    var place = ""
+    var keep: (String) -> Void = { _ in }
     var onFailure: (DesktopFailure) -> Void = { _ in }
     var sheet: (MediaSheet) -> Void = { _ in }
     var showNative: () -> Void = {}
@@ -149,38 +152,46 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
                 trace(result)
                 replyHandler(result, nil)
             } catch {
-                if latest == request.number { strip?.clear() }
+                clearStrip(for: request)
                 replyHandler(nil, "Request refused")
                 if !ready { fail(.handshake) }
             }
         }
     }
 
+    /// A newer selection keeps its card.
+    private func clearStrip(for request: DesktopRequest) {
+        if latest == request.number { strip?.clear() }
+    }
+
     private func answer(_ request: DesktopRequest) async throws -> Wire {
         if request.operation == .open, !scheme.adapterReady {
             scheme.adapterReady = true
-            return project.capabilities(view: view.uuidString, selection: selection)
+            return project.capabilities(view: view.uuidString, selection: selection, place: place)
         }
         guard scheme.adapterReady else { throw WatchIssue.denied }
         return try await dispatch(request)
     }
 
     private func dispatch(_ request: DesktopRequest) async throws -> Wire {
-        let fields = request.fields
         switch request.operation {
-        case .read: return try await read(fields)
+        case .read: return try await read(request.fields)
         case .native: showNative()
-        case .deselect: if latest == request.number { strip?.clear() }
-        case .subscribe:
-            try stream.subscribe(after: fields["after"] ?? "")
-            startClock()
-        case .unsubscribe: stream.unsubscribe()
+        case .deselect: clearStrip(for: request)
+        case .subscribe, .unsubscribe: try follow(request)
         case .sheet, .inspect, .navigate, .proposal: try await present(request)
-        case .select: try await changeSelection(fields["item"] ?? "")
+        case .select: try await changeSelection(request.text("item"))
+        case .place: keep(request.text("place"))
         case .failed: fail(.handshake)
         default: return try await binary(request)
         }
         return [:]
+    }
+
+    private func follow(_ request: DesktopRequest) throws {
+        guard request.operation == .subscribe else { return stream.unsubscribe() }
+        try stream.subscribe(after: request.text("after"))
+        startClock()
     }
 
     private func present(_ request: DesktopRequest) async throws {

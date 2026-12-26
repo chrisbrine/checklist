@@ -242,10 +242,11 @@ The page above is what a reader gets from a server that does not know the seven 
 | `media-page.js`, `round-head.js`, `round-menus.js`, `media-cards.js`, `media-views.js`, `media-details.js` | The drawing. |
 | `take-stage.js`, `take-canvas.js`, `take-deck.js` | Which file loads and plays. |
 | `media-host.js` | What a desktop app around the page can do. |
+| `place-keeper.js` | What the owner looks at stays where it is, through a new drawing and through a new page of a desktop app. |
 
 - **One rule for pieces, names, rates and reasons.** `mediaDisplay` in `checklist-web-core` decides them. `apps/web/media-decoders.test.js` runs the shared cases of `apps/macos/Tests/Shared/take-pieces.json` against it, and a deliberately wrong order must fail.
 - **Sharp takes.** A clip of at most 16 MiB is fetched whole and checked against its listed size and SHA-256. Then the shared player draws it on a canvas that has the pixels of the screen. Decoded pictures go when the card leaves the view. The bytes of the last clips stay, at most 48 MiB, so a return needs no request. What the player cannot decode plays in a video element, or says why not, with Download.
-- **The place of the owner stays.** A live change keeps the filter, the current item and what is on the screen. A refused cursor starts the list again behind the same item. A failed read leaves the last good page and says so.
+- **The place of the owner stays.** A live change keeps the filter, the current item and what is on the screen. A refused cursor starts the list again behind the same item. A failed read leaves the last good page and says so. A desktop app that has to build the page again [gives the place back](#the-place-after-a-dropped-connection).
 - **A visit** starts when the tab or another round opens. It reads the saved options once and opens the item of the link, else the first one that waits. The counts tell whether the list has one, and then the page reads on for it, at most 30 pages. After a failed read the visit goes on with the next read, unless the owner chose something else on that round.
 - **A saved filter** counts from the start of a visit. When it hides the item of a link, it rests for this visit and stays saved. The next round starts with it again.
 - **A filter in Directions** makes no hole. The page reads the group once without and once with the filter, and shows dim what the second answer leaves out.
@@ -264,6 +265,17 @@ A desktop app sets `window.__checklistHost` before the page starts: `{version: 1
 | `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. The page also shows a GIF then, from its own address without a request here. |
 | `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. Its strip shows the advice for a waiting item, so the page leaves the text out of that one card. |
 | `chrome` | None. The app draws the rail and the tabs. |
+| `place` | `place` with a note of at most 8,000 bytes after each drawing and each scroll that rests, when it says something new. A new page finds the last note in `place` of the host. |
+
+#### The place after a dropped connection
+
+The Mac app closes the page while its connection is down. The next page has a new view, an empty storage and reads every record again, so no old right or file goes on. It would open the first round that waits. The note takes the owner back instead (CL-896):
+
+- **What it holds:** the round, the item, the view, the options of the list with a filter that rests, the direction group, and up to four items of the screen with their distance from the top. It holds no picture, note or decision.
+- **What the app does with it:** it keeps the text in memory for this window, project and connection, and never reads or saves it. It forgets the note when the owner leaves Media review, follows an alert, chooses Native or loses access, and when the page fails.
+- **What the page does with it:** it checks each part as it checks saved options. It reads on until it has the item and those of the screen again. As after a live change, nothing moves the owner's item or the filter, also when one now hides the other. When the round is gone, the first one that waits opens, and a notice says so.
+- **The scroll position** is held while pictures give their cards the final height and the strip appears. The owner's first scroll, key or press ends that.
+- **The strip starts anew.** The item is proposed like any other. A press, a settle time or an inspection from before the drop counts for nothing. Unsent notes stay on the native desk.
 
 The page sets `window.__checklistPage` with `refresh`, `move`, `select`, `playAll` and `setTextScale` (0.8 to 1.8). None of them decides anything. Another version of the app counts as none.
 

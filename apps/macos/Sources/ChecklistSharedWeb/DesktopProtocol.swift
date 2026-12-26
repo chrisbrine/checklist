@@ -2,7 +2,7 @@ import ChecklistTransport
 import Foundation
 
 enum DesktopOperation: String {
-    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, sheet, select, inspect, navigate, proposal, deselect
+    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, sheet, select, inspect, navigate, proposal, deselect, place
 }
 
 /// Wire values use decimal strings, so 64-bit identifiers, offsets and sequence numbers
@@ -46,9 +46,12 @@ struct DesktopRequest {
         case .inspect: ["round", "item", "target", "reference"]
         case .proposal: ["round", "item", "target", "revision"]
         case .select: ["item"]
+        case .place: ["place"]
         default: []
         }
     }
+
+    func text(_ field: String) -> String { fields[field] ?? "" }
 
     func integer(_ field: String, through limit: Int) throws -> Int {
         guard let value = Int(fields[field] ?? ""), (0...limit).contains(value) else { throw WatchIssue.denied }
@@ -73,8 +76,8 @@ struct DesktopProject: Sendable {
         return ["status": 200, "body": String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)]
     }
 
-    func capabilities(view: String, selection: String) -> Wire {
-        ["view": view, "version": "1", "project": id, "selection": selection, "chrome": "host",
+    func capabilities(view: String, selection: String, place: String) -> Wire {
+        ["view": view, "version": "1", "project": id, "selection": selection, "place": place, "chrome": "host",
          "reads": ["media", "icon", "attachment"], "actions": [String](), "sheets": MediaSheet.names,
          "decoders": ["webCodecs", "rgba8"], "maxTransfers": 2, "maxRange": VerifiedAsset.rangeLimit,
          "maxFrameEdge": DesktopFrame.edge, "maxFrames": 1]

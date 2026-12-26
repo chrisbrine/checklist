@@ -15,7 +15,13 @@ final class WorkspaceWindowState {
     let inbox: OwnerInboxModel
     let agents: AgentsModel
     var destination = WorkspaceDestination.tickets
-    var mediaProject: OpaqueID? { didSet { if mediaProject == nil { mediaLink = nil } } }
+    var mediaProject: OpaqueID? {
+        didSet {
+            // When the connection closes the workspace, the owner did not leave. The window opens Media review again afterwards.
+            if oldValue != nil, mediaProject != oldValue, watcher.available { sharedMedia.leave() }
+            if mediaProject == nil { mediaLink = nil }
+        }
+    }
     private(set) var mediaLink: MediaReviewLink?
     var sheet: WorkspaceSheet?
     var inboxLink: OwnerInboxLink?
@@ -43,13 +49,17 @@ final class WorkspaceWindowState {
         .init(status: watcher.status, hasRoster: watcher.projects.value != nil, client: watcher.client.map(ObjectIdentifier.init))
     }
 
+    /// The connection closed the workspace. Its place on the shared page waits for the next connection, but not after a revocation.
+    private func closeWorkspace() {
+        synchronizedScope = nil
+        synchronizedClient = nil
+        destination = .tickets
+        mediaProject = nil
+        if watcher.status == .revoked { sharedMedia.leave() }
+    }
+
     func restoreNavigation() async {
-        if !watcher.available {
-            synchronizedScope = nil
-            synchronizedClient = nil
-            destination = .tickets
-            mediaProject = nil
-        }
+        if !watcher.available { closeWorkspace() }
         let before = navigation
         guard watcher.status == .current, let client = watcher.client, watcher.projects.value != nil,
               let scope = try? await client.currentScope() else { return }
@@ -59,10 +69,15 @@ final class WorkspaceWindowState {
         synchronizedScope = scope
         synchronizedClient = client
         guard navigation == before else { saveNavigation(); return }
+        reopen(scope, visibleProjects: projects)
+    }
+
+    private func reopen(_ scope: InstallationScope, visibleProjects projects: [WatchRow]) {
         if let navigation = WorkspaceWindowSnapshot.read(preferences.data(forKey: Self.navigationKey), installation: scope) {
             destination = navigation.restore(watcher, visibleProjects: projects)
             mediaProject = navigation.restoredMediaProject(watcher, visibleProjects: projects)
         }
+        if mediaProject == nil { sharedMedia.leave() }
     }
 
     func saveNavigation() {
@@ -86,6 +101,7 @@ final class WorkspaceWindowState {
         watcher.selectProject(WatchID(project, project))
         mediaProject = project.opaqueID
         mediaLink = MediaReviewLink(take: take)
+        sharedMedia.leave()
         destination = .tickets
     }
 

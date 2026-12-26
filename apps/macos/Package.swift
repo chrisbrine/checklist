@@ -114,7 +114,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistSharedWebTests",
-            dependencies: ["ChecklistSharedWeb", "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestViews"]
+            dependencies: ["ChecklistApp", "ChecklistSharedWeb", "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestViews"]
         ),
         .testTarget(
             name: "ChecklistWatchTests",

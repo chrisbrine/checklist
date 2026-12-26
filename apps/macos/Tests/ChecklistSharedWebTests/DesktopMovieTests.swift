@@ -81,7 +81,7 @@ enum DesktopTestMovie {
     override var canBecomeMain: Bool { false }
     override var occlusionState: OcclusionState { [.visible] }
 
-    func host(_ page: WKWebView) throws {
+    func host(_ page: NSView) throws {
         setFrameOrigin(NSPoint(x: (NSScreen.screens.map { $0.frame.minX }.min() ?? 0) - 6000, y: -6000))
         level = .init(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 10)
         isReleasedWhenClosed = false

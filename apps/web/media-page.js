@@ -11,6 +11,7 @@ import {hasFilter} from "./media-options.js";
 import {arrangement} from "./media-pieces.js";
 import {originalItem} from "./media-view.js";
 import {compassView, groupedRows, tableView} from "./media-views.js";
+import {PlaceKeeper} from "./place-keeper.js";
 import {notices, ribbon, roundFacts, roundFilters, roundTitle, roundTools} from "./round-head.js";
 import {roundMenus} from "./round-menus.js";
 import {Sounds} from "./sounds.js";
@@ -18,7 +19,6 @@ import {Sounds} from "./sounds.js";
 export class MediaPage {
   sounds = new Sounds();
   #end = null;
-  #anchor = null;
   #keysHelp = null;
 
   constructor(app) {
@@ -27,16 +27,18 @@ export class MediaPage {
     app.rounds.page = this;
     this.menus = roundMenus(this);
     this.keys = new MediaKeys(this);
+    this.place = new PlaceKeeper(this.rounds);
     this.width = 0;
   }
 
   /** Watches the room of the page: the ribbon has segments only while each one can be hit. */
   observe() {
     document.addEventListener("keydown", event => this.keys.press(event));
+    this.place.observe();
     window.addEventListener("resize", () => {
       if (!this.isShown) return;
       // Another layout scrolls another part. The current item stays in view then.
-      if (this.#scroller() !== this.scroller) this.rounds.landing = this.rounds.currentId;
+      if (this.place.isLost) this.rounds.landing = this.rounds.currentId;
       if (this.width !== ui.main.clientWidth) this.app.main.render("passive");
       this.#measure();
     });
@@ -48,6 +50,7 @@ export class MediaPage {
 
   clear() {
     this.menus.clear();
+    this.place.clear();
     this.sounds.clear();
     this.#keysHelp?.remove();
   }
@@ -70,7 +73,7 @@ export class MediaPage {
   view() {
     const {rounds} = this, title = roundTitle(rounds, this.menus);
     this.width = ui.main.clientWidth;
-    this.#anchor = this.#seen();
+    this.place.look();
     ui.shell.dataset.backdrop = rounds.settings.backdrop;
     replace(ui.mainHeading, [title], {passive: true, announce, scroll: true});
     if (!rounds.header) return {toolbar: null, nodes: this.#empty(), next: null, status: ""};
@@ -119,37 +122,26 @@ export class MediaPage {
 
   /** After a drawing: brings the asked item into view once, and draws the open menus again. */
   placed() {
-    const {rounds} = this, {landing} = rounds;
+    const {place, rounds} = this;
     this.#measure();
-    this.scroller = this.#scroller();
+    place.drawn();
     this.menus.refresh();
     this.sounds.sweep();
     rounds.propose();
-    if (!landing) return this.#stay();
+    if (rounds.anchors) place.hold(rounds.anchors);
+    rounds.anchors = null;
+    if (rounds.landing) this.#land(rounds.landing);
+    else place.stay();
+    place.tell();
+  }
+
+  #land(landing) {
+    const {place, rounds} = this;
     rounds.landing = null;
+    place.release();
     const part = landing === "top" ? null : ui.list.querySelector(`[data-item="${CSS.escape(landing)}"]`);
     if (part) part.scrollIntoView({block: rounds.view === "cards" ? "start" : "nearest"});
     else if (landing === "top") this.#top();
-  }
-
-  /** The items on the screen with their places, before a new drawing. The current one counts first. */
-  #seen() {
-    const head = ui.toolbar.parentNode.getBoundingClientRect().bottom, parts = [...ui.list.querySelectorAll(":is(.card, tr)[data-item]")];
-    const shown = parts.map(node => ({item: node.dataset.item, box: node.getBoundingClientRect()})).filter(({box}) => box.bottom > head && box.top < window.innerHeight).map(({item, box}) => ({item, top: box.top}));
-    return shown.sort((a, b) => Number(b.item === this.rounds.currentId) - Number(a.item === this.rounds.currentId));
-  }
-
-  /** The part that scrolls: the pane, or in the narrow layout the window. */
-  #scroller() { return getComputedStyle(ui.main).overflowY === "visible" ? document.scrollingElement : ui.main; }
-
-  /** What the owner looks at stays where it is, also when items above it come or go. When it left the list itself, the next one on the screen counts. */
-  #stay() {
-    for (const {item, top} of this.#anchor ?? []) {
-      const now = ui.list.querySelector(`:is(.card, tr)[data-item="${CSS.escape(item)}"]`)?.getBoundingClientRect().top;
-      if (now === undefined) continue;
-      this.scroller.scrollTop += now - top;
-      return;
-    }
   }
 
   #top() {

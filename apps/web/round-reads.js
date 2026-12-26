@@ -2,8 +2,10 @@
 import {compassOf, directionFields, groupOf, hasDirections} from "./direction-groups.js";
 import {isWaiting, states} from "./glyphs.js";
 import {Lane, fetchAllRows, fetchLoadedPages, loadSurfacePage} from "./loader.js";
+import {desktop} from "./media-host.js";
 import {PageSettings, defaultOptions, filteredLike, hasFilter, listView, savedLists, validated} from "./media-options.js";
 import {mediaReads} from "./media-routes.js";
+import {mediaPlace} from "./navigation.js";
 import {ReadRefused} from "./read.js";
 import {RoundDetails} from "./round-details.js";
 
@@ -33,7 +35,7 @@ export class RoundReads {
   #reset(project) {
     this.project = project;
     Object.assign(this, {types: [], live: [], header: null, list: null, options: defaultOptions, setAside: null, group: null, compass: null,
-      notice: null, isGone: false, isLoadingMore: false, moreError: null, landing: null, visit: null, isRestored: false, type: null, isGroupPaused: null});
+      notice: null, isGone: false, isLoadingMore: false, moreError: null, landing: null, anchors: null, visit: null, isRestored: false, type: null, isGroupPaused: null});
     /** The take that the owner picked for a direction with several. */
     this.pickedTakes = new Map();
     this.catalog = new Map();
@@ -86,6 +88,13 @@ export class RoundReads {
   /** A visit of a round starts at the item that somebody asked for, or else at the first one that waits. It reads the saved options once. */
   begin(visit = {item: null, round: null}) { Object.assign(this, {visit, isRestored: false}); }
 
+  /** The first visit of a page. When a desktop app built the page again after a dropped connection, it goes on where the page before ended. */
+  #start() {
+    const {state} = this.app, {place} = desktop();
+    if (place) Object.assign(state, mediaPlace(place));
+    this.begin({item: state.item, round: state.round, place});
+  }
+
   /** The owner chose something on the open round. What a link still looks for there gives way. While another round opens, its start stays. */
   settle() { if (this.header?.summary.id === this.roundId) this.visit = null; }
 
@@ -96,7 +105,8 @@ export class RoundReads {
   async load(signal, mode) {
     const {state} = this.app;
     if (this.project !== state.project) this.#reset(state.project);
-    if (mode === "enter" || mode === "initial") this.begin({item: state.item, round: state.round});
+    if (mode === "initial") this.#start();
+    else if (mode === "enter") this.begin({item: state.item, round: state.round});
     if (!await this.#readRounds(signal)) return false;
     const header = await this.#openRound(signal);
     if (!header) return true;
@@ -135,8 +145,9 @@ export class RoundReads {
       if (!isGone(error)) throw error;
       const isLink = this.visit?.round === wanted && !this.header && first && first !== wanted;
       if (!isLink) return this.#nothing(true);
+      const round = this.visit.place ? "round that you had open" : "round of this link";
       Object.assign(state, {round: first, item: null});
-      Object.assign(this, {visit: {item: null, round: null}, notice: {text: "The round of this link is no longer available. This is the next one."}});
+      Object.assign(this, {visit: {item: null, round: null}, notice: {text: `The ${round} is no longer available. This is the next one.`}});
       return this.readHeader(first, null, signal);
     }
   }
@@ -148,9 +159,16 @@ export class RoundReads {
 
   /** The saved options of a review type come back once in a visit. What a link set aside in the visit before does not count any more. */
   #restore({summary, fields}) {
-    Object.assign(this, {type: summary.type_id, setAside: null, isRestored: true});
-    this.options = validated(savedLists.read(this.project, this.type), fields, Object.keys(states));
+    const {place} = this.visit ?? {}, valid = options => validated(options, fields, Object.keys(states)), saved = savedLists.read(this.project, summary.type_id);
+    Object.assign(this, {type: summary.type_id, setAside: null, isRestored: true, options: valid(place?.options ?? saved)});
+    if (!place) return;
+    Object.assign(this, {setAside: place.setAside && valid(place.setAside), group: place.group});
+    // The storage of the page before can be gone with it.
+    if (!saved) this.save();
   }
+
+  /** Saves the options of the list. A filter that rests stays the saved one. */
+  save() { savedLists.write(this.project, this.type, this.setAside ? filteredLike(this.options, this.setAside) : this.options); }
 
   async #readList(existing, signal, mode) {
     try { this.list = await loadSurfacePage(this.app.reader, this.listing(), existing, existing ? "passive" : mode, signal); }
@@ -160,7 +178,7 @@ export class RoundReads {
       Object.assign(this, {group: null, notice: {text: "That group is no longer there. This is the current list."}});
       this.list = await loadSurfacePage(this.app.reader, this.listing(), null, "filter", signal);
     }
-    if (this.visit) await this.#arrive(signal);
+    if (this.visit) await (this.visit.place ? this.#comeBack(signal) : this.#arrive(signal));
     else if (!existing && !this.current && !(this.currentId && await this.#shows(this.currentId, signal))) this.app.state.item = this.#first();
     this.learnGroups(this.rows);
   }
@@ -181,6 +199,20 @@ export class RoundReads {
     const item = isFound ? visit.item : this.#first();
     this.app.state.item = item;
     this.landing = item === this.rows[0]?.id ? "top" : item;
+  }
+
+  /**
+   * The same after a dropped connection. Like a live change it moves neither the owner's item nor the filter, also when one hides the other.
+   * It only reads on to the pages that the owner had reached.
+   */
+  async #comeBack(signal) {
+    const {visit} = this, {anchors} = visit.place, has = item => this.rows.some(row => row.id === item);
+    for (const item of [visit.item, ...anchors.map(one => one.item)]) {
+      if (item && !has(item) && await this.#shows(item, signal)) await this.#loadUntil(row => row.id === item, signal);
+    }
+    if (this.visit !== visit) return;
+    Object.assign(this, {visit: null, anchors});
+    this.app.state.item ??= this.#first();
   }
 
   /** Loads further pages until one has an item that waits. The counts of the round tell whether the list has any. */

@@ -9,9 +9,11 @@ import WebKit
 package final class PagePreference {
     private let defaults: UserDefaults
     private let key: String
+    let place = KeptPlace()
     var shared: Bool {
         didSet {
             reason = nil
+            place.forget()
             defaults.set(shared, forKey: key)
         }
     }
@@ -22,6 +24,9 @@ package final class PagePreference {
         key = "workspace.page.\(page).\(window?.uuidString ?? "primary").shared"
         shared = defaults.bool(forKey: key)
     }
+
+    /// The owner leaves Media review or asks for one take. The next visit then opens the first round that waits.
+    package func leave() { place.forget() }
 
     func fallback(_ failure: DesktopFailure) {
         shared = false
@@ -62,6 +67,21 @@ extension FocusedValues {
     @Entry package var sharedPage: PageCommands?
 }
 
+/// The shared page that this app carries, with the digest that the app was built with.
+struct WebPackage {
+    let root: URL
+    let digest: String
+
+    static var installed: Self {
+        .init(root: Bundle.main.bundleURL.appending(path: "Contents/Resources/WebApp"),
+              digest: Bundle.main.object(forInfoDictionaryKey: "ChecklistWebManifestSHA256") as? String ?? "")
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var webPackage = WebPackage.installed
+}
+
 package struct MediaPage: View {
     let watcher: WatchModel
     let client: ChecklistClient
@@ -71,6 +91,7 @@ package struct MediaPage: View {
     let openTicket: (WatchID) -> Void
     let native: MediaWorkspace
     @Environment(\.mediaReviewLink) private var link
+    @Environment(\.webPackage) private var web
     @State private var selection: MediaReviewLink?
     @State private var nativeTake: String?
     @State private var roundType: String?
@@ -146,8 +167,8 @@ package struct MediaPage: View {
     private func sharedView(_ row: WatchRow, preference: PagePreference, events: DesktopEvents) -> some View {
         VStack {
             if commands.finding { findBar }
-            EmbeddedMedia(project: .init(id: row.id.project, name: row.title), client: client,
-                          events: events, commands: commands, strip: strip, selection: nativeTake ?? (selection ?? link)?.take ?? "",
+            EmbeddedMedia(web: web, project: .init(id: row.id.project, name: row.title), client: client,
+                          events: events, commands: commands, strip: strip, place: preference.place, selection: nativeTake ?? (selection ?? link)?.take ?? "",
                           select: { selection = MediaReviewLink(take: $0, round: $1) },
                           present: { if sheet == nil { sheet = $0 } },
                           native: { preference.shared = false }, failed: { preference.fallback($0) })
@@ -176,11 +197,13 @@ package struct MediaPage: View {
 }
 
 private struct EmbeddedMedia: NSViewRepresentable {
+    let web: WebPackage
     let project: DesktopProject
     let client: ChecklistClient
     let events: DesktopEvents
     let commands: PageCommands
     let strip: StripSession
+    let place: KeptPlace
     let selection: String
     let select: (String, String?) -> Void
     let present: (MediaSheet) -> Void
@@ -190,13 +213,15 @@ private struct EmbeddedMedia: NSViewRepresentable {
     @Environment(\.colorScheme) private var scheme
 
     func makeCoordinator() -> DesktopHost {
-        let bundle = WebBundle(root: Bundle.main.bundleURL.appending(path: "Contents/Resources/WebApp"))
+        let bundle = WebBundle(root: web.root)
         let assets = NativeAssets(client: client, project: project.id, view: UUID().uuidString)
         let host = DesktopHost(bundle: bundle, project: project, selection: selection, fetch: { query in
             let response = try await client.read(query)
             return (response.body, response.etag)
         }, load: assets.load)
         host.onFailure = { reason in Task { @MainActor in failed(reason) } }
+        host.place = place.note(project: project.id, client: client)
+        host.keep = { [project, client, place] in place.keep($0, project: project.id, client: client) }
         host.showNative = native
         host.select = select
         host.sheet = { [weak strip] choice in
@@ -211,8 +236,7 @@ private struct EmbeddedMedia: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSView {
-        let digest = Bundle.main.object(forInfoDictionaryKey: "ChecklistWebManifestSHA256") as? String ?? ""
-        guard let page = context.coordinator.start(pin: digest) else { return NSView() }
+        guard let page = context.coordinator.start(pin: web.digest) else { return NSView() }
         commands.page = page
         strip.page = page
         return page
