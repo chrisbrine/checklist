@@ -122,6 +122,10 @@ pub(super) async fn run_no_scan_prefix(
 ) -> ControlFlow<Error, Option<Error>> {
     let mut failure = None;
     for ticket in turn_due {
+        if !ticket.done_evidence && !blocked.contains(&ticket.id) {
+            next.tickets_complete = false;
+            break;
+        }
         let outcome = run_one_no_scan(ctx, ticket, blocked).await;
         match ctx
             .sweep

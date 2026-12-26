@@ -5,10 +5,13 @@ use super::fixture::{
     seed_note, seed_sweep_at_project, seed_ticket_at,
 };
 use super::identity_fixture::{Fixture, OWNER_PRINCIPAL, PROJECT};
+use super::table_gate::table_waits;
 use checklist_domain::retention_records::ClosedPolicy;
 use checklist_store_retention::retention_records::save_closed_policy;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+const PAGE_SCAN_MARK: &str = "One bounded primary-key page";
 
 async fn ticket_purged(pool: &PgPool, id: &str) -> bool {
     sqlx::query_scalar("SELECT purged FROM checklist.tickets WHERE project_id=$1 AND id=$2")
@@ -101,27 +104,25 @@ pub(crate) async fn leading_blocked_and_done_evidence_tickets_are_not_starved() 
 async fn seed_prefix_starvation_fixture(pool: &PgPool) {
     enable_done_evidence_policy(pool).await;
     seed_ticket_at(pool, PROJECT, "t-f2-0-ev", "CL-8823", "st-done", 1).await;
-    seed_ticket_at(
-        pool,
-        PROJECT,
-        "t-f2-1-blk",
-        "CL-8824",
-        "st-done",
-        AGED_HOURS,
-    )
-    .await;
-    seed_note(pool, PROJECT, "n-f2-blk", "t-f2-1-blk", "m", AGED_HOURS).await;
+    seed_blocked_ticket(pool, "t-f2-1-blk", "CL-8824", "n-f2-blk", "del-f2-unk").await;
+    seed_two_ready_tickets(pool, "t-f2-2-ready", "t-f2-3-ok").await;
+}
+
+async fn seed_blocked_ticket(pool: &PgPool, id: &str, key: &str, note_id: &str, deliv_id: &str) {
+    seed_ticket_at(pool, PROJECT, id, key, "st-done", AGED_HOURS).await;
+    seed_note(pool, PROJECT, note_id, id, "m", AGED_HOURS).await;
     sqlx::query(
         "INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,
              recipient_generation,state,external_outcome,created_at)
-         VALUES ($1,'del-f2-unk',1,'n-f2-blk','sess-f2',1,'queued','unknown',
+         VALUES ($1,$2,1,$3,'sess-f2',1,'queued','unknown',
                  clock_timestamp()-interval '240 hours')",
     )
     .bind(PROJECT)
+    .bind(deliv_id)
+    .bind(note_id)
     .execute(pool)
     .await
     .unwrap();
-    seed_two_ready_tickets(pool, "t-f2-2-ready", "t-f2-3-ok").await;
 }
 
 async fn enable_done_evidence_policy(pool: &PgPool) {
@@ -320,4 +321,74 @@ async fn assert_three_lock_turns(f: &Fixture, first_id: &str) {
             (Some("55P03"), want)
         );
     }
+}
+
+/// f-4: When `precheck_purge_batch` returns a partial blocked-only batch
+/// (`blocked = {t-f4-0-blk}`, `ready = []`) after `t-f4-1-p2` fails precheck,
+/// `run_no_scan` must keep `t-f4-0-blk` with 0 `commands` reads and break
+/// before `t-f4-1-p2` (`tickets_complete = false`) instead of falling through
+/// into unshared `closed_turn`/`scan_single` for `t-f4-1-p2` and `t-f4-2-p3`.
+#[tokio::test]
+async fn partial_blocked_batch_does_not_fall_through_to_unshared_scan() {
+    let f = init_purge_fixture().await;
+    seed_blocked_ticket(&f.pool, "t-f4-0-blk", "CL-8840", "n-f4-blk", "del-f4-unk").await;
+    seed_two_ready_tickets(&f.pool, "t-f4-1-p2", "t-f4-2-p3").await;
+
+    let mut blocker = f.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE checklist.cleanup_previews IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let ((turn1, waits1), ()) = tokio::join!(
+        table_waits(&f.pool, "checklist.commands", f.store.retention_scan_turn()),
+        cancel_waiting_query(&f.pool, blocker, "%cleanup_previews%"),
+    );
+    turn1.unwrap();
+    let kept_conflict: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT FROM checklist.storage_jobs j
+            JOIN checklist.storage_job_items i ON i.job_id=j.id
+            WHERE j.project_id=$1 AND j.task_id='t-f4-0-blk'
+              AND j.kind='ticket_cleanup_pass'
+              AND i.descriptor->>'action'='keep'
+              AND i.descriptor->>'reason'='CLAIM_CONFLICT')",
+    )
+    .bind(PROJECT)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let sweep1 = read_sweep(&f.pool).await;
+    assert_eq!(
+        (
+            waits1.len(),
+            kept_conflict,
+            sweep1["ticket"].clone(),
+            sweep1["tickets_complete"].clone(),
+            ticket_purged(&f.pool, "t-f4-1-p2").await,
+            ticket_purged(&f.pool, "t-f4-2-p3").await,
+        ),
+        (0, true, json!("t-f4-0-blk"), json!(false), false, false)
+    );
+    assert_f4_second_turn_shared_scan(&f).await;
+}
+
+async fn assert_f4_second_turn_shared_scan(f: &Fixture) {
+    let (turn2, waits2) =
+        table_waits(&f.pool, "checklist.commands", f.store.retention_scan_turn()).await;
+    turn2.unwrap();
+    let page_scans = waits2
+        .iter()
+        .filter(|w| w.query.contains(PAGE_SCAN_MARK))
+        .count();
+    let sweep2 = read_sweep(&f.pool).await;
+    assert_eq!(
+        (
+            page_scans,
+            sweep2["ticket"].clone(),
+            sweep2["tickets_complete"].clone(),
+            ticket_purged(&f.pool, "t-f4-1-p2").await,
+            ticket_purged(&f.pool, "t-f4-2-p3").await,
+        ),
+        (1, json!("t-f4-2-p3"), json!(true), true, true)
+    );
 }
