@@ -5,5 +5,6 @@ mod integration_store {
     mod connections_links;
     mod fixture;
     mod intake_items;
+    mod rework_guards;
     mod runs_restore;
 }

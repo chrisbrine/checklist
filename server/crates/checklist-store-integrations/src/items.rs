@@ -13,7 +13,9 @@ use time::OffsetDateTime;
 use crate::codec::{require_non_empty, validate_provider_id};
 use crate::error::{IntegrationStoreError, unique_violation_constraint};
 use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord};
-pub(crate) use queries::{InsertExternalItem, build_insert_item, insert_external_item};
+pub(crate) use queries::{
+    InsertExternalItem, build_insert_item, insert_external_item, reattach_external_item,
+};
 pub use queries::{list_ticket_external_items, lookup_external_item, lookup_latest_external_item};
 use row::validate_item_error_code;
 pub(crate) use row::{
@@ -106,12 +108,17 @@ pub async fn record_skipped_item(
 }
 
 /// Attach an existing live ticket to an external item (`external_item_link`, §7.2–§7.3).
+/// Re-attaches an existing `unlinked`/`skipped_*` row with `task_id IS NULL` in place, while
+/// refusing already-linked live items (`INTEGRATION_ITEM_ALREADY_LINKED`) and purged tombstones.
 pub async fn link_existing_ticket(
     db: &mut PgConnection,
     input: &LinkExistingTicketInput,
 ) -> Result<ExternalItemRecord, IntegrationStoreError> {
     validate_provider_id(&input.identity.provider_id)?;
     require_non_empty(&input.task_id, "task_id", 512)?;
+    if let Some(existing) = lookup_external_item(db, &input.identity).await? {
+        return relink_existing_row(db, existing, input).await;
+    }
     let place = (
         input.project_id.as_str(),
         input.link_id.as_deref(),
@@ -123,6 +130,39 @@ pub async fn link_existing_ticket(
     let params = build_insert_item!(input, &input.identity, place);
     let res = insert_external_item(db, &params).await?;
     map_link_insert_result(res)
+}
+
+async fn relink_existing_row(
+    db: &mut PgConnection,
+    existing: ExternalItemRecord,
+    input: &LinkExistingTicketInput,
+) -> Result<ExternalItemRecord, IntegrationStoreError> {
+    if existing.disposition == ExternalItemDisposition::TombstonePurged {
+        return Err(IntegrationStoreError::conflict(
+            "cannot relink a purged tombstone external item",
+        ));
+    }
+    let relinkable = existing.task_id.is_none()
+        && matches!(
+            existing.disposition,
+            ExternalItemDisposition::Unlinked
+                | ExternalItemDisposition::SkippedClosed
+                | ExternalItemDisposition::SkippedOnlyNew
+        );
+    if !relinkable {
+        return Err(IntegrationStoreError::refusal(
+            IntegrationRefusalCode::IntegrationItemAlreadyLinked,
+            "external item is already linked to a live ticket",
+        ));
+    }
+    match reattach_external_item(db, &existing.id, input).await? {
+        Ok(Some(row)) => decode_item_row(row),
+        Ok(None) => Err(IntegrationStoreError::refusal(
+            IntegrationRefusalCode::IntegrationItemAlreadyLinked,
+            "external item is already linked to a live ticket",
+        )),
+        Err(err) => map_link_insert_result(Err(err)),
+    }
 }
 
 fn map_link_insert_result(

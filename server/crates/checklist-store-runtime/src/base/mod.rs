@@ -30,32 +30,30 @@ pub struct Store {
 }
 
 impl Store {
-    /// Bind to the primary already verified by the deployment control plane.
-    /// The pool's endpoint must not transparently fail over to another primary.
-    pub fn for_verified_primary(
+    /// Bind to the verified primary without failover.
+    pub fn for_verified_primary(pool: PgPool, identity: Identity, admission_key: AdmissionKey) -> Self {
+        Self::with_primary(Primary::for_verified_primary(pool, identity), admission_key)
+    }
+
+    /// Bind to the verified primary while sharing one bounded `IntegrationStore`.
+    pub fn with_shared_integrations(
         pool: PgPool,
         identity: Identity,
         admission_key: AdmissionKey,
+        integrations: IntegrationStore,
     ) -> Self {
-        Self::with_primary(Primary::for_verified_primary(pool, identity), admission_key)
+        Self::assemble(Primary::for_verified_primary(pool, identity), admission_key, integrations)
     }
 
     fn with_primary(primary: Primary, admission_key: AdmissionKey) -> Self {
         let integrations = IntegrationStore::from_primary(&primary);
-        let (identity, primary, admission_key) = (
-            primary.identity(),
-            Arc::new(primary),
-            Arc::new(admission_key),
-        );
+        Self::assemble(primary, admission_key, integrations)
+    }
+
+    fn assemble(primary: Primary, admission_key: AdmissionKey, integrations: IntegrationStore) -> Self {
+        let (identity, primary, admission_key) = (primary.identity(), Arc::new(primary), Arc::new(admission_key));
         let admission = Arc::new(AdmissionStore::new(primary.clone(), admission_key.clone()));
-        Self {
-            identity,
-            admission,
-            retention_sweep: Arc::new(RetentionSweep::new()),
-            primary,
-            integrations,
-            admission_key,
-        }
+        Self { identity, admission, retention_sweep: Arc::new(RetentionSweep::new()), primary, integrations, admission_key }
     }
 
     pub fn identity(&self) -> Identity {

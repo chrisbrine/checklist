@@ -65,6 +65,11 @@ pub(crate) fn require_non_empty(
     Ok(())
 }
 
+/// Normalize a DNS hostname per RFC 4343 (trimmed ASCII lowercase).
+pub(crate) fn normalize_host(host: &str) -> String {
+    host.trim().to_ascii_lowercase()
+}
+
 /// Deterministic RFC 4122 UUIDv5 over the fixed namespace and
 /// `(store_incarnation, provider_id, host, external_scope, external_id, regression_generation)`.
 pub fn deterministic_intake_command_id(
@@ -74,9 +79,10 @@ pub fn deterministic_intake_command_id(
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
     ctx.update(INTAKE_COMMAND_NAMESPACE.as_bytes());
     ctx.update(store_incarnation.as_bytes());
+    let host = normalize_host(&identity.host);
     for part in [
         identity.provider_id.as_str(),
-        identity.host.as_str(),
+        host.as_str(),
         identity.external_scope.as_str(),
         identity.external_id.as_str(),
     ] {

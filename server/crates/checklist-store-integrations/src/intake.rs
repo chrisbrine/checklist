@@ -2,6 +2,7 @@
 
 mod lazy;
 mod persist;
+mod taxonomy;
 
 use checklist_integration_core::{
     BugStarterFields, ExternalItemCounts, ExternalVisibility, IntegrationRefusalCode,
@@ -159,6 +160,21 @@ async fn load_active_link(
     Ok(link)
 }
 
+async fn resolve_intake_targets(
+    db: &mut PgConnection,
+    link: &crate::types::IntegrationLinkRecord,
+    triage_name: &str,
+    actor: &Actor,
+    events: &mut Vec<EventDraft>,
+) -> Result<(String, String, String), IntegrationStoreError> {
+    let epic_id = lazy::resolve_epic(db, link, triage_name, actor, events).await?;
+    let triage_id = lazy::resolve_plan_triage(db, link, triage_name, actor, events).await?;
+    let source_tag =
+        taxonomy::resolve_source_tag(db, &link.project_id, &link.provider_id, actor, events)
+            .await?;
+    Ok((epic_id, triage_id, source_tag))
+}
+
 async fn materialize_intake(
     db: &mut PgConnection,
     link: &crate::types::IntegrationLinkRecord,
@@ -170,12 +186,8 @@ async fn materialize_intake(
     let command_id = deterministic_intake_command_id(input.store_incarnation, &identity);
     let actor = intake_actor(&link.provider_id, command_id);
     let mut events = Vec::new();
-    let epic_id =
-        lazy::resolve_epic(db, link, &input.default_triage_name, &actor, &mut events).await?;
-    let triage_id =
-        lazy::resolve_plan_triage(db, link, &input.default_triage_name, &actor, &mut events)
-            .await?;
-    let source_tag = lazy::resolve_source_tag(db, &link.project_id, &link.provider_id).await?;
+    let (epic_id, triage_id, source_tag) =
+        resolve_intake_targets(db, link, &input.default_triage_name, &actor, &mut events).await?;
     let (task_id, task_key) = create_draft_ticket(
         db,
         &link.project_id,
@@ -249,9 +261,9 @@ async fn classify_existing(
         ExternalItemDisposition::TombstonePurged => Ok(IntakeDisposition::ShortCircuit(Box::new(
             IntakeOutcome::BlockedTombstone(existing),
         ))),
-        ExternalItemDisposition::SkippedOnlyNew => Ok(IntakeDisposition::ShortCircuit(Box::new(
-            IntakeOutcome::AlreadySkipped(existing),
-        ))),
+        ExternalItemDisposition::SkippedOnlyNew | ExternalItemDisposition::Unlinked => Ok(
+            IntakeDisposition::ShortCircuit(Box::new(IntakeOutcome::AlreadySkipped(existing))),
+        ),
         ExternalItemDisposition::SkippedClosed => Ok(IntakeDisposition::UpgradeSkippedClosed {
             item_id: existing.id,
             generation: existing.identity.regression_generation,
@@ -270,12 +282,10 @@ async fn classify_existing(
                 )))
             }
         }
-        ExternalItemDisposition::Unlinked | ExternalItemDisposition::ResolvedThenRegressed => {
-            Ok(IntakeDisposition::InsertNew {
-                generation: existing.identity.regression_generation + 1,
-                regression_task_id: existing.task_id,
-            })
-        }
+        ExternalItemDisposition::ResolvedThenRegressed => Ok(IntakeDisposition::InsertNew {
+            generation: existing.identity.regression_generation + 1,
+            regression_task_id: existing.task_id,
+        }),
     }
 }
 

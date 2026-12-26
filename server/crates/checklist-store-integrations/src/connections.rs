@@ -11,7 +11,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 
-use crate::codec::{enum_to_wire, require_non_empty};
+use crate::codec::{enum_to_wire, normalize_host, require_non_empty};
 use crate::error::IntegrationStoreError;
 use crate::types::{ConnectionRecord, ConnectionState, CredentialStorage};
 use row::{
@@ -81,7 +81,7 @@ pub async fn create_connection(
     ))
     .bind(&id)
     .bind(&input.provider_id)
-    .bind(input.host.trim())
+    .bind(normalize_host(&input.host))
     .bind(input.account_display.trim())
     .bind(enum_to_wire(&input.setup_method)?)
     .bind(enum_to_wire(&input.credential_kind)?)

@@ -5,9 +5,13 @@ use checklist_store_projects::new_id;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 
-use crate::codec::enum_to_wire;
+use crate::codec::{enum_to_wire, normalize_host};
 use crate::error::IntegrationStoreError;
-use crate::items::row::{ExternalItemRow, decode_item_row, encode_optional_counts, item_columns};
+use crate::items::LinkExistingTicketInput;
+use crate::items::row::{
+    ExternalItemRow, bind_observation_fields, decode_item_row, encode_observation,
+    encode_optional_counts, item_columns,
+};
 use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord};
 
 /// Look up an exact external item generation using the unique identity index.
@@ -55,7 +59,7 @@ async fn fetch_external_item_by_identity(
           ORDER BY regression_generation DESC LIMIT 1"
     ))
     .bind(provider_id)
-    .bind(host)
+    .bind(normalize_host(host))
     .bind(external_scope)
     .bind(external_id)
     .bind(generation)
@@ -154,7 +158,7 @@ pub(crate) async fn insert_external_item(
     ))
     .bind(&id)
     .bind(&params.identity.provider_id)
-    .bind(&params.identity.host)
+    .bind(normalize_host(&params.identity.host))
     .bind(&params.identity.external_scope)
     .bind(&params.identity.external_id)
     .bind(params.identity.regression_generation)
@@ -176,5 +180,49 @@ pub(crate) async fn insert_external_item(
     .bind(params.snapshot_attachment_id)
     .fetch_one(db)
     .await;
+    Ok(res)
+}
+
+/// Re-attach an existing `unlinked` / `skipped_closed` / `skipped_only_new` row in place.
+pub(crate) async fn reattach_external_item(
+    db: &mut PgConnection,
+    item_id: &str,
+    input: &LinkExistingTicketInput,
+) -> Result<Result<Option<ExternalItemRow>, sqlx::Error>, IntegrationStoreError> {
+    let query = sqlx::query_as::<_, ExternalItemRow>(concat!(
+        "UPDATE checklist.external_items
+         SET project_id = $2,
+             link_id = COALESCE($3, link_id),
+             task_id = $4,
+             relation_kind = 'linked',
+             disposition = 'linked',
+             external_key = $5,
+             short_ref = $6,
+             url = $7,
+             normalized_state = $8,
+             state_label = $9,
+             visibility = $10,
+             counts = $11,
+             last_external_updated_at = COALESCE($12, last_external_updated_at),
+             observed_at = $13,
+             content_sha256 = $14,
+             last_error_code = NULL,
+             updated_at = clock_timestamp()
+         WHERE id = $1
+           AND task_id IS NULL
+           AND disposition IN ('unlinked', 'skipped_closed', 'skipped_only_new')
+         RETURNING ",
+        item_columns!()
+    ))
+    .bind(item_id)
+    .bind(&input.project_id)
+    .bind(input.link_id.as_deref())
+    .bind(&input.task_id)
+    .bind(&input.external_key)
+    .bind(&input.short_ref)
+    .bind(&input.url);
+    let res = bind_observation_fields(query, encode_observation!(input))
+        .fetch_optional(db)
+        .await;
     Ok(res)
 }

@@ -14,7 +14,7 @@ use checklist_store_projects::new_id;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use crate::codec::enum_to_wire;
+use crate::codec::{enum_to_wire, normalize_host};
 use crate::error::IntegrationStoreError;
 use crate::types::{EpicMode, IntegrationLinkRecord, LinkHealthState};
 
@@ -94,7 +94,7 @@ pub async fn create_link(
     .bind(&id)
     .bind(&input.connection_id)
     .bind(&input.provider_id)
-    .bind(input.host.trim())
+    .bind(normalize_host(&input.host))
     .bind(input.external_scope.trim())
     .bind(input.scope_display.trim())
     .bind(enum_to_wire(&input.visibility)?)

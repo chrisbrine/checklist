@@ -7,13 +7,13 @@ use checklist_integration_core::{
     NormalizedExternalState,
 };
 use checklist_store_integrations::{
-    ExternalItemDisposition, ExternalItemIdentity, IntakeOutcome, LinkExistingTicketInput,
-    RecordSkippedItemInput, UpdateItemObservationInput, deterministic_intake_command_id,
-    import_item_in_tx,
+    ExternalItemDisposition, ExternalItemIdentity, IntakeOutcome, RecordSkippedItemInput,
+    UpdateItemObservationInput, deterministic_intake_command_id, import_item_in_tx,
 };
 use time::OffsetDateTime;
 
 use super::fixture::{PgFixture, sample_connection_input, sample_intake_input, sample_link_input};
+use super::rework_guards::make_link_input;
 
 #[tokio::test]
 async fn atomic_intake_idempotency_uniqueness_and_cl780_boundary() {
@@ -90,28 +90,7 @@ async fn assert_imported_ticket_row(
 async fn assert_duplicate_manual_link_refused(fx: &PgFixture, link_id: &str, task_id: &str) {
     let dup_link = fx
         .store
-        .link_existing_ticket(&LinkExistingTicketInput {
-            identity: ExternalItemIdentity {
-                provider_id: "github".into(),
-                host: "github.com".into(),
-                external_scope: "acme/intake-repo".into(),
-                external_id: "42".into(),
-                regression_generation: 0,
-            },
-            external_key: "#42".into(),
-            short_ref: "acme/intake-repo#42".into(),
-            url: "https://github.com/acme/intake-repo/issues/42".into(),
-            project_id: "proj-a".into(),
-            link_id: Some(link_id.into()),
-            task_id: task_id.into(),
-            normalized_state: NormalizedExternalState::Open,
-            state_label: "open".into(),
-            visibility: ExternalVisibility::Private,
-            counts: None,
-            last_external_updated_at: None,
-            observed_at: OffsetDateTime::now_utc(),
-            content_sha256: [1u8; 32],
-        })
+        .link_existing_ticket(&make_link_input(link_id, "acme/intake-repo", "42", task_id))
         .await
         .unwrap_err();
     assert_eq!(

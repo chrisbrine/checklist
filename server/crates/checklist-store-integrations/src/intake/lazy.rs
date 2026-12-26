@@ -1,7 +1,7 @@
 //! Lazy Epic, per-provider plan Triage, and `source:<provider>` tag resolution (§4.2, §5).
 
 use checklist_store_events::EventDraft;
-use checklist_store_projects::{Actor, epics, new_id};
+use checklist_store_projects::{Actor, epics};
 use checklist_store_triage::TriageWrite;
 use serde_json::json;
 use sqlx::PgConnection;
@@ -239,36 +239,4 @@ async fn sync_provider_triage(
     .execute(db)
     .await?;
     Ok(())
-}
-
-/// Resolve or lazily create the `source:<provider>` tag in project taxonomy (§4.2).
-pub(crate) async fn resolve_source_tag(
-    db: &mut PgConnection,
-    project_id: &str,
-    provider_id: &str,
-) -> Result<String, IntegrationStoreError> {
-    let tag_name = format!("source:{provider_id}");
-    if let Some(existing) = sqlx::query_scalar::<_, String>(
-        "SELECT id::text FROM checklist.tags
-         WHERE project_id = $1 AND NOT retired AND name = $2
-         ORDER BY sort_order, id LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(&tag_name)
-    .fetch_optional(&mut *db)
-    .await?
-    {
-        return Ok(existing);
-    }
-    let tag_id = new_id();
-    sqlx::query(
-        "INSERT INTO checklist.tags (project_id, id, revision, name, color, sort_order, retired)
-         VALUES ($1, $2, 1, $3, NULL, 0, false)",
-    )
-    .bind(project_id)
-    .bind(&tag_id)
-    .bind(&tag_name)
-    .execute(db)
-    .await?;
-    Ok(tag_id)
 }

@@ -1065,6 +1065,18 @@
       ]
     },
     {
+      "id": "0b48d2208411",
+      "sql": "SELECT id::text FROM checklist.tags WHERE project_id = $1 AND name = $2 AND NOT retired ORDER BY sort_order, id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/taxonomy.rs",
+          "function": "lookup_active_tag_id",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "0b76c9a5f2fe",
       "sql": "SELECT incarnation,EXTRACT(EPOCH FROM statement_timestamp())::bigint FROM checklist.installation",
       "sites": [
@@ -7212,6 +7224,18 @@
       ]
     },
     {
+      "id": "412a465a774f",
+      "sql": "UPDATE checklist.external_items SET project_id = $2, link_id = COALESCE($3, link_id), task_id = $4, relation_kind = 'linked', disposition = 'linked', external_key = $5, short_ref = $6, url = $7, normalized_state = $8, state_label = $9, visibility = $10, counts = $11, last_external_updated_at = COALESCE($12, last_external_updated_at), observed_at = $13, content_sha256 = $14, last_error_code = NULL, updated_at = clock_timestamp() WHERE id = $1 AND task_id IS NULL AND disposition IN ('unlinked', 'skipped_closed', 'skipped_only_new') RETURNING id::text, provider_id, host, external_scope, external_id, regression_generation, external_key, short_ref, url, project_id::text, link_id::text, task_id::text, relation_kind, disposition, normalized_state, state_label, visibility, counts, first_retrieved_at, last_external_updated_at, observed_at, content_sha256, snapshot_attachment_id::text, checklist_resolved_at, checklist_closed_by_action_id::text, latest_activity_summary, last_error_code, created_at, updated_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/items/queries.rs",
+          "function": "reattach_external_item",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "413e439f21b9",
       "sql": "UPDATE checklist.review_requests SET state='canceled',closed_at=statement_timestamp(),revision=revision+1 WHERE project_id=$1 AND task_id=$2 AND closed_at IS NULL AND state IN ('queued','blocked','evidence_requested')",
       "sites": [
@@ -7965,6 +7989,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project/receipts/operations.rs",
           "function": "project_error_slot",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "4832345e7a01",
+      "sql": "SELECT to_jsonb(t) - 'storage_order' - 'updated_at' FROM checklist.statuses t WHERE project_id = $1 ORDER BY storage_order LIMIT 10001",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/taxonomy.rs",
+          "function": "load_taxonomy_rows",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -14269,6 +14305,18 @@
           "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
           "function": "read_tags_many",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "8403c49dcff9",
+      "sql": "SELECT to_jsonb(t) - 'storage_order' FROM checklist.tags t WHERE project_id = $1 ORDER BY storage_order LIMIT 10001",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/taxonomy.rs",
+          "function": "load_taxonomy_rows",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -20814,6 +20862,18 @@
       ]
     },
     {
+      "id": "c1625dcfbe71",
+      "sql": "INSERT INTO checklist.project_revisions (project_id, id, family, revision, version, created_at, details) VALUES ($1, $2, 'taxonomy_revision', 1, $3, statement_timestamp(), $4)",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/taxonomy.rs",
+          "function": "record_taxonomy_snapshot",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "c164883855de",
       "sql": "UPDATE checklist.backup_sealed_objects s SET first_proof_order = $2, first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id), source_locator = d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND s.object_id = d.object_id AND s.sha256 = d.sha256 AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL",
       "sites": [
@@ -23293,6 +23353,18 @@
       ]
     },
     {
+      "id": "d8e850710f45",
+      "sql": "UPDATE checklist.projects SET revision = revision + 1, settings_revision = settings_revision + 1, taxonomy_revision = taxonomy_revision + 1, updated_at = statement_timestamp() WHERE id = $1 RETURNING taxonomy_revision::bigint",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/intake/taxonomy.rs",
+          "function": "record_taxonomy_snapshot",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "d90a15d52701",
       "sql": "SELECT id::text,key,title FROM checklist.tickets WHERE project_id=$1 AND key=ANY($2::text[]) AND NOT purged AND NOT trashed ORDER BY id",
       "sites": [
@@ -25353,8 +25425,8 @@
       "sites": [
         {
           "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
-          "function": "resolve_source_tag",
+          "file": "server/crates/checklist-store-integrations/src/intake/taxonomy.rs",
+          "function": "insert_source_tag",
           "kind": "query"
         }
       ]
@@ -27414,18 +27486,6 @@
           "file": "server/crates/checklist-store-review/src/evidence_attachment.rs",
           "function": "load_external_row",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "fffe00aa49da",
-      "sql": "SELECT id::text FROM checklist.tags WHERE project_id = $1 AND NOT retired AND name = $2 ORDER BY sort_order, id LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/intake/lazy.rs",
-          "function": "resolve_source_tag",
-          "kind": "query_scalar"
         }
       ]
     }

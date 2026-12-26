@@ -5,7 +5,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 
-use crate::codec::{enum_from_wire, require_non_empty, validate_provider_id};
+use crate::codec::{enum_from_wire, normalize_host, require_non_empty, validate_provider_id};
 use crate::error::{IntegrationStoreError, unique_violation_constraint};
 use crate::links::{CreateLinkInput, EditLinkInput};
 use crate::types::{ConnectionState, EpicMode, IntegrationLinkRecord};
@@ -181,7 +181,9 @@ pub(super) fn map_scope_conflict(
                 IntegrationRefusalCode::IntegrationScopeAlreadyLinked,
                 format!(
                     "scope {}:{}:{} is already linked to a project",
-                    input.provider_id, input.host, input.external_scope
+                    input.provider_id,
+                    normalize_host(&input.host),
+                    input.external_scope.trim()
                 ),
             ))
         }

@@ -93,6 +93,63 @@ async fn recover_fenced_and_restart_pause_active_integration_links() {
     drop_fixture_db(fixture).await;
 }
 
+#[tokio::test]
+async fn shared_integration_store_uses_single_four_connection_pool_and_fences_together() {
+    let fixture = Fixture::ordinary().await;
+    let open = || {
+        crate::base::Store::with_shared_integrations(
+            fixture.pool.clone(),
+            fixture.store.identity(),
+            AdmissionKey::new(&fresh_key()),
+            fixture.store.integrations().clone(),
+        )
+    };
+    let (worker_store, hint_store) = (open(), open());
+    assert_eq!(
+        worker_store
+            .integrations()
+            .pool()
+            .options()
+            .get_max_connections(),
+        INTEGRATION_POOL_MAX_CONNECTIONS
+    );
+
+    let mut guards = Vec::new();
+    for _ in 0..4 {
+        guards.push(fixture.store.integrations().pool().acquire().await.unwrap());
+    }
+    let blocked = tokio::time::timeout(
+        Duration::from_millis(250),
+        worker_store.integrations().pool().acquire(),
+    )
+    .await;
+    assert!(
+        blocked.is_err(),
+        "worker_store must share the same 4-conn pool"
+    );
+    drop(guards);
+
+    let conn = worker_store.integrations().pool().acquire().await.unwrap();
+    drop(conn);
+
+    fixture.store.block_primary();
+    let w_err = worker_store
+        .integrations()
+        .list_active_links()
+        .await
+        .unwrap_err();
+    let h_err = hint_store
+        .integrations()
+        .list_active_links()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (w_err.code(), h_err.code()),
+        ("STORE_FENCED", "STORE_FENCED")
+    );
+    drop_fixture_db(fixture).await;
+}
+
 async fn drop_fixture_db(fixture: Fixture) {
     let db_name = fixture
         .url

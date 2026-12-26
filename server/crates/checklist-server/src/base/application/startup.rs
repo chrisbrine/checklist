@@ -30,14 +30,10 @@ impl Startup {
         let default_origin = format!("https://{authority}");
         let origin = Origin::parse(settings.origin.as_deref().unwrap_or(&default_origin))
             .map_err(|_| "invalid HTTPS application origin")?;
-        let configured =
-            settings
-                .server_id
-                .zip(settings.store_incarnation)
-                .map(|(server_id, incarnation)| Identity {
-                    server_id,
-                    incarnation,
-                });
+        let configured = settings
+            .server_id
+            .zip(settings.store_incarnation)
+            .map(|(server_id, incarnation)| Identity { server_id, incarnation });
         let database_url = settings.database_url()?;
         if configured.is_none() && !numeric_loopback(&database_url) {
             return Err("remote production primary requires pinned store identity");
@@ -49,25 +45,20 @@ impl Startup {
         let listener_pool = pool_lane(pool, 2 + u32::from(settings.web_gateway_peer.is_some()));
         let primary = primary_guard(&background_pool).await?;
         let identity = store_identity(settings, pool, configured).await?;
+        let store = Arc::new(Store::for_verified_primary(
+            pool.clone(),
+            identity,
+            AdmissionKey::new(&admission_key),
+        ));
+        let shared = store.integrations();
         let open = |l| {
-            Arc::new(Store::for_verified_primary(
-                l,
-                identity,
-                AdmissionKey::new(&admission_key),
-            ))
+            let key = AdmissionKey::new(&admission_key);
+            Arc::new(Store::with_shared_integrations(l, identity, key, shared.clone()))
         };
-        let (store, worker_store, hint_store) =
-            (open(pool.clone()), open(background_pool), open(hint_pool));
+        let (worker_store, hint_store) = (open(background_pool), open(hint_pool));
         verify_stores(&store, &worker_store).await?;
         Ok(Self {
-            verifier,
-            cursor_key,
-            origin,
-            store,
-            worker_store,
-            hint_store,
-            listener_pool,
-            primary,
+            verifier, cursor_key, origin, store, worker_store, hint_store, listener_pool, primary,
         })
     }
 }
@@ -110,10 +101,7 @@ async fn store_identity(
             .fetch_one(pool)
             .await
             .map_err(|_| "application store identity unavailable")?;
-    Ok(Identity {
-        server_id,
-        incarnation,
-    })
+    Ok(Identity { server_id, incarnation })
 }
 
 pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
