@@ -3,28 +3,37 @@ use checklist_store_review::evidence_target::{
     acceptance_revision_changed, require_acceptance_revision,
 };
 
-pub(in crate::review) async fn submit(
-    db: &mut PgConnection,
-    work: &mut Review<'_>,
-    args: &Value,
-) -> Result<Value> {
+fn resolve_submit_policy(work: &Review<'_>, attempt: &attempts::Attempt) -> Result<(Value, Vec<String>)> {
+    let snapshot = attempt.details.get("policy_snapshot").filter(|v| v.is_object()).unwrap_or(&work.settings["policy"]);
+    let policy = policy_for(&work.ticket, snapshot);
+    let gates: Vec<String> = input(array(&policy, "required_gates", 100))?
+        .iter().map(|gate| Ok(input(super::super::validation::text(gate, 100))?.to_owned())).collect::<Result<_>>()?;
+    if gates.iter().collect::<BTreeSet<_>>().len() != gates.len() {
+        return Err(Fault::code("POLICY_DENIED"));
+    }
+    Ok((policy, gates))
+}
+
+fn build_manifest_details(
+    work: &Review<'_>, attempt: &attempts::Attempt, policy: &Value, gates: &[String],
+    evidence: &Value, extras: (Vec<Value>, Option<String>),
+) -> Value {
+    let (inspection_snapshots, external_note) = extras;
+    let mut details = json!({"author_principal":work.actor.principal,"author_session_id":attempt.session,
+        "author_installation":attempt.details["installation"],"policy_snapshot":policy,"required_gates":gates,
+        "evidence":evidence,"inspection_snapshots":inspection_snapshots});
+    if let Some(note) = external_note { details["external_note"] = json!(note); }
+    details
+}
+
+pub(in crate::review) async fn submit(db: &mut PgConnection, work: &mut Review<'_>, args: &Value) -> Result<Value> {
     let attempt = attempts::authenticate(db, work, args, "implementation").await?;
     let acceptance = work.ticket["acceptance_revision"].as_i64().unwrap_or(1);
     require_acceptance_revision(args, acceptance)?;
     directions::validate(db, work, args).await?;
-    let snapshot = attempt
-        .details
-        .get("policy_snapshot")
-        .filter(|value| value.is_object())
-        .unwrap_or(&work.settings["policy"]);
-    let policy = policy_for(&work.ticket, snapshot);
-    let gates = input(array(&policy, "required_gates", 100))?
-        .iter()
-        .map(|gate| input(super::super::validation::text(gate, 100)))
-        .collect::<Result<Vec<_>>>()?;
-    if gates.iter().copied().collect::<BTreeSet<_>>().len() != gates.len() {
-        return Err(Fault::code("POLICY_DENIED"));
-    }
+    let (policy, gates) = resolve_submit_policy(work, &attempt)?;
+    let external_note = checklist_integration_writeback::parse_external_note_arg(args)
+        .map_err(|reason| Fault::Rule("INVALID_INPUT", json!({"field":"external_note","reason":reason})))?;
     let contributors = authority::implementation_contributors(db, work.project, work.task).await?;
     let evidence = evidence::submission(db, work, args, &attempt, &contributors, &policy).await?;
     bind_acceptance_to_capture(db, work, args, &evidence, acceptance).await?;
@@ -33,18 +42,10 @@ pub(in crate::review) async fn submit(
     let mut report = attempts::final_report(args, &work.actor)?;
     report["manifest_id"] = json!(manifest);
     attempts::finish(db, work, &attempt, "submitted", &report).await?;
-
-    let inspection_snapshots = checklist_store_projects::inspection_snapshot::capture(
-        db,
-        work.project,
-        work.task,
-        &evidence["artifact_refs"],
-    )
-    .await?;
-    let details = json!({"author_principal":work.actor.principal,
-        "author_session_id":attempt.session,"author_installation":attempt.details["installation"],
-        "policy_snapshot":policy,"required_gates":gates,"evidence":evidence,
-        "inspection_snapshots":inspection_snapshots});
+    let snapshots = checklist_store_projects::inspection_snapshot::capture(
+        db, work.project, work.task, &evidence["artifact_refs"],
+    ).await?;
+    let details = build_manifest_details(work, &attempt, &policy, &gates, &evidence, (snapshots, external_note));
     sqlx::query(
         "INSERT INTO checklist.manifests(project_id,id,revision,task_id,attempt_id,digest,acceptance_revision,
             policy_revision,created_at,details) VALUES($1,$2,1,$3,$4,$5,$6,$7,statement_timestamp(),$8)",
@@ -53,7 +54,8 @@ pub(in crate::review) async fn submit(
     publish_contributors(db, work, &manifest, &contributors).await?;
     sqlx::query("UPDATE checklist.attempts SET manifest_id=$3,health_progress_at=statement_timestamp() WHERE project_id=$1 AND id=$2")
         .bind(work.project).bind(&attempt.id).bind(&manifest).execute(&mut *db).await?;
-    finish_submission(db, work, args, &manifest, gates, &attempt).await
+    let gate_refs: Vec<&str> = gates.iter().map(String::as_str).collect();
+    finish_submission(db, work, args, &manifest, gate_refs, &attempt).await
 }
 
 async fn bind_acceptance_to_capture(

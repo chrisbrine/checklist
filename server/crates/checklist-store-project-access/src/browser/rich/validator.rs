@@ -81,7 +81,7 @@ pub(super) async fn ticket_state(
              SELECT max(max_seq) AS max_seq, sum(event_count)::bigint AS event_count
              FROM checklist.event_fence_counters
              WHERE project_id=$1 AND project_id<>''
-               AND family=ANY('{task,ticket,group,triage,attempt,status,tag,taxonomy,manifest,session,import_receipt}'::text[])
+               AND family=ANY('{task,ticket,group,triage,attempt,status,tag,taxonomy,manifest,session,import_receipt,integration}'::text[])
          ) f ON true
          WHERE t.project_id=$1 AND t.id=$2 AND NOT t.trashed AND NOT t.purged",
     )

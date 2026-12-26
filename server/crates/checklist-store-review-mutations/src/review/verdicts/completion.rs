@@ -57,20 +57,18 @@ pub(in crate::review) async fn completion_blocker(
 }
 
 pub(in crate::review) async fn complete(
-    db: &mut PgConnection,
-    work: &mut Review<'_>,
-    args: &Value,
+    db: &mut PgConnection, work: &mut Review<'_>, args: &Value,
 ) -> Result<Value> {
     revision(args, work.revision()?)?;
     directions::validate(db, work, args).await?;
+    let external_note = checklist_integration_writeback::parse_external_note_arg(args)
+        .map_err(|reason| Fault::Rule("INVALID_INPUT", json!({"field":"external_note","reason":reason})))?;
     let manifest = targets::load_manifest(db, work, id(&args["current_manifest_id"])?).await?;
     if let Some(code) = completion_blocker(db, work, &manifest, false, None, false).await? {
         return Err(Fault::code(code));
     }
-    if args.get("accepted_verdict_ids").is_some() {
-        verify_accepted_verdicts(db, work, &manifest, args).await?;
-    }
-    finish_ticket(db, work, &manifest, &args["target_status_id"]).await?;
+    verify_accepted_verdicts(db, work, &manifest, args).await?;
+    finish_ticket(db, work, &manifest, &args["target_status_id"], external_note.as_deref()).await?;
     let mut ticket = work.ticket.clone();
     let viewer = work.actor.proof.is_none().then_some(work.actor.issuer.as_str());
     ticket["closeout"] = checklist_store_projects::closeout::load(db, work.project, work.task, "done", viewer).await?;
@@ -78,17 +76,12 @@ pub(in crate::review) async fn complete(
 }
 
 async fn verify_accepted_verdicts(
-    db: &mut PgConnection,
-    work: &Review<'_>,
-    manifest: &targets::Manifest,
-    args: &Value,
+    db: &mut PgConnection, work: &Review<'_>, manifest: &targets::Manifest, args: &Value,
 ) -> Result<()> {
+    if args.get("accepted_verdict_ids").is_none() { return Ok(()); }
     let required: BTreeSet<_> = accepted_verdicts(
         db, work.project, work.task, &manifest.id, manifest.acceptance_revision,
-    )
-    .await?
-    .into_iter()
-    .collect();
+    ).await?.into_iter().collect();
     let ids = input(validation::array(args, "accepted_verdict_ids", 100))?;
     let supplied: BTreeSet<_> = ids
         .iter()
@@ -106,23 +99,15 @@ async fn verify_accepted_verdicts(
 }
 
 pub(super) async fn finish_ticket(
-    db: &mut PgConnection,
-    work: &mut Review<'_>,
-    manifest: &targets::Manifest,
-    status: &Value,
+    db: &mut PgConnection, work: &mut Review<'_>, manifest: &targets::Manifest, status: &Value, external_note: Option<&str>,
 ) -> Result<()> {
-    work.update(
-        db,
-        crate::review::TicketTransition {
-            category: "done",
-            attempt: None,
-            manifest: Some(&manifest.id),
-            details: &json!({"release_hold":null}),
-            target_status: status,
-        },
-    )
-    .await?;
+    work.update(db, crate::review::TicketTransition {
+        category: "done", attempt: None, manifest: Some(&manifest.id), details: &json!({"release_hold":null}), target_status: status,
+    }).await?;
     work.reconcile(db, WorkEvent::Status).await?;
+    checklist_integration_writeback::enqueue_done_for_manifest(
+        db, work.project, work.task, work.revision()?, &manifest.details, external_note,
+    ).await.map_err(|_| Error::Conflict)?;
     work.event("task_completed", json!({"manifest_id":manifest.id}))?;
     Ok(())
 }

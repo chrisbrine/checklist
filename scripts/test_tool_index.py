@@ -29,6 +29,8 @@ CATALOG_SOURCES = (
     'server/crates/checklist-api-catalog/src/families/communication.rs',
     'server/crates/checklist-api-catalog/src/families/storage.rs',
     'server/crates/checklist-api-catalog/src/families/host.rs',
+    'server/crates/checklist-api-catalog/src/families/integrations.rs',
+    'server/crates/checklist-api-integrations/src/catalog.rs',
     'server/crates/checklist-store-media-authoring/src/lib.rs',
     'server/crates/checklist-domain/src/media_decisions/mod.rs',
     'server/crates/checklist-domain/src/media_intake/mod.rs',
@@ -75,7 +77,7 @@ class ToolIndexTests(unittest.TestCase):
         refs = REPO / skill_references.REFERENCES
         entries, errors = gen.load_catalog(REPO)
         self.assertEqual(errors, [])
-        self.assertEqual(len(entries), 176)
+        self.assertEqual(len(entries), 192)
         self.assertNotIn('agent_resolve', entries)
         self.assertNotIn('agent_message_send', entries)
         hub = (refs / gen.INDEX_FILE).read_text()

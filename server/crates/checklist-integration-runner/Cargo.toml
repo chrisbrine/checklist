@@ -1,0 +1,29 @@
+[package]
+name = "checklist-integration-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-integration-activity.workspace = true
+checklist-integration-core.workspace = true
+checklist-integration-edge.workspace = true
+checklist-integration-intake.workspace = true
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-integrations.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
+tokio.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+axum-server.workspace = true
+checklist-store-migrations.workspace = true
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
+
+[lints]
+workspace = true

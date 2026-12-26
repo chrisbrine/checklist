@@ -13,7 +13,7 @@ use sqlx::PgConnection;
 use std::collections::HashMap;
 
 pub use narrow::projected_many;
-pub use projection::{ProjectionFields, project_many};
+pub use projection::{ProjectionFields, SourceFilter, external_sources_facet, external_sources_many, filter_tasks_by_source, project_many};
 pub use relations::{prerequisites, prerequisites_many, relation_list};
 
 macro_rules! sql_ticket_select { () => { "SELECT t.details || jsonb_strip_nulls(jsonb_build_object(

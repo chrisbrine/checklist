@@ -133,7 +133,7 @@ async fn serve(
         &probes,
         postgres,
     );
-    log_listening();
+    tracing::info!("server listening");
     tokio::select! {
         _result = &mut serve => { _result?; }
         () = shutdown => {
@@ -145,7 +145,7 @@ async fn serve(
             }
         }
     }
-    log_stopped();
+    tracing::info!("server stopped");
     Ok(())
 }
 
@@ -182,9 +182,10 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
 }
 
 fn log_interrupt(result: std::io::Result<()>) {
-    match result {
-        Ok(()) => log_interrupt_received(),
-        Err(_) => log_interrupt_unavailable(),
+    if result.is_ok() {
+        tracing::info!(signal = "SIGINT", "shutting down");
+    } else {
+        tracing::error!("could not listen for SIGINT");
     }
 }
 
@@ -301,7 +302,11 @@ fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
         let probes = probes.clone();
         tokio::spawn(async move {
             if matches!(
-                timeout(Duration::from_secs(60), Store::migrate(&postgres, checklist_store_migrations::migrator())).await,
+                timeout(
+                    Duration::from_secs(60),
+                    Store::migrate(&postgres, checklist_store_migrations::migrator())
+                )
+                .await,
                 Ok(Ok(()))
             ) {
                 probes.finish_starting();
@@ -310,17 +315,4 @@ fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
             }
         });
     }
-}
-
-fn log_listening() {
-    tracing::info!("server listening");
-}
-fn log_stopped() {
-    tracing::info!("server stopped");
-}
-fn log_interrupt_received() {
-    tracing::info!(signal = "SIGINT", "shutting down");
-}
-fn log_interrupt_unavailable() {
-    tracing::error!("could not listen for SIGINT");
 }

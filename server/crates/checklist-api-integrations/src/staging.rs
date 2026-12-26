@@ -1,0 +1,179 @@
+//! One-use non-journaled credential staging (`POST /v1/integrations/credentials/stage`, §7.1).
+
+use axum::http::HeaderMap;
+use checklist_api_base::headers::{field, owner_headers};
+use checklist_domain::identity::{Audience as A, Digest};
+use checklist_integration_core::{
+    CredentialKind as Ck, IntegrationProviderManifest, IntegrationRefusalCode as R,
+};
+use checklist_integration_edge::{
+    StageCredentialRequest, StageCredentialResponse, StageMethodKind as Smk,
+};
+use checklist_store_admission::{CommandDigest, CommandId};
+use checklist_store_core::{Error as StoreError, Lane, OwnerHeaders};
+use checklist_store_identity::owner::OwnerAttempt;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use time::{OffsetDateTime, serde::rfc3339::option as opt_rfc3339};
+use uuid::Uuid;
+
+use crate::IntegrationApiService as Svc;
+use crate::auth::{credential_identity, parse_client_audience, require_owner_or_orchestrator};
+use crate::error::{ApiError, ApiRes, bad, bad_req};
+use crate::sanitize::{reject_raw_credential_str, zeroize_string};
+
+pub const STAGE_CREDENTIAL_METHOD: &str = "integration_credential_stage";
+const MAX_SECRET_BYTES: usize = 32 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageInput {
+    provider_id: String,
+    method_kind: Smk,
+    secret_payload: String,
+    host: Option<String>,
+    credential_kind: Option<Ck>,
+    account_hint: Option<String>,
+    #[serde(default, with = "opt_rfc3339")]
+    expires_at: Option<OffsetDateTime>,
+}
+impl Drop for StageInput {
+    fn drop(&mut self) {
+        zeroize_string(&mut self.secret_payload);
+    }
+}
+
+pub(crate) async fn stage_credential(
+    svc: &Svc,
+    access: &str,
+    h: &HeaderMap,
+    raw: Value,
+) -> ApiRes<StageCredentialResponse> {
+    let caller = match parse_client_audience(access)? {
+        A::Owner => {
+            verify_owner_ephemeral_proof(svc, access, h, STAGE_CREDENTIAL_METHOD, &raw).await?
+        }
+        A::Agent => require_owner_or_orchestrator(&svc.identity, access)
+            .await?
+            .subject
+            .principal()
+            .to_owned(),
+        A::Machine | A::Browser => return Err(ApiError::browser_forbidden()),
+    };
+    let mut i: StageInput =
+        serde_json::from_value(raw).map_err(|_| bad_req("invalid staging payload"))?;
+    validate_meta(&i)?;
+    let m = svc.registry.require_enabled(&i.provider_id)?;
+    let kind = resolve_kind(m, i.method_kind, i.credential_kind)?;
+    let cid = Uuid::new_v4().to_string();
+    tracing::info!(route = "stage_credential", provider_id = %i.provider_id, correlation_id = %cid, "staging");
+    let mut req = StageCredentialRequest {
+        correlation_id: cid,
+        caller_principal: caller,
+        provider_id: std::mem::take(&mut i.provider_id),
+        method_kind: i.method_kind,
+        credential_kind: kind,
+        secret_payload: std::mem::take(&mut i.secret_payload),
+        host: i.host.take(),
+        account_hint: i.account_hint.take(),
+        expires_at: i.expires_at,
+    };
+    let res = svc.edge.stage_credential(&req).await;
+    zeroize_string(&mut req.secret_payload);
+    res.map_err(ApiError::from)
+}
+
+pub(crate) async fn verify_owner_ephemeral_proof(
+    svc: &Svc,
+    access: &str,
+    h: &HeaderMap,
+    method: &str,
+    body: &Value,
+) -> ApiRes<String> {
+    let (sig, id, digest) = parse_owner_headers(h, method, body)?;
+    let (mut tx, inst) = svc.store.primary().begin(Lane::Write).await?;
+    let subj = svc
+        .identity
+        .check_access(&mut tx, access, A::Owner, inst.authority_epoch)
+        .await?;
+    let cred = credential_identity(&subj);
+    let att = OwnerAttempt {
+        method,
+        project: None,
+        id,
+        digest,
+        signature: Some(&sig),
+        args: body,
+    };
+    svc.identity
+        .credentials()
+        .verify_owner_readonly(&mut tx, &cred, &att, None)
+        .await
+        .map_err(|_| ApiError::from(StoreError::OwnerProofRefused))?;
+    checklist_store_identity::challenges::consume(&mut tx, sig.challenge_id)
+        .await
+        .map_err(|_| ApiError::from(StoreError::OwnerProofRefused))?;
+    tx.commit().await.map_err(StoreError::from)?;
+    Ok(subj.principal().to_owned())
+}
+
+fn parse_owner_headers(
+    h: &HeaderMap,
+    method: &str,
+    body: &Value,
+) -> ApiRes<(OwnerHeaders, CommandId, Digest)> {
+    let refused = || ApiError::from(StoreError::OwnerProofRefused);
+    let sig = owner_headers(h)?.ok_or_else(refused)?;
+    let raw = field(h, "checklist-command-id")?.ok_or_else(refused)?;
+    let id: CommandId = raw
+        .parse()
+        .map_err(|_| bad("checklist-command-id", "invalid UUID"))?;
+    let cd = CommandDigest::from_normalized(method, None, body)?;
+    Ok((
+        sig,
+        id,
+        Digest::from_slice(cd.bytes()).map_err(StoreError::from)?,
+    ))
+}
+
+fn validate_meta(i: &StageInput) -> ApiRes<()> {
+    for (k, v) in [
+        ("provider_id", Some(i.provider_id.as_str())),
+        ("host", i.host.as_deref()),
+        ("account_hint", i.account_hint.as_deref()),
+    ] {
+        if let Some(s) = v {
+            reject_raw_credential_str(k, s)?;
+        }
+    }
+    let len = i.secret_payload.trim().len();
+    if len == 0 || len > MAX_SECRET_BYTES {
+        return Err(bad("secret_payload", "1..=32768 bytes"));
+    }
+    Ok(())
+}
+
+fn resolve_kind(m: &IntegrationProviderManifest, mk: Smk, explicit: Option<Ck>) -> ApiRes<Ck> {
+    let unsup = |msg| {
+        ApiError::refusal(
+            R::IntegrationActionUnsupported,
+            msg,
+            json!({ "provider_id": m.id }),
+        )
+    };
+    let chosen = match (mk, explicit) {
+        (_, Some(Ck::VaultReference)) => return Err(bad("credential_kind", "vault cannot stage")),
+        (_, Some(k)) => k,
+        (Smk::AppFlowCode, None) => Ck::GithubAppInstallation,
+        (Smk::Token, None) => m
+            .credential_kinds
+            .iter()
+            .copied()
+            .find(|k| !matches!(k, Ck::VaultReference | Ck::GithubAppInstallation))
+            .ok_or_else(|| unsup("no token kind"))?,
+    };
+    if !m.credential_kinds.contains(&chosen) {
+        return Err(unsup("unsupported kind"));
+    }
+    Ok(chosen)
+}

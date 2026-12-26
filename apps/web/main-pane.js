@@ -2,10 +2,13 @@ import {Roster} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
 import {loadInfo} from "./info-page.js";
+import {integrationsPath} from "./integrations-model.js";
+import {loadIntegrations} from "./integrations-view.js";
 import {spec, views} from "./list-page.js";
 import {announce, nameMain, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchLoadedPages, interrupted, loadSurfacePage, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {followReview} from "./project-view.js";
+import {reconcilePendingSourceFilter} from "./navigation.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
 import {defaultRowHeight, virtualThreshold} from "./tickets-view.js";
@@ -43,7 +46,7 @@ export class MainPane {
 
   /** Fetch project facets from separate cacheable reads (hook for CL-694 / cold facet hydration). */
   async loadProjectFacets(project, signal) {
-    const facets = await fetchProjectFacets(this.app.reader, project, signal);
+    const facets = await fetchProjectFacets(this.app.reader, project, signal, this.#facetCache.get(project));
     this.#facetCache.set(project, facets);
     return facets;
   }
@@ -74,13 +77,17 @@ export class MainPane {
   }
 
   #facetKey() { return this.app.state.surface === "project" ? this.app.state.project : "__all__"; }
-  #currentSpec() { return spec(this.app, this.#facetCache.has(this.#facetKey()) ? {facets: "none"} : null); }
+  #currentSpec() {
+    if (this.app.state.surface === "integrations") return {kind: "integrations", title: "Integrations"};
+    return spec(this.app, this.#facetCache.has(this.#facetKey()) ? {facets: "none"} : null);
+  }
   #applyCachedFacets(page) { return cachePageFacets(this.#facetCache, this.#facetKey(), page); }
 
   /** Paths currently displayed, used to decide which live changes need a visible refresh. */
   paths() {
     const {state} = this.app, current = this.#currentSpec();
     if (current.kind === "info") return [paths.project(state.project), paths.policy(state.project), paths.taxonomy(state.project)];
+    if (current.kind === "integrations") return [integrationsPath(null)];
     if (current.kind === "rounds") return this.app.rounds.paths();
     const loaded = this.page?.kind === current.kind && this.page.loadedPaths?.length ? this.page.loadedPaths : [current.build(null)];
     const machines = current.kind === "agents" ? this.roster.paths() : [];
@@ -110,7 +117,10 @@ export class MainPane {
       this.lane.abort(); // A read of the place before would bring its list back under this heading.
       return this.#failed(new Unavailable("tickets_read", false), mode);
     }
-    return current.kind === "rounds" ? this.#rounds(mode) : this.app.run(this.lane, signal => current.kind === "info" ? loadInfo(this, signal, mode) : this.#page(current, signal, mode));
+    return current.kind === "rounds" ? this.#rounds(mode) : this.app.run(this.lane, signal =>
+      current.kind === "info" ? loadInfo(this, signal, mode)
+        : current.kind === "integrations" ? loadIntegrations(this, signal, mode)
+          : this.#page(current, signal, mode));
   }
 
   /** Media review by rounds. A server without these reads gets the page of waiting items. */
@@ -160,6 +170,13 @@ export class MainPane {
   }
 
   #facetsStale(current) { return current.kind === "tickets" && !current.refreshFacets && !this.#facetCache.has(this.#facetKey()); }
+  #adoptSourceFilter(current) {
+    if (current.kind !== "tickets" || !current.refreshFacets) return false;
+    const hadPending = Boolean(this.app.state.pendingSourceFilter);
+    const applied = reconcilePendingSourceFilter(this.app.state, this.page.data.tickets_page.facets);
+    if (hadPending) this.app.persistNav?.();
+    return applied;
+  }
 
   async #page(current, signal, mode) {
     const before = this.page;
@@ -168,6 +185,7 @@ export class MainPane {
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, signal);
       this.wantsMore ||= mode === "passive" && this.page !== before; // The owner got more rows in the meantime, which this read does not have.
       this.page = this.#applyCachedFacets(next);
+      if (this.#adoptSourceFilter(current)) return this.#page(this.#currentSpec(), signal, mode);
       this.next = this.page.next; this.loadMoreError = null; this.#listed = placeOf(this.app.state);
       if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
       if (mode === "passive" && current.kind === "agents") await this.roster.reload(signal);
@@ -237,7 +255,7 @@ export class MainPane {
   }
 
   #updatePager() {
-    if (!this.page) return setPager({hasMore: false});
+    if (!this.page || this.page.kind === "integrations") return setPager({hasMore: false});
     setPager({hasMore: Boolean(this.next), loading: this.loadingMore || this.wantsMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
   }
 

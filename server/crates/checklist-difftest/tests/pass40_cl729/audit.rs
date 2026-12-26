@@ -14,6 +14,7 @@ pub(crate) const LOOKUP_FILE: &str = "tool-index-lookup.md";
 pub(crate) const SECTION_FILES: &[(&str, ToolSet)] = &[
     ("tool-index-work.md", ToolSet::Work),
     ("tool-index-work-comms.md", ToolSet::Work),
+    ("tool-index-work-integrations.md", ToolSet::Work),
     ("tool-index-coordination.md", ToolSet::Coordination),
     ("tool-index-coordination-batches.md", ToolSet::Coordination),
     ("tool-index-coordination-flow.md", ToolSet::Coordination),
@@ -22,6 +23,7 @@ pub(crate) const SECTION_FILES: &[(&str, ToolSet)] = &[
     ("tool-index-admin-storage.md", ToolSet::Admin),
     ("tool-index-admin-media.md", ToolSet::Admin),
     ("tool-index-admin-media-ops.md", ToolSet::Admin),
+    ("tool-index-admin-integrations.md", ToolSet::Admin),
 ];
 
 pub(crate) fn load_index_files(refs_dir: &Path) -> BTreeMap<String, String> {

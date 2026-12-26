@@ -61,73 +61,24 @@ pub(in crate::review) fn contract(
 }
 
 pub async fn context(
-    db: &mut PgConnection,
-    project_id: &str,
-    request: &str,
-    args: &Value,
-    subject: &Subject<'_>,
+    db: &mut PgConnection, project_id: &str, request: &str, args: &Value, subject: &Subject<'_>,
 ) -> std::result::Result<Value, ReadError> {
-    context_with_archives(
-        db,
-        project_id,
-        request,
-        args,
-        subject,
-        &super::super::Archives::default(),
-    )
-    .await
+    context_with_archives(db, project_id, request, args, subject, &super::super::Archives::default()).await
 }
 
 pub async fn context_with_archives(
-    db: &mut PgConnection,
-    p: &str,
-    request: &str,
-    args: &Value,
-    subject: &Subject<'_>,
-    archives: &super::super::Archives,
+    db: &mut PgConnection, p: &str, request: &str, args: &Value, subject: &Subject<'_>, archives: &super::super::Archives,
 ) -> std::result::Result<Value, ReadError> {
-    Ok(context_for_actor(
-        db,
-        p,
-        request,
-        args,
-        ActorContext {
-            actor: actor(subject),
-            verified_owner_read: false,
-            archives,
-        },
-    )
-    .await?)
+    Ok(context_for_actor(db, p, request, args, ActorContext { actor: actor(subject), verified_owner_read: false, archives }).await?)
 }
 
 pub async fn owner_context_with_archives(
-    db: &mut PgConnection,
-    p: &str,
-    request: &str,
-    args: &Value,
-    principal: &str,
-    archives: &super::super::Archives,
+    db: &mut PgConnection, p: &str, request: &str, args: &Value, principal: &str, archives: &super::super::Archives,
 ) -> std::result::Result<Value, ReadError> {
     let actor = checklist_store_projects::Actor {
-        principal: principal.into(),
-        issuer: String::new(),
-        generation: 0,
-        key_version: 0,
-        proof: None,
-        command_id: String::new(),
+        principal: principal.into(), issuer: String::new(), generation: 0, key_version: 0, proof: None, command_id: String::new(),
     };
-    Ok(context_for_actor(
-        db,
-        p,
-        request,
-        args,
-        ActorContext {
-            actor,
-            verified_owner_read: true,
-            archives,
-        },
-    )
-    .await?)
+    Ok(context_for_actor(db, p, request, args, ActorContext { actor, verified_owner_read: true, archives }).await?)
 }
 
 struct ActorContext<'a> {
@@ -136,58 +87,59 @@ struct ActorContext<'a> {
     archives: &'a super::super::Archives,
 }
 
-async fn context_for_actor(
+fn validate_context_target(request: &Request, args: &Value) -> Result<()> {
+    let valid_state = matches!(request.state.as_str(), "queued" | "active" | "blocked");
+    let matched = valid_state
+        && args["task_id"] == request.task
+        && args["target_manifest_id"] == request.manifest
+        && args["gate"] == request.gate
+        && request.gate != "human_approval";
+    matched
+        .then_some(())
+        .ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))
+}
+
+async fn active_review_attempt(
     db: &mut PgConnection,
     p: &str,
-    request: &str,
-    args: &Value,
-    context: ActorContext<'_>,
+    work: &Review<'_>,
+    request: &Request,
+) -> Result<Option<attempts::Attempt>> {
+    let Some(id) = work.ticket["active_attempt_id"].as_str() else {
+        return Ok(None);
+    };
+    let attempt = attempts::load(db, p, id).await?;
+    Ok((attempt.phase == "review" && attempt.request.as_deref() == Some(&request.id))
+        .then_some(attempt))
+}
+
+async fn context_for_actor(
+    db: &mut PgConnection, p: &str, request: &str, args: &Value, context: ActorContext<'_>,
 ) -> Result<Value> {
-    let ActorContext {
-        actor,
-        verified_owner_read,
-        archives,
-    } = context;
     let request = load_request(db, p, request).await?;
-    let mut work = Review::load(db, p, &request.task, actor).await?;
-    work.archives = archives.clone();
-    if !verified_owner_read {
+    let mut work = Review::load(db, p, &request.task, context.actor).await?;
+    work.archives = context.archives.clone();
+    if !context.verified_owner_read {
         attempts::validate_actor(db, &work).await?;
     }
-    if !matches!(request.state.as_str(), "queued" | "active" | "blocked")
-        || args["task_id"] != request.task
-        || args["target_manifest_id"] != request.manifest
-        || args["gate"] != request.gate
-        || request.gate == "human_approval"
-    {
-        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
-    }
+    validate_context_target(&request, args)?;
     let manifest = load_manifest(db, &work, &request.manifest).await?;
-    let active = if let Some(id) = work.ticket["active_attempt_id"].as_str() {
-        let attempt = attempts::load(db, p, id).await?;
-        (attempt.phase == "review" && attempt.request.as_deref() == Some(&request.id))
-            .then_some(attempt)
-    } else {
-        None
-    };
+    let active = active_review_attempt(db, p, &work, &request).await?;
     let contract = contract(&work, &manifest, active.as_ref())?;
     let requirement_state =
-        context_requirement_state(db, &work, &request, &manifest, active.as_ref(), (&contract, args))
-            .await?;
-    let acceptance_requirements = checklist_domain::acceptance::summarize_requirements(input(
-        array(&work.ticket, "acceptance", 1_000),
-    )?);
+        context_requirement_state(db, &work, &request, &manifest, active.as_ref(), (&contract, args)).await?;
+    let acceptance_requirements =
+        checklist_domain::acceptance::summarize_requirements(input(array(&work.ticket, "acceptance", 1_000))?);
     let source_relevance = manifest.details["evidence"]["source_capture"]
-        .get("relevance")
-        .cloned()
-        .unwrap_or_else(|| json!({"mode":"whole"}));
-    Ok(
-        json!({"task":work.ticket,"review_request":request.view(p),"target_manifest":manifest.view(p,&request.task)?,
+        .get("relevance").cloned().unwrap_or_else(|| json!({"mode":"whole"}));
+    let external_refs = checklist_integration_writeback::review_context_external_cards(db, p, &request.task)
+        .await.map_err(|_| Error::Conflict)?;
+    Ok(json!({"task":work.ticket,"review_request":request.view(p),"target_manifest":manifest.view(p,&request.task)?,
         "acceptance_evidence":manifest.details["evidence"]["acceptance_evidence"],
         "acceptance_requirements":acceptance_requirements,"review_contract":contract,
         "review_evidence_requirements":requirement_state,"source_relevance":source_relevance,
-        "findings":super::super::findings::list(db,&work).await?}),
-    )
+        "external_note":manifest.details["external_note"],"external_refs":external_refs,
+        "findings":super::super::findings::list(db,&work).await?}))
 }
 
 async fn context_requirement_state(

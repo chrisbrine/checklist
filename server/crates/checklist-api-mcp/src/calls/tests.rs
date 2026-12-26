@@ -1,4 +1,7 @@
-use super::{check_tool_arguments, is_read_only_call, receipt_wait};
+use super::{
+    check_tool_arguments, is_read_only_call, receipt_wait, reject_integration_credentials,
+};
+use crate::McpResultFormat;
 use crate::output::{decorate_reply, tool_failure, tool_result};
 use checklist_api_catalog::find_tool;
 use checklist_store_projects::ReadError;
@@ -57,5 +60,37 @@ fn deletion_example_uses_the_mcp_wait_parameter() {
     assert_eq!(
         receipt_wait("operation_wait", &args).unwrap(),
         Some(Duration::from_millis(250))
+    );
+}
+
+#[test]
+fn integration_mcp_pre_scan_rejects_raw_credentials_and_allows_non_integration_hashes() {
+    let raw = json!({
+        "provider_id": "github",
+        "setup_method": "vault_reference",
+        "vault_secret_name": "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+    });
+    let refused =
+        reject_integration_credentials("integration_connect", &raw, McpResultFormat::LegacyDual)
+            .expect("raw GitHub token must be refused");
+    assert_eq!(refused["isError"], true);
+    assert_eq!(
+        refused["structuredContent"]["error"]["code"],
+        "INTEGRATION_CREDENTIAL_IN_MCP_ARG"
+    );
+    assert!(!refused.to_string().contains("ghp_1234567890"));
+
+    let safe = json!({
+        "provider_id": "github",
+        "setup_method": "vault_reference",
+        "vault_secret_name": "CHECKLIST_GITHUB_TOKEN"
+    });
+    assert!(
+        reject_integration_credentials("integration_connect", &safe, McpResultFormat::LegacyDual)
+            .is_none()
+    );
+    let sha = json!({"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"});
+    assert!(
+        reject_integration_credentials("work_submit", &sha, McpResultFormat::LegacyDual).is_none()
     );
 }

@@ -16,6 +16,7 @@ pub enum Projection {
     Received,
     History,
     Media,
+    Integration,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -48,7 +49,17 @@ pub struct Change {
 }
 
 impl Change {
+    pub fn is_installation_integration(&self) -> bool {
+        self.project_id.is_empty()
+            && self.projection == Projection::Integration
+            && self.projections.is_empty()
+            && self.tickets.is_empty()
+    }
+
     pub fn valid(&self) -> bool {
+        if self.is_installation_integration() {
+            return true;
+        }
         let classes = &self.projections;
         id_valid(&self.project_id)
             && (classes.is_empty() || paired(self.projection, classes))
@@ -67,7 +78,7 @@ fn ticket_changes_valid(tickets: &[TicketChange]) -> bool {
 }
 
 fn paired(first: Projection, classes: &[Projection]) -> bool {
-    (2..=11).contains(&classes.len())
+    (2..=12).contains(&classes.len())
         && classes.first() == Some(&first)
         && classes.iter().collect::<BTreeSet<_>>().len() == classes.len()
 }

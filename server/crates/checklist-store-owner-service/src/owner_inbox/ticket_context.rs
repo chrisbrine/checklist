@@ -23,37 +23,22 @@ pub struct WorkerRead<'a> {
 impl<'a> WorkerRead<'a> {
     /// A read now, under the caller's binding and this store's context version key.
     pub fn new(
-        session: &'a str,
-        binding: &'a Value,
-        admission: &AdmissionKey,
-        identity: Identity,
-        settings: Value,
+        session: &'a str, binding: &'a Value, admission: &AdmissionKey, identity: Identity, settings: Value,
     ) -> Self {
-        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        let now = since.map_or(0, |elapsed| elapsed.as_secs() as i64);
-        let key = Self::context_key(admission, identity);
-        Self {
-            session,
-            binding,
-            key,
-            now,
-            settings,
-        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
+        Self { session, binding, key: Self::context_key(admission, identity), now, settings }
     }
 
     /// The store's shared key for project context versions (CL-640, CL-719).
     pub fn context_key(admission: &AdmissionKey, identity: Identity) -> [u8; 32] {
         let seed = admission.mint_observation(identity, "checklist:project-context-version-key:v1");
-        let digest = Digest::hash(seed.proof().as_bytes());
-        digest.as_bytes().try_into().expect("SHA-256 key length")
+        Digest::hash(seed.proof().as_bytes()).as_bytes().try_into().expect("SHA-256 key length")
     }
 
     fn versions(&self) -> VersionScope<'_> {
-        VersionScope {
-            binding: self.binding,
-            key: &self.key,
-            now: self.now,
-        }
+        VersionScope { binding: self.binding, key: &self.key, now: self.now }
     }
 }
 
@@ -61,29 +46,19 @@ pub(super) const VISIBLE_MESSAGES: &str = include_str!("ticket_context/messages.
 static SUMMARY_SQL: OnceLock<String> = OnceLock::new();
 
 fn summary_sql() -> &'static str {
-    SUMMARY_SQL.get_or_init(|| {
-        include_str!("ticket_context/summary.sql").replace("{visible_messages}", VISIBLE_MESSAGES)
-    })
+    SUMMARY_SQL.get_or_init(|| include_str!("ticket_context/summary.sql").replace("{visible_messages}", VISIBLE_MESSAGES))
 }
 
 const MANIFEST_REFS: &str = include_str!("ticket_context/manifest_refs.sql");
 static ELIGIBILITY_SQL: OnceLock<String> = OnceLock::new();
 static RELEASE_SET_SQL: OnceLock<String> = OnceLock::new();
 
-/// The worker eligibility query with the manifest reference check expanded once.
 fn eligibility_sql() -> &'static str {
-    ELIGIBILITY_SQL.get_or_init(|| {
-        include_str!("ticket_context/eligibility.sql")
-            .replace("{manifest_refs_valid}", MANIFEST_REFS)
-    })
+    ELIGIBILITY_SQL.get_or_init(|| include_str!("ticket_context/eligibility.sql").replace("{manifest_refs_valid}", MANIFEST_REFS))
 }
 
-/// The release set query with the manifest reference check expanded once.
 fn release_set_sql() -> &'static str {
-    RELEASE_SET_SQL.get_or_init(|| {
-        include_str!("ticket_context/release_set.sql")
-            .replace("{manifest_refs_valid}", MANIFEST_REFS)
-    })
+    RELEASE_SET_SQL.get_or_init(|| include_str!("ticket_context/release_set.sql").replace("{manifest_refs_valid}", MANIFEST_REFS))
 }
 
 impl TicketHistory<'_> {
@@ -101,17 +76,20 @@ impl TicketHistory<'_> {
             result["historical_project_context"] =
                 historical_project_context(db, project, selector).await?;
         }
-        if result["task"]["trashed"] != true
-            && result["task"]["purged"] != true
-            && let Some(task) = result["task"]["id"].as_str().map(str::to_owned)
-            && let Some(cat) = result["task"]["status_category"]
-                .as_str()
-                .filter(|c| checklist_domain::tickets::closing(c))
-                .map(str::to_owned)
-        {
-            let viewer = worker.as_ref().map(|w| w.session);
-            result["closeout"] =
-                checklist_store_projects::closeout::load(db, project, &task, &cat, viewer).await?;
+        if let Some(task) = result["task"]["id"].as_str().map(str::to_owned) {
+            attach_external_refs(db, project, &task, result).await?;
+            if result["task"]["trashed"] != true
+                && result["task"]["purged"] != true
+                && let Some(cat) = result["task"]["status_category"]
+                    .as_str()
+                    .filter(|c| checklist_domain::tickets::closing(c))
+                    .map(str::to_owned)
+            {
+                let viewer = worker.as_ref().map(|w| w.session);
+                result["closeout"] =
+                    checklist_store_projects::closeout::load(db, project, &task, &cat, viewer)
+                        .await?;
+            }
         }
         Ok(())
     }
@@ -247,31 +225,34 @@ fn revision(data: &Value, key: &str, default: i64) -> i64 {
     data[key].as_i64().unwrap_or(default)
 }
 
+async fn attach_external_refs(db: &mut PgConnection, project: &str, task: &str, result: &mut Value) -> Result<(), ReadError> {
+    let mut cards = if result["task"]["purged"] == true {
+        Vec::new()
+    } else {
+        checklist_integration_writeback::review_context_external_cards(db, project, task).await.map_err(|_| Error::Conflict)?
+    };
+    if result["task"]["archived"] == true || result["task"]["trashed"] == true
+        || result["task"]["status_category"].as_str().is_some_and(checklist_domain::tickets::closing)
+    {
+        cards.iter_mut().for_each(|card| card.item.planned = None);
+    }
+    cards.truncate(50);
+    result["external_refs"] = json!(cards);
+    Ok(())
+}
+
 async fn historical_project_context(
     db: &mut PgConnection,
     project: &str,
     selector: &Value,
 ) -> Result<Value, ReadError> {
-    let id = selector
-        .as_str()
-        .filter(|id| identifier_valid(id))
-        .ok_or(Error::InvalidInput)?;
-    sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'project_id',project_id,'revision',revision,
-            'project_revision',COALESCE(details->'project_revision',to_jsonb(version)),
-            'brief',COALESCE(details->'brief','\"\"'::jsonb),
-            'pinned_decisions',COALESCE(details->'pinned_decisions','[]'::jsonb),
-            'brief_revision',details->'brief_revision','decisions_revision',details->'decisions_revision',
-            'previous_context_revision_id',details->'previous_context_revision_id','created_at',created_at,
-            'origin',details->'origin')
-         FROM checklist.project_revisions
-         WHERE project_id=$1 AND id=$2 AND family='project_context_revision'",
-    )
-    .bind(project)
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| Error::NotFound.into())
+    let id = selector.as_str().filter(|id| identifier_valid(id)).ok_or(Error::InvalidInput)?;
+    sqlx::query_scalar(include_str!("ticket_context/historical_context.sql"))
+        .bind(project)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| Error::NotFound.into())
 }
 
 #[cfg(test)]

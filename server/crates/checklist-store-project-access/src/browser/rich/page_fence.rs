@@ -164,6 +164,7 @@ fn workspace_families(kind: ReadKind) -> &'static [&'static str] {
             "session",
             "taxonomy",
             "import_receipt",
+            "integration",
         ],
         Triages => &[
             "task",

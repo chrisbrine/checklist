@@ -8,6 +8,7 @@ mod communication;
 #[cfg(test)]
 mod evidence_refs_tests;
 mod host;
+mod integrations;
 mod projects;
 mod storage;
 mod work;
@@ -183,6 +184,7 @@ pub(crate) fn collect_raw_tools() -> Vec<Tool> {
     communication::extend(&mut tools);
     storage::extend(&mut tools);
     host::extend(&mut tools);
+    integrations::extend(&mut tools);
     tools.sort_unstable_by_key(|tool| tool.name);
     tools
 }

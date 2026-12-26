@@ -1,0 +1,24 @@
+[package]
+name = "checklist-integration-writeback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-integration-core.workspace = true
+checklist-integration-edge.workspace = true
+checklist-store-integrations.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-migrations.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

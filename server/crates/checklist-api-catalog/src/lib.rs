@@ -7,6 +7,7 @@ mod schema;
 
 pub use actions::{COMPATIBILITY_COMMANDS, PROJECT_COMMANDS, agent_actions};
 pub use catalog::{catalog_capabilities, catalog_result, known_agent_capability};
+pub use checklist_api_integrations::registry::{edge_client_from_env, shared_provider_registry};
 #[cfg(feature = "difftest-fixture")]
 pub fn tools() -> &'static [Tool] {
     families::tools()

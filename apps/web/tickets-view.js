@@ -1,4 +1,5 @@
 import {badge, button, disclosure, el, heading, note} from "./dom.js";
+import {hideSourceTags, sourceBadge} from "./integrations-filter.js";
 import {scopedKey} from "./routes.js";
 import {aliases, arrange, categoryLabels, categoryOrder, displayCategory, facetOf} from "./ticket-groups.js";
 
@@ -37,13 +38,20 @@ function progressLine(progress) {
   return el("span", {className: "progress", attrs: {title: progress}}, el("span", {className: "visually-hidden", text: "Progress: "}), el("span", {text: progress}));
 }
 
+function ticketRowMeta(project, assignee, tags, source) {
+  const parts = [project, assignee, tags && `Tags: ${tags}`].filter(Boolean);
+  if (!source) return el("span", {className: "meta", text: parts.join(" · ")});
+  return el("span", {className: "meta"}, ...(parts.length ? [el("span", {text: `${parts.join(" · ")} · `}), source] : [source]));
+}
+
 function ticketRow(ticket, ctx) {
   const key = ticketKey(ticket);
   const assignee = ticket.actual_assignee
     ? `Assigned: ${ticket.actual_assignee}`
     : ticket.planned_assignee ? `Planned: ${ticket.planned_assignee}` : "";
   const project = ctx.showProject ? ctx.projectName(ticket.project_id) : "";
-  const tags = ticket.tags.map(tag => tag.name).join(", ");
+  const source = sourceBadge(ticket.source);
+  const tags = hideSourceTags(ticket.tags, Boolean(source)).map(tag => tag.name).join(", ");
   const epic = facetOf(ctx.facets?.epics ?? [], ticket.project_id, ticket.epic_id);
   const {wait, progress} = activeAttempt(ticket);
   return el("li", {},
@@ -59,7 +67,7 @@ function ticketRow(ticket, ctx) {
     wait ? badge(`Waiting: ${wait}`, "waiting") : null,
     epic ? badge(`Epic: ${epic.name}`, "neutral") : null,
     progressLine(progress),
-    el("span", {className: "meta", text: [project, assignee, tags && `Tags: ${tags}`].filter(Boolean).join(" · ")})));
+    ticketRowMeta(project, assignee, tags, source)));
 }
 
 function orchestratorBadge(triage) {

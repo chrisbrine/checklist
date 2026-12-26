@@ -84,7 +84,11 @@ async fn receipt_wait_replies_before_a_delayed_wake_within_margin() {
     let duration = wait::RECEIPT_WAKE_MARGIN + Duration::from_millis(4);
     let calls = Cell::new(0);
     let (_tx, wakes) = watch::channel(());
-    let mut wait = pin!(wait_for_receipt(|| count_queued(&calls), wakes, Some(duration)));
+    let mut wait = pin!(wait_for_receipt(
+        || count_queued(&calls),
+        wakes,
+        Some(duration)
+    ));
     let first_poll = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     advance(duration + Duration::from_millis(1)).await;
     let Poll::Ready(reply) = first_poll else {
@@ -363,10 +367,22 @@ impl fmt::Display for SerializationFailure {
 impl StdError for SerializationFailure {}
 
 impl DatabaseError for SerializationFailure {
-    fn message(&self) -> &str { "receipt fixture serialization failure" }
-    fn code(&self) -> Option<Cow<'_, str>> { Some(Cow::Borrowed("40001")) }
-    fn kind(&self) -> ErrorKind { ErrorKind::Other }
-    fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) { self }
-    fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) { self }
-    fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> { self }
+    fn message(&self) -> &str {
+        "receipt fixture serialization failure"
+    }
+    fn code(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed("40001"))
+    }
+    fn kind(&self) -> ErrorKind {
+        ErrorKind::Other
+    }
+    fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+        self
+    }
+    fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) {
+        self
+    }
+    fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> {
+        self
+    }
 }

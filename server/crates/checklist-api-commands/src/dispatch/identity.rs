@@ -40,7 +40,11 @@ impl Commands {
         else {
             return Ok(None);
         };
-        let project = command.input.project.as_deref().ok_or(Error::InvalidInput)?;
+        let project = command
+            .input
+            .project
+            .as_deref()
+            .ok_or(Error::InvalidInput)?;
         self.0
             .config()
             .identity
@@ -106,7 +110,10 @@ impl Commands {
             }
             source_capture::METHOD => self.register_source(command, project()?).await?,
             checklist_store_agent_service::agents::t3::METHOD => {
-                self.0.t3().start(access, project()?, args, mutation).await?
+                self.0
+                    .t3()
+                    .start(access, project()?, args, mutation)
+                    .await?
             }
             _ => return Ok(None),
         };

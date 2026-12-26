@@ -8,7 +8,11 @@ pub struct LeaseSelector<'a> {
 }
 
 fn affected_selector(
-    attachment_id: &str, representation: &str, object_version: i64, offset: u64, length: u64,
+    attachment_id: &str,
+    representation: &str,
+    object_version: i64,
+    offset: u64,
+    length: u64,
 ) -> Value {
     json!({
         "attachment_id": attachment_id, "representation": representation,
@@ -17,22 +21,32 @@ fn affected_selector(
 }
 
 pub fn check_lease_bounds(
-    (size, offset, length): (u64, u64, u64), whole_stream: bool, object_limit: u64, range_bytes: u64,
+    (size, offset, length): (u64, u64, u64),
+    whole_stream: bool,
+    object_limit: u64,
+    range_bytes: u64,
 ) -> Result<(), (&'static str, Value, Value)> {
     let range_limit = if whole_stream { size } else { range_bytes };
     let limits = [
-        ("size", object_limit, size), ("offset", size, offset),
-        ("length", range_limit, length), ("length", size.saturating_sub(offset), length),
+        ("size", object_limit, size),
+        ("offset", size, offset),
+        ("length", range_limit, length),
+        ("length", size.saturating_sub(offset), length),
     ];
     if let Some((field, max, got)) = limits.iter().find(|(_, max, got)| got > max) {
         return Err((field, json!({"max": max}), json!(got)));
     }
-    if length == 0 && size != 0 { return Err(("length", json!({"min": 1}), json!(0))); }
+    if length == 0 && size != 0 {
+        return Err(("length", json!({"min": 1}), json!(0)));
+    }
     Ok(())
 }
 
 pub fn transfer_header_mismatch(
-    fields: &Map<String, Value>, ranged: bool, range: &str, (offset, length, size): (u64, u64, u64),
+    fields: &Map<String, Value>,
+    ranged: bool,
+    range: &str,
+    (offset, length, size): (u64, u64, u64),
 ) -> (Value, Value) {
     let names: Vec<&String> = fields.keys().collect();
     let expected = if ranged {
@@ -55,12 +69,23 @@ pub fn enrich_transfer_unavailable(
     let selector = if unavailable["affected_selector"].is_object() {
         unavailable["affected_selector"].clone()
     } else {
-        affected_selector(lease.attachment_id, lease.representation, lease.object_version, offset, length)
+        affected_selector(
+            lease.attachment_id,
+            lease.representation,
+            lease.object_version,
+            offset,
+            length,
+        )
     };
     let next = if unavailable["next_step"].is_object() {
         unavailable["next_step"].clone()
     } else {
-        transfer_unavailable_next_step(lease.project_id, lease.attachment_id, lease.representation, reason)
+        transfer_unavailable_next_step(
+            lease.project_id,
+            lease.attachment_id,
+            lease.representation,
+            reason,
+        )
     };
     if let Some(fields) = details.as_object_mut() {
         fields.insert("reason".into(), json!(reason));
@@ -80,7 +105,13 @@ pub fn lease_refusal_details(
     let selector = if server_details["affected_selector"].is_object() {
         server_details["affected_selector"].clone()
     } else {
-        affected_selector(lease.attachment_id, lease.representation, lease.object_version, offset, length)
+        affected_selector(
+            lease.attachment_id,
+            lease.representation,
+            lease.object_version,
+            offset,
+            length,
+        )
     };
     let next = if server_details["next_step"].is_object() {
         server_details["next_step"].clone()
@@ -104,7 +135,10 @@ fn next_step(tool: &str, arguments: Value, reason: &str) -> Value {
 }
 
 fn transfer_unavailable_next_step(
-    project: &str, attachment_id: &str, representation: &str, reason: &str,
+    project: &str,
+    attachment_id: &str,
+    representation: &str,
+    reason: &str,
 ) -> Value {
     match reason {
         "read_hold_closed" | "read_hold_expiring" => next_step(

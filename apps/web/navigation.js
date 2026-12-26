@@ -1,18 +1,29 @@
-const validSurfaces = new Set(["all", "inbox", "agents", "project"]);
+const validSurfaces = new Set(["all", "inbox", "agents", "integrations", "project"]);
 const validTabs = new Set(["tickets", "epics", "media", "info"]);
 const validGroups = new Set(["status", "epic", "none"]);
 const validOrders = new Set(["manual", "priority", "updated_desc"]);
 const validStatuses = new Set(["all", "active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"]);
 const validViews = new Set(["cards", "directions", "list"]);
 const validInboxStatuses = new Set(["open", "snoozed", "answered", "all"]);
+const validExternalStates = new Set(["", "open", "closed", "update_failed"]);
+const providerSlug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export function defaultFilters() {
-  return {text: "", assignee: "", status: "all", tag: "", epic: "", triage: "", group: "status", order: "manual", archived: false};
+  return {
+    text: "", assignee: "", status: "all", tag: "", epic: "", triage: "",
+    source_provider: "", external_state: "", group: "status", order: "manual", archived: false,
+  };
 }
 
 export function isUnfilteredTickets(filters) {
-  const active = [filters.text, filters.assignee, filters.tag, filters.epic, filters.triage, filters.archived];
+  const active = [filters.text, filters.assignee, filters.tag, filters.epic, filters.triage,
+    filters.source_provider, filters.external_state, filters.archived];
   return (!filters.status || filters.status === "all") && active.every(value => !value);
+}
+
+function allowSourceProvider(value) {
+  if (typeof value !== "string" || !value) return "";
+  return value === "none" || providerSlug.test(value) ? value : "";
 }
 
 function allow(set, value, fallback) {
@@ -38,7 +49,14 @@ export function extractNav(state) {
   }
   if (state.surface === "all" || state.surface === "project") {
     const status = allow(validStatuses, state.filters.status, "all");
-    setNonDefault(nav, [["group", state.filters.group, "status"], ["order", state.filters.order, "manual"], ["status", status, "all"]]);
+    const pending = state.pendingSourceFilter;
+    const sourceProvider = allowSourceProvider(pending?.source_provider || state.filters.source_provider);
+    const rawExtState = pending?.source_provider ? pending.external_state : state.filters.external_state;
+    const externalState = sourceProvider && sourceProvider !== "none" ? allow(validExternalStates, rawExtState, "") : "";
+    setNonDefault(nav, [
+      ["group", state.filters.group, "status"], ["order", state.filters.order, "manual"], ["status", status, "all"],
+      ["source_provider", sourceProvider, ""], ["external_state", externalState, ""],
+    ]);
     if (state.filters.archived) nav.archived = true;
   }
   if (state.surface === "inbox") {
@@ -53,6 +71,7 @@ export function navToHash(nav) {
     ? [["project", nav.project], ["tab", nav.tab], ["round", nav.round], ["item", nav.item], ["view", nav.view]]
     : [["surface", nav.surface !== "all" ? nav.surface : null]];
   pairs.push(["group", nav.group], ["order", nav.order], ["status", nav.status],
+    ["source_provider", nav.source_provider], ["external_state", nav.external_state],
     ["archived", nav.archived ? "1" : null], ["inbox_status", nav.inbox_status], ["inbox_project", nav.inbox_project]);
   for (const [key, value] of pairs) if (value) params.set(key, value);
   const text = params.toString();
@@ -76,10 +95,20 @@ export function parseNavHash(hash) {
     group: pick("group", "status"),
     order: pick("order", "manual"),
     status: pick("status", "all"),
+    source_provider: pick("source_provider", ""),
+    external_state: pick("external_state", ""),
     archived: params.get("archived") === "1",
     inbox_status: pick("inbox_status", "open"),
     inbox_project: pick("inbox_project", ""),
   };
+}
+
+function restoreSourceFilters(state, saved) {
+  const provider = allowSourceProvider(saved.source_provider);
+  const extState = provider && provider !== "none" ? allow(validExternalStates, saved.external_state, "") : "";
+  const applyNow = state.sourcesFacetSupported === true;
+  state.pendingSourceFilter = provider && !applyNow ? {source_provider: provider, external_state: extState} : null;
+  return {source_provider: applyNow ? provider : "", external_state: applyNow ? extState : ""};
 }
 
 export function applySavedNav(state, saved, projects) {
@@ -92,12 +121,30 @@ export function applySavedNav(state, saved, projects) {
   Object.assign(state, mediaPlace(state.tab === "media" ? saved : {}));
   state.filters = {
     ...defaultFilters(),
+    ...restoreSourceFilters(state, saved),
     group: allow(validGroups, saved.group, "status"),
     order: allow(validOrders, saved.order, "manual"),
     status: allow(validStatuses, saved.status, "all"),
     archived: saved.archived === true,
   };
   state.inbox = {status: allow(validInboxStatuses, saved.inbox_status, "open"), project: granted(saved.inbox_project) ? saved.inbox_project : "", text: ""};
+  return true;
+}
+
+/** Resolve any held bookmark source filter once a ticket page reveals whether the server returns `sources`. */
+export function reconcilePendingSourceFilter(state, facets) {
+  const supported = Array.isArray(facets?.sources);
+  state.sourcesFacetSupported = supported;
+  const pending = state.pendingSourceFilter;
+  state.pendingSourceFilter = null;
+  if (!supported) {
+    state.filters = {...state.filters, source_provider: "", external_state: ""};
+    return false;
+  }
+  if (!pending?.source_provider) return false;
+  const validChoice = pending.source_provider === "none" || facets.sources.some(item => item.id === pending.source_provider);
+  if (!validChoice) return false;
+  state.filters = {...state.filters, source_provider: pending.source_provider, external_state: pending.external_state || ""};
   return true;
 }
 
@@ -115,6 +162,10 @@ export function initialState() {
     sessions: new Map(),
     icons: new Map(),
     reviews: new Map(),
+    hasIntegrations: false,
+    integrationsSupported: null,
+    sourcesFacetSupported: null,
+    pendingSourceFilter: null,
   };
 }
 

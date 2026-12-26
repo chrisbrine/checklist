@@ -9,8 +9,8 @@ use checklist_api::activity::StreamAuthority;
 use checklist_api_registry_core::{Config, RegistryCore};
 use checklist_domain::identity::{Audience, Origin, Permission};
 use checklist_store_admission::{
-    Access, Authorize, Caller, CommandOutcome, IssuerKind, ReceiptBody, ReceiptOutcome, Scope,
-    Terminal, TransactionWork, proof::AdmissionKey,
+    Access, Authorize, Caller, CommandOutcome, IssuerKind, Receipt, ReceiptBody, ReceiptOutcome,
+    Scope, Terminal, TransactionWork, proof::AdmissionKey,
 };
 use checklist_store_core::{AuthError, Error, Identity, InitialMode};
 use checklist_store_runtime::{
@@ -20,15 +20,19 @@ use checklist_store_runtime::{
 };
 use pg_seed::{VERIFIER, insert_agent, insert_owner, seed_project};
 use serde_json::json;
-use sqlx::{PgConnection, PgPool, postgres::{PgConnectOptions, PgPoolOptions}};
-use std::{str::FromStr, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
+use sqlx::{PgConnection, PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
+use std::sync::{Arc, atomic::AtomicU64, atomic::Ordering};
+use std::{str::FromStr, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
 pub(super) const PROJECT: &str = "cl669-project";
 const ADMISSION_KEY: [u8; 32] = [19; 32];
-
-pub(super) type WaitJoin = JoinHandle<(Result<super::WaitedReceipt, AuthError>, Option<StreamAuthority>)>;
+type WaitResult = (
+    Result<super::WaitedReceipt, AuthError>,
+    Option<StreamAuthority>,
+);
+pub(super) type WaitJoin = JoinHandle<WaitResult>;
 
 pub(super) struct PgFixture {
     pub(super) pool: PgPool,
@@ -50,14 +54,13 @@ impl Drop for PgFixture {
 }
 
 struct AllowAll;
-
 impl Authorize for AllowAll {
     async fn authorize(
         &self,
-        _db: &mut PgConnection,
-        _caller: Caller<'_>,
-        _scope: Scope<'_>,
-        _access: Access<'_>,
+        _: &mut PgConnection,
+        _: Caller<'_>,
+        _: Scope<'_>,
+        _: Access<'_>,
     ) -> Result<(), Error> {
         Ok(())
     }
@@ -98,21 +101,18 @@ impl PgFixture {
     }
 
     pub(super) async fn wait_until_parked(&self, target: u64) {
-        tokio::time::timeout(Duration::from_secs(5), self.poll_until_parked(target))
+        let poll = async {
+            while self.tx_count() < target
+                || !usize::try_from(self.reader_pool.size())
+                    .is_ok_and(|sz| sz > 0 && self.reader_pool.num_idle() == sz)
+            {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), poll)
             .await
             .expect("timed out waiting for initial receipt wait checks");
         tokio::task::yield_now().await;
-    }
-
-    async fn poll_until_parked(&self, target: u64) {
-        while self.tx_count() < target || !self.reader_pool_idle() {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    }
-
-    fn reader_pool_idle(&self) -> bool {
-        usize::try_from(self.reader_pool.size())
-            .is_ok_and(|size| size > 0 && self.reader_pool.num_idle() == size)
     }
 
     pub(super) async fn submit_payload_command(
@@ -121,14 +121,13 @@ impl PgFixture {
         method: &'static str,
         bytes: &'static [u8],
     ) -> Uuid {
-        let (cmd_id, _) = self
-            .submit_agent_work(token, method, async move |db| {
-                let id = checklist_store_admission::save_payload(db, bytes).await?;
-                let body = Terminal::Success(ReceiptBody::Payload(id));
-                Ok(TransactionWork::new(CommandOutcome::Complete(body)))
-            })
-            .await;
-        cmd_id
+        self.submit_agent_work(token, method, async move |db| {
+            let id = checklist_store_admission::save_payload(db, bytes).await?;
+            let term = Terminal::Success(ReceiptBody::Payload(id));
+            Ok(TransactionWork::new(CommandOutcome::Complete(term)))
+        })
+        .await
+        .0
     }
 
     pub(super) fn spawn_wait(&self, token: &str, op_id: Uuid, wait: Duration) -> WaitJoin {
@@ -160,9 +159,8 @@ impl PgFixture {
         wakes.borrow_and_update();
         let (cmd_id, receipt) = self
             .submit_agent_work(token, method, async |_| {
-                Ok(TransactionWork::new(CommandOutcome::Queue {
-                    intent: ReceiptBody::Inline(json!({"step":"queued"})),
-                }))
+                let intent = ReceiptBody::Inline(json!({"step":"queued"}));
+                Ok(TransactionWork::new(CommandOutcome::Queue { intent }))
             })
             .await;
         let ReceiptOutcome::Operation(op) = receipt.outcome else {
@@ -175,39 +173,34 @@ impl PgFixture {
         (cmd_id.to_string(), op.id)
     }
 
-    async fn submit_agent_work<F>(
-        &self,
-        token: &str,
-        method: &'static str,
-        apply: F,
-    ) -> (Uuid, checklist_store_admission::Receipt)
+    async fn submit_agent_work<F>(&self, tok: &str, m: &'static str, apply: F) -> (Uuid, Receipt)
     where
         F: for<'db> AsyncFnMut(
             &'db mut PgConnection,
         ) -> Result<TransactionWork<CommandOutcome>, Error>,
     {
-        let admitted = self.service.mint(token, Audience::Agent).await.unwrap();
-        let cmd_id = admitted.command_id.to_string();
-        let args = json!({"project_id": PROJECT, "command_id": cmd_id});
+        let adm = self.service.mint(tok, Audience::Agent).await.unwrap();
+        let cid = adm.command_id.to_string();
+        let args = json!({"project_id": PROJECT, "command_id": cid});
         let action = AgentAction {
-            method,
-            capability: method,
+            method: m,
+            capability: m,
             role: "worker",
             permission: Permission::Write,
         };
-        let command = AgentCommand {
+        let mutation = Mutation {
+            command_id: &cid,
+            admission: Some(adm.proof()),
+            signature: None,
+        };
+        let cmd = AgentCommand {
             project: PROJECT,
             action,
-            mutation: Mutation {
-                command_id: &cmd_id,
-                admission: Some(admitted.proof()),
-                signature: None,
-            },
+            mutation,
             args: &args,
         };
-        let svc = &self.service;
-        let receipt = svc.submit_agent(token, command, apply).await.unwrap();
-        (admitted.command_id.as_uuid(), receipt)
+        let r = self.service.submit_agent(tok, cmd, apply).await.unwrap();
+        (adm.command_id.as_uuid(), r)
     }
 
     pub(super) async fn complete_op(&self, agent_id: &str, op_id: Uuid, terminal: Terminal) {
@@ -216,13 +209,12 @@ impl PgFixture {
             machine_id: None,
             owner: Uuid::new_v4(),
         };
-        let worker = &self.worker_store;
-        let leases = worker.claim_jobs(&lane, 8).await.unwrap();
-        let target = op_id.to_string();
+        let (w, target) = (&self.worker_store, op_id.to_string());
+        let leases = w.claim_jobs(&lane, 8).await.unwrap();
         let lease = leases
             .into_iter()
             .find(|l| l.target_id == target)
-            .expect("queued operation lease");
+            .expect("lease");
         let caller = Caller::Issuer {
             principal: agent_id,
             id: agent_id,
@@ -234,35 +226,34 @@ impl PgFixture {
             id: PROJECT,
             grant_generation: 1,
         };
-        let run = worker
+        let run = w
             .start_operation(caller, scope, op_id, &lease, &AllowAll)
             .await
             .unwrap();
-        worker
-            .finish_operation((caller, scope), &run, &lease, &AllowAll, async move |_| {
-                Ok(TransactionWork::new(terminal))
-            })
-            .await
-            .unwrap();
+        w.finish_operation((caller, scope), &run, &lease, &AllowAll, async move |_| {
+            Ok(TransactionWork::new(terminal))
+        })
+        .await
+        .unwrap();
     }
 }
 
-async fn connect_pool(options: PgConnectOptions) -> PgPool {
-    PgPoolOptions::new().connect_with(options).await.unwrap()
-}
-
 async fn create_disposable_db(dsn: &str) -> (PgPool, PgPool) {
-    let options = PgConnectOptions::from_str(dsn).expect("valid disposable PG URL");
-    assert_eq!(options.get_host(), "127.0.0.1");
-    let control = connect_pool(options.clone()).await;
+    let opts = PgConnectOptions::from_str(dsn).expect("valid disposable PG URL");
+    assert_eq!(opts.get_host(), "127.0.0.1");
+    let control = PgPoolOptions::new()
+        .connect_with(opts.clone())
+        .await
+        .unwrap();
     let db_name = format!("cl669_{}", Uuid::new_v4().simple());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
         .execute(&control)
         .await
         .unwrap();
     control.close().await;
-    let opts = options.database(&db_name);
-    (connect_pool(opts.clone()).await, connect_pool(opts).await)
+    let db = opts.database(&db_name);
+    let p1 = PgPoolOptions::new().connect_with(db.clone()).await.unwrap();
+    (p1, PgPoolOptions::new().connect_with(db).await.unwrap())
 }
 
 async fn init_store(pool: &PgPool, reader_pool: &PgPool) -> (Identity, Arc<Store>, Arc<Store>) {
@@ -276,11 +267,9 @@ async fn init_store(pool: &PgPool, reader_pool: &PgPool) -> (Identity, Arc<Store
     Store::initialize(pool, id, InitialMode::Writable)
         .await
         .unwrap();
-    let open = |p: &PgPool| {
-        let key = AdmissionKey::new(&ADMISSION_KEY);
-        Arc::new(Store::for_verified_primary(p.clone(), id, key))
-    };
-    let (worker_store, store) = (open(pool), open(reader_pool));
+    let k = || AdmissionKey::new(&ADMISSION_KEY);
+    let worker_store = Arc::new(Store::for_verified_primary(pool.clone(), id, k()));
+    let store = Arc::new(Store::for_verified_primary(reader_pool.clone(), id, k()));
     worker_store.prepare_event_window().await.unwrap();
     (id, store, worker_store)
 }
@@ -291,24 +280,25 @@ fn build_registry(
     wakes_rx: watch::Receiver<()>,
 ) -> (Arc<IdentityService>, Commands) {
     let origin = Origin::parse("https://cl669.test").unwrap();
-    let (service, _) = IdentityService::new(store.clone(), origin.clone(), &VERIFIER, 1).unwrap();
-    let service = Arc::new(service);
-    let registry = Commands(RegistryCore::new(
-        Config {
-            pool: pool.clone(),
-            store,
-            identity: service.clone(),
-            verifier: VERIFIER,
-            cursor_key: [11; 32],
-            key_version: 1,
-            origin,
-            transfer_origin: None,
-            objects: None,
-        },
+    let (svc, _) = IdentityService::new(store.clone(), origin.clone(), &VERIFIER, 1).unwrap();
+    let svc = Arc::new(svc);
+    let cfg = Config {
+        pool: pool.clone(),
+        store,
+        identity: svc.clone(),
+        verifier: VERIFIER,
+        cursor_key: [11; 32],
+        key_version: 1,
+        origin,
+        transfer_origin: None,
+        objects: None,
+    };
+    let core = RegistryCore::new(
+        cfg,
         wakes_rx,
         |_, v| v.to_string().into_response(),
         |_, s| s.to_owned().into_response(),
         |_, _| None,
-    ));
-    (service, registry)
+    );
+    (svc, Commands(core))
 }

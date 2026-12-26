@@ -1,6 +1,7 @@
 //! HTTP read/stream routes and media/records/activity named query dispatch.
 
 mod communication;
+mod integrations;
 mod media;
 mod records;
 mod routes;
@@ -68,6 +69,9 @@ pub fn read_named<'a>(
             return Ok(value);
         }
         if let Some(value) = records::read_records(core, access, method, args).await? {
+            return Ok(value);
+        }
+        if let Some(value) = integrations::read_integrations(core, access, method, args).await? {
             return Ok(value);
         }
         Err(Error::NotFound.into())

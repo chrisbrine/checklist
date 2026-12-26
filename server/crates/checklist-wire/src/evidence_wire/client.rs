@@ -8,7 +8,16 @@ use serde_json::{Map, Value, json};
 
 // The file selection takes its own fields out before these lists are checked.
 const ATTACHMENT: [&str; 10] = [
-    "project_id", "task_id", "path", "source", "name", "mode", "description", "expected_sha256", "expected_revision", "command_id",
+    "project_id",
+    "task_id",
+    "path",
+    "source",
+    "name",
+    "mode",
+    "description",
+    "expected_sha256",
+    "expected_revision",
+    "command_id",
 ];
 const ICON: [&str; 4] = ["project_id", "path", "expected_revision", "command_id"];
 
@@ -23,26 +32,49 @@ pub const SHA256: &str = "the SHA-256 of the exact bytes in 64 lowercase hexadec
 /// Check the arguments that stay after the file selection. `attachment` tells
 /// `attachment_add` from `project_icon_import`, which takes no ticket.
 pub fn validate_common_asset_args(
-    args: &Map<String, Value>, attachment: bool, id_valid: fn(&str) -> bool,
+    args: &Map<String, Value>,
+    attachment: bool,
+    id_valid: fn(&str) -> bool,
 ) -> Result<(String, Option<String>), AssetWireError> {
     let id = |field: &str, expected: &str| {
-        let id = args.get(field).and_then(Value::as_str).filter(|id| id_valid(id));
-        id.map(str::to_owned).ok_or_else(|| invalid_field(field, expected))
+        let id = args
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|id| id_valid(id));
+        id.map(str::to_owned)
+            .ok_or_else(|| invalid_field(field, expected))
     };
     let project = id("project_id", "the enrolled project ID")?;
     let task = attachment.then(|| id("task_id", TICKET)).transpose()?;
-    if args.get("expected_revision").is_some_and(|v| v.as_i64().is_none_or(|n| n < 0)) {
-        return Err(invalid_field("expected_revision", "a whole number of 0 or more"));
+    if args
+        .get("expected_revision")
+        .is_some_and(|v| v.as_i64().is_none_or(|n| n < 0))
+    {
+        return Err(invalid_field(
+            "expected_revision",
+            "a whole number of 0 or more",
+        ));
     }
-    if args.get("description").is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 4000)) {
+    if args
+        .get("description")
+        .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 4000))
+    {
         return Err(invalid_field("description", "text of at most 4,000 bytes"));
     }
-    only_fields("arguments", args, if attachment { &ATTACHMENT } else { &ICON })?;
+    only_fields(
+        "arguments",
+        args,
+        if attachment { &ATTACHMENT } else { &ICON },
+    )?;
     Ok((project, task))
 }
 
 pub fn staged_asset_arguments(
-    args: &Map<String, Value>, is_attachment: bool, name: &str, digest_hex: &str, upload: &str,
+    args: &Map<String, Value>,
+    is_attachment: bool,
+    name: &str,
+    digest_hex: &str,
+    upload: &str,
 ) -> Value {
     let mut out = args.clone();
     if is_attachment {
@@ -54,7 +86,10 @@ pub fn staged_asset_arguments(
 }
 
 pub fn external_ref_arguments(
-    args: &Map<String, Value>, name: &str, digest_hex: &str, workspace_reference: Value,
+    args: &Map<String, Value>,
+    name: &str,
+    digest_hex: &str,
+    workspace_reference: Value,
 ) -> Value {
     let mut out = args.clone();
     out.insert("mode".into(), json!("external_reference"));
@@ -67,18 +102,25 @@ pub fn external_ref_arguments(
 /// Validate a staging reservation response shape. Returns `Err(true)` when the server
 /// returned a typed receipt refusal and `Err(false)` when IDs are malformed.
 pub fn check_reservation_shape<'a>(
-    reserved: &'a Value, size: u64, digest_hex: &str, canonical_id: fn(&str) -> bool,
+    reserved: &'a Value,
+    size: u64,
+    digest_hex: &str,
+    canonical_id: fn(&str) -> bool,
 ) -> Result<(&'a str, &'a str), bool> {
     let data = &reserved["data"];
     if reserved["command_outcome"] != "succeeded"
-        || data["sha256"] != digest_hex || data["size"] != size
-        || data["object_version"] != 1 || data["state"] != "reserved"
+        || data["sha256"] != digest_hex
+        || data["size"] != size
+        || data["object_version"] != 1
+        || data["state"] != "reserved"
     {
         return Err(true);
     }
-    let [Some(upload), Some(object)] = ["upload_id", "object_id"]
-        .map(|key| data[key].as_str().filter(|id| canonical_id(id)))
-    else { return Err(false); };
+    let [Some(upload), Some(object)] =
+        ["upload_id", "object_id"].map(|key| data[key].as_str().filter(|id| canonical_id(id)))
+    else {
+        return Err(false);
+    };
     Ok((upload, object))
 }
 
@@ -93,7 +135,12 @@ pub fn format_utc_rfc3339(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = (yoe as i64) + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }
 
 pub fn is_valid_tool_call_rpc(request: &Value) -> bool {
@@ -119,18 +166,29 @@ pub fn finish_external_inspection_reply(reply: &mut Value) {
 }
 
 pub fn extract_hashed_workspace_file(hashed: &Value) -> Option<(&str, u64, &str)> {
-    Some((hashed["relative_path"].as_str()?, hashed["size"].as_u64()?, hashed["sha256"].as_str()?))
+    Some((
+        hashed["relative_path"].as_str()?,
+        hashed["size"].as_u64()?,
+        hashed["sha256"].as_str()?,
+    ))
 }
 
 pub fn external_ref_proof_input(
-    workspace_id: &str, root_fp: &str, relative: &str, size: u64, sha256: &str,
+    workspace_id: &str,
+    root_fp: &str,
+    relative: &str,
+    size: u64,
+    sha256: &str,
 ) -> String {
     format!("checklist-extref-v1\0{workspace_id}\0{root_fp}\0{relative}\0{size}\0{sha256}")
 }
 
 pub fn build_workspace_reference(
-    (relative, size, sha256): (&str, u64, &str), (workspace_id, root_fp): (&str, &str),
-    observed_at: String, evidence_class: &Value, proof_digest: &str,
+    (relative, size, sha256): (&str, u64, &str),
+    (workspace_id, root_fp): (&str, &str),
+    observed_at: String,
+    evidence_class: &Value,
+    proof_digest: &str,
 ) -> Value {
     json!({
         "kind": "workspace_reference", "relative_path": relative, "size": size, "sha256": sha256,
@@ -143,11 +201,16 @@ pub fn valid_published_icon(published: &Value, upload: &str, object: &str, limit
     published["upload_id"] == upload
         && published["object_id"] == object
         && published["object_version"] == 1
-        && published["size"].as_u64().is_some_and(|size| (1..=limit).contains(&size))
+        && published["size"]
+            .as_u64()
+            .is_some_and(|size| (1..=limit).contains(&size))
 }
 
 pub fn is_evidence_workspace_tool(name: &str) -> bool {
-    matches!(name, "work_claim" | "work_resume" | "work_takeover" | "work_handoff_accept")
+    matches!(
+        name,
+        "work_claim" | "work_resume" | "work_takeover" | "work_handoff_accept"
+    )
 }
 
 pub fn extract_evidence_workspace_target(reply: &Value) -> Option<(String, Option<String>)> {
@@ -217,7 +280,9 @@ pub fn build_source_registration_report(
     details: &Value,
 ) -> Value {
     let mut capture = details.clone();
-    if let Some(obj) = capture.as_object_mut() { obj.remove("warnings"); }
+    if let Some(obj) = capture.as_object_mut() {
+        obj.remove("warnings");
+    }
     json!({
         "task_id": task_id, "attempt_id": attempt_id, "ticket_revision": ticket_rev,
         "attempt_revision": attempt_rev, "workspace_id": workspace_id, "root_fingerprint": root_fp,
@@ -226,7 +291,9 @@ pub fn build_source_registration_report(
 }
 
 pub fn attach_source_warnings(reply: &mut Value, upload_details: &Value) {
-    if upload_details["warnings"].as_array().is_some_and(|w| !w.is_empty())
+    if upload_details["warnings"]
+        .as_array()
+        .is_some_and(|w| !w.is_empty())
         && let Some(data) = reply["data"].as_object_mut()
     {
         data.insert("warnings".into(), upload_details["warnings"].clone());

@@ -1,6 +1,7 @@
 //! Parallel command dispatch for communication, project, and workflow/review mutations.
 
 mod communication;
+mod external_items;
 mod projects;
 mod workflow;
 
@@ -51,6 +52,9 @@ pub fn dispatch_work<'a>(
             return Ok(Some(receipt));
         }
         if let Some(receipt) = projects::dispatch(core, command).await? {
+            return Ok(Some(receipt));
+        }
+        if let Some(receipt) = external_items::dispatch(core, command).await? {
             return Ok(Some(receipt));
         }
         workflow::dispatch(core, command).await

@@ -96,8 +96,11 @@ fn submission_and_reviews(tools: &mut Vec<Tool>) {
             worker_read("work_validate"),
             ["worker", "reviewer"],
         )),
-        Tool::workflow("work_submit", &words("task_id manifest_id summary")),
-        Tool::workflow("task_complete", &[]),
+        Tool::workflow(
+            "work_submit",
+            &words("task_id manifest_id summary external_note"),
+        ),
+        Tool::workflow("task_complete", &["external_note"]),
     ]);
     for (name, args, req) in [
         ("review_context", target, target),

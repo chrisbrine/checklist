@@ -1,6 +1,7 @@
 import {rosterView} from "./agents-view.js";
 import {ticketToolbar} from "./filters-view.js";
 import {inboxPage} from "./inbox-view.js";
+import {integrationsView} from "./integrations-view.js";
 import {nextCursor} from "./loader.js";
 import {epicRows, mediaPage} from "./project-view.js";
 import {isUnfilteredTickets, paths, scopedKey} from "./routes.js";
@@ -33,6 +34,7 @@ export const views = {
   media: mediaPage,
   rounds: (_data, app) => app.reviewPage.view(),
   agents: (data, app) => ({nodes: rosterView(data, app.listContext()), next: nextCursor("agents", data)}),
+  integrations: (data, app) => ({nodes: integrationsView(data, {projectName: id => app.projectName(id)}), next: null}),
 };
 
 /** Callbacks and display state for list renderers. */

@@ -10,20 +10,28 @@ const CHECKER_HELP: &str = " The checker must upload its own report with the ful
 /// Tools whose definitions `describe_attachment` and `describe_project_files` adapt
 /// to a broker's workspace access.
 pub const WORKSPACE_ADAPTED: [&str; 4] = [
-    "attachment_add", "import_commit", "import_preview", "media_intake_preview",
+    "attachment_add",
+    "import_commit",
+    "import_preview",
+    "media_intake_preview",
 ];
 
 pub fn describe_attachment(tool: &mut Value, has_workspace: bool) {
-    if tool["name"] != "attachment_add" || tool["annotations"]["readOnlyHint"] == true { return; }
+    if tool["name"] != "attachment_add" || tool["annotations"]["readOnlyHint"] == true {
+        return;
+    }
     if tool["inputSchema"]["properties"]["mode"].is_object() {
         if has_workspace {
-            tool["inputSchema"]["properties"]["mode"]["enum"] = json!(["managed", "external_reference"]);
+            tool["inputSchema"]["properties"]["mode"]["enum"] =
+                json!(["managed", "external_reference"]);
             tool["inputSchema"]["properties"]["mode"]["default"] = json!("managed");
         } else {
             tool["inputSchema"]["properties"]["mode"]["enum"] = json!(["managed"]);
         }
     }
-    let Some(Value::String(description)) = tool.get_mut("description") else { return; };
+    let Some(Value::String(description)) = tool.get_mut("description") else {
+        return;
+    };
     if !has_workspace {
         description.push_str(MODE_NO_WS_HELP);
         return;
@@ -36,11 +44,15 @@ pub fn describe_attachment(tool: &mut Value, has_workspace: bool) {
 
 /// Expose workspace selectors only on a broker with verified local file access.
 pub fn describe_project_files(tool: &mut Value, has_workspace: bool) {
-    if !has_workspace || tool["annotations"]["readOnlyHint"] == true { return; }
+    if !has_workspace || tool["annotations"]["readOnlyHint"] == true {
+        return;
+    }
     let hint = match tool["name"].as_str() {
         Some("media_intake_preview") => {
             let items = &mut tool["inputSchema"]["properties"]["sources"]["items"];
-            if !items.is_object() || !items["properties"]["object_id"].is_object() { return; }
+            if !items.is_object() || !items["properties"]["object_id"].is_object() {
+                return;
+            }
             let workspace = json!({
                 "type":"object","additionalProperties":false,"required":["path"],
                 "properties":{"path":workspace_path(),"columns":items["properties"]["columns"]}
@@ -50,7 +62,9 @@ pub fn describe_project_files(tool: &mut Value, has_workspace: bool) {
         }
         Some("import_preview" | "import_commit") => {
             let schema = &mut tool["inputSchema"];
-            if !schema["properties"]["staged_upload"].is_object() { return; }
+            if !schema["properties"]["staged_upload"].is_object() {
+                return;
+            }
             schema["properties"]["path"] = workspace_path();
             if let Some(required) = schema["required"].as_array_mut() {
                 required.retain(|field| field != "staged_upload");
@@ -64,7 +78,9 @@ pub fn describe_project_files(tool: &mut Value, has_workspace: bool) {
     }
 }
 
-fn workspace_path() -> Value { json!({"type":"string","minLength":1,"maxLength":4000}) }
+fn workspace_path() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":4000})
+}
 
 pub fn stage_refusal_detail(code: &str) -> Option<(&'static str, String, Value)> {
     match code {
@@ -88,8 +104,14 @@ pub fn stage_refusal_detail(code: &str) -> Option<(&'static str, String, Value)>
 }
 
 pub struct ExternalTarget {
-    attachment_id: String, ws_id: String, root_fp: String, rel: String,
-    expected_sha: String, expected_size: u64, offset: u64, length: u64,
+    attachment_id: String,
+    ws_id: String,
+    root_fp: String,
+    rel: String,
+    expected_sha: String,
+    expected_size: u64,
+    offset: u64,
+    length: u64,
 }
 
 impl ExternalTarget {
@@ -107,10 +129,18 @@ impl ExternalTarget {
         })
     }
 
-    pub fn length(&self) -> u64 { self.length }
+    pub fn length(&self) -> u64 {
+        self.length
+    }
 
-    pub fn scope_mismatch_error(&self, workspace_id: &str, root_fp: &str) -> Option<(&'static str, &'static str, Value)> {
-        if self.ws_id == workspace_id && self.root_fp == root_fp { return None; }
+    pub fn scope_mismatch_error(
+        &self,
+        workspace_id: &str,
+        root_fp: &str,
+    ) -> Option<(&'static str, &'static str, Value)> {
+        if self.ws_id == workspace_id && self.root_fp == root_fp {
+            return None;
+        }
         Some((
             "SOURCE_PATH_OUTSIDE_SCOPE",
             "External reference belongs to a different workspace scope.",
@@ -125,17 +155,24 @@ impl ExternalTarget {
         })
     }
 
-    pub fn inspect_report_error(&self, report: &Value) -> Option<(&'static str, Option<&'static str>, Value)> {
+    pub fn inspect_report_error(
+        &self,
+        report: &Value,
+    ) -> Option<(&'static str, Option<&'static str>, Value)> {
         match report["status"].as_str() {
             Some("verified") => None,
             Some("missing") => Some((
                 "EXTERNAL_REFERENCE_UNAVAILABLE",
-                Some("External reference file is missing or unavailable on disk and cannot prove a review."),
+                Some(
+                    "External reference file is missing or unavailable on disk and cannot prove a review.",
+                ),
                 json!({"attachment_id": self.attachment_id, "relative_path": self.rel, "reason": "missing"}),
             )),
             Some("changed") => Some((
                 "EXTERNAL_REFERENCE_CHANGED",
-                Some("External reference bytes changed on disk since recording; changed bytes are not returned and cannot prove a review."),
+                Some(
+                    "External reference bytes changed on disk since recording; changed bytes are not returned and cannot prove a review.",
+                ),
                 json!({
                     "attachment_id": self.attachment_id, "relative_path": self.rel,
                     "expected_sha256": self.expected_sha, "actual_sha256": report["actual_sha256"],
@@ -149,11 +186,22 @@ impl ExternalTarget {
     pub fn inspection_proof_input(&self, inspected_at: &str) -> String {
         format!(
             "checklist-extinspect-v1\0{}\0{}\0{}\0{}\0{}\0{}\0{inspected_at}",
-            self.attachment_id, self.expected_sha, self.expected_size, self.ws_id, self.root_fp, self.rel,
+            self.attachment_id,
+            self.expected_sha,
+            self.expected_size,
+            self.ws_id,
+            self.root_fp,
+            self.rel,
         )
     }
 
-    pub fn apply_verified(&self, data: &mut Value, content: Value, inspected_at: String, proof_digest: &str) {
+    pub fn apply_verified(
+        &self,
+        data: &mut Value,
+        content: Value,
+        inspected_at: String,
+        proof_digest: &str,
+    ) {
         data["content"] = content;
         data["inspection_verified"] = json!(true);
         data["verified_scope"] = json!({"workspace_id": self.ws_id, "root_fingerprint": self.root_fp, "relative_path": self.rel});

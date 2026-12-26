@@ -60,7 +60,7 @@ async fn finish_members(
         "release_set":release_set,"completed_task_ids":tasks
     }));
     for (mut work, manifest) in verified {
-        completion::finish_ticket(db, &mut work, &manifest, &Value::Null).await?;
+        completion::finish_ticket(db, &mut work, &manifest, &Value::Null, None).await?;
         result.events.extend(work.events);
     }
     Ok(result)

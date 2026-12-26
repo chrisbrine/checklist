@@ -1,0 +1,177 @@
+//! `integration_connection_edit` command handler (rotate credential, `validate_only`, metadata).
+
+use checklist_domain::identity::identifier_valid;
+use checklist_integration_core::{IntegrationRefusalCode as R, ValidatedAccount};
+use checklist_integration_edge::{EdgeCredentialInput as Eci, validate_vault_secret_name};
+use checklist_store_admission::Receipt;
+use checklist_store_integrations::{
+    ConnectionRecord, ConnectionState as Cs, CredentialStorage, EditConnectionInput, connections,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::IntegrationApiService as Svc;
+use crate::auth::require_owner_or_orchestrator;
+use crate::commands::edge_validate::{
+    consume_staged_handle, load_usable_connection_credential, require_valid_account,
+};
+use crate::commands::{CommandInput, connection_event_reply, submit_event};
+use crate::error::{ApiError, ApiRes, bad, bad_req, conflict};
+use crate::queries::parse_args;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditArgs {
+    connection_id: String,
+    expected_revision: i64,
+    credential_handle: Option<String>,
+    vault_secret_name: Option<String>,
+    #[serde(default)]
+    validate_only: bool,
+    account_display: Option<String>,
+}
+
+pub(crate) async fn integration_connection_edit(
+    svc: &Svc,
+    input: CommandInput<'_>,
+) -> ApiRes<Receipt> {
+    let a: EditArgs = parse_args(input.args)?;
+    if !identifier_valid(&a.connection_id) {
+        return Err(bad("connection_id", "invalid"));
+    }
+    if a.credential_handle.is_some() && a.vault_secret_name.is_some() {
+        return Err(bad_req(
+            "give at most one of credential_handle or vault_secret_name",
+        ));
+    }
+    let caller = require_owner_or_orchestrator(&svc.identity, input.access).await?;
+    let cur = svc
+        .store
+        .integrations()
+        .get_connection(&a.connection_id)
+        .await?;
+    let _ = svc.registry.require_enabled(&cur.provider_id)?;
+    let prep = resolve_edit(svc, &cur, &a, caller.subject.principal()).await?;
+    submit_event(
+        svc,
+        input,
+        "integration_connection_edit",
+        None,
+        move |db, a, p| {
+            let prep = prep.clone();
+            Box::pin(async move { apply_edit(db, prep, &a, p).await })
+        },
+    )
+    .await
+}
+
+async fn apply_edit(
+    db: &mut PgConnection,
+    prep: ApiRes<(EditConnectionInput, bool)>,
+    actor: &str,
+    proof: Option<Uuid>,
+) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
+    let (edit, activate) = prep?;
+    let mut conn = connections::edit_connection(db, &edit).await?;
+    if activate && (conn.state != Cs::Active || conn.reason_code.is_some()) {
+        conn = connections::set_connection_health(db, &conn.id, Cs::Active, None, &[]).await?;
+    }
+    Ok(connection_event_reply(
+        conn,
+        "integration_connection_edited",
+        actor,
+        proof,
+    ))
+}
+
+async fn resolve_edit(
+    svc: &Svc,
+    cur: &ConnectionRecord,
+    a: &EditArgs,
+    principal: &str,
+) -> ApiRes<ApiRes<(EditConnectionInput, bool)>> {
+    if cur.state == Cs::Revoked {
+        return Ok(Err(conflict("revoked", json!({ "connection_id": cur.id }))));
+    }
+    if cur.revision != a.expected_revision {
+        return Ok(Err(ApiError::revision_conflict(cur.revision)));
+    }
+    match prepare_edit(svc, cur, a, principal).await {
+        Ok(res) => Ok(Ok(res)),
+        Err(e) if e.code == R::IntegrationCredentialHandleInvalid.as_str() => Ok(Err(e)),
+        Err(e) => Err(e),
+    }
+}
+
+async fn prepare_edit(
+    svc: &Svc,
+    cur: &ConnectionRecord,
+    a: &EditArgs,
+    principal: &str,
+) -> ApiRes<(EditConnectionInput, bool)> {
+    if let Some(h) = a.credential_handle.as_deref() {
+        let mat = consume_staged_handle(svc, &cur.provider_id, &cur.id, h, principal).await?;
+        let acct = require_valid_account(svc, &cur.provider_id, mat.edge_cred).await?;
+        return Ok((
+            build_edit(a, Some(mat.storage), Some((acct, mat.expires_at))),
+            true,
+        ));
+    }
+    if let Some(v) = a.vault_secret_name.as_deref() {
+        validate_vault_secret_name(v).map_err(|_| bad("vault_secret_name", "invalid"))?;
+        let t = v.trim().to_owned();
+        let cred = Eci::VaultReference {
+            vault_secret_name: t.clone(),
+            host: cur.host.clone(),
+            account_hint: a.account_display.clone(),
+        };
+        let acct = require_valid_account(svc, &cur.provider_id, cred).await?;
+        return Ok((
+            build_edit(
+                a,
+                Some(CredentialStorage::VaultSecret {
+                    vault_secret_name: t,
+                }),
+                Some((acct, None)),
+            ),
+            true,
+        ));
+    }
+    if a.validate_only {
+        let (_, cred) = load_usable_connection_credential(svc, &cur.id).await?;
+        let acct = require_valid_account(svc, &cur.provider_id, cred).await?;
+        return Ok((build_edit(a, None, Some((acct, None))), true));
+    }
+    Ok((build_edit(a, None, None), false))
+}
+
+fn build_edit(
+    a: &EditArgs,
+    credential: Option<CredentialStorage>,
+    validated: Option<(ValidatedAccount, Option<OffsetDateTime>)>,
+) -> EditConnectionInput {
+    let (display, granted, missing, summary, expires) = match validated {
+        Some((acct, exp)) => (
+            a.account_display.clone().or(Some(acct.account_display)),
+            Some(acct.granted_scopes),
+            Some(Vec::new()),
+            Some(acct.permission_summary),
+            Some(acct.expires_at.or(exp)),
+        ),
+        None => (a.account_display.clone(), None, None, None, None),
+    };
+    EditConnectionInput {
+        id: a.connection_id.clone(),
+        expected_revision: a.expected_revision,
+        account_display: display,
+        credential,
+        granted_scopes: granted,
+        missing_permissions: missing,
+        permission_summary: summary,
+        expires_at: expires,
+        last_checked_at: Some(OffsetDateTime::now_utc()),
+    }
+}

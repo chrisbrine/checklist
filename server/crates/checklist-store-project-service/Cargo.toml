@@ -9,6 +9,7 @@ difftest-fixture = []
 
 [dependencies]
 checklist-domain = { path = "../checklist-domain" }
+checklist-integration-writeback.workspace = true
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-communication = { path = "../checklist-store-communication" }
 checklist-store-core = { path = "../checklist-store-core" }

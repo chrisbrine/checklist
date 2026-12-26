@@ -9,7 +9,7 @@ mod media_tests;
 
 pub use media_view::{MediaSameAs, MediaSort, MediaView};
 pub use query::{QueryError, ReadQuery, TicketFilter, cursor_valid, strong_etag};
-pub use view::View;
+pub use view::{PreparedTicketArgs, SourceFilter, View, like_pattern, view_query_input};
 
 use crate::browser_selector;
 

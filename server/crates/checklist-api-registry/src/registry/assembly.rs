@@ -40,8 +40,33 @@ impl Registry {
         let respond = self.core.respond();
         let identity = self.core.config().identity.clone();
         checklist_api::media_authoring::router(identity, respond)
-            .merge(checklist_api::media_intake::router(self.core.intake().clone(), respond))
-            .merge(checklist_api::media_decisions::router(self.core.decisions().clone(), respond))
+            .merge(checklist_api::media_intake::router(
+                self.core.intake().clone(),
+                respond,
+            ))
+            .merge(checklist_api::media_decisions::router(
+                self.core.decisions().clone(),
+                respond,
+            ))
+    }
+
+    fn integrations_router(&self) -> Router {
+        let config = self.core.config();
+        let spawn_store = config.store.clone();
+        checklist_api_integrations::registry::service_from_runtime(
+            config.store.clone(),
+            config.identity.clone(),
+        )
+        .with_on_check_started(std::sync::Arc::new(move |run_id| {
+            let reg = checklist_api_integrations::registry::shared_provider_registry();
+            checklist_integration_runner::server_hook::spawn_check_run_for_store(
+                spawn_store.primary(),
+                spawn_store.integrations().clone(),
+                reg,
+                run_id,
+            );
+        }))
+        .router()
     }
 
     fn ordinary_routes(&self) -> Router {
@@ -55,8 +80,14 @@ impl Registry {
         )
         .merge(host::router(self.clone()))
         .merge(self.owner_web_routes())
-        .merge(checklist_api::projects::application_router(identity.clone(), respond))
-        .merge(checklist_api::owner_settings_slice::application_router(identity.clone(), respond))
+        .merge(checklist_api::projects::application_router(
+            identity.clone(),
+            respond,
+        ))
+        .merge(checklist_api::owner_settings_slice::application_router(
+            identity.clone(),
+            respond,
+        ))
         .merge(checklist_api_identity::owner_workspace::router(
             config.store.clone(),
             identity.clone(),
@@ -67,9 +98,17 @@ impl Registry {
             respond,
         ))
         .merge(self.media_routes())
-        .merge(checklist_api_reads::router(self.core.clone(), self.dispatch.clone()))
+        .merge(self.integrations_router())
+        .merge(super::gitea_webhook::router(self.core.clone()))
+        .merge(checklist_api_reads::router(
+            self.core.clone(),
+            self.dispatch.clone(),
+        ))
         .merge(checklist_api_reads_workflow::router(self.core.clone()))
-        .merge(checklist_api_commands::router(self.core.clone(), self.dispatch.clone()))
+        .merge(checklist_api_commands::router(
+            self.core.clone(),
+            self.dispatch.clone(),
+        ))
         .merge(objects::router(self.clone()));
         if let Some(object) = &config.objects {
             ordinary = ordinary.merge(checklist_api_objects::object_routes::router(

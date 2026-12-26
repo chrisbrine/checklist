@@ -1,5 +1,6 @@
 import {el, replace} from "./dom.js";
 import {glyph} from "./glyphs.js";
+import {integrationGlyph} from "./integrations-model.js";
 import {desktop} from "./media-host.js";
 import {navToHash, parseNavHash} from "./routes.js";
 
@@ -103,9 +104,15 @@ export function setHeadingIcon(node) {
 
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
-  const surfaces = [["all", "All Tickets", "list"], ["inbox", "Needs You", "bell"], ["agents", "Agents", "people"]];
+  const surfaces = [
+    ["all", "All Tickets", "list"],
+    ["inbox", "Needs You", "bell"],
+    ["agents", "Agents", "people"],
+    ...(state.hasIntegrations && state.integrationsSupported !== false ? [["integrations", "Integrations", "link"]] : []),
+  ];
   ui.workspaceNav.replaceChildren(...surfaces.map(([surface, label, sign]) =>
-    navButton(label, state.surface === surface, () => go({surface}), `nav:${surface}`, glyph(sign))));
+    navButton(label, state.surface === surface, () => go({surface}), `nav:${surface}`,
+      sign === "link" ? integrationGlyph("link") : glyph(sign))));
   if (!state.projects.length) {
     ui.projects.replaceChildren(el("li", {className: "hint", text: "No projects are available."}));
     return;

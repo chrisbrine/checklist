@@ -1,6 +1,7 @@
 mod conditional;
 mod resolve;
 mod source_attempt;
+mod ticket_sources;
 
 use super::*;
 
@@ -50,14 +51,8 @@ async fn owner_project_grants(
 }
 
 impl ProjectAccess<'_> {
-    pub async fn read_project_resource(
-        &self,
-        access: &str,
-        read: Read<'_>,
-        args: &Value,
-    ) -> Result<ResourceView, ReadError> {
-        self.read_project_resource_conditional(access, read, args, None)
-            .await
+    pub async fn read_project_resource(&self, access: &str, read: Read<'_>, args: &Value) -> Result<ResourceView, ReadError> {
+        self.read_project_resource_conditional(access, read, args, None).await
     }
 
     pub fn read_project_resource_conditional<'a>(
@@ -182,7 +177,7 @@ impl ProjectAccess<'_> {
                 (data, None)
             }
             Read::Tickets(project) => {
-                let (page, content) = projects::ticket_page::page(db, project, args, state).await?;
+                let (page, content) = ticket_sources::read_tickets(db, project, args, state).await?;
                 (page, Some(content))
             }
             Read::Resolve => (

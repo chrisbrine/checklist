@@ -1,5 +1,8 @@
 mod queries;
 
+pub use checklist_domain::protocol::SourceFilter;
+pub use queries::{external_sources_facet, external_sources_many, filter_tasks_by_source};
+
 use crate::{queue_eligible, relations};
 use checklist_domain::tickets::pickup_eligible;
 use checklist_store_core::Error;
@@ -30,20 +33,14 @@ impl ProjectionFields {
             return Self::ALL;
         }
         let has = |name: &str| selected.contains(name);
+        let prereq_keys = [
+            "prerequisites", "prerequisite_ids", "required_prerequisite_ids",
+            "prerequisite_blockers", "prerequisites_satisfied", "blocked_reason",
+            "pickup_eligible", "effective_readiness",
+        ];
         Self {
             tags: has("tags") || has("tag_ids"),
-            prerequisites: [
-                "prerequisites",
-                "prerequisite_ids",
-                "required_prerequisite_ids",
-                "prerequisite_blockers",
-                "prerequisites_satisfied",
-                "blocked_reason",
-                "pickup_eligible",
-                "effective_readiness",
-            ]
-            .into_iter()
-            .any(has),
+            prerequisites: prereq_keys.into_iter().any(has),
             active_attention: has("active_attention"),
             canonical_task_id: has("canonical_task_id"),
             status_reason: has("status_reason"),
@@ -67,6 +64,7 @@ struct Fetched {
     attention: HashSet<String>,
     canonicals: HashMap<String, String>,
     reasons: HashMap<String, Value>,
+    sources: HashMap<String, Value>,
 }
 
 pub async fn project_many(
@@ -134,13 +132,8 @@ async fn fetch_sections(
     } else {
         HashMap::new()
     };
-    Ok(Fetched {
-        tags,
-        prereqs,
-        attention,
-        canonicals,
-        reasons,
-    })
+    let sources = queries::external_sources_many(db, p, ids).await?;
+    Ok(Fetched { tags, prereqs, attention, canonicals, reasons, sources })
 }
 
 fn needs_triage_attention_check(task: &Value) -> bool {
@@ -200,6 +193,9 @@ fn apply_status_and_links(
         && let Some(reason) = fetched.reasons.remove(id)
     {
         task["status_reason"] = reason;
+    }
+    if let Some(source) = fetched.sources.remove(id) {
+        task["source"] = source;
     }
     Ok(())
 }
@@ -281,10 +277,12 @@ mod tests {
         assert!(ProjectionFields::from_selected(&set(&["active_attention"])).active_attention);
         assert!(ProjectionFields::from_selected(&set(&["canonical_task_id"])).canonical_task_id);
         assert!(ProjectionFields::from_selected(&set(&["status_reason"])).status_reason);
-        let summary = ProjectionFields {
-            canonical_task_id: false,
-            ..ProjectionFields::ALL
-        };
+        let summary = ProjectionFields { canonical_task_id: false, ..ProjectionFields::ALL };
         assert!(!summary.intersect(ProjectionFields::ALL).canonical_task_id);
+        let ok = SourceFilter { source_provider: Some("github".into()), external_state: Some("open".into()) };
+        assert!(ok.is_active() && ok.is_valid());
+        assert!(SourceFilter { source_provider: Some("none".into()), external_state: None }.is_valid());
+        assert!(!SourceFilter { source_provider: Some("Bad Slug!".into()), external_state: None }.is_valid());
+        assert!(!SourceFilter { source_provider: None, external_state: Some("bogus".into()) }.is_valid());
     }
 }

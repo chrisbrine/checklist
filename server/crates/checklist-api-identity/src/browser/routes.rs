@@ -5,6 +5,7 @@ use checklist_store_runtime::identity::browser_protocol::{ReadKind, ReadPath};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BrowserRoute {
     Read(BrowserReadRoute, BrowserCapability),
+    Integrations,
     Media,
     PairChallenge,
     PairFinish,
@@ -83,6 +84,9 @@ const BROWSER_ROUTES: &[(&str, &str, BrowserRoute)] = &[
 
 impl BrowserRoute {
     pub fn recognize(method: &Method, path: &str) -> Option<Self> {
+        if *method == Method::GET && path == "/v1/integrations" {
+            return Some(Self::Integrations);
+        }
         if media_pair(method, path) {
             return Some(Self::Media);
         }
@@ -130,5 +134,48 @@ fn capability(kind: ReadKind) -> BrowserCapability {
         Roster | Agents | Received => AgentsRead,
         MediaTypes | MediaRounds | MediaRoundHeader | MediaItems | MediaItemCounts
         | MediaItemRead | MediaExamples => MediaRead,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_routes_allow_only_get_integrations_and_refuse_setup_check_and_webhook_paths() {
+        assert_eq!(
+            BrowserRoute::recognize(&Method::GET, "/v1/integrations"),
+            Some(BrowserRoute::Integrations)
+        );
+        for (method, path) in [
+            (Method::POST, "/v1/integrations"),
+            (Method::HEAD, "/v1/integrations"),
+            (Method::POST, "/v1/integrations/credentials/stage"),
+            (Method::POST, "/v1/integrations/app-flow/start"),
+            (Method::POST, "/v1/integrations/webhooks/gitea/link-1"),
+            (Method::GET, "/v1/queries/integration_providers"),
+            (Method::GET, "/v1/queries/integration_list"),
+            (Method::GET, "/v1/queries/integration_status"),
+            (Method::GET, "/v1/queries/integration_scopes_list"),
+            (Method::GET, "/v1/queries/integration_link_preview"),
+            (Method::GET, "/v1/queries/external_item_get"),
+            (Method::POST, "/v1/commands/integration_connect"),
+            (Method::POST, "/v1/commands/integration_connection_edit"),
+            (Method::POST, "/v1/commands/integration_disconnect"),
+            (Method::POST, "/v1/commands/integration_link_create"),
+            (Method::POST, "/v1/commands/integration_link_edit"),
+            (Method::POST, "/v1/commands/integration_link_remove"),
+            (Method::POST, "/v1/commands/integration_links_resume"),
+            (Method::POST, "/v1/commands/integration_settings_save"),
+            (Method::POST, "/v1/commands/integration_check_start"),
+            (Method::POST, "/v1/commands/external_item_link"),
+            (Method::POST, "/v1/commands/external_item_unlink"),
+        ] {
+            assert_eq!(
+                BrowserRoute::recognize(&method, path),
+                None,
+                "{method} {path} must not be admitted as a browser route"
+            );
+        }
     }
 }

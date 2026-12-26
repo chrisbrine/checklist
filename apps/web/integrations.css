@@ -1,0 +1,157 @@
+/* External issue integrations (CL-E14, CL-757). Uses only tokens from tokens.css; never raw colors or plum (--advice). */
+
+.ext-row-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--ink-3);
+  vertical-align: baseline;
+}
+.ext-row-badge .glyph { font-size: .85em; flex: none; }
+.ext-row-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rows > li, .row > .meta { min-width: 0; }
+.ext-row-failed { color: var(--change); font-weight: 560; }
+.ext-active-filter { margin: 0; }
+
+.ext-card { margin: .85rem 0 .25rem; min-width: 0; }
+.ext-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .25rem .75rem;
+  margin-bottom: .35rem;
+}
+.ext-card-head h3 { margin: 0; }
+.ext-card-body { padding: 0; overflow: hidden; }
+
+.ext-list { display: grid; }
+.ext-item {
+  display: grid;
+  gap: .2rem;
+  padding: .6rem .75rem;
+  min-width: 0;
+}
+.ext-item + .ext-item,
+.ext-list-more .ext-item:first-child { border-top: 1px solid var(--line); }
+
+.ext-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .55rem;
+  min-width: 0;
+}
+.ext-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+}
+.ext-provider .glyph { color: var(--ink-2); font-size: .95em; flex: none; }
+.ext-link {
+  color: var(--accent);
+  font-weight: 560;
+  text-decoration: none;
+  text-underline-offset: .2em;
+  overflow-wrap: anywhere;
+}
+.ext-link:hover { text-decoration: underline; }
+.ext-key-plain {
+  font-family: var(--font-mono);
+  font-size: .85rem;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.ext-state { margin-left: auto; white-space: nowrap; }
+.ext-vis-tag {
+  padding: .05rem .35rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--well);
+}
+
+.ext-counts,
+.ext-visibility,
+.ext-plan,
+.ext-receipt,
+.ext-observed { margin: 0; }
+
+.ext-more-details { border-top: 1px solid var(--line); }
+.ext-more-summary {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  padding: .5rem .75rem;
+  list-style: none;
+}
+.ext-more-summary::-webkit-details-marker { display: none; }
+.ext-footer {
+  margin: 0;
+  padding: .5rem .75rem;
+  border-top: 1px solid var(--line);
+  background: var(--well);
+}
+
+.integrations-page { display: grid; gap: var(--s5); min-width: 0; }
+.integrations-pointer,
+.integrations-truncated { margin: 0; }
+.integrations-notice p { margin: 0; }
+.integrations-section { display: grid; gap: var(--s3); min-width: 0; }
+.integrations-section > h2 { font-size: 1rem; color: var(--ink); }
+.integrations-list { display: grid; gap: var(--s3); }
+.integrations-row { display: grid; gap: .25rem; min-width: 0; }
+.integrations-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .25rem .6rem;
+  min-width: 0;
+}
+.integrations-host { font-family: var(--font-mono); }
+.integrations-sub,
+.integrations-meta,
+.integrations-config,
+.integrations-result { margin: 0; }
+.integrations-reason { color: var(--ink-2); }
+.integrations-scope { font-weight: 600; overflow-wrap: anywhere; }
+
+@container page (max-width: 47.99rem) {
+  .integrations-page,
+  .integrations-section,
+  .integrations-list { grid-template-columns: minmax(0, 1fr); }
+  .ext-state { margin-left: 0; }
+}
+
+@media (max-width: 48rem), (pointer: coarse) {
+  .ext-more-summary {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .ext-link {
+    display: inline-block;
+    min-height: 44px;
+    padding-block: .72rem;
+  }
+}
+
+@container page (max-width: 28.7rem) {
+  .ext-head,
+  .integrations-row-head { align-items: baseline; }
+}
+
+@media (forced-colors: active) {
+  .ext-vis-tag { border-color: CanvasText; }
+  .ext-row-failed { color: CanvasText; }
+}

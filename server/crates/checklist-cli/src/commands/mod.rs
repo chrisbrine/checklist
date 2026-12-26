@@ -2,6 +2,7 @@
 mod container_mcp;
 #[cfg(all(target_os = "linux", not(test)))]
 mod container_ro;
+mod integration;
 mod run;
 
 use checklist_cli_host::shim;
@@ -17,6 +18,7 @@ pub(crate) enum Command {
     Server {
         command: ServerCommand,
     },
+    Integration(integration::IntegrationCommand),
     Connect,
     Tools,
     Call {
@@ -61,6 +63,7 @@ impl Command {
     pub(crate) fn configure(cli: Parser) -> Parser {
         let cli = cli
             .subcommand(server())
+            .subcommand(integration::parser())
             .subcommand(
                 Parser::new("connect")
                     .about("Open the trusted conversation connection and read its status"),
@@ -121,14 +124,8 @@ impl Command {
     pub(crate) fn from_matches(mut cli: ArgMatches) -> Self {
         let (name, mut args) = cli.remove_subcommand().expect("required subcommand");
         match name.as_str() {
-            "server" => {
-                let (_, mut health) = args.remove_subcommand().expect("required health command");
-                Self::Server {
-                    command: ServerCommand::Health {
-                        url: health.remove_one("url").expect("required health URL"),
-                    },
-                }
-            }
+            "server" => Self::server_from_matches(&mut args),
+            "integration" => Self::Integration(integration::from_matches(args)),
             "connect" => Self::Connect,
             "tools" => Self::Tools,
             "call" => Self::Call {
@@ -149,18 +146,7 @@ impl Command {
                 project_id: args.remove_one("project_id"),
                 wait: args.remove_one("wait"),
             },
-            "mcp" => {
-                let tool_timeout_secs = args
-                    .remove_one("tool_timeout_secs")
-                    .expect("default MCP tool timeout");
-                if args.get_flag("container") {
-                    Self::ContainerMcp
-                } else if args.get_flag("supervised") {
-                    Self::SupervisedMcp { tool_timeout_secs }
-                } else {
-                    Self::Mcp { tool_timeout_secs }
-                }
-            }
+            "mcp" => Self::mcp_from_matches(&mut args),
             #[cfg(target_os = "macos")]
             "mac-supervisor" => Self::MacSupervisor(mac_supervisor_mode(&args)),
             #[cfg(target_os = "macos")]
@@ -175,6 +161,28 @@ impl Command {
                     .expect("required host configuration"),
             },
             _ => unreachable!("Clap validates the subcommand"),
+        }
+    }
+
+    fn server_from_matches(args: &mut ArgMatches) -> Self {
+        let (_, mut health) = args.remove_subcommand().expect("required health command");
+        Self::Server {
+            command: ServerCommand::Health {
+                url: health.remove_one("url").expect("required health URL"),
+            },
+        }
+    }
+
+    fn mcp_from_matches(args: &mut ArgMatches) -> Self {
+        let tool_timeout_secs = args
+            .remove_one("tool_timeout_secs")
+            .expect("default MCP tool timeout");
+        if args.get_flag("container") {
+            Self::ContainerMcp
+        } else if args.get_flag("supervised") {
+            Self::SupervisedMcp { tool_timeout_secs }
+        } else {
+            Self::Mcp { tool_timeout_secs }
         }
     }
 }

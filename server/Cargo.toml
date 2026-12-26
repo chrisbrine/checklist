@@ -29,6 +29,7 @@ checklist-api-catalog = { path = "crates/checklist-api-catalog" }
 checklist-api-commands = { path = "crates/checklist-api-commands" }
 checklist-api-commands-work = { path = "crates/checklist-api-commands-work" }
 checklist-api-identity = { path = "crates/checklist-api-identity" }
+checklist-api-integrations = { path = "crates/checklist-api-integrations" }
 checklist-api-mcp = { path = "crates/checklist-api-mcp" }
 checklist-api-objects = { path = "crates/checklist-api-objects" }
 checklist-api-reads = { path = "crates/checklist-api-reads" }
@@ -39,11 +40,15 @@ checklist-cli-native-codex = { path = "crates/checklist-cli-native-codex" }
 checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }
 checklist-cli-skill-status = { path = "crates/checklist-cli-skill-status" }
 checklist-client-session = { path = "crates/checklist-client-session" }
+checklist-integration-activity = { path = "crates/checklist-integration-activity" }
 checklist-integration-core = { path = "crates/checklist-integration-core" }
 checklist-integration-edge = { path = "crates/checklist-integration-edge" }
 checklist-integration-gitea = { path = "crates/checklist-integration-gitea" }
 checklist-integration-github = { path = "crates/checklist-integration-github" }
+checklist-integration-intake = { path = "crates/checklist-integration-intake" }
+checklist-integration-runner = { path = "crates/checklist-integration-runner" }
 checklist-integration-sentry = { path = "crates/checklist-integration-sentry" }
+checklist-integration-writeback = { path = "crates/checklist-integration-writeback" }
 checklist-quality-compiler = { path = "crates/checklist-quality-compiler" }
 checklist-quality-sql = { path = "crates/checklist-quality-sql" }
 checklist-store-identity-access = { path = "crates/checklist-store-identity-access" }

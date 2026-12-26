@@ -114,17 +114,5 @@ fn browser_window_sql() -> String {
 }
 
 fn default_view() -> View {
-    View {
-        surface: "tickets".into(),
-        status_filter: "all".into(),
-        tag_filter: "all".into(),
-        group_by: "status".into(),
-        order_by: "manual".into(),
-        tag_ids: None,
-        tag_mode: None,
-        planned_assignee: None,
-        actual_assignee: None,
-        epic_id: None,
-        triage_id: None,
-    }
+    View::default_tickets()
 }

@@ -30,6 +30,7 @@ const reads = {
   agents: [paths.agents(id, "m", null), paths.agents(id, "m", cursor)],
   received: [paths.received(id, "s", null), paths.received(id, "s", cursor)],
   message: [paths.message(id, "s", "m")],
+  integrations: [paths.integrations(null), paths.integrations(cursor), paths.integrations("proj-1|link-1", 25)],
 };
 
 test("the web edge lets every read of the page through", () => {
@@ -42,6 +43,25 @@ test("the web edge lets every read of the page through", () => {
 test("the web edge refuses a query name that it does not know", () => {
   for (const path of ["/v1/workspace?surface=requests&owner_inbox_kind=approval", "/v1/workspace?surface=tickets", "/v1/tickets?project_id=bad",
     `/v1/projects/${projectSelector(id)}/policy?limit=5`, "/v1/unknown"]) assert.equal(passesEdge(path), false, path);
+});
+
+test("the web edge allows GET /v1/integrations with limit and cursor only and refuses setup, check, webhook and mutation routes", () => {
+  for (const ok of ["/v1/integrations", "/v1/integrations?limit=25", "/v1/integrations?limit=50",
+    `/v1/integrations?cursor=${cursor}`, `/v1/integrations?limit=50&cursor=proj-1%7Clink-1`]) {
+    assert.ok(passesEdge(ok), ok);
+  }
+  for (const no of [
+    "/v1/integrations?limit=0", "/v1/integrations?limit=51", "/v1/integrations?project_id=p1_61",
+    "/v1/integrations?provider_id=github", "/v1/integrations?limit=10&limit=20",
+    "/v1/integrations/credentials/stage", "/v1/integrations/webhooks/gitea/link-1",
+    "/v1/queries/integration_providers", "/v1/queries/integration_list", "/v1/queries/integration_status",
+    "/v1/queries/integration_scopes_list", "/v1/queries/integration_link_preview",
+    "/v1/commands/integration_connect", "/v1/commands/integration_disconnect",
+    "/v1/commands/integration_link_create", "/v1/commands/integration_links_resume",
+    "/v1/commands/integration_check_start", "/v1/commands/integration_settings_save",
+  ]) {
+    assert.equal(passesEdge(no), false, no);
+  }
 });
 
 const encodeJsonOfBytes = bytes => Buffer.from(`{"a":"${"x".repeat(bytes - 8)}"}`).toString("base64url");

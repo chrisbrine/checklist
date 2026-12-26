@@ -1,0 +1,286 @@
+//! Sequential integration check runner (`docs/external-integrations.md` §3.2–§3.3).
+
+mod config;
+
+use std::sync::Arc;
+
+use checklist_store_integrations::{
+    CheckRunCounts, CheckRunLinkResult, CheckRunRecord, CheckRunScopeKind, CheckRunState,
+    CheckRunTrigger, IntegrationLinkRecord, IntegrationStore, LinkState,
+};
+use tokio::sync::Mutex;
+
+use crate::admission::{AdmissionWaitCtx, WriteAdmissionGate, wait_until_admission_open};
+use crate::error::RunnerError;
+use crate::health::is_active_run_state;
+use crate::link_exec::{LinkExecState, execute_single_link};
+use crate::processor::{CheckRunEvent, CheckRunEventSink, LinkItemProcessor, NoopEventSink};
+
+pub use config::{
+    DEFAULT_ADMISSION_POLL_INTERVAL, DEFAULT_MAX_PAGES_PER_LINK, DEFAULT_PAGE_LIMIT, EdgeExecutor,
+    RunnerConfig,
+};
+
+struct ProgressUpdate<'a> {
+    links_total: i32,
+    links_done: i32,
+    current_scope: Option<&'a str>,
+    counts: CheckRunCounts,
+}
+
+/// Sequential check runner executing one link at a time over `integration_pool`
+/// with write-admission cooperation, fault isolation, and scope-projected observer fan-out.
+pub struct IntegrationCheckRunner {
+    store: IntegrationStore,
+    edge: Arc<dyn EdgeExecutor>,
+    admission: Arc<dyn WriteAdmissionGate>,
+    processor: Arc<dyn LinkItemProcessor>,
+    events: Arc<dyn CheckRunEventSink>,
+    config: RunnerConfig,
+    run_lane: Arc<Mutex<()>>,
+}
+
+impl IntegrationCheckRunner {
+    /// Construct a runner bound to `store`, `edge`, `admission`, and `processor`.
+    pub fn new(
+        store: IntegrationStore,
+        edge: Arc<dyn EdgeExecutor>,
+        admission: Arc<dyn WriteAdmissionGate>,
+        processor: Arc<dyn LinkItemProcessor>,
+    ) -> Self {
+        Self {
+            store,
+            edge,
+            admission,
+            processor,
+            events: Arc::new(NoopEventSink),
+            config: RunnerConfig::default(),
+            run_lane: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Override runner paging and write-admission wait configuration.
+    pub fn with_config(mut self, config: RunnerConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Attach a non-blocking lifecycle event sink (e.g., to publish `"integration"` SSE wakes).
+    pub fn with_event_sink(mut self, events: Arc<dyn CheckRunEventSink>) -> Self {
+        self.events = events;
+        self
+    }
+
+    pub(crate) fn store(&self) -> &IntegrationStore {
+        &self.store
+    }
+
+    pub(crate) fn edge(&self) -> &dyn EdgeExecutor {
+        self.edge.as_ref()
+    }
+
+    pub(crate) fn processor(&self) -> &dyn LinkItemProcessor {
+        self.processor.as_ref()
+    }
+
+    pub(crate) const fn config(&self) -> RunnerConfig {
+        self.config
+    }
+
+    /// Execute one admitted `integration_check_runs` row sequentially on the single check lane.
+    ///
+    /// Already-finished runs are returned untouched. On completion, every attached observer
+    /// operation is settled with its authorized scope projection (§3.2).
+    pub async fn execute_run(&self, run_id: &str) -> Result<CheckRunRecord, RunnerError> {
+        let _lane_guard = self.run_lane.lock().await;
+        let run = self.store.get_check_run(run_id).await?;
+        if !is_active_run_state(run.state) {
+            return Ok(run);
+        }
+        self.wait_for_admission_gate(run_id, run.project_id.as_deref(), run.links_total, false)
+            .await?;
+        let links = self.load_links_for_run(&run).await?;
+        let links_total = i32::try_from(links.len()).unwrap_or(i32::MAX);
+        self.store
+            .mark_check_run_running(run_id, links_total)
+            .await?;
+        self.events.on_event(CheckRunEvent::Running {
+            run_id: run_id.to_owned(),
+            project_id: run.project_id.clone(),
+            links_total,
+        });
+        self.drive_links(&run, &links, links_total).await
+    }
+
+    async fn drive_links(
+        &self,
+        run: &CheckRunRecord,
+        links: &[IntegrationLinkRecord],
+        links_total: i32,
+    ) -> Result<CheckRunRecord, RunnerError> {
+        let mut counts = CheckRunCounts::default();
+        let mut results = Vec::with_capacity(links.len());
+        let exec = LinkExecState {
+            runner: self,
+            run_id: &run.id,
+            project_id: run.project_id.as_deref(),
+            links_total,
+        };
+        for (idx, link) in links.iter().enumerate() {
+            let link_res = match execute_single_link(&exec, link).await {
+                Ok(res) => res,
+                Err(fatal) => return self.abort_and_err(run, counts, &results, fatal).await,
+            };
+            accumulate_counts(&mut counts, &link_res);
+            results.push(link_res);
+            let update = ProgressUpdate {
+                links_total,
+                links_done: i32::try_from(idx + 1).unwrap_or(i32::MAX),
+                current_scope: Some(&link.external_scope),
+                counts,
+            };
+            self.record_progress(run, &update, &results).await?;
+        }
+        self.complete_run(run, links_total, counts, &results).await
+    }
+
+    async fn record_progress(
+        &self,
+        run: &CheckRunRecord,
+        update: &ProgressUpdate<'_>,
+        results: &[CheckRunLinkResult],
+    ) -> Result<(), RunnerError> {
+        self.wait_for_write_admission(&run.id, run.project_id.as_deref(), update.links_total)
+            .await?;
+        self.store
+            .update_check_run_progress(
+                &run.id,
+                update.links_done,
+                update.current_scope,
+                update.counts,
+                results,
+            )
+            .await?;
+        self.events.on_event(CheckRunEvent::Progress {
+            run_id: run.id.clone(),
+            project_id: run.project_id.clone(),
+            links_done: update.links_done,
+            current_scope: update.current_scope.map(str::to_owned),
+            counts: update.counts,
+        });
+        Ok(())
+    }
+
+    async fn complete_run(
+        &self,
+        run: &CheckRunRecord,
+        links_total: i32,
+        counts: CheckRunCounts,
+        results: &[CheckRunLinkResult],
+    ) -> Result<CheckRunRecord, RunnerError> {
+        self.wait_for_write_admission(&run.id, run.project_id.as_deref(), links_total)
+            .await?;
+        let succeeded = self.should_mark_succeeded(run, results).await?;
+        let (finished, _settled) = self
+            .store
+            .finish_check_run(&run.id, succeeded, counts, results)
+            .await?;
+        self.events.on_event(CheckRunEvent::Finished {
+            run_id: finished.id.clone(),
+            project_id: finished.project_id.clone(),
+            state: finished.state,
+            counts,
+        });
+        Ok(finished)
+    }
+
+    async fn abort_and_err(
+        &self,
+        run: &CheckRunRecord,
+        counts: CheckRunCounts,
+        results: &[CheckRunLinkResult],
+        fatal: RunnerError,
+    ) -> Result<CheckRunRecord, RunnerError> {
+        let _ = self
+            .store
+            .finish_check_run(&run.id, false, counts, results)
+            .await;
+        self.events.on_event(CheckRunEvent::Finished {
+            run_id: run.id.clone(),
+            project_id: run.project_id.clone(),
+            state: CheckRunState::Failed,
+            counts,
+        });
+        Err(fatal)
+    }
+
+    async fn should_mark_succeeded(
+        &self,
+        run: &CheckRunRecord,
+        results: &[CheckRunLinkResult],
+    ) -> Result<bool, RunnerError> {
+        let all_failed = !results.is_empty() && results.iter().all(|r| r.failed > 0);
+        if run.trigger != CheckRunTrigger::Schedule || !all_failed {
+            return Ok(true);
+        }
+        let observers = self.store.list_run_observers(&run.id).await?;
+        Ok(!observers.is_empty())
+    }
+
+    async fn load_links_for_run(
+        &self,
+        run: &CheckRunRecord,
+    ) -> Result<Vec<IntegrationLinkRecord>, RunnerError> {
+        match (run.scope_kind, run.project_id.as_deref()) {
+            (CheckRunScopeKind::Global, _) => Ok(self.store.list_active_links().await?),
+            (CheckRunScopeKind::Project, Some(project_id)) => {
+                let links = self.store.list_links_for_project(project_id).await?;
+                Ok(links
+                    .into_iter()
+                    .filter(|l| l.state == LinkState::Active)
+                    .collect())
+            }
+            (CheckRunScopeKind::Project, None) => Err(RunnerError::InvalidInput(
+                "project check run missing project_id",
+            )),
+        }
+    }
+
+    pub(crate) async fn wait_for_write_admission(
+        &self,
+        run_id: &str,
+        project_id: Option<&str>,
+        links_total: i32,
+    ) -> Result<(), RunnerError> {
+        self.wait_for_admission_gate(run_id, project_id, links_total, true)
+            .await
+    }
+
+    async fn wait_for_admission_gate(
+        &self,
+        run_id: &str,
+        project_id: Option<&str>,
+        links_total: i32,
+        resume_to_running: bool,
+    ) -> Result<(), RunnerError> {
+        let ctx = AdmissionWaitCtx {
+            store: &self.store,
+            gate: self.admission.as_ref(),
+            events: self.events.as_ref(),
+            run_id,
+            project_id,
+            links_total,
+            resume_to_running,
+            poll_interval: self.config.admission_poll_interval,
+            max_wait: self.config.max_admission_wait,
+        };
+        wait_until_admission_open(&ctx).await
+    }
+}
+
+fn accumulate_counts(total: &mut CheckRunCounts, link: &CheckRunLinkResult) {
+    total.new += link.new;
+    total.skipped += link.skipped;
+    total.carried_over += link.carried_over;
+    total.failed += link.failed;
+}

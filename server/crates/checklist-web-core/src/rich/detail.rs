@@ -65,6 +65,14 @@ pub(super) fn ticket(body: &str, selected: &str) -> Decoded {
             && row.evidence.as_ref().is_none_or(|e| {
                 id_valid(&e.manifest_id) && digest(&e.sha256) && revision(&e.acceptance_revision)
             })
+            && row
+                .external_refs
+                .as_deref()
+                .is_none_or(integrations::external_refs_valid)
+            && row
+                .providers
+                .as_deref()
+                .is_none_or(integrations::detail_providers_valid)
     })
 }
 

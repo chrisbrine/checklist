@@ -1,6 +1,7 @@
 import {ProjectionCache} from "./cache.js";
 import {DetailPane} from "./detail-pane.js";
 import {releaseMedia} from "./dom.js";
+import {clearOpenExternalCards} from "./integrations-card.js";
 import {
   announce, clearStoredNav, focusMain, readStoredNav, renderRail, renderTabs,
   setHeadingIcon, setMode, setPager, setStatus, ui, writeStoredNav,
@@ -94,6 +95,7 @@ export class App {
     this.reader.clear();
     this.session.clear();
     this.writes.clear();
+    clearOpenExternalCards();
     this.state = initialState();
     this.detail.clear();
     this.main.clear();
@@ -116,16 +118,21 @@ export class App {
   }
 
   /** Adopt the bootstrap project list; restores last UI location on initial boot when still granted. */
-  adopt(projects, preserve) {
+  adopt(projects, preserve, hasIntegrations = null) {
     const {state} = this;
+    const nextHas = typeof hasIntegrations === "boolean" ? hasIntegrations : Boolean(state.hasIntegrations);
     state.projects = projects;
     this.rounds.isOld = false; // A server that was too old can be a newer one now.
     const known = !state.project || projects.some(project => project.id === state.project);
     if (!preserve || !known) {
-      Object.assign(state, initialState(), {projects});
+      Object.assign(state, initialState(), {projects, hasIntegrations: nextHas});
       setHeadingIcon(null);
       if (!preserve) applySavedNav(state, readStoredNav(), projects);
+      if (hasIntegrations === false && state.surface === "integrations") state.surface = "all";
       this.persistNav();
+    } else {
+      state.hasIntegrations = nextHas;
+      state.integrationsSupported = null;
     }
     this.paintRail();
     if (state.surface === "project" && state.project) {

@@ -1,4 +1,5 @@
 mod identity;
+mod integrations;
 mod media;
 mod records;
 mod workspace;
@@ -68,6 +69,9 @@ impl Commands {
             return Ok(receipt);
         }
         if let Some(receipt) = self.dispatch_media(command).await? {
+            return Ok(receipt);
+        }
+        if let Some(receipt) = self.dispatch_integrations(command).await? {
             return Ok(receipt);
         }
         Err(Error::NotFound.into())

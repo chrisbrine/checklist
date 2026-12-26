@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod detail;
 #[cfg(test)]
+mod integration_tests;
+mod integrations;
+#[cfg(test)]
 mod request_tests;
 mod requests;
 mod state;
@@ -262,7 +265,10 @@ fn read_change(payload: &str, selected: &str) -> Decoded {
     }
     let scope: Scope = json_input::decode(selected.as_bytes()).map_err(|_| error())?;
     let change: Change = json_input::decode(payload.as_bytes()).map_err(|_| error())?;
-    if !scope.valid() || !change.valid() || !scope.includes(&change.project_id) {
+    if !scope.valid()
+        || !change.valid()
+        || (!change.is_installation_integration() && !scope.includes(&change.project_id))
+    {
         return Err(error());
     }
     serde_json::to_string(&change).map_err(|_| error())

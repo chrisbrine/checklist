@@ -11,8 +11,12 @@ difftest-fixture = ["checklist-api/difftest-fixture"]
 checklist-api = { path = "../checklist-api-http" }
 checklist-api-backup.workspace = true
 checklist-api-identity.workspace = true
+checklist-api-integrations.workspace = true
 checklist-api-registry = { path = "../checklist-api-registry" }
 checklist-domain = { path = "../checklist-domain" }
+checklist-integration-edge.workspace = true
+checklist-integration-runner.workspace = true
+checklist-integration-writeback.workspace = true
 checklist-object-operations = { path = "../checklist-object-operations" }
 checklist-object-delta = { path = "../checklist-object-delta" }
 uuid.workspace = true
@@ -22,6 +26,7 @@ axum-server.workspace = true
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-integrations.workspace = true
 checklist-store-migrations.workspace = true
 checklist-store-records = { path = "../checklist-store-records" }
 checklist-store-runtime = { path = "../checklist-store-runtime" }

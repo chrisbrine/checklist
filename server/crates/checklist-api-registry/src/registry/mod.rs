@@ -2,6 +2,7 @@
 
 mod assembly;
 mod browser_routes;
+mod gitea_webhook;
 mod host;
 mod objects;
 mod routes;

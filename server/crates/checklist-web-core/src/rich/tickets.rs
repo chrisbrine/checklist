@@ -44,6 +44,10 @@ fn facets(list: &TicketFacets, scope: &Scope) -> bool {
         && collection(&list.tags, scope)
         && collection(&list.epics, scope)
         && collection(&list.triages, scope)
+        && list
+            .sources
+            .as_deref()
+            .is_none_or(integrations::source_facets_valid)
 }
 
 pub(super) fn collection<T: Row>(items: &[T], scope: &Scope) -> bool {

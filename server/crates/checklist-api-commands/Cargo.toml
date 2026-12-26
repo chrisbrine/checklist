@@ -8,7 +8,9 @@ rust-version.workspace = true
 axum.workspace = true
 checklist-api = { path = "../checklist-api-http" }
 checklist-api-catalog.workspace = true
+checklist-api-integrations.workspace = true
 checklist-api-registry-core.workspace = true
+checklist-integration-runner.workspace = true
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-agent-service = { path = "../checklist-store-agent-service" }
 checklist-store-core = { path = "../checklist-store-core" }

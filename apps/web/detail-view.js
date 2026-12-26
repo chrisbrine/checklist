@@ -1,4 +1,6 @@
 import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
+import {externalItemsCard} from "./integrations-card.js";
+import {hideSourceTags} from "./integrations-filter.js";
 import {attachmentItem, mediaCards} from "./media-view.js";
 import {scopedKey} from "./routes.js";
 import {displayCategory} from "./tickets-view.js";
@@ -155,7 +157,8 @@ function sectionContent(section, state, ctx) {
   return nodes;
 }
 
-function ticketFacts(summary, ctx) {
+function ticketFacts(summary, ctx, hasExternal = false) {
+  const visibleTags = hideSourceTags(summary.tags, hasExternal);
   return facts([
     ["Status", `${summary.status_name} (${displayCategory(summary)})`],
     ["Readiness", summary.readiness],
@@ -166,19 +169,27 @@ function ticketFacts(summary, ctx) {
     ["Kind", summary.kind],
     ["Epic", summary.epic_id ? ctx.facetName("epics", summary.epic_id) : null],
     ["Triage", summary.triage_id ? ctx.facetName("triages", summary.triage_id) : null],
-    ["Tags", summary.tags.map(tag => tag.name).join(", ")],
+    ["Tags", visibleTags.map(tag => tag.name).join(", ")],
     ["Updated", when(summary.updated_at)],
     ["Archived", summary.archived ? "Yes" : null],
   ]);
 }
 
-/** Ticket detail: core header, brief, acceptance and lazily loaded section disclosures. */
+/** Ticket detail: core header, external items, brief, acceptance and lazily loaded section disclosures. */
 export function ticketDetail(detail, ctx) {
   const {summary} = detail;
   const evidence = detail.evidence;
+  const refs = detail.external_refs ?? summary.external_refs ?? [];
+  const isOpen = !summary.archived && !["done", "canceled"].includes(displayCategory(summary));
+  const externalCard = externalItemsCard(refs, {
+    providers: detail.providers ?? ctx?.providers,
+    isOpen,
+    cardKey: scopedKey(summary.project_id, summary.id),
+  });
   return [
     el("p", {className: "eyebrow"}, el("span", {className: "key", text: summary.key}), badge(summary.status_name, displayCategory(summary))),
-    ticketFacts(summary, ctx),
+    ticketFacts(summary, ctx, Boolean(externalCard)),
+    externalCard,
     el("h3", {text: "Brief"}),
     detail.brief ? paragraphs(detail.brief) : note("No brief.", "hint"),
     el("h3", {text: "Acceptance"}),

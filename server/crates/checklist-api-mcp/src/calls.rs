@@ -1,8 +1,8 @@
 mod attachments;
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod file_scopes_tests;
+#[cfg(test)]
+mod tests;
 use super::output::{command_input, receipt_locator};
 use super::*;
 use attachments::{metadata_representation, object_mutation};
@@ -43,6 +43,9 @@ impl McpService {
         output: &mut ToolOutput,
     ) -> Value {
         let (access, name, fmt) = (call.access, call.name, call.result_format);
+        if let Some(refusal) = reject_integration_credentials(name, &args, fmt) {
+            return refusal;
+        }
         let Some(tool) = find_tool(name) else {
             return err_code("TOOL_UNAVAILABLE", fmt);
         };
@@ -217,6 +220,19 @@ impl McpService {
 
 fn err_code(code: &str, fmt: McpResultFormat) -> Value {
     tool_res(true, json!({"error":{"code":code,"details":{}}}), fmt)
+}
+
+pub(super) fn reject_integration_credentials(
+    name: &str,
+    args: &Value,
+    fmt: McpResultFormat,
+) -> Option<Value> {
+    if !(name.starts_with("integration_") || name.starts_with("external_item_")) {
+        return None;
+    }
+    checklist_api_integrations::sanitize::reject_raw_credentials_in_json(args)
+        .err()
+        .map(|err| tool_failure_for(err.into_read_error(), fmt))
 }
 
 fn set_raw(output: &mut ToolOutput, raw: String, applied: bool) -> Value {

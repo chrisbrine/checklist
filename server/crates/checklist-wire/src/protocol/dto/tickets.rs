@@ -1,18 +1,48 @@
+mod external;
+
 use super::*;
 
-record!(TicketSummary {
-    id: String, project_id: String, key: String, title: String, revision: String,
-    status_id: String, status_name: String, status_category: String, kind: Option<String>,
-    readiness: String, priority: Option<String>, epic_id: Option<String>, triage_id: Option<String>,
-    planned_assignee: Option<String>, actual_assignee: Option<String>,
-    waiting_for_resource: Option<String>, active_progress: Option<String>,
-    active_progress_truncated: Option<bool>,
-    tags: Vec<Tag>, archived: bool, updated_at: Option<String>, order: Option<String>,
-});
+pub use external::*;
+
+#[derive(Deserialize, Serialize)]
+pub struct TicketSummary {
+    pub id: String,
+    pub project_id: String,
+    pub key: String,
+    pub title: String,
+    pub revision: String,
+    pub status_id: String,
+    pub status_name: String,
+    pub status_category: String,
+    pub kind: Option<String>,
+    pub readiness: String,
+    pub priority: Option<String>,
+    pub epic_id: Option<String>,
+    pub triage_id: Option<String>,
+    pub planned_assignee: Option<String>,
+    pub actual_assignee: Option<String>,
+    pub waiting_for_resource: Option<String>,
+    pub active_progress: Option<String>,
+    pub active_progress_truncated: Option<bool>,
+    pub tags: Vec<Tag>,
+    pub archived: bool,
+    pub updated_at: Option<String>,
+    pub order: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TicketSource>,
+}
 record!(Tag { id: String, name: String, color: Option<String> });
-record!(TicketDetail {
-    summary: TicketSummary, brief: String, acceptance: Vec<Acceptance>, evidence: Option<Evidence>,
-});
+#[derive(Deserialize, Serialize)]
+pub struct TicketDetail {
+    pub summary: TicketSummary,
+    pub brief: String,
+    pub acceptance: Vec<Acceptance>,
+    pub evidence: Option<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_refs: Option<Vec<ExternalItemRefDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Vec<DetailProviderDto>>,
+}
 record!(Acceptance {
     id: String,
     text: String
@@ -27,7 +57,15 @@ record!(Facet {
     project_id: String,
     name: String
 });
-record!(TicketFacets { statuses: Vec<Taxon>, tags: Vec<Taxon>, epics: Vec<Facet>, triages: Vec<Facet> });
+#[derive(Deserialize, Serialize)]
+pub struct TicketFacets {
+    pub statuses: Vec<Taxon>,
+    pub tags: Vec<Taxon>,
+    pub epics: Vec<Facet>,
+    pub triages: Vec<Facet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<SourceFacet>>,
+}
 record!(TicketCounts {
     scoped: String,
     matched: String,

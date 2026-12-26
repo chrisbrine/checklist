@@ -19,6 +19,8 @@ struct Bootstrap {
     data: ProjectList,
     events_covered: bool,
     event_cursor: Option<String>,
+    #[serde(default)]
+    has_integrations: bool,
 }
 
 /// One page of the reader's projects. A reader with many projects (up to
@@ -122,6 +124,7 @@ pub(super) fn bootstrap(text: &str) -> Result<String> {
         "next_cursor": snapshot.data.next_cursor,
         "events_covered": snapshot.events_covered,
         "event_cursor": cursor,
+        "has_integrations": snapshot.has_integrations,
     }))
     .map_err(|_| "Invalid Checklist workspace bootstrap")
 }
@@ -210,10 +213,11 @@ mod tests {
                 "next_cursor": null,
                 "events_covered": true,
                 "event_cursor": "closed_cursor",
+                "has_integrations": false,
             })
         );
         let partial = format!(
-            r#"{{"data":{{"projects":[{{"id":"proj-a","selector":"{selector}","name":"Checklist","tickets_readable":false}}]}},"events_covered":false,"event_cursor":null}}"#
+            r#"{{"data":{{"projects":[{{"id":"proj-a","selector":"{selector}","name":"Checklist","tickets_readable":false}}]}},"events_covered":false,"event_cursor":null,"has_integrations":true}}"#
         );
         let parsed_partial: serde_json::Value =
             serde_json::from_str(&bootstrap(&partial).unwrap()).unwrap();
@@ -225,7 +229,14 @@ mod tests {
                 "next_cursor": null,
                 "events_covered": false,
                 "event_cursor": null,
+                "has_integrations": true,
             })
+        );
+        assert!(
+            bootstrap(
+                r#"{"data":{"projects":[]},"events_covered":false,"has_integrations":"yes"}"#
+            )
+            .is_err()
         );
         assert!(bootstrap(r#"{"data":{"projects":[]},"events_covered":true}"#).is_err());
         assert!(

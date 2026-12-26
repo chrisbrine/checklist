@@ -15,12 +15,14 @@ impl ReadContext<'_> {
         compatibility_grant(&mut tx, &subject, project, method).await?;
         let data = match method {
             "diagnostics_summary" => {
-                let snapshot = diagnostics(&mut tx, project).await?;
+                let (snapshot, integrations) = diagnostics(&mut tx, project).await?;
                 tx.commit().await?;
-                return Ok(build_diagnostics_response(
+                let mut body = build_diagnostics_response(
                     snapshot,
                     process_identity::cached_process_identity(),
-                ));
+                );
+                body["integrations"] = integrations;
+                return Ok(body);
             }
             "source_execution_get" => {
                 let execution = args["execution_id"].as_str().ok_or(Error::InvalidInput)?;
@@ -154,7 +156,7 @@ async fn table_counts(
 async fn diagnostics(
     db: &mut PgConnection,
     project: Option<&str>,
-) -> Result<DiagnosticsSnapshot, Error> {
+) -> Result<(DiagnosticsSnapshot, Value), Error> {
     let mut counts = table_counts(db, project).await?;
     let (project_count, families): (i64, Vec<(String, i64)>) = match project {
         Some(project) => (
@@ -195,13 +197,51 @@ async fn diagnostics(
     let observed_at: String = sqlx::query_scalar(
         "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
     )
-    .fetch_one(db)
+    .fetch_one(&mut *db)
     .await?;
-    Ok(DiagnosticsSnapshot {
+    let integrations = load_integrations(db, project).await?;
+    let snapshot = DiagnosticsSnapshot {
         observed_at,
         record_counts: counts,
         backup,
-    })
+    };
+    Ok((snapshot, integrations))
+}
+
+async fn load_integrations(db: &mut PgConnection, project: Option<&str>) -> Result<Value, Error> {
+    let diag = load_integrations_inner(db, project)
+        .await
+        .map_err(checklist_store_integrations::IntegrationStoreError::into_store_error)?;
+    serde_json::to_value(diag).map_err(|_| Error::Conflict)
+}
+
+async fn load_integrations_inner(
+    db: &mut PgConnection,
+    project: Option<&str>,
+) -> Result<
+    checklist_integration_runner::IntegrationDiagnostics,
+    checklist_store_integrations::IntegrationStoreError,
+> {
+    use checklist_integration_runner::{DiagnosticsInput, build_integration_diagnostics};
+    use checklist_store_integrations as si;
+    let settings = si::get_installation_settings(db).await?;
+    let connections = si::list_connections(db, None, None, 200).await?;
+    let (links, scope) = match project {
+        Some(pid) => (
+            si::list_links_for_project(db, pid).await?,
+            si::CheckRunScopeKind::Project,
+        ),
+        None => (
+            si::list_active_links(db).await?,
+            si::CheckRunScopeKind::Global,
+        ),
+    };
+    let latest = si::latest_check_run(db, scope, project).await?;
+    let input = DiagnosticsInput::from_latest(settings, latest, links, connections);
+    Ok(build_integration_diagnostics(
+        &input,
+        time::OffsetDateTime::now_utc(),
+    ))
 }
 
 fn build_diagnostics_response(
@@ -237,45 +277,19 @@ fn service_build_id(commit: Option<&str>) -> &str {
 }
 
 fn add_family_counts(counts: &mut serde_json::Map<String, Value>, families: Vec<(String, i64)>) {
-    const LABELS: &[&str] = &[
-        "message",
-        "request",
-        "attachment",
-        "review",
-        "review_request",
-        "finding",
-        "finding_resolution",
-        "manifest",
-        "source_capture",
-        "source_execution",
-        "checkpoint",
-        "direction_disposition",
-        "task_alias",
-        "policy_revision",
-        "taxonomy_revision",
-        "project_context_revision",
-        "batch_disposition",
-        "storage_hold",
-        "cleanup_preview",
-        "handoff",
-        "delegation",
-        "media_review_type",
-        "media_review_type_revision",
-        "media_round",
-        "media_review_context",
-        "media_context_attention",
-        "media_item",
-        "media_candidate",
-        "media_item_target",
-        "media_round_manifest",
-        "media_suggestion",
-        "media_decision",
-    ];
-    for &label in LABELS.iter().chain(&["other"]) {
+    const LABELS: &str = "\
+        message request attachment review review_request finding finding_resolution manifest \
+        source_capture source_execution checkpoint direction_disposition task_alias \
+        policy_revision taxonomy_revision project_context_revision batch_disposition \
+        storage_hold cleanup_preview handoff delegation media_review_type \
+        media_review_type_revision media_round media_review_context media_context_attention \
+        media_item media_candidate media_item_target media_round_manifest media_suggestion \
+        media_decision";
+    for label in LABELS.split_ascii_whitespace().chain(["other"]) {
         counts.entry(label.to_owned()).or_insert_with(|| json!(0));
     }
     for (family, count) in families {
-        let label = if LABELS.contains(&family.as_str()) {
+        let label = if LABELS.split_ascii_whitespace().any(|known| known == family) {
             family.as_str()
         } else {
             "other"

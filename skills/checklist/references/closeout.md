@@ -31,4 +31,4 @@ Record one ticket note via `message_send` (optionally with `"purpose": "status_u
 - Example success: `[closeout] host_archive: archived thread <id>; moved ticket folder to Trash.`
 - Example failure: `[closeout] host_archive: failed to archive thread <id> (host command unavailable).`
 
-A failed or unavailable host archive never blocks Done, never undoes a valid verdict (`undoes_verdict: false`), and never implies a native process stopped (`implies_native_process_stopped: false`).
+A failed or unavailable host archive never blocks Done, never undoes a valid verdict (`undoes_verdict: false`), and never implies a native process stopped (`implies_native_process_stopped: false`). For linked external issues or Sentry errors, check write-back receipts per [external intake](external-intake.md#finishing-and-write-back).

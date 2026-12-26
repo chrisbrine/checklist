@@ -1,11 +1,28 @@
-import {affects, cachedAuxRead, invalidateBatchFacets, rowDeltaPayload} from "./cache.js";
+import {affects, cachedAuxRead, cachedRead, invalidateBatchFacets, rowDeltaPayload} from "./cache.js";
 import {Backoff, changeClasses, minimumDelay, readEvents} from "./events.js";
+import {batchHasIntegration, integrationsPath, normalizeIntegrationsPayload, setIntegrationsAvailability} from "./integrations-model.js";
 import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
+
+/** Lightweight read to update the rail's `hasIntegrations` flag after live integration events. */
+export async function refreshIntegrationsFlag(app, signal) {
+  if (app.state.integrationsSupported === false) return true;
+  try {
+    const allowed = app.state.projects.map(p => p.id);
+    const {text} = await cachedRead(app.cache, integrationsPath(null, 1), signal);
+    signal.throwIfAborted();
+    const parsed = normalizeIntegrationsPayload(JSON.parse(text), allowed);
+    setIntegrationsAvailability(app, true, parsed.links.length > 0);
+  } catch (error) {
+    if (interrupted(error)) throw error;
+    if (error instanceof ReadRefused && error.status === 404) setIntegrationsAvailability(app, false, false);
+  }
+  return true;
+}
 
 const projectsInfo = {project: null, classes: ["projects"], capability: "projects_read"};
 
@@ -34,6 +51,7 @@ export class Workspace {
   frontier = new LiveFrontier();
   boot = new Lane();
   rail = new Lane();
+  integrationsLane = new Lane();
   #stream = null;
   #retry = null;
   #pause = null;
@@ -79,6 +97,7 @@ export class Workspace {
   revoke(message) {
     this.boot.abort();
     this.rail.abort();
+    this.integrationsLane.abort();
     this.stop();
     this.app.wipe(message);
   }
@@ -115,7 +134,7 @@ export class Workspace {
         const {core} = this.app;
         const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, core.decodeBootstrap, core.decodeProjects));
         if (epoch !== this.#epoch) return;
-        this.app.adopt(snapshot.projects, preserve);
+        this.app.adopt(snapshot.projects, preserve, snapshot.has_integrations ?? null);
         await this.#settle(snapshot.events_covered ? snapshot.event_cursor : null, preserve ? "passive" : "initial");
         return;
       } catch (error) {
@@ -180,6 +199,12 @@ export class Workspace {
     return this.app.main.load("passive");
   }
 
+  #queueIntegrationsFlag(batch, work) {
+    if (batchHasIntegration(batch) && this.app.state.surface !== "integrations") {
+      work.push(this.app.run(this.integrationsLane, signal => refreshIntegrationsFlag(this.app, signal)));
+    }
+  }
+
   /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */
   async #refreshVisible(batch) {
     const facets = invalidateBatchFacets(this.app.main, batch);
@@ -190,6 +215,7 @@ export class Workspace {
     const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
     const mainHit = hit(listed) || (this.app.main.page?.kind === "rounds" && this.app.rounds.touches(batch)), detailHit = hit(detailed), work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
+    this.#queueIntegrationsFlag(batch, work);
     if (hit(counted)) work.push(this.app.loadReviews());
     if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));
     if (facets && mainHit && detailHit) { await allCurrent(work); return allCurrent([this.app.detail.load("passive")]); }

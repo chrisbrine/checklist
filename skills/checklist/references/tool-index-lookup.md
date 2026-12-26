@@ -5,7 +5,7 @@ Back: [tool index](tool-index.md) · [tool sets](tool-sets.md) · [MCP usage](mc
 
 ## Names-only hosts vs searchable hosts
 
-- **Names-only host** (lazy list with bare names and no description search): read [tool index](tool-index.md) or call `service_info` once for `tool_index.sets`, open only the 1 matching section file, then inspect schemas only for the 1–3 tools you will call. Never scan all 176 schemas.
+- **Names-only host** (lazy list with bare names and no description search): read [tool index](tool-index.md) or call `service_info` once for `tool_index.sets`, open only the 1 matching section file, then inspect schemas only for the 1–3 tools you will call. Never scan all 192 schemas.
 - **Searchable host** (MCP tool search over names and descriptions): search by set prefix (`Work:`, `Coordination:`, `Review:`, `Admin:`) or exact name from the intent map, then inspect only the targeted schemas.
 
 ## Worked lookups without opening every schema

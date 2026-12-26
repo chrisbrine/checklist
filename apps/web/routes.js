@@ -63,7 +63,7 @@ export function scopedParts(key) {
   }
 }
 
-const optionalFacets = ["tag_ids", "tag_mode", "planned_assignee", "actual_assignee", "epic_id", "triage_id"];
+const optionalFacets = ["tag_ids", "tag_mode", "planned_assignee", "actual_assignee", "epic_id", "triage_id", "source_provider", "external_state"];
 
 /** Encode the closed v1 ticket view with the server's field order and no padding. */
 export function encodeFilter(filters) {
@@ -80,6 +80,12 @@ export function encodeFilter(filters) {
   return base64url(encoder.encode(JSON.stringify({view})));
 }
 
+function sourceFacet(filters) {
+  const provider = filters.source_provider || undefined;
+  const state = provider && provider !== "none" ? (filters.external_state || undefined) : undefined;
+  return {source_provider: provider, external_state: state};
+}
+
 function facetValues(filters) {
   const tag = scopedParts(filters.tag)?.[1] || filters.tag || undefined;
   return {
@@ -88,6 +94,7 @@ function facetValues(filters) {
     actual_assignee: clampText(filters.assignee ?? "") || undefined,
     epic_id: scopedParts(filters.epic)?.[1] || undefined,
     triage_id: scopedParts(filters.triage)?.[1] || undefined,
+    ...sourceFacet(filters),
   };
 }
 
@@ -150,6 +157,8 @@ export const paths = {
     `/v1/agents/${segment(session)}/received${query({project_id: projectSelector(project), limit: pageLimit, cursor})}`,
   message: (project, session, message) =>
     `/v1/agents/${segment(session)}/received${query({project_id: projectSelector(project), message_id: message})}`,
+  integrations: (cursor, limit = 50) =>
+    `/v1/integrations${query({limit: String(Math.max(1, Math.min(50, Number(limit) || 50))), cursor})}`,
 };
 
 const selectorShape = /^p1_(?:[0-9a-f]{2}){1,512}$/;
@@ -204,9 +213,10 @@ export const mediaPaths = {
   icon: target => mediaPath(target, ["icon", mediaSegment(target.object)], false),
 };
 
-const ticketClasses = ["tickets", "triages", "epics", "taxonomy"];
+const ticketClasses = ["tickets", "triages", "epics", "taxonomy", "integration"];
 const routeTable = [
   [/^\/v1\/tickets$/, ticketClasses, "tickets_read"],
+  [/^\/v1\/integrations$/, ["integration", "integrations"], "projects_read"],
   [/^\/v1\/workspace$/, ["needs_you"], "needs_you_read"],
   [/^\/v1\/agents(\/roster)?$/, ["agents"], "agents_read"],
   [/^\/v1\/agents\/[^/]+\/received$/, ["received"], "agents_read"],
@@ -217,7 +227,7 @@ const routeTable = [
   [/^\/v1\/projects\/[^/]+\/policy$/, ["policy"], "projects_read"],
   [/^\/v1\/projects\/[^/]+\/taxonomy$/, ["taxonomy"], "projects_read"],
   [/^\/v1\/projects\/[^/]+\/history$/, ["tickets", "received", "history"], "ticket_detail_read"],
-  [/^\/v1\/projects\/[^/]+\/tickets\/[^/]+(\/[a-z]+)?$/, ["tickets", "taxonomy"], "ticket_detail_read"],
+  [/^\/v1\/projects\/[^/]+\/tickets\/[^/]+(\/[a-z]+)?$/, ["tickets", "taxonomy", "integration"], "ticket_detail_read"],
   [/^\/v1\/projects\/[^/]+\/requests\/[^/]+$/, ["needs_you"], "needs_you_read"],
   [/^\/v1\/projects\/[^/]+\/media\/(types|rounds(\/[^/]+(\/counts|\/items(\/[^/]+(\/examples)?)?)?)?)$/, ["media"], "media_read"],
 ];

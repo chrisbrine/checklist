@@ -202,8 +202,7 @@ async fn write(
             return Err(Error::InvalidInput.into());
         }
         args[locator.0] = path_value;
-        let (admission, signature) =
-            checklist_api_registry_core::mutation_headers(&parts.headers)?;
+        let (admission, signature) = checklist_api_registry_core::mutation_headers(&parts.headers)?;
         let mutation =
             checklist_api_registry_core::build_mutation(&input.id, admission, signature.as_ref());
         if method == checklist_api_objects::object_retention::CLEAR_APPLY {

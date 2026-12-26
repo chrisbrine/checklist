@@ -133,6 +133,12 @@ fn command_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
                 .iter()
                 .map(|entry| entry.name()),
         )
+        .chain(
+            checklist_api_integrations::commands::INTEGRATION_COMMAND_NAMES
+                .iter()
+                .copied(),
+        )
+        .chain(["external_item_link", "external_item_unlink"])
     {
         insert(
             pairs,
@@ -153,6 +159,12 @@ fn query_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
                 .iter()
                 .map(|entry| entry.name()),
         )
+        .chain(
+            checklist_api_integrations::queries::INTEGRATION_QUERY_NAMES
+                .iter()
+                .copied(),
+        )
+        .chain(["external_item_get"])
     {
         insert(pairs, "GET", &format!("/v1/queries/{name}"), Access::Client)?;
     }
@@ -281,6 +293,9 @@ const POST_PATHS: &[&str] = &[
     checklist_api_identity::desktop_observations::HINTS_PATH,
     "/v1/host/deliveries/{delivery_id}/result",
     checklist_api::review::REVIEW_PREPARE,
+    checklist_api_integrations::http::ROUTE_STAGE_CREDENTIAL,
+    checklist_api_integrations::http::ROUTE_APP_FLOW_START,
+    super::gitea_webhook::ROUTE_PATH,
 ];
 
 #[cfg(test)]

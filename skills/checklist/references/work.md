@@ -11,6 +11,7 @@ Read the scope and claim rules before starting. Use the other procedures as need
 - [Submission, rework and recovery](submission.md)
 - [Messages and queued writes](messages.md)
 - [Actionable inbox, semantics, preview and replies](messages-workflow.md)
+- [External intake, checks and write-back](external-intake.md)
 - [Ticket closeout and host cleanup](closeout.md)
 
 ### Ticket output and evidence (required in every project)

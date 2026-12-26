@@ -1,0 +1,28 @@
+[package]
+name = "checklist-integration-intake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-integration-core.workspace = true
+checklist-integration-edge.workspace = true
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-integrations.workspace = true
+checklist-store-projects = { path = "../checklist-store-projects" }
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
+time = { workspace = true, features = ["formatting", "serde"] }
+uuid.workspace = true
+
+[dev-dependencies]
+checklist-store-migrations.workspace = true
+checklist-store-tickets = { path = "../checklist-store-tickets" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

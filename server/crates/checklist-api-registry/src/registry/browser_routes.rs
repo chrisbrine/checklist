@@ -1,6 +1,29 @@
 use super::Registry;
-use axum::http::Method;
+use axum::Router;
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use checklist_api_base::ProjectResponse;
+use checklist_api_base::headers::field;
 pub use checklist_api_identity::browser::BrowserRoute;
+use checklist_api_identity::browser::{BrowserApi, harden, reject};
+use checklist_api_integrations::browser::{BrowserIntegrationsQuery, browser_integrations_read};
+use checklist_api_integrations::registry::service_from_runtime;
+use checklist_domain::identity::BrowserCapability;
+use checklist_store_core::Error as StoreError;
+use checklist_store_runtime::Store;
+use checklist_store_runtime::identity::IdentityService;
+use checklist_store_runtime::identity::browser_protocol::strong_etag;
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct BrowserIntegrationsState {
+    api: BrowserApi,
+    store: Arc<Store>,
+    identity: Arc<IdentityService>,
+    respond: ProjectResponse,
+}
 
 impl Registry {
     pub fn browser_route_allowed(method: &Method, path: &str) -> bool {
@@ -22,14 +45,10 @@ impl Registry {
         origin: &str,
         wakes: tokio::sync::watch::Receiver<Option<u64>>,
         owner_writes: bool,
-    ) -> (
-        checklist_api_identity::browser::BrowserApi,
-        super::Events,
-        axum::Router,
-    ) {
+    ) -> (BrowserApi, super::Events, Router) {
         let config = self.core.config();
         let draft_readiness = checklist_store_owner_service::owner_inbox::DRAFT_READINESS;
-        let api = checklist_api_identity::browser::BrowserApi::new(
+        let api = BrowserApi::new(
             config.identity.clone(),
             self.core.cursor().clone(),
             self.core.respond(),
@@ -45,9 +64,85 @@ impl Registry {
             objects,
             draft_readiness,
         );
-        let media = checklist_api_identity::browser_media::router(api.clone(), service, wakes);
-        (api, self.core.events().clone(), media)
+        let state = BrowserIntegrationsState {
+            api: api.clone(),
+            store: config.store.clone(),
+            identity: config.identity.clone(),
+            respond: self.core.respond(),
+        };
+        let integrations_route = Router::new()
+            .route("/v1/integrations", get(handle_browser_integrations))
+            .with_state(state);
+        let extra = checklist_api_identity::browser_media::router(api.clone(), service, wakes)
+            .merge(integrations_route);
+        (api, self.core.events().clone(), extra)
     }
+}
+
+async fn handle_browser_integrations(
+    State(state): State<BrowserIntegrationsState>,
+    query: Result<Query<BrowserIntegrationsQuery>, axum::extract::rejection::QueryRejection>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    let Ok(Query(q)) = query else {
+        return reject(StoreError::InvalidInput.into());
+    };
+    let req = match state.api.reader(&parts.headers) {
+        Ok(req) => req,
+        Err(err) => return reject(err),
+    };
+    let (tx, reader) = match state
+        .identity
+        .browser_snapshot(&req.access, req.peer())
+        .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return reject(err),
+    };
+    let readable: Vec<String> = reader
+        .grants()
+        .iter()
+        .filter(|g| g.capabilities.contains(&BrowserCapability::ProjectsRead))
+        .map(|g| g.project_id.clone())
+        .collect();
+    let binding = reader.binding(state.store.primary().identity());
+    if let Err(err) = tx.commit().await {
+        return reject(StoreError::from(err).into());
+    }
+    let svc = service_from_runtime(state.store.clone(), state.identity.clone());
+    let read = match browser_integrations_read(&svc, &readable, &q, &binding).await {
+        Ok(read) => read,
+        Err(err) => return err.into_http_response(),
+    };
+    render_browser_integrations(&parts, state.respond, read)
+}
+
+fn render_browser_integrations(
+    parts: &axum::http::request::Parts,
+    respond: ProjectResponse,
+    read: checklist_api_integrations::browser::BrowserIntegrationsRead,
+) -> Response {
+    let if_none_match = field(&parts.headers, header::IF_NONE_MATCH.as_str())
+        .ok()
+        .flatten()
+        .filter(|v| strong_etag(v));
+    let mut resp = if if_none_match == Some(read.etag.as_str()) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        match serde_json::to_value(&read.body) {
+            Ok(data) => respond(&parts.extensions, &data),
+            Err(_) => return reject(StoreError::Conflict.into()),
+        }
+    };
+    if let Ok(tag) = HeaderValue::from_str(&read.etag) {
+        resp.headers_mut().insert(header::ETAG, tag);
+    }
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(read.cache_control),
+    );
+    harden(resp)
 }
 
 #[cfg(test)]
@@ -102,5 +197,49 @@ mod tests {
             &Method::POST,
             "/v1/commands/unknown"
         ));
+    }
+
+    #[test]
+    fn browser_route_table_allows_get_integrations_and_forbids_setup_check_and_webhook_routes() {
+        use checklist_api_integrations::http::{
+            INTEGRATION_COMMAND_ROUTES, INTEGRATION_QUERY_ROUTES, ROUTE_APP_FLOW_START,
+            ROUTE_STAGE_CREDENTIAL,
+        };
+        assert!(Registry::browser_route_allowed(
+            &Method::GET,
+            "/v1/integrations"
+        ));
+        assert!(!Registry::browser_route_forbidden(
+            &Method::GET,
+            "/v1/integrations"
+        ));
+        let mut forbidden: Vec<(Method, &str)> = vec![
+            (Method::POST, ROUTE_STAGE_CREDENTIAL),
+            (Method::POST, ROUTE_APP_FLOW_START),
+            (Method::POST, "/v1/integrations/webhooks/gitea/link-1"),
+            (Method::GET, "/v1/queries/external_item_get"),
+            (Method::POST, "/v1/commands/external_item_link"),
+            (Method::POST, "/v1/commands/external_item_unlink"),
+        ];
+        forbidden.extend(
+            INTEGRATION_QUERY_ROUTES
+                .iter()
+                .map(|&path| (Method::GET, path)),
+        );
+        forbidden.extend(
+            INTEGRATION_COMMAND_ROUTES
+                .iter()
+                .map(|&path| (Method::POST, path)),
+        );
+        for (method, path) in forbidden {
+            assert!(
+                !Registry::browser_route_allowed(&method, path),
+                "{method} {path}"
+            );
+            assert!(
+                Registry::browser_route_forbidden(&method, path),
+                "{method} {path}"
+            );
+        }
     }
 }

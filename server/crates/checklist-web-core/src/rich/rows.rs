@@ -124,6 +124,9 @@ row!(TicketSummary, "ticket", |r, _scope| {
         && r.order.as_deref().is_none_or(signed)
         && bounded_unique(r.tags.iter().map(|tag| tag.id.as_str()), 1000)
         && active_attempt_valid(r)
+        && r.source
+            .as_ref()
+            .is_none_or(integrations::ticket_source_valid)
 });
 
 /// The active attempt's wait and progress are bounded previews; the truncation

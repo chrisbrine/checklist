@@ -55,13 +55,62 @@ fn route_case(
 
 fn seven_media_route_cases(p: &str) -> [RouteCase; 7] {
     [
-        route_case(p, "types", ReadKind::MediaTypes, (None, None), true, SMALL_PAGE_BYTES),
-        route_case(p, "rounds", ReadKind::MediaRounds, (None, None), true, SMALL_PAGE_BYTES),
-        route_case(p, "rounds/r-1", ReadKind::MediaRoundHeader, (Some("r-1"), None), false, PAGE_BYTES),
-        route_case(p, "rounds/r-1/items", ReadKind::MediaItems, (Some("r-1"), None), true, PAGE_BYTES),
-        route_case(p, "rounds/r-1/counts", ReadKind::MediaItemCounts, (Some("r-1"), None), false, SMALL_PAGE_BYTES),
-        route_case(p, "rounds/r-1/items/i-1", ReadKind::MediaItemRead, (Some("r-1"), Some("i-1")), false, PAGE_BYTES),
-        route_case(p, "rounds/r-1/items/i-1/examples", ReadKind::MediaExamples, (Some("r-1"), Some("i-1")), true, PAGE_BYTES),
+        route_case(
+            p,
+            "types",
+            ReadKind::MediaTypes,
+            (None, None),
+            true,
+            SMALL_PAGE_BYTES,
+        ),
+        route_case(
+            p,
+            "rounds",
+            ReadKind::MediaRounds,
+            (None, None),
+            true,
+            SMALL_PAGE_BYTES,
+        ),
+        route_case(
+            p,
+            "rounds/r-1",
+            ReadKind::MediaRoundHeader,
+            (Some("r-1"), None),
+            false,
+            PAGE_BYTES,
+        ),
+        route_case(
+            p,
+            "rounds/r-1/items",
+            ReadKind::MediaItems,
+            (Some("r-1"), None),
+            true,
+            PAGE_BYTES,
+        ),
+        route_case(
+            p,
+            "rounds/r-1/counts",
+            ReadKind::MediaItemCounts,
+            (Some("r-1"), None),
+            false,
+            SMALL_PAGE_BYTES,
+        ),
+        route_case(
+            p,
+            "rounds/r-1/items/i-1",
+            ReadKind::MediaItemRead,
+            (Some("r-1"), Some("i-1")),
+            false,
+            PAGE_BYTES,
+        ),
+        route_case(
+            p,
+            "rounds/r-1/items/i-1/examples",
+            ReadKind::MediaExamples,
+            (Some("r-1"), Some("i-1")),
+            true,
+            PAGE_BYTES,
+        ),
     ]
 }
 
@@ -257,6 +306,7 @@ fn media_suggestions_values_and_projection_round_trip() {
             Projection::Received,
             Projection::History,
             Projection::Media,
+            Projection::Integration,
         ],
         tickets: vec![],
     };

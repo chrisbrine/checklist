@@ -9,6 +9,7 @@ difftest-fixture = []
 
 [dependencies]
 checklist-api = { path = "../checklist-api-http" }
+checklist-api-integrations.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-object-operations = { path = "../checklist-object-operations" }
 checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }

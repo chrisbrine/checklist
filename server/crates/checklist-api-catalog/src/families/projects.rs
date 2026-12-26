@@ -38,7 +38,7 @@ fn project_reads(tools: &mut Vec<Tool>) {
 project_list|include_archived|
 project_resolve|project_id detail_level context_versions|
 taxonomy_get|project_id revision|project_id
-task_list|project_id cursor limit archived|project_id
+task_list|project_id cursor limit archived source_provider external_state|project_id
 task_get|project_id task_id key|project_id
 task_context|project_id task_id inspection_manifest_id|project_id task_id
 epic_list|project_id epic_id key cursor limit|project_id

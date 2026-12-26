@@ -1262,9 +1262,23 @@ No HTTP or MCP route can act as it. Its operation-authority receipt has the kind
 The private worker runs a `setup` binding only for this principal and method.
 Restore, prune, export and retention consent stay with the owner.
 
-## External integration principals and credentials (planned, not yet implemented)
+## External integration principals and credentials (`CL-751`, `CL-754`)
 
-Epic `CL-E14` plans internal service principals `service:integration-check` (automatic global checks) and `service:integration-<provider>` (Draft ticket intake and external activity notes), neither impersonable over HTTP/MCP or capable of minting `human_ui`. External tokens and GitHub App keys are encrypted under `integration_key_file` or resolved from Fleet's secrets vault strictly inside `checklist-integration-edge`, staged through a non-journaled one-use channel (`POST /v1/integrations/credentials/stage`), excluded from exports, and paused across all links after restore until owner-signed `integration_links_resume`. Installation-wide account, interval and global-check commands require owner signature or an active Checklist orchestrator designation; project-scoped link commands follow `agent_rule_changes`. See [external integrations](../external-integrations.md#7-setup-routes-credential-handling-mcp-tools-and-ui-contract) (**planned, not yet implemented**).
+- **Service principals:** Internal service principals `service:integration-check` (automatic global checks) and `service:integration-<provider>` (Draft ticket intake and external activity notes) are strictly server-internal; no HTTP or MCP route can impersonate them or mint `human_ui`.
+- **Credential isolation & one-use staging:** Plaintext tokens and GitHub App private keys never enter MCP arguments, `checklist.commands`, PostgreSQL plaintext columns, command receipts, portable exports, browser projections or logs.
+  - `POST /v1/integrations/credentials/stage` (`Cache-Control: no-store`, excluded from `checklist.commands`) accepts owner-signed or trusted broker requests, forwards the payload to `checklist-integration-edge` over the HMAC-authenticated private internal bridge (encrypted under `integration_key_file`), and returns a 5-minute single-use `credential_handle` bound to `(server_id, incarnation, caller_principal, provider_id)`.
+  - CLI setup (`checklist integration connect <provider> --token-stdin` and `checklist integration edit <connection_id> --replace-token-stdin`) reads token bytes from stdin into zeroized memory, stages them via `POST /v1/integrations/credentials/stage`, and submits only `credential_handle`.
+  - Vault references (`setup_method: "vault_reference"`, `vault_secret_name`) pass only the secret name; `checklist-integration-edge` resolves the secret value in memory using its own machine identity.
+  - MCP tool calls to `integration_*` and `external_item_*` run a recursive raw-credential pre-scan before admission, persistence or logging and refuse token-shaped arguments with HTTP `400 INTEGRATION_CREDENTIAL_IN_MCP_ARG`.
+- **Authority matrix:**
+  - **Installation-wide mutations** (`integration_connect`, `integration_connection_edit`, `integration_disconnect`, `integration_settings_save`, and `integration_check_start` with `scope="global"`): require an owner-signed request or an active Checklist orchestrator designation (`CL-532`), else HTTP `403 INTEGRATION_OWNER_OR_ORCHESTRATOR_REQUIRED`.
+  - **Project-scoped setup** (`integration_link_create`, `integration_link_edit`, `integration_link_remove`, and non-orchestrator `integration_link_preview`): require an owner-signed request or a live project write grant while `agent_rule_changes = allowed`, else HTTP `403 HUMAN_CHANNEL_REQUIRED`.
+  - **Owner-only routes** (`integration_links_resume` and `POST /v1/integrations/app-flow/start`): excluded from the agent MCP catalog and refuse non-owner callers with HTTP `403 HUMAN_CHANNEL_REQUIRED`. After restore, all links stay `paused_restore` until owner-signed `integration_links_resume`.
+  - **Project check trigger & item links** (`integration_check_start` `scope="project"`, `external_item_link`, `external_item_unlink`): require owner authority or a live project write grant; actors are derived strictly from the authenticated caller.
+  - **Gitea webhook nudge** (`POST /v1/integrations/webhooks/gitea/{link_id}`): authenticated by constant-time `X-Gitea-Signature` HMAC-SHA256 over the raw body (no bearer token), refuses invalid or missing signatures with HTTP `401 INTEGRATION_WEBHOOK_SIGNATURE_INVALID`, discards the body, and starts or joins a per-project check run.
+  - **Browser isolation:** Browser tokens (`Audience::Browser`) may read only `GET /v1/integrations` over verified private gateway ingress with `projects_read` (returning a dedicated read-only projection with zero secret or setup metadata) and receive HTTP `403 FORBIDDEN` on every setup, credential, app-flow, query, command, check, resume and webhook route.
+
+See [external integrations](../external-integrations.md#7-setup-routes-credential-handling-mcp-tools-and-ui-contract).
 
 ## Credentials and recovery
 

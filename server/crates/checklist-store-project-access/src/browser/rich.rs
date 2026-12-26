@@ -10,7 +10,7 @@ mod page_fence;
 mod pages;
 mod projects;
 mod requests;
-mod tickets;
+pub(crate) mod tickets;
 mod validator;
 
 pub(super) use validator::{match_paged_tag, validator_tag};

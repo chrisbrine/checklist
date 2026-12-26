@@ -59,10 +59,8 @@ pub(crate) async fn history(
         let (parts, _) = request.into_parts();
         let ext = &parts.extensions;
         let result = async {
-            let auth = ActivityAuthority::new(
-                reads.0.config().identity.clone(),
-                bearer(&parts.headers)?,
-            )?;
+            let auth =
+                ActivityAuthority::new(reads.0.config().identity.clone(), bearer(&parts.headers)?)?;
             let subject = input.subject()?;
             checklist_api::activity::history_response(
                 &reads.0.config().store,
@@ -116,7 +114,9 @@ pub(crate) async fn triages(
     .await
 }
 
-fn queryless_bearer(parts: &axum::http::request::Parts) -> Result<&str, checklist_store_core::AuthError> {
+fn queryless_bearer(
+    parts: &axum::http::request::Parts,
+) -> Result<&str, checklist_store_core::AuthError> {
     checklist_api::base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
     bearer(&parts.headers)
 }

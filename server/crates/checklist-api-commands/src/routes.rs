@@ -41,7 +41,13 @@ pub(crate) async fn command_status(
     query: Result<Query<ReceiptScope>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
-    observe_scoped(routes, query, request, id.parse().map(ReceiptLocator::Command)).await
+    observe_scoped(
+        routes,
+        query,
+        request,
+        id.parse().map(ReceiptLocator::Command),
+    )
+    .await
 }
 
 pub(crate) async fn operation(
@@ -63,7 +69,14 @@ async fn observe_scoped(
         Ok(value) => value,
         Err(response) => return response,
     };
-    observe(Commands(routes.core), request, locator, scope.project_id, None).await
+    observe(
+        Commands(routes.core),
+        request,
+        locator,
+        scope.project_id,
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn operation_wait(

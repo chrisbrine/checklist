@@ -922,6 +922,7 @@ name = "checklist-api-catalog"
 version = "0.1.0"
 dependencies = [
  "checklist-api",
+ "checklist-api-integrations",
  "checklist-domain",
  "checklist-object-operations",
  "checklist-store-media-authoring",
@@ -938,8 +939,10 @@ dependencies = [
  "axum",
  "checklist-api",
  "checklist-api-catalog",
+ "checklist-api-integrations",
  "checklist-api-registry-core",
  "checklist-domain",
+ "checklist-integration-runner",
  "checklist-store-admission",
  "checklist-store-agent-service",
  "checklist-store-core",
@@ -966,11 +969,14 @@ dependencies = [
  "checklist-api-catalog",
  "checklist-api-registry-core",
  "checklist-domain",
+ "checklist-integration-intake",
  "checklist-store-admission",
  "checklist-store-core",
+ "checklist-store-integrations",
  "checklist-store-projects",
  "checklist-store-runtime",
  "futures-util",
+ "serde_json",
 ]
 
 [[package]]
@@ -992,6 +998,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-api-integrations"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-server",
+ "checklist-api-base",
+ "checklist-domain",
+ "checklist-integration-core",
+ "checklist-integration-edge",
+ "checklist-integration-gitea",
+ "checklist-integration-github",
+ "checklist-integration-sentry",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-identity-service",
+ "checklist-store-integrations",
+ "checklist-store-migrations",
+ "checklist-store-projects",
+ "checklist-store-routing",
+ "checklist-store-runtime",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-api-mcp"
 version = "0.1.0"
 dependencies = [
@@ -999,6 +1039,7 @@ dependencies = [
  "checklist-api",
  "checklist-api-base",
  "checklist-api-catalog",
+ "checklist-api-integrations",
  "checklist-api-objects",
  "checklist-api-registry-core",
  "checklist-domain",
@@ -1044,10 +1085,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "checklist-api",
+ "checklist-api-integrations",
  "checklist-api-registry-core",
+ "checklist-integration-intake",
  "checklist-store-activity-service",
  "checklist-store-communication-service",
  "checklist-store-core",
+ "checklist-store-integrations",
  "checklist-store-media-authoring",
  "checklist-store-media-decisions",
  "checklist-store-media-intake",
@@ -1086,17 +1130,23 @@ dependencies = [
  "checklist-api-commands",
  "checklist-api-commands-work",
  "checklist-api-identity",
+ "checklist-api-integrations",
  "checklist-api-mcp",
  "checklist-api-objects",
  "checklist-api-reads",
  "checklist-api-reads-workflow",
  "checklist-api-registry-core",
  "checklist-domain",
+ "checklist-integration-core",
+ "checklist-integration-edge",
+ "checklist-integration-gitea",
+ "checklist-integration-runner",
  "checklist-object-operations",
  "checklist-object-recovery",
  "checklist-store-admission",
  "checklist-store-agent-service",
  "checklist-store-core",
+ "checklist-store-integrations",
  "checklist-store-media-authoring",
  "checklist-store-media-decisions",
  "checklist-store-media-intake",
@@ -1141,11 +1191,13 @@ dependencies = [
 name = "checklist-cli"
 version = "0.1.0"
 dependencies = [
+ "checklist-api-integrations",
  "checklist-cli-container-host",
  "checklist-cli-host",
  "checklist-cli-move",
  "checklist-cli-native",
  "checklist-client",
+ "checklist-integration-core",
  "clap",
  "libc",
  "ring",
@@ -1476,6 +1528,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-integration-activity"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-integration-core",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-integrations",
+ "checklist-store-migrations",
+ "checklist-store-projects",
+ "checklist-store-routing",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-integration-core"
 version = "0.1.0"
 dependencies = [
@@ -1542,6 +1617,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-integration-intake"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-integration-core",
+ "checklist-integration-edge",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-integrations",
+ "checklist-store-migrations",
+ "checklist-store-projects",
+ "checklist-store-tickets",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-integration-runner"
+version = "0.1.0"
+dependencies = [
+ "axum-server",
+ "checklist-integration-activity",
+ "checklist-integration-core",
+ "checklist-integration-edge",
+ "checklist-integration-intake",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-integrations",
+ "checklist-store-migrations",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-integration-sentry"
 version = "0.1.0"
 dependencies = [
@@ -1554,6 +1674,24 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+]
+
+[[package]]
+name = "checklist-integration-writeback"
+version = "0.1.0"
+dependencies = [
+ "checklist-integration-core",
+ "checklist-integration-edge",
+ "checklist-store-core",
+ "checklist-store-integrations",
+ "checklist-store-migrations",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1674,13 +1812,18 @@ dependencies = [
  "checklist-api",
  "checklist-api-backup",
  "checklist-api-identity",
+ "checklist-api-integrations",
  "checklist-api-registry",
  "checklist-domain",
+ "checklist-integration-edge",
+ "checklist-integration-runner",
+ "checklist-integration-writeback",
  "checklist-object-delta",
  "checklist-object-operations",
  "checklist-store-activity-service",
  "checklist-store-admission",
  "checklist-store-core",
+ "checklist-store-integrations",
  "checklist-store-migrations",
  "checklist-store-records",
  "checklist-store-runtime",
@@ -1934,6 +2077,7 @@ name = "checklist-store-identity-service"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-integration-runner",
  "checklist-object-operations",
  "checklist-object-recovery",
  "checklist-store-activity-service",
@@ -1943,6 +2087,7 @@ dependencies = [
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-identity",
+ "checklist-store-integrations",
  "checklist-store-media-decisions",
  "checklist-store-native",
  "checklist-store-project-service",
@@ -2178,6 +2323,7 @@ name = "checklist-store-owner-service"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-integration-writeback",
  "checklist-store-activity-service",
  "checklist-store-admission",
  "checklist-store-core",
@@ -2223,6 +2369,7 @@ name = "checklist-store-project-access"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-integration-writeback",
  "checklist-store-admission",
  "checklist-store-communication-service",
  "checklist-store-core",
@@ -2244,6 +2391,7 @@ name = "checklist-store-project-service"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-integration-writeback",
  "checklist-store-admission",
  "checklist-store-communication",
  "checklist-store-core",
@@ -2405,6 +2553,7 @@ name = "checklist-store-review-mutations"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-integration-writeback",
  "checklist-store-admission",
  "checklist-store-authority",
  "checklist-store-communication",
@@ -2443,6 +2592,7 @@ name = "checklist-store-runtime"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-integration-writeback",
  "checklist-object-operations",
  "checklist-store-activity-service",
  "checklist-store-admission",

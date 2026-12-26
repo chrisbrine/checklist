@@ -1,6 +1,6 @@
 mod compact;
 mod list;
-mod rich;
+pub(crate) mod rich;
 pub use checklist_store_project_service::browser_protocol;
 pub use rich::{BrowserBody, BrowserReadSpec, BrowserResponse};
 
@@ -97,11 +97,12 @@ impl ProjectAccess<'_> {
         let mut snapshot =
             prepare_covered_bootstrap(self.primary, tx, &coverage, options.key).await?;
         let (epoch, head, now) = snapshot.validator_state();
+        let has_integrations = has_integrations(snapshot.connection(), reader).await?;
         let key_fp = options.key.fingerprint()?;
         let etag = rich::validator_tag(
             &scoped,
             &json!(["bootstrap", options.owner_writes]),
-            &json!([&projects_state, true, epoch, head]),
+            &json!([&projects_state, true, epoch, head, has_integrations]),
             Some((now.div_euclid(3600), &key_fp)),
         )?;
         if options.validator == Some(etag.as_str()) {
@@ -118,7 +119,7 @@ impl ProjectAccess<'_> {
         let cursor = snapshot.finish().await?;
         Ok(BrowserResponse {
             body: BrowserBody::Json(
-                json!({"data":data,"events_covered":true,"event_cursor":cursor}),
+                json!({"data":data,"events_covered":true,"event_cursor":cursor,"has_integrations":has_integrations}),
             ),
             etag: Some(etag),
             not_modified: false,
@@ -139,7 +140,7 @@ impl ProjectAccess<'_> {
         let identity_binding = reader.binding(self.primary.identity());
         let scoped = json!([&identity_binding, options.session]);
         let selector = projects_selector(bootstrap, options.owner_writes, cursor);
-        let state = json!([reader.projects_state(), false]);
+        let (has_int, state) = bootstrap_state(&mut tx, reader, bootstrap).await?;
         let tag_plain = rich::validator_tag(&scoped, &selector, &state, None)?;
         if cursor.is_none() && options.validator == Some(tag_plain.as_str()) {
             tx.commit().await?;
@@ -155,7 +156,7 @@ impl ProjectAccess<'_> {
         if not_modified {
             return Ok(not_modified_response(etag));
         }
-        Ok(projects_response(bootstrap, data, etag))
+        Ok(projects_response(bootstrap, has_int, data, etag))
     }
 
     pub async fn browser_compact(
@@ -207,9 +208,37 @@ async fn projects_etag(
     rich::validator_tag(scoped, selector, state, Some((now.div_euclid(3600), &key_fp)))
 }
 
-fn projects_response(bootstrap: bool, data: Value, etag: String) -> BrowserResponse {
+async fn bootstrap_state(
+    db: &mut PgConnection,
+    reader: &BrowserRead,
+    bootstrap: bool,
+) -> Result<(bool, Value), Error> {
+    if !bootstrap {
+        return Ok((false, json!([reader.projects_state(), false])));
+    }
+    let has_int = has_integrations(db, reader).await?;
+    Ok((has_int, json!([reader.projects_state(), false, has_int])))
+}
+
+async fn has_integrations(db: &mut PgConnection, reader: &BrowserRead) -> Result<bool, Error> {
+    let ids: Vec<&str> = reader
+        .grants()
+        .iter()
+        .filter(|g| g.capabilities.contains(&BrowserCapability::ProjectsRead))
+        .map(|g| g.project_id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(include_str!("browser/has_integrations.sql"))
+        .bind(&ids)
+        .fetch_one(db)
+        .await?)
+}
+
+fn projects_response(bootstrap: bool, has_integrations: bool, data: Value, etag: String) -> BrowserResponse {
     let body = if bootstrap {
-        json!({"data":data,"events_covered":false,"event_cursor":null})
+        json!({"data":data,"events_covered":false,"event_cursor":null,"has_integrations":has_integrations})
     } else {
         json!({"data":data})
     };

@@ -199,7 +199,8 @@ impl Preparation {
     fn discover<'a>(
         &'a self,
         db: &'a mut PgConnection,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Prepared, ReadError>> + Send + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Prepared, ReadError>> + Send + 'a>>
+    {
         Box::pin(self.discover_inner(db))
     }
 

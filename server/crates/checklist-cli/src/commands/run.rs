@@ -21,6 +21,7 @@ pub(crate) async fn run(
             checklist_client::health::check(&url).await?;
             println!("ok");
         }
+        Command::Integration(cmd) => return super::integration::run(server, cmd).await,
         Command::Mcp { tool_timeout_secs } => {
             run_mcp(Channel::discover(server), None, tool_timeout_secs).await?;
         }
@@ -33,6 +34,17 @@ pub(crate) async fn run(
             .await?;
         }
         Command::ContainerMcp => return super::container_mcp::run(),
+        command => return run_host_or_channel(server, command).await,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(test))]
+async fn run_host_or_channel(
+    server: &str,
+    command: Command,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    match command {
         #[cfg(target_os = "linux")]
         Command::ContainerHost { config } => {
             use checklist_cli_container_host::{config::Config, service, service::serving};
@@ -161,7 +173,10 @@ async fn authorized(channel: &mut Channel, command: Command) -> io::Result<Value
 }
 
 #[cfg(not(test))]
-pub(super) fn parse_call_args(arguments: &str, wait: Option<f64>) -> io::Result<(Value, Option<f64>)> {
+pub(super) fn parse_call_args(
+    arguments: &str,
+    wait: Option<f64>,
+) -> io::Result<(Value, Option<f64>)> {
     let args: Value = serde_json::from_str(arguments)
         .ok()
         .filter(Value::is_object)

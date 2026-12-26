@@ -277,6 +277,14 @@ fn rule_status(code: &str) -> StatusCode {
         "FORBIDDEN" => StatusCode::FORBIDDEN,
         "NOT_FOUND" => StatusCode::NOT_FOUND,
         "PAYLOAD_TOO_LARGE" | "RESULT_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
+        other if other.starts_with("INTEGRATION_") => {
+            checklist_api_integrations::error::status_for_wire_code(other)
+        }
+        "HUMAN_CHANNEL_REQUIRED"
+        | "OWNER_PROOF_REFUSED"
+        | "POLICY_DENIED"
+        | "REVISION_REQUIRED"
+        | "REVISION_CONFLICT" => checklist_api_integrations::error::status_for_wire_code(code),
         _ => StatusCode::CONFLICT,
     }
 }

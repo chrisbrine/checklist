@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 checklist-domain = { path = "../checklist-domain" }
+checklist-integration-runner.workspace = true
 checklist-object-operations = { path = "../checklist-object-operations" }
 checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
@@ -16,6 +17,7 @@ checklist-store-communication-service = { path = "../checklist-store-communicati
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-identity = { path = "../checklist-store-identity" }
+checklist-store-integrations.workspace = true
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
 checklist-store-native = { path = "../checklist-store-native" }
 checklist-store-projects = { path = "../checklist-store-projects" }

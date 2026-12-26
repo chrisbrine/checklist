@@ -1,4 +1,5 @@
 import {el} from "./dom.js";
+import {activeSourceLabel, matchesSourceFilters, sourceFilterControls} from "./integrations-filter.js";
 import {clampText, scopedKey, scopedParts} from "./routes.js";
 import {categoryLabels} from "./tickets-view.js";
 
@@ -52,6 +53,11 @@ function scopedOptions(items, projectName) {
     projectName ? `${item.name} · ${projectName(item.project_id)}` : item.name]);
 }
 
+function activeSourceNote(filters, facets) {
+  const summary = activeSourceLabel(filters, facets);
+  return summary ? el("p", {className: "ext-active-filter small quiet", text: summary}) : null;
+}
+
 /** Facet and search controls for a Tickets view. `projectName` is set only across projects. */
 export function ticketToolbar(filters, facets, onFilter, projectName = null) {
   const change = (name, value) => onFilter({...filters, [name]: value});
@@ -65,6 +71,7 @@ export function ticketToolbar(filters, facets, onFilter, projectName = null) {
     select("tag", "Tag", [["", "Any tag"], ...scopedOptions(facets?.tags ?? [], projectName)], filters.tag, change),
     select("epic", "Epic", [["", "Any Epic"], ...scopedOptions(facets?.epics ?? [], projectName)], filters.epic, change),
     select("triage", "Triage", [["", "Any Triage"], ...scopedOptions(facets?.triages ?? [], projectName)], filters.triage, change),
+    ...sourceFilterControls(filters, facets, onFilter),
     select("group", "Group", [["status", "Status"], ["epic", "Epic"], ["none", "None"]], filters.group || "status", change),
     select("order", "Order", [["manual", "Manual"], ["priority", "Priority"], ["updated_desc", "Recently updated"]], filters.order || "manual", change),
     archived);
@@ -72,9 +79,9 @@ export function ticketToolbar(filters, facets, onFilter, projectName = null) {
     textField("text", "Search", filters.text),
     textField("assignee", "Assignee", filters.assignee, "text"),
   ], values => onFilter({...filters, ...values}), "Search tickets");
-  const active = ["tag", "epic", "triage", "assignee"].some(key => filters[key]) || (filters.status && filters.status !== "all")
-    || filters.archived;
-  return el("div", {className: "filters"}, search, facetDisclosure(facetsRow, Boolean(active)));
+  const active = ["tag", "epic", "triage", "assignee", "source_provider", "external_state"].some(key => filters[key])
+    || (filters.status && filters.status !== "all") || filters.archived;
+  return el("div", {className: "filters"}, search, facetDisclosure(facetsRow, Boolean(active)), activeSourceNote(filters, facets));
 }
 
 /** Status, project and search controls for Needs You. */
@@ -96,7 +103,10 @@ const matchesAssigneeFilter = (ticket, assignee) => !assignee || assignee === "a
 function matchesFacetFilters(ticket, filters) {
   const tag = scopedId(filters?.tag);
   if (tag && tag !== "all" && !(ticket.tags ?? []).some(item => item.id === tag)) return false;
-  return matchesGroupFilter(filters?.epic, ticket.epic_id) && matchesGroupFilter(filters?.triage, ticket.triage_id) && matchesAssigneeFilter(ticket, filters?.assignee);
+  return matchesGroupFilter(filters?.epic, ticket.epic_id)
+    && matchesGroupFilter(filters?.triage, ticket.triage_id)
+    && matchesAssigneeFilter(ticket, filters?.assignee)
+    && matchesSourceFilters(ticket, filters);
 }
 
 const specialStatusChecks = {

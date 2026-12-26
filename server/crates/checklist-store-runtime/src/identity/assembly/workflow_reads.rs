@@ -134,6 +134,7 @@ impl IdentityService {
             let cur = self.direction_cursor(db, i, tid).await?;
             let delta = checklist_store_activity_service::activity::summarize_resume_changes(db, i.project, tid, &out, (c.session_id, c.generation)).await?;
             attach_ticket_extras(&mut out, Some(cur), Some(delta));
+            attach_resume_external_refs(db, i.project, tid, &mut out).await?;
         }
         if let Some(tid) = target_id.as_deref() {
             let target = resume_changes_target(i.project, &out["mode"], tid);
@@ -162,66 +163,32 @@ impl IdentityService {
         Ok(result)
     }
     /// The direction cursor and, for a worker, the project row that its mint read (CL-739).
-    async fn context_cursor(
-        &self,
-        db: &mut PgConnection,
-        i: &WorkflowRead<'_>,
-        task: &str,
-    ) -> Result<(String, Option<Value>), ReadError> {
+    async fn context_cursor(&self, db: &mut PgConnection, i: &WorkflowRead<'_>, task: &str) -> Result<(String, Option<Value>), ReadError> {
         if i.owner {
             return Ok((self.direction_cursor(db, i, task).await?, None));
         }
-        let (proof, subject) = (
-            crate::review::direction_proof(&self.store),
-            i.agent().attribution(),
-        );
-        let (cursor, settings) =
-            mint_cursor_and_settings(&proof, db, i.project, task, &subject).await?;
+        let (proof, subject) = (crate::review::direction_proof(&self.store), i.agent().attribution());
+        let (cursor, settings) = mint_cursor_and_settings(&proof, db, i.project, task, &subject).await?;
         Ok((cursor, Some(settings)))
     }
     async fn ticket_context_details(
-        &self,
-        db: &mut PgConnection,
-        input: &WorkflowRead<'_>,
-        (task, settings): (&str, Option<Value>),
-        result: &mut Value,
+        &self, db: &mut PgConnection, input: &WorkflowRead<'_>, (task, settings): (&str, Option<Value>), result: &mut Value,
     ) -> Result<(), ReadError> {
         let subject = input.subject;
         let history = TicketHistory::includes_history(input.args, input.owner)?;
         if input.owner && !history {
-            return TicketHistory::extend_context(db, input.project, None, input.args, result)
-                .await;
+            return TicketHistory::extend_context(db, input.project, None, input.args, result).await;
         }
-        let grant = input.grant;
-        let identity = self.store.identity;
-        let admission = &self.store.admission_key;
+        let (grant, identity, admission) = (input.grant, self.store.identity, &self.store.admission_key);
         let binding = TicketHistory::binding(identity, &credential_identity(subject), grant);
         let reader = if input.owner {
             None
         } else {
-            let settings = settings.ok_or(Error::Conflict)?;
-            Some(WorkerRead::new(
-                subject.issuer_id(),
-                &binding,
-                admission,
-                identity,
-                settings,
-            ))
+            Some(WorkerRead::new(subject.issuer_id(), &binding, admission, identity, settings.ok_or(Error::Conflict)?))
         };
         TicketHistory::extend_context(db, input.project, reader, input.args, result).await?;
-        extend_ticket_records(
-            db,
-            (admission, identity, history),
-            TicketHistory {
-                project: input.project,
-                task,
-                args: input.args,
-                worker: (!input.owner).then_some(subject.issuer_id()),
-                binding,
-            },
-            result,
-        )
-        .await
+        let history_ctx = TicketHistory { project: input.project, task, args: input.args, worker: (!input.owner).then_some(subject.issuer_id()), binding };
+        extend_ticket_records(db, (admission, identity, history), history_ctx, result).await
     }
     async fn review_context_projection(&self, db: &mut PgConnection, input: &WorkflowRead<'_>) -> Result<Value, ReadError> {
         let request = required_field(input.args, "review_request_id")?;
@@ -253,6 +220,14 @@ impl IdentityService {
 fn resume_changes_target<'a>(project: &'a str, mode: &Value, id: &'a str) -> ChangesScopeTarget<'a> {
     if mode == "triage" { ChangesScopeTarget::Triage { project_id: project, triage_id: id } }
     else { ChangesScopeTarget::Task { project_id: project, task_id: id } }
+}
+
+async fn attach_resume_external_refs(db: &mut PgConnection, project: &str, task: &str, out: &mut Value) -> Result<(), ReadError> {
+    let mut cards = checklist_integration_writeback::review_context_external_cards(db, project, task).await.map_err(|_| Error::Conflict)?;
+    if cards.is_empty() { return Ok(()); }
+    cards.truncate(50);
+    out["external_refs"] = json!(cards);
+    Ok(())
 }
 
 struct WorkflowRead<'a> {

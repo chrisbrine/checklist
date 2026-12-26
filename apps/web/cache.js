@@ -1,3 +1,4 @@
+import {hasSourceFilterFields} from "./integrations-filter.js";
 import {readResponse} from "./read.js";
 import {cacheable, describe, normalize, paths, projectSelector} from "./routes.js";
 
@@ -155,22 +156,30 @@ function current(cache, generation) {
 /** Invalidate cached facets for every project affected by a batch; returns true if anything cleared. */
 export function invalidateBatchFacets(main, batch) {
   if (batch.all) { main.invalidateFacets?.(null); return true; }
-  if (!batch.facets?.size) return false;
-  for (const selector of batch.facets) main.invalidateFacets?.(selector);
-  return true;
+  let cleared = false;
+  for (const selector of batch.facets ?? []) { main.invalidateFacets?.(selector); cleared = true; }
+  for (const [selector, classes] of batch.changes ?? []) {
+    if (classes.has("integration") || classes.has("integrations")) { main.invalidateFacets?.(selector); cleared = true; }
+  }
+  return cleared;
 }
 
 /** Preserve populated facets when a continuation or facets=none page omits them. */
 export function mergeFacets(base, addition) {
   if (!base || !addition) return addition ?? base;
-  return Object.fromEntries(facetKeys.map(key => [key, addition[key]?.length ? addition[key] : (base[key] ?? [])]));
+  const merged = Object.fromEntries(facetKeys.map(key => [key, addition[key]?.length ? addition[key] : (base[key] ?? [])]));
+  const sources = addition.sources?.length ? addition.sources
+    : base.sources?.length ? base.sources
+      : (Array.isArray(addition.sources) || Array.isArray(base.sources) ? [] : null);
+  if (sources !== null) merged.sources = sources;
+  return merged;
 }
 
 /** Preserve and cache populated facets on a tickets page. */
 export function cachePageFacets(cache, key, page) {
   if (page?.kind !== "tickets") return page;
   const merged = mergeFacets(cache.get(key), page.data.tickets_page.facets);
-  if (facetKeys.some(name => merged[name]?.length)) cache.set(key, merged);
+  if (facetKeys.some(name => merged[name]?.length) || Array.isArray(merged.sources)) cache.set(key, merged);
   return {...page, data: {...page.data, tickets_page: {...page.data.tickets_page, facets: merged}}};
 }
 
@@ -243,7 +252,10 @@ export function rowDeltaPayload(batch, listed) {
 }
 
 function canApplyDelta(page, {filters}, loadingMore) {
-  return page?.kind === "tickets" && !loadingMore && !filters.text && (!filters.assignee || filters.assignee === "all");
+  if (page?.kind !== "tickets" || loadingMore || filters.text || (filters.assignee && filters.assignee !== "all")) return false;
+  if (!filters.source_provider || filters.source_provider === "none") return true;
+  const units = page.data?.tickets_page?.units ?? [];
+  return units.every(u => u.kind !== "ticket" || hasSourceFilterFields(u.ticket, filters));
 }
 
 function hasExpandedTriage(triageLoads, state, projectId) {
@@ -273,8 +285,8 @@ export function resolveDeltaUpdates(deltas, page, state, {loadingMore = false, t
   return updates;
 }
 
-/** Fetch project facets from separate cacheable taxonomy/epics/triages reads. */
-export async function fetchProjectFacets(reader, project, signal) {
+/** Fetch project facets from separate cacheable taxonomy/epics/triages reads, preserving known `sources`. */
+export async function fetchProjectFacets(reader, project, signal, existing = null) {
   const scope = {project_id: project}, [tax, epics, triages] = await Promise.all([
     reader.json(paths.taxonomy(project), "decodeTaxonomy", scope, signal),
     reader.json(paths.epics(project, null), "decodeEpics", scope, signal),
@@ -283,5 +295,7 @@ export async function fetchProjectFacets(reader, project, signal) {
   return {
     statuses: tax.data.item.statuses ?? [], tags: tax.data.item.tags ?? [],
     epics: (epics.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.title})),
-    triages: (triages.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.name}))};
+    triages: (triages.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.name})),
+    ...(Array.isArray(existing?.sources) ? {sources: existing.sources} : {}),
+  };
 }

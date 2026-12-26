@@ -30,10 +30,14 @@ impl Startup {
         let default_origin = format!("https://{authority}");
         let origin = Origin::parse(settings.origin.as_deref().unwrap_or(&default_origin))
             .map_err(|_| "invalid HTTPS application origin")?;
-        let configured = settings
-            .server_id
-            .zip(settings.store_incarnation)
-            .map(|(server_id, incarnation)| Identity { server_id, incarnation });
+        let configured =
+            settings
+                .server_id
+                .zip(settings.store_incarnation)
+                .map(|(server_id, incarnation)| Identity {
+                    server_id,
+                    incarnation,
+                });
         let database_url = settings.database_url()?;
         if configured.is_none() && !numeric_loopback(&database_url) {
             return Err("remote production primary requires pinned store identity");
@@ -53,12 +57,24 @@ impl Startup {
         let shared = store.integrations();
         let open = |l| {
             let key = AdmissionKey::new(&admission_key);
-            Arc::new(Store::with_shared_integrations(l, identity, key, shared.clone()))
+            Arc::new(Store::with_shared_integrations(
+                l,
+                identity,
+                key,
+                shared.clone(),
+            ))
         };
         let (worker_store, hint_store) = (open(background_pool), open(hint_pool));
         verify_stores(&store, &worker_store).await?;
         Ok(Self {
-            verifier, cursor_key, origin, store, worker_store, hint_store, listener_pool, primary,
+            verifier,
+            cursor_key,
+            origin,
+            store,
+            worker_store,
+            hint_store,
+            listener_pool,
+            primary,
         })
     }
 }
@@ -101,7 +117,10 @@ async fn store_identity(
             .fetch_one(pool)
             .await
             .map_err(|_| "application store identity unavailable")?;
-    Ok(Identity { server_id, incarnation })
+    Ok(Identity {
+        server_id,
+        incarnation,
+    })
 }
 
 pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {

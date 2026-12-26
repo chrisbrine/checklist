@@ -25,37 +25,19 @@ pub(crate) async fn write(
             db, project, task, change, actor, events,
         ))
     };
-    let mut effects = Effects {
-        actor,
-        events,
-        terminal: TERMINAL,
-        triage_membership: TRIAGE_MEMBERSHIP,
-    };
-    let expected_triage_rev = if method == "task_create" {
-        parse_expected_triage_revision(args)?
-    } else {
-        None
-    };
-    let mut data =
-        checklist_store_tickets::mutations::write(db, project, method, args, &mut effects).await?;
-    if method == "task_create"
-        && let Some(triage_arg) = args.get("triage_id").filter(|value| !value.is_null())
-    {
-        let task_id = data["id"]
-            .as_str()
-            .ok_or(checklist_store_core::Error::Conflict)?
-            .to_owned();
-        let epic_membership = data["epic_membership"].clone();
-        let links = data["links"].clone();
+    let event_start = events.len();
+    let mut effects = Effects { actor, events, terminal: TERMINAL, triage_membership: TRIAGE_MEMBERSHIP };
+    let expected_triage_rev = if method == "task_create" { parse_expected_triage_revision(args)? } else { None };
+    let mut data = checklist_store_tickets::mutations::write(db, project, method, args, &mut effects).await?;
+    if data["preview"] != true {
+        enqueue_writeback_transitions(db, project, &effects.events[event_start..]).await?;
+    }
+    if method == "task_create" && let Some(triage_arg) = args.get("triage_id").filter(|v| !v.is_null()) {
+        let task_id = data["id"].as_str().ok_or(checklist_store_core::Error::Conflict)?.to_owned();
+        let (epic_membership, links) = (data["epic_membership"].clone(), data["links"].clone());
         let membership = checklist_store_triage::add_new_task(
-            db,
-            project,
-            actor,
-            effects.events,
-            (triage_arg, expected_triage_rev),
-            &task_id,
-        )
-        .await?;
+            db, project, actor, effects.events, (triage_arg, expected_triage_rev), &task_id,
+        ).await?;
         data = get(db, project, &task_id).await?;
         data["triage_membership"] = membership;
         data["epic_membership"] = epic_membership;
@@ -64,29 +46,29 @@ pub(crate) async fn write(
     Ok(data)
 }
 
-fn parse_expected_triage_revision(args: &Value) -> Result<Option<i64>, Fault> {
-    let Some(value) = args
-        .get("expected_triage_revision")
-        .filter(|value| !value.is_null())
-    else {
-        return Ok(None);
-    };
-    if args
-        .get("triage_id")
-        .filter(|value| !value.is_null())
-        .is_none()
-    {
-        return Err(Fault::Rule(
-            "INVALID_INPUT",
-            json!({"field": "expected_triage_revision", "expected": "requires triage_id"}),
-        ));
+async fn enqueue_writeback_transitions(db: &mut PgConnection, project: &str, events: &[EventDraft]) -> Result<(), Fault> {
+    let transitions: Vec<_> = events.iter().filter(|e| e.kind == "task_transitioned").filter_map(|e| {
+        Some(checklist_integration_writeback::StatusTransitionEvent {
+            task_id: e.entity_id.as_deref()?,
+            revision: e.entity_revision?,
+            from_status_id: e.payload["from_status_id"].as_str()?,
+            to_status_id: e.payload["to_status_id"].as_str()?,
+        })
+    }).collect();
+    if !transitions.is_empty() {
+        checklist_integration_writeback::enqueue_for_status_transitions(db, project, &transitions)
+            .await.map_err(|_| checklist_store_core::Error::Conflict)?;
     }
-    value.as_i64().filter(|&n| n >= 0).map(Some).ok_or_else(|| {
-        Fault::Rule(
-            "INVALID_INPUT",
-            json!({"field": "expected_triage_revision", "expected": "nonnegative integer"}),
-        )
-    })
+    Ok(())
+}
+
+fn parse_expected_triage_revision(args: &Value) -> Result<Option<i64>, Fault> {
+    let Some(value) = args.get("expected_triage_revision").filter(|v| !v.is_null()) else { return Ok(None); };
+    if args.get("triage_id").filter(|v| !v.is_null()).is_none() {
+        return Err(Fault::Rule("INVALID_INPUT", json!({"field": "expected_triage_revision", "expected": "requires triage_id"})));
+    }
+    value.as_i64().filter(|&n| n >= 0).map(Some)
+        .ok_or_else(|| Fault::Rule("INVALID_INPUT", json!({"field": "expected_triage_revision", "expected": "nonnegative integer"})))
 }
 
 async fn change_triage_membership(

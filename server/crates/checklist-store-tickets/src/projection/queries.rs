@@ -1,91 +1,56 @@
+use checklist_domain::protocol::SourceFilter;
 use checklist_store_core::Error;
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 
-pub(super) async fn read_tags_many(
-    db: &mut PgConnection,
-    p: &str,
-    ids: &[&str],
-) -> Result<HashMap<String, Vec<Value>>, Error> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let rows: Vec<(String, Value)> = sqlx::query_as(
-        "SELECT ticket_id::text, tag FROM (
-            SELECT link.ticket_id, to_jsonb(g)-'storage_order' AS tag,
-                row_number() OVER (PARTITION BY link.ticket_id ORDER BY g.storage_order) AS rn
-            FROM checklist.ticket_tags link
-            JOIN checklist.tags g ON g.project_id=link.project_id AND g.id=link.tag_id
-            WHERE link.project_id=$1 AND link.ticket_id=ANY($2::text[])
-        ) ranked WHERE rn<=1001 ORDER BY ticket_id, rn",
-    )
-    .bind(p)
-    .bind(ids)
-    .fetch_all(db)
-    .await?;
+pub(super) async fn read_tags_many(db: &mut PgConnection, p: &str, ids: &[&str]) -> Result<HashMap<String, Vec<Value>>, Error> {
+    if ids.is_empty() { return Ok(HashMap::new()); }
+    let rows: Vec<(String, Value)> = sqlx::query_as(include_str!("tags.sql")).bind(p).bind(ids).fetch_all(db).await?;
     let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
     for (task_id, tag) in rows {
         let entry = grouped.entry(task_id).or_default();
         entry.push(tag);
-        if entry.len() > 1000 {
-            return Err(Error::Conflict);
-        }
+        if entry.len() > 1000 { return Err(Error::Conflict); }
     }
     Ok(grouped)
 }
 
-pub(super) async fn triage_attention_many(
-    db: &mut PgConnection,
-    p: &str,
-    ids: &[&str],
-) -> Result<HashSet<String>, Error> {
-    if ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let rows: Vec<String> = sqlx::query_scalar(
-        "WITH member_triages AS (
-            SELECT m.task_id, g.id AS triage_id
-            FROM checklist.triage_memberships m
-            JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id
-            WHERE m.project_id=$1 AND m.task_id=ANY($2::text[])
-              AND m.exited_at IS NULL AND NOT g.archived
-        ), hot_triages AS (
-            SELECT dt.triage_id FROM (SELECT DISTINCT triage_id FROM member_triages) dt
-            WHERE EXISTS(
-                SELECT 1 FROM checklist.triage_orchestrations o
-                WHERE o.project_id=$1 AND o.triage_id=dt.triage_id AND o.ended_at IS NULL AND o.state='active'
-            ) OR EXISTS(
-                SELECT 1 FROM checklist.triage_memberships n
-                JOIN checklist.tickets t ON t.project_id=n.project_id AND t.id=n.task_id
-                LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-                WHERE n.project_id=$1 AND n.triage_id=dt.triage_id AND n.exited_at IS NULL
-                  AND (t.active_attempt_id IS NOT NULL OR s.category='active')
-            )
-        )
-        SELECT mt.task_id::text FROM member_triages mt JOIN hot_triages ht ON ht.triage_id=mt.triage_id",
-    )
-    .bind(p)
-    .bind(ids)
-    .fetch_all(db)
-    .await?;
+pub(super) async fn triage_attention_many(db: &mut PgConnection, p: &str, ids: &[&str]) -> Result<HashSet<String>, Error> {
+    if ids.is_empty() { return Ok(HashSet::new()); }
+    let rows: Vec<String> = sqlx::query_scalar(include_str!("triage_attention.sql")).bind(p).bind(ids).fetch_all(db).await?;
     Ok(rows.into_iter().collect())
 }
 
-pub(super) async fn status_reason_many(
-    db: &mut PgConnection,
-    p: &str,
-    tasks: &[Value],
-    ids: &[&str],
-) -> Result<HashMap<String, Value>, Error> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
+pub async fn external_sources_many(db: &mut PgConnection, p: &str, ids: &[&str]) -> Result<HashMap<String, Value>, Error> {
+    if ids.is_empty() { return Ok(HashMap::new()); }
+    let projects = vec![p; ids.len()];
+    let rows: Vec<(String, String, Value)> = sqlx::query_as(include_str!("sources.sql")).bind(&projects).bind(ids).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(_, task_id, src)| (task_id, src)).collect())
+}
+
+pub async fn external_sources_facet(db: &mut PgConnection, project_ids: &[&str]) -> Result<Vec<Value>, Error> {
+    if project_ids.is_empty() { return Ok(Vec::new()); }
+    Ok(sqlx::query_scalar(include_str!("sources_facet.sql")).bind(project_ids).fetch_all(db).await?)
+}
+
+pub async fn filter_tasks_by_source(db: &mut PgConnection, project_ids: &[&str], filter: &SourceFilter) -> Result<HashSet<(String, String)>, Error> {
+    if !filter.is_valid() { return Err(Error::InvalidInput); }
+    if project_ids.is_empty() { return Ok(HashSet::new()); }
+    let (provider, state) = (filter.provider_arg(), filter.state_arg());
+    if provider == Some("none") {
+        if state.is_some() { return Ok(HashSet::new()); }
+        let rows: Vec<(String, String)> = sqlx::query_as(include_str!("source_unlinked.sql")).bind(project_ids).fetch_all(db).await?;
+        return Ok(rows.into_iter().collect());
     }
+    let rows: Vec<(String, String)> = sqlx::query_as(include_str!("source_filter.sql")).bind(project_ids).bind(provider).bind(state).fetch_all(db).await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub(super) async fn status_reason_many(db: &mut PgConnection, p: &str, tasks: &[Value], ids: &[&str]) -> Result<HashMap<String, Value>, Error> {
+    if ids.is_empty() { return Ok(HashMap::new()); }
     let status_ids: Vec<Option<&str>> = tasks.iter().map(|t| t["status_id"].as_str()).collect();
-    let categories: Vec<Option<&str>> = tasks
-        .iter()
-        .map(|t| t["status_category"].as_str())
-        .collect();
+    let categories: Vec<Option<&str>> = tasks.iter().map(|t| t["status_category"].as_str()).collect();
     // Only the latest status boundary can supply a current explanation.
     let rows: Vec<(String, Value)> = sqlx::query_as(
         "SELECT t.task_id, jsonb_build_object('text',e.payload->>'reason','actor',e.actor,
@@ -104,12 +69,6 @@ pub(super) async fn status_reason_many(
          WHERE length(btrim(e.payload->>'reason'))>0
            AND (CASE WHEN e.payload ? 'to_status_id' THEN e.payload->>'to_status_id'=t.status_id
                      WHEN e.kind='work_released' THEN t.status_category IN ('queued','review') ELSE true END)",
-    )
-    .bind(p)
-    .bind(ids)
-    .bind(&status_ids)
-    .bind(&categories)
-    .fetch_all(db)
-    .await?;
+    ).bind(p).bind(ids).bind(&status_ids).bind(&categories).fetch_all(db).await?;
     Ok(rows.into_iter().collect())
 }

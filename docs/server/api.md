@@ -58,6 +58,10 @@ four times its bytes); a larger value returns `INVALID_INPUT`.
 | `GET /v1/projects/{project_id}/exports/{export_id}/parts/{part_id}` | Client | The current owner grant and `manifest_sha256` authorize a short-lived URL for this exact portable part. |
 | `POST /v1/host/observations`, `POST /v1/host/deliveries/lease`, `POST /v1/host/deliveries/{delivery_id}/result` | Client | Machine-only native evidence, bounded lease and exact fenced result. The [T3 adapter](#t3-code-host-adapter) reuses these routes. |
 | `GET /v1/events`, `POST /mcp` | Client | Application SSE and MCP Streamable HTTP, respectively. |
+| `POST /v1/integrations/credentials/stage` | Client | Owner-signed or trusted broker; non-journaled, `Cache-Control: no-store`; forwards secret payload to `checklist-integration-edge` and returns a 5-minute single-use `credential_handle`. |
+| `POST /v1/integrations/app-flow/start` | Client | Owner-only (`HUMAN_CHANNEL_REQUIRED` for non-owners); returns GitHub App manifest JSON, registration URL and state for guided app setup. |
+| `GET /v1/integrations` | Browser | Verified private gateway ingress only (`projects_read`); read-only `schema_version: 1` projection with scoped strong ETag and `Cache-Control: no-store`, omitting all credentials and setup metadata. |
+| `POST /v1/integrations/webhooks/gitea/{link_id}` | Client (HMAC nudge) | Dedicated Gitea webhook nudge verified by constant-time `X-Gitea-Signature` HMAC-SHA256 (`401 INTEGRATION_WEBHOOK_SIGNATURE_INVALID` on mismatch, no bearer auth); discards body and starts/joins a per-project check run. |
 | `GET /mcp`, `DELETE /mcp` | Compatibility only | Negotiated legacy session with valid headers and current enrolled authority on a separately mounted compatibility handler. |
 
 Machine approval and native enrollment carry capabilities as a canonical sorted set in
@@ -2043,6 +2047,30 @@ All broker-handled error paths in `checklist-client-transport` and `checklist-cl
 
 For safe replay: omit `command_id` on every fresh write so the broker obtains a server-issued admission (`COMMAND_ADMISSION_REQUIRED` rejected before execution advises omitting client `command_id`); reconcile `unknown` outcomes with `command_status` before retrying; reuse an original `command_id` only with identical tool and arguments; and start any changed write as a new intent (omit `command_id`). Retries never duplicate committed writes or broaden authority. `checklist-client-transport` retries a request itself at most once, after a connect, request or body transport error (such as a dropped idle connection) but never after a timeout, and only for GET, HEAD, read-only MCP calls (CL-672) and the POSTs that only mint a value: `/v1/command-admissions`, `/v1/auth/token/challenge` and `/v1/auth/agents/challenge` (CL-708). A write that fails in transport returns a network error without a transport retry; the broker replays an admitted MCP write once with the same command ID and admission, so the server applies it at most once. The token refresh and agent enrollment finishes are never replayed: they always open a new connection. The client reuses a pooled connection only within 1.5 s of its last response, because the server closes an idle keep-alive connection after 3 s (CL-708). See the full [MCP error recovery contract](../mcp-contract.md#error-recovery-and-write-outcomes-cl-636).
 
-## External issue integrations (planned, not yet implemented)
+## External issue integrations (`CL-751`, `CL-754`, `CL-755`)
 
-Epic `CL-E14` plans additive Client, Browser, Webhook-nudge and private Integration-edge HTTP routes, a non-journaled one-use credential staging channel (`POST /v1/integrations/credentials/stage`), owner-only post-restore link resumption (`POST /v1/commands/integration_links_resume`), the `integration` SSE event family and `sources`-gated ticket `View` filters (`source_provider`, `external_state`). None of these routes are active yet; see [external integrations](../external-integrations.md#72-planned-http-routes-deployment-route-set-additions).
+External issue integrations add provider-neutral Client, Browser, Webhook-nudge and private Integration-edge HTTP routes, the non-journaled one-use credential staging channel (`POST /v1/integrations/credentials/stage`), owner-only post-restore link resumption (`POST /v1/commands/integration_links_resume`), the `integration` SSE event family, optional `external_note` (`1..=4000` bytes) on `work_submit` and `task_complete`, and `sources`-gated ticket `View`/`task_list` filters (`source_provider`, `external_state`). Browser tokens receive `403 FORBIDDEN` on every setup, credential, app-flow, query, command, check, resume and webhook route. See [external integrations](../external-integrations.md#72-planned-http-routes-deployment-route-set-additions).
+
+| Method / surface | HTTP route | Class & access |
+|---|---|---|
+| Credential staging | `POST /v1/integrations/credentials/stage` | Client; owner-signed or trusted broker (`no-store`, non-journaled, 5-min single-use `credential_handle`). |
+| App flow start | `POST /v1/integrations/app-flow/start` | Client; owner-only (`HUMAN_CHANNEL_REQUIRED` for non-owners). |
+| Browser status view | `GET /v1/integrations` | Browser (`projects_read`, `limit,cursor`, `schema_version: 1`, `no-store`, scoped strong ETag). |
+| Gitea webhook nudge | `POST /v1/integrations/webhooks/gitea/{link_id}` | Client (HMAC nudge); constant-time `X-Gitea-Signature` HMAC-SHA256 over raw body, discards payload and starts/joins a project check run. |
+| `integration_providers` | `GET /v1/queries/integration_providers` | Client; Catalog, App. |
+| `integration_list` | `GET /v1/queries/integration_list` | Client; Catalog, App (project-scoped; zero secrets). |
+| `integration_status` | `GET /v1/queries/integration_status` | Client; Catalog, App. |
+| `integration_scopes_list` | `GET /v1/queries/integration_scopes_list` | Client; Catalog, App (edge scopes + workspace git-remote/Sentry suggestions). |
+| `integration_link_preview` | `GET /v1/queries/integration_link_preview` | Client; Catalog, App (dry-run count). |
+| `external_item_get` | `GET /v1/queries/external_item_get` | Client; Catalog, App (stored snapshot or `refresh=true`). |
+| `integration_connect` | `POST /v1/commands/integration_connect` | Client; Catalog, App (owner-signed or active orchestrator designation). |
+| `integration_connection_edit` | `POST /v1/commands/integration_connection_edit` | Client; Catalog, App (owner-signed or active orchestrator designation, revision-checked). |
+| `integration_disconnect` | `POST /v1/commands/integration_disconnect` | Client; Catalog, App (owner-signed or active orchestrator designation, revision-checked). |
+| `integration_settings_save` | `POST /v1/commands/integration_settings_save` | Client; Catalog, App (owner-signed or active orchestrator designation; `24..=720` hours or `null`, revision-checked). |
+| `integration_link_create` | `POST /v1/commands/integration_link_create` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`). |
+| `integration_link_edit` | `POST /v1/commands/integration_link_edit` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`, revision-checked). |
+| `integration_link_remove` | `POST /v1/commands/integration_link_remove` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`, revision-checked; preserves tickets & `external_items` tombstones). |
+| `integration_links_resume` | `POST /v1/commands/integration_links_resume` | Client; App **owner-only** (not in agent MCP catalog; resumes `paused_restore` links). |
+| `integration_check_start` | `POST /v1/commands/integration_check_start` | Client; Catalog, App (`project` requires project write grant; `global` requires owner or designated orchestrator). |
+| `external_item_link` | `POST /v1/commands/external_item_link` | Client; Catalog, App (owner or project worker). |
+| `external_item_unlink` | `POST /v1/commands/external_item_unlink` | Client; Catalog, App (owner or project worker). |
