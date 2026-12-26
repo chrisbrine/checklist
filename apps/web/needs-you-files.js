@@ -37,10 +37,12 @@ function compare(pane, list, at, trigger) {
 
 /** One press compares with the newest earlier version. An app wants a fresh press for that, so there the list opens first and has the button. */
 async function compareNewest(pane, trigger) {
-  const list = earlier.find(kind => totalOf(pane.detail, kind) > 0), name = `file:${list}`;
+  const {row} = pane, list = earlier.find(kind => totalOf(pane.detail, kind) > 0), name = `file:${list}`;
   if (!pane.lists.get(name)?.isRead) {
     if (pane.host.can("compare")) return pane.toggle(name);
     await pane.readList(name);
+    if (pane.row !== row) return null; // Another request is open now, or another page.
+    if (pane.lists.get(name)?.error) return pane.app.notify("The earlier version could not be read. Try once more.");
   }
   const at = rowsOf(pane, list).findIndex(file => file.kept);
   return at < 0 ? pane.app.notify("No earlier version was kept.") : compare(pane, list, at, trigger);

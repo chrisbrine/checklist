@@ -151,6 +151,99 @@ test("a row whose state cannot be read for now is looked for among all, and a ca
   assert.deepEqual([await bench.focused(), await opened()], ["main-heading", null]);
 });
 
+/** The first request changes on the server, with what can still be done with it. */
+function change(status) {
+  const [one] = state.requests;
+  Object.assign(one.summary, {status, revision: "908"});
+  one.actions = status === "snoozed" ? one.actions.map(name => (name === "snooze" ? "unsnooze" : name)) : [];
+}
+
+/** The app leads to a row that a search shows. The list without the search is on its way, and not here yet. */
+async function beginWay() {
+  await openApp(states.choice.given());
+  await bench.write("search", "release date");
+  await until("the match", () => document.querySelectorAll(".ask-row").length === 1);
+  state.held = [];
+  await select({project_id: "alpha", request_id: "req-day", opens: false}, false);
+  await bench.holds(1);
+}
+
+for (const [status, wanted, pill] of [["answered", day, "All"], ["snoozed", day, "All"], ["canceled", "main-heading", "Open"]]) {
+  test(`the way to a row that becomes ${status} meanwhile looks once more, in the list that has it now`, {skip}, async () => {
+    await beginWay();
+    change(status);
+    const before = state.reads.length;
+    bench.release("", true);
+    await until("the end of the way", key => (document.activeElement.dataset.key ?? document.activeElement.id) === key && window.page.list.isRead && !window.page.list.isLoading, wanted);
+    await tab.run(() => new Promise(done => setTimeout(done, 200)));
+    assert.deepEqual([await bench.focused(), await opened(), (await bench.text(".pill[aria-pressed='true']"))[0].replace(/ \d+$/, "")], [wanted, null, pill]);
+    assert.equal(state.reads.slice(before).filter(path => path.includes("/requests/")).length, 1, "it asks for the state once more, and not again and again");
+  });
+}
+
+test("somebody who goes on during the second look keeps the focus", {skip}, async () => {
+  await beginWay();
+  change("answered");
+  bench.release("/v1/workspace");
+  await until("the second look", () => window.page.list.isRead && !window.page.list.isLoading);
+  await bench.holds(1);
+  await tab.run(() => document.querySelector("[data-key='search']").focus());
+  bench.release("", true);
+  await tab.run(() => new Promise(done => setTimeout(done, 300)));
+  assert.deepEqual([await bench.focused(), await tab.run(() => window.page.filter.status)], ["search", "open"]);
+});
+
+const falseWords = () => tab.run(() => window.said.filter(text => /no longer|unavailable/.test(text)));
+const ticketRow = 'ticket:["alpha","tick-41"]', done = 'request:["alpha","req-done"]';
+const stand = key => tab.run(wanted => { [...document.querySelectorAll("[data-key]")].find(node => node.dataset.key === wanted).focus(); window.said.length = 0; }, key);
+
+for (const [name, start, chosen, wanted] of [
+  ["the row of the request that is open already", async () => { await states.answered.steps(bench); await bench.key("Escape"); await stand(done); }, {project_id: "alpha", request_id: "req-done"}, "detail-heading"],
+  ["one of Your tickets", async () => { await bench.press("segment:tickets"); await stand(ticketRow); }, {project_id: "alpha", request_id: "req-done"}, "detail-heading"],
+  ["one of Your tickets, to a row", async () => { await bench.press("segment:tickets"); await stand(ticketRow); }, {project_id: "alpha", request_id: "req-page", opens: false}, 'request:["alpha","req-page"]'],
+  ["a request, to the tickets", async () => { await stand('request:["alpha","req-page"]'); }, {segment: "tickets"}, "main-heading"],
+  ["the search field, to the tickets", () => stand("search"), {segment: "tickets"}, "main-heading"],
+  ["the row of an open request, to the tickets", async () => { await states.answered.steps(bench); await bench.key("Escape"); await stand(done); }, {segment: "tickets"}, "main-heading"],
+]) {
+  test(`the app leads away from ${name}, the focus goes along, and nobody hears that something is gone`, {skip}, async () => {
+    await openApp(states.answered.given());
+    await start();
+    await select(chosen);
+    await until("the end of the way", key => (document.activeElement.dataset.key ?? document.activeElement.id) === key, wanted);
+    await tab.run(() => new Promise(finish => setTimeout(finish, 200)));
+    assert.deepEqual([await bench.focused(), await falseWords()], [wanted, []]);
+    if (wanted === "detail-heading") assert.equal((await bench.text(".ask-answer")).length, 3);
+  });
+}
+
+test("an alert for the request in which somebody writes leaves the focus in the field, and find leads out of the tickets", {skip}, async () => {
+  await openApp(states.form.given());
+  await bench.press('request:["alpha","req-server"]');
+  await until("the fields", () => { const area = document.querySelector("[data-key='field:window:text']"); return area && !area.readOnly; });
+  await bench.write("field:window:text", "Night");
+  await bench.press("status:all");
+  await until("all of them", () => window.page.filter.status === "all" && window.page.list.isRead);
+  await stand("field:window:text");
+  await select({project_id: "alpha", request_id: "req-server"});
+  assert.deepEqual([await bench.focused(), await falseWords()], ["field:window:text", []]);
+  await bench.press("segment:tickets");
+  await stand(ticketRow);
+  await tab.run(() => { window.__checklistPage.find(); });
+  assert.deepEqual([await bench.focused(), await falseWords()], ["search", []]);
+});
+
+test("a search that was typed and not begun leaves the field too when the row is in view already", {skip}, async () => {
+  await openApp(states3(2));
+  await bench.press("status:answered");
+  await until("the answered ones", () => document.querySelector(".ask-row")?.dataset.key.includes("answered"));
+  await bench.write("search", "lantern");
+  await select({project_id: "alpha", request_id: "req-answered0", opens: false});
+  const field = () => tab.run(() => [document.querySelector("[data-key='search']").value, window.page.typed, window.page.filter.text]);
+  assert.deepEqual([await bench.focused(), await field()], ['request:["alpha","req-answered0"]', ["", "", ""]]);
+  await tab.run(() => new Promise(finish => setTimeout(finish, 600)));
+  assert.deepEqual([await field(), state.reads.filter(path => path.includes("lantern"))], [["", "", ""], []]);
+});
+
 test("a slow way to a row does not take the focus from somebody who went on", {skip}, async () => {
   await openApp({requests: many(140)});
   for (const id of ["req-m130", "req-m5"]) {
