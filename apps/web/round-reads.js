@@ -6,9 +6,10 @@ import {desktop} from "./media-host.js";
 import {PageSettings, defaultOptions, filteredLike, hasFilter, listView, savedLists, validated} from "./media-options.js";
 import {mediaReads} from "./media-routes.js";
 import {mediaPlace} from "./navigation.js";
-import {markOf} from "./place-note.js";
 import {ReadRefused} from "./read.js";
 import {RoundDetails} from "./round-details.js";
+import {RoundReturn} from "./round-return.js";
+import {RoundScan} from "./round-scan.js";
 
 const isGone = error => error instanceof ReadRefused && error.status === 404;
 /** An item that the page was asked for is looked for in at most this many pages of its round. */
@@ -26,6 +27,10 @@ export class RoundReads {
   isOld = false;
   moreLane = new Lane();
   sideLane = new Lane();
+  /** The page looks for the place before a dropped connection, and the next part has to go on. */
+  isSearching = false;
+  #return = new RoundReturn(this);
+  #scan = null;
 
   constructor(app) {
     this.app = app;
@@ -39,8 +44,21 @@ export class RoundReads {
       notice: null, isGone: false, isLoadingMore: false, moreError: null, landing: null, returned: null, visit: null, isRestored: false, type: null, isGroupPaused: null});
     /** The take that the owner picked for a direction with several. */
     this.pickedTakes = new Map();
-    this.catalog = new Map();
+    this.forgetGroups();
+    this.isSearching = false;
     this.details.clear();
+  }
+
+  /** The look through the whole open round. */
+  get scan() { return this.#scan ??= new RoundScan(this.app.reader, this.pageOf(this.roundId, listView(defaultOptions))); }
+  /** How far the search for the place is, or null without one. */
+  get searched() { return this.isSearching ? this.scan.pages + (this.list?.pagesLoaded ?? 0) : null; }
+
+  forgetScan() { this.#scan = null; }
+
+  forgetGroups() {
+    this.catalog = new Map();
+    this.forgetScan();
   }
 
   clear() {
@@ -114,8 +132,7 @@ export class RoundReads {
     const isSame = mode === "passive" && this.header?.summary.id === header.summary.id;
     this.header = header;
     if (!this.isRestored) this.#restore(header);
-    if (this.visit?.place) await this.#renewGroup(this.visit.place, signal);
-    await this.#readList(isSame ? this.list : null, signal, mode);
+    if (!await this.#readPlace(isSame ? this.list : null, signal, mode)) return true;
     if (this.view === "directions") await this.readCompass(signal);
     else if (this.compass) this.compass.key = null; // It is old now, and is read again when the owner comes back to it.
     await this.details.refresh(signal);
@@ -172,21 +189,30 @@ export class RoundReads {
   /** Saves the options of the list. A filter that rests stays the saved one. */
   save() { savedLists.write(this.project, this.type, this.setAside ? filteredLike(this.options, this.setAside) : this.options); }
 
+  /** The list, after a dropped connection at the place that the owner had. False while the search for that has to go on. */
+  async #readPlace(existing, signal, mode) {
+    const {place} = this.visit ?? {};
+    this.isSearching = Boolean(place) && !await this.#return.findGroup(place, signal);
+    if (!this.isSearching) await this.#readList(existing, signal, mode);
+    return !this.isSearching;
+  }
+
   async #readList(existing, signal, mode) {
     try { this.list = await loadSurfacePage(this.app.reader, this.listing(), existing, existing ? "passive" : mode, signal); }
     catch (error) {
       if (!isGone(error) || !this.group) throw error;
       // The item that stood for the direction group is gone.
-      this.#loseGroup();
+      this.loseGroup();
       this.list = await loadSurfacePage(this.app.reader, this.listing(), null, "filter", signal);
     }
-    if (this.visit) await (this.visit.place ? this.#comeBack(signal) : this.#arrive(signal));
-    else if (!existing && !this.current && !(this.currentId && await this.#shows(this.currentId, signal))) this.app.state.item = this.#first();
+    if (this.visit?.place) this.isSearching = !await this.#return.goBack(this.visit.place, signal);
+    else if (this.visit) await this.#arrive(signal);
+    else if (!existing && !this.current && !(this.currentId && await this.shows(this.currentId, signal))) this.app.state.item = this.first();
     this.#learnListed();
   }
 
   /** The first item of the loaded rows that waits, else the first one of all. */
-  #first() { return (this.rows.find(({disposition}) => isWaiting(disposition)) ?? this.rows[0])?.id ?? null; }
+  first() { return (this.rows.find(({disposition}) => isWaiting(disposition)) ?? this.rows[0])?.id ?? null; }
 
   /**
    * The start of a visit: the item that somebody asked for, else the first one that waits. The visit has arrived only when the item is found,
@@ -198,91 +224,29 @@ export class RoundReads {
     if (this.visit !== visit) return;
     this.visit = null;
     if (visit.item && !isFound && !this.notice) this.notice = {text: "The item of this link is no longer in this round."};
-    const item = isFound ? visit.item : this.#first();
+    const item = isFound ? visit.item : this.first();
     this.app.state.item = item;
     this.landing = item === this.rows[0]?.id ? "top" : item;
   }
 
-  /**
-   * The same after a dropped connection. Like a live change it moves neither the owner's item nor the filter, also when one hides the other.
-   * It only reads on to the pages that the owner had reached.
-   */
-  async #comeBack(signal) {
-    const {visit} = this, {place} = visit, {currentId} = this, seen = [];
-    const isLost = Boolean(currentId) && await this.#reach(currentId, signal) === null;
-    for (const {item} of place.anchors) if (!seen.length && item && await this.#reach(item, signal)) seen.push(item);
-    if (this.visit !== visit) return;
-    Object.assign(this, {visit: null, returned: place});
-    // Only an item that the round does not have any more gives way, to the first one of the screen.
-    if (isLost) this.app.state.item = seen[0] ?? null;
-    this.app.state.item ??= this.#first();
-  }
-
-  /** Reads on until the list has an item. False when a filter or a group hides it, null when it is gone. */
-  async #reach(item, signal) {
-    const isItem = row => row.id === item;
-    if (this.rows.some(isItem)) return true;
-    const isShown = await this.#shows(item, signal);
-    if (isShown) await this.#loadUntil(isItem, signal);
-    return isShown && this.rows.some(isItem);
-  }
-
-  /**
-   * The direction group of a place, by what the server says now: it can have another name, and takes of it can be gone or belong to another group. A
-   * group stays while the round has any take of it. Without a choice of the owner the compass follows the current item, also when a filter hides it.
-   * When that item is gone, another take of the compass takes its place.
-   */
-  async #renewGroup({group}, signal) {
-    if (!group || !this.hasDirections || (!group.isChosen && this.view !== "directions")) return;
-    const {currentId} = this, found = await this.#rowsOf([currentId, ...group.items], signal), own = found.find(({id}) => id === currentId);
-    const row = !group.isChosen && groupOf(own) ? own : await this.#takeOf(group, found, signal);
-    if (!row) return void (group.isChosen && this.#loseGroup());
-    this.#showGroup(row, group.isChosen);
-    if (currentId && !own && this.view === "directions") this.app.state.item = row.id;
-  }
-
-  /** The compass follows a chosen group, else the current item, else the first group that is known. */
-  #showGroup(row, isChosen) {
-    if (isChosen) this.group = groupOf(row);
-    else if (this.currentId) this.compass = {group: groupOf(row), key: null, rows: [row], dim: new Set(), ...compassOf([row])};
-    else this.learnGroups([row]);
-  }
-
-  /** A take of a noted group: a noted one, else any of the round. When nothing has its name any more, it has the one that a noted take has now. */
-  async #takeOf({mark}, found, signal) {
-    const isSame = row => markOf(groupOf(row)?.key) === mark;
-    return found.find(isSame) ?? (await this.readRound(signal)).find(isSame) ?? found.find(row => groupOf(row));
-  }
-
-  /** All items of the round, whatever the list shows. Their groups are known then. */
-  async readRound(signal) {
-    const {build, decoder, scope} = this.pageOf(this.roundId, listView(defaultOptions)), known = this.catalog, rows = await fetchAllRows(this.app.reader, build, decoder, scope, signal, searchPages);
-    if (this.catalog !== known) return rows;
-    // In the order of the round. Those that were known before stay as they are.
-    this.catalog = new Map();
-    this.learnGroups(rows);
-    for (const [key, group] of known) this.catalog.set(key, group);
-    this.catalog.isWhole = true;
-    return rows;
-  }
-
   /** Items of the open round as they are now, without those that are gone. */
-  async #rowsOf(items, signal) {
+  async rowsOf(items, signal) {
     const read = item => this.#json(mediaReads.item(this.project, this.roundId, item), "decodeMediaItem", {parent_id: this.roundId, object_id: item}, signal)
       .then(({data}) => data.item.summary, error => { if (!isGone(error)) throw error; });
     return (await Promise.all([...new Set(items.filter(Boolean))].map(read))).filter(Boolean);
   }
 
-  #loseGroup() { Object.assign(this, {group: null, notice: {text: "That group is no longer there. This is the current list."}}); }
+  loseGroup() { Object.assign(this, {group: null, notice: {text: "That group is no longer there. This is the current list."}}); }
 
   /** Loads further pages until one has an item that waits. The counts of the round tell whether the list has any. */
   async #loadWaiting(signal) {
     const {disposition} = this.options, names = Object.keys(states).filter(name => isWaiting(name) && (!disposition || disposition === name));
-    if (names.some(name => this.counts[name] !== "0")) await this.#loadUntil(row => isWaiting(row.disposition), signal);
+    if (names.some(name => this.counts[name] !== "0")) await this.loadUntil(row => isWaiting(row.disposition), signal);
   }
 
-  async #loadUntil(isWanted, signal) {
-    for (let pages = 0; this.list.next && pages < searchPages && !this.rows.some(isWanted); pages += 1) {
+  async loadUntil(isWanted, signal, time = Infinity) {
+    const start = performance.now();
+    for (let pages = 0; this.list.next && pages < searchPages && performance.now() - start < time && !this.rows.some(isWanted); pages += 1) {
       this.list = await fetchLoadedPages(this.app.reader, this.listing(), this.list, signal, true);
     }
   }
@@ -291,10 +255,10 @@ export class RoundReads {
   async #find(item, signal) {
     const isItem = row => row.id === item;
     if (this.rows.some(isItem)) return true;
-    const shown = await this.#shows(item, signal);
+    const shown = await this.shows(item, signal);
     if (shown === null) return false;
     if (!shown) await this.#showAll(signal);
-    await this.#loadUntil(isItem, signal);
+    await this.loadUntil(isItem, signal);
     return this.rows.some(isItem);
   }
 
@@ -305,7 +269,7 @@ export class RoundReads {
   }
 
   /** Whether the list shows an item. Null when the round does not have it. */
-  async #shows(item, signal) {
+  async shows(item, signal) {
     if (!this.list.next && !hasFilter(this.options) && !this.group) return null;
     const view = listView(this.options, {sameAs: this.group && {item_id: this.group.item, field_ids: directionFields}});
     try {
@@ -321,6 +285,13 @@ export class RoundReads {
   #learnListed() {
     this.learnGroups(this.rows);
     if (this.group && !this.catalog.has(this.group.key)) this.catalog.set(this.group.key, this.group);
+  }
+
+  /** The groups in the order of the round, as far as it was looked through. Those that were known before stay as they are. */
+  mergeGroups() {
+    const known = this.catalog;
+    this.catalog = new Map(this.scan.groups);
+    for (const [key, group] of known) this.catalog.set(key, group);
   }
 
   learnGroups(rows) {

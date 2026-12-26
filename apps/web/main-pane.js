@@ -120,9 +120,10 @@ export class MainPane {
     });
     if (rounds.isOld) return this.load(mode);
     if (isKnown !== true || !this.app.session.active) return isKnown;
-    Object.assign(this, {page: {kind: "rounds", data: rounds, olderFrom: null}, next: null, loadMoreError: null});
+    Object.assign(this, {page: {kind: "rounds", data: rounds, olderFrom: rounds.searched}, next: null, loadMoreError: null});
     this.#listed = placeOf(this.app.state);
     this.render(mode);
+    if (rounds.isSearching) this.app.onOlder(); // The next part of the search comes after a pause.
     return true;
   }
 
@@ -264,7 +265,7 @@ export class MainPane {
 
   #summarize({status = ""}) {
     this.#updatePager();
-    setStatus(this.page.olderFrom === null ? status : "The last rows can be older. Reading them again…");
+    setStatus(this.page.olderFrom === null || this.page.kind === "rounds" ? status : "The last rows can be older. Reading them again…");
   }
 
   #failed(error, mode) {

@@ -59,7 +59,7 @@ function anchorIn({item, place, top}) {
 }
 
 function groupIn(group) {
-  if (typeof group?.mark !== "string" || group.mark.length > 64) return null;
+  if (typeof group?.mark !== "string" || !/^[0-9a-z]{1,7}\.[0-9a-z]{1,7}\.\d{1,9}$/.test(group.mark)) return null;
   return {mark: group.mark, items: listOf(group.items).slice(0, groupTakes).filter(isIdentifier), isChosen: group.isChosen === true};
 }
 

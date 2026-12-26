@@ -16,6 +16,9 @@ import {notices, ribbon, roundFacts, roundFilters, roundTitle, roundTools} from 
 import {roundMenus} from "./round-menus.js";
 import {Sounds} from "./sounds.js";
 
+/** Shown while the place before a dropped connection is looked for in a long round. */
+const searchWords = "Looking for the place that you had open…";
+
 export class MediaPage {
   sounds = new Sounds();
   #end = null;
@@ -77,9 +80,15 @@ export class MediaPage {
     ui.shell.dataset.backdrop = rounds.settings.backdrop;
     replace(ui.mainHeading, [title], {passive: true, announce, scroll: true});
     if (!rounds.header) return {toolbar: null, nodes: this.#empty(), next: null, status: ""};
+    if (rounds.isSearching) return {toolbar: this.#head(this.context()), nodes: [note(searchWords, "quiet"), this.#foot()], next: null, status: searchWords};
     const ctx = this.context();
-    return {toolbar: el("div", {className: "round-head"}, roundFacts(rounds, ctx), roundTools(rounds, ctx, this.menus), roundFilters(rounds), ribbon(rounds, this.width)),
+    return {toolbar: this.#head(ctx),
       nodes: [...notices(rounds), ...this.#items(ctx), this.#tail(), this.#foot()], next: null, status: ""};
+  }
+
+  #head(ctx) {
+    const {rounds} = this;
+    return el("div", {className: "round-head"}, roundFacts(rounds, ctx), roundTools(rounds, ctx, this.menus), roundFilters(rounds), ribbon(rounds, this.width));
   }
 
   #empty() {

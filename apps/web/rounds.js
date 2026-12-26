@@ -1,5 +1,6 @@
 /* What the owner does on the Media review page: choose a round, a filter, a view and an item. Nothing here decides anything. */
 import {compassPlaces, directionCode, factsOf} from "./direction-groups.js";
+import {minimumDelay} from "./events.js";
 import {failureText, fetchLoadedPages, interrupted} from "./loader.js";
 import {desktop} from "./media-host.js";
 import {filteredLike, hasFilter} from "./media-options.js";
@@ -9,6 +10,8 @@ import {scopedKey} from "./routes.js";
 export const views = ["cards", "directions", "list"];
 
 export class Rounds extends RoundReads {
+  #isLearning = false;
+
   /** The next page of the list. A change in between starts it again from the top, and the current item stays. */
   async more() {
     if (!this.list?.next || this.isLoadingMore || this.app.main.lane.busy) return;
@@ -25,16 +28,27 @@ export class Rounds extends RoundReads {
     if (this.list) this.app.main.render("passive");
   }
 
-  /** Reads the whole round once, so that the choice of direction groups names all of them, unless `known` ones are enough. A filter or a group hides others. */
+  /** Reads the whole round once, in parts, so that the choice of direction groups names all of them, unless `known` ones are enough. A filter or a group hides others. */
   async learnAllGroups(known = Infinity) {
-    const isAll = !this.list?.next && !hasFilter(this.options) && !this.group;
-    if (isAll || this.catalog.isWhole || this.catalog.size >= known || !this.hasDirections) return;
-    const {catalog} = this;
-    catalog.isWhole = true;
+    const isAll = !this.list?.next && !hasFilter(this.options) && !this.group, {scan} = this;
+    if (isAll || this.#isLearning || !this.hasDirections) return;
+    this.#isLearning = true;
     try {
-      await this.app.run(this.sideLane, signal => this.readRound(signal));
-      this.app.main.render("passive");
-    } catch { catalog.isWhole = false; }
+      while (this.scan === scan && !scan.isWhole && this.catalog.size < known) {
+        await this.#learnPart(scan, known - this.catalog.size);
+        if (!scan.isWhole) await new Promise(done => setTimeout(done, minimumDelay));
+      }
+    } catch { /* The next look goes on where this one ended. */ }
+    this.#isLearning = false;
+  }
+
+  /** One part of that, or less when it finds the groups that are `missing`. */
+  async #learnPart(scan, missing) {
+    let left = missing;
+    await this.app.run(this.sideLane, signal => scan.part(signal, ({key}) => !this.catalog.has(key) && (left -= 1) <= 0));
+    if (this.scan !== scan) return;
+    this.mergeGroups();
+    this.app.main.render("passive");
   }
 
   #read() {
@@ -47,7 +61,7 @@ export class Rounds extends RoundReads {
     Object.assign(this.app.state, {round, item: null});
     Object.assign(this, {group: null, compass: null, notice: null});
     this.begin();
-    this.catalog = new Map();
+    this.forgetGroups();
     this.details.clear();
     return this.#read();
   }
