@@ -74,16 +74,7 @@ fn receivers(rows: &[AnswerRecipient], withheld: &[String]) -> bool {
         && rows.iter().all(|r| {
             revision(&r.place)
                 && (!hidden || r.name.is_none())
-                && matches!(
-                    r.state.as_str(),
-                    "queued"
-                        | "acknowledged"
-                        | "addressed"
-                        | "delivered"
-                        | "failed"
-                        | "unknown"
-                        | "saved_for_pickup"
-                )
+                && AnswerRecipient::known_state(&r.state)
         })
 }
 

@@ -1,5 +1,34 @@
 use super::*;
 
+#[path = "regressions.rs"]
+mod regressions;
+
+async fn review_fixture() -> MeasuredFixture {
+    let m = MeasuredFixture::with_connections(5).await;
+    seed(&m, 2).await;
+    let f = &m.f;
+    let evidence = json!({"kind":"artifact","artifact_refs":[{"artifact_id":"image","sha256":"ab".repeat(32)}],"acceptance_evidence":[]});
+    let mut db = f.pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("review.sql"))
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE checklist.manifests SET digest=$1,details=$2 WHERE id='manifest'")
+        .bind(Digest::canonical(&evidence).unwrap().as_bytes())
+        .bind(json!({"evidence":evidence}))
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    checklist_store_core::lock_project_work(&mut db, PROJECT)
+        .await
+        .unwrap();
+    checklist_store_runtime::review::bind_human_gate(&mut db, PROJECT, "r", "review_request")
+        .await
+        .unwrap();
+    db.commit().await.unwrap();
+    m
+}
+
 async fn unavailable(p: &Page<'_>, label: &str) {
     let old = p.get("").send().await.unwrap();
     assert_eq!(old.status(), 404, "{label}");
@@ -43,14 +72,11 @@ async fn legacy_and_protected_detail() {
     )
     .await;
     unavailable(&p, "missing").await;
-    apply("UPDATE checklist.human_requests SET target_attachment_id=NULL WHERE id='r'").await;
-    apply(include_str!("review.sql")).await;
     apply(
-        "UPDATE checklist.manifests SET digest=decode(repeat('cd',32),'hex') WHERE id='manifest'",
+        r#"UPDATE checklist.human_requests SET target_attachment_id=NULL,target_digest=NULL,
+          details=details||'{"review_request_id":"review_request"}' WHERE id='r'"#,
     )
     .await;
-    unavailable(&p, "changed manifest").await;
-    apply("UPDATE checklist.human_requests SET target_manifest_id=NULL,target_digest=NULL WHERE id='r'").await;
     unavailable(&p, "review only").await;
     apply(
         "UPDATE checklist.human_requests SET details=details-'review_request_id',
@@ -107,13 +133,8 @@ fn check_envelope(path: &str, data: &Value) {
 
 #[tokio::test]
 async fn all_shared_change_classes() {
-    let m = MeasuredFixture::with_connections(5).await;
-    seed(&m, 2).await;
+    let m = review_fixture().await;
     let f = &m.f;
-    sqlx::raw_sql(include_str!("review.sql"))
-        .execute(&f.pool)
-        .await
-        .unwrap();
     let (http, _run) = Http::start(f).await;
     let p = reader_for(f, &http, false).await;
     let fixture: Value = serde_json::from_str(include_str!(

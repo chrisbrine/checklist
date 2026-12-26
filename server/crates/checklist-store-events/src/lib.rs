@@ -1,6 +1,9 @@
 //! Durable allocation and transactional publication of Checklist events.
 
 mod fences;
+mod publication;
+
+pub use publication::{PublishError, finish_transaction};
 
 pub use fences::{decrement_event_counts, event_time_bounds, recount_event_fences};
 
@@ -122,23 +125,11 @@ const ALLOCATE_EVENTS: &str = write_events!(
 const CONTINUE_EVENTS: &str =
     write_events!("WITH bounds AS (SELECT $2::bigint AS start, $4::timestamptz AS occurred_at)");
 
-/// All work that can access domain rows has finished. This is the only
-/// allocator for live events. Commit order and event order are identical.
-pub fn finish_transaction<'a>(
-    tx: Transaction<'a, Postgres>,
-    events: Vec<EventDraft>,
-    wake_jobs: bool,
-) -> impl std::future::Future<Output = Result<(), Error>> + Send + 'a {
-    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> =
-        Box::pin(finish_transaction_inner(tx, events, wake_jobs));
-    fut
-}
-
-async fn finish_transaction_inner(
+pub async fn publish_transaction(
     mut tx: Transaction<'_, Postgres>,
     events: Vec<EventDraft>,
     wake_jobs: bool,
-) -> Result<(), Error> {
+) -> Result<(), PublishError> {
     let wake_changes = !events.is_empty();
     if wake_changes {
         refresh_health_targets(&mut tx, &events).await?;
@@ -160,7 +151,10 @@ async fn finish_transaction_inner(
     Ok(())
 }
 
-async fn refresh_health_targets(db: &mut PgConnection, events: &[EventDraft]) -> Result<(), Error> {
+async fn refresh_health_targets(
+    db: &mut PgConnection,
+    events: &[EventDraft],
+) -> Result<(), PublishError> {
     let mut by_project: std::collections::BTreeMap<&str, Vec<&str>> =
         std::collections::BTreeMap::new();
     for event in events {
@@ -207,9 +201,10 @@ fn is_health_refresh_event(event: &EventDraft) -> bool {
         )
 }
 
-async fn write_events(db: &mut PgConnection, events: Vec<EventDraft>) -> Result<(), Error> {
+async fn write_events(db: &mut PgConnection, events: Vec<EventDraft>) -> Result<(), PublishError> {
     prelock_event_references(db, &events).await?;
-    let count = i64::try_from(events.len()).map_err(|_| Error::InvalidInput)?;
+    let count =
+        i64::try_from(events.len()).map_err(|_| PublishError::Rejected(Error::InvalidInput))?;
     // Epic deletion drops retained event rows, leaving the floor in place.
     // Only its successful audit draft reaches this final transaction step.
     let reset_window = events.iter().any(|event| event.kind == EPIC_DELETED);
@@ -244,7 +239,7 @@ async fn write_events(db: &mut PgConnection, events: Vec<EventDraft>) -> Result<
                 .await?
         };
         if !placed {
-            return Err(Error::Fenced);
+            return Err(PublishError::Rejected(Error::Fenced));
         }
         start = offset + length;
         time = Some(occurred_at);
@@ -273,7 +268,7 @@ fn draft_value(event: EventDraft) -> Value {
 async fn prelock_event_references(
     db: &mut PgConnection,
     events: &[EventDraft],
-) -> Result<(), Error> {
+) -> Result<(), PublishError> {
     let mut projects: Vec<_> = events
         .iter()
         .filter_map(|event| event.project_id.as_deref())
@@ -295,7 +290,7 @@ async fn prelock_event_references(
         .fetch_all(&mut *db)
         .await?;
         if rows.len() != projects.len() {
-            return Err(Error::Conflict);
+            return Err(PublishError::Rejected(Error::Conflict));
         }
     }
     if !proofs.is_empty() {
@@ -307,7 +302,7 @@ async fn prelock_event_references(
         .fetch_all(db)
         .await?;
         if rows.len() != proofs.len() {
-            return Err(Error::Conflict);
+            return Err(PublishError::Rejected(Error::Conflict));
         }
     }
     Ok(())

@@ -109,6 +109,11 @@ async fn page_to_the_end() {
     ] {
         assert_eq!(search(&m, term).await, "0", "{term}")
     }
+    sqlx::raw_sql(include_str!("forty.sql"))
+        .execute(&m.f.pool)
+        .await
+        .unwrap();
+    byte_cuts(&m).await;
     timings(&m).await;
 }
 
@@ -146,6 +151,7 @@ async fn timings(m: &MeasuredFixture) {
         (Request, "more=1"),
         (RequestAnswers, "limit=50"),
         (RequestFiles, "kind=earlier_review"),
+        (RequestFiles, "kind=earlier_request"),
         (RequestRecipients, "answer=a1"),
         (NeedsYou, "surface=requests&text=rainbow"),
     ] {
@@ -157,7 +163,7 @@ async fn timings(m: &MeasuredFixture) {
         }
         times.sort();
         eprintln!(
-            "{kind:?} p95 {:?}, {} total wire statements including transaction and authentication",
+            "{kind:?} {q} p95 {:?}, {} total wire statements including transaction and authentication",
             times[18],
             m.proxy.counts.statements()
         );
@@ -307,5 +313,83 @@ async fn check_native_counts(f: &Fixture, expected: i32) {
         .await
         .unwrap();
         assert_eq!(page.pointer(path).unwrap(), expected);
+    }
+}
+
+async fn byte_cuts(m: &MeasuredFixture) {
+    let detail = read(m, Request, "more=1").await;
+    let item = &detail["item"];
+    assert_eq!(item["answer_total"], "62");
+    let answers = item["answers"].as_array().unwrap();
+    check_cut(answers, &item["forms"], 1 << 20);
+    check_sequence(answers, &item["forms"], 0);
+    assert_eq!(answers[0]["recipient_total"], "5000");
+    let mut query = "limit=50".to_owned();
+    let mut seen = 0;
+    loop {
+        let page = read(m, RequestAnswers, &query).await;
+        let rows = page["rows"].as_array().unwrap();
+        if page["has_more"] == true {
+            check_cut(rows, &page["forms"], 2 << 20);
+        }
+        check_sequence(rows, &page["forms"], seen);
+        seen += rows.len();
+        if page["has_more"] != true {
+            break;
+        }
+        query = format!("limit=50&cursor={}", page["next_cursor"].as_str().unwrap());
+    }
+    assert_eq!(seen, 62);
+    for kind in ["earlier_request", "submitted", "earlier_review"] {
+        let files = read(m, RequestFiles, &format!("kind={kind}")).await;
+        let date = files["rows"][0]["recorded_at"].as_str().unwrap();
+        assert!(date.contains('T') && date.contains(':'), "{kind}: {date}");
+        if kind == "earlier_request" {
+            assert!(date.starts_with("2023-11-14T22:18:20"), "{date}");
+        }
+    }
+}
+
+fn check_cut(answers: &[Value], forms: &Value, budget: usize) {
+    let bytes = json!({"answers":answers,"forms":forms}).to_string().len();
+    eprintln!(
+        "history budget {budget}, {} rows, {bytes} bytes",
+        answers.len()
+    );
+    assert!((budget - 110_000..=budget).contains(&bytes));
+    assert!(!answers.is_empty() && answers.len() < 50);
+}
+
+fn check_sequence(rows: &[Value], forms: &Value, start: usize) {
+    for (index, row) in rows.iter().enumerate() {
+        let n = index + start;
+        assert_eq!(row["id"], format!("a{}", n + 1));
+        if n < 50 {
+            check_revision(row, forms, 2 + n % 40);
+        }
+    }
+}
+
+fn check_revision(row: &Value, forms: &Value, revision: usize) {
+    assert_eq!(row["form"], "kept");
+    assert_eq!(row["complete"], false);
+    assert_eq!(row["form_revision"], revision.to_string());
+    let form = forms
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["revision"] == row["form_revision"])
+        .unwrap();
+    let question = &form["fields"][0];
+    assert_eq!(question["label"], format!("Form {revision}"));
+    let options = question["options"].as_array().unwrap();
+    let choices = row["values"][0]["choice_ids"].as_array().unwrap();
+    assert_eq!(choices.len(), 100);
+    assert_eq!(options.len(), 100);
+    for (i, option) in options.iter().enumerate() {
+        assert_eq!(option["id"], choices[i]);
+        let label = option["label"].as_str().unwrap();
+        assert_eq!(label.len(), 1000);
+        assert!(label.starts_with(&format!("{revision}-{i}-")));
     }
 }

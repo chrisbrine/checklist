@@ -14,14 +14,17 @@
         jsonb_path_query_array(a.payload,'$.answers[*].text') ||
         jsonb_path_query_array(a.payload,'$.answers[*].custom_text') ||
         jsonb_path_query_array(a.payload,'$.files[*].explanation'))),
-       (SELECT string_agg(opt->>'label',' ') FROM jsonb_array_elements(a.payload->'answers') ans
+       (SELECT string_agg(opt->>'label',' ') FROM jsonb_array_elements(
+         CASE WHEN jsonb_typeof(a.payload->'answers')='array' THEN a.payload->'answers' ELSE '[]' END) ans
         JOIN jsonb_array_elements(CASE WHEN a.form_revision=v.form_revision THEN
-             CASE WHEN a.payload->>'form_identity'=v.details->>'form_identity' THEN v.form->'questions' END
-           ELSE (SELECT h->'questions' FROM jsonb_array_elements(v.details->'form_history') h
+             CASE WHEN a.payload->>'form_identity'=v.details->>'form_identity' AND jsonb_typeof(v.form->'questions')='array' THEN v.form->'questions' END
+           ELSE (SELECT h->'questions' FROM jsonb_array_elements(
+               CASE WHEN jsonb_typeof(v.details->'form_history')='array' THEN v.details->'form_history' ELSE '[]' END) h
              WHERE h->>'form_revision'=a.form_revision::text
-               AND h->>'form_identity'=a.payload->>'form_identity' LIMIT 1) END) q
+               AND h->>'form_identity'=a.payload->>'form_identity' AND jsonb_typeof(h->'questions')='array' LIMIT 1) END) q
           ON q->>'id'=ans->>'question_id'
-        CROSS JOIN LATERAL jsonb_array_elements(q->'options') opt
+        CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(q->'options')='array' THEN q->'options' ELSE '[]' END) opt
         WHERE ans->'option_ids' ? (opt->>'id'))),' ')
      FROM checklist.request_responses a WHERE (a.project_id,a.request_id)=(v.project_id,v.id)
           AND a.origin IN ('owner_verified','legacy_human')),

@@ -5,19 +5,46 @@ const DETAIL:&str=concat!("SELECT jsonb_build_object('summary',",
     ",'form',r.form,'state',r.state,'snoozed',r.owner_snoozed,'title',CASE WHEN scope.tickets THEN t.title END,
     'protected',(SELECT ",include_str!("../../checklist-store-core/src/protected_request.sql"),
     " FROM checklist.human_requests WHERE project_id=$1 AND id=$2),
+    'evidence',m.details->'evidence','manifest_digest',encode(m.digest,'hex'),
     'target',CASE WHEN r.target_digest IS NOT NULL AND
       (r.target_attachment_id IS NOT NULL OR r.target_manifest_id IS NOT NULL)
       AND (r.target_attachment_id IS NULL OR EXISTS (WITH target AS
       (SELECT r.project_id,r.task_id,r.target_attachment_id,r.target_digest) ",
     include_str!("../../checklist-store-owner/src/attachment.sql"),
-    ")) AND (r.target_manifest_id IS NULL OR EXISTS(SELECT FROM checklist.manifests m WHERE
-       (m.project_id,m.task_id,m.id,m.digest)=(r.project_id,r.task_id,r.target_manifest_id,r.target_digest)))
-       THEN jsonb_build_object('manifest_id',r.target_manifest_id,'attachment_id',r.target_attachment_id,
+    ")) THEN jsonb_build_object('manifest_id',r.target_manifest_id,'attachment_id',r.target_attachment_id,
              'sha256',encode(r.target_digest,'hex')) END) ",
     include_str!("joins.sql"),
+    " LEFT JOIN checklist.manifests m ON (m.project_id,m.task_id,m.id)=(r.project_id,r.task_id,r.target_manifest_id)
+        AND t.current_manifest_id=m.id AND (r.target_attachment_id IS NULL OR v.id IS NOT NULL)
+        AND m.acceptance_revision::text=coalesce(t.details->>'acceptance_revision','1') ",
     " CROSS JOIN (SELECT $3::bool AS owner,$4::bool AS tickets,$5::bool AS agents,$6::bool AS more) scope
      WHERE r.project_id=$1 AND r.id=$2 AND (scope.more OR r.state NOT IN ('canceled','cancelled')) AND ",
     include_str!("../../checklist-store-core/src/readable_request.sql"));
+
+// The writer binds an approval to the attachment digest. The manifest has
+// its own canonical digest and must still name this exact attachment.
+fn verified_target(row: &Value) -> &Value {
+    let target = &row["target"];
+    if target["manifest_id"].is_null() {
+        return target;
+    }
+    let evidence = &row["evidence"];
+    let matches = if target["attachment_id"].is_null() {
+        target["sha256"] == row["manifest_digest"]
+    } else {
+        let refs = evidence["artifact_refs"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        refs.iter()
+            .any(|r| r["artifact_id"] == target["attachment_id"] && r["sha256"] == target["sha256"])
+    };
+    if matches && Digest::canonical(evidence).is_ok_and(|d| row["manifest_digest"] == d.to_string())
+    {
+        target
+    } else {
+        &Value::Null
+    }
+}
 
 impl Request<'_> {
     pub async fn detail(&self, db: &mut PgConnection, more: bool) -> Result<Value, Error> {
@@ -31,12 +58,13 @@ impl Request<'_> {
             .fetch_optional(&mut *db)
             .await?
             .ok_or(Error::NotFound)?;
-        if !more && row["protected"] == true && row["target"].is_null() {
+        let target = verified_target(&row);
+        if !more && row["protected"] == true && target.is_null() {
             return Err(Error::NotFound);
         }
         let form = &row["form"];
         let mut item = json!({"summary":row["summary"],"description":form["explanation"].as_str().unwrap_or_default(),
-            "fields":forms::fields(form,more),"target":row["target"]});
+            "fields":forms::fields(form,more),"target":target});
         if more {
             self.extend(db, &row, &mut item).await?;
         } else {
@@ -57,12 +85,7 @@ impl Request<'_> {
         item["command"] = forms::command(&row["form"]);
         item["task_title"] = row["title"].clone();
         item["protected"] = row["protected"].clone();
-        item["actions"] = if !self.owner
-            && (row["protected"] == true
-                || row["form"]["file_requests"]
-                    .as_array()
-                    .is_some_and(|v| !v.is_empty()))
-        {
+        item["actions"] = if !self.owner && row["protected"] == true {
             json!([])
         } else {
             checklist_store_owner::request_detail::actions(

@@ -4,6 +4,7 @@ use super::{
 };
 use crate::backend::Locator;
 use crate::cleanup::{exclusive_effect, lock, primary, schedule};
+use checklist_store_events::{EventDraft, PublishError, publish_transaction};
 use sqlx::{Connection, PgConnection, types::Json};
 use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
@@ -102,15 +103,14 @@ impl Cleanup {
             .admit_verified(&mut tx, work, entry, &copy, &backup_bytes)
             .await?;
         // Admission hides the original immediately, before the physical sweep.
-        if step == Step::Admitted && entry.item.scope().1.is_some() {
-            let change = checklist_store_events::EventDraft::object_removal(
-                entry.item.scope().0, entry.item.id(),
-            );
-            checklist_store_events::finish_transaction(tx, vec![change], false)
-                .await.map_err(|_| Error::Unproved)?;
-        } else {
-            tx.commit().await?;
-        }
+        let events = (step == Step::Admitted && entry.item.scope().1.is_some())
+            .then(|| EventDraft::object_removal(entry.item.scope().0, entry.item.id()));
+        publish_transaction(tx, events.into_iter().collect(), false)
+            .await
+            .map_err(|e| match e {
+                PublishError::Database(db) => Error::Database(db),
+                PublishError::Rejected(_) => Error::Changed,
+            })?;
         Ok(step)
     }
 

@@ -25,7 +25,7 @@ for (const reason of ["replaced", "unlinked", "missing", "changed manifest", "re
   });
 }
 test("true protected target", async t => {
-  const target = {manifest_id: null, attachment_id: "image", sha256: digest};
+  const target = {manifest_id: "manifest", attachment_id: "image", sha256: digest};
   await requestPane(t, () => jsonReply(requestBody({target})));
   assert.match(ui.detailBody.textContent, /require the Mac app/);
   for (const name of ["answer-f", "snooze", "cancel"]) assert.ok(!shown(`${requestKey}:${name}`));

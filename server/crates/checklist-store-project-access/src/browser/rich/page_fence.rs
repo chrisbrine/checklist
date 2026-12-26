@@ -38,7 +38,8 @@ fn policy<'a>(scope: &'a Scope<'_>) -> Result<FencePolicy<'a>, Error> {
     if scope.kind == RequestFiles && !has_detail(scope) {
         return Err(Error::CapabilityForbidden);
     }
-    let search = scope.kind == NeedsYou && scope.query.get("text").is_some_and(|v| !v.is_empty());
+    let requests = scope.kind == NeedsYou && !scope.query.has("owner_inbox_kind");
+    let search = requests && scope.query.get("text").is_some_and(|v| !v.is_empty());
     let names = search || matches!(scope.kind, RequestAnswers | RequestRecipients);
     let agents = granted(scope, BrowserCapability::AgentsRead, names);
     let notes = granted(scope, BrowserCapability::TicketDetailRead, search || page);
@@ -49,7 +50,7 @@ fn policy<'a>(scope: &'a Scope<'_>) -> Result<FencePolicy<'a>, Error> {
     if search && !notes.is_empty() {
         events.extend(["message", "conversation"]);
     }
-    if scope.kind == NeedsYou && !scope.query.has("owner_inbox_kind") {
+    if requests {
         events.retain(|k| !matches!(*k, "object" | "attachment"));
     }
     Ok(FencePolicy {

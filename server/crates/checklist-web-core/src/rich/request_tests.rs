@@ -96,3 +96,56 @@ fn legacy_wire_bytes_do_not_grow() {
         serde_json::to_vec(&detail).unwrap()
     );
 }
+
+#[test]
+fn delivery_states_in_detail_and_both_pages() {
+    let fixture = fixture();
+    let cases = &fixture["examples"];
+    let mut detail = fixture["cases"][0]["detail"].clone();
+    let mut answers = cases["answers"].clone();
+    let mut recipients = cases["recipients"].clone();
+    let scope = r#"{"project_id":"p","parent_id":"r"}"#;
+    let selected = r#"{"project_id":"p","parent_id":"r","answer_id":"a"}"#;
+    detail["forms"] = answers["forms"].clone();
+    detail["answer_total"] = json!("1");
+    for state in [
+        "queued",
+        "acknowledged",
+        "addressed",
+        "delivered",
+        "failed",
+        "unknown",
+        "saved_for_pickup",
+        "fenced",
+        "quarantined",
+        "bogus",
+    ] {
+        recipients["rows"][0]["state"] = json!(state);
+        answers["rows"][0]["recipients"] = recipients["rows"].clone();
+        detail["answers"] = answers["rows"].clone();
+        let request = json!({"data":{"schema_version":1,"item":detail}});
+        let replies = [
+            decode_request_detail(&request.to_string(), scope),
+            decode_request_answers(&json!({"data":answers}).to_string(), scope),
+            decode_request_recipients(&json!({"data":recipients}).to_string(), selected),
+        ];
+        assert_eq!(replies.map(|r| r.is_ok()), [state != "bogus"; 3], "{state}");
+    }
+}
+
+#[test]
+fn file_needed_for_complete_answer_only() {
+    let f = fixture();
+    let part = f["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "part")
+        .unwrap();
+    let state = request_state(&part["detail"].to_string(), &part["draft"].to_string()).unwrap();
+    let actions = &serde_json::from_str::<Value>(&state).unwrap()["actions"];
+    assert_eq!(actions["answer"], "file");
+    for allowed in ["snooze", "cancel", "partial"] {
+        assert_eq!(actions.get(allowed), Some(&Value::Null));
+    }
+}

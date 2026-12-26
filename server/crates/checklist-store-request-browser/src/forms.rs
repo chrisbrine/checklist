@@ -40,7 +40,7 @@ pub(super) fn command(form: &Value) -> Value {
     let Some(text) = c["text"].as_str() else {
         return Value::Null;
     };
-    json!({"text":text,"expected":c["expected_result"].as_str(),"reason":c["label"].as_str(),
+    json!({"text":text,"expected":c["expected_result"].as_str(),"reason":c["reason"].as_str(),
         "has_folder":c["working_directory"].as_str().is_some_and(|v|!v.is_empty())})
 }
 

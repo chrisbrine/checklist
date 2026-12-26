@@ -11,7 +11,10 @@ const TOTALS: &str = concat!(
 );
 const CANDIDATES:&str=concat!(include_str!("candidates.sql"),
     ", page AS MATERIALIZED (SELECT * FROM records ORDER BY created_at DESC,id DESC,ordinal LIMIT $4 OFFSET $5)
-    SELECT request.task_id::text,CASE WHEN kind='earlier_request' THEN value ELSE
+    SELECT request.task_id::text,CASE WHEN kind='earlier_request' THEN
+      CASE WHEN value->>'replaced_at' ~ '^[0-9]{1,11}$'
+        THEN jsonb_set(value,'{replaced_at}',to_jsonb(to_timestamp((value->>'replaced_at')::bigint)))
+        ELSE value END ELSE
       jsonb_build_object('evidence',jsonb_build_object('artifact_refs',jsonb_build_array(value)),
         'created_at',created_at,'inspection_snapshots',(SELECT jsonb_agg(snap)
          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(snapshots)='array' THEN snapshots ELSE '[]' END) snap
@@ -26,15 +29,11 @@ fn display(v: &Value) -> Value {
             && v.bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     });
-    let recorded = v["recorded_at"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| number("recorded_at"));
     json!({"attachment_id":v.get("attachment_id").unwrap_or(&v["recorded_attachment_id"]),
         "task_id":v["task_id"],"name":v["name"],"version":number("object_version"),
         "sha256":digest,"size":number("size"),"media_type":v["media_type"],
         "kept":v["availability"]!="not_retained","form_revision":number("form_revision"),
-        "recorded_at":recorded})
+        "recorded_at":v["recorded_at"].as_str()})
 }
 
 impl Request<'_> {

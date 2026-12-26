@@ -46,9 +46,12 @@ impl Request<'_> {
             let entry = names
                 .entry(id)
                 .or_insert_with(|| (vec![], total.unwrap_or_else(|| "0".into())));
+            let state = state
+                .filter(|s| AnswerRecipient::known_state(s))
+                .unwrap_or_else(|| "unknown".into());
             entry
                 .0
-                .extend(place.map(|place| json!({"place":place,"name":name,"state":state})));
+                .extend(place.map(|place| json!(AnswerRecipient { place, name, state })));
         }
         Ok(names)
     }

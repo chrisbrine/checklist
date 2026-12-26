@@ -91,6 +91,23 @@ record!(FileTotals {
 record!(AnswerForm { revision: String, fields: Vec<RequestField> });
 record!(AnswerRecipient { place: String, name: Option<String>, state: String });
 
+impl AnswerRecipient {
+    pub fn known_state(state: &str) -> bool {
+        matches!(
+            state,
+            "queued"
+                | "acknowledged"
+                | "addressed"
+                | "delivered"
+                | "failed"
+                | "unknown"
+                | "saved_for_pickup"
+                | "fenced"
+                | "quarantined"
+        )
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct AnswerPage {
     #[serde(flatten)]
