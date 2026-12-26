@@ -55,8 +55,11 @@ async function startPage() {
   window.isReady = true;
 }
 
-/** The state of a server that answers at once. `refuse(path)` gives a status, and while `held` is a list each read waits in it as a function that answers. */
-export const calm = () => ({computers: [], sessions: [], received: [], texts: {}, events: [], reads: [], version: 1, held: null, refuse: () => null, snapshots: new Map(), names: 0});
+/**
+ * The state of a server that answers at once. `refuse(path)` gives a status, and while `held` is a list each read waits in it as a function that answers. Its `decide()` fixes
+ * the answer before it is sent. `countsEnded` counts ended sessions with the quiet ones, as the server without the work view does.
+ */
+export const calm = () => ({computers: [], sessions: [], received: [], texts: {}, events: [], reads: [], version: 1, held: null, refuse: () => null, countsEnded: false, snapshots: new Map(), names: 0});
 
 function pageOf(rows, url, state, size = pageRows) {
   const [version, start = "0"] = (url.searchParams.get("cursor") ?? "").split("-"), from = Number(start), more = from + size < rows.length;
@@ -82,7 +85,8 @@ function answer(url, state) {
   const {pathname, searchParams: asked} = url, isQuiet = asked.get("include_quiet") === "true", isWork = asked.get("view") === "work";
   if (pathname === "/v1/workspace/activity") return activityOf(url, state);
   if (pathname === "/v1/agents/roster") {
-    const rows = state.computers.filter(row => isIn(url, row)).map(row => ({...row, sessions: seen(row.sessions, isQuiet), session_count: String(Number(row.session_count) - row.sessions.length + seen(row.sessions, isQuiet).length)}));
+    const endedOf = ({id, project_id: project}) => (state.countsEnded && isQuiet && !isWork ? state.sessions.filter(row => row.machine_id === id && row.project_id === project && row.lifecycle !== "current").length : 0);
+    const rows = state.computers.filter(row => isIn(url, row)).map(row => ({...row, sessions: seen(row.sessions, isQuiet), session_count: String(Number(row.session_count) - row.sessions.length + seen(row.sessions, isQuiet).length + endedOf(row))}));
     return pageOf(rows.filter(row => Number(row.session_count)).map(({sessions, name_source, ...row}) => (isWork ? {...row, sessions, name_source} : row)), url, state, state.pageRows);
   }
   if (pathname === "/v1/agents") return pageOf(state.sessions.filter(row => isIn(url, row) && (row.machine_id ?? "unknown") === asked.get("machine_id") && (asked.get("include_ended") || row.lifecycle === "current")), url, state);
@@ -90,8 +94,9 @@ function answer(url, state) {
   return pageOf(state.received.filter(row => isIn(url, row) && row.session_id === session), url, state);
 }
 
-function reply(request, response, state) {
-  const url = new URL(request.url, "http://bench"), send = (status, body, type = "application/json") => response.writeHead(status, {"content-type": type, "cache-control": "no-store"}).end(body);
+/** What the server says now, as a function that sends it. */
+function decided(request, response, state) {
+  const url = new URL(request.url, "http://bench"), send = (status, body, type = "application/json") => () => response.writeHead(status, {"content-type": type, "cache-control": "no-store"}).end(body);
   const status = state.refuse(request.url), message = url.searchParams.get("message_id");
   if (status === 403) return send(403, '{"error":{"code":"CAPABILITY_FORBIDDEN"}}');
   if (status) return send(status, '{"error":{"code":"NOT_FOUND"}}');
@@ -111,7 +116,10 @@ function serve(state) {
     if (files.has(url)) return start(files.get(url), readFileSync(app + url.slice(1)));
     if (!url.startsWith("/v1/")) return response.writeHead(404).end();
     state.reads.push(url);
-    return state.held ? state.held.push(Object.assign(() => reply(request, response, state), {url})) : reply(request, response, state);
+    if (!state.held) return decided(request, response, state)();
+    let sent = null;
+    const decide = () => { sent ??= decided(request, response, state); };
+    return state.held.push(Object.assign(() => { decide(); sent(); }, {url, decide}));
   });
   return new Promise(done => { server.listen(0, "127.0.0.1", () => done(server)); });
 }
@@ -179,6 +187,9 @@ export class Bench {
 
   /** Waits until so many reads are held. */
   async holds(count) { while (this.state.held.length < count) await new Promise(done => setTimeout(done, 5)); }
+
+  /** The server decides the held reads whose path has `part` now, and sends them later. */
+  decide(part) { for (const read of this.state.held) if (read.url.includes(part)) read.decide(); }
 
   /** Answers the held reads whose path has `part`, and those that come later no more wait after `isLast`. */
   release(part = "", isLast = false) {

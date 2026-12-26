@@ -49,11 +49,14 @@ class Visit {
   async read(given, order = Object.keys(given), how = "read") {
     for (const name of Object.keys(given)) void this.#find(name)[how]().catch(() => {});
     await tick();
-    for (const name of order) {
-      this.#answers.get(name)(given[name] instanceof Error ? given[name] : structuredClone(given[name])); // Each reply has rows of its own.
-      await tick();
-      this.evidence.hear(this.roster, this.parts, this.isQuiet);
-    }
+    for (const name of order) await this.answer(name, given[name]);
+  }
+
+  /** The answer of a read that is under way. */
+  async answer(name, given) {
+    this.#answers.get(name)(given instanceof Error ? given : structuredClone(given)); // Each reply has rows of its own.
+    await tick();
+    this.evidence.hear(this.roster, this.parts, this.isQuiet);
   }
 
   more(given) { return this.read(given, undefined, "more"); }
@@ -62,6 +65,9 @@ class Visit {
     this.evidence.letGo(this.#key(name), this.#find(name));
     this.parts.delete(this.#key(name));
   }
+
+  /** The lists that the page would read once more now. */
+  get again() { return this.evidence.unsettled(this.parts, this.isQuiet).map(key => key.replace(/^machine:\["p1","(\w+)"\]/, "$1")); }
 
   /** The computer of session one: with "?" when it may not be changed, and with "gone" when no list has the session there any more. */
   get one() {
@@ -73,7 +79,11 @@ class Visit {
 /** Mill with one and stay, Ridge with other. `isWork` says that the names stand in the list of all computers. */
 async function begun(isWork, isQuiet) {
   const visit = new Visit(isQuiet);
-  await visit.read(isWork ? {roster: [names("mill", "one", "stay"), names("ridge", "other")]} : {roster: [number("mill", 2), number("ridge", 1)], mill: on("mill", "one", "stay")});
+  if (isWork) await visit.read({roster: [names("mill", "one", "stay"), names("ridge", "other")]});
+  else for (const parts of [["mill"], ["roster", "mill"], ["mill"]]) {
+    if (!visit.roster.isRead) await visit.read({roster: [number("mill", 2), number("ridge", 1)]});
+    await visit.read(Object.fromEntries(parts.map(name => [name, name === "mill" ? on("mill", "one", "stay") : [number("mill", 2), number("ridge", 1)]])));
+  }
   assert.equal(visit.one, "mill");
   return visit;
 }
@@ -100,6 +110,8 @@ for (const isWork of [false, true]) {
     const visit = await begun(isWork);
     await visit.read({"mill:ended": later});
     await visit.read({...all, "mill:ended": later});
+    if (!isWork) await visit.read({mill: all.mill});
+    assert.equal(visit.one, "mill?", "it still fails");
     visit.fold("mill:ended");
     assert.equal(visit.one, "mill?");
     await visit.read(all);
@@ -137,6 +149,12 @@ test("a further page leaves the rows above it as old as they are", async () => {
   assert.equal(moved.one, "ridge?", "the first page of Mill is older than Ridge");
   await moved.more({roster: [names("harbor", "far")]});
   assert.equal(moved.one, "ridge?", "and so is the row of Mill");
+  const left = new Visit();
+  await left.read({mill: {rows: on("mill", "one", "stay"), next: "c"}});
+  await left.read({ridge: on("ridge", "one", "other")});
+  await left.more({mill: on("mill", "new")});
+  await left.read({mill: on("mill", "stay", "new")});
+  assert.equal(left.one, "ridge", "the old rows of Mill said nothing new with the further page");
   const came = new Visit();
   await came.read({roster: {rows: [names("mill", "stay")], next: "c"}});
   await came.read({mill: on("mill", "one", "stay")});
@@ -168,10 +186,10 @@ test("two answers of one moment that disagree prove nothing, whichever comes fir
 test("a list speaks only of those that it would have", async () => {
   const part = await begun(true);
   await part.read({mill: on("mill", "one", "stay")});
-  const nine = {roster: [{...names("mill", "stay"), session_count: "9"}, names("ridge", "other")], mill: on("mill", "one", "stay")};
+  const cut = {roster: [{...names("mill", "stay"), session_count: "2"}, names("ridge", "other")], mill: on("mill", "one", "stay")};
   for (let turn = 0; turn < 2; turn += 1) {
-    await part.read(nine);
-    assert.equal(part.one, "mill", "nine sessions, and the row names one of them");
+    await part.read(cut);
+    assert.equal(part.one, "mill", "two sessions, and the row names one of them");
   }
   await part.read({"mill:ended": {rows: on("mill", "stay"), next: "c"}});
   assert.equal(part.one, "mill", "the list goes on");
@@ -196,7 +214,7 @@ test("a computer that is not in the whole list any more has nobody", async () =>
 });
 
 test("without names a new number is a doubt until the list of that computer comes", async () => {
-  const visit = await begun(false), given = {roster: [number("mill", 3), number("ridge", 1)], mill: on("mill", "one", "stay", "new")};
+  const visit = await begun(false), given = {roster: [number("mill", 3), number("ridge", 1)], mill: [...on("mill", "one", "stay"), agent("new", "mill", {activity: "quiet"})]};
   await visit.read(given, ["roster"]);
   assert.equal(visit.one, "mill?");
   await visit.read({mill: given.mill});
@@ -206,6 +224,123 @@ test("without names a new number is a doubt until the list of that computer come
   visit.isQuiet = false;
   await visit.read({roster: [number("mill", 2), number("ridge", 1)]});
   assert.equal(visit.one, "mill", "without the quiet ones the number is another one, and not a new one");
+});
+
+/** The two rows of the older view, with this many sessions on Mill. */
+const counted = count => [number("mill", count), number("ridge", 1)];
+
+test("a number that does not fit the list is a doubt, whichever of them came last, until the list is read again", async () => {
+  for (const order of [["mill", "roster"], ["roster", "mill"]]) {
+    const visit = await begun(false);
+    await visit.read({roster: counted(1), mill: on("mill", "one", "stay")}, order);
+    assert.deepEqual([visit.one, visit.again], ["mill?", ["mill"]], order.join());
+    await visit.read({roster: counted(1)});
+    assert.equal(visit.one, "mill?", "the same number again settles nothing");
+    await visit.read({roster: counted(2)});
+    assert.equal(visit.one, "mill?", "and neither does one that fits the old list by chance");
+    await visit.read({mill: on("mill", "one", "stay")});
+    assert.deepEqual([visit.one, visit.again], ["mill", []]);
+  }
+});
+
+test("a list is read again only when all answers are there and none failed", async () => {
+  const visit = await begun(false), stale = {roster: counted(1), mill: on("mill", "one", "stay"), "mill:ended": on("mill", "one", "stay")};
+  await visit.read(stale, ["roster"]);
+  assert.deepEqual([visit.one, visit.again], ["mill?", []], "the lists are under way");
+  await visit.read({"mill:ended": stale["mill:ended"], mill: later});
+  assert.deepEqual([visit.one, visit.again], ["mill?", []], "a list that failed has its own Retry");
+  const opened = await begun(false);
+  await opened.read({"mill:ended": []}, []);
+  await opened.read({roster: counted(1), mill: stale.mill});
+  assert.deepEqual([opened.one, opened.again], ["mill?", []], "one of the lists is read for the first time");
+  const both = await begun(false);
+  await both.read(stale);
+  assert.deepEqual(both.again, ["mill", "mill:ended"]);
+  both.fold("mill:ended");
+  await both.read({roster: counted(2), mill: on("mill", "one", "stay")});
+  assert.equal(both.one, "mill", "a newer read of both");
+  const folded = await begun(false);
+  await folded.read({roster: counted(2), "mill:ended": on("mill", "one", "stay", "new"), mill: []}, ["roster", "mill:ended"]);
+  folded.fold("mill:ended");
+  await folded.answer("mill", on("mill", "one", "stay"));
+  assert.equal(folded.one, "mill?", "a list that did not fit is folded, and the other one is not newer than it");
+  await folded.read({mill: on("mill", "one", "stay")});
+  assert.equal(folded.one, "mill");
+});
+
+test("where the row has all names, its number says nothing more", async () => {
+  const visit = await begun(true);
+  await visit.read({"mill:ended": on("mill", "one", "stay", "new"), roster: [names("mill", "one", "stay"), names("ridge", "other")]});
+  assert.deepEqual([visit.one, visit.again], ["mill", []], "only the new one is in doubt");
+});
+
+test("what the number says without quiet ones is no measure for the one with them", async () => {
+  const visit = new Visit(false), mine = on("mill", "one", "stay");
+  await visit.read({roster: counted(2)});
+  await visit.read({mill: mine});
+  await visit.read({roster: counted(2), mill: mine});
+  assert.equal(visit.one, "mill");
+  visit.isQuiet = true;
+  await visit.read({mill: mine, roster: counted(2)});
+  assert.deepEqual([visit.one, visit.again], ["mill?", ["mill"]], "one can have left, with an ended one in the number");
+});
+
+test("with quiet ones the server of today counts ended ones too, and how many is learned from a list that is newer than the number", async () => {
+  const visit = new Visit(), mine = on("mill", "one", "stay");
+  await visit.read({roster: counted(5)});
+  await visit.read({mill: mine});
+  assert.equal(visit.one, "mill");
+  await visit.read({roster: counted(5), mill: mine});
+  assert.deepEqual([visit.one, visit.again], ["mill?", ["mill"]], "three more, and nobody knows yet who they are");
+  await visit.read({mill: mine});
+  for (const order of [["roster", "mill"], ["mill", "roster"]]) {
+    await visit.read({roster: counted(5), mill: mine}, order);
+    assert.deepEqual([visit.one, visit.again], ["mill", []], "three ended ones");
+  }
+  await visit.read({roster: counted(4), mill: mine});
+  assert.equal(visit.one, "mill?", "one of them left, or one of the two");
+  const strict = new Visit(false);
+  await strict.read({roster: counted(5)});
+  for (const given of [{mill: mine}, {roster: counted(5), mill: mine}, {mill: mine}]) await strict.read(given);
+  await strict.read({roster: counted(5), mill: mine});
+  assert.equal(strict.one, "mill?", "without quiet ones there are no ended ones in the number");
+});
+
+test("a list that goes on fits as long as the number stays the same", async () => {
+  const visit = new Visit(), start = {rows: on("mill", "one", "stay"), next: "c"};
+  await visit.read({roster: counted(60)});
+  await visit.read({mill: start});
+  await visit.read({roster: counted(60), mill: start});
+  assert.deepEqual([visit.one, visit.again], ["mill", []]);
+  await visit.read({roster: counted(59), mill: start});
+  assert.deepEqual([visit.one, visit.again], ["mill?", ["mill"]]);
+  await visit.read({mill: start});
+  assert.equal(visit.one, "mill");
+});
+
+test("a row without quiet ones does not take the place of a full one", async () => {
+  const visit = new Visit(), quiet = agent("one", "mill", {activity: "quiet"});
+  await visit.read({roster: [{...names("mill", "stay"), sessions: [quiet, ...on("mill", "stay")], session_count: "2"}], mill: [quiet, ...on("mill", "stay")]});
+  assert.equal(visit.one, "mill");
+  await visit.read({roster: [names("mill", "stay")]});
+  assert.equal(visit.one, "mill?");
+  visit.isQuiet = false;
+  await visit.read({roster: [names("mill", "stay")]});
+  assert.equal(visit.one, "mill?");
+  await visit.read({mill: [quiet, ...on("mill", "stay")]});
+  assert.equal(visit.one, "mill");
+});
+
+test("two reads of one moment that have it on two computers prove neither, also after one of them is read again", async () => {
+  for (const order of [["mill", "ridge"], ["ridge", "mill"]]) {
+    const visit = await begun(false), both = {mill: on("mill", "one", "stay"), ridge: on("ridge", "one", "other")};
+    await visit.read(both, order);
+    assert.equal(visit.one, "ridge?", order.join());
+    await visit.read({mill: on("mill", "stay")});
+    assert.equal(visit.one, "ridge?", "it was on both, so it can have left Ridge as well");
+    await visit.read({ridge: both.ridge});
+    assert.equal(visit.one, "ridge");
+  }
 });
 
 test("a session that moved is certain on its new computer, and never comes back from an older row", async () => {

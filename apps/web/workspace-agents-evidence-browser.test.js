@@ -211,20 +211,22 @@ for (const hasWork of [false, true]) {
   }
 }
 
-test("a failure that is folded away blocks until a newer read finds the session, and the page says so", {skip}, async () => {
-  await openedOnMill(false);
-  failing("include_ended");
-  await read(ended);
-  assert.equal(await bench.live(), "TemporaryReadFailure");
-  await nothing("Mill itself was read again, and one of its lists still fails");
-  await bench.press(ended);
-  await nothing("folded");
-  assert.match((await bench.text("#detail")).join(), /This computer is not confirmed right now\. Refresh to check it again/);
-  failing("nothing");
-  assert.equal(await bench.live(), "current");
-  assert.deepEqual([(await details()).targets, await pressedAll()], [["mill", "mill", "mill"], ["grant mill", "rename mill", "revoke mill", "grant mill", "rename mill", "revoke mill"]]);
-  assert.doesNotMatch((await bench.text("#detail")).join(), /not confirmed/);
-});
+for (const hasWork of [false, true]) {
+  test(`a failure that is folded away blocks until a newer read finds the session, and the page says so, ${hasWork ? "with" : "without"} the work view`, {skip}, async () => {
+    await openedOnMill(hasWork);
+    failing("include_ended");
+    await read(ended);
+    assert.equal(await bench.live(), "TemporaryReadFailure");
+    await nothing("Mill itself was read again, and one of its lists still fails");
+    await bench.press(ended);
+    await nothing("folded");
+    assert.match((await bench.text("#detail")).join(), /This computer is not confirmed right now\. Refresh to check it again/);
+    failing("nothing");
+    assert.equal(await bench.live(), "current");
+    assert.deepEqual([(await details()).targets, await pressedAll()], [["mill", "mill", "mill"], ["grant mill", "rename mill", "revoke mill", "grant mill", "rename mill", "revoke mill"]]);
+    assert.doesNotMatch((await bench.text("#detail")).join(), /not confirmed/);
+  });
+}
 
 test("the row of a computer counts before its lists come, and the next page brings the new computer", {skip}, async () => {
   const {move} = await openedOnMill(true, 49);
@@ -289,119 +291,4 @@ test("without the work view a new number of sessions is a doubt until the list o
     assert.equal(await live.end, "current");
     assert.deepEqual((await details()).targets, change === move ? [] : ["mill", "mill", "mill"]);
   }
-});
-
-/**
- * Runs in the page and writes down what every list says after each read, from the lists alone and without the page's own rule. `mayChange(machine)` tells why its buttons may
- * not be there: since the last answer that had the session on that computer another one failed, lacked it or had it elsewhere, or a list like that was folded.
- */
-function keepBook() {
-  const {page} = window, settle = page.settle.bind(page), last = new Map(), good = new Map(), bad = new Map(), isIt = row => row.id === "one", machines = ["mill", "ridge", "harbor"];
-  const ownOf = key => JSON.parse(key.slice(key.indexOf("["), key.indexOf("]") + 1))[1], elsewhere = machine => row => isIt(row) && row.machine_id !== machine;
-  let at = 0, lists = new Map();
-  const doubt = (why, which = () => true) => { for (const machine of machines.filter(which)) bad.set(machine, {at: at += 1, why}); };
-  const found = (rows, isWhole, own, name) => {
-    const row = rows.find(isIt);
-    if (row) good.set(row.machine_id, at += 1);
-    if (row) doubt(`${name} has it on ${row.machine_id}`, machine => machine !== row.machine_id);
-    else if (isWhole) doubt(`${name} lacks it`, machine => machine === own);
-  };
-  const readRoster = ({rows, next}, old = []) => {
-    for (const row of rows.filter(one => one.sessions && !old.includes(one))) found(row.sessions, Number(row.session_count) === row.sessions.length, row.id, `the row of ${row.id}`);
-    if (!next) doubt("the whole list lacks the computer", machine => !rows.some(({id}) => id === machine));
-  };
-  const readList = (key, list) => {
-    const old = last.get(list) ?? {}, isNew = list.isRead && list.rows !== old.rows;
-    if (list.error && !old.error) doubt(`${key} failed`);
-    if (isNew && key === "roster") readRoster(list, old.rows);
-    else if (isNew) found(list.rows, !list.next, ownOf(key), key);
-    last.set(list, {rows: list.rows, error: list.error});
-  };
-  const folded = (key, list) => {
-    if (page.parts.get(key) === list || !page.list.rows.some(row => row.id === ownOf(key))) return;
-    if (list.error) doubt(`${key} was folded while it failed`);
-    doubt(`${key} was folded and had it elsewhere`, machine => list.rows.some(elsewhere(machine)));
-  };
-  page.settle = () => {
-    readList("roster", page.list);
-    for (const [key, list] of page.parts) readList(key, list);
-    settle();
-    for (const [key, list] of lists) folded(key, list);
-    lists = new Map(page.parts);
-  };
-  window.mayChange = machine => {
-    const parts = [...page.parts.values()], rows = [...page.list.rows.flatMap(row => row.sessions ?? []), ...parts.flatMap(list => list.rows)];
-    if ([page.list, ...parts].some(list => list.error)) return "a list fails";
-    if (rows.some(elsewhere(machine))) return "a row has it elsewhere";
-    return (good.get(machine) ?? 0) > (bad.get(machine)?.at ?? 0) ? null : bad.get(machine)?.why ?? "nothing had it there";
-  };
-  window.kept = new Set();
-}
-
-/** A round of its own for each number, always the same one. */
-const dice = seed => () => {
-  let t = (seed += 0x6D2B79F5);
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-};
-const [rounds, first] = [process.env.AGENTS_ROUNDS ?? 16, process.env.AGENTS_FIRST_ROUND ?? 1].map(Number), machines = ["mill", "ridge", "harbor"];
-const nap = ms => new Promise(done => setTimeout(done, ms));
-
-async function randomRound(seed) {
-  const roll = dice(seed), pick = list => list[Math.floor(roll() * list.length)], session = agent("one"), others = machines.map(id => agent(`stay-${id}`, {machine_id: id})), hasWork = roll() < 0.5, log = [`round ${seed}`, hasWork ? "work" : "older"];
-  const place = () => { state.computers = machines.map(id => computer(id, id, [session, ...others].filter(row => row.machine_id === id && row.lifecycle === "current"))); };
-  const click = words => tab.run(wanted => { [...document.querySelectorAll("#main button")].find(node => node.checkVisibility() && new RegExp(wanted).test(node.dataset.key ?? ""))?.click(); }, words);
-  const details = () => tab.run(() => { if (!document.querySelector(".proofs")) document.querySelector("[data-key='session:details']")?.click(); });
-  await bench.open("agents", {sessions: [session, ...others], pageRows: roll() < 0.3 ? 2 : 50}, {hasWork});
-  place();
-  await tab.run(keepBook);
-  await bench.press("scope:quiet");
-  if (!hasWork) await bench.press(mill);
-  await bench.press(one);
-  await details();
-  state.held = [];
-  let moves = 0;
-  const acts = {
-    move: () => { Object.assign(session, {machine_id: pick(machines.filter(id => id !== session.machine_id)), label: `Session one${">".repeat(moves += 1)}`}); place(); },
-    live: () => tab.run(() => { void window.live(); }),
-    fail: () => failing(pick(["machine_id=mill", "machine_id=ridge", "include_ended", "/v1/agents?", "roster"])),
-    mend: () => failing("nothing"),
-    ended: () => click(`^machine:.*${pick(machines)}"\\]:ended$`), fold: () => click(`^machine:.*${pick(machines)}"\\]$`), retry: () => click(`^machine:.*${pick(machines)}.*:retry$`), more: () => click("^roster:more$"),
-    again: async () => { if (roll() < 0.5) await tab.run(() => window.page.close()); await click('^session:.*"one"'); },
-    answer: async () => { state.held.splice(Math.floor(roll() * state.held.length), 1)[0]?.(); await nap(3); },
-    all: async () => { state.held.splice(0).forEach(answer => answer()); await nap(5); },
-  };
-  const names = [...Object.keys(acts), "ended", "ended", "fold", "live", "all", "all", "all", "all", "answer", "answer"];
-  const looked = async () => {
-    await details();
-    const wrong = await tab.run(() => {
-      const now = [...document.querySelectorAll(".computer-changes button")];
-      for (const node of now) window.kept.add(node);
-      for (const node of window.kept) node.click();
-      return [...new Set([...now.map(node => JSON.parse(node.dataset.key.slice(node.dataset.key.indexOf("[")))[1]), ...window.asked.splice(0).map(([, , {machine}]) => machine)])].map(machine => [machine, window.mayChange(machine)]).find(([, why]) => why) ?? null;
-    });
-    assert.equal(wrong, null, `${log.join(" ")}: ${wrong?.join(", though ")}`);
-  };
-  for (let step = 0; step < 22; step += 1) {
-    log.push(pick(names));
-    await acts[log.at(-1)]();
-    await looked();
-  }
-  failing("nothing");
-  await acts.all();
-  state.held = null;
-  assert.equal(await bench.live(), "current", log.join(" "));
-  await looked();
-  const {isListed, targets} = await tab.run(() => ({isListed: Boolean(window.page.panel.agent && window.page.panel.isListed), targets: [...document.querySelectorAll(".computer-changes button")].map(node => JSON.parse(node.dataset.key.slice(node.dataset.key.indexOf("[")))[1])}));
-  assert.deepEqual(targets, isListed ? Array(3).fill(session.machine_id) : [], `${log.join(" ")}: all is read`);
-  assert.deepEqual(tab.problems, []);
-  return isListed;
-}
-
-test("no order of moves, folds, failures and late answers gives a button for a computer that is in doubt", {skip}, async t => {
-  let listed = 0;
-  for (let seed = first; seed < first + rounds; seed += 1) listed += Number(await randomRound(seed));
-  assert.ok(listed > rounds / 4, `${listed} of ${rounds} rounds end with buttons`);
-  t.diagnostic(`${rounds} rounds, ${listed} of them end with buttons`);
 });

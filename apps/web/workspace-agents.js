@@ -25,6 +25,8 @@ export class AgentsPage {
   notice = null;
   /** Projects that a read of this visit was refused for. An answer that comes late can still have their rows. */
   #refused = new Set();
+  /** Lists that are read once more, because the number of sessions did not fit them. */
+  #again = null;
   #stopClock = null;
   #listTop = 0;
 
@@ -118,8 +120,10 @@ export class AgentsPage {
     const {list, panel} = this, lists = this.#lists(), reads = lists.map(one => (one === panel.notes ? panel.read() : one.read()));
     this.draw();
     // Each answer shows as soon as it is there, so that no button stands beside what another answer changed already.
-    for (const read of reads) read.catch(() => {}).then(() => { if (this.list === list) this.settle(); });
-    const errors = (await Promise.allSettled(reads)).map(({reason}, at) => this.#failure(lists[at], reason)).filter(Boolean);
+    for (const read of reads) read.catch(() => {}).then(() => { if (this.list === list) this.#answered(); });
+    const failures = (await Promise.allSettled(reads)).map(({reason}, at) => this.#failure(lists[at], reason));
+    await this.#again;
+    const errors = [...failures, ...[...this.parts.values()].map(({error}) => (error && !isGone(error) ? error : null))].filter(Boolean);
     if (this.list !== list) throw errors[0] ?? new DOMException("Another list took its place", "AbortError");
     if (errors.length && (mode === "passive" || interrupted(errors[0]))) throw errors[0];
     return errors[0] ?? true;
@@ -213,12 +217,19 @@ export class AgentsPage {
 
   #hear() { this.#evidence.hear(this.list, this.parts, this.scope.isQuiet); }
 
-  /** After each read, of the whole page or of one list: the open session follows, and then everything is drawn. */
+  /** After each read, and when a list was folded: the open session follows, and then everything is drawn. */
   settle() {
     this.#hear();
     this.#dropIdle();
     this.#follow();
     this.draw();
+  }
+
+  /** An answer came. If all are there and the number of sessions still does not fit a list, that list is read once more. Folding alone never reads. */
+  #answered() {
+    this.settle();
+    const keys = this.#evidence.unsettled(this.parts, this.scope.isQuiet);
+    if (keys.length) this.#again = Promise.all([this.#again, ...keys.map(key => this.readPart(key))]);
   }
 
   /** The open session shows what the newest read that found it says. An older row in another list never brings it back to where it was before. */
@@ -278,7 +289,7 @@ export class AgentsPage {
     const settled = read.catch(() => {});
     this.draw();
     await settled;
-    this.settle();
+    this.#answered();
   }
 
   draw() {
