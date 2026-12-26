@@ -1,7 +1,7 @@
 /* The details pane of Media review: everything about one item, and about the round itself. */
 import {button, el, facts, note} from "./dom.js";
 import {stateMark, states} from "./glyphs.js";
-import {day, suggestionLine} from "./media-cards.js";
+import {candidateName, day, suggestionLine} from "./media-cards.js";
 import {arrangement} from "./media-pieces.js";
 import {mediaCards, originalItem} from "./media-view.js";
 
@@ -14,7 +14,7 @@ const adviceStates = {current: null, dismissed: "Dismissed", outdated: "For an e
 
 function decisionPart({decision}, shown) {
   if (!decision) return null;
-  const choice = decision.candidate ? shown.main.find(piece => piece.file?.candidate === decision.candidate)?.label ?? `Candidate ${decision.candidate}` : null;
+  const choice = candidateName(shown, decision.candidate);
   return section(decision.current ? "Decision" : "Earlier decision", stateMark(decision.disposition, ` · ${day(decision.decided_at)}`),
     choice ? note(choice) : null, decision.note ? el("p", {className: "take-note", text: decision.note}) : null,
     decision.current ? null : note("The take changed after this decision.", "hint"));

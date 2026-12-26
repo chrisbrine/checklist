@@ -14,12 +14,15 @@ export function day(time) {
   return (date.getFullYear() === new Date().getFullYear() ? dayFormat : yearFormat).format(date);
 }
 
-/** The name of a candidate, as its caption has it. */
-const candidateName = (shown, place) => shown.main.find(({file}) => file && !file.reference && file.candidate === place)?.label ?? `Candidate ${place}`;
+/** The name of a candidate, as its caption has it. The server also gives the place of an only candidate. There was no choice then, so it gets no name. */
+export function candidateName(shown, place) {
+  if (!place || shown.candidates < 2) return null;
+  return shown.main.find(({file}) => file && !file.reference && file.candidate === place)?.label ?? `Candidate ${place}`;
+}
 
 /** What an agent suggests, as text and as advice. It never reads like a decision. */
 export function suggestionLine(advice, shown, {isQuiet = false, author = true} = {}) {
-  const choice = advice.candidate ? candidateName(shown, advice.candidate) : choiceWord(advice.disposition);
+  const choice = candidateName(shown, advice.candidate) ?? choiceWord(advice.disposition);
   const from = advice.author ? advice.author : "the agent that prepared this round";
   return el("div", {className: "suggestion"}, glyph("advice"), el("p", {},
     el("b", {className: isQuiet ? "visually-hidden" : "", text: `Suggested: ${choice}. `}), el("span", {className: "take-note", text: advice.note}),
@@ -120,8 +123,8 @@ function links(row, shown, ctx) {
 
 function decided({disposition, decision}, shown) {
   if (!decision?.current) return "";
-  const choice = decision.candidate ? ` · ${candidateName(shown, decision.candidate)}` : "";
-  return disposition === decision.disposition ? `${choice} · ${day(decision.decided_at)}` : "";
+  const words = [candidateName(shown, decision.candidate), day(decision.decided_at)].filter(Boolean);
+  return disposition === decision.disposition ? words.map(word => ` · ${word}`).join("") : "";
 }
 
 /** One item of the round. The card of the current one is marked, and a press on any other makes it the current one. */

@@ -23,7 +23,7 @@ export function arrangement(core, row, layout) {
   const shown = JSON.parse(core.mediaDisplay(JSON.stringify({originals: files.map(forRules), review: row.review, title: row.title, metadata: factsOf(row), layout})));
   const file = index => (index === null ? null : files[index]);
   return {
-    label: shown.label ?? row.title, rate: shown.frame_rate, isStill: shown.is_still,
+    label: shown.label ?? row.title, candidates: row.review.candidates, rate: shown.frame_rate, isStill: shown.is_still,
     main: shown.main.map(piece => ({...piece, file: file(piece.index)})), others: shown.others.map(piece => ({...piece, file: file(piece.index)})),
     rest: [...shown.rest.map(file), ...row.originals.filter(one => !files.includes(one))],
   };

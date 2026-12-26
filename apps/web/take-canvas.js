@@ -8,6 +8,8 @@ import {TakeStage, patience} from "./take-stage.js";
 /** Longer files go straight to the video element, which asks only for the part ahead. */
 const maxClipBytes = 16 * 1024 * 1024;
 const keptBytes = 48 * 1024 * 1024;
+/** Cards out of view that keep their last picture, so that a part of one at the edge is not empty. The bytes of the others are still here, and they decode again in a moment. */
+const idleCanvases = 3;
 /** The owner has seen a take after one whole loop and at least this long. */
 const watchSeconds = 1;
 
@@ -74,6 +76,11 @@ function timing(core, {bytes}) {
   return {count: steps.length, ratio: clip.width / clip.height, rate: steps.every(step => Math.abs(step - mean) <= mean * 0.02) ? 1e6 / mean : null};
 }
 
+/** A canvas that is no longer shown gives its pixels back now. Safari's engine else keeps them until it collects garbage, some 2 MB each. */
+function empty({node}) {
+  if (node?.tagName === "CANVAS") node.width = node.height = 0;
+}
+
 export class CanvasStage extends TakeStage {
   #reel = null;
   #building = null;
@@ -82,6 +89,8 @@ export class CanvasStage extends TakeStage {
 
   /** The clips of the canvas. After a clip that the shared player cannot decode there are none, and video elements play instead. */
   get clips() { return this.isPlain ? [] : this.pieces.filter(piece => piece.isClip && piece.state !== "failed"); }
+
+  get keeps() { return this.clips.length ? idleCanvases : undefined; }
 
   makeNode(piece) {
     if (this.isPlain || !piece.isClip) return super.makeNode(piece);
@@ -228,6 +237,7 @@ export class CanvasStage extends TakeStage {
     this.#drop();
     this.#sizes?.disconnect();
     for (const stop of this.#loads.values()) stop.abort();
+    this.pieces.forEach(empty);
     super.end();
   }
 
@@ -236,6 +246,7 @@ export class CanvasStage extends TakeStage {
     for (const piece of pieces) {
       this.#loads.get(piece)?.abort();
       piece.bytes = null;
+      empty(piece);
     }
     super.unload(pieces);
   }

@@ -104,7 +104,7 @@ export class TakeDeck {
     } else if (this.#active?.stage === stage) stage.unload([this.#active.piece]);
     stage.resume();
     const idle = [...this.#stages.values()].filter(other => !other.visible && other.pieces.some(piece => piece.state === "ready"));
-    idle.slice(0, Math.max(idle.length - idleStages, 0)).forEach(other => other.unload());
+    idle.slice(0, Math.max(idle.length - (stage.keeps ?? idleStages), 0)).forEach(other => other.unload());
   }
 
   load(stage) {

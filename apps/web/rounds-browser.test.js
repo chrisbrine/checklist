@@ -151,6 +151,17 @@ test("several current suggestions stand there with their own choice, note and au
   assert.deepEqual([await tab.run(() => document.querySelectorAll(".suggestion img, .suggestion b b").length), await tab.run(() => document.title)], [0, "Checklist"]);
 });
 
+test("an item with one candidate names its choice without a candidate, on its card and in the details", {skip}, async () => {
+  const advice = [R.suggest("only", "accepted", "The loop is clean")], decision = {disposition: "accepted", note: "", candidate: null, decided_at: R.time(), current: true};
+  await page.openRounds([R.round("r", {items: [R.takeOf(1, [R.clipOf(bytes, "take.mp4", "n1")], {advice}), R.takeOf(2, [R.clipOf(bytes, "take.mp4", "n2")], {disposition: "accepted", decision})]})]);
+  await page.press(".card:first-child button", "Details");
+  await tab.until("the suggestion in the details", () => /Suggested: Accept\. The loop is clean/.test(document.querySelector("#detail").innerText));
+  await tab.run(() => document.querySelectorAll(".card")[1].querySelector("h2").scrollIntoView());
+  const words = (await page.texts(".card")).join(" ");
+  assert.match(words, /Accepted · 24 December/);
+  assert.doesNotMatch(words + (await page.texts("#detail"))[0], /Candidate \d/);
+});
+
 test("past approved examples come from anywhere in the window of 64, and an empty place never ends the search", {skip}, async () => {
   const sample = at => R.example(`e${at}`, [picture(`x${at}`)], {title: `Example ${at}`}), only = places => Array.from({length: 64}, (_, at) => (places.includes(at + 1) ? sample(at + 1) : null));
   const open = async (places, more = {}) => {

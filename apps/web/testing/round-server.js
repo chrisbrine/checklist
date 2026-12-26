@@ -57,15 +57,19 @@ function layoutRate({type, items}, one) {
   return items && rate >= 1 && rate <= 240 ? rate : null;
 }
 
+/** Like the server: an accepted choice always names the place of its candidate, also of an only one. */
+const placed = (one, choice) => (choice?.disposition === "accepted" && one.candidates === 1 ? {...choice, candidate: 1} : choice);
+const adviceOf = one => one.advice.map(advice => ({...advice, suggestion: placed(one, advice.suggestion)}));
+
 function row(one, owner, view) {
-  const current = one.advice.filter(({state}) => state === "current"), wanted = new Set([...(view?.columns ?? []), "character", "animation_label", "direction", "take"]);
+  const current = adviceOf(one).filter(({state}) => state === "current"), wanted = new Set([...(view?.columns ?? []), "character", "animation_label", "direction", "take"]);
   const path = (view?.group_by ?? []).map((id, depth, all) => ({field_id: id, value: one.facts[id] ?? null,
     item_count: String(owner.items.filter(other => all.slice(0, depth + 1).every(key => other.facts[key] === one.facts[key])).length)}));
   return {id: one.id, project_id: project, round_id: owner.id, revision: String(one.revision ?? 1), target_id: one.target ?? `target-${one.id}`, title: one.title, order: String(owner.items.indexOf(one)), disposition: one.disposition,
     published: owner.state !== "draft", ready: true, metadata: Object.entries(one.facts).filter(([id]) => !view || wanted.has(id)).map(([id, value]) => ({field_id: id, value})), group_path: path, hint: one.hint ?? null, task: one.task ?? null,
     review: {round_title: owner.title, candidates: one.candidates, frame_rate: layoutRate(owner, one), suggestion: current[0]?.suggestion ?? null}, advice_count: current.length,
     advised_candidates: [...new Set(current.filter(({suggestion}) => suggestion.disposition === "accepted" && suggestion.candidate).map(({suggestion}) => suggestion.candidate))],
-    originals: one.files, missing: one.missing ?? [], texts: one.texts ?? [], decision: one.decision, private_note: "never shown"};
+    originals: one.files, missing: one.missing ?? [], texts: one.texts ?? [], decision: placed(one, one.decision), private_note: "never shown"};
 }
 
 const states = ["pending", "accepted", "changes_requested", "needs_look", "stale", "excluded"];
@@ -170,7 +174,7 @@ export class RoundReads {
   #one(owner, id) {
     const one = owner.items.find(other => other.id === id);
     if (!one) return refused("NOT_FOUND");
-    return detail({summary: row(one, owner, null), advice: one.advice, follow_up: one.follow_up ?? null});
+    return detail({summary: row(one, owner, null), advice: adviceOf(one), follow_up: one.follow_up ?? null});
   }
 
   /** What stands below one round: its counts, its items, and one item with its examples. */

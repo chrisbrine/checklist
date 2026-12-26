@@ -21,8 +21,18 @@ function fourteen() {
   return Object.fromEntries(files);
 }
 
+/** A clip like the others, but 256 pixels wide and high and with a shade of its own. */
+function small() {
+  const folder = mkdtempSync(join(tmpdir(), "checklist-small-")), path = join(folder, "small.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:r=8:d=1", "-vf", "format=yuv420p,geq=lum='if(gte(X,N*32)*lt(X,N*32+32)*gte(Y,64)*lt(Y,192),235,150)':cb=128:cr=128",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "8", "-movflags", "+faststart", path]);
+  const data = readFileSync(path);
+  rmSync(folder, {recursive: true});
+  return data;
+}
+
 let page, tab, state, bytes;
-useRounds(made => { ({page, tab, state, bytes} = made); }, () => ({...fourteen(), "long.mp4": clip({rate: 30, seconds: 12})}));
+useRounds(made => { ({page, tab, state, bytes} = made); }, () => ({...fourteen(), "small.mp4": small(), "long.mp4": clip({rate: 30, seconds: 12})}));
 
 const file = (name, id, more) => R.clipOf(bytes, name, id, more), take = R.takeOf, pair = (at, rate) => R.pairOf(bytes, at, rate);
 const words = () => page.texts(".take-status:not([hidden]), .take-fault p");
@@ -60,6 +70,42 @@ test("50 takes: only those in view are decoded, files load one at a time, and a 
   const asked = state.media.filter(id => id === "n1").length;
   await page.drawing(2);
   assert.deepEqual([asked, state.media.filter(id => id === "n1").length], [1, 1]);
+});
+
+test("a take that is far from the view, or gone, gives the pixels of its canvas back at once", {skip}, async () => {
+  await page.openRounds([R.round("many", {items: Array.from({length: 30}, (_, at) => R.pairOf(bytes, at + 1, 24))})], {script: `
+    window.made = []; window.surfaces = 0; const Real = OffscreenCanvas;
+    window.OffscreenCanvas = class extends Real { constructor(...size) { super(...size); window.surfaces += 1; } };
+    const make = document.createElement.bind(document); document.createElement = (name, ...more) => { const node = make(name, ...more); if (name === "canvas") window.made.push(node); return node; };`});
+  await page.drawing(2);
+  const held = () => tab.run(() => { const large = window.made.filter(node => node.width * node.height > 90_000); return {all: large.length, gone: large.filter(node => !node.isConnected).length}; });
+  for (let at = 0; at < 30; at += 1) {
+    await tab.run(place => document.querySelectorAll(".card")[place].scrollIntoView({block: "center"}), at);
+    await tab.until(`take ${at + 1}`, place => [...document.querySelectorAll(".card")[place].querySelectorAll("canvas")].every(clip => clip.width > 1 && globalThis.frameOf(clip).isBar), at);
+  }
+  const {all, gone} = await held();
+  assert.equal(gone, 0, "Canvases that left the page still hold their pixels");
+  assert.ok(all <= 14, `${all} canvases hold pixels`); // Those in view and of three cards beside them.
+  assert.equal(await tab.run(() => window.surfaces), 1, "Each picture was decoded through a surface of its own");
+  await tab.run(() => [...document.querySelectorAll("#workspace-nav button")].find(node => node.textContent.includes("Needs You")).click());
+  await tab.until("no card", () => !document.querySelector(".card"));
+  assert.deepEqual(await held(), {all: 0, gone: 0});
+});
+
+test("two clips of different sizes that decode at the same time keep their own pictures", {skip}, async () => {
+  await page.openRounds([R.round("sizes", {items: [R.takeOf(1, [file("take.mp4", "large"), R.reference("small.mp4", bytes("small.mp4"), 2, "Earlier take", "little")])]})]);
+  await page.drawing(2);
+  const seen = await tab.run(async () => {
+    const all = [new Map(), new Map()], end = performance.now() + 2_300;
+    while (performance.now() < end) {
+      globalThis.clips().forEach((clip, at) => { const {frame, shade} = globalThis.frameOf(clip); all[at].set(frame, [...new Set([...(all[at].get(frame) ?? []), shade])]); });
+      await new Promise(done => requestAnimationFrame(done));
+    }
+    return all.map(frames => ({frames: frames.size, shades: [...new Set([...frames.values()].flat())]}));
+  });
+  assert.deepEqual(seen.map(({frames}) => frames), [8, 8]);
+  const spread = ({shades}) => Math.max(...shades) - Math.min(...shades);
+  assert.ok(seen.every(one => spread(one) <= 3) && Math.min(...seen[1].shades) - Math.max(...seen[0].shades) > 60, JSON.stringify(seen));
 });
 
 test("a clip that is too long for the canvas plays as a video, and other formats say why and can be downloaded", {skip}, async () => {
@@ -118,5 +164,5 @@ test("when the session ends, no picture of a take stays in memory of the page", 
   await tab.run(() => { globalThis.kept = globalThis.clips(); });
   state.isSignedOut = true;
   await page.press("#refresh", "Refresh");
-  await tab.until("empty canvases", () => globalThis.kept.every(canvas => !canvas.isConnected && canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.every(value => value === 0)));
+  await tab.until("empty canvases", () => globalThis.kept.every(canvas => !canvas.isConnected && canvas.width * canvas.height === 0));
 });
