@@ -640,10 +640,11 @@ The search of this page is a statement of its own. It does not reuse `request_se
 | Title, explanation, prompts, option labels, command text and expected result, of the present form | `needs_you_read` |
 | Own texts, chosen labels and explanations of saved answers | `needs_you_read` |
 | Ticket key and title | also `tickets_read` |
-| Requester | also `agents_read` |
+| Requester, by the name below | also `agents_read` |
 | Notes about the request | also `ticket_detail_read`, and only notes that `owner_visible_message` and `browser_history_message` allow |
 
 - **The rights come first.** The statement gets one list of projects for each right and builds the searchable text of a row only from parts that this reader may read there. Then it matches, counts and pages. So neither a row nor a number tells that a hidden text exists.
+- **The requester is the present name of the session that asked**, as History names an author, and "Agent" when it has none. The saved `requester_label` of a worker holds its principal and not a name, so it is neither shown nor searched. Only a notice without a session uses its saved label. *Example:* after "Painter" was renamed to "Illustrator", a search for "Illustrator" finds its requests and one for "Painter" does not.
 - Never searched: folders, IDs, names of JSON fields, revisions and digests.
 - A test puts one unique word into each hidden part, searches for it with each right taken away, and expects no row and no count.
 
@@ -656,10 +657,12 @@ A browser can have only `projects_read`, `needs_you_read` and `events_read`. It 
 | Event kind | About a request when |
 | --- | --- |
 | `message`, `delivery` | The message is the one that `response_continuations.sql` proves for an answer |
-| `attachment`, `object` | Its ticket (`attachments.task_id`, `objects.ticket_id`) has a request. Files that were uploaded for an answer have that ticket too |
-| `review`, `review_request`, `finding`, `manifest` | The ticket has a request that is bound to a review |
+| `attachment`, `object` | Its ticket (`attachments.task_id`, `objects.ticket_id`) has such a request. Files that were uploaded for an answer have that ticket too |
+| `review`, `review_request`, `finding`, `manifest` | The ticket has such a request that is bound to a review |
 
-The request must also be one that this reader's list can show. Such a change names only the project and the class: no message, file, receiver or ticket. A note between two agents or a file on a ticket without a request sends this reader nothing. For files the condition is wider than what the reader sees: it can hear that some file of such a ticket changed, and not which one. The exact condition would have to search all answers.
+**The request must be one that this reader may open.** The condition uses the check of one request with `more=1`, and not the rule of the list. So an open, snoozed, answered or [canceled](#a-canceled-request) request counts, because its answers, file names and deliveries can still be read. A request of another project, in the Trash, behind a revoked grant or in any other closed state does not. Lists, searches and counts still leave a canceled request out: the change may make them ask again, and their rows and numbers stay the same.
+
+Such a change names only the project and the class: no message, file, receiver or ticket. A note between two agents or a file on a ticket without a request sends this reader nothing. For files the condition is wider than what the reader sees: it can hear that some file of such a ticket changed, and not which one. The exact condition would have to search all answers.
 
 | What changes | Event kind | Class, with ticket A | Read again |
 | --- | --- | --- | --- |
@@ -671,11 +674,11 @@ The request must also be one that this reader's list can show. Such a change nam
 | Review and its state | `review`, `finding`, and without a class today `review_request`, `manifest` | `tickets`, **`needs_you`** | Request, files |
 | Delivery or acknowledgment of an answer | `message`, `delivery` | `history`, **`needs_you`** | Request, answers, receivers |
 | Any other note | `message` | `history` | The list, **only while a search is on** |
-| Name of a session | `session` | `agents` | Request, answers and receivers, because each shows names |
+| Name of a session | `session` | `agents` | Request, answers and receivers, because each shows names. The list **only while a search is on** |
 | Project name, archive | `project` | `projects` | Projects, list |
 | Rights | A changed grant | `reset` | Everything |
 
-- **Classes of a path.** `describe` in `routes.js` gives: list `needs_you`, with `text` also `history`; request and answers `needs_you`, `tickets`, `agents`; files `needs_you`, `tickets`; receivers `needs_you`, `agents`. Your tickets keeps its present classes. A reader without `agents_read` gets neither the names nor the class `agents`.
+- **Classes of a path.** `describe` in `routes.js` gives: list `needs_you`, with `text` also `history` and `agents`; request and answers `needs_you`, `tickets`, `agents`; files `needs_you`, `tickets`; receivers `needs_you`, `agents`. Your tickets keeps its present classes. A reader without `agents_read` gets neither the names nor the class `agents`.
 - **No storm.** One read of a path runs at a time. All changes that arrive meanwhile lead to exactly one more read after it.
 - **A late reply never wins.** A change counts as shown only when a read that began after it is drawn, as `LiveFrontier` does today.
 - **A change without an event** cannot reach anybody. When the first proof below finds one, ticket A adds the event.
@@ -685,7 +688,7 @@ The request must also be one that this reader's list can show. Such a change nam
 
 | Read | Event families | Also |
 | --- | --- | --- |
-| List | As today | With `text` and `ticket_detail_read`: `message`, `conversation`. Without a search a note must not end every 304 |
+| List | As today | With `text` and `ticket_detail_read`: `message`, `conversation`. With `text` and `agents_read`: `session`, and the revision of `sessions`. Without a search neither a note nor a session may end a 304 |
 | Answers | `request`, `human_request`, `message`, `delivery`, `attachment`, `object`, `task`, `ticket` | With `agents_read`: `session`, and the revision of `sessions` that History uses |
 | Files | `request`, `human_request`, `attachment`, `object`, `manifest`, `review`, `review_request`, `task`, `ticket` | |
 | Receivers | `request`, `human_request`, `message`, `delivery`, `task`, `ticket` | As for answers |
@@ -701,6 +704,16 @@ The request must also be one that this reader's list can show. Such a change nam
 2. The same read with the `If-None-Match` of before gives 200 with the new text.
 3. A reply that began before the change is held and let go after it. The new text stays.
 4. A note between two agents, a delivery of another message and a file on a ticket without a request: the reader with the three rights gets no event, no `ETag` and no other sign.
+
+**After a cancellation** the same proofs run once more, with the three rights alone. A ticket has one request with a partial answer and a file, and that request is really canceled. Then, each by itself:
+
+| Change after the cancellation | Expected |
+| --- | --- |
+| The answer is acknowledged | `needs_you` arrives. The open request, its answers and its receivers show it, also when a reply of before is held and let go after it |
+| The file of the answer is removed | The same for the request and its answers |
+| Either one | The request stands in no list and no search, and no count changes |
+| Either one after the grant was revoked | Only the `reset` of the revocation. The page is cleared and hears nothing more |
+| A note between two agents on that ticket, a delivery of another message, a file on a ticket without a request, a delivery or a file of a request in another closed state | No event and no other sign |
 
 ### Compatibility
 
@@ -722,7 +735,7 @@ An old page hides its buttons only when the reply has a `target`, and its decode
 
 Lists, search and counts leave it out, as today. Only one request with `more=1`, and its three paged reads, give it: `status: canceled`, no `actions`, the same rights. Both spellings in the store, `canceled` and `cancelled`, become this one word. Every other closed state stays 404. An old decoder never meets the new word, because without `more=1` the answer is 404 as today.
 
-A request that is canceled while it is open on the page turns into "Canceled" there, and a saved draft stays readable. The native page reads its own route, which gives every state.
+A request that is canceled while it is open on the page turns into "Canceled" there, and a saved draft stays readable. [Later changes](#live-changes) of its deliveries and files still reach it. The native page reads its own route, which gives every state.
 
 ### Budgets
 
@@ -1118,7 +1131,7 @@ CL-744 ─▶ CL-863 A, C, D ─▶ CL-864 T0 ─▶ CL-863 E ─▶ CL-865 F
 4. The media list and a request without `more=1` are byte for byte the same as before, apart from the [404 for a protected request without a target](#an-old-page-and-a-protected-request). The old page offers no change in any of the six cases there.
 5. No read takes more statements for the largest case than its [budget](#budgets), and each one meets the time gate. `sql_plans` passes with no new exception.
 6. With each right taken away, no reply, count, search result, 304 or error tells what it hides. No reply has a folder.
-7. Each row of [live changes](#live-changes) passes its four proofs, with the smallest rights that show the text.
+7. Each row of [live changes](#live-changes) passes its four proofs, with the smallest rights that show the text, and the table for changes after a cancellation passes too.
 8. A really canceled request comes with `more=1`, and in no list, search or count. Receivers of another answer are refused on the first and on a later page.
 
 ### B · Page
