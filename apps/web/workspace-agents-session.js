@@ -193,10 +193,11 @@ export class SessionPanel {
     ];
   }
 
-  /** The computer that can be changed now: the verified one of a session that the list still has. */
+  /** The computer that can be changed now: the verified one that stands under Details, as long as no list has the session on another one. */
   #changeable() {
-    const {agent, page} = this;
-    return page.ports.changeComputer && this.isListed && agent.machine_id && page.computerOf(agent) ? {project: agent.project_id, machine: agent.machine_id} : null;
+    const {page} = this, now = page.lookUp(this.key), machine = this.agent.machine_id;
+    if (!page.ports.changeComputer || !machine || !now?.isCertain || now.agent.machine_id !== machine || !page.computerOf(now.agent)) return null;
+    return {project: now.agent.project_id, machine};
   }
 
   /** `shown` is the computer that stood beside the button. When it is not the one of this session any more, nothing is asked. */
@@ -204,7 +205,7 @@ export class SessionPanel {
     const target = this.agent && this.#changeable();
     if (target?.machine === shown) return void this.page.ports.changeComputer(kind, target);
     this.page.app.notify("The computer of this session changed. Look at it again before you change it.");
-    this.draw();
+    this.page.settle();
   }
 
   #details() {

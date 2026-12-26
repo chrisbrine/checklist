@@ -1,7 +1,7 @@
 /* Both pages in every room: the three layouts, enlarged text, zoom, light and dark. Nothing is cut, everything can be hit and read. */
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {agent, computer, event, minutesAgo, received, skip, useBench, work} from "./workspace-agents-bench.test.js";
+import {agent, computer, event, minutesAgo, projects, received, skip, useBench, work} from "./workspace-agents-bench.test.js";
 
 const long = "Repaint the harbor at dusk with the new light table and compare it with the approved picture", word = "Donaudampfschifffahrtsgesellschaftskapitän";
 const rooms = {
@@ -18,9 +18,9 @@ const agents = () => ({
     expected_response_state: "partially_answered", text_preview: `${long} ${word}`, sender: `Sender ${word}`, delivery_state, acknowledged_at})),
 });
 const events = () => ({events: Array.from({length: 60}, (_, at) => event(`e${at}`, at % 2 ? "review_recorded" : `${word}_changed`, at * 40, {task_id: "t1", data: {reason: at % 3 ? `${long} ${word}` : undefined}}))});
-let bench, tab;
+let bench, tab, state;
 
-useBench(given => { ({bench, tab} = given); });
+useBench(given => { ({bench, tab, state} = given); });
 
 /** Runs in the page: the parts that are cut, stand outside, or are too small to hit. */
 function cutParts(least) {
@@ -104,4 +104,104 @@ test("the page has its landmarks, and a reader hears each change once", {skip}, 
   assert.equal(await tab.run(() => document.querySelectorAll("[aria-live]").length), 1);
   await bench.open("activity", events());
   assert.deepEqual(await tab.run(() => [document.querySelector("[role=search] input").getAttribute("aria-label"), document.querySelector(".page-steps").getAttribute("aria-label")]), ["Search events and reasons", "Pages"]);
+});
+
+/* The findings of the second review of Agents. They stand here because workspace-agents-browser.test.js has no room left. */
+const one = 'session:["alpha","one"]', mill = 'machine:["alpha","mill"]', ridge = 'machine:["alpha","ridge"]', changes = ["Give full access…", "Rename computer…", "Revoke computer…"];
+/** The computer under Details, the head, the buttons that change a computer, and whether the page says that the session left the list. */
+const details = () => tab.run(() => ({computer: document.querySelector(".proofs dd").textContent, head: document.getElementById("detail-heading").textContent,
+  targets: [...document.querySelectorAll(".computer-changes button")].map(node => node.dataset.key.split(":").at(-1)), isGone: document.getElementById("detail-body").innerText.includes("not in the list any more")}));
+
+/** Session one moves from Mill to Ridge while the lists of both computers fail, on a server without the work view. */
+async function movedWhileListsFail() {
+  const session = agent("one"), stay = agent("stay"), other = agent("other", {machine_id: "ridge"});
+  await bench.open("agents", {computers: [computer("mill", "Mill", [session, stay]), computer("ridge", "Ridge", [other])], sessions: [session, stay, other]}, {hasWork: false});
+  for (const key of [mill, ridge]) await bench.press(key);
+  await tab.until("both lists", () => document.querySelectorAll(".agent-row").length === 3);
+  await bench.press(one);
+  await bench.press("session:details");
+  state.refuse = path => (path.startsWith("/v1/agents?") ? 503 : null);
+  Object.assign(session, {machine_id: "ridge", label: "Moved one"});
+  state.computers = [computer("mill", "Mill", [stay]), computer("ridge", "Ridge", [session, other])];
+  assert.equal(await bench.live(), "TemporaryReadFailure");
+  state.refuse = () => null;
+}
+const retried = async (key, left) => {
+  await bench.press(`${key}:retry`);
+  await tab.until("the list", count => document.querySelectorAll("#list .trouble").length === count && !document.querySelector("#list").innerText.includes("Retrying"), left);
+};
+
+test("a session that moved is followed when the list of its old computer is tried again first", {skip}, async () => {
+  await movedWhileListsFail();
+  await retried(mill, 1);
+  assert.deepEqual(await details(), {computer: "Mill", head: "Session one", targets: [], isGone: true}, "no list has it now, so no computer can be changed");
+  await retried(ridge, 0);
+  assert.deepEqual(await details(), {computer: "Ridge", head: "Moved one", targets: ["ridge", "ridge", "ridge"], isGone: false});
+  for (const words of changes) await bench.pressWords(words, "#detail");
+  assert.deepEqual(await bench.asked(), ["grant", "rename", "revoke"].map(kind => ["computer", kind, {project: "alpha", machine: "ridge"}]));
+});
+
+test("a session that moved is followed when the list of its new computer is tried again first", {skip}, async () => {
+  await movedWhileListsFail();
+  await retried(ridge, 1);
+  assert.deepEqual(await details(), {computer: "Ridge", head: "Moved one", targets: [], isGone: false}, "the old list still has it on Mill, so nobody can be sure");
+  await retried(mill, 0);
+  assert.deepEqual((await details()).targets, ["ridge", "ridge", "ridge"]);
+});
+
+test("a folded computer still tells where its open session is, and its lists open again", {skip}, async () => {
+  const session = agent("one");
+  await bench.open("agents", {computers: [computer("mill", "Mill", [session])], sessions: [session, agent("gone", {lifecycle: "ended"})]}, {hasWork: false});
+  for (const key of ["scope:quiet", mill, one, "session:details", `${mill}:ended`]) await bench.press(key);
+  await tab.until("the ended one", () => document.querySelectorAll(".agent-row").length === 2);
+  await bench.press(mill);
+  assert.equal(await bench.live(), "current");
+  assert.deepEqual(await details(), {computer: "Mill", head: "Session one", targets: ["mill", "mill", "mill"], isGone: false});
+  await tab.run(() => window.page.close());
+  const reads = state.reads.length;
+  await bench.live();
+  assert.equal(state.reads.length - reads, 1, "without an open session a folded computer is not read");
+  await bench.press(mill);
+  await tab.until("the session", () => document.querySelector(".agent-row"));
+  assert.deepEqual(tab.problems, []);
+});
+
+const threeProjects = () => ({computers: projects.map(({id}) => computer("mill", `Mill of ${id}`, [agent("one", {project_id: id, label: `Agent of ${id}`})], {project_id: id})), pageRows: 2, received: [received("n", {truncated: true})]});
+/** From now on the server has nothing of alpha for this reader. */
+const withoutAlpha = () => { state.version += 1; state.computers = state.computers.filter(row => row.project_id !== "alpha"); };
+const cursors = from => state.reads.slice(from).filter(path => path.includes("/roster")).map(path => new URL(path, "http://x").searchParams.get("cursor"));
+
+test("a refusal for one project takes the cursor of the list with it, and the others are read from the first page", {skip}, async () => {
+  await bench.open("agents", threeProjects());
+  await bench.press(one);
+  await tab.until("the note", () => document.querySelector(".note-group"));
+  state.refuse = path => (path.includes("message_id") ? 403 : null);
+  withoutAlpha();
+  const from = state.reads.length;
+  await bench.press("note:n");
+  await tab.until("the refusal", () => !window.page.panel.agent);
+  await tab.run(() => { for (const node of document.querySelectorAll("#list button")) if (/more/i.test(node.innerText)) node.click(); });
+  await tab.until("the other projects", () => document.querySelectorAll(".agent-row").length === 2 && !window.page.list.isLoading);
+  assert.deepEqual(await bench.text("#list h2"), ["Paper lanterns", "Quiet orchard"]);
+  assert.deepEqual(cursors(from), [null], "the list was read again by itself, and no old cursor was sent");
+  assert.match((await tab.run(() => window.said)).at(-1), /^Harbor lights: Agent reading is not granted/, "a screen reader hears why the session went");
+});
+
+test("a roster from before a refusal counts for nothing, with its rows and its cursor", {skip}, async () => {
+  await bench.open("agents", threeProjects());
+  await bench.press(one);
+  await tab.until("the note", () => document.querySelector(".note-group"));
+  Object.assign(state, {held: [], refuse: path => (path.includes("/received") ? 403 : null)});
+  const from = state.reads.length;
+  await tab.run(() => { window.done = window.live(); });
+  await bench.holds(2);
+  bench.release("received");
+  await tab.until("the refusal", () => !window.page.panel.agent);
+  assert.equal(await tab.run(() => window.page.list.next), null, "the old cursor is gone at once");
+  await tab.run(() => { void window.page.more(); });
+  withoutAlpha();
+  bench.release("", true);
+  assert.equal(await tab.run(() => window.done), "current");
+  assert.deepEqual([await bench.text("#list h2"), cursors(from).some(Boolean)], [["Paper lanterns", "Quiet orchard"], false]);
+  assert.equal(await tab.run(() => window.signedOut), 0);
 });

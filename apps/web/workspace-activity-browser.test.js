@@ -196,6 +196,7 @@ test("a page that fails leaves the one that is shown, and Retry asks for the sam
   await bench.press("page:next_cursor");
   await tab.until("the failure", () => document.querySelector(".trouble"));
   assert.deepEqual(await shown(), ["Step 0", "120 matching", 0]);
+  assert.match((await bench.text(".trouble"))[0], /Try again in a moment\. Retry$/, "nobody but the reader asks for this page again");
   state.refuse = () => null;
   await bench.press("activity:retry");
   await until("page two", "Step 50");
@@ -237,4 +238,73 @@ test("the cursor of the search before is never sent with other words, and the en
   state.refuse = () => 401;
   assert.equal(await bench.live(), "AccessRequired");
   assert.deepEqual(await tab.run(() => [document.getElementById("list").childElementCount, document.getElementById("toolbar").childElementCount, window.page.data, window.page.typed]), [0, 0, null, ""]);
+});
+
+test("a refusal takes every cursor, also the one that Retry would ask for", {skip}, async () => {
+  await onPageTwo(many(150));
+  state.refuse = path => (path.includes("cursor=") ? 403 : null);
+  await bench.press("page:next_cursor");
+  await tab.until("the refusal", () => document.querySelector(".trouble") && !document.querySelector(".event"));
+  state.refuse = () => null;
+  const from = state.reads.length;
+  await bench.press("activity:retry");
+  await until("the newest page", "Step 0");
+  assert.deepEqual(state.reads.slice(from).filter(path => path.includes("cursor=")), []);
+});
+
+/* The findings of the second review. */
+const latestFails = path => (path.includes("cursor=") ? null : 503);
+const newEventUnseen = async () => {
+  const events = many(120);
+  await onPageTwo(events);
+  events.unshift(event("new", "brand_new", 0));
+  state.refuse = latestFails;
+  assert.equal(await bench.live(), "TemporaryReadFailure");
+  assert.match((await bench.text(".trouble"))[0], /Retry$/);
+  return state.reads.length;
+};
+const cursorsSince = from => state.reads.slice(from).map(path => new URL(path, "http://x").searchParams.get("cursor"));
+
+test("on an older page Retry looks for what is new again, and leaves that page alone", {skip}, async () => {
+  const from = await newEventUnseen();
+  await bench.press("activity:retry");
+  while (state.reads.length === from) await wait(5);
+  await wait(60);
+  assert.deepEqual([await shown(), (await bench.text(".trouble")).length], [["Step 50", "120 matching", 0], 1], "the warning stays while it fails");
+  state.refuse = () => null;
+  await bench.press("activity:retry");
+  await tab.until("the notice", () => document.querySelector(".newer"));
+  assert.deepEqual([await shown(), (await bench.text(".trouble")).length], [["Step 50", "120 matching", 1], 0]);
+  assert.deepEqual(cursorsSince(from), [null, null], "the page on the screen was never asked for");
+  await bench.press("latest");
+  assert.deepEqual(await shown(), ["Brand new", "121 matching", 0]);
+});
+
+test("one failure never answers for the other: a page that comes leaves the warning about what is new, and Retry knows both", {skip}, async () => {
+  await newEventUnseen();
+  await bench.press("page:next_cursor");
+  await until("page three", "Step 100");
+  assert.equal((await bench.text(".trouble")).length, 1, "nobody knows yet what is new");
+  state.refuse = () => 503;
+  await bench.press("page:previous_cursor");
+  await tab.until("both failures", () => window.failures.length > 0);
+  state.refuse = latestFails;
+  const from = state.reads.length;
+  await bench.press("activity:retry");
+  await until("page two", "Step 50");
+  assert.equal((await bench.text(".trouble")).length, 1);
+  state.refuse = () => null;
+  await bench.press("activity:retry");
+  await tab.until("the notice", () => document.querySelector(".newer") && !document.querySelector(".trouble"));
+  const [page, ...rest] = cursorsSince(from);
+  assert.ok(page.endsWith("-50"), "first the page that the reader asked for");
+  assert.deepEqual(rest, [null], "then the look at what is new");
+  state.refuse = path => (path.includes("cursor=") ? 503 : null);
+  await bench.press("page:next_cursor");
+  await tab.until("the failure", () => document.querySelector(".trouble"));
+  assert.equal(await bench.live(), "current");
+  assert.equal((await bench.text(".trouble")).length, 1, "the look at what is new does not bring the page");
+  state.refuse = () => null;
+  await bench.press("activity:retry");
+  await until("page three", "Step 100");
 });

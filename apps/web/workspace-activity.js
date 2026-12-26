@@ -8,7 +8,7 @@ import {clampText, projectSelector, query} from "./routes.js";
 import {activityBar, timelineNodes} from "./workspace-activity-view.js";
 import {everyMinute} from "./workspace-agents-pieces.js";
 import {redraw, scrollerOf} from "./workspace-agents-place.js";
-import {answered} from "./workspace-agents-reads.js";
+import {answered, pressed} from "./workspace-agents-reads.js";
 
 const limit = "50";
 /** The search starts when the reader has stopped to type for so many milliseconds. */
@@ -25,12 +25,14 @@ export class ActivityPage {
   /** What stands in the search field, also before it is searched. */
   typed = "";
   isExact = false;
-  #blank = {data: null, error: null, isSearching: false, isTrying: false, hasNewer: false};
+  #blank = {data: null, isSearching: false, isTrying: false, hasNewer: false};
   /** The cursor of the page that is shown. It changes together with its rows. */
   #cursor = null;
-  /** The page that the reader asked for and that is not there yet, and the one that failed. */
+  /** The page that the reader asked for and that is not there yet. */
   #wish = null;
+  /** What failed, and is not mended: the page that the reader asked for, and the look at what is new. One of them never answers for the other. */
   #failedWish = null;
+  #failedCheck = null;
   /** Each read has a number. A first page counts only when no younger one was shown. */
   #number = 0;
   #shown = 0;
@@ -47,6 +49,11 @@ export class ActivityPage {
   /** `app` runs the reads as in app.js. `ports` can have `openProject(project)` and `openTicket(project, id)`. */
   constructor(app, ports = {}) { Object.assign(this, this.#blank, {app, ports}); }
 
+  /** What failed. The reader's own wish counts first. */
+  get error() { return this.#failedWish?.error ?? this.#failedCheck; }
+  /** The live updates look for what is new again. A page that the reader asked for waits for a press. */
+  get isRetried() { return this.#failedWish === null; }
+
   /** Opens the page, for all projects or for one. The other calls need this one first. */
   enter(project = null) {
     this.#forget();
@@ -61,7 +68,7 @@ export class ActivityPage {
     this.#lane.abort();
     this.#liveLane.abort();
     Object.assign(this, this.#blank);
-    this.#cursor = this.#seen = this.#latest = this.#wish = this.#failedWish = null;
+    this.#cursor = this.#seen = this.#latest = this.#wish = this.#failedWish = this.#failedCheck = null;
     ui.list.replaceChildren();
     scrollerOf(ui.list).scrollTop = 0;
   }
@@ -88,10 +95,11 @@ export class ActivityPage {
   async #check() {
     try {
       const {data, number} = await this.#read(this.#liveLane, null);
+      this.#failedCheck = null;
       if (this.#cursor === null && !this.#wish?.cursor) this.#show(data, null, number);
       else this.#noteNewer(data, number);
     } catch (reason) {
-      const error = this.#failed(reason);
+      const error = this.#failedCheck = this.#failed(reason);
       this.draw();
       if (!settledFailure(error)) throw error;
     }
@@ -102,18 +110,18 @@ export class ActivityPage {
   /** Reads what the reader asked for. A newer wish ends an older one, and a live change ends none. */
   async #ask(wish) {
     this.#wish = wish;
-    this.isTrying = this.error !== null;
     this.draw();
     try {
       const {data, reset, number} = await this.#read(this.#lane, wish.cursor);
       if (this.#wish !== wish) throw superseded();
       this.#wish = null;
+      if (reset || wish.cursor === null) this.#failedCheck = null; // This was the newest page.
       this.#show(data, reset ? null : wish.cursor, number);
       if (reset) this.app.notify("The list changed. This is the latest activity.");
     } catch (reason) {
       if (this.#wish === wish) this.#wish = null;
       const error = this.#failed(reason);
-      if (!settledFailure(error)) this.#failedWish = wish;
+      this.#failedWish = {error, wish: settledFailure(error) ? {mode: "enter", cursor: null} : wish}; // No cursor outlives a refusal.
       // Rows of the search before would stand under the wrong words.
       Object.assign(this, {isSearching: false, ...(wish.mode === "search" ? {data: null} : {})});
       this.draw();
@@ -137,7 +145,7 @@ export class ActivityPage {
 
   /** Rows and cursor change together. A first page that was asked for before the one that is shown says nothing new. */
   #show(data, cursor, number) {
-    Object.assign(this, {error: null, isSearching: false, isTrying: false});
+    Object.assign(this, {isSearching: false, isTrying: false});
     this.#failedWish = null;
     if (cursor === null && this.#cursor === null && number < this.#shown) return;
     if (cursor === null) {
@@ -152,7 +160,7 @@ export class ActivityPage {
 
   /** What is newer than the page that the reader looks at waits for a press. */
   #noteNewer(data, number) {
-    Object.assign(this, {error: null, isTrying: false, hasNewer: headOf(data) !== this.#seen});
+    Object.assign(this, {isTrying: false, hasNewer: headOf(data) !== this.#seen});
     this.#latest = {data, number};
   }
 
@@ -162,27 +170,21 @@ export class ActivityPage {
     if (interrupted(reason)) throw reason;
     const error = reason instanceof CapabilityRefused ? new Unavailable("ticket_detail_read", true) : reason;
     if (settledFailure(error)) this.#forget();
-    Object.assign(this, {error, isTrying: false});
+    this.isTrying = false;
     return error;
   }
 
-  /** What a press asked for. After a failure the live updates try again too. */
-  async #press(read, done = () => {}) {
-    try {
-      const result = await read;
-      if (result instanceof Error) this.app.onFailed?.(result);
-      else done();
-    } catch (error) { if (!interrupted(error)) throw error; }
-  }
-
-  /** Tries again what failed: the page that the reader asked for, or the look at what is new. */
+  /** Tries again exactly what failed: the page that the reader asked for, or else the look at what is new, which leaves an older page alone. */
   retry() {
-    const {mode, cursor} = this.#failedWish ?? {mode: "enter", cursor: this.#cursor};
-    return this.#press(this.#ask({mode, cursor}), () => { if (mode === "move") this.#top(); });
+    const {wish} = this.#failedWish ?? {};
+    this.isTrying = true;
+    if (wish) return pressed(this.app, this.#ask(wish), () => { if (wish.mode === "move") this.#top(); });
+    this.draw();
+    return pressed(this.app, this.#check().catch(error => { if (interrupted(error)) throw error; return error; }));
   }
 
   /** Another page of the same timeline. It begins at its top, and the number of matches gets the focus, as the button can be gone. */
-  move(cursor) { return this.#press(this.#ask({mode: "move", cursor}), () => this.#top()); }
+  move(cursor) { return pressed(this.app, this.#ask({mode: "move", cursor}), () => this.#top()); }
 
   /** What the last live change found is the newest page already, so this needs no read. A page that is still under way is not wanted any more. */
   showLatest() {
@@ -210,7 +212,7 @@ export class ActivityPage {
     const text = clampText(this.typed.trim());
     this.#forget();
     this.scope = {project, text};
-    return this.#press(this.load("enter"));
+    return pressed(this.app, this.load("enter"));
   }
 
   type(text) {
@@ -227,13 +229,13 @@ export class ActivityPage {
     this.scope = {...this.scope, text};
     this.#dropCursors();
     this.isSearching = Boolean(this.data);
-    return this.#press(this.#ask({mode: "search", cursor: null}), () => this.app.notify(this.data ? `${BigInt(this.data.total).toLocaleString()} matching` : ""));
+    return pressed(this.app, this.#ask({mode: "search", cursor: null}), () => this.app.notify(this.data ? `${BigInt(this.data.total).toLocaleString()} matching` : ""));
   }
 
   /** The rows stay, and no cursor of theirs can be used again. */
   #dropCursors() {
     this.#liveLane.abort();
-    this.#cursor = this.#latest = this.#failedWish = null;
+    this.#cursor = this.#latest = this.#failedWish = this.#failedCheck = null;
     this.#shown = 0;
     this.hasNewer = false;
     if (this.data) this.data = {...this.data, has_more: false, next_cursor: null, previous_cursor: null};

@@ -7,6 +7,9 @@ import {paths, projectSelector, query, scopedKey} from "./routes.js";
 const limit = "50";
 /** Of a list that changes all the time so many further pages are read before it counts as read. */
 const spareReads = 4;
+const firstPage = {rows: [], next: null, pages: 0};
+/** Counts the reads of all lists, so that two lists can tell which of them knows better. */
+let readCount = 0;
 
 export const computerKey = computer => `machine:${scopedKey(computer.project_id, computer.id)}`;
 export const sessionKey = agent => `session:${scopedKey(agent.project_id, agent.id)}`;
@@ -32,6 +35,15 @@ export async function answered(signal, read) {
     signal.throwIfAborted();
     throw error;
   }
+}
+
+/** What a press asked for. A newer read can take its place, and after a failure the live updates try again too. */
+export async function pressed(app, read, done = () => {}) {
+  try {
+    const result = await read;
+    if (result instanceof Error) app.onFailed?.(result);
+    else done();
+  } catch (error) { if (!interrupted(error)) throw error; }
 }
 
 /** What one list reads. `project` is null for all projects, and `allowed` are those that the reader may see. */
@@ -61,10 +73,15 @@ export class PagedList {
   error = null;
   isRead = false;
   isLoading = false;
+  /** The number of the read that the rows came with. */
+  number = 0;
   #wanted = 1;
   #pages = 0;
   #lane = new Lane();
   #running = null;
+  #turn = 0;
+  /** Changes with each change of the scope. */
+  #scope = 0;
 
   /**
    * `isOver` tells which failures no retry can mend. A refused list of all agents is read again, but not one session that is gone. `onDenied` runs after a refusal has emptied
@@ -76,9 +93,10 @@ export class PagedList {
   }
 
   get path() { return this.source().build(null); }
+  get isRunning() { return this.#running !== null; }
 
   /** Reads all opened pages again. What was read before stays on the screen until then. Throws only what a retry can mend, and then the old rows stay. */
-  read() { return this.#start({rows: [], next: null, pages: 0}); }
+  read() { return this.#start(firstPage); }
 
   /** One further page. A read that runs already reads it too, so that no press ends it. */
   more() {
@@ -87,26 +105,40 @@ export class PagedList {
     return this.#running ?? this.#start({rows: this.rows, next: this.next, pages: this.#pages});
   }
 
-  /** A cursor belongs to one scope. When that changes, the old one is gone at once, and only a new first page gives another. */
+  /**
+   * A cursor belongs to one scope. When that changes, the old one is gone at once, and only a new first page gives another. An answer that is still under way belongs to the
+   * old scope with all it brings. It is given up, and the read that waits for it begins again.
+   */
   renew() {
     this.next = null;
     this.#pages = 0;
+    this.#scope += 1;
+    this.#lane.abort();
   }
 
   #start(from) {
-    const running = this.#run(from).finally(() => { if (this.#running === running) this.#running = null; });
+    const running = this.#run(from, this.#turn += 1).finally(() => { if (this.#running === running) this.#running = null; });
     this.#running = running;
     return running;
   }
 
-  async #run(from) {
+  async #run(from, turn) {
     this.isLoading = true;
     try {
-      const {rows, next, pages} = await this.app.run(this.#lane, signal => this.#follow(from, signal));
-      Object.assign(this, {rows: rows.filter(row => this.keeps(row)), next, error: null, isRead: true, isLoading: false});
+      const {rows, next, pages, number} = await this.#complete(from, turn);
+      Object.assign(this, {rows: rows.filter(row => this.keeps(row)), next, number, error: null, isRead: true, isLoading: false});
       this.#pages = pages;
       this.#wanted = Math.max(this.#wanted, pages);
     } catch (error) { this.#failed(error); }
+  }
+
+  /** Reads until an answer belongs to the scope of the moment. A read that another one took the place of ends instead. */
+  async #complete(from, turn) {
+    for (let start = from; ; start = firstPage) {
+      const scope = this.#scope, number = start.pages ? this.number : readCount += 1; // A further page adds to rows that are as old as before.
+      try { return {...await this.app.run(this.#lane, signal => this.#follow(start, signal)), number}; }
+      catch (error) { if (error?.name !== "AbortError" || scope === this.#scope || turn !== this.#turn) throw error; }
+    }
   }
 
   #failed(error) {

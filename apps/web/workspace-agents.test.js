@@ -166,6 +166,17 @@ test("an answer that was cut off is an interruption, also when it looks like the
   assert.deepEqual(seen, []);
 });
 
+test("an answer from before a change of the scope is given up, and the same read begins again", async () => {
+  let ended = 0;
+  const pages = [signal => new Promise((_done, fail) => { signal.addEventListener("abort", () => { ended += 1; pages[0] = ["new"]; fail(signal.reason); }); })], {list, asked, ids} = listOf(pages), read = list.read();
+  list.renew();
+  await read;
+  assert.deepEqual([ended, ids(), asked, list.isRunning], [1, "new", [null, null], false]);
+  const {number} = list;
+  await list.read();
+  assert.ok(list.number > number, "a newer read has a higher number");
+});
+
 test("a press on more while the list is read again waits for that read and ends none", async () => {
   let release;
   const pages = [["a"], ["b"], ["c"]], {list, asked, ids} = listOf(pages);

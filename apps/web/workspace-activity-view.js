@@ -45,7 +45,7 @@ function pager(page) {
 const newer = page => el("div", {className: "notice newer", data: {item: "newer"}}, el("span", {text: "There is newer activity."}), button("Show latest", () => page.showLatest(), {data: {key: "latest"}}));
 
 export function timelineNodes(page) {
-  const {data, error, scope} = page, trouble = error ? failed(failureText(error, true, data ? "shown" : null), "activity:retry", () => void page.retry(), page.isTrying) : null;
+  const {data, error, scope} = page, trouble = error ? failed(failureText(error, true, data && page.isRetried ? "shown" : null), "activity:retry", () => void page.retry(), page.isTrying) : null;
   if (!data) return [trouble ?? note("Loading activity…", "part-note")];
   const groups = days(data.rows).map(({name, rows}) => el("section", {data: {item: `day:${name}`}}, el("h2", {text: name, attrs: {tabindex: -1}}), el("ol", {className: "sheet"}, ...rows.map(row => eventRow(row, page)))));
   const empty = el("div", {className: "empty"}, note(scope.text ? "Nothing matches this search." : "Nothing happened here yet."));
