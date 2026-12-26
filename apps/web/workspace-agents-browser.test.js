@@ -184,7 +184,7 @@ test("the keyboard opens, closes and goes back, and keeps its keys in a text fie
 
 test("each way out names its exact target, and what this place cannot do has no button", {skip}, async () => {
   await openOne();
-  for (const key of ["tickets:alpha", 'work:ticket:["alpha","ticket-HL-1"]', "work:list", "session:send", 'group:["alpha","t1"]:send', 'group:["alpha","t1"]', "session:details", "computer:revoke:mill"]) await bench.press(key);
+  for (const key of ["tickets:alpha", 'work:ticket:["alpha","ticket-HL-1"]', "work:list", "session:send", 'group:["alpha","t1"]:send', 'group:["alpha","t1"]', "session:details", 'computer:revoke:["alpha","mill"]']) await bench.press(key);
   assert.deepEqual(await bench.asked(), [["project", "alpha"], ["ticket", "alpha", "ticket-HL-1"], ["work", "alpha", "one"], ["note", {project: "alpha", session: "one", ticket: null}], ["note", {project: "alpha", session: "one", ticket: "t1"}], ["ticket", "alpha", "t1"],
     ["computer", "revoke", {project: "alpha", machine: "mill"}]]);
   assert.equal(await tab.run(() => document.querySelectorAll("a[href]:not(.skip-link)").length), 0, "nothing that was reported is a link");

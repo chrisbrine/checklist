@@ -4,21 +4,21 @@ import {el} from "./dom.js";
 import {showList, ui} from "./layout.js";
 import {failureText, interrupted} from "./loader.js";
 import {AccessRequired} from "./read.js";
-import {scopedParts} from "./routes.js";
 import {counted, everyMinute, projectPick, toggle} from "./workspace-agents-pieces.js";
+import {Evidence, projectOf} from "./workspace-agents-evidence.js";
 import {redraw, scrollerOf} from "./workspace-agents-place.js";
 import {PagedList, computerKey, isGone, pressed, sessionKey, sources} from "./workspace-agents-reads.js";
 import {rosterNodes} from "./workspace-agents-roster.js";
 import {SessionPanel} from "./workspace-agents-session.js";
 
 const typing = "input, textarea, select, [contenteditable]";
-/** The project in the key of a computer or of one of its lists. */
-const projectOf = key => scopedParts(key.slice(key.indexOf("["), key.lastIndexOf("]") + 1))?.[0];
 
 export class AgentsPage {
   scope = {project: null, isQuiet: false};
   /** Sessions that were read for one computer: all of them, or with ":ended" at the end of the key those that ended. */
   parts = new Map();
+  /** What all reads said about where each session is, also those of lists that are closed again. */
+  #evidence = new Evidence();
   /** What the reader opened or closed. Everything else stands as the page finds it best. */
   #folds = new Map();
   /** Why something left the page. It stands above the list until the reader goes on. */
@@ -63,6 +63,7 @@ export class AgentsPage {
     this.#close("");
     this.panel.clear();
     this.#refused.clear();
+    this.#evidence = new Evidence();
     this.notice = null;
     this.list = this.#newList();
     ui.list.replaceChildren();
@@ -79,15 +80,17 @@ export class AgentsPage {
     ui.toolbar.replaceChildren();
   }
 
-  /** Forgets the reads and the folds whose key begins with `start`. A computer that is opened again is read again. */
-  #close(start) {
-    for (const key of [...this.parts.keys()]) if (key.startsWith(start)) this.#dropPart(key);
+  /** Forgets the reads and the folds whose key begins with `start`. A computer that is opened again is read again. `hasLeft` says that the computer itself went away. */
+  #close(start, hasLeft = false) {
+    for (const key of [...this.parts.keys()]) if (key.startsWith(start)) this.#dropPart(key, hasLeft);
     for (const key of this.#folds.keys()) if (key.startsWith(start)) this.#folds.delete(key);
   }
 
   /** Ended sessions cannot stand open without their list. */
-  #dropPart(key) {
-    this.parts.get(key).abort();
+  #dropPart(key, hasLeft = false) {
+    const part = this.parts.get(key);
+    part.abort();
+    if (!hasLeft) this.#evidence.letGo(key, part);
     this.parts.delete(key);
     if (key.endsWith(":ended")) this.#folds.delete(key);
   }
@@ -97,7 +100,7 @@ export class AgentsPage {
     const here = this.list.rows.map(computerKey);
     for (const [key, part] of [...this.parts]) {
       const isSeen = this.isOpen(key) && this.isOpen(key.replace(/:ended$/, ""));
-      if (!this.list.error && !here.some(computer => key.startsWith(computer))) this.#close(key);
+      if (!this.list.error && !here.some(computer => key.startsWith(computer))) this.#close(key, !this.list.next);
       else if (!isSeen && !this.#hasOpenSession(part)) this.#dropPart(key);
     }
   }
@@ -164,6 +167,7 @@ export class AgentsPage {
   #keepProjects(isKept) {
     for (const key of new Set([...this.parts.keys(), ...this.#folds.keys()])) if (!isKept(projectOf(key))) this.#close(key);
     this.list.keep(isKept);
+    this.#evidence.keep(isKept);
     if (this.panel.agent && !isKept(this.panel.agent.project_id)) this.#leaveSession();
   }
 
@@ -201,41 +205,26 @@ export class AgentsPage {
     if (hadFocus) ui.mainHeading.focus();
   }
 
-  /** Every session of every list, with the number of the read that it came with. A list that could not be read again still has its old rows, to read and not to act on. */
-  #entries() {
-    const lists = [[this.list, this.list.rows.flatMap(computer => computer.sessions ?? [])], ...[...this.parts.values()].map(part => [part, part.rows])];
-    return lists.flatMap(([{number}, agents]) => agents.map(agent => ({agent, number})));
-  }
-
-  /**
-   * What the lists know about a session: its newest entry with the number of that read, and whether its computer is certain. It is when all entries name the same one and the
-   * lists of that computer confirm it.
-   */
+  /** What is known about a session: its newest entry as `agent`, `isListed`, and `isCertain` when its computer can be changed. */
   lookUp(key) {
-    const found = this.#entries().filter(({agent}) => sessionKey(agent) === key).sort((a, b) => b.number - a.number), [newest] = found;
-    return newest ? {...newest, isCertain: found.every(({agent}) => agent.machine_id === newest.agent.machine_id) && this.#isConfirmed(newest)} : null;
+    this.#hear();
+    return this.#evidence.about(key, this.list, this.parts);
   }
 
-  /** Whether the last read of all computers and of each list of this one went well, and no newer list lacks the session. One that ended lacks in the list of those that did not. */
-  #isConfirmed({agent, number}) {
-    const start = computerKey({project_id: agent.project_id, id: agent.machine_id ?? "unknown"}), lists = [...this.parts].filter(([key]) => key.startsWith(start));
-    return !this.list.error && lists.every(([, list]) => !list.error && (list.number <= number || list.next || agent.lifecycle === "ended"));
-  }
+  #hear() { this.#evidence.hear(this.list, this.parts, this.scope.isQuiet); }
 
   /** After each read, of the whole page or of one list: the open session follows, and then everything is drawn. */
   settle() {
+    this.#hear();
+    this.#dropIdle();
     this.#follow();
     this.draw();
   }
 
-  /** The open session shows what the newest read says about it. An older entry can confirm where it is, but it never brings the session back to where it was before. */
+  /** The open session shows what the newest read that found it says. An older row in another list never brings it back to where it was before. */
   #follow() {
-    const {panel} = this;
-    this.#dropIdle();
-    if (!panel.agent) return;
-    const found = this.lookUp(panel.key), isNewest = found?.number >= panel.number;
-    panel.isListed = found !== null && (isNewest || found.agent.machine_id === panel.agent.machine_id);
-    if (isNewest) Object.assign(panel, {agent: found.agent, number: found.number});
+    const {panel} = this, known = panel.agent && this.lookUp(panel.key);
+    if (known) Object.assign(panel, {agent: known.agent, isListed: known.isListed});
   }
 
   computerOf(agent) { return this.list.rows.find(computer => computer.project_id === agent.project_id && computer.id === (agent.machine_id ?? "unknown")) ?? null; }
@@ -243,11 +232,11 @@ export class AgentsPage {
   isSelected(agent) { return this.panel.key === sessionKey(agent); }
 
   open(key) {
-    const {panel} = this, found = this.lookUp(key);
-    if (!found) return null;
+    const known = this.lookUp(key);
+    if (!known) return null;
     this.notice = null;
     if (ui.shell.dataset.view === "list") this.#listTop = scrollerOf(ui.list).scrollTop;
-    const read = panel.open(panel.key === key && panel.number > found.number ? panel : found);
+    const read = this.panel.open(known.agent);
     this.settle();
     return read;
   }

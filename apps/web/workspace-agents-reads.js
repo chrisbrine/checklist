@@ -10,6 +10,10 @@ const spareReads = 4;
 const firstPage = {rows: [], next: null, pages: 0};
 /** Counts the reads of all lists, so that two lists can tell which of them knows better. */
 let readCount = 0;
+export const latestRead = () => readCount;
+/** The number of the read that each row came with. A further page is newer than the rows above it. */
+const reads = new WeakMap();
+export const readOf = row => reads.get(row) ?? 0;
 
 export const computerKey = computer => `machine:${scopedKey(computer.project_id, computer.id)}`;
 export const sessionKey = agent => `session:${scopedKey(agent.project_id, agent.id)}`;
@@ -73,7 +77,7 @@ export class PagedList {
   error = null;
   isRead = false;
   isLoading = false;
-  /** The number of the read that the rows came with. */
+  /** The number of the last read that was answered. */
   number = 0;
   #wanted = 1;
   #pages = 0;
@@ -126,6 +130,7 @@ export class PagedList {
     this.isLoading = true;
     try {
       const {rows, next, pages, number} = await this.#complete(from, turn);
+      for (const row of rows) if (!reads.has(row)) reads.set(row, number);
       Object.assign(this, {rows: rows.filter(row => this.keeps(row)), next, number, error: null, isRead: true, isLoading: false});
       this.#pages = pages;
       this.#wanted = Math.max(this.#wanted, pages);
@@ -135,7 +140,7 @@ export class PagedList {
   /** Reads until an answer belongs to the scope of the moment. A read that another one took the place of ends instead. */
   async #complete(from, turn) {
     for (let start = from; ; start = firstPage) {
-      const scope = this.#scope, number = start.pages ? this.number : readCount += 1; // A further page adds to rows that are as old as before.
+      const scope = this.#scope, number = readCount += 1;
       try { return {...await this.app.run(this.#lane, signal => this.#follow(start, signal)), number}; }
       catch (error) { if (error?.name !== "AbortError" || scope === this.#scope || turn !== this.#turn) throw error; }
     }
