@@ -63,3 +63,6 @@
   .wi-sections > :first-child { grid-column: 1 / -1; }
   .workspace-info .taxa { grid-template-columns: minmax(0, 1fr); }
 }
+.wi-symbol { flex: none; overflow: hidden; }
+.wi-symbol .glyph { font-size: 1.6rem; }
+.wi-retry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-top: var(--s3); }

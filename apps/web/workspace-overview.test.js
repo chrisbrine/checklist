@@ -3,7 +3,8 @@ import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
 import {overviewDigest, canClear, trackDigest, digestTitle} from "./workspace-overview-digest.js";
 import {clipped, groupPage, names, overviewRows, requestCount, summaryPage, ticketKey} from "./workspace-overview-model.js";
-import {overviewRead, requestRead} from "./workspace-overview-reads.js";
+import {boundedRead, overviewRead, requestRead} from "./workspace-overview-reads.js";
+import {CapabilityRefused, TemporaryReadFailure} from "./read.js";
 import {overviewView} from "./workspace-overview-view.js";
 
 installDom();
@@ -17,7 +18,7 @@ const projectRow = (id, ticket_count) => ({id, project_id: id, ticket_count});
 const request = (id, state = "open") => ({...ticket(id), kind: "request", state});
 const verdict = (id, task) => ({...ticket(id), task_id: String(task), verdict: "pass"});
 const summary = {schema_version: 1, tickets_page: {requests_available: true, tickets_available: true,
-  overview_requests: [request(1), request(2), request(3), request(4, "snoozed")], overview_request_count: "4",
+  overview_requests: [request(1), request(2), request(3), request(4)], overview_request_count: "4", overview_snoozed_count: "1",
   tasks: [ticket(3)], matched_count: "1", has_more: false, next_cursor: null}};
 const view = {projects, visit: {first: true}, text: ""};
 
@@ -28,14 +29,15 @@ test("two visible projects with 7 and 0, four requests and one search hit are in
   assert.deepEqual(overview.projects.map(row => row.ticket_count), ["7", "0"]);
   assert.equal(groups.project_counts.total, "2");
   const result = summaryPage(summary, projects);
-  assert.equal(requestCount(result.requests), "4 open · 1 snoozed");
+  assert.equal(requestCount(result.requests), "4 total · 1 snoozed");
   assert.equal(result.tickets.total, "1");
   const [requests] = overviewView(view, {overview, summary: result});
   assert.equal(requests.querySelectorAll("li").length, 3);
-  assert.match(requests.textContent, /Show all 4/);
+  assert.match(requests.textContent, /Open Needs You/);
+  assert.doesNotMatch(requests.textContent, /Show all 4/);
   assert.equal(requestCount({rows: [], total: "0"}), "0");
   const partial = {rows: result.requests.rows.slice(0, 3), total: "4"};
-  assert.equal(requestCount(partial, "1"), "4 open · 1 snoozed");
+  assert.equal(requestCount(partial, "1"), "4 total · 1 snoozed");
   assert.match(requestCount(partial), /includes snoozed/);
 });
 
@@ -172,4 +174,73 @@ test("focused verdicts keep every review, including different outcomes on the sa
   assert.match(node.textContent, /Passed.*Changes requested/);
   for (const li of node.querySelectorAll("li")) li.querySelector("button").listeners.get("click")[0]();
   assert.deepEqual(opened, [["a", "7"], ["a", "7"]]);
+});
+
+test("host counts win over open state, even when the whole list fits", () => {
+  const three = {rows: [request(1), request(2), request(3)], total: "3"};
+  assert.equal(requestCount(three, "1"), "3 total · 1 snoozed");
+  assert.equal(requestCount(three, "0"), "3 total");
+  assert.equal(requestCount({...three, actionable: "2"}), "3 total · 1 snoozed");
+  const newer = {...summary.tickets_page, overview_snoozed_count: undefined, overview_actionable_count: "2"};
+  const result = summaryPage({...summary, tickets_page: newer}, projects, {snoozed: "1"});
+  assert.equal(requestCount(result.requests), "4 total · 2 snoozed");
+});
+
+test("a host that ignores cancellation cannot extend a deadline", async () => {
+  const controller = new AbortController();
+  const pending = boundedRead(controller.signal, () => new Promise(() => {}));
+  controller.abort(new TemporaryReadFailure());
+  await assert.rejects(pending, TemporaryReadFailure);
+});
+
+test("temporary outages retain earlier groups, a refusal and a crossed response discard them", async () => {
+  const signal = new AbortController().signal;
+  const scope = {allowed: projects, visit: {since: "2026-12-26T19:00:00Z"}};
+  const previous = await overviewRead(q => q.surface === "summary" ? summary : data(empty()), signal, scope);
+  const result = await overviewRead(q => {
+    if (q.surface === "summary") throw new CapabilityRefused();
+    throw new TemporaryReadFailure();
+  }, signal, {...scope, previous});
+  assert.equal(result.summary, undefined);
+  assert.equal(result.overview, previous.overview);
+  assert.ok(result.failed && result.stale && result.retryable);
+  const crossed = {...summary, tickets_page: {...summary.tickets_page, tasks: [ticket(5, "secret")]}};
+  const invalid = await overviewRead(() => crossed, signal, {...scope, text: "find", previous});
+  assert.deepEqual(invalid, {failed: true});
+});
+
+test("a worker that ended can need recovery without the ticket being blocked", () => {
+  const rows = [{...ticket(1), category: "active", attempt: {state: "ended"}}, {...ticket(2), category: "blocked"}];
+  const [node] = overviewView({...view, group: "needs_recovery"}, {group: page(rows)});
+  const [ended, blocked] = node.querySelectorAll("li");
+  assert.match(ended.textContent, /Needs recovery/);
+  assert.doesNotMatch(ended.textContent, /Blocked/);
+  assert.match(blocked.textContent, /Blocked/);
+});
+
+test("a server checkpoint has a handler, relative time and exact local title", () => {
+  const last_checkpoint = new Date(Date.now() - 45 * 60000).toISOString();
+  const row = {...ticket(1), attempt: {state: "active", handler: "Guide team", last_checkpoint}};
+  const [node] = overviewView({...view, group: "needs_active"}, {group: page([row])});
+  assert.doesNotMatch(node.textContent, /T\d\d:/);
+  assert.match(node.textContent, /Guide team.*Last update 45.*ago/);
+  assert.ok(node.querySelector("time").getAttribute("title"));
+});
+
+test("absent and denied groups have no counts, links or influence on authorized groups", () => {
+  const groups = empty();
+  groups.project_counts = page([projectRow("a", "7")]);
+  groups.completed_since = page([ticket(1)]);
+  groups.needs_recovery = {available: false};
+  delete groups.recent_reviews;
+  delete groups.needs_review;
+  const overview = overviewRows(data(groups), projects);
+  const nodes = overviewView(view, {overview, summary: {requests: page()}});
+  const text = nodes.filter(Boolean).map(node => node.textContent).join(" ");
+  assert.match(text, /Alpine7/);
+  assert.match(text, /Ticket 1/);
+  assert.doesNotMatch(text, /Recovery|Latest results|Ready for review/);
+  delete groups.completed_since;
+  delete groups.project_counts;
+  assert.doesNotThrow(() => overviewView(view, {overview: overviewRows(data(groups), projects), summary: {requests: page()}}));
 });

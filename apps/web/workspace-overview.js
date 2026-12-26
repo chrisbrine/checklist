@@ -4,7 +4,7 @@ import {AccessRequired, CursorReset} from "./read.js";
 import {clampText} from "./routes.js";
 import {canClear, sessionDigest, trackDigest} from "./workspace-overview-digest.js";
 import {clipped} from "./workspace-overview-model.js";
-import {overviewRead, requestRead, resultMessage} from "./workspace-overview-reads.js";
+import {cancelled, overviewRead, previewRead, resultMessage, retryOnce} from "./workspace-overview-reads.js";
 import {overviewView, projectSelect, requestPreview} from "./workspace-overview-view.js";
 
 function restore(area, key) {
@@ -20,7 +20,8 @@ export function workspaceOverview(root, options) {
   const digest = options.digest ?? sessionDigest(options.session ?? read);
   let project = options.project ?? null, projects = new Map(), allowed, visit;
   let text = "", group, cursor, trail, selected, timer, result, trigger;
-  let advanced, disposed = false, snoozed = options.snoozed;
+  let advanced, disposed = false;
+  const retry = retryOnce(), previewRetry = retryOnce();
   const lane = new Lane(), previewLane = new Lane();
   const title = heading(1, "Overview"), content = el("div", {className: "ov-groups"});
   const summary = el("div", {}, content), detail = el("aside", {attrs: {"aria-label": "Request preview", hidden: true}});
@@ -36,6 +37,8 @@ export function workspaceOverview(root, options) {
 
   function cancel() {
     clearTimeout(timer);
+    retry.cancel();
+    previewRetry.cancel();
     lane.abort();
     previewLane.abort();
   }
@@ -43,7 +46,7 @@ export function workspaceOverview(root, options) {
   function dispose() {
     disposed = true;
     cancel();
-    result = selected = allowed = visit = trigger = project = snoozed = cursor = group = null;
+    result = selected = allowed = visit = trigger = project = cursor = group = null;
     forgetDisplay();
     text = search.value = "";
     projects.clear();
@@ -56,10 +59,10 @@ export function workspaceOverview(root, options) {
   }
 
   function forgetDisplay() {
-    Object.assign(ctx, {projects: null, selected: null, visit: null, text: "", group: null, snoozed: null, canClear: false});
+    Object.assign(ctx, {projects: null, selected: null, visit: null, text: "", group: null, canClear: false});
   }
 
-  function scope(id, available, snoozeCount) {
+  function scope(id, available, counts = {}, selecting = false) {
     if (disposed) return;
     cancel();
     closePreview(false);
@@ -72,15 +75,15 @@ export function workspaceOverview(root, options) {
     if (available) projects = new Map(available.map(({id, name}, order) => [id, {name, order}]));
     if (id && !projects.has(id)) return dispose();
     project = id;
-    snoozed = snoozeCount;
     allowed = project ? new Map([[project, projects.get(project)]]) : projects;
     visit = digest.begin(project);
     advanced = false;
-    const select = chrome === "host" ? [] : [projectSelect(projects, project, scope)];
+    if (selecting) return load();
+    const select = chrome === "host" ? [] : [projectSelect(projects, project, id => scope(id, null, {}, true))];
     header.replaceChildren(title, ...select, search,
       button("Refresh", () => load(), {className: "link"}));
     title.focus();
-    return load();
+    return load(null, counts);
   }
 
   function revoke(id) {
@@ -136,6 +139,7 @@ export function workspaceOverview(root, options) {
 
   function closePreview(move) {
     previewLane.abort();
+    previewRetry.cancel();
     const key = selected?.key;
     selected = null;
     detail.hidden = true;
@@ -146,30 +150,33 @@ export function workspaceOverview(root, options) {
   }
 
   function fail(error) {
-    if (error instanceof AccessRequired) {
-      dispose();
-      digest.reset();
-      onAccessLost?.(error);
-    }
+    if (!(error instanceof AccessRequired)) return;
+    dispose();
+    digest.reset();
+    onAccessLost?.(error);
   }
 
-  async function preview(row, key, passive = false) {
+  async function preview(row, key, passive = false, retrying = false) {
     if (!passive && selected?.key === key) return closePreview(true);
-    selected = {key, row};
-    render();
-    detail.hidden = false;
+    previewRetry.cancel();
+    const selection = {key, row, item: passive ? selected.item : null};
+    selected = selection;
     if (!passive) {
-      detail.replaceChildren(heading(2, row.title, "preview"), note("Loading…"));
+      render();
+      detail.hidden = false;
+      detail.replaceChildren(...requestPreview(ctx, row, {loading: true}).filter(Boolean));
       restore(detail, "preview");
     }
     await previewLane.run(async signal => {
-      let item;
-      try {
-        item = await requestRead(read, row, signal);
-      } catch (error) { if (!signal.aborted) fail(error); }
-      if (signal.aborted || disposed) return;
-      const retry = () => preview(row, key, true);
-      replace(detail, requestPreview({...ctx, retry}, row, item), {passive: true, announce});
+      let reply;
+      try { reply = await previewRead(read, selection, signal); }
+      catch (error) { if (!cancelled(signal)) fail(error); return; }
+      if (cancelled(signal) || selected !== selection) return;
+      selection.item = reply.item;
+      const again = () => preview(row, key, true);
+      replace(detail, requestPreview({...ctx, retry: again}, row, reply), {passive: true, announce});
+      if (reply.failed) announce("The request couldn’t be updated.");
+      if (reply.retryable && !retrying) previewRetry.schedule(() => preview(row, key, true, true));
     });
   }
 
@@ -184,7 +191,8 @@ export function workspaceOverview(root, options) {
       advanced = false;
       group = null;
       trail = [];
-      await go(null);
+      cursor = result = null;
+      await load("heading:digest");
     } catch {
       if (before === visit) { render(); announce("The digest couldn’t be cleared. Try again."); }
     }
@@ -192,11 +200,11 @@ export function workspaceOverview(root, options) {
 
   function render() {
     const overview = result?.overview, focused = result?.group;
-    const complete = overview && !result.failed && !clipped(overview.groups.completed_since, overview.completed);
-    const visible = page.isConnected && !document.hidden;
+    const complete = overview?.groups.completed_since && !clipped(overview.groups.completed_since, overview.completed);
+    const visible = page.isConnected && !document.hidden && !result.failed;
     const end = group === "completed_since" && focused && canClear(trail, focused);
     const readyToClear = complete ? overview.completed.length > 0 : end;
-    Object.assign(ctx, {projects: allowed, visit, selected: selected?.key, text, group, snoozed,
+    Object.assign(ctx, {projects: allowed, visit, selected: selected?.key, text, group,
       canClear: visible && readyToClear});
     replace(content, overviewView(ctx, result), {passive: true, announce});
     if (visible && complete) advance();
@@ -218,38 +226,45 @@ export function workspaceOverview(root, options) {
       row.id === request.id && row.project_id === request.project_id && row.kind === request.kind);
   }
 
-  async function show(parts, move) {
+  async function show(parts, move, retrying) {
     result = parts;
-    if (group === "completed_since" && parts.group) trail = trackDigest(trail, cursor, parts.group);
+    if (group === "completed_since" && parts.group && !parts.failed) trail = trackDigest(trail, cursor, parts.group);
     const current = selected && currentRequest(parts, selected.row);
     if (selected && !current) closePreview(detail.contains(document.activeElement));
     render();
     if (typeof move === "string") restore(content, move);
-    if (current) await preview(current, selected.key, true);
+    if (current) await preview(current, selected.key, true, retrying);
   }
 
-  function load(move) {
+  function finish(parts, requested, counts, retrying) {
+    if (parts.failed || requested) announce(resultMessage(parts, text));
+    if (parts.retryable && !retrying) retry.schedule(() => load(false, counts, true));
+  }
+
+  function load(move, counts = {}, retrying = false) {
     if (disposed) return;
     clearTimeout(timer);
+    retry.cancel();
     if (!result) content.replaceChildren(note("Loading…"));
     ctx.canClear = false;
     return lane.run(async signal => {
       let parts;
-      try { parts = await overviewRead(read, signal, {project, allowed, group, cursor, text, visit}); }
+      try { parts = await overviewRead(read, signal, {project, allowed, group, cursor, text, visit, previous: result, counts}); }
       catch (error) {
-        if (signal.aborted) return;
+        if (cancelled(signal)) return;
         if (error instanceof CursorReset && cursor) { trail = []; return go(null); }
         fail(error);
         parts = {failed: true};
       }
-      if (signal.aborted || disposed) return;
-      await show(parts, move);
-      if (!signal.aborted) announce(resultMessage(parts, text));
+      if (cancelled(signal) || disposed) return;
+      await show(parts, move, retrying);
+      if (cancelled(signal) || result !== parts) return;
+      finish(parts, move !== false, counts, retrying);
       return !parts.failed;
     });
   }
 
   root.replaceChildren(page);
-  const ready = scope(project, options.projects, snoozed);
-  return {ready, refresh: load, scope, revoke, dispose, back, find: () => search.focus()};
+  const ready = scope(project, options.projects, {snoozed: options.snoozed, actionable: options.actionable});
+  return {ready, refresh: counts => load(false, counts), scope, revoke, dispose, back, find: () => search.focus()};
 }

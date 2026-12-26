@@ -9,18 +9,20 @@ function fixture() {
   const projects = [{id: "alpine", name: "Alpine"}, {id: "bay", name: "Bay Studio"}];
   const ticket = (id, title) => ({project_id: "alpine", id: String(id), key: "AL-" + id, title, status_name: "In progress"});
   const requests = ["Choose a map for the guide", "Check the trail markers", "Approve the cover illustration", "Review the credits"]
-    .map((title, i) => ({...ticket(i + 1, title), kind: "request", task_key: "AL-" + (i + 1), state: i === 3 ? "snoozed" : "open"}));
+    .map((title, i) => ({...ticket(i + 1, title), kind: "request", task_key: "AL-" + (i + 1), state: "open"}));
   const page = (rows = []) => ({rows, total: String(rows.length), has_more: false, next_cursor: null, previous_cursor: null});
   const projectsPage = page(projects.map(({id}, index) => ({id, project_id: id, ticket_count: index ? "0" : "7"})));
   const working = [ticket(4, "Finish the ridge route"), ticket(6, "Update distance markers"), ticket(2, "Check winter access")];
-  working[0].attempt = {waiting_for_resource: "Waiting for a new survey"};
+  working[0].attempt = {handler: "Claude", state: "ended", last_checkpoint: "2026-12-26T12:02:11.000001+00:00"};
+  working[1].attempt = {handler: "Codex", state: "active", last_checkpoint: "2026-12-26T18:14:42.427520+00:00"};
   const finished = ["Add the trail index", "Correct the map scale", "Record the elevation", "Update the guide"].map((name, i) => ({
     ...ticket(10 + i, name), completed_at: "2026-12-26T17:30:00Z"}));
   const reviews = [finished[0], ticket(20, "Verify trail conditions"), ticket(21, "Check the legend")].map(row => ({
     ...row, task_id: row.id, verdict: "pass", id: "result-" + row.id, created_at: "2026-12-26T17:25:00Z"}));
-  const groups = {project_counts: projectsPage, needs_recovery: page(working), needs_quiet: page([working[0]]),
+  const groups = {project_counts: projectsPage, needs_recovery: page([working[0]]), needs_quiet: page([working[1]]),
     needs_active: page([ticket(7, "Prepare the print edition")]), needs_review: page([working[1]]), needs_pickup: page(),
     recent_reviews: page(reviews), completed_since: page(finished)};
+  groups.needs_active.rows[0].attempt = {handler: "Claude", state: "active", last_checkpoint: "2026-12-26T18:58:03.106530+00:00"};
   return {projects, requests, groups};
 }
 
@@ -47,11 +49,16 @@ async function mount(data) {
   window.opened = [];
   window.groups = groups;
   window.time = Date.parse("2026-12-26T19:00:00Z");
+  Date.now = () => time;
+  const timer = window.setTimeout;
+  window.setTimeout = (fn, ms, ...args) => timer(fn, ms === 15000 && window.fast ? 100 : ms, ...args);
   window.digest = overviewDigest(() => time);
   const open = (...args) => opened.push(args);
   const read = async (query, signal) => {
     calls.push(query);
     const {surface} = query;
+    if (window.hang === surface) return new Promise((_, fail) => signal.addEventListener("abort", () => fail(signal.reason)));
+    if (window.offline) throw new Error("Temporary failure");
     if (surface === "request") return {item: {summary: {...requests[0], status: "open"}, description: "Use the <north> map."}};
     if (surface === "overview") return {schema_version: 1, workspace_version: 1, surface, groups};
     if (surface !== "summary") return {workspace_version: 1, surface, ...groups[surface]};
@@ -66,7 +73,7 @@ async function mount(data) {
   function matches(text, cursor) {
     const rows = window.revoked ? [] : requests.slice(0, text ? 1 : 3);
     const tasks = text ? groups.needs_active.rows : [], next = text === "pages" && !cursor;
-    return {schema_version: 1, tickets_page: {tickets_available: true, requests_available: true,
+    return {schema_version: 1, tickets_page: {tickets_available: true, requests_available: true, overview_snoozed_count: window.snoozed,
       overview_requests: rows, overview_request_count: String(text || !rows.length ? rows.length : 4),
       tasks, matched_count: text === "pages" ? "2" : String(tasks.length), has_more: next,
       next_cursor: next ? "more" : null, previous_cursor: cursor ? "before" : null}};
@@ -79,22 +86,23 @@ async function mount(data) {
   return visit();
 }
 
-async function layout(tab, width, dark, scale = 1, zoom = 1) {
+async function layout(tab, width, dark, scale = 1, zoom = 1, state = "overview") {
   await tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: dark ? "dark" : "light"},
     {name: "prefers-reduced-motion", value: "reduce"}]});
   await tab.send("Emulation.setDeviceMetricsOverride", {width: width / zoom, height: 1060, deviceScaleFactor: zoom, mobile: false});
   const result = await tab.run(value => {
     document.documentElement.style.setProperty("--text-scale", value);
-    const buttons = Array.from(document.querySelectorAll("button"));
+    const buttons = Array.from(document.querySelectorAll("button")).filter(node => node.getClientRects().length);
+    const groups = one(".ov-groups");
     return [document.documentElement.scrollWidth <= innerWidth, buttons.every(node => node.offsetHeight >= 24),
-      getComputedStyle(one(".ov-groups")).gridTemplateColumns.split(" ").length];
+      groups.getClientRects().length ? getComputedStyle(groups).gridTemplateColumns.split(" ").length : Number(one("aside").offsetWidth > 0)];
   }, scale);
   assert.deepEqual(result, [true, true, width / zoom >= 1100 * scale ? 2 : 1]);
   const folder = process.env.CHECKLIST_WORKSPACE_SHOTS;
   if (folder && scale === 1 && zoom === 1 && width !== 900) {
     const height = await tab.run(() => document.documentElement.scrollHeight);
     const {data} = await tab.send("Page.captureScreenshot", {captureBeyondViewport: true, clip: {x: 0, y: 0, width, height, scale: 1}});
-    writeFileSync(`${folder}/overview-${width}-${dark ? "dark" : "light"}.png`, Buffer.from(data, "base64"));
+    writeFileSync(`${folder}/${state}-${width}-${dark ? "dark" : "light"}.png`, Buffer.from(data, "base64"));
   }
 }
 
@@ -149,6 +157,7 @@ async function digestVisits(tab) {
   assert.deepEqual(await tab.run(() => [document.querySelectorAll(".ov-ticket").length, calls.at(-1).cursor, calls.at(-1).limit]), [4, null, 50]);
   await tab.run(() => { time += 60000; hit("clear"); });
   await tab.until("advanced cutoff", () => calls.at(-1).since === "2026-12-26T19:02:00.000Z");
+  assert.equal(await tab.run(() => document.activeElement.dataset.key), "heading:digest");
   await tab.run(async () => {
     groups.completed_since.rows.pop();
     groups.completed_since.total = "3";
@@ -181,6 +190,46 @@ async function revocation(tab) {
   assert.ok(await tab.run(() => { surface.revoke("bay"); return !one("main").textContent; }));
 }
 
+async function recoveryTests(t, tab) {
+  await t.test("a summary deadline shows Retry, with the other groups intact", async () => {
+    const text = await tab.run(async () => { window.hang = "summary"; window.fast = true; await visit(); return one("main").innerText; });
+    assert.match(text, /Retry/);
+    assert.match(text, /Bay Studio/);
+  });
+  await t.test("a pending preview always has Back, even on a phone after timeout", async () => {
+    await tab.send("Emulation.setDeviceMetricsOverride", {width: 320, height: 1060, deviceScaleFactor: 1, mobile: false});
+    await tab.run(async () => { window.hang = "request"; await visit(); one(".ov-request").click(); });
+    const pending = await tab.run(() => !!byKey("close"));
+    await wait(200);
+    assert.deepEqual(await tab.run(() => [!!byKey("close"), !!byKey("retry:request")]), [true, true]);
+    assert.ok(pending);
+    await layout(tab, 320, true, 1, 1, "preview-timeout");
+  });
+  await t.test("temporary refresh failures keep the open preview and all known groups", async () => {
+    await tab.run(async () => { window.hang = null; await visit(); one(".ov-request").click(); });
+    await tab.until("preview", () => !!byKey("open"));
+    const result = await tab.run(async () => {
+      window.offline = true;
+      await surface.refresh();
+      return [!!one(".ov-ticket"), one("aside").innerText.includes("Use the <north> map."), !!byKey("retry:request"), !!byKey("clear")];
+    });
+    assert.deepEqual(result, [true, true, true, false]);
+    await layout(tab, 1280, false, 1, 1, "overview-stale");
+  });
+  await t.test("a passive refresh takes new snoozes and stays silent", async () => {
+    await tab.run(async () => { window.offline = false; await visit(); window.snoozed = "2"; one('[role="status"]').textContent = ""; await surface.refresh(); });
+    assert.match(await tab.run(() => one(".ov-head").innerText), /4 total · 2 snoozed/);
+    assert.equal(await tab.run(() => one('[role="status"]').textContent), "");
+    await tab.run(() => { window.snoozed = undefined; });
+  });
+  await t.test("keyboard selection keeps the project menu focused", async () => {
+    await tab.run(() => one("select").focus());
+    await tab.send("Input.dispatchKeyEvent", {type: "keyDown", key: "ArrowDown", windowsVirtualKeyCode: 40});
+    assert.ok(await tab.run(() => one("select").value === "alpine" && document.activeElement === one("select")));
+  });
+  await tab.run(() => { window.fast = window.offline = false; window.hang = window.snoozed = undefined; return visit(); });
+}
+
 test("Chromium Overview parity, keyboard, search, clear, responsive sizes and scope loss", async t => {
   const server = await servePage(packageDirectory(), new Map());
   t.after(() => server.close());
@@ -193,8 +242,9 @@ test("Chromium Overview parity, keyboard, search, clear, responsive sizes and sc
       await new Promise(done => document.head.append(Object.assign(document.createElement("link"), {rel: "stylesheet", href, onload: done})));
     }
   });
-  assert.ok(await tab.run(mount, fixture()));
-  assert.deepEqual(await tab.run(() => [document.querySelectorAll("h1").length, one('[data-group="requests"]').innerText.includes("4 open · 1 snoozed"),
+  await tab.run(mount, fixture());
+  await recoveryTests(t, tab);
+  assert.deepEqual(await tab.run(() => [document.querySelectorAll("h1").length, one('[data-group="requests"]').innerText.includes("4 total · 1 snoozed"),
     Array.from(document.querySelectorAll('[data-group="projects"] .ov-number'), node => node.textContent)]), [1, true, ["7", "0", "1", "0"]]);
   for (const dark of [false, true]) for (const width of [1280, 900, 320]) await layout(tab, width, dark);
   await layout(tab, 1280, false, 1, 2);

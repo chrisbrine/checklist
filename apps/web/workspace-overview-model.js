@@ -44,7 +44,7 @@ export function groupPage(page, surface, projects, preview = false) {
   return page;
 }
 
-export function summaryPage(data, projects) {
+export function summaryPage(data, projects, counts = {}) {
   check(data.schema_version === 1);
   const {tickets_page: page} = data;
   const requests = page.requests_available, tickets = page.tickets_available;
@@ -54,8 +54,11 @@ export function summaryPage(data, projects) {
     checkRows(page.tasks, page.matched_count, 50, projects);
     checkPaging(page);
   }
+  const supplied = page.overview_snoozed_count != null || page.overview_actionable_count != null;
   return {
-    requests: requests ? {rows: page.overview_requests, total: page.overview_request_count} : null,
+    requests: requests ? {rows: page.overview_requests, total: page.overview_request_count,
+      snoozed: supplied ? page.overview_snoozed_count : counts.snoozed,
+      actionable: supplied ? page.overview_actionable_count : counts.actionable} : null,
     tickets: tickets ? {rows: page.tasks, total: page.matched_count, next_cursor: page.next_cursor,
       previous_cursor: page.previous_cursor, has_more: page.has_more} : null,
   };
@@ -74,7 +77,7 @@ function unique(rows, seen, limit) {
 }
 
 function workingRows(groups) {
-  const rows = work.flatMap(group => groups[group].rows.map(row => ({...row, group})));
+  const rows = work.flatMap(group => (groups[group]?.rows ?? []).map(row => ({...row, group})));
   const choices = unique(rows, new Set(), rows.length);
   const active = choices.find(row => row.group === "needs_active");
   const preview = choices.slice(0, 3);
@@ -99,20 +102,24 @@ export function clipped(page, visible) {
 /** Deduplicate previews only. Keep completions ahead of verdicts so a passing review never delays the digest. */
 export function overviewRows(data, projects) {
   check(data.schema_version === 1 && data.workspace_version === 1 && data.surface === "overview");
-  const {groups} = data;
-  for (const key of Object.keys(names)) groupPage(groups[key], key, projects, true);
+  const groups = {};
+  for (const key of Object.keys(names)) {
+    const page = data.groups[key];
+    if (page != null && page.available !== false) groups[key] = groupPage(page, key, projects, true);
+  }
   const working = workingRows(groups);
   const seen = new Set(working.map(ticketKey));
-  const completed = unique(groups.completed_since.rows, seen, 3);
-  const results = unique(groups.recent_reviews.rows, seen, 3);
-  return {groups, working, completed, results, projects: topProjects(groups.project_counts.rows, projects)};
+  const completed = unique(groups.completed_since?.rows ?? [], seen, 3);
+  const results = unique(groups.recent_reviews?.rows ?? [], seen, 3);
+  return {groups, working, completed, results, projects: topProjects(groups.project_counts?.rows ?? [], projects)};
 }
 
-/** A total may include a snooze that did not make the three-row preview. Never derive it from the global badge. */
-export function requestCount(requests, snoozed) {
-  const {rows, total} = requests;
+/** The request state stays open while snoozed. Use only exact counts for this query and scope. */
+export function requestCount({total, snoozed, actionable}, supplied = snoozed) {
   if (total === "0") return "0";
-  if (String(rows.length) === total) snoozed = String(rows.filter(row => row.state === "snoozed").length);
-  if (!count(snoozed) || BigInt(snoozed) > BigInt(total)) return `${total} open · includes snoozed`;
-  return snoozed === "0" ? `${total} open` : `${total} open · ${snoozed} snoozed`;
+  if (!count(supplied) && count(actionable) && BigInt(actionable) <= BigInt(total)) {
+    supplied = String(BigInt(total) - BigInt(actionable));
+  }
+  if (!count(supplied) || BigInt(supplied) > BigInt(total)) return `${total} total · includes snoozed`;
+  return supplied === "0" ? `${total} total` : `${total} total · ${supplied} snoozed`;
 }

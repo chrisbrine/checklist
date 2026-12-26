@@ -100,3 +100,6 @@
   .ov-row[aria-current] { border-inline-start: 3px solid Highlight; }
   .ov-state::before { border: 2px solid currentColor; }
 }
+.ov-error { color: var(--ink-2); justify-content: space-between; }
+.ov-body aside .ov-error { padding: var(--s3) 0; border: none; }
+.ov-detail time { font-variant-numeric: tabular-nums; }
