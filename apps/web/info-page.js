@@ -1,34 +1,25 @@
 import {replace} from "./dom.js";
 import {announce, setPager, setStatus, ui} from "./layout.js";
-import {failureText, interrupted, settledFailure} from "./loader.js";
 import {infoView} from "./project-view.js";
-import {paths, placeOf} from "./routes.js";
+import {placeOf} from "./routes.js";
+import {readInfoPart} from "./workspace-info.js";
 
-async function readPart(app, path, decoder, signal) {
-  try { return {value: await app.reader.json(path, decoder, {project_id: app.state.project}, signal), failure: null}; }
-  catch (error) {
-    if (interrupted(error)) throw error;
-    return {value: {error: failureText(error, false, "empty")}, failure: settledFailure(error) ? null : error};
-  }
-}
-
-/** The Info tab of the list pane. Each part is read on its own, so a refused one does not hide the others. */
+/** Keep the compatible Info tab until the workspace host advertises the extended project read. */
 export async function loadInfo(pane, signal, mode) {
   const {app} = pane, project = app.state.project, parts = {};
-  let failure = null;
-  for (const [name, path, decoder] of [
-    ["project", paths.project(project), "decodeProjectDetail"], ["policy", paths.policy(project), "decodePolicy"],
-    ["taxonomy", paths.taxonomy(project), "decodeTaxonomy"],
-  ]) {
-    const part = await readPart(app, path, decoder, signal);
+  const results = await Promise.all(["project", "policy", "taxonomy"].map(async name => {
+    const part = await readInfoPart(app.reader, project, name, signal, {extended: false});
     parts[name] = part.value;
-    failure ??= part.failure;
-  }
+    return part.failure;
+  }));
+  signal.throwIfAborted();
+  if (project !== app.state.project) return false;
+  const failure = results.find(Boolean);
   pane.clear(placeOf(app.state));
   ui.toolbar.replaceChildren();
   replace(ui.list, infoView(parts, app.shelf), {passive: mode === "passive", announce, placed: () => app.deck.place()});
   setPager({hasMore: false});
-  setStatus(failure ? failureText(failure, false, "empty") : "", Boolean(failure));
+  setStatus(failure ? "Some project information couldn’t load. Try Refresh." : "", Boolean(failure));
   if (mode === "enter") ui.mainHeading.focus();
   if (failure && mode === "passive") throw failure;
   return failure ?? true;

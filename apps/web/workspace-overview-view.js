@@ -1,0 +1,158 @@
+import {button, el, heading, note, paragraphs} from "./dom.js";
+import {scopedKey} from "./routes.js";
+import {digestTitle} from "./workspace-overview-digest.js";
+import {clipped, names, requestCount, work} from "./workspace-overview-model.js";
+
+const label = (text, className = "ov-meta") => el("span", {className, text});
+const action = (text, key, fn, name) => button(text, fn, {className: "link", data: {key}, attrs: {"aria-label": name}});
+const list = rows => el("ul", {className: "ov-rows"}, ...rows.map(row => el("li", {}, row)));
+const keyed = (surface, row) => surface + scopedKey(row.project_id, row.id);
+const readable = word => word?.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
+const status = (text, tone) => label(text, "ov-state " + tone);
+
+function section(key, title, count, tools, ...content) {
+  const h = heading(2, title, "heading:" + key);
+  h.id = "ov-" + key;
+  return el("section", {data: {group: key}, attrs: {"aria-labelledby": h.id}},
+    el("div", {className: "ov-head"}, h, count != null && label(count), ...tools), ...content);
+}
+
+function showAll(ctx, key, page, rows) {
+  if (!clipped(page, rows)) return null;
+  return action(`Show all ${page.total}`, key, () => ctx.focus(key), `Show all ${page.total} · ${names[key]}`);
+}
+
+function requestRow(ctx, row) {
+  const key = keyed("requests", row), current = key === ctx.selected;
+  const project = ctx.projects.get(row.project_id).name;
+  return el("button", {className: "ov-row ov-request", data: {key},
+    attrs: {type: "button", "aria-expanded": String(current), "aria-current": current ? "true" : null},
+    on: {click: () => ctx.preview(row, key)}},
+  label([project, row.task_key].filter(Boolean).join(" · ")), label(row.title, "ov-title"),
+  row.state === "snoozed" && status("Snoozed", "stale"), el("span", {className: "chevron", attrs: {"aria-hidden": true}}));
+}
+
+function requests(ctx, page) {
+  if (!page) return section("requests", "Owner requests", null, [], note("Requests are unavailable."));
+  const rows = page.rows.slice(0, 3);
+  const open = action("Open Needs You", "inbox", () => ctx.inbox());
+  // The summary only contains request previews. Needs You owns the full list, including snoozes.
+  const more = clipped(page, rows) && action(`Show all ${page.total} in Needs You`, "requests", () => ctx.inbox(null, ctx.text));
+  return section("requests", "Owner requests", requestCount(page, ctx.text ? null : ctx.snoozed),
+    [more || open], rows.length > 0 && list(rows.map(row => requestRow(ctx, row))));
+}
+
+function projectRow(ctx, row) {
+  return el("button", {className: "ov-row", attrs: {type: "button"}, data: {key: keyed("project", row)},
+    on: {click: () => ctx.openProject(row.project_id)}},
+  label(ctx.projects.get(row.project_id).name, "ov-title"), label(row.ticket_count, "ov-number"));
+}
+
+const stateByGroup = {
+  needs_recovery: ["Blocked", "change"], needs_quiet: ["Quiet", "stale"], needs_active: ["Active", "accept"],
+  needs_pickup: ["Ready", "accept"], needs_review: ["Review", "look"], completed_since: ["Completed", "accept"],
+};
+
+function ticketState(row, group) {
+  if (group === "recent_reviews") {
+    const passed = ["pass", "passed", "approve"].includes(row.verdict);
+    return status(passed ? "Passed" : readable(row.verdict), passed ? "accept" : "change");
+  }
+  return stateByGroup[group] ? status(...stateByGroup[group]) : null;
+}
+
+function when(instant) {
+  if (!instant) return "";
+  return new Date(instant).toLocaleString(undefined, {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+}
+
+function ticketRow(ctx, row, group) {
+  const project = ctx.projects.get(row.project_id).name, attempt = row.attempt;
+  const detail = attempt?.waiting_for_resource || attempt?.last_checkpoint || attempt?.handler || when(row.created_at ?? row.completed_at);
+  return el("button", {className: "ov-row ov-ticket", data: {key: keyed(group, row)}, attrs: {type: "button"},
+    on: {click: () => ctx.openTicket(row.project_id, row.task_id ?? row.id)}},
+  label([project, row.key].filter(Boolean).join(" · ")), ticketState(row, group),
+  label(row.title, "ov-title"), detail ? label(detail, "ov-meta ov-detail") : null);
+}
+
+function counts(ctx, groups, keys, preview = []) {
+  return el("div", {className: "ov-counts"}, ...keys.map(key => {
+    const page = groups[key], hidden = work.includes(key) && clipped(page, preview.filter(row => row.group === key));
+    return el("button", {data: {key}, attrs: {type: "button"}, on: {click: () => ctx.focus(key)}},
+      label(names[key], "ov-name"), label(page.total, "ov-number"), hidden && label("Show all", "ov-more"));
+  }));
+}
+
+const clear = ctx => ctx.canClear && action("Clear", "clear", ctx.clear, "Clear completed tickets from this digest");
+
+function summary(ctx, model) {
+  const {groups, projects, working, results, completed} = model;
+  return [
+    section("working", "Working now", null, [], counts(ctx, groups, work, working),
+      working.length ? list(working.map(row => ticketRow(ctx, row, row.group))) : note("No work in progress.")),
+    section("projects", "Projects", groups.project_counts.total, [showAll(ctx, "project_counts", groups.project_counts, projects)],
+      list(projects.map(row => projectRow(ctx, row))), counts(ctx, groups, ["needs_review", "needs_pickup"])),
+    section("results", names.recent_reviews, null, [showAll(ctx, "recent_reviews", groups.recent_reviews, results)],
+      results.length ? list(results.map(row => ticketRow(ctx, row, "recent_reviews"))) :
+        note(groups.recent_reviews.total === "0" ? "No results yet." : "These tickets are shown elsewhere on this page.")),
+    section("digest", digestTitle(ctx.visit), null, [showAll(ctx, "completed_since", groups.completed_since, completed), clear(ctx)],
+      completed.length ? list(completed.map(row => ticketRow(ctx, row, "completed_since"))) : note("No new completions.")),
+  ];
+}
+
+function pager(ctx, page) {
+  if (!page.previous_cursor && !page.next_cursor) return null;
+  return el("nav", {className: "ov-pager", attrs: {"aria-label": "Result pages"}},
+    page.previous_cursor && button("Previous", () => ctx.page(page.previous_cursor), {data: {key: "previous"}}),
+    page.next_cursor && button("Next", () => ctx.page(page.next_cursor), {data: {key: "next"}}));
+}
+
+function focused(ctx, page) {
+  const key = ctx.group, title = key === "completed_since" ? digestTitle(ctx.visit) : names[key];
+  const rows = page.rows.map(row => key === "project_counts" ? projectRow(ctx, row) : ticketRow(ctx, row, key));
+  return section("focused", title, page.total, [action("Back", "back", ctx.back)],
+    rows.length ? list(rows) : note("No matching items."), pager(ctx, page), clear(ctx));
+}
+
+function search(ctx, page) {
+  if (!page) return section("matches", "Tickets", null, [], note("Tickets are unavailable."));
+  const statuses = new Map();
+  for (const row of page.rows) {
+    const key = row.status_name;
+    if (!statuses.has(key)) statuses.set(key, []);
+    statuses.get(key).push(ticketRow(ctx, row, "match"));
+  }
+  const rows = [...statuses].flatMap(([name, tickets]) => [heading(3, name), list(tickets)]);
+  return section("matches", "Tickets", `${page.total} matching`, [], ...(rows.length ? rows : [note("No matching tickets.")]), pager(ctx, page));
+}
+
+export function overviewFailure(retry, key, message) {
+  return el("div", {className: "ov-error"}, note(message), button("Retry", retry, {data: {key: "retry:" + key}}));
+}
+
+export function overviewView(ctx, {overview, summary: result, group}) {
+  const failure = key => overviewFailure(ctx.retry, key, "This list couldn’t load.");
+  if (ctx.group) return [group ? focused(ctx, group) :
+    section("focused", names[ctx.group], null, [action("Back", "back", ctx.back)], failure("group"))];
+  const first = result ? requests(ctx, result.requests) : failure("summary");
+  if (ctx.text) return result ? [first, search(ctx, result.tickets)] : [first];
+  return [first, ...(overview ? summary(ctx, overview) : [failure("overview")])];
+}
+
+export function requestPreview(ctx, row, item) {
+  return [
+    action("Back", "close", ctx.back),
+    heading(2, item?.summary.title ?? row.title, "preview"),
+    item ? status(readable(item.summary.status ?? row.state), "wait") : null,
+    item ? paragraphs(item.description || "No instructions.") : overviewFailure(ctx.retry, "request", "The request couldn’t load."),
+    item && action("Open Needs You", "open", () => ctx.inbox(row)),
+  ];
+}
+
+export function projectSelect(projects, project, change) {
+  const select = el("select", {attrs: {"aria-label": "Project"}, on: {change: event => change(event.target.value || null)}},
+    el("option", {text: "All projects", attrs: {value: ""}}),
+    ...[...projects].map(([id, row]) => el("option", {text: row.name, attrs: {value: id}})));
+  select.value = project ?? "";
+  return select;
+}
