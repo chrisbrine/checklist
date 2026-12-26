@@ -74,7 +74,7 @@ final class DesktopProtocolTests: XCTestCase {
         let values = ["number": "3", "version": "1", "operation": "read", "view": "v", "path": path, "validator": ""]
         XCTAssertEqual(try DesktopRequest(values, view: "v", after: 2).operation, .read)
         for (key, value) in ["operation": "sign", "view": "w", "version": "0", "number": "2",
-                             "capabilities": "write", "path": String(repeating: "a", count: 8193)] {
+                             "capabilities": "write", "path": String(repeating: "a", count: 16_385)] {
             var bad = values
             bad[key] = value
             XCTAssertThrowsError(try DesktopRequest(bad, view: "v", after: 2))

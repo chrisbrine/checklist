@@ -20,7 +20,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     var onFailure: (DesktopFailure) -> Void = { _ in }
     var sheet: (MediaSheet) -> Void = { _ in }
     var showNative: () -> Void = {}
-    var select: (String) -> Void = { _ in }
+    var select: (String, String?) -> Void = { _, _ in }
     var trace: (Wire) -> Void = { _ in }
     weak var page: WKWebView?
     private var lastNumber = 0
@@ -163,14 +163,31 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
             try stream.subscribe(after: fields["after"] ?? "")
             startClock()
         case .unsubscribe: stream.unsubscribe()
-        case .sheet:
-            guard let name = MediaSheet(rawValue: fields["sheet"] ?? "") else { throw WatchIssue.denied }
-            sheet(name)
+        case .sheet, .inspect, .navigate, .proposal: try await present(request)
         case .select: try await changeSelection(fields["item"] ?? "")
         case .failed: fail(.handshake)
         default: return try await binary(request)
         }
         return [:]
+    }
+
+    private func present(_ request: DesktopRequest) async throws {
+        let fields = request.fields
+        let media = await scheme.files.reads.media
+        guard !closed, !Task.isCancelled else { throw WatchIssue.denied }
+        switch request.operation {
+        case .sheet: sheet(try media.sheet(fields))
+        case .inspect: sheet(try media.inspect(fields, project: project.id))
+        default:
+            let (round, item) = try media.selection(fields)
+            if request.operation == .proposal {
+                guard let item, let row = media.item(item.opaqueID), row.revision == fields["revision"],
+                      row.target == fields["target"].opaqueID else { throw WatchIssue.denied }
+            }
+            selection = item ?? ""
+            select(selection, round)
+            if request.operation == .navigate { showNative() }
+        }
     }
 
     private func read(_ fields: [String: String]) async throws -> Wire {
@@ -179,6 +196,10 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         if path == "/v1/workspace/bootstrap" { return try project.bootstrap(sequence: stream.sequence) }
         do {
             return try await scheme.files.reads.read(path, validator: fields["validator"] ?? "")
+        } catch ClientError.refused(404, let code) where code != "SCOPE_DENIED" {
+            return ["status": 404, "body": BridgeReply.refusal(404, code: "NOT_FOUND").body ?? ""]
+        } catch ClientError.refused(409, "CURSOR_RESET") {
+            return ["status": 409, "body": BridgeReply.refusal(409, code: "CURSOR_RESET").body ?? ""]
         } catch {
             if WatchIssue(error) == .denied { fail(.revoked) }
             throw error
@@ -190,7 +211,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
               pair.count == 2, pair[0].opaqueID == project.id.opaqueID, pair[1].utf8.count <= 512 else { throw WatchIssue.denied }
         guard await scheme.files.reads.visible(pair[1]), !closed else { throw WatchIssue.denied }
         selection = pair[1]
-        select(selection)
+        select(selection, nil)
     }
 
     private func startClock() {
@@ -252,7 +273,7 @@ extension DesktopHost {
             return ["handle": id, "bytes": try files.asset(id).bytes.count]
         case .release: files.release(handle); return [:]
         case .range:
-            let asset = try files.asset(handle)
+            let asset = try await files.checkedAsset(handle)
             let offset = try request.integer("offset", through: asset.bytes.count)
             let count = try request.integer("length", through: VerifiedAsset.rangeLimit)
             guard count > 0, count <= asset.bytes.count - offset else { throw WatchIssue.denied }
@@ -261,9 +282,9 @@ extension DesktopHost {
             guard !decoding else { throw WatchIssue.denied }
             decoding = true
             defer { decoding = false }
-            let asset = try files.asset(handle)
+            let asset = try await files.checkedAsset(handle)
             let frame = try await DesktopFrame.decode(asset, at: request.integer("timeUs", through: DesktopFrame.maxTime))
-            guard try files.asset(handle) === asset else { throw WatchIssue.denied }
+            guard try await files.checkedAsset(handle) === asset else { throw WatchIssue.denied }
             return frame
         default: throw WatchIssue.denied
         }

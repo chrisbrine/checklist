@@ -72,7 +72,7 @@ package struct MediaWorkspace: View {
             }
         }
         .padding(Spacing.section)
-        .task(id: link) { await locate(link?.take) }
+        .task(id: link) { await locate(link?.take, round: link?.round) }
         .onChange(of: configuration.observation) { _, _ in
             refresh = UUID()
             guard let takes = configuration.waiting?.takes, let item = location?.item else { return }
@@ -106,9 +106,18 @@ package struct MediaWorkspace: View {
     }
 
     /// Open the round of the alert's take or of the first waiting take. Without one, start on Open rounds.
-    private func locate(_ take: String?) async {
+    private func locate(_ take: String?, round: String? = nil) async {
         notice = nil
         do {
+            if let round, let take {
+                let header = try await api.exact(.roundHeader(round))
+                try Task.checkCancellation()
+                guard let state = MediaRoundState(rawValue: header["state"].string ?? ""),
+                      let type = header["type_id"].string else { throw WatchIssue.changed }
+                location = try MediaTakeLocation(type: type, round: MediaRow(header), state: state, item: take)
+                (selectedType, locating) = (type, false)
+                return
+            }
             let found = try await MediaTakeSearch(api: api, configuration: configuration).find(take)
             try Task.checkCancellation()
             (location, notice) = (found.location, found.notice)

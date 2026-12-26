@@ -217,41 +217,12 @@ struct MediaRoundWorkspace: View {
     }
 
     @ViewBuilder private func present(_ option: MediaRoundSheet, header: WatchValue) -> some View {
-        switch option {
-        case .item:
-            MediaNamedRecordEditor(api: api, title: "New draft item", method: "media_item_create",
-                                   subject: roundID, fields: ["round_id": .string(roundID)]) { _ in finishSheet() }
-        case .link:
-            MediaTicketLink(api: api, target: .round(header)) { finishSheet() }
-        case .publication:
-            MediaPublicationSheet(api: api, round: roundID) { finishSheet(state: .open) }
-        case .intake:
-            MediaIntakeView(api: api, header: header, initialIntakeID: activeIntake(header)) { finishSheet() }
-        case .group:
+        if option == .group {
             MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload,
                              presentation: .sheet(listing), access: materialAccess, selected: selection)
-        case .bulk:
-            MediaBulkView(api: api, header: header, rows: page.rows, options: listing) { finishSheet() }
-        case .rework:
-            MediaReworkView(api: api, header: header, rows: page.rows) { finishSheet() }
-        case .successor:
-            MediaSuccessorView(api: api, header: header, rows: page.rows) { finishSheet() }
-        case .cancel, .delete:
-            reasonSheet(option, header: header)
-        case .close, .archive, .send:
-            MediaRoundCommandView(api: api, header: header, option: option) {
-                finishSheet(state: option == .send ? nil : option == .close ? .closed : .archived)
-            }
-        }
-    }
-
-    private func activeIntake(_ header: WatchValue) -> String? {
-        header["intakes"].array.last(where: { ["preview", "partial", "capturing"].contains($0.text("state") ?? "") })?["id"].string
-    }
-
-    private func reasonSheet(_ option: MediaRoundSheet, header: WatchValue) -> some View {
-        MediaRoundReasonView(api: api, header: header, deleting: option == .delete) {
-            finishSheet(state: option == .cancel ? .canceled : nil)
+        } else {
+            MediaRoundForm(api: api, roundID: roundID, header: header, option: option, rows: page.rows,
+                           listing: listing, finish: finishSheet)
         }
     }
 

@@ -18,7 +18,7 @@ enum DesktopAdapter {
             // The reviewed Wasm SSE decoder accepts only gateway projection fields.
             // Preserve the full reconciled identity for desktop record subscribers.
             if (frame.type === "change") window.dispatchEvent(new CustomEvent("checklistChange", {detail: Object.freeze(frame)}));
-            const change = {project_id: frame.project, projection: "needs_you"};
+            const change = {project_id: frame.project, projection: "needs_you", projections: ["needs_you", "media"]};
             const payload = frame.type === "change" ? "data: " + JSON.stringify(change) + "\\n" : "";
             const text = "event: " + frame.type + "\\nid: " + cursor + "\\n" + payload + "\\n";
             stream.enqueue(new TextEncoder().encode(text));
@@ -44,6 +44,7 @@ enum DesktopAdapter {
               openSession: async () => null,
               async fetch(path, options = {}) {
                 options.signal?.throwIfAborted();
+                if ((options.method ?? "GET") !== "GET" || options.body != null) throw Error("Read only");
                 if (path === "/v1/events") return events(options);
                 const validator = new Headers(options.headers).get("If-None-Match") ?? "";
                 const result = await request("read", {path, validator});
@@ -84,7 +85,9 @@ enum DesktopAdapter {
               // choices across scrolling. Change its state only when the OS setting changes.
               window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", event => {
                 const toggle = document.querySelector('[data-key="takes:pause"]');
-                if (event.matches && toggle?.textContent === "Pause all takes") toggle.click();
+                if (!event.matches) return;
+                if (toggle?.textContent === "Pause all takes") toggle.click();
+                for (const card of document.querySelectorAll('.take-toggle[data-sign="pause"]:not([hidden])')) card.click();
               });
               const offerNative = link => {
                 const button = document.createElement("button");
@@ -93,8 +96,15 @@ enum DesktopAdapter {
                 button.onclick = async () => {
                   const item = button.closest(".take-card")?.querySelector(".take-head button")?.dataset.key;
                   try {
-                    if (item) await request("select", {item});
-                    await request("native");
+                    if (item) {
+                      await request("select", {item});
+                      await request("native");
+                    } else {
+                      const parts = new URL(link.href).pathname.split("/");
+                      if (parts.length !== 10 || parts[5] !== "media") throw Error("Not a take");
+                      const [round, id, target, reference] = parts.slice(6).map(decodeURIComponent);
+                      await request("inspect", {round, item: id, target, reference});
+                    }
                   } catch {
                     button.textContent = "This take changed. Refresh to try again.";
                   }
@@ -132,15 +142,6 @@ enum DesktopAdapter {
                   }
                 }
               }).observe(find("list"), {childList:true});
-              const options = document.createElement("select");
-              options.setAttribute("aria-label", "Options");
-              options.append(new Option("Options", ""), new Option("New round…", "newRound"),
-                             new Option("Review types…", "reviewTypes"));
-              options.onchange = () => {
-                if (options.value) void request("sheet", {sheet: options.value});
-                options.selectedIndex = 0;
-              };
-              find("main-heading").parentNode.append(options);
             };
             if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", configure, {once:true});
             else configure();

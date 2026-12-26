@@ -19,6 +19,7 @@ actor Fixture {
     func change() { title = "Changed take" }
 
     func read(_ query: ProjectionQuery) throws -> (Data, String?) {
+        if query.path.dropFirst(6).first == "media" { throw ClientError.refused(status: 404, code: "NOT_FOUND") }
         if query.path.last != "workspace" {
             let object = #""version":"1","sha256":"\#(Self.pixel.sha256)""#
             if query.path.last == "attachments" {
@@ -44,7 +45,7 @@ actor Fixture {
 }
 
 final class WebPageTests: XCTestCase {
-    private func builtPage() throws -> WebBundle {
+    func builtPage() throws -> WebBundle {
         if let path = ProcessInfo.processInfo.environment["CHECKLIST_WEB_APP_DIR"] {
             return WebBundle(root: URL(fileURLWithPath: path, isDirectory: true))
         }
@@ -136,7 +137,7 @@ final class WebPageTests: XCTestCase {
         XCTAssertEqual(result?[0] as? Int, 206)
         XCTAssertEqual(result?[1] as? String, "bytes 0-3/\(Fixture.pixel.count)")
         XCTAssertEqual(result?[2] as? [Int], [137, 80, 78, 71])
-        let initialIcons = await fixture.icons
+        let initialIcons = await fixture.icons, initialReads = await fixture.lists
         _ = try await page.callAsyncJavaScript("""
             addEventListener("checklistChange", e => { window.lastChange = e.detail; }, {once:true});
             await checklistDesktop.request('unsubscribe');
@@ -146,13 +147,13 @@ final class WebPageTests: XCTestCase {
         let change = try JSONDecoder().decode(ResourceInvalidation.self, from: data)
         host.stream.receive([change], reset: false)
         let count = await fixture.lists
-        XCTAssertEqual(count, 1)
+        XCTAssertEqual(count, initialReads)
         _ = try await page.callAsyncJavaScript("await checklistDesktop.request('subscribe', {after:'view_0'})", contentWorld: .page)
         try await wait("document.querySelector('#list').innerText.includes('Changed take')", in: page)
         let event = try await page.evaluateJavaScript("[lastChange.project,lastChange.kind,lastChange.id,String(lastChange.sequence)]")
         XCTAssertEqual(event as? [String], ["p", "media_item", "i", "1"])
         let reads = await (fixture.lists, fixture.icons)
-        XCTAssertEqual(reads.0, 2)
+        XCTAssertEqual(reads.0, initialReads + 1)
         XCTAssertEqual(reads.1, initialIcons)
     }
 
@@ -223,14 +224,14 @@ final class WebPageTests: XCTestCase {
             inline.textContent = "globalThis.injection = true";
             document.body.append(inline);
             return [errors.length === 1, !globalThis.injection, isSecureContext, __checklistHost.version === 1,
-              document.querySelector("select[aria-label=Options]") !== null,
+              document.querySelector("select[aria-label=Options]") === null,
               matchMedia("(prefers-reduced-motion: reduce)").matches,
               window.open("https://blocked.invalid/") === null];
             """, contentWorld: .page) as? [Bool]
         XCTAssertEqual(evidence, [true, true, true, true, true, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, true])
         var sheet: MediaSheet?
         host.sheet = { sheet = $0 }
-        _ = try await page.callAsyncJavaScript("await __checklistHost.request('round_sheet', {project_id:'p',sheet:'review_types'})",
+        _ = try await page.callAsyncJavaScript("await __checklistHost.request('round_sheet', {project_id:'p',sheet:'review_types',round_id:null,item_id:null})",
                                               contentWorld: .page)
         XCTAssertEqual(sheet, .reviewTypes)
         let commands = PageCommands()
@@ -239,11 +240,12 @@ final class WebPageTests: XCTestCase {
         XCTAssertTrue(commands.finding)
         commands.query = "First take"
         commands.next()
+        let initialReads = await fixture.lists
         commands.refresh()
         let end = ContinuousClock.now + .seconds(4)
-        while await fixture.lists < 2, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
+        while await fixture.lists == initialReads, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
         let count = await fixture.lists
-        XCTAssertEqual(count, 2)
+        XCTAssertGreaterThan(count, initialReads)
         XCTAssertFalse(host.closed)
     }
 
@@ -340,13 +342,14 @@ extension WebPageTests {
             };
             true
             """)
+        let initialReads = await fixture.lists
         let beats = 600 / DesktopStream.interval
         for _ in 0..<beats { host.stream.heartbeat() }
         try await wait("window.renewals === " + String(beats), in: page)
         XCTAssertTrue(host.stream.subscribed)
         XCTAssertEqual(host.stream.sequence, 0)
         let reads = await fixture.lists
-        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(reads, initialReads)
     }
 
     @MainActor

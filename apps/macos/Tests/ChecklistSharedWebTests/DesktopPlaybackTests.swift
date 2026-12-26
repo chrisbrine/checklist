@@ -38,17 +38,26 @@ extension WebPageTests {
         try await wait("document.querySelector('\(card)').textContent === 'Play'", in: page)
         _ = try await page.evaluateJavaScript("document.querySelector('\(card)').click()")
         try await assertPlayback(true, in: page)
+        try await reduceMotion(in: page)
+        try await assertPlayback(false, in: page)
+        _ = try await page.evaluateJavaScript("document.querySelector('\(card)').click()")
+        try await assertPlayback(true, in: page)
         _ = try await page.evaluateJavaScript("document.querySelector('\(card)').click()")
         try await assertPlayback(false, in: page)
         try await wait("document.querySelector('\(all)').textContent === 'Play all takes'", in: page)
         _ = try await page.evaluateJavaScript("document.querySelector('\(all)').click()")
         try await assertPlayback(true, in: page)
+        try await reduceMotion(in: page)
+        try await assertPlayback(false, in: page)
+        try await wait("document.querySelector('\(all)').textContent === 'Play all takes'", in: page)
+    }
+
+    @MainActor
+    private func reduceMotion(in page: WKWebView) async throws {
         _ = try await page.evaluateJavaScript("""
             window.matchMedia("(prefers-reduced-motion: reduce)")
               .dispatchEvent(new MediaQueryListEvent("change", {matches:true}))
             """)
-        try await assertPlayback(false, in: page)
-        try await wait("document.querySelector('\(all)').textContent === 'Play all takes'", in: page)
     }
 
     @MainActor

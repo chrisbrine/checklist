@@ -340,10 +340,9 @@ opens read-only Media review in a `WKWebView` in the current window. Native
 is the default. The app stages a reviewed build of the same frontend and
 Wasm in the signed bundle. The manifest digest in
 `apps/macos/Bundle/WebApp.sha256` selects that build independently of the
-browser release. The current Mac pin covers the waiting list. Before
-advancing it to the [whole-round page](#whole-rounds-cl-860), add and
-verify the corresponding host reads and file permissions. Missing,
-unexpected or modified files fail verification.
+browser release. The Mac pin covers [whole rounds](#whole-rounds-cl-860)
+and the waiting list for older services. Missing, unexpected or modified
+files fail verification.
 If the page fails verification, startup or its handshake, loses project
 access or exits, the host explains why and restores Native.
 
@@ -352,19 +351,29 @@ Only the main document at `checklist-app://localhost` can use the
 The page gets no network access, popups, device credentials, signing
 operation or write methods. The app keeps its pairing, client and durable
 journal. It supplies the current project and bootstrap locally and forwards
-only the selected project’s media list, project metadata and ticket attachment
-list to the owner-authenticated `/v1/owner/web/v1/...` projections. It checks
-raw paths before decoding, requires the canonical lowercase `p1_` selector
-and rejects unknown routes, malformed segments and foreign projects.
+only the selected project’s Media reads, project metadata and ticket
+attachment list to the owner-authenticated `/v1/owner/web/v1/...` projections.
+In addition to the waiting list, the host accepts the seven
+[Media reads](shared-ui-design.md#read-contract-for-cl-860) for types,
+rounds, a round header, items, counts, an item and its approved examples.
+It checks printable ASCII paths and queries up to 16,384 bytes before
+decoding and requires the canonical lowercase `p1_` selector. It rejects
+unknown or repeated parameters, mixed directions and tickets cursors,
+foreign projects and unlisted routes. Filters and example matches use
+canonical unpadded base64url with decoded limits of 8,192 and 2,048 bytes.
 
 The host filters response fields, scopes cursors and validators to the view
 and supports conditional reads. The app’s existing event stream supplies
-reconciled record changes and heartbeats. A file request must match visible
-metadata. Native downloads share two transfer slots and verify the version,
-length and SHA-256 before returning whole files, single ranges or bounded
-RGBA frames. File handles expire and close with the view or grant. Options
-can request native New round and Review types sheets. Decisions and
-inspection credit stay native.
+reconciled changes for `needs_you` and `media`, plus heartbeats. File
+requests must match displayed metadata. The host checks the exact target
+and original again for decided items and model sheets. Historical winners
+use the displayed round’s example lease. Retained attachments and examples
+require confirmation of release. Native downloads share two transfer slots
+and verify the version, length and SHA-256 before returning whole files,
+single ranges or bounded RGBA frames. File handles expire and close with
+the view or grant. Options requests a named native sheet for the displayed
+round and state. Closer look requests native comparison. The host accepts
+no decision, administration command or inspection credit from the page.
 
 **Browser writes.** A lost or aborted command reply leaves the outcome
 unconfirmed. For an unconfirmed Needs You action the page offers “Retry

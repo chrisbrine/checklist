@@ -28,21 +28,34 @@ enum PortablePort {
             throw Error("Clip too long");
           } finally { await request("release", {handle}); }
         }
+        const forms = {
+          native_page: ["round_id", "item_id"],
+          round_sheet: ["sheet", "round_id", "item_id"],
+          closer_look: ["round_id", "item_id", "target_id", "reference_id"],
+          frames: ["round_id", "item_id", "target_id", "reference_id", "version", "sha256"],
+          selection: ["round_id", "item_id", "target_id", "revision"]
+        };
         const portRequest = async (kind, args) => {
-          if (args.project_id !== capabilities.project) throw Error("Project changed");
+          if (!Object.hasOwn(forms, kind) || args?.project_id !== capabilities.project) throw Error("Unknown request");
+          const names = forms[kind];
+          if (Object.keys(args).some(k => k !== "project_id" && !names.includes(k))) throw Error("Unknown field");
+          const nullable = kind === "closer_look" ? ["reference_id"] : ["item_id", "round_id"];
+          for (const name of names) {
+            const value = args[name];
+            if (value === null && nullable.includes(name)) continue;
+            if (typeof value !== "string" || !value) throw Error("Invalid field");
+          }
+          const ids = {round: args.round_id ?? "", item: args.item_id ?? ""};
           switch (kind) {
-            case "native_page": return request("native");
-            case "round_sheet": {
-              const sheet = {new_round: "newRound", review_types: "reviewTypes"}[args.sheet];
-              if (sheet) return request("sheet", {sheet});
-              break;
-            }
+            case "native_page": return !ids.round && !ids.item ? request("native") : request("navigate", ids);
+            case "round_sheet": return request("sheet", {...ids, sheet: args.sheet});
+            case "closer_look": return request("inspect", {...ids, target: args.target_id, reference: args.reference_id ?? ""});
+            case "selection": return request("proposal", {...ids, target: args.target_id, revision: args.revision});
             case "frames": return frames(args);
           }
-          throw Error("Switch to Native for this action.");
         };
         Object.defineProperty(window, "__checklistHost", {value: Object.freeze({
-          version: 1, modifier: "⌘", capabilities: Object.freeze(["native_page", "chrome", "frames", "round_sheets"]),
+          version: 1, modifier: "⌘", capabilities: Object.freeze(["native_page", "chrome", "frames", "round_sheets", "closer_look"]),
           request: portRequest
         })});
         """

@@ -11,6 +11,7 @@ struct AssetKey: Hashable, Sendable {
         case icon(OpaqueID)
     }
 
+    var example: MediaExampleAddress?
     let source: Source
     let version: Int64
     let digest: String
@@ -29,6 +30,15 @@ struct AssetKey: Hashable, Sendable {
         source = try Self.parse(parts)
         self.version = version
         self.digest = digest
+    }
+
+    init(row: DisplayedMedia.Item, file: WatchValue) throws {
+        guard let target = row.target, let version = Int64(file["version"].string ?? ""), version > 0,
+              let digest = file["sha256"].string, EvidenceTarget.isDigest(digest) else { throw WatchIssue.denied }
+        source = try .media(row.round, row.id, target, file.requiredText("reference_id").opaqueID)
+        self.version = version
+        self.digest = digest
+        example = row.example
     }
 
     private static func parse(_ parts: [String]) throws -> Source {
@@ -137,11 +147,9 @@ struct NativeAssets: Sendable {
             return try VerifiedAsset(key: key, version: key.version, expectedSize: Int64(data.count), bytes: data)
         case .attachment(let task, let attachment, let representation):
             file = try await readAttachment(task, attachment, representation)
-        case .media(let round, let item, let target, let reference):
-            guard let size, (0...Int64(VerifiedAsset.byteLimit)).contains(size) else { throw WatchIssue.denied }
-            let original = try await original(round, item, target, reference)
-            guard original.objectVersion == key.version, original.sha256 == key.digest else { throw WatchIssue.changed }
-            file = try await original.readOriginal(using: client)
+        case .media:
+            guard let size else { throw WatchIssue.denied }
+            file = try await inspection(key, size: size)
         }
         do {
             guard file.sha256 == key.digest else { throw WatchIssue.changed }
@@ -153,10 +161,47 @@ struct NativeAssets: Sendable {
         }
     }
 
-    private func original(_ round: OpaqueID, _ id: OpaqueID, _ target: OpaqueID, _ reference: OpaqueID) async throws -> MediaOriginal {
+    func inspection(_ key: AssetKey, size: Int64) async throws -> EvidenceFile {
+        guard case .media(let round, let id, let target, let reference) = key.source,
+              (0...Int64(VerifiedAsset.byteLimit)).contains(size) else { throw WatchIssue.denied }
+        let item = try await current(round, id, target)
+        if let address = key.example {
+            return try await historical(address, item: item, key: key, reference: reference, size: size)
+        }
+        let original = try original(item, reference)
+        guard original.objectVersion == key.version, original.sha256 == key.digest else { throw WatchIssue.changed }
+        let file = try await original.readOriginal(using: client)
+        // Managed media has a time-limited lease. Retained attachments and
+        // historical examples additionally require an acknowledged hold release.
+        if case .attachment = original, !file.released { file.discard(); throw WatchIssue.changed }
+        return file
+    }
+
+    private func current(_ round: OpaqueID, _ id: OpaqueID, _ target: OpaqueID) async throws -> WatchValue {
         let item = try await client.ownerQuery("media_item_get", project: project, fields: ["round_id": round.rawValue, "item_id": id.rawValue])
         guard item["project_id"].string.opaqueID == project.opaqueID, item["round_id"].string.opaqueID == round,
               item["id"].string.opaqueID == id, item["target"]["id"].string.opaqueID == target else { throw WatchIssue.changed }
+        return item
+    }
+
+    private func historical(_ address: MediaExampleAddress, item: WatchValue, key: AssetKey,
+                            reference: OpaqueID, size: Int64) async throws -> EvidenceFile {
+        let decision = item["decision"]
+        guard item["published"].bool == true, decision["disposition"].string == "accepted",
+              decision["id"].string.opaqueID == address.decision.opaqueID,
+              let winner = decision["winner_id"].string.opaqueID,
+              let candidate = item["candidates"].array.first(where: { $0["id"].string.opaqueID == winner }),
+              let slot = candidate["slots"].array.first(where: { $0["object_id"].string.opaqueID == reference }),
+              let record = item["originals"].array.first(where: { $0["reference_id"].string.opaqueID == reference })
+        else { throw WatchIssue.changed }
+        let original = try MediaExampleOriginal(address: address, reference: reference.rawValue, slot: slot, original: record)
+        guard original.version == key.version, original.digest == key.digest, original.bytes == size else { throw WatchIssue.changed }
+        let file = try await original.read(using: client)
+        guard file.released else { file.discard(); throw WatchIssue.changed }
+        return file
+    }
+
+    private func original(_ item: WatchValue, _ reference: OpaqueID) throws -> MediaOriginal {
         for original in try MediaRetainedInspection.originals(for: item) {
             switch original {
             case .managed(let ref, _, _, _, _, _), .attachment(let ref, _):

@@ -1,0 +1,66 @@
+import ChecklistStyle
+import ChecklistTransport
+import XCTest
+@testable import ChecklistSharedWeb
+
+final class MediaPresentationTests: XCTestCase {
+    private let options: [String: [String: MediaRoundSheet]] = [
+        "draft": ["new_item": .item, "intake": .intake, "publish": .publication, "link_ticket": .link, "cancel": .cancel],
+        "open": ["group_decisions": .bulk, "rework": .rework, "successor": .successor, "send_result": .send,
+                 "link_ticket": .link, "review_context": .context, "close": .close, "cancel": .cancel],
+        "closed": ["successor": .successor, "archive": .archive, "delete": .delete],
+        "canceled": ["archive": .archive, "delete": .delete],
+        "archived": ["delete": .delete],
+    ]
+
+    private func display(_ state: String, retired: Bool = false) throws -> DisplayedMedia {
+        var shown = DisplayedMedia()
+        let header: WatchValue = .object(["id": .string("r"), "project_id": .string("p"),
+            "state": .string(state), "type_retired": .boolean(retired)])
+        let data: WatchValue = .object(["item": .object(["summary": header])])
+        let query = ProjectionQuery(["v1", "owner", "web", "v1", "projects", "p1_70", "media", "rounds", "r"], projectID: "p")
+        try shown.record(data, for: query, kind: .header)
+        let item: WatchValue = .object(["id": .string("i"), "round_id": .string("r"), "target_id": .string("t")])
+        let page: WatchValue = .object(["project_id": .string("p"), "parent_id": .string("r"), "rows": .array([item])])
+        try shown.record(page, for: .init(query.path + ["items"], projectID: "p"), kind: .items)
+        return shown
+    }
+
+    func testAllTwentyOneMenuEntriesAndItemLinksUseTheirNativeForms() throws {
+        let general: [String: MediaSheet] = ["review_types": .reviewTypes, "new_round": .newRound]
+        XCTAssertEqual(options.values.flatMap(\.keys).count + general.count, 21)
+        let names = Set(options.values.flatMap(\.keys)).union(general.keys).union(["link_item_ticket"])
+        XCTAssertEqual(Set(MediaSheet.names), names)
+        for (state, forms) in options {
+            let media = try display(state)
+            for name in names {
+                var expected = general[name]
+                if let form = forms[name] { expected = .round(form, "r", "i") }
+                if name == "link_item_ticket", forms["link_ticket"] != nil { expected = .round(.linkItem, "r", "i") }
+                let actual = try? media.sheet(["sheet": name, "round": "r", "item": "i"])
+                XCTAssertEqual(actual, expected, "\(state) \(name)")
+            }
+        }
+    }
+
+    func testUnknownStaleAndMalformedActionsStayClosed() throws {
+        let media = try display("open")
+        for fields in [["round": "other", "item": "i", "sheet": "close"], ["round": "r", "item": "other", "sheet": "close"],
+                       ["round": "r", "item": "", "sheet": "link_item_ticket"], ["sheet": "close"], ["item": "i", "round": "r"]] {
+            XCTAssertThrowsError(try media.sheet(fields))
+        }
+        for name in ["group", "anything", "media_round_finish", "decision", "withdraw", "sign"] {
+            XCTAssertThrowsError(try media.sheet(["sheet": name, "round": "r", "item": "i"]))
+        }
+        let history = try display("open", retired: true)
+        XCTAssertThrowsError(try history.sheet(["round": "r", "item": "i", "sheet": "close"]))
+        XCTAssertThrowsError(try media.inspect(["round": "r", "item": "i", "target": "other", "reference": ""], project: "p"))
+        let request = ["view": "v", "version": "1", "number": "1", "operation": "sheet", "sheet": "close", "item": "i", "round": "r"]
+        XCTAssertNoThrow(try DesktopRequest(request, view: "v", after: 0))
+        for name in ["args", "sign", "method", "command_id", "project_id"] {
+            var altered = request
+            altered[name] = "x"
+            XCTAssertThrowsError(try DesktopRequest(altered, view: "v", after: 0))
+        }
+    }
+}

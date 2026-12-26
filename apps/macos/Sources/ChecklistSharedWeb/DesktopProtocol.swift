@@ -2,12 +2,7 @@ import ChecklistTransport
 import Foundation
 
 enum DesktopOperation: String {
-    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, sheet, select
-}
-
-enum MediaSheet: String, Identifiable {
-    case reviewTypes, newRound
-    var id: Self { self }
+    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, sheet, select, inspect, navigate, proposal
 }
 
 /// Wire values use decimal strings, so 64-bit identifiers, offsets and sequence numbers
@@ -22,7 +17,9 @@ struct DesktopRequest {
               let number = Int(values["number"] ?? ""), number > previous, number <= 9_007_199_254_740_991,
               let operation = DesktopOperation(rawValue: values["operation"] ?? "") else { throw WatchIssue.denied }
         let fields = values.filter { !["version", "view", "number", "operation"].contains($0.key) }
-        guard Set(fields.keys) == Self.keys(operation), fields.values.allSatisfy({ $0.utf8.count <= 8192 }) else {
+        guard Set(fields.keys) == Self.keys(operation), fields.allSatisfy({
+            $0.value.utf8.count <= (operation == .read && $0.key == "path" ? 16_384 : 8192)
+        }) else {
             throw WatchIssue.denied
         }
         self.number = number
@@ -38,7 +35,16 @@ struct DesktopRequest {
         case .range: ["handle", "offset", "length"]
         case .frame: ["handle", "timeUs"]
         case .release: ["handle"]
-        case .sheet: ["sheet"]
+        default: mediaKeys(operation)
+        }
+    }
+
+    private static func mediaKeys(_ operation: DesktopOperation) -> Set<String> {
+        switch operation {
+        case .sheet: ["sheet", "round", "item"]
+        case .navigate: ["round", "item"]
+        case .inspect: ["round", "item", "target", "reference"]
+        case .proposal: ["round", "item", "target", "revision"]
         case .select: ["item"]
         default: []
         }
@@ -69,7 +75,7 @@ struct DesktopProject: Sendable {
 
     func capabilities(view: String, selection: String) -> Wire {
         ["view": view, "version": "1", "project": id, "selection": selection, "chrome": "host",
-         "reads": ["media", "icon", "attachment"], "actions": [String](), "sheets": ["reviewTypes", "newRound"],
+         "reads": ["media", "icon", "attachment"], "actions": [String](), "sheets": MediaSheet.names,
          "decoders": ["webCodecs", "rgba8"], "maxTransfers": 2, "maxRange": VerifiedAsset.rangeLimit,
          "maxFrameEdge": DesktopFrame.edge, "maxFrames": 1]
     }
@@ -83,12 +89,18 @@ actor DesktopReads {
     private let fetch: @Sendable (ProjectionQuery) async throws -> (Data, String?)
     private var displayed = DisplayedFiles()
 
-    func authorize(_ key: AssetKey) throws -> Int64? { try displayed.authorize(key) }
+    func authorize(_ requested: AssetKey) throws -> (AssetKey, Int64?) {
+        var key = requested
+        let size = try displayed.authorize(&key)
+        return (key, size)
+    }
+    var media: DisplayedMedia { displayed.media }
+
     func visible(_ id: String) -> Bool {
         displayed.rows.contains { $0["id"].string.opaqueID == id.opaqueID }
     }
 
-    private var cursors: [String: String] = [:]
+    private var projection = DesktopProjection()
 
     init(project: DesktopProject, view: String,
          fetch: @escaping @Sendable (ProjectionQuery) async throws -> (Data, String?)) {
@@ -103,20 +115,9 @@ actor DesktopReads {
         try Task.checkCancellation()
         // No native headers cross the bridge. A validator is an opaque, view-local digest.
         let etag = tag.map { "\"" + Data((view + "\n" + path + "\n" + $0).utf8).sha256 + "\"" }
-        guard let document = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              var value = document["data"] as? [String: Any] else { throw WatchIssue.changed }
-        if let cursor = value["next_cursor"] as? String {
-            let key = Data((view + cursor).utf8).sha256
-            if cursors.count >= 256 { cursors.removeAll() }
-            cursors[key] = cursor
-            value["next_cursor"] = key
-        }
-        let bytes = try JSONSerialization.data(withJSONObject: ["data": try Self.safe(value)])
-        let decoded = try JSONDecoder().decode(WatchValue.self, from: bytes)["data"]
-        guard decoded["project_id"].string.map({ $0.opaqueID == project.id.opaqueID }) != false,
-              decoded["rows"].array.allSatisfy({ $0["project_id"].string.opaqueID == project.id.opaqueID })
-        else { throw WatchIssue.denied }
-        displayed.record(decoded, for: query)
+        let decoded = try projection.project(data, query: query)
+        try displayed.record(decoded, for: query)
+        let bytes = try JSONEncoder().encode(["data": decoded])
         if let etag, validator == etag { return ["status": 304, "etag": etag] }
         var reply: Wire = ["status": 200, "body": String(decoding: bytes, as: UTF8.self)]
         if let etag { reply["etag"] = etag }
@@ -125,13 +126,11 @@ actor DesktopReads {
 
     private func query(_ path: String) throws -> ProjectionQuery {
         let route = try NativeProjection.route(path)
-        var args = route.arguments
-        if route.path.last == "workspace" {
+        let args = try projection.resolve(route)
+        if route.path == ["v1", "owner", "web", "v1", "workspace"] {
             let prefix = "/v1/workspace?surface=requests&project_id=\(project.selector)&owner_inbox_kind=media&limit=50"
             if path != prefix {
-                guard path.hasPrefix(prefix + "&cursor="), let last = args.last, let key = last.value,
-                      path == prefix + "&cursor=" + key, let cursor = cursors[key] else { throw WatchIssue.denied }
-                args[args.count - 1] = .init(name: "cursor", value: cursor)
+                guard let key = route.arguments.last?.value, path == prefix + "&cursor=" + key else { throw WatchIssue.denied }
             }
         } else {
             guard permits(path, route: route) else { throw WatchIssue.denied }
@@ -142,28 +141,8 @@ actor DesktopReads {
     private func permits(_ path: String, route: NativeProjection.Route) -> Bool {
         let base = "/v1/projects/" + project.selector
         let parts = route.path.dropFirst(6)
+        if path.hasPrefix(base + "/media/") { return MediaRead(Array(parts)) != nil }
         return path == base || (path.hasPrefix(base + "/tickets/") && parts.count == 3 &&
             parts.last == "attachments" && route.arguments.isEmpty)
     }
-
-    // Only the reviewed media, project and attachment DTO vocabulary. Unknown
-    // fields, including inside arrays, fail closed before any data is published.
-    private static func safe(_ value: Any) throws -> Any {
-        if let fields = value as? [String: Any] {
-            guard fields.keys.allSatisfy(allowed.contains) else { throw WatchIssue.denied }
-            return try fields.mapValues(safe)
-        }
-        if let list = value as? [Any] { return try list.map(safe) }
-        return value
-    }
-
-    private static let allowed: Set<String> = [
-        "schema_version", "project_id", "parent_id", "rows", "item", "has_more", "next_cursor", "id", "selector",
-        "name", "revision", "archived", "brief", "pinned_decisions", "text", "icon", "object_id", "version", "sha256",
-        "open_count", "snoozed_count", "answered_count", "review_count", "review_type_count", "task_id", "form_revision",
-        "kind", "target_id", "round_id", "title", "status", "blocking", "created_at", "originals", "review",
-        "reference_id", "filename", "size", "candidate", "reference", "take", "place", "label", "round_title",
-        "candidates", "frame_rate", "suggestion", "disposition", "note", "source", "author", "media_type", "display_name",
-        "preview_available", "preview", "availability",
-    ]
 }

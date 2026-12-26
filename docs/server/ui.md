@@ -16,16 +16,27 @@ The **Shared | Native** switch at the top right of Media review remembers
 the choice for this page in each window. **Native** is the default. With
 all pages set to Native the app creates no web view. Choosing **Shared**
 opens the reviewed page inside the same window and keeps the project,
-selected take and native drafts. Switch back at any time to inspect
-originals or make decisions. The shared page is read-only. Its **Options**
-menu opens the native New round and Review types sheets.
+selected take and native drafts. The shared page reads whole rounds,
+including decided items, model sheets and past approved examples. It
+refreshes the review types, round and review context as they change.
+Older services can still show the waiting list. Switch back at any time
+to make decisions.
+
+Shared has one **Options** menu. It opens the app’s own New round and
+Review types sheets and the actions available in the current round.
+For example, **Link ticket** can link the round or the selected item.
+**Closer look** opens a native comparison without granting inspection
+credit. The app checks the current record before opening a round form.
+Only the native controls can submit changes. Returning to **Native**
+restores its own Options menu.
 
 With the shared page focused, **Find** (⌘F) searches the page, **Back** (⌘[)
 returns from a detail to the list and **Refresh** (⌘R) updates the page.
 Copy, Paste, Close Window and the app’s text size commands still work.
 VoiceOver identifies the page and switch state. The page follows the
-window’s appearance. With Reduce Motion on, takes wait for **Play** or
-**Play all takes**. **Open in Native** takes the owner to the selected
+window’s appearance. Turning on Reduce Motion pauses playback, including
+a take started on its own. **Play** and **Play all takes** still work
+while Reduce Motion is on. **Open in Native** takes the owner to the selected
 take when the shared page cannot display its format.
 
 If the bundled files are missing or changed, the page cannot start in

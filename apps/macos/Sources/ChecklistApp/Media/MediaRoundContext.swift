@@ -7,13 +7,14 @@ struct MediaRoundContext: View {
     let header: WatchValue
     let changed: () -> Void
 
+    @State var expanded = false
     @State private var direction = ""
     @State private var reason = ""
     @State private var command: MediaCommand?
     @State private var issue: String?
 
     var body: some View {
-        DisclosureGroup("Round context and direction") {
+        DisclosureGroup("Round context and direction", isExpanded: $expanded) {
             TextField("Direction for this round", text: $direction, axis: .vertical)
             OwnerStepButton("Approve direction…", blocked: MediaDecisionStep.direction(direction), action: setupDirection)
             if !header["attention"].array.isEmpty { reconciliation }

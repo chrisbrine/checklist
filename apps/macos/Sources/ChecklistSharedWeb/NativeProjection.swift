@@ -32,13 +32,21 @@ enum NativeProjection {
     /// Unknown routes, non-canonical project selectors and malformed object segments are 404; malformed
     /// query text is 400.
     static func route(rawPath: String, rawQuery: String?) throws -> Route {
-        guard rawPath.hasPrefix("/v1/"), !rawPath.contains("#"), !hasControl(rawPath) else { throw notFound }
+        try validateAddress(rawPath, rawQuery)
+        guard rawPath.hasPrefix("/v1/"), !rawPath.contains("#") else { throw notFound }
         let raw = rawPath.dropFirst(4).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !raw.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0.lowercased().contains("%2f") }),
               let segments = try recognize(raw) else { throw notFound }
         let arguments = try query(rawQuery)
+        if let media = MediaRead(Array(segments.dropFirst(2))), !media.accepts(arguments, raw: rawQuery) { throw invalid }
         let plainText = arguments.contains { $0.name == "message_id" }
         return Route(path: ownerWeb + segments, arguments: arguments, plainText: plainText)
+    }
+
+    private static func validateAddress(_ rawPath: String, _ rawQuery: String?) throws {
+        guard !hasControl(rawPath) else { throw notFound }
+        let address = rawPath + (rawQuery.map { "?" + $0 } ?? "")
+        guard address.utf8.count <= 16_384, address.utf8.allSatisfy({ (32...126).contains($0) }) else { throw invalid }
     }
 
     /// The raw project ID a canonical selector names, or nil for any other text.
@@ -71,6 +79,7 @@ enum NativeProjection {
     }
 
     private static func projectRoute(_ rest: [String]) throws -> [String]? {
+        if MediaRead(rest) != nil { return try rest.map(object) }
         switch rest.count {
         case 0: return rest
         case 1: return projectSurfaces.contains(rest[0]) ? rest : nil
@@ -124,7 +133,7 @@ enum NativeProjection {
         text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
-    private static func identifierValid(_ id: String) -> Bool {
+    static func identifierValid(_ id: String) -> Bool {
         !id.isEmpty && id.utf8.count <= maxIdentifierBytes && !hasControl(id)
     }
 

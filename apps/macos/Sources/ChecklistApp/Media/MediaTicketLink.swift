@@ -50,6 +50,7 @@ struct MediaTicketLink: View {
         }.padding(Spacing.page).frame(width: 535)
             .task(id: search) { await load() }
             .interactiveDismissDisabled(status.running || status.hasPending)
+            .preference(key: MediaLinkPending.self, value: status.running || status.hasPending)
     }
 
     private var ticketList: some View {

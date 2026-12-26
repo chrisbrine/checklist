@@ -86,8 +86,10 @@ private struct LeasedTake: Sendable {
             "object_id": reference, "reference_id": reference, "name": "take.bin", "object_version": 2,
             "size": bytes.count, "sha256": bytes.sha256, "availability": "available",
         ]
+        let sheet = original.merging(["slot_id": "model_sheet"]) { $1 }
         return ["project_id": "p", "round_id": "r", "id": "i", "target": ["id": "t"],
-                "candidates": [["slots": [original]]], "originals": [original]]
+                "published": true, "decision": ["disposition": "accepted"],
+                "candidates": [["slots": [sheet]]], "originals": [original]]
     }
 
     private func lease() -> [String: Any] {

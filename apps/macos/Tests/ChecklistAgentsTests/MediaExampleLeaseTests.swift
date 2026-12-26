@@ -1,10 +1,30 @@
 import Foundation
 import XCTest
 @testable import ChecklistMedia
+@testable import ChecklistSharedWeb
 @testable import ChecklistOwner
 @testable import ChecklistTransport
 
 final class MediaExampleLeaseTests: XCTestCase, @unchecked Sendable {
+    func testNativeAssetsRequireHistoricalWinnerAndConfirmedRelease() async throws {
+        for released in [true, false] {
+            let model = ExampleLeaseFixture(released: released)
+            let fixture = try OwnerFixture(route: model.respond)
+            try await fixture.withSession { _ in
+                let assets = NativeAssets(client: fixture.client, project: "p", view: "example")
+                let key = try model.exampleKey()
+                do {
+                    let loaded = try await assets.load(key, size: Int64(model.content.count))
+                    XCTAssertTrue(released)
+                    XCTAssertEqual(loaded.bytes, model.content)
+                    XCTAssertEqual(loaded.file?.released, true)
+                } catch WatchIssue.changed { XCTAssertFalse(released) }
+                XCTAssertEqual(fixture.requests(ExampleLeaseFixture.releasePath).count, 1)
+                XCTAssertTrue(fixture.requests("/v1/commands/media_original_read").isEmpty)
+            }
+        }
+    }
+
     func testApprovedExampleDownloadsOnlyWinnerAndReleasesExactHold() async throws {
         let model = ExampleLeaseFixture()
         let fixture = try OwnerFixture(route: model.respond)
@@ -76,6 +96,15 @@ private struct ExampleLeaseFixture: Sendable {
     let grant = "c98a947c-655d-43bf-81fb-76d686e5a5f2"
     var version = 7
     var refusal: Int?
+    var released = true
+
+    func exampleKey() throws -> AssetKey {
+        let path = "checklist-app://localhost/v1/web/projects/p1_70/media/source/item/target/" + reference
+        let url = try XCTUnwrap(URL(string: path + "?object_version=7&sha256=" + content.ownerDigest))
+        var key = try AssetKey(url, project: .init(id: "p", name: "Display"))
+        key.example = .init(project: "p", round: "display", target: "target", decision: "decision")
+        return key
+    }
 
     private var slot: [String: Any] {
         ["slot_id": "video", "object_id": reference, "object_version": 7,
@@ -112,7 +141,7 @@ private struct ExampleLeaseFixture: Sendable {
         case Self.releasePath:
             XCTAssertEqual(request.fields["project_id"] as? String, "p")
             XCTAssertEqual(request.fields["lease_id"] as? String, hold)
-            OwnerFixture.respond(reply, data: ["lease_id": hold, "state": "released", "closed": true])
+            OwnerFixture.respond(reply, data: ["lease_id": hold, "state": "released", "closed": released])
         default: return false
         }
         return true

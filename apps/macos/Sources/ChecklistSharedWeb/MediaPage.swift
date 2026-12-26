@@ -103,7 +103,7 @@ package struct MediaPage: View {
                 .clipped().opacity(shared ? 0 : 1)
                 .disabled(shared).accessibilityHidden(shared).allowsHitTesting(!shared)
             if shared, let preference, let events, let row = watcher.project {
-                sharedView(row, preference: preference, events: events)
+                sharedView(row, preference: preference, events: events).id(row.id.project.opaqueID)
             }
         }
         .onChange(of: link) { _, value in selection = value }
@@ -147,19 +147,27 @@ package struct MediaPage: View {
             if commands.finding { findBar }
             EmbeddedMedia(project: .init(id: row.id.project, name: row.title), client: client,
                           events: events, commands: commands, selection: nativeTake ?? (selection ?? link)?.take ?? "",
-                          select: { selection = MediaReviewLink(take: $0) }, present: { sheet = $0 },
+                          select: { selection = MediaReviewLink(take: $0, round: $1) },
+                          present: { if sheet == nil { sheet = $0 } },
                           native: { preference.shared = false }, failed: { preference.fallback($0) })
         }
         .focusedSceneValue(\.sharedPage, commands)
         .sheet(item: $sheet) { choice in
-            if choice == .reviewTypes {
+            switch choice {
+            case .reviewTypes:
                 VStack {
                     MediaProjectSettings(project: row.id.project, client: client, writable: row.value["archived"].bool != true,
                                          openTicket: showTicket, changed: watcher.refresh)
                     Button("Done", action: dismissSheet).keyboardShortcut(.cancelAction)
                 }.padding().frame(width: 640, height: 500)
-            } else {
-                newRound(project: row.id.project)
+            case .newRound: newRound(project: row.id.project)
+            case .round(let action, let round, let item):
+                DesktopRoundForm(workspace: native, option: action, round: round, item: item) {
+                    sheet = nil
+                    watcher.refresh()
+                    commands.refresh()
+                }
+            case .inspect(let targets): DesktopInspection(targets: targets, client: client, done: dismissSheet)
             }
         }
     }
@@ -171,7 +179,7 @@ private struct EmbeddedMedia: NSViewRepresentable {
     let events: DesktopEvents
     let commands: PageCommands
     let selection: String
-    let select: (String) -> Void
+    let select: (String, String?) -> Void
     let present: (MediaSheet) -> Void
     let native: () -> Void
     let failed: (DesktopFailure) -> Void
