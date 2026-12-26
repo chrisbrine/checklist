@@ -49,7 +49,16 @@ pub struct RequestSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<MediaReview>,
     pub title: String,
-    status: RequestStatus,
+    pub status: RequestStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<Vec<String>>,
+
     blocking: bool,
     pub created_at: String,
 }
@@ -85,10 +94,11 @@ pub struct MediaSuggestion {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum RequestStatus {
+pub enum RequestStatus {
     Open,
     Snoozed,
     Answered,
+    Canceled,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -105,22 +115,6 @@ record!(NeedsYou {
     review_count: Option<String>, review_type_count: Option<String>,
     has_more: bool, next_cursor: Option<String>,
 });
-record!(RequestDetail {
-    summary: RequestSummary, description: String, fields: Vec<RequestField>, answers: Vec<Answer>,
-    target: Option<RequestTarget>,
-});
-record!(RequestField {
-    id: String, label: String, kind: String, required: bool, multiple: bool, allow_custom: bool, options: Vec<Choice>,
-});
-record!(Choice {
-    id: String,
-    label: String
-});
-record!(Answer { id: String, origin: String, form_revision: String, created_at: String, values: Vec<AnswerValue> });
-record!(AnswerValue { field_id: String, text: Option<String>, choice_ids: Vec<String>, files: Vec<RequestedFile> });
-record!(RequestedFile { id: String, display_name: String, size: Option<String>, sha256: Option<String> });
-record!(RequestTarget { manifest_id: Option<String>, attachment_id: Option<String>, sha256: String });
-
 record!(Computer {
     project_id: String,
     id: String,

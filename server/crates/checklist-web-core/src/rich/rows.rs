@@ -144,7 +144,8 @@ fn active_text(text: &str) -> bool {
 }
 
 row!(RequestSummary, "request", |r, _scope| {
-    revision(&r.revision)
+    requests::summary(r)
+        && revision(&r.revision)
         && revision(&r.form_revision)
         && optional_id(&r.task_id)
         && optional_id(&r.target_id)

@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod detail;
+#[cfg(test)]
+mod request_tests;
+mod requests;
+mod state;
 // Its `row!` serves the modules below it.
 #[macro_use]
 mod rows;
@@ -48,6 +52,8 @@ struct Scope {
     object_id: Option<String>,
     /// The list of a round header that this reply continues: `directions` or `tickets`.
     part: Option<String>,
+    kind: Option<String>,
+    answer_id: Option<String>,
 }
 
 impl Scope {
@@ -211,6 +217,18 @@ export!(decode_ticket_history, decodeTicketHistory, |body, scope| {
 });
 export!(decode_needs_you, decodeNeedsYou, detail::needs_you);
 export!(decode_request_detail, decodeRequestDetail, detail::request);
+export!(
+    decode_request_answers,
+    decodeRequestAnswers,
+    requests::answers
+);
+export!(decode_request_files, decodeRequestFiles, requests::files);
+export!(
+    decode_request_recipients,
+    decodeRequestRecipients,
+    requests::recipients
+);
+export!(request_state, requestState, state::compute);
 export!(
     decode_agents_roster,
     decodeAgentsRoster,

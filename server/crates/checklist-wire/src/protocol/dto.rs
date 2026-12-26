@@ -13,12 +13,14 @@ mod change;
 mod communication;
 mod media;
 mod projects;
+mod requests;
 mod tickets;
 
 pub use change::{Change, Projection};
 pub use communication::*;
 pub use media::*;
 pub use projects::*;
+pub use requests::*;
 pub use tickets::*;
 
 #[derive(Deserialize, Serialize)]

@@ -1,0 +1,21 @@
+{
+  "about": "Required classes for a change about this request with full rights. Mac applies these classes by kind. Browser checks visibility and the relationship first.",
+  "cases": [
+    {"kind": "request", "classes": ["needs_you"]},
+    {"kind": "human_request", "classes": ["needs_you"]},
+    {"kind": "task", "classes": ["tickets", "needs_you"]},
+    {"kind": "ticket", "classes": ["tickets", "needs_you"]},
+    {"kind": "attachment", "classes": ["tickets", "needs_you"]},
+    {"kind": "object", "classes": ["tickets", "needs_you"]},
+    {"kind": "review", "classes": ["tickets", "needs_you"]},
+    {"kind": "review_request", "classes": ["tickets", "needs_you"]},
+    {"kind": "finding", "classes": ["tickets", "needs_you"]},
+    {"kind": "manifest", "classes": ["tickets", "needs_you"]},
+    {"kind": "message", "classes": ["history", "needs_you"]},
+    {"kind": "delivery", "classes": ["history", "needs_you"]},
+    {"kind": "status", "classes": ["tickets", "taxonomy"]},
+    {"kind": "tag", "classes": ["tickets", "taxonomy"]},
+    {"kind": "session", "classes": ["agents"]},
+    {"kind": "project", "classes": ["projects"]}
+  ]
+}

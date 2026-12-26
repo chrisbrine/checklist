@@ -77,23 +77,26 @@ pub(super) fn request(body: &str, selected: &str) -> Decoded {
             && row.fields.iter().all(valid_field)
             && bounded_unique(row.answers.iter().map(|i| i.id.as_str()), 10000)
             && row.answers.iter().all(valid_answer)
-            && row.target.as_ref().is_none_or(|target| {
-                digest(&target.sha256)
-                    && (target.manifest_id.is_some() || target.attachment_id.is_some())
-                    && optional_id(&target.manifest_id)
-                    && optional_id(&target.attachment_id)
-            })
+            && requests::extended(row)
+            && row.target.as_ref().is_none_or(valid_target)
     })
 }
 
-fn valid_field(field: &RequestField) -> bool {
+fn valid_target(target: &RequestTarget) -> bool {
+    digest(&target.sha256)
+        && (target.manifest_id.is_some() || target.attachment_id.is_some())
+        && optional_id(&target.manifest_id)
+        && optional_id(&target.attachment_id)
+}
+
+pub(super) fn valid_field(field: &RequestField) -> bool {
     matches!(
         field.kind.as_str(),
         "text" | "choice" | "approval" | "check" | "file" | "directory" | "either"
     ) && bounded_unique(field.options.iter().map(|option| option.id.as_str()), 100)
 }
 
-fn valid_answer(answer: &Answer) -> bool {
+pub(super) fn valid_answer(answer: &Answer) -> bool {
     matches!(answer.origin.as_str(), "owner_verified" | "legacy_human")
         && revision(&answer.form_revision)
         && bounded_unique(
@@ -126,6 +129,9 @@ pub(super) fn needs_you(body: &str, selected: &str) -> Decoded {
             .chain(page.review_type_count.as_deref())
             .all(decimal)
             && unique(page.rows.iter().map(Row::key), MAX_ROWS)
-            && page.rows.iter().all(|row| row.valid(scope))
+            && page
+                .rows
+                .iter()
+                .all(|row| row.valid(scope) && !matches!(row.status, RequestStatus::Canceled))
     })
 }
