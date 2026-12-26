@@ -242,7 +242,7 @@ The page above is what a reader gets from a server that does not know the seven 
 | `media-page.js`, `round-head.js`, `round-menus.js`, `media-cards.js`, `media-views.js`, `media-details.js` | The drawing. |
 | `take-stage.js`, `take-canvas.js`, `take-deck.js` | Which file loads and plays. |
 | `media-host.js` | What a desktop app around the page can do. |
-| `place-keeper.js` | What the owner looks at stays where it is, through a new drawing and through a new page of a desktop app. |
+| `place-keeper.js`, `place-note.js` | What the owner looks at stays where it is, through a new drawing and through a new page of a desktop app. The note for that page, and what of it is usable. |
 
 - **One rule for pieces, names, rates and reasons.** `mediaDisplay` in `checklist-web-core` decides them. `apps/web/media-decoders.test.js` runs the shared cases of `apps/macos/Tests/Shared/take-pieces.json` against it, and a deliberately wrong order must fail.
 - **Sharp takes.** A clip of at most 16 MiB is fetched whole and checked against its listed size and SHA-256. Then the shared player draws it on a canvas that has the pixels of the screen. Decoded pictures go when the card leaves the view. The bytes of the last clips stay, at most 48 MiB, so a return needs no request. What the player cannot decode plays in a video element, or says why not, with Download.
@@ -271,9 +271,10 @@ A desktop app sets `window.__checklistHost` before the page starts: `{version: 1
 
 The Mac app closes the page while its connection is down. The next page has a new view, an empty storage and reads every record again, so no old right or file goes on. It would open the first round that waits. The note takes the owner back instead (CL-896):
 
-- **What it holds:** the round, the item, the view, the options of the list with a filter that rests, the direction group, and up to four items of the screen with their distance from the top. It holds no picture, note or decision.
-- **What the app does with it:** it keeps the text in memory for this window, project and connection, and never reads or saves it. It forgets the note when the owner leaves Media review, follows an alert, chooses Native or loses access, and when the page fails.
-- **What the page does with it:** it checks each part as it checks saved options. It reads on until it has the item and those of the screen again. As after a live change, nothing moves the owner's item or the filter, also when one now hides the other. When the round is gone, the first one that waits opens, and a notice says so.
+- **What it holds:** the round, the item, the view, the options of the list with a filter that rests, the chosen direction group by its key and one take, the takes that the owner picked for directions, one more take of the compass, how many groups were known, and up to four items or directions of the screen with their distance from the top. It holds no picture, note or decision.
+- **What the app does with it:** it refuses more than 8,000 bytes and ignores a note that does not name the round on the screen. It keeps the text in memory for this window, project and connection, takes nothing else from it, and never saves it. It forgets the note when the owner leaves Media review, follows an alert, chooses Native or loses access, and when the page fails.
+- **What the page does with it:** it trusts none of it. An ID must be able to stand in an address, unknown parts are left out, and without a usable round the page opens as without a note. Then it reads on until it has the item and one of the screen again, with at most five counts. As after a live change, nothing moves the owner's item or the filter, also when one now hides the other. When the round is gone, the first one that waits opens, and a notice says so.
+- **Directions** come back with the group of the current take, also when a filter only dims it. The page reads that take again, so a group has the name that it has now. Any take that is left stands for the group. The choice offers the other groups again. When the list shows fewer than were known, the page reads the round once in the background for them.
 - **The scroll position** is held while pictures give their cards the final height and the strip appears. The owner's first scroll, key or press ends that.
 - **The strip starts anew.** The item is proposed like any other. A press, a settle time or an inspection from before the drop counts for nothing. Unsent notes stay on the native desk.
 

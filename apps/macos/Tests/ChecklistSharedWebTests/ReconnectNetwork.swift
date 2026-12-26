@@ -3,16 +3,24 @@ import ChecklistTestViews
 @testable import ChecklistTransport
 
 /// A project with two rounds of pictures. The newer one opens first. Three candidates share the width of a card, and
-/// every third item has the same shape. So a card gets its real height only with its pictures.
+/// every third item has the same shape. So a card gets its real height only with its pictures. With directions the older
+/// round has three groups of takes instead.
 final class ReconnectNetwork: @unchecked Sendable {
     static let count = 80
     let streams = Record<LoopbackHTTPS.Reply>()
     /// Items that an agent or another window accepted in the meantime.
     let accepted = Record<Int>()
+    /// The last value is the new name of the second action.
+    let renamed = Record<String>()
     private let pictures: [Data]
+    private let directions: Bool
     private let grant = UUID().uuidString.lowercased()
 
-    init() throws {
+    /// Action, direction and number of the takes. The second and the third one are both for North.
+    private static let takes = [("Run", "N", 1), ("Walk", "N", 1), ("Walk", "N", 2)] + ["NE", "E", "SE", "S", "SW", "W", "NW"].map { ("Walk", $0, 1) } + [("Fly", "N", 1)]
+
+    init(directions: Bool = false) throws {
+        self.directions = directions
         pictures = try [(200, 400), (400, 200), (300, 300)].map { try PageClip.sheet(width: $0, height: $1) }
     }
 
@@ -73,8 +81,19 @@ final class ReconnectNetwork: @unchecked Sendable {
         ["schema_version": 1, "project_id": "p", "parent_id": NSNull(), "rows": rows, "has_more": false, "next_cursor": NSNull()].merging(more) { $1 }
     }
 
-    private func members(_ round: String) -> [Int] { round == "looks" ? Array(0..<Self.count) : [200, 201] }
-    private func disposition(_ item: Int) -> String { item % 4 == 0 || accepted.values.contains(item) ? "accepted" : "pending" }
+    private func members(_ round: String) -> [Int] { round == "looks" ? Array(0..<(directions ? Self.takes.count : Self.count)) : [200, 201] }
+    private func disposition(_ item: Int) -> String {
+        (directions ? [1, 10].contains(item) : item % 4 == 0) || accepted.values.contains(item) ? "accepted" : "pending"
+    }
+    private func action(_ item: Int) -> String {
+        guard directions, item < Self.takes.count else { return "" }
+        return Self.takes[item].0 == "Walk" ? renamed.values.last ?? "Walk" : Self.takes[item].0
+    }
+    private func facts(_ item: Int) -> [[String: Any]] {
+        guard directions, item < Self.takes.count else { return [] }
+        let values = ["character": "Grub", "animation_label": action(item), "direction": Self.takes[item].1, "take": String(Self.takes[item].2)]
+        return values.map { ["field_id": $0, "value": $1] }
+    }
 
     private func summary(_ round: String) -> [String: Any] {
         ["id": round, "project_id": "p", "revision": "1", "type_id": "art", "type_title": "Art", "type_retired": false, "title": round.capitalized,
@@ -84,7 +103,14 @@ final class ReconnectNetwork: @unchecked Sendable {
 
     private func round(_ id: String, _ part: [String], _ items: [String: String]) -> [String: Any]? {
         guard ["newer", "looks"].contains(id) else { return nil }
-        let wanted = Self.dispositions(items["filter"]), rows = members(id).filter { wanted.isEmpty || wanted.contains(disposition($0)) }
+        let view = Self.view(items["filter"]), wanted = view["dispositions"] as? [String] ?? []
+        let same = ((view["same_as"] as? [String: Any])?["item_id"] as? String).flatMap(Self.number)
+        let rows = members(id).filter { item in
+            (wanted.isEmpty || wanted.contains(disposition(item))) && same.map { action($0) == action(item) } != false
+        }
+        if part.count == 2, part[0] == "items", let item = Self.number(part[1]), members(id).contains(item) {
+            return ["schema_version": 1, "item": ["summary": row(item, in: id), "advice": [], "follow_up": NSNull()]]
+        }
         switch part {
         case []: return ["schema_version": 1, "item": header(id)]
         case ["counts"]:
@@ -100,12 +126,11 @@ final class ReconnectNetwork: @unchecked Sendable {
         }
     }
 
-    private static func dispositions(_ filter: String?) -> [String] {
-        guard let filter else { return [] }
+    private static func view(_ filter: String?) -> [String: Any] {
+        guard let filter else { return [:] }
         let text = filter.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         let data = Data(base64Encoded: text + String(repeating: "=", count: (4 - text.count % 4) % 4)) ?? Data()
-        let view = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        return view?["dispositions"] as? [String] ?? []
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
     private func counts(_ round: String, _ shown: Int) -> [String: Any] {
@@ -115,8 +140,9 @@ final class ReconnectNetwork: @unchecked Sendable {
     }
 
     private func header(_ round: String) -> [String: Any] {
-        ["summary": summary(round), "fields": [], "slots": [["id": "image", "label": "Picture", "kind": "image"]], "rubric": "",
-         "layout": ["kind": "image_compare", "loops": false, "review_in_draft": false, "frame_rate": NSNull(), "frame_rate_field_id": NSNull(),
+        ["summary": summary(round), "slots": [["id": "image", "label": "Picture", "kind": "image"]], "rubric": "",
+         "fields": !directions ? [] : ["character", "animation_label", "direction", "take"].map { ["id": $0, "label": $0, "kind": "short_text", "choices": []] },
+         "layout": ["kind": directions ? "video_compare" : "image_compare", "loops": directions, "review_in_draft": false, "frame_rate": NSNull(), "frame_rate_field_id": NSNull(),
                     "primary_slot_id": "image", "reference_slot_ids": []],
          "direction_count": "0", "directions": [], "more_directions": NSNull(), "context_changed": false, "cancel_reason": NSNull(),
          "predecessor_round_id": NSNull(),
@@ -126,7 +152,7 @@ final class ReconnectNetwork: @unchecked Sendable {
     private func row(_ item: Int, in round: String) -> [String: Any] {
         let picture = pictures[item % 3]
         return ["id": "i\(item)", "project_id": "p", "round_id": round, "revision": "1", "target_id": "t\(item)", "title": "Look \(1000 + item)",
-                "order": String(item), "disposition": disposition(item), "ready": true, "published": true, "metadata": [], "group_path": [],
+                "order": String(item), "disposition": disposition(item), "ready": true, "published": true, "metadata": facts(item), "group_path": [],
                 "hint": NSNull(), "task": NSNull(), "advice_count": 0, "advised_candidates": [],
                 "review": ["round_title": round, "candidates": 3, "frame_rate": NSNull(), "suggestion": NSNull()],
                 "originals": (1...3).map { candidate -> [String: Any] in

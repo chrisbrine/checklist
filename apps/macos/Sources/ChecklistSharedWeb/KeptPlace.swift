@@ -5,6 +5,9 @@ import ChecklistTransport
 /// page reads every record again. The note stays in memory, for one project of one connection.
 @MainActor
 final class KeptPlace {
+    /// The longest note in UTF-8 bytes (`noteBytes` of the page).
+    nonisolated static let limit = 8_000
+
     private weak var client: ChecklistClient?
     private var project: OpaqueID?
     private var note: String?

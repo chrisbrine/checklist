@@ -18,13 +18,21 @@ struct DesktopRequest {
               let operation = DesktopOperation(rawValue: values["operation"] ?? "") else { throw WatchIssue.denied }
         let fields = values.filter { !["version", "view", "number", "operation"].contains($0.key) }
         guard Set(fields.keys) == Self.keys(operation), fields.allSatisfy({
-            $0.value.utf8.count <= (operation == .read && $0.key == "path" ? 16_384 : 8192)
+            $0.value.utf8.count <= Self.limit(operation, $0.key)
         }) else {
             throw WatchIssue.denied
         }
         self.number = number
         self.operation = operation
         self.fields = fields
+    }
+
+    private static func limit(_ operation: DesktopOperation, _ field: String) -> Int {
+        switch (operation, field) {
+        case (.read, "path"): 16_384
+        case (.place, _): KeptPlace.limit
+        default: 8192
+        }
     }
 
     private static func keys(_ operation: DesktopOperation) -> Set<String> {

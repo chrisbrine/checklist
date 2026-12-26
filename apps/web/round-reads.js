@@ -35,7 +35,7 @@ export class RoundReads {
   #reset(project) {
     this.project = project;
     Object.assign(this, {types: [], live: [], header: null, list: null, options: defaultOptions, setAside: null, group: null, compass: null,
-      notice: null, isGone: false, isLoadingMore: false, moreError: null, landing: null, anchors: null, visit: null, isRestored: false, type: null, isGroupPaused: null});
+      notice: null, isGone: false, isLoadingMore: false, moreError: null, landing: null, returned: null, visit: null, isRestored: false, type: null, isGroupPaused: null});
     /** The take that the owner picked for a direction with several. */
     this.pickedTakes = new Map();
     this.catalog = new Map();
@@ -113,6 +113,7 @@ export class RoundReads {
     const isSame = mode === "passive" && this.header?.summary.id === header.summary.id;
     this.header = header;
     if (!this.isRestored) this.#restore(header);
+    if (this.visit?.place) await this.#renewGroup(this.visit.place, signal);
     await this.#readList(isSame ? this.list : null, signal, mode);
     if (this.view === "directions") await this.readCompass(signal);
     else if (this.compass) this.compass.key = null; // It is old now, and is read again when the owner comes back to it.
@@ -162,7 +163,7 @@ export class RoundReads {
     const {place} = this.visit ?? {}, valid = options => validated(options, fields, Object.keys(states)), saved = savedLists.read(this.project, summary.type_id);
     Object.assign(this, {type: summary.type_id, setAside: null, isRestored: true, options: valid(place?.options ?? saved)});
     if (!place) return;
-    Object.assign(this, {setAside: place.setAside && valid(place.setAside), group: place.group});
+    Object.assign(this, {setAside: place.setAside && valid(place.setAside), pickedTakes: place.picks});
     // The storage of the page before can be gone with it.
     if (!saved) this.save();
   }
@@ -175,12 +176,12 @@ export class RoundReads {
     catch (error) {
       if (!isGone(error) || !this.group) throw error;
       // The item that stood for the direction group is gone.
-      Object.assign(this, {group: null, notice: {text: "That group is no longer there. This is the current list."}});
+      this.#loseGroup();
       this.list = await loadSurfacePage(this.app.reader, this.listing(), null, "filter", signal);
     }
     if (this.visit) await (this.visit.place ? this.#comeBack(signal) : this.#arrive(signal));
     else if (!existing && !this.current && !(this.currentId && await this.#shows(this.currentId, signal))) this.app.state.item = this.#first();
-    this.learnGroups(this.rows);
+    this.#learnListed();
   }
 
   /** The first item of the loaded rows that waits, else the first one of all. */
@@ -206,14 +207,39 @@ export class RoundReads {
    * It only reads on to the pages that the owner had reached.
    */
   async #comeBack(signal) {
-    const {visit} = this, {anchors} = visit.place, has = item => this.rows.some(row => row.id === item);
-    for (const item of [visit.item, ...anchors.map(one => one.item)]) {
-      if (item && !has(item) && await this.#shows(item, signal)) await this.#loadUntil(row => row.id === item, signal);
-    }
+    const {visit} = this, {place} = visit, has = item => this.rows.some(row => row.id === item);
+    const reach = async item => has(item) || (await this.#shows(item, signal) && (await this.#loadUntil(row => row.id === item, signal), has(item)));
+    if (visit.item) await reach(visit.item);
+    for (const {item} of place.anchors) if (item && await reach(item)) break;
     if (this.visit !== visit) return;
-    Object.assign(this, {visit: null, anchors});
+    Object.assign(this, {visit: null, returned: place});
     this.app.state.item ??= this.#first();
   }
+
+  /**
+   * The direction group of a place, by what the server says now: it can have another name, and the take that stood for it can be gone or belong to
+   * another group. Any take that still has the key of a chosen group stands for it. Without a choice the compass follows the current item, also when a
+   * filter hides it. When that item is gone, another take of the compass takes its place.
+   */
+  async #renewGroup({group, compass}, signal) {
+    if (!this.hasDirections || (!group && this.view !== "directions")) return;
+    const {currentId} = this, rows = await this.#rowsOf(group ? [group.item, currentId] : [currentId, compass], signal), named = rows.filter(groupOf);
+    const row = named.find(one => groupOf(one).key === group?.key) ?? named[0];
+    if (!row) return void (group && this.#loseGroup());
+    if (group) return void (this.group = groupOf(row));
+    if (!currentId) return this.learnGroups([row]);
+    this.compass = {group: groupOf(row), key: null, rows: [row], dim: new Set(), ...compassOf([row])};
+    if (!rows.some(({id}) => id === currentId)) this.app.state.item = row.id;
+  }
+
+  /** Items of the open round as they are now, without those that are gone. */
+  async #rowsOf(items, signal) {
+    const read = item => this.#json(mediaReads.item(this.project, this.roundId, item), "decodeMediaItem", {parent_id: this.roundId, object_id: item}, signal)
+      .then(({data}) => data.item.summary, error => { if (!isGone(error)) throw error; });
+    return (await Promise.all([...new Set(items.filter(Boolean))].map(read))).filter(Boolean);
+  }
+
+  #loseGroup() { Object.assign(this, {group: null, notice: {text: "That group is no longer there. This is the current list."}}); }
 
   /** Loads further pages until one has an item that waits. The counts of the round tell whether the list has any. */
   async #loadWaiting(signal) {
@@ -257,6 +283,12 @@ export class RoundReads {
     }
   }
 
+  /** The groups of the list. After a dropped connection a filter can hide the chosen one, which then comes by itself. */
+  #learnListed() {
+    this.learnGroups(this.rows);
+    if (this.group && !this.catalog.has(this.group.key)) this.catalog.set(this.group.key, this.group);
+  }
+
   learnGroups(rows) {
     for (const row of rows) {
       const group = groupOf(row);
@@ -280,6 +312,7 @@ export class RoundReads {
     };
     const [rows, shown] = await Promise.all([read(defaultOptions), hasFilter(options) ? read(filteredLike(defaultOptions, options)) : null]);
     const passing = new Set((shown ?? rows).map(({id}) => id));
+    this.learnGroups(rows);
     this.compass = {group, key, rows, dim: new Set(rows.map(({id}) => id).filter(id => !passing.has(id))), ...compassOf(rows)};
   }
 

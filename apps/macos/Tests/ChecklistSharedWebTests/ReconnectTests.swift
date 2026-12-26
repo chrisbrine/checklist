@@ -8,11 +8,11 @@ import XCTest
 
 /// The Media review tab of the app's own window scene, with the real connection, in a window outside every screen.
 @MainActor
-private final class ReviewWindow {
+final class ReviewWindow {
     let runtime = ChecklistRuntime()
     let state: WorkspaceWindowState
     let client: ChecklistClient
-    private let window = MovieWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
+    private let window: MovieWindow
 
     private struct Surface: View {
         @Bindable var state: WorkspaceWindowState
@@ -24,8 +24,9 @@ private final class ReviewWindow {
         }
     }
 
-    init(_ client: ChecklistClient, preferences: UserDefaults, package: WebPackage) throws {
+    init(_ client: ChecklistClient, preferences: UserDefaults, package: WebPackage, size: CGSize) throws {
         self.client = client
+        window = MovieWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         let registry = WorkspaceWindowRegistry(defaults: preferences)
         state = registry.primary
         let routes = WorkspaceRoutes(state: state, runtime: runtime)
@@ -120,7 +121,7 @@ private struct Sight: Equatable {
 /// CL-896: the app closes the shared page while the connection is down and builds another one afterwards.
 extension WebPageTests {
     @MainActor
-    private func review(_ network: ReconnectNetwork, _ test: (ReviewWindow, OwnerFixture) async throws -> Void) async throws {
+    func review(_ network: ReconnectNetwork, size: CGSize = CGSize(width: 1100, height: 900), _ test: (ReviewWindow, OwnerFixture) async throws -> Void) async throws {
         let bundle = try builtPage()
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let pin = try String(contentsOf: root.appending(path: "Bundle/WebApp.sha256"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -131,7 +132,7 @@ extension WebPageTests {
         _ = try await fixture.client.probe()
         fixture.device.permit(200)
         try await fixture.client.pair(approvalID: fixture.service.approval, code: fixture.service.code, confirmedServerID: fixture.service.serverID)
-        let window = try ReviewWindow(fixture.client, preferences: preferences, package: .init(root: bundle.root, digest: pin))
+        let window = try ReviewWindow(fixture.client, preferences: preferences, package: .init(root: bundle.root, digest: pin), size: size)
         defer { window.close() }
         try await window.wait("the connection") { window.state.watcher.status == .current }
         window.state.watcher.selectProject(WatchID("p", "p"))
@@ -146,7 +147,7 @@ extension WebPageTests {
 
     /// Breaks the event stream, and lets no new connection through before `meanwhile` ends.
     @MainActor
-    private func drop(_ window: ReviewWindow, _ network: ReconnectNetwork, _ fixture: OwnerFixture, meanwhile: () -> Void = {}) async throws {
+    func drop(_ window: ReviewWindow, _ network: ReconnectNetwork, _ fixture: OwnerFixture, meanwhile: () -> Void = {}) async throws {
         let before = try XCTUnwrap(window.page)
         fixture.server.cutHandshakes(true)
         try XCTUnwrap(network.streams.values.last).drop()
@@ -159,15 +160,20 @@ extension WebPageTests {
         XCTAssertFalse(window.page === before)
     }
 
-    /// Opens the older round, shows what waits and scrolls to an item of the second page, away from the chosen one.
     @MainActor
-    private func openOlderRound(_ window: ReviewWindow) async throws {
+    func openLooks(_ window: ReviewWindow) async throws {
         _ = try await window.opens("Newer")
         try await window.run("document.querySelector('[data-key=\"round:choose\"]').click()")
         try await window.wait("the round list") { try await window.holds("document.querySelector('.pop.rounds [data-key=\"round:looks\"]')") }
         try await window.run("document.querySelector('.pop.rounds [data-key=\"round:looks\"]').click()")
         _ = try await window.opens("Looks")
         try await window.run("document.querySelector('[data-key=\"filter:pending\"]').click()")
+    }
+
+    /// Opens the older round, shows what waits and scrolls to an item of the second page, away from the chosen one.
+    @MainActor
+    private func openOlderRound(_ window: ReviewWindow) async throws {
+        try await openLooks(window)
         try await window.wait("the filter") { try await window.holds("document.querySelector('.pill[aria-pressed=true]').textContent === 'Waiting60'") }
         try await window.wait("the second page") {
             try await window.run("document.querySelector('#main').scrollTop = 1e7")

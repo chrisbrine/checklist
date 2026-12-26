@@ -1,15 +1,16 @@
 /* What the owner looks at on the Media review page stays where it is: when the list is drawn again, and also when a desktop app has to build the whole
- * page again because its connection dropped. For that the page tells the app its place, and the next page gets the note back (media-host.js). */
+ * page again because its connection dropped. For that the page tells the app its place, and the next page gets the note back (place-note.js). */
 import {ui} from "./layout.js";
-import {desktop, noteBytes} from "./media-host.js";
+import {desktop} from "./media-host.js";
+import {anchorCount, noteOf} from "./place-note.js";
 
-/** The note names so many items of the screen. When the first one left the list, the next one counts. */
-const anchorCount = 4;
 /** The page tells its place when a scroll has rested for so many milliseconds. */
 const restTime = 120;
 const ownMoves = ["wheel", "touchmove", "pointerdown", "keydown"];
-const encoder = new TextEncoder();
-const part = item => ui.list.querySelector(`:is(.card, tr)[data-item="${CSS.escape(item)}"]`);
+/** The parts with a place of their own: the items of the cards and of the table, and the eight directions, whatever take one shows. */
+const parts = () => [...ui.list.querySelectorAll(":is(.card, tr)[data-item], .cell[data-place]")];
+const nameOf = ({dataset: {item, place}}) => (place ? {place} : {item});
+const find = ({item, place}) => ui.list.querySelector(place ? `.cell[data-place="${place}"]` : `:is(.card, tr)[data-item="${CSS.escape(item)}"]`);
 
 export class PlaceKeeper {
   /** The part that scrolls since the last drawing. */
@@ -37,11 +38,12 @@ export class PlaceKeeper {
   /** Another layout scrolls another part. While a place is held, it counts there too. */
   get isLost() { return !this.#held && this.#scrollPart() !== this.scroller; }
 
-  /** The items on the screen with their places. The current one counts first. */
+  /** The parts on the screen with their places. That of the current item counts first. In the narrow layout the head leaves the window too. */
   #onScreen() {
-    const head = ui.toolbar.parentNode.getBoundingClientRect().bottom, parts = [...ui.list.querySelectorAll(":is(.card, tr)[data-item]")];
-    const shown = parts.map(node => ({item: node.dataset.item, box: node.getBoundingClientRect()})).filter(({box}) => box.bottom > head && box.top < window.innerHeight).map(({item, box}) => ({item, top: box.top}));
-    return shown.sort((a, b) => Number(b.item === this.rounds.currentId) - Number(a.item === this.rounds.currentId));
+    const {currentId} = this.rounds, start = Math.max(0, ui.toolbar.parentNode.getBoundingClientRect().bottom);
+    const shown = parts().map(node => ({node, box: node.getBoundingClientRect()})).filter(({box}) => box.bottom > start && box.top < window.innerHeight);
+    const isCurrent = ({node}) => Number((node.dataset.item ?? node.querySelector(".cell-press")?.dataset.item) === currentId);
+    return shown.sort((a, b) => isCurrent(b) - isCurrent(a)).map(({node, box}) => ({...nameOf(node), top: box.top}));
   }
 
   /** Before a new drawing. */
@@ -55,10 +57,10 @@ export class PlaceKeeper {
 
   #pin(anchors) {
     if (!ui.list.getClientRects().length) return; // The details cover the list.
-    for (const {item, top} of anchors) {
-      const now = part(item)?.getBoundingClientRect().top;
+    for (const anchor of anchors) {
+      const now = find(anchor)?.getBoundingClientRect().top;
       if (now === undefined) continue;
-      this.scroller.scrollTop += now - top;
+      this.scroller.scrollTop += now - anchor.top;
       break;
     }
     this.#pinned = this.#measures();
@@ -72,7 +74,8 @@ export class PlaceKeeper {
   /** The place of the page before this one. Pictures get their height when they are there, and the strip of the app comes a moment later. So the place is
    * held through each change of the sizes, until the owner moves. */
   hold(anchors) {
-    this.#held = anchors.length ? anchors : null;
+    const here = anchors.filter(find);
+    this.#held = here.length ? here : null;
     for (const node of [ui.list, ui.toolbar.parentNode]) this.#sizes?.observe(node);
   }
 
@@ -93,11 +96,11 @@ export class PlaceKeeper {
 
   /** Tells the app where the owner is. While a round still opens, or when none could be read, the note before stays. */
   tell() {
-    const {rounds} = this, {roundId: round, currentId: item, view, options, setAside, group, header, visit} = rounds;
-    if (!desktop().can("place") || visit || header?.summary.id !== round) return;
+    const {rounds} = this, {roundId, header, visit} = rounds;
+    if (!desktop().can("place") || visit || header?.summary.id !== roundId) return;
     if (ui.list.getClientRects().length) this.#seen = (this.#held ?? this.#onScreen()).slice(0, anchorCount);
-    const place = JSON.stringify({round, item, view, options, setAside, group, anchors: this.#seen});
-    if (place === this.#told || encoder.encode(place).byteLength > noteBytes) return;
+    const place = noteOf(rounds, this.#seen);
+    if (!place || place === this.#told) return;
     this.#told = place;
     desktop().request("place", {project_id: rounds.project, place}).catch(() => { this.#told = null; });
   }

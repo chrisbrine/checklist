@@ -25,6 +25,11 @@ export function segment(id) {
   return [...id].map(escape).join("");
 }
 
+/** Whether a value from outside can be an ID in a path: what `segment` takes, and not longer than the server allows. */
+export function isIdentifier(value) {
+  try { return value.isWellFormed() && encoder.encode(value).byteLength <= 512 && segment(value) !== ""; } catch { return false; }
+}
+
 /** Clamp search text to 4,000 UTF-8 bytes without splitting a character. */
 export function clampText(text) {
   let bytes = 0;

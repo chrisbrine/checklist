@@ -19,6 +19,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     weak var strip: StripSession?
     var proposal: (StripSelection) -> Void = { _ in }
     private var latest = 0
+    private var placed = 0
     var selection: String
     /// What the page before this one told about its place, or nothing.
     var place = ""
@@ -181,7 +182,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         case .subscribe, .unsubscribe: try follow(request)
         case .sheet, .inspect, .navigate, .proposal: try await present(request)
         case .select: try await changeSelection(request.text("item"))
-        case .place: keep(request.text("place"))
+        case .place: await keepPlace(request)
         case .failed: fail(.handshake)
         default: return try await binary(request)
         }
@@ -288,6 +289,15 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
 }
 
 extension DesktopHost {
+    /// A note can only name the round that this page shows. Anything else is ignored, and the last good note stays.
+    private func keepPlace(_ request: DesktopRequest) async {
+        let note = request.text("place"), shown = await scheme.files.reads.media.header["id"].string.opaqueID
+        let named = (try? JSONDecoder().decode(WatchValue.self, from: Data(note.utf8)))?["round"].string.opaqueID
+        guard !closed, request.number > placed, let shown, named == shown else { return }
+        placed = request.number
+        keep(note)
+    }
+
     private func binary(_ request: DesktopRequest) async throws -> Wire {
         let files = scheme.files, handle = request.fields["handle"] ?? ""
         switch request.operation {

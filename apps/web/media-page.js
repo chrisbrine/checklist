@@ -128,11 +128,17 @@ export class MediaPage {
     this.menus.refresh();
     this.sounds.sweep();
     rounds.propose();
-    if (rounds.anchors) place.hold(rounds.anchors);
-    rounds.anchors = null;
+    if (rounds.returned) this.#comeBack(rounds.returned);
     if (rounds.landing) this.#land(rounds.landing);
     else place.stay();
     place.tell();
+  }
+
+  /** After a dropped connection the screen stays where it was, and the choice of groups gets those back that the list alone does not show. */
+  #comeBack({anchors, groups}) {
+    this.rounds.returned = null;
+    this.place.hold(anchors);
+    void this.rounds.learnAllGroups(groups);
   }
 
   #land(landing) {

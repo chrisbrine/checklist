@@ -25,16 +25,26 @@ export class Rounds extends RoundReads {
     if (this.list) this.app.main.render("passive");
   }
 
-  /** Reads the rest of the round once, so that the choice of direction groups names all of them. */
-  async learnAllGroups() {
-    if (!this.list?.next || this.catalog.isWhole) return;
+  /** Reads the whole round once, so that the choice of direction groups names all of them, unless `known` ones are enough. A filter or a group hides others. */
+  async learnAllGroups(known = Infinity) {
+    const isAll = !this.list?.next && !hasFilter(this.options) && !this.group;
+    if (isAll || this.catalog.isWhole || this.catalog.size >= known || !this.hasDirections) return;
     const {build, decoder, scope} = this.pageOf(this.roundId, listView(defaultOptions)), {catalog} = this;
     catalog.isWhole = true;
     try {
       const rows = await this.app.run(this.sideLane, signal => fetchAllRows(this.app.reader, build, decoder, scope, signal, searchPages));
-      if (this.catalog === catalog) this.learnGroups(rows);
+      if (this.catalog === catalog) this.#orderGroups(rows);
       this.app.main.render("passive");
     } catch { catalog.isWhole = false; }
+  }
+
+  /** The groups in the order of the round. Those that were known before stay as they are. */
+  #orderGroups(rows) {
+    const known = this.catalog;
+    this.catalog = new Map();
+    this.learnGroups(rows);
+    for (const [key, group] of known) this.catalog.set(key, group);
+    this.catalog.isWhole = true;
   }
 
   #read() {

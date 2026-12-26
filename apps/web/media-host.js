@@ -3,6 +3,8 @@
  * The app sets window.__checklistHost before the page starts. The page asks for capabilities and never for the name of a platform.
  * Every request is a proposal with plain IDs. No answer gives the page a right, a key or a decision.
  */
+import {readNote} from "./place-note.js";
+
 const contract = 1;
 
 /** The native sheets for the administration of rounds, by the state of the round in which the service accepts each one. */
@@ -19,23 +21,6 @@ export const roundSheets = {
 export const generalSheets = [["new_round", "New round…"], ["review_types", "Review types…"]];
 
 const kinds = new Set(["native_page", "round_sheet", "closer_look", "frames", "selection", "deselect", "place"]);
-
-/** The app keeps no longer note about the place of the page. */
-export const noteBytes = 8_000;
-const isText = value => typeof value === "string" && value !== "";
-
-/** A note that `PlaceKeeper` wrote, or null. The options are checked against the review type when its round is read. */
-function readNote(text) {
-  let note = null;
-  try { note = JSON.parse(text); } catch { return null; }
-  if (!isText(note?.round)) return null;
-  const {round, item, view, options, setAside, group, anchors} = note;
-  return {
-    round, item: isText(item) ? item : null, view, options, setAside: typeof setAside === "object" ? setAside : null,
-    group: [group?.key, group?.title, group?.item].every(isText) ? group : null,
-    anchors: Array.isArray(anchors) ? anchors.filter(one => isText(one?.item) && Number.isFinite(one.top)) : [],
-  };
-}
 
 class DesktopHost {
   #port;
