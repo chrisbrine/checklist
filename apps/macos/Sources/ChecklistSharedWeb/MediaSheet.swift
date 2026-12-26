@@ -93,7 +93,7 @@ struct DesktopOriginal: OwnerInspectionTarget {
         self.project = project.opaqueID
         self.size = size
         inlineText = nil
-        key = try AssetKey(row: row, file: file)
+        key = try AssetKey(row: row, file: file, project: project.opaqueID)
         name = try file.requiredText("filename")
     }
 

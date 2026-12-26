@@ -1,62 +1,47 @@
 import ChecklistTransport
 import Foundation
 
+/// What every page may ask of the host. All else belongs to the surface of a page.
 enum DesktopOperation: String {
-    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, sheet, select, inspect, navigate, proposal, deselect, place
+    case open, read, subscribe, unsubscribe, native, failed, openOriginal, range, frame, release, place
+
+    var fields: [String: Int] {
+        switch self {
+        case .read: ["path": 16_384, "validator": 8_192]
+        case .subscribe: ["after": 8_192]
+        case .openOriginal: ["path": 8_192]
+        case .range: ["handle": 8_192, "offset": 8_192, "length": 8_192]
+        case .frame: ["handle": 8_192, "timeUs": 8_192]
+        case .release: ["handle": 8_192]
+        case .place: ["place": KeptPlace.limit]
+        case .open, .unsubscribe, .native, .failed: [:]
+        }
+    }
+
+    /// Something that belongs to the scope of the page, so it ends when the scope gets smaller.
+    var isScoped: Bool { [.read, .openOriginal, .range, .frame].contains(self) }
 }
 
 /// Wire values use decimal strings, so 64-bit identifiers, offsets and sequence numbers
 /// have identical meanings in JavaScript and both desktop engines.
 struct DesktopRequest {
     let number: Int
-    let operation: DesktopOperation
+    let kind: String
     let fields: [String: String]
+    /// Nothing for a request of the surface.
+    let operation: DesktopOperation?
+    let rule: PageRequestRule?
 
-    init(_ body: Any, view: String, after previous: Int) throws {
+    init(_ body: Any, view: String, after previous: Int, rules: [String: PageRequestRule]) throws {
         guard let values = body as? [String: String], values["view"] == view, values["version"] == "1",
               let number = Int(values["number"] ?? ""), number > previous, number <= 9_007_199_254_740_991,
-              let operation = DesktopOperation(rawValue: values["operation"] ?? "") else { throw WatchIssue.denied }
+              let kind = values["operation"] else { throw WatchIssue.denied }
+        let operation = DesktopOperation(rawValue: kind), rule = operation == nil ? rules[kind] : nil
         let fields = values.filter { !["version", "view", "number", "operation"].contains($0.key) }
-        guard Set(fields.keys) == Self.keys(operation), fields.allSatisfy({
-            $0.value.utf8.count <= Self.limit(operation, $0.key)
-        }) else {
-            throw WatchIssue.denied
-        }
-        self.number = number
-        self.operation = operation
-        self.fields = fields
-    }
-
-    private static func limit(_ operation: DesktopOperation, _ field: String) -> Int {
-        switch (operation, field) {
-        case (.read, "path"): 16_384
-        case (.place, _): KeptPlace.limit
-        default: 8192
-        }
-    }
-
-    private static func keys(_ operation: DesktopOperation) -> Set<String> {
-        switch operation {
-        case .read: ["path", "validator"]
-        case .subscribe: ["after"]
-        case .openOriginal: ["path"]
-        case .range: ["handle", "offset", "length"]
-        case .frame: ["handle", "timeUs"]
-        case .release: ["handle"]
-        default: mediaKeys(operation)
-        }
-    }
-
-    private static func mediaKeys(_ operation: DesktopOperation) -> Set<String> {
-        switch operation {
-        case .sheet: ["sheet", "round", "item"]
-        case .navigate: ["round", "item"]
-        case .inspect: ["round", "item", "target", "reference"]
-        case .proposal: ["round", "item", "target", "revision"]
-        case .select: ["item"]
-        case .place: ["place"]
-        default: []
-        }
+        guard let limits = operation?.fields ?? rule?.fields, Set(fields.keys) == Set(limits.keys),
+              fields.allSatisfy({ $0.value.utf8.count <= limits[$0.key] ?? 0 }) else { throw WatchIssue.denied }
+        (self.number, self.kind, self.fields) = (number, kind, fields)
+        (self.operation, self.rule) = (operation, rule)
     }
 
     func text(_ field: String) -> String { fields[field] ?? "" }
@@ -69,91 +54,116 @@ struct DesktopRequest {
 
 typealias Wire = [String: any Sendable]
 
-struct DesktopProject: Sendable {
-    let id: String
-    let name: String
-    var selector: String { "p1_" + id.utf8.map { String(format: "%02x", $0) }.joined() }
+/// What the surface listed when the view began. It cannot list more later.
+struct PageRules: Sendable {
+    let routes: [PageRoute]
+    let replyFields: Set<String>
+    let cursorNames: [String: String]
+    let requests: [String: PageRequestRule]
+    private let capabilities: [String]
+    private let start: [String: String]
 
-    func bootstrap(sequence: Int?) throws -> Wire {
-        let project: Wire = ["id": id, "selector": selector, "name": name, "tickets_readable": true, "revision": "1"]
-        var body: Wire = ["data": ["projects": [project]]]
-        if let sequence {
-            body["events_covered"] = true
-            body["event_cursor"] = "view_\(sequence)"
-        }
-        return ["status": 200, "body": String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)]
+    @MainActor init(_ surface: any PageSurface) {
+        (routes, replyFields, cursorNames) = (surface.routes, surface.replyFields, surface.cursorNames)
+        (requests, capabilities, start) = (surface.requests, surface.capabilities, surface.start)
     }
 
-    func capabilities(view: String, selection: String, place: String) -> Wire {
-        ["view": view, "version": "1", "project": id, "selection": selection, "place": place, "chrome": "host",
-         "reads": ["media", "icon", "attachment"], "actions": [String](), "sheets": MediaSheet.names,
+    func opening(view: String, place: String) -> Wire {
+        ["view": view, "version": "1", "start": start, "place": place, "chrome": "host", "actions": [String](),
+         "capabilities": capabilities, "requests": requests.keys.sorted(),
          "decoders": ["webCodecs", "rgba8"], "maxTransfers": 2, "maxRange": VerifiedAsset.rangeLimit,
          "maxFrameEdge": DesktopFrame.edge, "maxFrames": 1]
     }
 }
 
+/// Where the bytes of a view come from. Only the app fills it, from its client.
+struct PageSource: Sendable {
+    let fetch: @Sendable (ProjectionQuery) async throws -> (Data, String?)
+    var text: @Sendable (ProjectionQuery) async throws -> String = { _ in throw WatchIssue.denied }
+    let load: @Sendable (AssetKey, Int64?) async throws -> VerifiedAsset
+}
+
+/// The service ended access to one project while it answered.
+struct ProjectEnded: Error { let project: String }
+
 /// The transport's projection cache already revalidates with If-None-Match and fences
 /// by installation and issuer. A fresh view namespace also fences grant and query.
 actor DesktopReads {
-    let project: DesktopProject
-    let view: String
-    private let fetch: @Sendable (ProjectionQuery) async throws -> (Data, String?)
-    private var displayed = DisplayedFiles()
+    nonisolated let surface: any PageSurface
+    nonisolated let scope: PageScope
+    private let rules: PageRules
+    private let view: String
+    private let source: PageSource
+    private var projection: DesktopProjection
 
-    func authorize(_ requested: AssetKey) throws -> (AssetKey, Int64?) {
-        var key = requested
-        let size = try displayed.authorize(&key)
-        return (key, size)
-    }
-    var media: DisplayedMedia { displayed.media }
-
-    func visible(_ id: String) -> Bool {
-        displayed.rows.contains { $0["id"].string.opaqueID == id.opaqueID }
-    }
-
-    private var projection = DesktopProjection()
-
-    init(project: DesktopProject, view: String,
-         fetch: @escaping @Sendable (ProjectionQuery) async throws -> (Data, String?)) {
-        self.project = project
-        self.view = view
-        self.fetch = fetch
+    init(surface: any PageSurface, rules: PageRules, scope: PageScope, view: String, source: PageSource) {
+        (self.surface, self.rules, self.scope) = (surface, rules, scope)
+        (self.view, self.source) = (view, source)
+        projection = DesktopProjection(fields: rules.replyFields, cursorNames: rules.cursorNames)
     }
 
     func read(_ path: String, validator: String) async throws -> Wire {
-        let query = try query(path)
-        let (data, tag) = try await fetch(query)
-        try Task.checkCancellation()
+        let (value, address, tag) = try await load(path)
+        try await surface.delivered(PageValue(value), for: address)
         // No native headers cross the bridge. A validator is an opaque, view-local digest.
         let etag = tag.map { "\"" + Data((view + "\n" + path + "\n" + $0).utf8).sha256 + "\"" }
-        let decoded = try projection.project(data, query: query)
-        try displayed.record(decoded, for: query)
-        let bytes = try JSONEncoder().encode(["data": decoded])
         if let etag, validator == etag { return ["status": 304, "etag": etag] }
-        var reply: Wire = ["status": 200, "body": String(decoding: bytes, as: UTF8.self)]
+        var reply: Wire = ["status": 200]
+        if case .string(let text) = value {
+            reply["body"] = text
+            reply["type"] = "text/plain; charset=utf-8"
+        } else {
+            reply["body"] = String(decoding: try JSONEncoder().encode(["data": value]), as: UTF8.self)
+        }
         if let etag { reply["etag"] = etag }
         return reply
     }
 
-    private func query(_ path: String) throws -> ProjectionQuery {
-        let route = try NativeProjection.route(path)
-        let args = try projection.resolve(route)
-        if route.path == ["v1", "owner", "web", "v1", "workspace"] {
-            let prefix = "/v1/workspace?surface=requests&project_id=\(project.selector)&owner_inbox_kind=media&limit=50"
-            if path != prefix {
-                guard let key = route.arguments.last?.value, path == prefix + "&cursor=" + key else { throw WatchIssue.denied }
-            }
-        } else {
-            guard permits(path, route: route) else { throw WatchIssue.denied }
+    /// The same checks as for the page, for a surface that reads by itself.
+    func value(_ address: PageAddress) async throws -> PageValue { try await PageValue(load(address.text).0) }
+
+    private func load(_ path: String) async throws -> (WatchValue, PageAddress, String?) {
+        let epoch = scope.epoch
+        let route = try NativeProjection.route(path, in: rules.routes), address = PageAddress(path, route: route)
+        let project = scope.project(route.project)
+        guard epoch == scope.epoch, !scope.projects.isEmpty, route.project == nil || project != nil else {
+            throw ClientError.refused(status: 404, code: "NOT_FOUND")
         }
-        return ProjectionQuery(route.path, arguments: args, projectID: project.id, scopeGeneration: view)
+        guard await surface.accepts(address) else { throw WatchIssue.denied }
+        let query = try ProjectionQuery(route.path, arguments: projection.resolve(route, epoch: epoch),
+                                        projectID: project?.id, scopeGeneration: view)
+        let (value, tag) = try await fetch(query, plainText: route.plainText, epoch: epoch)
+        try Task.checkCancellation()
+        // Access ended during the read. Its rows reach neither the page nor the surface.
+        guard epoch == scope.epoch else { throw WatchIssue.stale }
+        return (value, address, tag)
     }
 
-    private func permits(_ path: String, route: NativeProjection.Route) -> Bool {
-        let base = "/v1/projects/" + project.selector
-        let parts = route.path.dropFirst(6)
-        if path.hasPrefix(base + "/media/") { return MediaRead(Array(parts)) != nil }
-        return path == base || (path.hasPrefix(base + "/tickets/") && parts.count == 3 &&
-            parts.last == "attachments" && route.arguments.isEmpty)
+    private func fetch(_ query: ProjectionQuery, plainText: Bool, epoch: Int) async throws -> (WatchValue, String?) {
+        do {
+            if plainText { return try await (.string(source.text(query)), nil) }
+            let (data, tag) = try await source.fetch(query)
+            let owners = query.projectID.map { [$0.opaqueID] } ?? scope.ids
+            return try (projection.project(data, query: query, owners: owners, epoch: epoch), tag)
+        } catch let error as ClientError {
+            guard WatchIssue(error) == .denied, let project = query.projectID else { throw error }
+            throw ProjectEnded(project: project)
+        }
+    }
+}
+
+/// What the surface holds. It ends with the view.
+@MainActor
+final class DesktopReader: PageReader {
+    weak var files: DesktopFiles?
+
+    func read(_ address: PageAddress) async throws -> PageValue {
+        guard let files else { throw PageRefusal() }
+        return try await files.reads.value(address)
+    }
+
+    func bytes(of file: PageFile) async throws -> PageFileHandle {
+        guard let files else { throw PageRefusal() }
+        return try await PageFileHandle(asset: files.asset(files.open(file.key)))
     }
 }

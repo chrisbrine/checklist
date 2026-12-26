@@ -12,11 +12,13 @@ struct AssetKey: Hashable, Sendable {
     }
 
     var example: MediaExampleAddress?
+    let project: OpaqueID
     let source: Source
     let version: Int64
     let digest: String
 
-    init(_ url: URL, project: DesktopProject) throws {
+    init(_ url: URL, project: PageProject) throws {
+        self.project = project.id.opaqueID
         let prefix = "/v1/web/projects/\(project.selector)/"
         let path = url.path(percentEncoded: true)
         guard path.hasPrefix(prefix), let query = url.query(percentEncoded: true), url.fragment == nil,
@@ -32,9 +34,10 @@ struct AssetKey: Hashable, Sendable {
         self.digest = digest
     }
 
-    init(row: DisplayedMedia.Item, file: WatchValue) throws {
+    init(row: DisplayedMedia.Item, file: WatchValue, project: OpaqueID) throws {
         guard let target = row.target, let version = Int64(file["version"].string ?? ""), version > 0,
               let digest = file["sha256"].string, EvidenceTarget.isDigest(digest) else { throw WatchIssue.denied }
+        self.project = project
         source = try .media(row.round, row.id, target, file.requiredText("reference_id").opaqueID)
         self.version = version
         self.digest = digest

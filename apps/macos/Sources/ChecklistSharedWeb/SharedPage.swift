@@ -1,0 +1,142 @@
+import ChecklistTransport
+import SwiftUI
+import WebKit
+
+@MainActor @Observable
+package final class PagePreference {
+    private let defaults: UserDefaults
+    private let key: String
+    let place = KeptPlace()
+    var shared: Bool {
+        didSet {
+            reason = nil
+            place.forget()
+            defaults.set(shared, forKey: key)
+        }
+    }
+    private(set) var reason: String?
+
+    package init(window: UUID?, defaults: UserDefaults, page: String = "media") {
+        self.defaults = defaults
+        key = "workspace.page.\(page).\(window?.uuidString ?? "primary").shared"
+        shared = defaults.bool(forKey: key)
+    }
+
+    /// The owner leaves Media review or asks for one take. The next visit then opens the first round that waits.
+    package func leave() { place.forget() }
+
+    func fallback(_ failure: DesktopFailure) {
+        shared = false
+        reason = failure.rawValue + " You’re back on the native page."
+    }
+}
+
+package struct PageSwitch: View {
+    @Bindable var preference: PagePreference
+    package init(preference: PagePreference) { self.preference = preference }
+
+    package var body: some View {
+        Picker("Media review page", selection: $preference.shared) {
+            Text("Shared").tag(true)
+            Text("Native").tag(false)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+        .accessibilityLabel("Media review page")
+        .accessibilityValue(preference.shared ? "Shared, native decisions" : "Native")
+        .help("Use the Mac controls below the shared page to decide.")
+    }
+}
+
+@MainActor @Observable
+package final class PageCommands {
+    weak var page: WKWebView?
+    var finding = false
+    var query = ""
+    package func find() { finding = true }
+    package func back() { page?.evaluateJavaScript("document.getElementById('back').click()") }
+    package func refresh() { page?.evaluateJavaScript("document.getElementById('refresh').click()") }
+    func next() { page?.find(query, configuration: WKFindConfiguration()) { _ in } }
+}
+
+extension FocusedValues {
+    @Entry package var sharedPage: PageCommands?
+}
+
+/// The shared page that this app carries, with the digest that the app was built with.
+struct WebPackage {
+    let root: URL
+    let digest: String
+
+    static var installed: Self {
+        .init(root: Bundle.main.bundleURL.appending(path: "Contents/Resources/WebApp"),
+              digest: Bundle.main.object(forInfoDictionaryKey: "ChecklistWebManifestSHA256") as? String ?? "")
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var webPackage = WebPackage.installed
+}
+
+/// The web view of one registered page. Only the app opens one, because it holds the client.
+package struct SharedPage: NSViewRepresentable {
+    @MainActor package final class Coordinator { var host: DesktopHost? }
+
+    let name: String
+    let registry: PageRegistry
+    let projects: [PageProject]
+    let client: ChecklistClient
+    let events: DesktopEvents
+    let preference: PagePreference
+    let commands: PageCommands
+    @AppStorage("checklist.textScale") private var scale = 1.0
+
+    /// `projects`: what the window shows now. A change of it reaches the open page.
+    package init(_ name: String, in registry: PageRegistry, projects: [PageProject],
+                 host: (ChecklistClient, DesktopEvents), window: (PagePreference, PageCommands)) {
+        (self.name, self.registry, self.projects) = (name, registry, projects)
+        ((client, events), (preference, commands)) = (host, window)
+    }
+
+    package func makeCoordinator() -> Coordinator { .init() }
+
+    package func makeNSView(context: Context) -> NSView {
+        let web = context.environment.webPackage
+        guard let make = registry.page(name) else {
+            Task { preference.fallback(.handshake) }
+            return NSView()
+        }
+        let host = DesktopHost(bundle: WebBundle(root: web.root), source: source, make: make)
+        context.coordinator.host = host
+        // Media review keeps its place for one project. A page of several has one place for the window.
+        let owner = projects.count == 1 ? projects[0].id : ""
+        host.onFailure = { [preference] reason in Task { @MainActor in preference.fallback(reason) } }
+        host.place = preference.place.note(project: owner, client: client)
+        host.keep = { [client, preference] in preference.place.keep($0, project: owner, client: client) }
+        host.showNative = { [preference] in preference.shared = false }
+        host.connect(events, client: client)
+        guard let page = host.start(pin: web.digest) else { return NSView() }
+        commands.page = page
+        return page
+    }
+
+    private var source: PageSource {
+        let view = UUID().uuidString
+        return PageSource(fetch: { [client] query in
+            let response = try await client.read(query)
+            return (response.body, response.etag)
+        }, text: { [client] in try await client.readPlainText($0) }, load: { [client] key, size in
+            try await NativeAssets(client: client, project: key.project.rawValue, view: view).load(key, size: size)
+        })
+    }
+
+    package func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.host?.follow(projects)
+        guard let page = view as? WKWebView else { return }
+        page.pageZoom = scale
+        page.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
+    }
+
+    package static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.host?.close() }
+}

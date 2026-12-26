@@ -1,6 +1,8 @@
+import ChecklistTransport
 import Foundation
 
-/// The closed set of browser reads the Mac shell forwards to the native owner-authenticated browser projections.
+/// The one parser of the addresses that a page asks for. A surface lists its routes. What an address may contain
+/// is decided here and is the same for every page.
 ///
 /// The native server serves every browser read under `/v1/owner/web` with the same engine and `checklist-wire`
 /// DTOs as the browser gateway, so the shell reshapes nothing. It validates the page's raw path before any
@@ -12,35 +14,41 @@ enum NativeProjection {
         let path: [String]
         let arguments: [URLQueryItem]
         let plainText: Bool
+
+        /// The project that the address names, in its path or in its query.
+        var project: String? {
+            let parts = path.dropFirst(NativeProjection.ownerWeb.count)
+            let named = parts.first == "projects" ? parts.dropFirst().first : arguments.first { $0.name == "project_id" }?.value
+            return named.flatMap(NativeProjection.projectID)
+        }
+    }
+
+    /// `plain`: the raw pair has no escape, so it reads as it is written.
+    struct Argument {
+        let item: URLQueryItem
+        let plain: Bool
     }
 
     private static let prefix = "p1_"
     private static let maxIdentifierBytes = 512
-    private static let ownerWeb = ["v1", "owner", "web", "v1"]
-    private static let globals: Set<[String]> = [["projects"], ["workspace", "bootstrap"], ["tickets"], ["workspace"],
-                                                 ["agents"], ["agents", "roster"]]
-    private static let projectSurfaces: Set<String> = ["tickets", "triages", "epics", "policy", "taxonomy", "history"]
-    private static let ticketSections: Set<String> = ["attempts", "review", "relations", "attachments"]
+    static let ownerWeb = ["v1", "owner", "web", "v1"]
     private static let objectBytes = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~!$&'()+,;=:@.-%".utf8)
 
-    /// The native route for one raw page path (`/v1/...` with an optional raw query).
-    static func route(_ path: String) throws -> Route {
+    /// The native route for one raw page path (`/v1/...` with an optional raw query). A route that the page did not
+    /// list, a non-canonical project selector and a malformed object segment are 404. Malformed query text and a
+    /// name or value that the route does not have are 400.
+    static func route(_ path: String, in routes: [PageRoute]) throws -> Route {
         let parts = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        return try route(rawPath: parts[0], rawQuery: parts.count > 1 ? parts[1] : nil)
-    }
-
-    /// Unknown routes, non-canonical project selectors and malformed object segments are 404; malformed
-    /// query text is 400.
-    static func route(rawPath: String, rawQuery: String?) throws -> Route {
+        let rawPath = parts[0], rawQuery = parts.count > 1 ? parts[1] : nil
         try validateAddress(rawPath, rawQuery)
         guard rawPath.hasPrefix("/v1/"), !rawPath.contains("#") else { throw notFound }
         let raw = rawPath.dropFirst(4).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !raw.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0.lowercased().contains("%2f") }),
-              let segments = try recognize(raw) else { throw notFound }
+        guard !raw.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0.lowercased().contains("%2f") }) else { throw notFound }
+        let segments = try decode(raw), listed = routes.filter { $0.matches(segments) }
+        guard !listed.isEmpty else { throw notFound }
         let arguments = try query(rawQuery)
-        if let media = MediaRead(Array(segments.dropFirst(2))), !media.accepts(arguments, raw: rawQuery) { throw invalid }
-        let plainText = arguments.contains { $0.name == "message_id" }
-        return Route(path: ownerWeb + segments, arguments: arguments, plainText: plainText)
+        guard let route = listed.first(where: { $0.permits(arguments) }) else { throw invalid }
+        return Route(path: ownerWeb + segments, arguments: arguments.map(\.item), plainText: route.plainText)
     }
 
     private static func validateAddress(_ rawPath: String, _ rawQuery: String?) throws {
@@ -64,29 +72,14 @@ enum NativeProjection {
         return id
     }
 
-    private static var notFound: BridgeHTTPFailure { BridgeHTTPFailure(status: 404, code: nil) }
-    private static var invalid: BridgeHTTPFailure { BridgeHTTPFailure(status: 400, code: "INVALID_INPUT") }
+    private static let notFound = ClientError.refused(status: 404, code: nil)
+    private static let invalid = ClientError.refused(status: 400, code: "INVALID_INPUT")
 
-    /// Native segments after `/v1/`: selectors stay exactly as sent and object IDs are decoded once.
-    private static func recognize(_ raw: [String]) throws -> [String]? {
-        if globals.contains(raw) { return raw }
-        if raw.count == 3, raw[0] == "agents", raw[2] == "received" {
-            return try ["agents", object(raw[1]), "received"]
-        }
-        guard raw.count >= 2, raw[0] == "projects", projectID(selector: raw[1]) != nil else { return nil }
-        guard let rest = try projectRoute(Array(raw.dropFirst(2))) else { return nil }
-        return Array(raw.prefix(2)) + rest
-    }
-
-    private static func projectRoute(_ rest: [String]) throws -> [String]? {
-        if MediaRead(rest) != nil { return try rest.map(object) }
-        switch rest.count {
-        case 0: return rest
-        case 1: return projectSurfaces.contains(rest[0]) ? rest : nil
-        case 2 where ["requests", "tickets"].contains(rest[0]): return try [rest[0], object(rest[1])]
-        case 3 where rest[0] == "tickets" && ticketSections.contains(rest[2]): return try ["tickets", object(rest[1]), rest[2]]
-        default: return nil
-        }
+    /// Segments after `/v1/`: selectors stay exactly as sent and object IDs are decoded once.
+    private static func decode(_ raw: [String]) throws -> [String] {
+        guard raw.count > 1, raw[0] == "projects" else { return try raw.map(object) }
+        guard projectID(selector: raw[1]) != nil else { throw notFound }
+        return try raw.prefix(2) + raw.dropFirst(2).map(object)
     }
 
     /// A ticket, request or session segment, decoded once under the browser gateway's path-ID rule: only `%20`
@@ -107,10 +100,15 @@ enum NativeProjection {
     }
 
     /// Query items decoded once with form rules. `project_id` must be the canonical selector before decoding.
-    private static func query(_ raw: String?) throws -> [URLQueryItem] {
+    private static func query(_ raw: String?) throws -> [Argument] {
         guard let raw else { return [] }
         guard !raw.isEmpty, !raw.contains("#"), !hasControl(raw) else { throw invalid }
-        return try raw.split(separator: "&", omittingEmptySubsequences: false).map { try queryItem(String($0)) }
+        let items = try raw.split(separator: "&", omittingEmptySubsequences: false).map { pair in
+            let item = try queryItem(String(pair))
+            return Argument(item: item, plain: pair == item.name + "=" + (item.value ?? ""))
+        }
+        guard Set(items.map(\.item.name)).count == items.count else { throw invalid }
+        return items
     }
 
     /// One `key=value` pair. Form-encoded `+` becomes a space and `%2B` decodes to a literal `+`, which

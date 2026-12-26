@@ -26,21 +26,26 @@ package final class DesktopEvents {
 @MainActor
 final class DesktopStream {
     static let interval = 12
-    let project: String
+    private let scope: PageScope
     private(set) var sequence = 0
     private(set) var subscribed = false
     private var history: [Wire] = []
     var send: (Wire) -> Void = { _ in }
-    var revoke: () -> Void = {}
+    /// Access to one project ended, or to all of them.
+    var revoke: (String?) -> Void = { _ in }
+    private let classes: (PageChange) -> [String]
 
-    init(project: String) { self.project = project }
+    init(scope: PageScope, classes: @escaping (PageChange) -> [String]) { (self.scope, self.classes) = (scope, classes) }
 
-    func subscribe(after cursor: String) throws {
+    /// False when the page has to read everything again first.
+    @discardableResult
+    func subscribe(after cursor: String) throws -> Bool {
         guard !subscribed, cursor.hasPrefix("view_"), let position = Int(cursor.dropFirst(5)),
               (0...sequence).contains(position) else { throw WatchIssue.denied }
         subscribed = true
-        if position < sequence - history.count { send(resetFrame) }
-        else { history.suffix(sequence - position).forEach(send) }
+        guard position >= sequence - history.count else { send(resetFrame); return false }
+        history.suffix(sequence - position).forEach(send)
+        return true
     }
 
     func unsubscribe() { subscribed = false }
@@ -51,25 +56,34 @@ final class DesktopStream {
 
     private var resetFrame: Wire { ["type": "reset", "sequence": sequence] }
 
+    /// Everything that the page holds may be old.
+    func restart() {
+        sequence += 1
+        history = []
+        if subscribed { send(resetFrame) }
+    }
+
     func receive(_ changes: [ResourceInvalidation], reset: Bool) {
-        let local = changes.filter { $0.projectID == nil || $0.projectID.opaqueID == project.opaqueID }
-        if local.contains(where: { ["grant_revoked", "scope_revoked"].contains($0.kind) }) {
-            revoke()
-            return
+        let local = changes.filter { $0.projectID == nil || scope.project($0.projectID) != nil }
+        let ended = local.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }
+        if !ended.isEmpty {
+            // One of them restarts the page, so the other changes are read again with it.
+            if ended.contains(where: { $0.projectID == nil }) { return revoke(nil) }
+            return ended.forEach { revoke($0.projectID) }
         }
-        if reset || local.contains(where: { $0.projectID == nil }) {
-            sequence += 1
-            history = []
-            if subscribed { send(resetFrame) }
-            return
+        if reset || local.contains(where: { $0.projectID == nil }) { return restart() }
+        for change in local {
+            guard let project = change.projectID else { continue }
+            let classes = classes(PageChange(kind: change.kind, family: change.entityKind, project: PageID(project)))
+            if !classes.isEmpty { publish(change.entityKind ?? change.kind, id: change.entityID ?? "*", in: project, classes) }
         }
-        for change in local where ProjectionInvalidationRules.changesMedia(change.entityKind, kind: change.kind) {
-            sequence += 1
-            let event: Wire = ["type": "change", "project": project, "kind": change.entityKind ?? change.kind,
-                               "id": change.entityID ?? "*", "sequence": sequence]
-            history.append(event)
-            if history.count > 128 { history.removeFirst() }
-            if subscribed { send(event) }
-        }
+    }
+
+    func publish(_ kind: String, id: String, in project: String, _ classes: [String]) {
+        sequence += 1
+        let event: Wire = ["type": "change", "project": project, "kind": kind, "id": id, "classes": classes, "sequence": sequence]
+        history.append(event)
+        if history.count > 128 { history.removeFirst() }
+        if subscribed { send(event) }
     }
 }

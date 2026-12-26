@@ -13,7 +13,7 @@ final class NativeProjectionTests: XCTestCase {
 
     private func assertRefused(_ path: String, _ status: Int, code: String? = nil, line: UInt = #line) {
         XCTAssertThrowsError(try NativeProjection.route(path), path, line: line) {
-            XCTAssertEqual(($0 as? BridgeHTTPFailure)?.reply, .refusal(status, code: code), path, line: line)
+            XCTAssertEqual($0 as? ClientError, .refused(status: status, code: code), path, line: line)
         }
     }
 

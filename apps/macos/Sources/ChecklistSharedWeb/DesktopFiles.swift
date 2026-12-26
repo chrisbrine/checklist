@@ -67,6 +67,7 @@ final class DesktopFiles {
 
     let reads: DesktopReads
     private let load: Loader
+    private var scope: PageScope { reads.scope }
     private var open = true
     private var leases: [String: Lease] = [:]
     private var epoch = UUID()
@@ -77,16 +78,27 @@ final class DesktopFiles {
     }
 
     func open(_ url: URL) async throws -> String {
-        let requested = try AssetKey(url, project: reads.project)
+        let parts = url.path(percentEncoded: true).split(separator: "/", maxSplits: 4)
+        guard parts.count == 5, let project = scope.project(NativeProjection.projectID(selector: String(parts[3]))) else {
+            throw WatchIssue.denied
+        }
+        return try await open(AssetKey(url, project: project))
+    }
+
+    /// The project is in the scope now, and a reply of this view named exactly this file.
+    private func authorize(_ key: AssetKey) throws -> (AssetKey, Int64?) {
+        guard open, scope.project(key.project.rawValue) != nil, reads.surface.lists(PageFile(key)) else { throw WatchIssue.denied }
+        return try (reads.surface as? any HomeSurface)?.measured(key) ?? (key, nil)
+    }
+
+    func open(_ requested: AssetKey) async throws -> String {
         let generation = epoch
-        let (key, size) = try await reads.authorize(requested)
-        guard open, generation == epoch else { throw WatchIssue.denied }
+        let (key, size) = try authorize(requested)
         expire()
         if let found = leases.first(where: { $0.value.key == key }) { return found.key }
         let asset = try await load(key, size)
         try Task.checkCancellation()
-        guard open, generation == epoch, try await reads.authorize(requested) == (key, size),
-              open, generation == epoch else { throw WatchIssue.denied }
+        guard generation == epoch, try authorize(requested) == (key, size) else { throw WatchIssue.denied }
         let handle = UUID().uuidString
         while leases.count >= 8 || leases.values.reduce(asset.bytes.count, { $0 + $1.asset.bytes.count }) > VerifiedAsset.byteLimit {
             guard let oldest = leases.min(by: { $0.value.deadline < $1.value.deadline }) else { throw WatchIssue.denied }
@@ -104,7 +116,7 @@ final class DesktopFiles {
 
     func checkedAsset(_ handle: String) async throws -> VerifiedAsset {
         guard let lease = leases[handle] else { throw WatchIssue.denied }
-        let (key, size) = try await reads.authorize(lease.key)
+        let (key, size) = try authorize(lease.key)
         guard key == lease.key, size == nil || size == Int64(lease.asset.bytes.count) else { throw WatchIssue.denied }
         return try asset(handle)
     }

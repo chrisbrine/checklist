@@ -1,7 +1,42 @@
 import WebKit
 
+/// One mouse or key event that the app itself saw for its web view. It serves one request of the page.
+@MainActor
+struct PagePress {
+    var genuine: @MainActor (NSEvent) -> Bool = PagePress.fromDevice
+    private var time: TimeInterval?
+
+    mutating func began(_ event: NSEvent) {
+        let repeated = event.type == .keyDown && event.isARepeat
+        time = !repeated && genuine(event) ? event.timestamp : nil
+    }
+
+    /// The page hears a click when the button goes up. A long hold still belongs to the event that began it.
+    mutating func ended(_ event: NSEvent) { time = time != nil && genuine(event) ? event.timestamp : nil }
+
+    mutating func take(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        defer { time = nil }
+        guard let time else { return false }
+        return now >= time && now <= time + 0.5
+    }
+
+    /// The same test as on the strip: from a device, and the event that the app handles now.
+    private static func fromDevice(_ event: NSEvent) -> Bool {
+        guard NSApplication.shared.currentEvent === event, let origin = event.cgEvent else { return false }
+        return origin.getIntegerValueField(.eventSourceUnixProcessID) == 0 &&
+            origin.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+    }
+}
+
 /// WebKit may not open a separate surface over the host buttons.
 final class MediaBrowser: WKWebView {
+    var press = PagePress()
+
+    override func mouseDown(with event: NSEvent) { press.began(event); super.mouseDown(with: event) }
+    override func mouseUp(with event: NSEvent) { press.ended(event); super.mouseUp(with: event) }
+    override func keyDown(with event: NSEvent) { press.began(event); super.keyDown(with: event) }
+    override func keyUp(with event: NSEvent) { press.ended(event); super.keyUp(with: event) }
+
     static let isolation = """
         for (const name of ["dragstart", "contextmenu"]) {
           window.addEventListener(name, event => event.preventDefault(), true);
@@ -34,7 +69,7 @@ enum DesktopAdapter {
             // The reviewed Wasm SSE decoder accepts only gateway projection fields.
             // Preserve the full reconciled identity for desktop record subscribers.
             if (frame.type === "change") window.dispatchEvent(new CustomEvent("checklistChange", {detail: Object.freeze(frame)}));
-            const change = {project_id: frame.project, projection: "needs_you", projections: ["needs_you", "media"]};
+            const change = {project_id: frame.project, projection: frame.classes?.[0], projections: frame.classes};
             const payload = frame.type === "change" ? "data: " + JSON.stringify(change) + "\\n" : "";
             const text = "event: " + frame.type + "\\nid: " + cursor + "\\n" + payload + "\\n";
             stream.enqueue(new TextEncoder().encode(text));
@@ -65,7 +100,7 @@ enum DesktopAdapter {
                 const validator = new Headers(options.headers).get("If-None-Match") ?? "";
                 const result = await request("read", {path, validator});
                 options.signal?.throwIfAborted();
-                const headers = {"Content-Type": "application/json"};
+                const headers = {"Content-Type": result.type ?? "application/json"};
                 if (result.etag) headers.ETag = result.etag;
                 return new Response(result.body ?? null, {status: result.status, headers});
               }
@@ -75,97 +110,33 @@ enum DesktopAdapter {
             host.capabilities = Object.freeze(capabilities);
             host.request = request;
             Object.freeze(host);
-            \(PortablePort.source)
-            const nav = new URLSearchParams({project: capabilities.project, tab: "media"});
+            __SCRIPT__
+            const nav = new URLSearchParams(Object.entries(capabilities.start).sort());
             history.replaceState(null, "", "#" + nav);
             Object.defineProperty(globalThis, "checklistDesktop", {value: Object.freeze({event, request, capabilities})});
-            const find = id => document.getElementById(id);
-            const configure = () => {
-              document.querySelector(".topbar").style.display = "none";
-              find("rail").style.display = "none";
-              find("tabs").style.display = "none";
-              find("shell").style.gridTemplateColumns = "minmax(0,1fr)";
-              find("main").style.gridColumn = "1";
-              find("main").setAttribute("aria-label", "Media review");
-              find("detail").style.display = "none";
-              new MutationObserver(() => {
-                const detail = find("shell").dataset.view === "detail";
-                find("detail").style.display = detail ? "block" : "none";
-                find("main").style.display = detail ? "none" : "block";
-              }).observe(find("shell"), {attributes: true, attributeFilter: ["data-view"]});
-              find("list").addEventListener("click", e => {
-                const button = e.target.closest(".take-head button");
-                if (button) void request("select", {item: button.dataset.key});
-              });
-              // TakeDeck reads the initial preference and remembers explicit playback
-              // choices across scrolling. Change its state only when the OS setting changes.
-              window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", event => {
-                const toggle = document.querySelector('[data-key="takes:pause"]');
-                if (!event.matches) return;
-                if (toggle?.textContent === "Pause all takes") toggle.click();
-                for (const card of document.querySelectorAll('.take-toggle[data-sign="pause"]:not([hidden])')) card.click();
-              });
-              const offerNative = link => {
-                const button = document.createElement("button");
-                button.type = "button";
-                button.textContent = "Open in Native";
-                button.onclick = async () => {
-                  const item = button.closest(".take-card")?.querySelector(".take-head button")?.dataset.key;
-                  try {
-                    if (item) {
-                      await request("select", {item});
-                      await request("native");
-                    } else {
-                      const parts = new URL(link.href).pathname.split("/");
-                      if (parts.length !== 10 || parts[5] !== "media") throw Error("Not a take");
-                      const [round, id, target, reference] = parts.slice(6).map(decodeURIComponent);
-                      await request("inspect", {round, item: id, target, reference});
-                    }
-                  } catch {
-                    button.textContent = "This take changed. Refresh to try again.";
-                  }
-                };
-                link.replaceWith(button);
-              };
-              // The reviewed browser package uses a new browsing context for downloads.
-              // Keep the host closed to popups and offer the same take on the native desk.
-              new MutationObserver(changes => {
-                for (const change of changes) for (const node of change.addedNodes) {
-                  if (node.nodeType !== Node.ELEMENT_NODE) continue;
-                  if (node.matches("a.download")) offerNative(node);
-                  node.querySelectorAll("a.download").forEach(offerNative);
-                  for (const note of node.querySelectorAll(".take-fault p, .hint")) {
-                    if (note.textContent.startsWith("This browser does not show files of this format.") ||
-                        note.textContent.startsWith("Download only.")) {
-                      note.textContent = "Switch to Native to open this format.";
-                    }
-                  }
-                }
-              }).observe(find("shell"), {childList: true, subtree: true});
-              let restored = false;
-              new MutationObserver(() => {
-                const hint = find("list").querySelector(".hint");
-                if (hint?.textContent.startsWith("To decide, open Media review")) {
-                  hint.textContent = "Read only. Switch to Native to make decisions.";
-                }
-                if (!restored && capabilities.selection) {
-                  const key = "request:" + JSON.stringify([capabilities.project, capabilities.selection]);
-                  const selected = Array.from(find("list").querySelectorAll(".take-head button")).find(b => b.dataset.key === key);
-                  if (selected) {
-                    restored = true;
-                    selected.setAttribute("aria-current", "true");
-                    selected.scrollIntoView({block:"nearest"});
-                  }
-                }
-              }).observe(find("list"), {childList:true});
-            };
-            if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", configure, {once:true});
-            else configure();
           } catch { void request("failed"); }
         })(message => window.webkit.messageHandlers.desktop.postMessage(message), "__VIEW__");
         """
 
-    static func source(view: UUID) -> String {
-        adapter.replacingOccurrences(of: "__VIEW__", with: view.uuidString)
+    /// For a page of another module. The rules of the surface are checked natively, so this only shapes a request.
+    static let port = """
+        const portRequest = async (kind, args = {}) => {
+          if (kind === "native_page") return request("native");
+          if (kind !== "place" && !capabilities.requests.includes(kind)) throw Error("Unknown request");
+          const fields = {};
+          for (const [name, value] of Object.entries(args)) {
+            if (value !== null && typeof value !== "string") throw Error("Invalid field");
+            fields[name] = value ?? "";
+          }
+          return request(kind, fields);
+        };
+        Object.defineProperty(window, "__checklistHost", {value: Object.freeze({
+          version: 1, modifier: "⌘", place: capabilities.place, request: portRequest,
+          capabilities: Object.freeze([...new Set(["native_page", "chrome", "place", ...capabilities.capabilities])])
+        })});
+        """
+
+    static func source(view: UUID, script: String?) -> String {
+        adapter.replacingOccurrences(of: "__SCRIPT__", with: script ?? port).replacingOccurrences(of: "__VIEW__", with: view.uuidString)
     }
 }

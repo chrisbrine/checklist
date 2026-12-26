@@ -2,6 +2,7 @@ import ChecklistTransport
 import XCTest
 @testable import ChecklistSharedWeb
 
+@MainActor
 final class MediaReadTests: XCTestCase {
     private let root = "/v1/projects/p1_70/media/"
 

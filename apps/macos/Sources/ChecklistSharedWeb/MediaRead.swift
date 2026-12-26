@@ -3,58 +3,40 @@ import Foundation
 
 /// Only these seven shapes can cross the owner-web bridge. IDs in a route are
 /// decoded once, while the query is checked against that particular shape.
-enum MediaRead {
-    case types, rounds, header, items, counts, item, examples
+enum MediaRead: String, CaseIterable {
+    case types = "media/types", rounds = "media/rounds", header = "media/rounds/{id}"
+    case items = "media/rounds/{id}/items", counts = "media/rounds/{id}/counts", item = "media/rounds/{id}/items/{id}"
+    case examples = "media/rounds/{id}/items/{id}/examples"
 
+    /// The segments after the project.
     init?(_ parts: [String]) {
-        guard parts.first == "media" else { return nil }
-        if parts == ["media", "types"] { self = .types; return }
-        guard parts.dropFirst().first == "rounds" else { return nil }
-        switch parts.count {
-        case 2: self = .rounds
-        case 3: self = .header
-        case 4 where parts[3] == "items": self = .items
-        case 4 where parts[3] == "counts": self = .counts
-        case 5 where parts[3] == "items": self = .item
-        case 6 where parts[3] == "items" && parts[5] == "examples": self = .examples
-        default: return nil
+        guard let kind = Self.allCases.first(where: { PageRoute($0.rawValue).matches(parts) }) else { return nil }
+        self = kind
+    }
+
+    static let routes = allCases.flatMap { read in
+        read.queries.map { PageRoute("projects/{project}/" + read.rawValue, query: $0) }
+    }
+
+    /// The directions and the tickets of a round continue one at a time.
+    private var queries: [[String: PageRule]] {
+        let list: [String: PageRule] = ["limit": .number(1...50), "cursor": .cursor]
+        let states: Set<String> = ["live", "earlier", "draft", "open", "closed", "canceled", "archived"]
+        return switch self {
+        case .types: [list]
+        case .rounds: [list.merging(["type_id": .id, "state": .words(states)]) { $1 }]
+        case .header: [["directions": .cursor], ["tickets": .cursor]]
+        case .items: [list.merging(["filter": .code(16_384)]) { $1 }]
+        case .counts: [["filter": .code(16_384), "item_id": .id]]
+        case .item: [[:]]
+        case .examples: [["match": .code(16_384), "limit": .number(1...8), "cursor": .cursor]]
         }
     }
 
-    private var names: Set<String> {
-        switch self {
-        case .types: ["limit", "cursor"]
-        case .rounds: ["limit", "cursor", "type_id", "state"]
-        case .header: ["directions", "tickets"]
-        case .items: ["filter", "limit", "cursor"]
-        case .counts: ["filter", "item_id"]
-        case .item: []
-        case .examples: ["match", "limit", "cursor"]
-        }
-    }
-
-    func accepts(_ arguments: [URLQueryItem], raw: String?) -> Bool {
-        let keys = Set(arguments.map(\.name))
-        guard keys.count == arguments.count, keys.isSubset(of: names),
-              self != .header || arguments.count <= 1 else { return false }
-        let pairs = raw?.split(separator: "&") ?? []
-        return zip(arguments, pairs).allSatisfy { argument, pair in
-            guard let value = argument.value else { return false }
-            if ["type_id", "item_id"].contains(argument.name) { return NativeProjection.identifierValid(value) }
-            return pair == argument.name + "=" + value && valid(argument.name, value)
-        }
-    }
-
-    private func valid(_ name: String, _ value: String) -> Bool {
-        switch name {
-        case "state": return ["live", "earlier", "draft", "open", "closed", "canceled", "archived"].contains(value)
-        case "limit":
-            guard let n = Int(value), String(n) == value else { return false }
-            return (1...(self == .examples ? 8 : 50)).contains(n)
-        case "filter": return MediaFilter.valid(value, match: false)
-        case "match": return MediaFilter.valid(value, match: true)
-        default: return value.utf8.count <= 4096 && value.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil
-        }
+    /// A route checks the names and the shape. Only this knows what a filter may say.
+    static func accepts(_ address: PageAddress) -> Bool {
+        address.query["filter"].map { MediaFilter.valid($0, match: false) } != false &&
+            address.query["match"].map { MediaFilter.valid($0, match: true) } != false
     }
 }
 

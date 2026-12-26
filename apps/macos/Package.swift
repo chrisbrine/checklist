@@ -141,7 +141,7 @@ let package = Package(
         .testTarget(
             name: "ChecklistSharedWebTests",
             dependencies: ["ChecklistApp", "ChecklistSharedWeb", "ChecklistTrustedControls",
-                           "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestViews"]
+                           "ChecklistTransferQueue", "ChecklistTransport", "ChecklistTestSurface", "ChecklistTestViews"]
         ),
         .testTarget(
             name: "ChecklistWatchTests",
@@ -156,7 +156,7 @@ let package = Package(
             path: "Tests",
             exclude: ["Shared", "ChecklistAgentsTests", "ChecklistListOptionsTests", "ChecklistNativeHandoffTests",
                       "ChecklistNeedsYouPlaceTests", "ChecklistProjectSettingsTests", "ChecklistSharedWebTests",
-                      "ChecklistStorageSettingsTests", "ChecklistTestViews", "ChecklistWatchTests",
+                      "ChecklistStorageSettingsTests", "ChecklistTestSurface", "ChecklistTestViews", "ChecklistWatchTests",
                       "ChecklistOwnerActionsTests/ApprovalAndNoteTests.swift",
                       "ChecklistOwnerActionsTests/ConnectionUnlockRecoveryTests.swift",
                       "ChecklistOwnerActionsTests/Fixtures", "ChecklistOwnerActionsTests/Fixtures.swift",
@@ -225,6 +225,8 @@ let package = Package(
             dependencies: ["ChecklistTransport", "ChecklistSharedWeb", "ChecklistTestFixtures"],
             exclude: ["Fixtures.swift", "MockHTTPS.swift"]
         ),
+        // A page of another module, with nothing but the shared web module in reach.
+        .target(name: "ChecklistTestSurface", dependencies: ["ChecklistSharedWeb"], path: "Tests/ChecklistTestSurface"),
         // One hosted view for the test targets that press and draw real views.
         .target(name: "ChecklistTestViews", path: "Tests/ChecklistTestViews"),
         .testTarget(
