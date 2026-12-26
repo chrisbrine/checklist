@@ -96,16 +96,10 @@ fn rejects_invalid_m2_query_and_private_section_names() {
     );
 }
 
-#[test]
-fn rejects_malformed_media_filter_json_with_400() {
+fn assert_bad_requests(paths: &[&str]) {
     let config = config();
     let headers = headers();
-    for path in [
-        "/v1/projects/p1_61/media/rounds/r/items?filter=eyJ9",
-        "/v1/projects/p1_61/media/rounds/r/counts?filter=eyJ9",
-        "/v1/projects/p1_61/media/rounds/r/items?filter=eyJ1bmtub3duIjoxfQ",
-        "/v1/projects/p1_61/media/rounds/r/counts?filter=eyJ1bmtub3duIjoxfQ",
-    ] {
+    for path in paths {
         let uri = path.parse().unwrap();
         assert_eq!(
             admission::read(&Method::GET, &uri, &headers, &config).err(),
@@ -113,6 +107,39 @@ fn rejects_malformed_media_filter_json_with_400() {
             "{path}"
         );
     }
+}
+
+#[test]
+fn rejects_malformed_media_filter_json_with_400() {
+    assert_bad_requests(&[
+        "/v1/projects/p1_61/media/rounds/r/items?filter=eyJ9",
+        "/v1/projects/p1_61/media/rounds/r/counts?filter=eyJ9",
+        "/v1/projects/p1_61/media/rounds/r/items?filter=eyJ1bmtub3duIjoxfQ",
+        "/v1/projects/p1_61/media/rounds/r/counts?filter=eyJ1bmtub3duIjoxfQ",
+    ]);
+}
+
+#[test]
+fn rejects_repeated_media_query_parameters_with_400() {
+    assert_bad_requests(&[
+        "/v1/projects/p1_61/media/types?limit=5&limit=6",
+        "/v1/projects/p1_61/media/types?cursor=a&cursor=b",
+        "/v1/projects/p1_61/media/rounds?state=live&state=earlier",
+        "/v1/projects/p1_61/media/rounds?state=live&state=draft",
+        "/v1/projects/p1_61/media/rounds?type_id=a&type_id=b",
+        "/v1/projects/p1_61/media/rounds?limit=5&limit=6",
+        "/v1/projects/p1_61/media/rounds?cursor=a&cursor=b",
+        "/v1/projects/p1_61/media/rounds/r?directions=a&directions=b",
+        "/v1/projects/p1_61/media/rounds/r?tickets=a&tickets=b",
+        "/v1/projects/p1_61/media/rounds/r/items?limit=5&limit=6",
+        "/v1/projects/p1_61/media/rounds/r/items?cursor=a&cursor=b",
+        "/v1/projects/p1_61/media/rounds/r/items?filter=e30&filter=e30",
+        "/v1/projects/p1_61/media/rounds/r/counts?item_id=a&item_id=b",
+        "/v1/projects/p1_61/media/rounds/r/counts?filter=e30&filter=e30",
+        "/v1/projects/p1_61/media/rounds/r/items/i/examples?match=W10&match=W10",
+        "/v1/projects/p1_61/media/rounds/r/items/i/examples?limit=4&limit=5",
+        "/v1/projects/p1_61/media/rounds/r/items/i/examples?cursor=a&cursor=b",
+    ]);
 }
 
 #[test]
