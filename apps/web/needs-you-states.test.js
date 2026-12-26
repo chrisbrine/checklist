@@ -55,6 +55,9 @@ export const rarer = {
   empty: {given: () => ({}), steps: async () => {}},
   question: {given: states.form.given, steps: async bench => { await states.form.steps(bench); await bench.press("action:question"); await bench.write("note", "Which of the two is cheaper in the second year?"); }},
   missing: {given: states.form.given, steps: async bench => { await states.form.steps(bench); await bench.press("action:note"); await bench.press("action:answer"); }},
+  recorded: {given: states.choice.given, steps: async bench => { await bench.press("status:all"); await states.choice.steps(bench); await bench.press("action:answer"); await bench.tab.until("the receipt", () => window.page.pane.detail?.summary.status === "answered" && document.querySelector(".ask-receipt")); }},
+  asked: {given: states.form.given, steps: async bench => { await rarer.question.steps(bench); await bench.press("action:clarification"); await bench.tab.until("the receipt", () => document.querySelector(".ask-receipt")); }},
+  submitted: {given: states.review.given, steps: async bench => { await bench.press('request:["alpha","req-review"]'); await bench.press("file:submitted"); await bench.tab.until("the files", () => document.querySelectorAll(".ask-files li").length === 3); }},
   canceled: {given: () => clone({requests: [canceled, ...others]}), how: {start: {project: "alpha", id: "req-off"}}, steps: async () => {}},
   search: {given: states.choice.given, steps: async bench => { await bench.write("search", "lantern"); await bench.tab.until("no match", () => /No request matches/.test(document.querySelector(".ask-list").innerText)); }},
 };

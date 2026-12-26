@@ -68,12 +68,14 @@ export function actionOf({method, args}) {
 export const missingLabels = (detail, missing) => [...new Set(missing.map(({field_id: id}) => detail.fields.find(field => field.id === id)?.label).filter(Boolean))];
 export const quoted = labels => labels.map(label => `“${label}”`).join(", ");
 
-const doneWords = {answer: "Answered", snooze: "Snoozed", unsnooze: "Open again", cancel: "Canceled", cannot_do: "Sent: cannot do", clarification: "Question sent"};
+const doneWords = {answer: "Answered", partial: "Part sent", snooze: "Snoozed", unsnooze: "Open again", cancel: "Canceled", cannot_do: "Sent: cannot do", clarification: "Question sent"};
+/** Beside the request itself, where its state and its title stand too. */
+const doneHere = {answer: "Answer recorded", snooze: "Snooze recorded", cancel: "Cancellation recorded"};
 
-/** What was recorded, in one line. It names the request, because the page can already show the next one. */
-export function receiptText(action, title, missing) {
-  if (action === "partial") return missing.length ? `Part sent. Still to answer: ${quoted(missing)}` : "Part sent";
-  return `${doneWords[action]} · ${title}`;
+/** What was recorded, in one line. It names the request, unless that one is still open on the page (`isHere`). */
+export function receiptText({action, title, missing}, isHere) {
+  const done = isHere ? doneHere[action] ?? doneWords[action] : `${doneWords[action]} · ${title || "a request that you can no longer see"}`;
+  return missing.length ? `${done}. Still to answer: ${quoted(missing)}` : done;
 }
 
 /** Whether a recorded command takes the request out of the list that the page shows. */
@@ -99,9 +101,9 @@ const deliveries = {saved_for_pickup: "Saved for pickup", queued: "Queued", ackn
 /** Only a recorded acknowledgment counts as one, so no two of these words stand for each other. */
 export const deliveryWord = state => deliveries[state] ?? "Delivery unavailable";
 
-/** Under which heading a request stands when the list has more than one kind. */
-export const groups = [["question", "Questions"], ["review", "Reviews"], ["notice", "Notices"]];
 export const purposeOf = row => row.purpose ?? (row.task_id ? "question" : "notice");
+/** What a row says about its kind. A question is the usual one. */
+export const kindWords = {review: "Review", notice: "Notice"};
 
 const withheldWords = {files: "the files of this ticket", ticket: "the ticket", requester: "who asked", recipients: "who received the answer"};
 /** What the access of this reader does not include. `names` is empty when the reply is complete, and missing when an older server answered. */

@@ -76,11 +76,12 @@ export function exactFile(pane) {
       canLook ? null : downloadLink(item)) : null);
 }
 
-/** The name of the file above is not repeated: of its earlier versions the date tells them apart. */
+/** Neither the name nor the size of the file above is repeated. Of its earlier versions the date tells them apart. */
 function rowWords(pane, list, file) {
   const now = pane.detail.files?.[0], date = dateText(file.recorded_at), isNow = list === "submitted" && now?.attachment_id === file.attachment_id && now.version === file.version;
   const name = isNow ? "The file above" : list !== "submitted" && now?.name === file.name && date ? date : nameOf(file);
-  return {name, facts: [file.kept ? sizeText(file.size) : "This earlier file was not kept.", name === date ? null : date].filter(Boolean).join(" · ")};
+  const size = file.kept ? sizeText(file.size) : "This earlier file was not kept.";
+  return {name, facts: [isNow ? null : size, name === date ? null : date].filter(Boolean).join(" · ")};
 }
 
 /** One line of a list. A file that was not kept says so, and has nothing to press. */

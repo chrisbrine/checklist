@@ -173,14 +173,22 @@ test("the app moves, finds, shows a field and brings the page back to its place"
   assert.deepEqual([await tab.run(() => document.querySelector("#detail-heading").textContent), await tab.run(() => document.querySelector("[data-key='search']").value)], ["Set up the test server", ""]);
 });
 
-for (const [name, room] of Object.entries(rooms)) {
-  test(`inside the app, ${name}: the long form is whole, readable and said once`, {skip}, async () => {
-    await open(states.form.given(), room);
+const presses = {
+  "the list alone": [states.choice, async () => {}], "the tickets": [states.tickets, states.tickets.steps], "a short form": [states.choice, () => bench.press('request:["alpha","req-day"]')], "a review": [states.review, states.review.steps],
+  "the long form": [states.form, async () => {
     await bench.press(server);
     await ready(tab);
     desk.verdict = {state: "unsaved", reason: "disk"};
     await bench.write(backup, "Night");
     await tab.until("Not saved", () => /The disk refused it/.test(document.querySelector("#detail").innerText));
-    assert.deepEqual((await look(tab, room.isPhone)).faults, []);
+  }],
+};
+for (const [name, room] of Object.entries(rooms)) {
+  test(`inside the window of the app, ${name}: every part has its place, is whole, readable and said once`, {skip}, async () => {
+    for (const [state, [{given}, steps]] of Object.entries(presses)) {
+      await open(given(), room);
+      await steps(bench);
+      assert.deepEqual([state, await tab.run(() => document.documentElement.dataset.chrome), (await look(tab, room)).faults], [state, "host", []]);
+    }
   });
 }

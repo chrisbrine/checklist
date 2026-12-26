@@ -5,7 +5,9 @@
 .shell[data-surface="inbox"] :is(.pager, .read-only, .heading-icon) { display: none; }
 .shell[data-surface="inbox"] #refresh { margin-left: auto; }
 .shell[data-surface="inbox"] .ask-list { grid-area: auto; padding: 0; }
-.ask-segments { justify-self: start; }
+/* With large text on a phone the two views stand below each other. */
+.ask-segments { flex-wrap: wrap; justify-self: start; max-width: 100%; }
+.ask-segments button { flex: 1 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .ask-segments b { font-weight: 400; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .ask-segments [aria-pressed="true"] b { color: var(--ink-2); }
 .ask-filters { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); min-width: 0; }
@@ -28,8 +30,6 @@
 .ask-meta { font-size: .8667rem; line-height: 1.45; }
 .ask-meta .when, .ask-first .when { color: inherit; font-size: inherit; }
 .ask-row[aria-current] .ask-meta, .ask-draft { color: var(--ink-2); }
-.ask-list section + section { margin-top: var(--s5); }
-.ask-list h2 { padding: .3rem .75rem; font-size: .7667rem; font-weight: 560; letter-spacing: 0; color: var(--ink-3); }
 .ask-more { display: block; width: 100%; padding: .6rem .75rem; text-align: left; }
 .ask-empty { display: grid; justify-items: start; gap: var(--s3); padding: var(--s6) .75rem; }
 .ask-empty .note { margin: 0; }
@@ -136,7 +136,9 @@
 
 .narrow-only, .ask-trouble.narrow-only { display: none; }
 @container page (min-width: 48rem) {
-  .shell[data-surface="inbox"] { height: 100dvh; grid-template: "rail bar bar" auto "rail head head" auto "rail list request" minmax(0, 1fr) / 3.4rem 18rem minmax(0, 1fr); }
+  .shell[data-surface="inbox"] { --ask-list: 18rem; height: 100dvh; grid-template: "rail bar bar" auto "rail head head" auto "rail list request" minmax(0, 1fr) / 3.4rem var(--ask-list) minmax(0, 1fr); }
+  /* In the window of the Mac app there is neither a rail nor a bar. media.css says so for every page, with one area for all. */
+  :root[data-chrome="host"] .shell[data-surface="inbox"] { grid-template: "head head" auto "list request" minmax(0, 1fr) / var(--ask-list) minmax(0, 1fr); }
   .shell[data-surface="inbox"][data-view] .list-pane { grid-area: head / list / list / request; display: grid; grid-template: subgrid / subgrid; padding: 0; overflow: visible; }
   .shell[data-surface="inbox"] .list-pane > .pane-head { grid-area: 1 / 1 / 2 / 3; padding: var(--s5) var(--s5) var(--s4); border-bottom: 1px solid var(--line); }
   .shell[data-surface="inbox"] #list { grid-area: 2 / 1; min-height: 0; border-right: 1px solid var(--line); }
@@ -150,7 +152,7 @@
   .shell[data-surface="inbox"] .pane-head:has(#detail-heading[data-is-quiet]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @container page (min-width: 73.3rem) {
-  .shell[data-surface="inbox"] { grid-template-columns: 13rem 22rem minmax(0, 1fr); }
+  .shell[data-surface="inbox"] { --ask-list: 22rem; grid-template-columns: 13rem var(--ask-list) minmax(0, 1fr); }
   .shell[data-surface="inbox"] .list-pane > .pane-head { padding-inline: var(--s6); }
   .shell[data-surface="inbox"] .ask-list { padding: var(--s4) var(--s4) var(--s6); }
   .shell[data-surface="inbox"][data-view] .detail-pane { padding: var(--s6) var(--s7); }

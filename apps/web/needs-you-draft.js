@@ -1,7 +1,8 @@
 /* What the owner filled in so far. In a browser the page itself keeps it, in memory only. In a desktop app each change is handed over in the event that made
  * it, without a timer and without a queue, and the page shows what the app says about it. Both kinds are used in the same way. */
+import {plain} from "./needs-you-text.js";
 
-const plain = () => Object.create(null);
+const blank = () => Object.create(null);
 
 /** What a change of one question leaves of its answer. An own answer to a single choice takes the place of the options, and the other way round. */
 function changed(field, before, change) {
@@ -18,8 +19,8 @@ export class PageDraft {
 
   get #parts() {
     const {draft} = this.form;
-    draft.text ??= plain();
-    draft.selections ??= plain();
+    draft.text ??= blank();
+    draft.selections ??= blank();
     draft.explanation ??= "";
     return draft;
   }
@@ -50,13 +51,13 @@ export class PageDraft {
   /** Texts of unchanged questions stay. Every choice has to be made again, and what was chosen before stands beside its question. */
   #carry(before, now) {
     const isSame = field => before.some(old => JSON.stringify(old) === JSON.stringify(field)), lost = new Map();
-    const text = plain();
+    const text = blank();
     for (const field of now) {
       const old = before.find(one => one.id === field.id), labels = this.chosen(field.id).map(id => old?.options.find(option => option.id === id)?.label).filter(Boolean);
       if (field.kind === "text" && isSame(field)) text[field.id] = this.text(field.id);
       else if (labels.length || this.text(field.id).trim()) lost.set(field.id, [...labels, this.text(field.id)].filter(Boolean).join(", "));
     }
-    Object.assign(this.#parts, {text, selections: plain()});
+    Object.assign(this.#parts, {text, selections: blank()});
     return lost;
   }
 
@@ -152,8 +153,15 @@ export class HostDraft {
     if (presentation !== this.presentation) return;
     const known = new Set(this.fields.map(field => field.id)), before = new Map([...known].map(id => [id, this.#look(id)]));
     for (const [id, told] of Object.entries(fields)) this.#merge(id, this.#entry(id), told);
-    for (const [id, list] of Object.entries(files)) this.#files.set(id, {seen: numberOf(list.seen), items: Array.isArray(list.items) ? list.items : []});
+    for (const [id, list] of Object.entries(files)) this.#list(id, list);
     for (const id of known) if (this.#look(id) !== before.get(id)) this.onNews(id);
+  }
+
+  /** The app counts the versions of a list of files within one presentation. An older list that arrives late changes nothing. */
+  #list(id, {seen: told, items}) {
+    const known = this.#files.get(id), seen = numberOf(told);
+    if (known?.presentation === this.presentation && seen < known.seen) return;
+    this.#files.set(id, {seen, presentation: this.presentation, items: (Array.isArray(items) ? items : []).map(file => ({...file, name: plain(file.name)}))});
   }
 
   /** What the page shows of a field. The app tells its draft after each save, and mostly nothing of it is new. */

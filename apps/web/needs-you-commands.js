@@ -4,7 +4,7 @@ import {button, el} from "./dom.js";
 import {glyph} from "./glyphs.js";
 import {textField} from "./needs-you-fields.js";
 import {totalOf} from "./needs-you-files.js";
-import {actionOf, browserActions, commandFor, isFileField, isOpen, missingLabels, quoted, receiptText, rulesOf, valueTexts} from "./needs-you-model.js";
+import {actionOf, browserActions, commandFor, isFileField, isOpen, missingLabels, quoted, rulesOf, valueTexts} from "./needs-you-model.js";
 import {Popover, menuRow} from "./popover.js";
 import {formStatus, unresolvedNotice} from "./write-view.js";
 
@@ -17,6 +17,10 @@ const tooLong = "One text is too long. At most 16,000 characters fit into an ans
 const hasLostFile = detail => !detail.target && detail.summary.purpose !== "review" && !totalOf(detail, "submitted");
 const nameOf = summary => summary.requester ?? "the agent";
 
+const keysOf = ({project_id: project, id}) => ({answer: `request:${project}:${id}:answer`, manage: `request:${project}:${id}:manage`});
+/** Whether a command about this request is still on its way, or was sent and not confirmed. */
+export const isUncertain = (writes, row) => Object.values(keysOf(row)).map(key => writes.forms.get(key)).some(form => form?.busy || form?.retry);
+
 export class PageCommands {
   /** The owner pressed Send while something was missing. From then on the page says what. */
   isAsking = false;
@@ -27,10 +31,7 @@ export class PageCommands {
   }
 
   get writes() { return this.pane.app.writes; }
-  get keys() {
-    const {project_id: project, id} = this.pane.row;
-    return {answer: `request:${project}:${id}:answer`, manage: `request:${project}:${id}:manage`};
-  }
+  get keys() { return keysOf(this.pane.row); }
   #stateOf(part) { return this.writes.forms.get(this.keys[part]); }
   get isBusy() { return !this.pane.host.hasStrip && ["answer", "manage"].some(part => this.#stateOf(part)?.busy); }
 
@@ -64,12 +65,12 @@ export class PageCommands {
   }
 
   async #run(key, action, left, send) {
-    const {pane} = this, {row, page, app} = pane, {title} = pane.summary;
-    const receipt = await send(() => { if (pane.row === row) pane.draw(); }), form = this.writes.forms.get(key);
+    const {pane} = this, {row, page, app, key: request} = pane, {title} = pane.summary;
+    const receipt = await send(() => { if (pane.key === request) pane.draw(); }), form = this.writes.forms.get(key);
     if (!form) return; // The access ended, and with it this page.
     if (receipt) {
       this.isAsking = false;
-      return page.recorded(row, action, receipt.result, receiptText(action, title, left));
+      return page.recorded({row, action, title, missing: left}, receipt.result);
     }
     app.notify(form.message);
     if (!form.retry) await page.load("passive").catch(() => {}); // A definite refusal often means that the request changed.

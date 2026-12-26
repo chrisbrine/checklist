@@ -3,7 +3,8 @@ import {releaseMedia} from "./dom.js";
 import {ui} from "./layout.js";
 import {interrupted} from "./loader.js";
 import {ReadRefused} from "./read.js";
-import {PageCommands} from "./needs-you-commands.js";
+import {dropRequest, nameless} from "./needs-you-access.js";
+import {PageCommands, isUncertain} from "./needs-you-commands.js";
 import {HostDraft, PageDraft} from "./needs-you-draft.js";
 import {fileItem} from "./needs-you-files.js";
 import {isOpen, isProtected, rulesOf} from "./needs-you-model.js";
@@ -14,7 +15,9 @@ import {isGone} from "./workspace-agents-reads.js";
 const formOf = ({form_identity: identity, summary}) => identity ?? summary.form_revision;
 
 export class RequestPane {
-  #blank = {row: null, detail: null, newer: null, draft: null, error: null, isGone: false, isLost: false, mode: null, hasNote: false};
+  #blank = {row: null, detail: null, newer: null, draft: null, error: null, ended: null, isLost: false, mode: null, hasNote: false};
+  /** The app was asked to show this request on its strip. */
+  #isShown = false;
 
   constructor(page) {
     Object.assign(this, this.#blank, {page, app: page.app, host: page.host, reader: new RequestRead(page.app), viewer: new FileViewer()});
@@ -36,6 +39,8 @@ export class RequestPane {
   get hasForm() { return isOpen(this.detail.summary) && (this.host.hasStrip ? this.#form === "long" : this.commands.can("answer")); }
   get #form() { return rulesOf(this.app.core, this.detail).form; }
   get isProtected() { return isProtected(this.detail); }
+  /** `ended` says why nothing of the request is here: it is "missing", the reader is "denied", or the project is "lost" to them. */
+  get isGone() { return this.ended === "missing" || this.ended === "lost"; }
 
   /** Opens a request, and leaves the one before. */
   open(row) {
@@ -44,9 +49,10 @@ export class RequestPane {
     return this.load();
   }
 
-  /** Nothing of a request stays on the screen or in memory. A draft of a browser stays with the forms of the app until the access ends. */
+  /** Nothing of a request stays on the screen, on the strip of the app or in memory. A draft of a browser stays with the forms of the app until the access ends. */
   clear() {
-    if (this.row && this.host.can("deselect")) this.host.ask("deselect").catch(() => {});
+    if (this.#isShown && this.host.can("deselect")) this.host.ask("deselect").catch(() => {});
+    this.#isShown = false;
     this.reader.abort();
     this.viewer.clear();
     this.#reset();
@@ -64,12 +70,13 @@ export class RequestPane {
   async load() {
     const {row} = this;
     if (!row) return;
+    if (!this.page.maySee(row.project_id)) return this.#end("lost");
     try {
       const item = await this.reader.read(this.request);
       if (this.row === row) this.#take(item);
     } catch (error) {
       if (interrupted(error) || this.row !== row) throw error;
-      if (this.#ended(error)) return;
+      if (isGone(error)) return error instanceof ReadRefused ? this.#end("missing") : this.#end("denied", error);
       this.error = error;
       throw error;
     }
@@ -77,19 +84,35 @@ export class RequestPane {
     if (failed) throw failed.reason;
   }
 
-  /** The request is not there any more, or the reader may not see it. No retry can mend that, and nothing that was read stays. */
-  #ended(error) {
-    if (!isGone(error)) return false;
-    const isMissing = error instanceof ReadRefused;
-    this.#reset();
-    this.viewer.clear();
-    Object.assign(this, {detail: null, newer: null, mode: null, isGone: isMissing, error: isMissing ? null : error});
+  /**
+   * No retry can bring the request back. What was read of it goes at once, whatever else is still being read. Only of a missing request the title stays, and in a browser what
+   * the owner wrote for it.
+   */
+  #end(ended, error = null) {
+    if (this.ended === ended) return void (this.error = error);
+    const {row, draft, host} = this, isMissing = ended === "missing", hadFocus = this.viewer.isOpen || ui.detailBody.contains(document.activeElement);
+    this.clear();
+    Object.assign(this, {row: isMissing ? row : nameless(row), draft: isMissing && !host.hasStrip ? draft : null, ended, error});
+    if (!isMissing) dropRequest(this.page, row);
+    this.page.draw();
+    if (hadFocus) ui.detailHeading.focus({preventScroll: true});
+  }
+
+  /** The reader lost the project. False when nothing of the request has to stay. Only the choice of a command without a certain outcome has to, without a word of the request. */
+  withdraw() {
+    if (this.host.hasStrip || !isUncertain(this.app.writes, this.row)) return false;
+    this.#end("lost");
     return true;
   }
 
+  /** The reader may not see these files any more, and the open one can be one of them. */
+  #hideFiles = () => {
+    this.viewer.clear();
+    this.draw();
+  };
+
   #take(item) {
-    this.error = null;
-    this.isGone = false;
+    Object.assign(this, {error: null, ended: null});
     const isChanged = this.detail && formOf(this.detail) !== formOf(item), before = this.detail;
     this.newer = isChanged && isOpen(item.summary) && (this.host.hasStrip || !this.draft.isEmpty || this.mode) ? item : null;
     if (this.newer) return;
@@ -122,6 +145,7 @@ export class RequestPane {
   async present() {
     const {row, draft, detail: {summary}} = this;
     this.isLost = false;
+    this.#isShown = true;
     try {
       const reply = await this.host.ask("request_selection", {...this.#ids(), revision: summary.revision, form_revision: summary.form_revision});
       if (this.row !== row || this.draft !== draft || this.detail.summary.revision !== summary.revision) return;
@@ -211,8 +235,8 @@ export class RequestPane {
 
   #newList(name) {
     const [kind, id] = [name.slice(0, name.indexOf(":")), name.slice(name.indexOf(":") + 1)];
-    if (kind === "file") return fileList(this.app, this.request, id);
-    return kind === "receivers" ? receiverList(this.app, this.request, id) : answerList(this.app, this.request);
+    if (kind === "file") return fileList(this.app, this.request, id, this.#hideFiles);
+    return kind === "receivers" ? receiverList(this.app, this.request, id, () => this.draw()) : answerList(this.app, this.request, () => this.draw());
   }
 
   /** Reads one of the long lists, for the first time or again. `more` asks for its next page. */

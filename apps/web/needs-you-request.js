@@ -8,6 +8,7 @@ import {answerNote} from "./needs-you-commands.js";
 import {exactFile, fileParts, trouble, withheld} from "./needs-you-files.js";
 import {commandPart, formPart, questionsPart} from "./needs-you-form.js";
 import {isOpen} from "./needs-you-model.js";
+import {plain} from "./needs-you-text.js";
 import {timeMark} from "./workspace-agents-pieces.js";
 import {isDenied} from "./workspace-agents-reads.js";
 
@@ -17,7 +18,7 @@ export const blocks = () => el("span", {className: "state change"}, glyph("chang
 function firstLine(pane) {
   const {detail, row, page} = pane, {requester, task_id: ticket, blocking, created_at: created} = detail.summary, title = detail.task_title ?? detail.summary.task_key;
   const link = ticket && title ? button(title, () => page.openTicket(pane.row.project_id, pane.detail.summary.task_id), {className: "link", data: {key: "request:ticket"}, attrs: {"aria-label": `Open ticket ${title}`}}) : null;
-  const parts = [requester || link ? el("span", {}, requester ? `${requester}${link ? ", in " : ""}` : "In ", link) : null, pane.host.hasStrip ? null : el("span", {text: pane.app.projectName(row.project_id)}),
+  const parts = [requester || link ? el("span", {}, requester ? `${requester}${link ? ", in " : ""}` : "In ", link) : null, pane.host.hasStrip ? null : el("span", {text: plain(pane.app.projectName(row.project_id))}),
     el("span", {className: "narrow-only"}, timeMark(created)), blocking && isOpen(detail.summary) ? el("span", {className: "narrow-only"}, blocks()) : null];
   return el("div", {className: "ask-first", data: {item: "first"}}, ...parts.filter(Boolean));
 }
@@ -80,7 +81,7 @@ function withoutRequest(pane) {
 
 /** Everything of the open request, in reading order. */
 export function requestNodes(pane) {
-  const {detail, page} = pane, receipt = page.receipt && el("p", {className: "ask-receipt", data: {item: "receipt"}}, glyph("accept"), el("span", {text: page.receipt}));
+  const {detail, page} = pane, receipt = page.receipt.node();
   if (!detail) return [receipt, ...withoutRequest(pane)];
   return [receipt, pane.error ? trouble("Not up to date", "request:retry", () => void page.retry(), Boolean(page.list.error)) : null, firstLine(pane), stateLine(pane), withheld(pane, ["ticket", "requester"]),
     detail.description ? paragraphs(detail.description, "ask-text-body") : null, detail.command ? commandPart(pane, detail.command, "check") : null, exactFile(pane),

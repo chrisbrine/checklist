@@ -1,13 +1,13 @@
 /* The left side of the Needs You page: the two views, the search with its filters, the requests, and the tickets of the owner. */
 import {button, el, note} from "./dom.js";
-import {glyph} from "./glyphs.js";
 import {failureText} from "./loader.js";
 import {scopedKey} from "./routes.js";
-import {groups, purposeOf} from "./needs-you-model.js";
+import {kindWords, purposeOf} from "./needs-you-model.js";
 import {requestKey} from "./needs-you-reads.js";
 import {textField} from "./needs-you-fields.js";
 import {trouble} from "./needs-you-files.js";
 import {blocks} from "./needs-you-request.js";
+import {plain} from "./needs-you-text.js";
 import {projectPick, timeMark, words} from "./workspace-agents-pieces.js";
 
 const filters = [["open", "Open"], ["snoozed", "Snoozed"], ["answered", "Answered"], ["all", "All"]];
@@ -33,28 +33,25 @@ function filterPill(page, [status, label]) {
 }
 
 export function toolbarNodes(page) {
-  const {projects} = page.app.state;
+  const projects = page.app.state.projects.map(project => ({...project, name: plain(project.name)}));
   if (page.segment === "tickets") return [segments(page)];
   return [segments(page), el("div", {className: "ask-filters", attrs: {role: "search"}, data: {item: "filters"}}, searchField(page),
     el("div", {className: "ask-pills", attrs: {role: "group", "aria-label": "State"}}, ...filters.map(filter => filterPill(page, filter))),
     projects.length > 1 ? projectPick(projects, page.filter.project, project => page.setFilter({project: project ?? ""})) : null)];
 }
 
-/** One request. Its name is heard in this order too: the title, then that it blocks work, then where it is. */
-function requestRow(row, page) {
-  const key = requestKey(row), isDraft = page.drafted.has(key), place = [page.filter.project ? null : page.app.projectName(row.project_id), row.task_key].filter(Boolean).join(" · ");
+/** One request. Its name is heard in this order too: the title, then that it blocks work, then where it is. `kind` says that it is no question. */
+function requestRow(row, page, kind) {
+  const key = requestKey(row), isDraft = page.drafted.has(key), place = [kind, page.filter.project ? null : plain(page.app.projectName(row.project_id)), row.task_key].filter(Boolean).join(" · ");
   return el("li", {data: {item: key}}, el("button", {className: "ask-row", attrs: {type: "button", "aria-current": page.pane.key === key ? "true" : null}, data: {key}, on: {click: () => page.open(key)}},
     el("span", {className: "ask-title", text: row.title}), row.blocking && row.status === "open" ? blocks() : null,
     el("span", {className: "ask-meta"}, place ? el("span", {text: place}) : null, timeMark(row.created_at), isDraft ? el("span", {className: "ask-draft", text: "Draft"}) : null)));
 }
 
-const rowList = (rows, page) => el("ul", {className: "ask-rows"}, ...rows.map(row => requestRow(row, page)));
-
-/** Headings appear only when there is more than one kind of request. */
+/** The requests in the one order that every way through them has: the newest first, as the server gives them. The kind of a row is named only when there is more than one. */
 function requestRows(rows, page) {
-  const parts = groups.map(([purpose, name]) => ({purpose, name, rows: rows.filter(row => purposeOf(row) === purpose)})).filter(part => part.rows.length);
-  if (parts.length < 2) return [rowList(rows, page)];
-  return parts.map(part => el("section", {data: {item: `group:${part.purpose}`}}, el("h2", {text: part.name}), rowList(part.rows, page)));
+  const isMixed = new Set(rows.map(purposeOf)).size > 1;
+  return el("ul", {className: "ask-rows"}, ...rows.map(row => requestRow(row, page, isMixed ? kindWords[purposeOf(row)] : null)));
 }
 
 function emptyRequests(page) {
@@ -70,7 +67,7 @@ const moreButton = (page, list, label) => (list.next ? button(list.isLoading ? "
 function requestNodes(page) {
   const {list, host, filter} = page, sheet = name => () => host.ask("native_sheet", {sheet: name}).catch(() => {});
   const native = (name, label) => button(label, sheet(name), {className: "link ask-more", data: {key: `sheet:${name}`}});
-  return [host.can("approval") && filter.status === "open" ? native("approval", "Approve a device or its access…") : null, ...(list.rows.length ? requestRows(list.rows, page) : list.error ? [] : [emptyRequests(page)]),
+  return [host.can("approval") && filter.status === "open" ? native("approval", "Approve a device or its access…") : null, list.rows.length ? requestRows(list.rows, page) : list.error ? null : emptyRequests(page),
     moreButton(page, list, "Show more requests"), host.can("media_receipts") && filter.status === "answered" ? native("media_receipts", "Media decisions saved on this computer…") : null];
 }
 
@@ -88,6 +85,5 @@ export function listNodes(page) {
   const list = page.segment === "tickets" ? page.tickets : page.list, isEmpty = !list.rows.length;
   const problem = list.error ? trouble(isEmpty ? failureText(list.error, true) : "Not up to date", "list:retry", () => void page.retry()) : null;
   if (isEmpty && !list.isRead && !list.error) return [note("Loading…", "quiet ask-wait")];
-  const receipt = page.receipt && !page.pane.row ? el("p", {className: "ask-receipt", data: {item: "receipt"}}, glyph("accept"), el("span", {text: page.receipt})) : null;
-  return [receipt, problem, ...(page.segment === "tickets" ? ticketNodes(page) : requestNodes(page))];
+  return [page.pane.row ? null : page.receipt.node(), problem, ...(page.segment === "tickets" ? ticketNodes(page) : requestNodes(page))];
 }

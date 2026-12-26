@@ -247,6 +247,14 @@ export class Bench extends FrameBench {
     if (key.startsWith("request:[") && !this.state.held) await this.#requestIsRead();
   }
 
+  /** Waits until so many reads are held, and not for ever. */
+  async holds(count) {
+    for (let tries = 0; this.state.held.length < count; tries += 1) {
+      if (tries > 1_000) throw new Error(`Only ${this.state.held.length} of ${count} reads came`);
+      await new Promise(done => setTimeout(done, 5));
+    }
+  }
+
   /** The page opens a single request by itself, and that is one more read. */
   #requestIsRead() { return this.tab.until("the open request", ({pane} = window.page) => !pane.row || Boolean(pane.detail || pane.error || pane.isGone)); }
 

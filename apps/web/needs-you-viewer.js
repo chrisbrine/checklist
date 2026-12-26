@@ -36,6 +36,8 @@ export class FileViewer {
     if (trigger?.isConnected) trigger.focus();
   }
 
+  get isOpen() { return this.#dialog !== null; }
+
   /** Nothing of a file stays in the document. */
   clear() {
     releaseMedia(this.#dialog);

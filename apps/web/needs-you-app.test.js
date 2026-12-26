@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {states} from "./needs-you-states.test.js";
 
-const everything = ["request_selection", "deselect", "draft_edit", "choose_file", "remove_file", "check_file", "look", "compare", "open_ticket", "native_sheet", "place", "media_receipts"];
+const everything = ["chrome", "request_selection", "deselect", "draft_edit", "choose_file", "remove_file", "check_file", "look", "compare", "open_ticket", "native_sheet", "place", "media_receipts"];
 
 /** The part of a desktop app that the page talks to: it names presentations, writes down everything that it is asked, and holds the draft by the rules of
  * `RequestDesk` in the Mac app: an edit that did not see the text of another window stands beside it as the second one. */

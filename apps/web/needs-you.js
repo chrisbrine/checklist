@@ -3,6 +3,7 @@
 import {el, releaseMedia} from "./dom.js";
 import {showDetail, showList, ui} from "./layout.js";
 import {interrupted} from "./loader.js";
+import {dropLost, projectsOf} from "./needs-you-access.js";
 import {PageHost} from "./needs-you-host.js";
 import {settleFields} from "./needs-you-fields.js";
 import {questionParts} from "./needs-you-form.js";
@@ -12,6 +13,7 @@ import {leaves} from "./needs-you-model.js";
 import {RequestPane} from "./needs-you-pane.js";
 import {PlaceTeller} from "./needs-you-place.js";
 import {requestKey, requestList, ticketList} from "./needs-you-reads.js";
+import {Receipt} from "./needs-you-receipt.js";
 import {requestNodes} from "./needs-you-request.js";
 import {PageSteps} from "./needs-you-steps.js";
 import {clampText} from "./routes.js";
@@ -19,23 +21,23 @@ import {typingPause} from "./workspace-activity.js";
 import {everyMinute} from "./workspace-agents-pieces.js";
 import {redraw} from "./workspace-agents-place.js";
 
-const receiptTime = 8_000;
+const everything = {status: "open", project: "", text: ""};
 
 export class NeedsYouPage {
   segment = "requests";
-  filter = {status: "open", project: "", text: ""};
+  filter = everything;
   /** What stands in the search field, also before it is searched. */
   typed = "";
   counts = {open: null, snoozed: null, tickets: null};
-  /** What was recorded last, for some seconds. */
-  receipt = null;
   /** The requests with saved text. Only a desktop app knows them. */
   drafted = new Set();
-  #timers = {search: null, receipt: null};
+  #typing = null;
   #stopClock = null;
   #near = null;
   /** Where the list was before a request took its place. */
   #scrolled = 0;
+  /** The projects that everything on the page was read for. */
+  #projects = null;
 
   /**
    * `app` runs the reads and sends the commands: `run`, `reader`, `core`, `writes`, `state.projects`, `projectName`, `media`, `notify` and `onFailed` as in app.js.
@@ -49,12 +51,15 @@ export class NeedsYouPage {
     this.keys = new PageKeys(this);
     this.place = new PlaceTeller(this);
     this.steps = new PageSteps(this);
+    this.receipt = new Receipt(this);
     /** The rows have a pane of their own, so that they scroll beside the open request. */
     this.rows = el("div", {className: "pane ask-list"});
   }
 
-  #newList() { return requestList(this.app, () => this.filter, data => this.#count(data)); }
-  #newTickets() { return ticketList(this.app, count => { this.counts.tickets = count; }); }
+  /** A list that was refused is empty on the page too, before another read ends. */
+  #newList() { return requestList(this.app, () => this.filter, data => this.#count(data), () => this.draw()); }
+  #newTickets() { return ticketList(this.app, count => { this.counts.tickets = count; }, () => this.draw()); }
+  maySee(project) { return this.app.state.projects.some(({id}) => id === project); }
 
   /** The number of open requests, also while a search or another filter is on. */
   #count({open_count: open, snoozed_count: snoozed}) {
@@ -65,7 +70,7 @@ export class NeedsYouPage {
   async enter(request = null) {
     this.#forget();
     const before = this.place.read();
-    if (before) Object.assign(this, {segment: before.segment, filter: {...this.filter, ...before.filter}});
+    if (before && !request) Object.assign(this, {segment: before.segment, filter: {...everything, status: before.filter.status, project: this.maySee(before.filter.project) ? before.filter.project : ""}});
     ui.list.replaceChildren(this.rows);
     document.getElementById("detail").setAttribute("role", "region");
     this.keys.start();
@@ -90,12 +95,15 @@ export class NeedsYouPage {
   }
 
   #forget() {
-    for (const timer of Object.values(this.#timers)) clearTimeout(timer);
+    clearTimeout(this.#typing);
+    this.receipt.clear();
     this.list.abort();
     this.tickets.abort();
     this.pane.clear();
-    Object.assign(this, {receipt: null, typed: "", segment: "requests", filter: {status: "open", project: "", text: ""}, counts: {open: null, snoozed: null, tickets: null}, drafted: new Set()});
+    Object.assign(this, {typed: "", segment: "requests", filter: everything, counts: {open: null, snoozed: null, tickets: null}, drafted: new Set()});
     Object.assign(this, {list: this.#newList(), tickets: this.#newTickets()});
+    this.#projects = projectsOf(this);
+    this.steps.parked = null;
     this.rows.replaceChildren();
   }
 
@@ -122,8 +130,9 @@ export class NeedsYouPage {
    * A `passive` read, after a live change, throws that error instead: the page keeps what it has, and the live updates try again.
    */
   async load(mode) {
-    const reads = [this.list.read(), this.tickets.read(), this.pane.load()];
+    const lists = [this.list.read(), this.tickets.read()], reads = [...lists, this.pane.load()];
     this.draw();
+    for (const read of lists) void read.then(() => this.#drawList(), () => {}); // A slow request holds up neither the rows nor the ways through them.
     const errors = (await Promise.allSettled(reads)).filter(read => read.status === "rejected").map(read => read.reason), stopped = errors.find(interrupted);
     if (stopped) throw stopped;
     this.draw();
@@ -161,11 +170,9 @@ export class NeedsYouPage {
 
   /** The projects of the reader changed. What belongs to one that went away leaves the page and its memory at once, and the rest is read again. */
   applyGrants() {
-    const granted = new Set(this.app.state.projects.map(project => project.id));
-    this.list.keep(id => granted.has(id));
-    this.tickets.keep(id => granted.has(id));
-    if (this.filter.project && !granted.has(this.filter.project)) this.filter = {...this.filter, project: ""};
-    if (this.pane.row && !granted.has(this.pane.row.project_id)) this.close();
+    const projects = projectsOf(this);
+    if (projects !== this.#projects) dropLost(this);
+    this.#projects = projects;
     this.draw();
     return this.load("passive");
   }
@@ -195,12 +202,20 @@ export class NeedsYouPage {
     return this.list.error ?? true;
   }
 
+  /** For a visit that leads to one request, whatever the list shows. Gives the read of the list, or null when nothing was in the way. */
+  setAside() {
+    const {status, project, text} = this.filter, isNarrow = status !== everything.status || Boolean(project || text);
+    clearTimeout(this.#typing);
+    this.typed = "";
+    return isNarrow ? this.setFilter(everything) : null;
+  }
+
   search(text, isNow = false) {
     this.typed = clampText(text);
-    clearTimeout(this.#timers.search);
+    clearTimeout(this.#typing);
     const start = () => void this.setFilter({text: this.typed.trim()});
     if (isNow) return start();
-    this.#timers.search = setTimeout(start, typingPause);
+    this.#typing = setTimeout(start, typingPause);
     return this.draw();
   }
 
@@ -234,22 +249,16 @@ export class NeedsYouPage {
     this.rows.scrollTop = this.#scrolled;
   }
 
-  /** A command was recorded. When the request left the list, the page goes on to the next one. */
-  async recorded(row, action, result, text) {
-    const key = requestKey(row), isOpen = this.pane.key === key, hasLeft = leaves(this.filter.status, result), next = hasLeft ? this.steps.after(key) : null;
-    this.#say(text);
+  /** A command was recorded: {row, action, title, missing}. When the request left the list, the page goes on to the next one. */
+  async recorded(told, result) {
+    const key = requestKey(told.row), isOpen = this.pane.key === key, hasLeft = leaves(this.filter.status, result), next = hasLeft ? this.steps.after(key) : null;
+    this.receipt.say(this.maySee(told.row.project_id) ? told : {...told, title: "", missing: []});
     if (hasLeft) this.list.rows = this.list.rows.filter(one => requestKey(one) !== key);
-    this.app.notify(isOpen && next ? `${text}. Next: ${next.title}` : text);
     if (isOpen && hasLeft && next) void this.openRow(next, true);
     else if (isOpen && hasLeft) this.close();
     else if (isOpen) this.pane.setMode(null);
+    this.app.notify(isOpen && next ? `${this.receipt.text}. Next: ${next.title}` : this.receipt.text);
     await this.quiet(this.load("passive"));
-  }
-
-  #say(text) {
-    clearTimeout(this.#timers.receipt);
-    this.receipt = text;
-    this.#timers.receipt = setTimeout(() => { this.receipt = null; this.draw(); }, receiptTime);
   }
 
   openTicket(project, id) {
@@ -265,14 +274,18 @@ export class NeedsYouPage {
   }
 
   draw() {
+    this.#drawList();
+    this.drawRequest();
+    this.place.tell();
+  }
+
+  #drawList() {
     redraw(ui.toolbar, toolbarNodes(this), this.#how);
     settleFields(ui.toolbar);
     redraw(this.rows, listNodes(this), this.#how);
     this.#near?.disconnect();
     const more = this.rows.querySelector("[data-key='list:more']");
     if (more) this.#near?.observe(more);
-    this.drawRequest();
-    this.place.tell();
   }
 
   drawRequest() {

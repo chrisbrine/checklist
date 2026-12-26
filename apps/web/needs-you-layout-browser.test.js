@@ -5,23 +5,41 @@ import {after, before, test} from "node:test";
 import {Bench, skip} from "./needs-you-bench.test.js";
 import {rarer, states} from "./needs-you-states.test.js";
 
-export const rooms = {
-  "1,280 px": {width: 1280, height: 860}, "1,100 px": {width: 1100, height: 740}, "900 px": {width: 900, height: 650}, "375 px": {width: 375, height: 812, isPhone: true}, "320 px": {width: 320, height: 640, isPhone: true},
-  "1,280 px at 200 percent zoom": {width: 640, height: 430}, "text at 180 percent": {width: 1280, height: 860, scale: 1.8}, "900 px with text at 180 percent": {width: 900, height: 650, scale: 1.8},
-};
+const sizes = {"1,280 px": {width: 1280, height: 860}, "1,100 px": {width: 1100, height: 740}, "900 px": {width: 900, height: 650}, "375 px": {width: 375, height: 812, isPhone: true}, "320 px": {width: 320, height: 640, isPhone: true}};
+/** Every width with the usual text and with the largest one. */
+export const rooms = {...sizes, ...Object.fromEntries(Object.entries(sizes).map(([name, size]) => [`${name} with text at 180 percent`, {...size, scale: 1.8}])), "1,280 px at 200 percent zoom": {width: 640, height: 430}};
 
-/** Runs in the page: parts that are cut, stand outside, or are too small to hit. A row may shorten its title, because the request has it in full. */
-export function roomFaults(least) {
+/** Runs in the page: parts that are cut, stand outside, or are too small to hit. A row may shorten its title, because the request has it in full. `width` is what the window
+ * was asked to have: a phone makes `innerWidth` larger when a part does not fit. */
+export function roomFaults(least, width) {
   const isShown = node => node.checkVisibility() && !node.closest(".visually-hidden, svg") && !(node.closest(".pane-head")?.getBoundingClientRect().width <= 1);
   const isCut = node => node.clientWidth && node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).display !== "inline" && !node.matches("input, select, textarea, .ask-meta, .ask-first");
-  const isOutside = node => { const {left, right, width} = node.getBoundingClientRect(); return width && (left < -14 || right > innerWidth + 0.5); };
+  const isOutside = node => { const {left, right, width: own} = node.getBoundingClientRect(); return own && (left < -14 || right > width + 0.5); };
   const isSmall = node => {
-    const {width, height} = (node.matches("[type=radio], [type=checkbox]") ? node.closest("label") : node).getBoundingClientRect();
-    return node.matches("button, select, input, textarea, a") && (width < 24 || height < least);
+    const {width: own, height} = (node.matches("[type=radio], [type=checkbox]") ? node.closest("label") : node).getBoundingClientRect();
+    return node.matches("button, select, input, textarea, a") && (own < 24 || height < least);
   };
   const parts = [...document.querySelectorAll("#main *, #detail *")].filter(isShown), name = node => `${node.dataset.key ?? node.className} “${node.textContent.trim().slice(0, 30)}” of ${Math.round(node.getBoundingClientRect().width)} x ${Math.round(node.getBoundingClientRect().height)}`;
   const faults = [["cut", isCut], ["outside", isOutside], ["too small", isSmall]].flatMap(([what, test]) => parts.filter(test).map(node => `${what}: ${name(node)}`));
-  return {faults: document.scrollingElement.scrollWidth > innerWidth ? [...faults, "the window scrolls sideways"] : faults, count: parts.length};
+  const isWide = Math.max(document.scrollingElement.scrollWidth, innerWidth) > width;
+  return {faults: isWide ? [...faults, `the window is ${document.scrollingElement.scrollWidth} px wide`] : faults, count: parts.length};
+}
+
+/** Runs in the page: the head, the list and the request share the window. None of them lies over another one, they reach its edges, and each control is on top where it stands. */
+export function placeFaults() {
+  const boxOf = selector => { const node = document.querySelector(selector), {left, right, top, bottom, width} = node.getBoundingClientRect(); return node.checkVisibility() && width > 1 ? {selector, left, right, top, bottom} : null; };
+  const boxes = [".topbar", ".rail", ".list-pane > .pane-head", "#list", ".detail-pane"].map(boxOf).filter(Boolean), pairs = boxes.flatMap((one, at) => boxes.slice(at + 1).map(other => [one, other]));
+  const isOver = ([one, other]) => Math.min(one.right, other.right) - Math.max(one.left, other.left) > 1 && Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 1;
+  const faults = pairs.filter(isOver).map(([one, other]) => `${one.selector} lies over ${other.selector}`), edges = [Math.min(...boxes.map(box => box.left)), Math.min(...boxes.map(box => box.top)), document.documentElement.clientWidth - Math.max(...boxes.map(box => box.right))];
+  if (edges.some(gap => gap > 24)) faults.push(`empty at the edges: ${edges.map(Math.round)}`);
+  for (const node of document.querySelectorAll("#main :is(button, input, select), #detail :is(button, input, select, textarea)")) {
+    if (!node.checkVisibility()) continue;
+    const box = node.getBoundingClientRect(), room = (node.closest(".ask-list") ?? node.closest(".pane")).getBoundingClientRect(), [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
+    if (y < Math.max(room.top, 0) || y > Math.min(room.bottom, innerHeight)) continue;
+    const top = document.elementFromPoint(x, y);
+    if (!node.contains(top) && !top?.closest("label")?.contains(node)) faults.push(`covered: ${node.dataset.key ?? node.id}`);
+  }
+  return faults;
 }
 
 /** Runs in the page: the lowest contrast of a word with what is behind it, and all words below 4.5 to 1. */
@@ -52,6 +70,14 @@ export function repeats() {
   return [...counts].filter(([text, count]) => count > (titles.has(text) ? 2 : 1) && !/^(Look|Compare|\d+)$/.test(text)).map(([text, count]) => `${count} times: ${text}`);
 }
 
+/** Runs in the page: what stands too often inside longer texts: a title for the third time, and the size of a file for the second time. */
+export function hiddenRepeats() {
+  const isShown = node => node.checkVisibility() && !node.closest(".visually-hidden"), wordsOf = node => [...node.childNodes].filter(part => part.nodeType === Node.TEXT_NODE).map(part => part.textContent).join("");
+  const texts = [...document.querySelectorAll("#main *, #detail *")].filter(isShown).map(wordsOf), titles = [...new Set([...document.querySelectorAll(".ask-title")].map(wordsOf))];
+  const sizes = [...document.querySelectorAll(".ask-file, .ask-files")].filter(isShown).flatMap(node => node.innerText.match(/[\d.,]+ (bytes|[KMG]B)/g) ?? []);
+  return [...titles.filter(title => texts.filter(text => text.includes(title)).length > 2).map(title => `a third time: ${title}`), ...sizes.filter((size, at) => sizes.indexOf(size) !== at).map(size => `a second time: ${size}`)];
+}
+
 /** Runs in the page: marks of the machine that a reader sees or hears. */
 export function machineMarks() {
   const marks = /\b(req|att|opt|tick|man|ans|obj)-|[0-9a-f]{16}|\b(907|908|731|730|729|728|702|8841|8838)\b|p1_|undefined|null|NaN|\[object/, texts = [document.querySelector("#main").innerText, document.querySelector("#detail").innerText];
@@ -68,10 +94,10 @@ export function wrongNames() {
   return [...nameless, ...levels.filter((level, at) => at && level > levels[at - 1] + 1).map(level => `a level is missing before h${level}`), ...lost.map(id => `not there: ${id}`)];
 }
 
-/** Everything that is wrong with what the page shows now. */
-export async function look(tab, isPhone) {
-  const room = await tab.run(roomFaults, isPhone ? 43.5 : 23.5), contrast = await tab.run(contrasts);
-  return {faults: [...room.faults, ...contrast.weak.map(text => `hard to read: ${text}`), ...await tab.run(repeats), ...(await tab.run(machineMarks)).map(text => `machine mark: ${text}`), ...await tab.run(wrongNames)], least: contrast.least, count: room.count, words: contrast.count};
+/** Everything that is wrong with what the page shows now in a room. */
+export async function look(tab, {isPhone, width}) {
+  const room = await tab.run(roomFaults, isPhone ? 43.5 : 23.5, width), contrast = await tab.run(contrasts);
+  return {faults: [...room.faults, ...await tab.run(placeFaults), ...contrast.weak.map(text => `hard to read: ${text}`), ...await tab.run(repeats), ...await tab.run(hiddenRepeats), ...(await tab.run(machineMarks)).map(text => `machine mark: ${text}`), ...await tab.run(wrongNames)], least: contrast.least, count: room.count, words: contrast.count};
 }
 
 const all = {...states, ...rarer}, lanes = 4;
@@ -88,7 +114,7 @@ if (import.meta.main) {
           const [state, {given, how, steps}] = job;
           await bench.open(given(), {...room, ...how});
           await steps(bench);
-          const seen = await look(bench.tab, room.isPhone);
+          const seen = await look(bench.tab, room);
           await bench.tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: "dark"}]}); // The places are the same, only the colors change.
           const dark = await bench.tab.run(contrasts);
           assert.ok(seen.count > 5 && seen.words > 3 && dark.count === seen.words, `${state}: ${seen.count} parts, ${seen.words} words and ${dark.count} in the dark`);

@@ -56,7 +56,10 @@ test("words say what is known and nothing more", () => {
   assert.deepEqual([sizeText("0"), sizeText("1204300"), sizeText("48200"), sizeText(null)], ["0 bytes", "1.2 MB", "48 KB", null]);
   assert.deepEqual([dateText("no date"), /2025/.test(dateText("2025-03-01T10:00:00Z", new Date("2026-12-26T10:00:00Z")))], [null, true]);
   assert.deepEqual(optionsOf({...text, kind: "approval", options: [{id: "approved", label: "x"}]}), [["approved", "Approve"]]);
-  assert.equal(receiptText("partial", "Title", ["Size"]), "Part sent. Still to answer: “Size”");
+  const told = {action: "partial", title: "Title", missing: ["Size"]};
+  assert.deepEqual([receiptText(told, true), receiptText(told, false)], ["Part sent. Still to answer: “Size”", "Part sent · Title. Still to answer: “Size”"]);
+  assert.deepEqual([true, false].map(isHere => receiptText({action: "answer", title: "Title", missing: []}, isHere)), ["Answer recorded", "Answered · Title"]);
+  assert.equal(receiptText({action: "cancel", title: "", missing: []}, false), "Canceled · a request that you can no longer see");
   assert.deepEqual([leaves("open", {state: "pending", owner_snoozed: false}), leaves("open", {state: "pending", owner_snoozed: true}), leaves("snoozed", {state: "pending", owner_snoozed: false}), leaves("all", {state: "canceled"})], [false, true, true, false]);
 });
 
@@ -99,6 +102,23 @@ test("each key reaches the app in its own event, and late replies change nothing
   assert.equal(draft.mark("q").state, "saved");
   draft.take({presentation: "zero", fields: {q: {value: "Other", version: "9", state: "saved"}}});
   assert.equal(draft.text("q"), "Wes", "a draft of another presentation belongs to another request");
+});
+
+test("a list of files that comes late changes nothing, for each question alone, and a new presentation counts anew", () => {
+  const files = [{...text, id: "one", kind: "file"}, {...text, id: "two", kind: "file"}], draft = new HostDraft({ask: () => new Promise(() => {})}, files, {isTyping: () => false, onNews() {}});
+  const tell = (presentation, id, seen, name) => draft.take({presentation, files: {[id]: {seen, items: [{name}]}}}), names = () => files.map(({id}) => [draft.files(id).seen, ...draft.files(id).items.map(({name}) => name)]);
+  draft.present("a");
+  for (const [id, seen, name] of [["one", "8", "current"], ["two", "2", "other"], ["one", "7", "older"], ["two", "3", "newer"]]) tell("a", id, seen, name);
+  assert.deepEqual(names(), [[8, "current"], [3, "newer"]]);
+  tell("a", "one", "10", "ten");
+  tell("a", "one", "9", "nine");
+  assert.deepEqual(names()[0], [10, "ten"], "versions are numbers, not words");
+  draft.present("b");
+  tell("a", "one", "11", "of the old presentation");
+  assert.deepEqual(names()[0], [10, "ten"]);
+  tell("b", "one", "1", "begun anew");
+  tell("b", "one", "0", "late again");
+  assert.deepEqual(names()[0], [1, "begun anew"]);
 });
 
 test("text of another window stands beside the field until the owner chooses, and the app can keep both", async () => {
@@ -169,7 +189,7 @@ const item = {summary: {id: "r"}}, refusal = status => new ReadRefused(status, n
 test("a server or an edge without more=1 is asked once without it, and then for the rest of the visit", async () => {
   for (const status of [400, 404]) {
     const app = readerApp(path => { if (path.includes("more=1")) throw refusal(status); return {item}; }), read = new RequestRead(app);
-    assert.equal(await read.read({project: "p", id: "r"}), item);
+    assert.deepEqual(await read.read({project: "p", id: "r"}), item);
     assert.equal(read.isOld, true);
     await read.read({project: "p", id: "r"});
     assert.deepEqual(app.asked.map(({path}) => path.includes("more=1")), [true, false, false]);

@@ -2,6 +2,7 @@
 import {button, el, note} from "./dom.js";
 import {choiceField, textField} from "./needs-you-fields.js";
 import {isEqualText, isFileField, optionsOf, sizeText} from "./needs-you-model.js";
+import {commandWords, plain} from "./needs-you-text.js";
 
 const lossWords = {full: "Not saved. The store for drafts on this computer is full. If Checklist stops, this text is lost.", disk: "Not saved. The disk refused it. If Checklist stops, this text is lost."};
 const markWords = {saved: "Saved", slow: "Saving…"};
@@ -11,7 +12,7 @@ function safety(pane, field, id) {
   const mark = pane.draft.mark(field.id);
   if (!mark) return null;
   const text = mark.state === "unsaved" ? lossWords[mark.reason] ?? "Not saved. The app did not take it." : markWords[mark.state] ?? "";
-  const other = mark.other === null ? null : el("p", {className: "ask-other"}, `Also written in another window: “${mark.other}”`,
+  const other = mark.other === null ? null : el("p", {className: "ask-other"}, `Also written in another window: “${plain(mark.other)}”`,
     button("Use this", () => pane.draft.settle(field.id, true), {className: "link", data: {key: `field:${field.id}:use`}}), button("Remove", () => pane.draft.settle(field.id, false), {className: "link", data: {key: `field:${field.id}:drop`}}));
   return el("div", {className: "ask-safety", attrs: {id}, data: {state: mark.state ?? "none"}}, el("p", {text}), other);
 }
@@ -68,11 +69,13 @@ function answerPart(pane, field, name, describedBy) {
   return [...optionsOf(field).map(option => optionRow(pane, field, option, name)), ownAnswer(pane, field, describedBy)];
 }
 
-/** A check that the owner should run. The folder is a path on a machine and never comes to this page. */
+/** A check that the owner should run. The folder is a path on a machine and never comes to this page. What is copied is what stands here, letter by letter. */
 export function commandPart(pane, command, key) {
+  const {shown, isShortened} = commandWords(command);
   const copy = event => navigator.clipboard.writeText(event.currentTarget.closest("section").querySelector("code").textContent).then(() => pane.app.notify("Command copied."), () => pane.app.notify("The command could not be copied."));
   const fact = (name, text) => (text ? el("p", {}, el("span", {className: "quiet", text: `${name}: `}), text) : null);
-  return el("section", {className: "ask-check", data: {item: key}}, el("h3", {text: "Run this check"}), el("pre", {}, el("code", {text: command.text})),
+  return el("section", {className: "ask-check", data: {item: key}}, el("h3", {text: "Run this check"}), el("pre", {}, el("code", {text: shown})),
+    isShortened ? note("This command had characters that nobody can see. They were left out.", "small quiet") : null,
     pane.host.hasStrip ? null : button("Copy command", copy, {data: {key: `${key}:copy`}}), fact("Expected", command.expected), fact("Why", command.reason),
     command.has_folder && !pane.host.hasStrip ? note("The folder is shown in the desktop app.", "small quiet") : null);
 }
@@ -95,7 +98,7 @@ export function questionParts(pane, id) {
 }
 
 /** The questions with their fields. */
-export const formPart = pane => el("div", {className: "ask-form", attrs: {role: "group", "aria-label": "Your answer"}, data: {item: "form"}}, 
+export const formPart = pane => el("div", {className: "ask-form", attrs: {role: "group", "aria-label": "Your answer"}, data: {item: "form"}},
   ...pane.detail.fields.map((field, at) => el("fieldset", {className: "ask-question", data: {item: `question:${field.id}`}}, ...question(pane, field, at))));
 
 /** The questions where nobody can answer them: their words and what could be chosen. */
