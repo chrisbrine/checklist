@@ -3,7 +3,7 @@ import ChecklistTransport
 import Foundation
 
 @MainActor
-final class MediaIntakeUpload {
+package final class MediaIntakeUpload {
     private struct Reservation {
         let command: String
         let upload: String
@@ -26,12 +26,10 @@ final class MediaIntakeUpload {
             guard UUID(uuidString: command) != nil, UUID(uuidString: upload) != nil, UUID(uuidString: object) != nil,
                   value["size"].integer == size, value["sha256"].string == digest else { throw WatchIssue.changed }
         }
-
         func reissued(_ value: WatchValue) throws -> WatchValue {
             guard binding == .object(value.ownerFields(Self.bindingKeys)) else { throw WatchIssue.changed }
             return value["transfer"]
         }
-
         func source(_ published: WatchValue) throws -> WatchValue {
             guard published["object_id"].string.opaqueID == object.opaqueID,
                   published["object_version"].integer == version,
@@ -41,10 +39,10 @@ final class MediaIntakeUpload {
             return .object(["object_id": .string(object)])
         }
     }
-
     private let api: MediaClient
     private let roundID: String
     private let file: URL
+    private let check: @Sendable () async throws -> Void
     private var scope: InstallationScope?
     private var reservation: Reservation?
     private var acceptedTransfer = false
@@ -53,13 +51,14 @@ final class MediaIntakeUpload {
     private var settled: (reserve: DraftScope, commit: DraftScope, commitID: String)?
     private var source: WatchValue?
 
-    init(api: MediaClient, roundID: String, file: URL) {
+    package init(api: MediaClient, roundID: String, file: URL, check: @escaping @Sendable () async throws -> Void = {}) {
         self.api = api
         self.roundID = roundID
         self.file = file
+        self.check = check
     }
 
-    func readSource() async throws -> WatchValue {
+    package func readSource() async throws -> WatchValue {
         guard !reading else { throw ClientError.stale }
         reading = true
         defer { reading = false }
@@ -134,6 +133,11 @@ final class MediaIntakeUpload {
         acceptedTransfer = true
     }
 
+    package var receipts: [DraftScope: String] {
+        guard let settled, let reservation else { return [:] }
+        return [settled.commit: settled.commitID, settled.reserve: reservation.command]
+    }
+
     func acknowledge() async throws {
         guard let settled, let reservation else { return }
         guard let scope, try await api.client.currentProjectScope(api.project) == scope else { throw ClientError.stale }
@@ -141,7 +145,6 @@ final class MediaIntakeUpload {
         try await retire(settled.reserve, id: reservation.command)
         self.settled = nil
     }
-
     private func retire(_ target: DraftScope, id: String) async throws {
         if try await api.client.featureCommand(for: target) != nil {
             try await api.client.retireFeature(target, commandID: id)
@@ -163,7 +166,6 @@ final class MediaIntakeUpload {
     }
 
     private var path: [String] { ["v1", "projects", api.project, "uploads"] }
-
     private func reserveTarget(_ digest: String) throws -> DraftScope {
         let exact = try JSONEncoder().encode([roundID, file.lastPathComponent, digest])
         let subject = exact.ownerDigest
@@ -182,9 +184,10 @@ final class MediaIntakeUpload {
     }
 
     private var verifyRound: @Sendable () async throws -> Void {
-        { [api, roundID] in
+        { [api, roundID, check] in
             let round = try await api.exact(.roundHeader(roundID))
             guard round["state"].string == "draft" else { throw WatchIssue.changed }
+            try await check()
         }
     }
 }

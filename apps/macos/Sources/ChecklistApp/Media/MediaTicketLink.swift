@@ -3,10 +3,10 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-enum MediaLinkTarget {
+package enum MediaLinkTarget {
     case round(WatchValue), item(WatchValue)
 
-    func command(ticket: String?) throws -> MediaCommand {
+    package func command(ticket: String?) throws -> MediaCommand {
         let record = switch self { case .round(let row), .item(let row): row }
         let id = try record.requiredText("id")
         var fields: [String: WatchValue] = [
@@ -111,8 +111,8 @@ struct MediaTicketLink: View {
     }
 }
 
-private extension MediaClient {
-    func tickets(text: String, after cursor: String?) async throws -> WatchValue {
+extension MediaClient {
+    package func tickets(text: String, after cursor: String?) async throws -> WatchValue {
         var args = [URLQueryItem(name: "limit", value: "25")]
         if !text.isEmpty { args.append(.init(name: "text", value: text)) }
         if let cursor { args.append(.init(name: "cursor", value: cursor)) }

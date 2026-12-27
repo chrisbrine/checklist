@@ -2,11 +2,11 @@ import ChecklistOwner
 import ChecklistStyle
 import SwiftUI
 
-enum MediaIntakeInput: String, CaseIterable, Identifiable {
+package enum MediaIntakeInput: String, CaseIterable, Identifiable {
     case lines = "Pasted lines", tsv = "TSV", files = "Finder files"
-    var id: String { rawValue }
+    package var id: String { rawValue }
 
-    func mapping(declared: [String], filenames: Bool) -> WatchValue {
+    package func mapping(declared: [String], filenames: Bool) -> WatchValue {
         let items: [WatchValue]
         switch self {
         case .lines: items = []

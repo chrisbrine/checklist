@@ -1,12 +1,12 @@
 import ChecklistOwner
 
-enum MediaStarter: String, CaseIterable, Identifiable {
+package enum MediaStarter: String, CaseIterable, Identifiable {
     case generic = "Text and images", story = "Story text", animation = "Character animation images"
     case video = "Video takes", animationVideo = "Animation takes", audio = "Audio takes"
 
-    var id: String { rawValue }
+    package var id: String { rawValue }
 
-    var wireID: String {
+    package var wireID: String {
         switch self {
         case .generic: "generic"
         case .story: "text"
@@ -19,7 +19,7 @@ enum MediaStarter: String, CaseIterable, Identifiable {
 
     // The same six draft definitions as the old app. Adoption still requires
     // the exact server-issued draft ID and observation token.
-    func schema(title: String) -> WatchValue {
+    package func schema(title: String) -> WatchValue {
         var schema: [String: WatchValue] = [
             "schema_version": .integer(1), "name": .string(title),
             "slots": .array([slot("text", kind: "text"), slot("image", kind: "image")]),
