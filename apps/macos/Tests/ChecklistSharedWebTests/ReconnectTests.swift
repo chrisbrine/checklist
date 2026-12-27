@@ -141,12 +141,21 @@ extension WebPageTests {
     }
 
     @MainActor
-    func review(_ network: ReconnectNetwork, size: CGSize = CGSize(width: 1100, height: 900), _ test: (ReviewWindow, OwnerFixture) async throws -> Void) async throws {
+    func review(_ network: ReconnectNetwork, size: CGSize = CGSize(width: 1100, height: 900), refuseFirstReconnect: Bool = false,
+                _ test: (ReviewWindow, OwnerFixture) async throws -> Void) async throws {
         let bundle = try builtPage()
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let pin = try String(contentsOf: root.appending(path: "Bundle/WebApp.sha256"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let package = WebPackage(root: bundle.root, digest: pin)
-        try await paired({ network.respond($0, $1, $2) }, package: package, size: size, content: { state, _ in ReviewWindow.Surface(state: state) }) { window, fixture in
+        let attempts = Record<Void>()
+        let route: OwnerFixture.Route = { request, reply, service in
+            if refuseFirstReconnect, request.path == "/v1/events", attempts.add(()) == 2 {
+                reply.json(401, ["error": ["code": "UNAUTHORIZED"]])
+                return true
+            }
+            return network.respond(request, reply, service)
+        }
+        try await paired(route, package: package, size: size, content: { state, _ in ReviewWindow.Surface(state: state) }) { window, fixture in
             window.state.watcher.selectProject(WatchID("p", "p"))
             window.state.sharedMedia.shared = true
             window.state.mediaProject = "p".opaqueID
@@ -154,6 +163,27 @@ extension WebPageTests {
             XCTAssertNil(window.state.sharedMedia.reason, "The app fell back to its own page")
             let commands = fixture.server.requests.map(\.path).filter { $0.hasPrefix("/v1/commands/") }
             XCTAssertEqual(Set(commands).subtracting(["/v1/commands/media_original_read"]), [], "A page that comes back decides nothing")
+        }
+    }
+
+    @MainActor
+    func testEventStream401ReloadsProjectsAndReopensSharedMedia() async throws {
+        let network = try ReconnectNetwork()
+        try await review(network, refuseFirstReconnect: true) { window, fixture in
+            let before = try await window.opens("Newer")
+            let watcher = window.state.watcher
+            XCTAssertEqual(watcher.projects.value?.map(\.id.id), ["p"])
+            try XCTUnwrap(network.streams.values.last).drop()
+            await fixture.client.wakeReconnect()
+            try await window.wait("the refreshed stream") { network.streams.values.count == 2 && watcher.status == .current }
+            XCTAssertEqual(fixture.service.refreshCount, 1)
+            let paths = fixture.server.requests.map(\.path)
+            let refresh = try XCTUnwrap(paths.lastIndex(of: "/v1/auth/token/refresh"))
+            XCTAssertTrue(paths.suffix(from: refresh).contains("/v1/projects"))
+            XCTAssertEqual(try XCTUnwrap(watcher.projects.value).map(\.id.id), ["p"])
+            let after = try await window.opens("Newer")
+            XCTAssertFalse(before === after)
+            XCTAssertEqual(watcher.project?.id.id, "p")
         }
     }
 

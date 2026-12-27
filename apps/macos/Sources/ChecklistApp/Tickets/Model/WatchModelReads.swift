@@ -64,7 +64,7 @@ extension WatchModel {
 
     private func loadWindow(projects readProjects: Bool, listing readListing: Bool, detail readDetail: Bool,
                             generation: ReconciliationGeneration?) async throws {
-        guard let client, status != .revoked, status != .authenticationRequired else { return }
+        guard let client, canLoadWindow(generation: generation) else { return }
         let stamp = selection
         let query = self.query
         let entry = navigation.current
@@ -111,6 +111,11 @@ extension WatchModel {
         } else {
             publish()
         }
+    }
+
+    private func canLoadWindow(generation: ReconciliationGeneration?) -> Bool {
+        // Reconnect after a 401 SSE refusal reconciles while status is still .authenticationRequired.
+        status != .revoked && (generation != nil || status != .authenticationRequired)
     }
 
     private func publishLoad(
