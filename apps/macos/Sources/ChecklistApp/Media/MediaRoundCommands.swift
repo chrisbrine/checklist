@@ -3,15 +3,15 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-struct MediaRoundFence {
+package struct MediaRoundFence {
     let header: WatchValue
-
-    func revision(idKey: String = "round_id") throws -> [String: WatchValue] {
+    package init(header: WatchValue) { self.header = header }
+    package func revision(idKey: String = "round_id") throws -> [String: WatchValue] {
         [idKey: .string(try header.requiredText("id")),
          "expected_revision": .integer(try header.requiredRevision())]
     }
 
-    func manifest(idKey: String = "round_id") throws -> [String: WatchValue] {
+    package func manifest(idKey: String = "round_id") throws -> [String: WatchValue] {
         var fields = try revision(idKey: idKey)
         fields["observed_context_token"] = .string(try header.requiredText("observed_context_token"))
         fields["manifest_id"] = .string(try header["manifest"].requiredText("id"))

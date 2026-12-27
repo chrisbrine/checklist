@@ -1,0 +1,144 @@
+import ChecklistTransport
+import Foundation
+import XCTest
+@testable import ChecklistTestFixtures
+
+final class RoundService: Sendable {
+    let state: String
+    let changes = Record<Int>()
+    let sends = Record<String>()
+    let lose = Record<String>()
+    let posted = Record<String>()
+    let lookupAvailable = Record<Bool>()
+    let failed = Record<Int>()
+    let groupID = UUID().uuidString.lowercased()
+    let reserved = (0...1).map { _ in UUID().uuidString.lowercased() }
+    let chunks = (0...1).map { _ in UUID().uuidString.lowercased() }
+    let followUp: Bool
+
+    init(_ state: String = "open", followUp: Bool = false) {
+        self.state = state
+        self.followUp = followUp
+    }
+
+    func fixture(presence: @escaping @Sendable () -> Void = {}) throws -> OwnerFixture {
+        try OwnerFixture(onPresence: presence) { [self] request, reply, service in
+            if let response = read(request) {
+                OwnerFixture.respond(reply, data: response)
+                return true
+            }
+            if request.method == "GET", let id = posted.values.first, request.path == "/v1/commands/" + id {
+                if lookupAvailable.values.last == false { reply.send(503); return true }
+                reply.json(OwnerFixture.receipt(id, data: ["id": "round"]), headers: ["Cache-Control": "no-store"])
+                return true
+            }
+            guard request.method == "POST", request.path.hasPrefix("/v1/commands/media_") else { return false }
+            return respond(request, reply, service)
+        }
+    }
+
+    private func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
+        let command = request.path.components(separatedBy: "/").last ?? ""
+        let id = request.headers["checklist-command-id"] ?? ""
+        let apply = command == "media_bulk_apply"
+        guard service.verifiesCommand(request, projectIDInBody: true, commandIDInBody: apply) else {
+            OwnerFixture.refuseOwnerProof(reply)
+            return true
+        }
+        sends.add(command)
+        if apply { posted.add(id) }
+        if lose.values.contains(command), !apply || posted.values.count == 1 {
+            if !apply { posted.add(id) }
+            reply.send(503)
+        } else {
+            reply.json(OwnerFixture.receipt(id, data: response(command)))
+        }
+        return true
+    }
+
+    private func read(_ request: LoopbackHTTPS.Request) -> [String: Any]? {
+        switch request.path {
+        case "/v1/queries/media_round_header": return header
+        case "/v1/queries/media_item_page": return ["round_id": "round", "rows": [row(0), row(1)], "has_more": false]
+        case "/v1/queries/media_bulk_selection": return selected(request)
+        case "/v1/queries/media_bulk_get": return operation
+        case "/v1/queries/media_rework_preview": return rework
+        case "/v1/projects/p/epics": return ["groups": [["id": "epic", "project_id": "p", "name": "Paint"]]]
+        case "/v1/projects/p/tickets": return ["tasks": [["id": "ticket", "key": "ART-1", "project_id": "p", "title": "Art"]]]
+        case "/v1/queries/media_round_deletion_get":
+            return ["project_id": "p", "round_id": "round", "deleted": true, "counts": ["file": 2]]
+        default: return nil
+        }
+    }
+
+    private func response(_ command: String) -> [String: Any] {
+        switch command {
+        case "media_bulk_prepare": operation
+        case "media_round_send_result": ["sends": [["task_key": "ART-1", "delivery_state": "queued"]]]
+        default: ["id": "round"]
+        }
+    }
+
+    private var header: [String: Any] {
+        ["id": "round", "project_id": "p", "title": "Painted skies", "revision": changes.values.last ?? 9,
+         "state": state, "observed_context_token": "private-observation", "task_id": "ticket",
+         "task": ["id": "ticket", "key": "ART-1"], "manifest": ["id": "manifest", "digest": fixtureDigest],
+         "type_revision": ["schema": ["fields": [["id": "location"]]]],
+         "closure_readiness": ["pending": 0, "stale": 0, "missing_follow_up": 0], "closure_readiness_blockers": []]
+    }
+
+    private func row(_ index: Int) -> [String: Any] {
+        var data: [String: Any] = ["id": "item-\(index)", "target_id": "target-\(index)", "title": "Sky \(index)",
+                                   "revision": 2, "disposition": "pending", "group_path": [["field_id": "location", "value": "West"]]]
+        if followUp {
+            data["disposition"] = "changes_requested"
+            data["decision_id"] = "decision-\(index)"
+        }
+        return data
+    }
+
+    private func entry(_ index: Int) -> [String: Any] {
+        ["item_id": "item-\(index)", "title": "Sky \(index)", "target_id": "target-\(index)", "expected_revision": 2,
+         "review_basis_signature": fixtureDigest, "disposition": "pending", "candidate_ids": ["take-\(index)"]]
+    }
+
+    private func selected(_ request: LoopbackHTTPS.Request) -> [String: Any] {
+        let parts = URLComponents(string: "https://example.test/?" + (request.query ?? ""))
+        let filter = parts?.queryItems?.first { $0.name == "filter" }?.value ?? ""
+        var base = filter.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base += String(repeating: "=", count: (4 - base.count % 4) % 4)
+        let args = Data(base64Encoded: base).flatMap { try? JSONDecoder().decode(WatchValue.self, from: $0) }
+        guard let items = args?["item_ids"].array, !items.isEmpty else { return selection }
+        var data = selection
+        data["entries"] = [0, 1].filter { items.contains(.string("item-\($0)")) }.map(entry)
+        data["selected_count"] = items.count
+        return data
+    }
+
+    private var selection: [String: Any] {
+        ["round_id": "round", "expected_revision": 9, "observed_context_token": "private-observation", "state": state,
+         "manifest_id": "manifest", "manifest_digest": fixtureDigest, "context_attention": false, "selected_count": 2,
+         "unpublished": 0, "entries": [entry(0), entry(1)]]
+    }
+
+    private var rework: [String: Any] {
+        var data = selection
+        data["epic_id"] = "epic"
+        data["preview_digest"] = "private-preview"
+        data["items"] = [["item_id": "item-0", "decision_id": "decision-0", "target_id": "target-0",
+                          "expected_revision": 2, "action": "reuse", "task_id": "ART-1"]]
+        return data
+    }
+
+    private var operation: [String: Any] {
+        let count = posted.values.count
+        let parts: [[String: Any]] = [0, 1].map { index in
+            ["id": chunks[index], "command_id": reserved[index], "items": [entry(index)],
+             "state": count > index ? (failed.values.contains(index) ? "failed" : "committed") : "uncommitted"]
+        }
+        return ["id": groupID, "project_id": "p", "round_id": "round", "manifest_id": "manifest",
+                "action": ["disposition": "accepted"], "intent": ["observed_context_token": "private-observation"],
+                "failed_item_ids": failed.values.map { "item-\($0)" },
+                "chunk_results": parts, "counts": ["uncommitted": 2 - count], "selection": [entry(0), entry(1)]]
+    }
+}

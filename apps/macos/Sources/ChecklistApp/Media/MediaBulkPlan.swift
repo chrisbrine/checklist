@@ -7,17 +7,18 @@ public struct MediaReservedChunk: Equatable, Sendable {
     public let operationID: String
     public let chunkID: String
     public let commandID: String
-
-    package func send(using client: ChecklistClient) async throws {
+    package func send(using client: ChecklistClient, verify: @Sendable () async throws -> Void = {}) async throws {
         let api = MediaClient(client: client, project: projectID)
         let receipt = try await client.sendReservedMediaChunk(project: projectID, operation: operationID,
                                                                chunk: chunkID, commandID: commandID) {
+            try await verify()
             let operation = try await api.query("media_bulk_get", ["operation_id": .string(operationID)])
             guard operation["project_id"].string.opaqueID == projectID.opaqueID,
                   operation["id"].string.opaqueID == operationID.opaqueID,
                   try MediaBulkPlan(operation: operation).unsent(in: projectID).contains(self) else {
                 throw WatchIssue.changed
             }
+            try await verify()
         }
         guard receipt.terminal, ["committed", "succeeded"].contains(receipt.outcome) else {
             throw ClientError.outcomeUnknown(commandID)
@@ -25,18 +26,17 @@ public struct MediaReservedChunk: Equatable, Sendable {
     }
 }
 
-struct MediaBulkPlan {
+package struct MediaBulkPlan {
     let operation: WatchValue
-
+    package init(operation: WatchValue) { self.operation = operation }
     var id: String { operation["id"].string ?? "" }
-    var unresolved: [String] { ids("failed_item_ids") + ids("uncommitted_item_ids") }
+    package var unresolved: [String] { ids("failed_item_ids") + ids("uncommitted_item_ids") }
     var counts: WatchValue { operation["counts"] }
-    var retryBlocked: String? {
+    package var retryBlocked: String? {
         if counts["uncommitted"].integer != 0 { return "Send the unsent chunks first." }
         return unresolved.isEmpty ? "No item failed, so there is nothing to retry." : nil
     }
-
-    func unsent(in project: String) throws -> [MediaReservedChunk] {
+    package func unsent(in project: String) throws -> [MediaReservedChunk] {
         let operationID = try operation.requiredText("id")
         let chunks = try operation.requireArray("chunk_results")
         return try chunks.filter { $0["state"].string == "uncommitted" }.map { row in
@@ -48,8 +48,7 @@ struct MediaBulkPlan {
             return .init(projectID: project, operationID: operationID, chunkID: id, commandID: commandID)
         }
     }
-
-    func retrySelection(from candidates: [WatchValue]) throws -> [WatchValue] {
+    package func retrySelection(from candidates: [WatchValue]) throws -> [WatchValue] {
         let oldItems = try operation.requireArray("selection")
         let old = try Dictionary(oldItems.map { row in (try row.requiredText("item_id").opaqueID, row) },
                                  uniquingKeysWith: { _, _ in throw ClientError.invalidResponse })
@@ -67,7 +66,6 @@ struct MediaBulkPlan {
             return .object(entry)
         }
     }
-
     static func entry(_ row: WatchValue) throws -> WatchValue {
         let item = try row.requiredText("item_id")
         let target = try row.requiredText("target_id")
@@ -76,29 +74,29 @@ struct MediaBulkPlan {
         return .object(["item_id": .string(item), "target_id": .string(target),
                         "expected_revision": .integer(revision), "review_basis_signature": .string(basis)])
     }
-
     private func ids(_ key: String) -> [String] { operation[key].array.compactMap(\.string) }
 }
 
-struct MediaBulkChoice {
+package struct MediaBulkChoice {
     let disposition: MediaDisposition
     let note: String
     let undecidedOnly: Bool
+    package init(disposition: MediaDisposition, note: String, undecidedOnly: Bool) {
+        self.disposition = disposition; self.note = note; self.undecidedOnly = undecidedOnly
+    }
 }
 
-struct MediaBulkPreview {
+package struct MediaBulkPreview {
     let snapshot: WatchValue
     let query: MediaBulkSelection
     let choice: MediaBulkChoice
-    let items: [WatchValue]
-    let rows: [MediaRow]
+    package let items: [WatchValue]
+    package let rows: [MediaRow]
     let omissions: [MediaBulkOmission: Int64]
-    let agentChanges: Int
-
-    var omitted: Int64 { omissions.values.reduce(0, +) }
+    package let agentChanges: Int
+    package var omitted: Int64 { omissions.values.reduce(0, +) }
     var blocked: String? { items.isEmpty ? "No item in this selection can take this decision." : nil }
-
-    init(snapshot: WatchValue, query: MediaBulkSelection, choice: MediaBulkChoice,
+    package init(snapshot: WatchValue, query: MediaBulkSelection, choice: MediaBulkChoice,
          drafts: [OpaqueID: WatchValue] = [:], open: Set<OpaqueID> = []) throws {
         self.snapshot = snapshot
         self.query = query
@@ -125,8 +123,7 @@ struct MediaBulkPreview {
         omissions = leftOut
         agentChanges = changes
     }
-
-    var arguments: [String: WatchValue] {
+    package var arguments: [String: WatchValue] {
         get throws {
             var fields = try Self.fence(snapshot)
             fields["items"] = .array(items)
@@ -136,8 +133,7 @@ struct MediaBulkPreview {
             return fields
         }
     }
-
-    static func fence(_ shown: WatchValue) throws -> [String: WatchValue] {
+    package static func fence(_ shown: WatchValue) throws -> [String: WatchValue] {
         guard shown["state"].string == "open", shown["context_attention"].bool != true else { throw WatchIssue.changed }
         return ["round_id": .string(try shown.requiredText("round_id")),
                 "expected_revision": .integer(try shown.requiredRevision("expected_revision")),
@@ -145,7 +141,6 @@ struct MediaBulkPreview {
                 "manifest_id": .string(try shown.requiredText("manifest_id")),
                 "manifest_digest": .string(try shown.requiredText("manifest_digest"))]
     }
-
     private static func entry(_ row: WatchValue, draft: WatchValue, choice: MediaBulkChoice)
         -> Result<[String: WatchValue], MediaBulkOmission> {
         let disposition = row["disposition"].string
@@ -159,7 +154,6 @@ struct MediaBulkPreview {
         }
         return .success(choice.disposition == .changesRequested && candidates.count > 1 ? ["none_fit": .boolean(true)] : [:])
     }
-
     private static func winner(_ row: WatchValue, draft: WatchValue, candidates: [WatchValue]) -> WatchValue? {
         if candidates.count == 1 { return candidates[0].string?.isEmpty == false ? candidates[0] : nil }
         let chosen = draft["winner_id"]

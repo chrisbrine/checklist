@@ -1,0 +1,173 @@
+import ChecklistMedia
+import ChecklistOwner
+import ChecklistTransport
+import ChecklistWorkspaceAdminHost
+import Foundation
+
+extension RoundVisit {
+    func group(_ records: RoundRecords, prior: WatchValue? = nil) async throws -> RoundIntent {
+        let plan = prior.map { MediaBulkPlan(operation: $0) }
+        let query = try selection(records, retry: plan?.unresolved)
+        guard let data = try await query.read() else { throw WatchIssue.changed }
+        let fence = try MediaBulkPreview.fence(data)
+        guard try MediaRoundFence(header: records.header).manifest() == fence else { throw WatchIssue.changed }
+        let key = WatchID(api.project, round)
+        let notes = try await MediaRoundDesk.notes(api.client, key)
+        let pending = try await MediaRoundDesk.openItems(api.client, key)
+        try await validate()
+        if let plan, let prior {
+            guard plan.retryBlocked == nil, try await lookup(prior.requiredText("id")) == prior else { throw WatchIssue.changed }
+            let candidates = data["entries"].array.filter { row in
+                guard let id = row["item_id"].string.opaqueID else { return false }
+                return !pending.contains(id) && notes[id]?.text("note") == nil
+            }
+            return try retry(plan, prior: prior, data: data, candidates: candidates)
+        }
+        let choice = try choice()
+        let shown = try MediaBulkPreview(snapshot: data, query: query, choice: choice, drafts: notes, open: pending)
+        guard !shown.items.isEmpty else { throw ClientError.invalidRequest }
+        let args = try shown.arguments
+        var lines = ["\(shown.items.count) selected · \(mediaTitle(form["decision"]))", form["note"]]
+        if shown.omitted > 0 { lines.append("\(shown.omitted) excluded, including any pending edits.") }
+        if shown.agentChanges > 0 { lines.append("\(shown.agentChanges) flagged for changes by an agent.") }
+        lines += shown.rows.map(\.label)
+        return .init(kind: .prepare_group, method: "media_bulk_prepare", fields: args,
+                     lines: lines.filter { !$0.isEmpty }, observation: data)
+    }
+
+    private func choice() throws -> MediaBulkChoice {
+        guard let decision = MediaDisposition(rawValue: form["decision"]) else { throw ClientError.invalidRequest }
+        if [MediaDisposition.excluded, .changesRequested].contains(decision) { _ = try form.required("note") }
+        return .init(disposition: decision, note: form["note"], undecidedOnly: form["mode"] != "items" && form["filter"].isEmpty)
+    }
+
+    private func selection(_ records: RoundRecords, retry: [String]?) throws -> MediaBulkSelection {
+        var filter: [String: WatchValue] = [:]
+        var ids = retry
+        if ids == nil, form["mode"] == "items" {
+            ids = try form.selected("items").map(\.id)
+            guard ids?.isEmpty == false else { throw ClientError.invalidRequest }
+        }
+        if ids == nil, form["mode"] == "group" {
+            let row = try form.reference("group", kind: "items")
+            guard !row.group.isEmpty else { throw ClientError.invalidRequest }
+            filter["metadata"] = .object(row.group)
+        }
+        if !form["filter"].isEmpty { filter["dispositions"] = .array([.string(form["filter"])]) }
+        return .init(api: api, round: round, list: records.list, explicit: ids, filter: .object(filter))
+    }
+
+    private func retry(_ plan: MediaBulkPlan, prior: WatchValue, data: WatchValue, candidates: [WatchValue]) throws -> RoundIntent {
+        let entries = try plan.retrySelection(from: candidates)
+        guard !entries.isEmpty else { throw ClientError.invalidRequest }
+        let chosen = Set(entries.compactMap { $0["item_id"].string.opaqueID })
+        let rows = candidates.filter { $0["item_id"].string.opaqueID.map(chosen.contains) ?? false }
+        var fields = try MediaBulkPreview.fence(data)
+        let action = prior["action"]
+        fields["disposition"] = .string(try action.requiredText("disposition"))
+        if let note = action["note"].string { fields["note"] = .string(note) }
+        fields["items"] = .array(entries)
+        if entries.count == plan.unresolved.count { fields["supersedes_operation_id"] = prior["id"] }
+        let summary = "Retry \(entries.count) failed · " + mediaTitle(try action.requiredText("disposition"))
+        let lines = [summary, action.text("note") ?? ""] + rows.compactMap { $0.text("title") }
+        return .init(kind: .prepare_group, method: "media_bulk_prepare", fields: fields, lines: lines, observation: data)
+    }
+
+    func lookup(_ id: String) async throws -> WatchValue {
+        guard UUID(uuidString: id) != nil else { throw ClientError.invalidRequest }
+        let data = try await api.query("media_bulk_get", ["operation_id": .string(id)])
+        try await validate()
+        guard data["id"] == .string(id), data["round_id"] == .string(round),
+              data["project_id"] == .string(api.project) else { throw WatchIssue.changed }
+        return data
+    }
+
+    func showOperation(_ id: String) async throws {
+        let data = try await lookup(id)
+        let chunks = try data.requireArray("chunk_results")
+        try await reconcileReceipts(chunks)
+        let rows = records?.rows ?? []
+        let names = Dictionary(uniqueKeysWithValues: rows.map { ($0.id.opaqueID, $0.label) })
+        var lines = ["Group \(id)", mediaTitle(try data["action"].requiredText("disposition"))]
+        if let note = data["action"].text("note") { lines.append(note) }
+        for (index, chunk) in chunks.enumerated() {
+            let state = mediaTitle(try chunk.requiredText("state"))
+            lines.append("Part \(index + 1) of \(chunks.count) · \(state)")
+            if let issue = chunk["receipt"]["error"].text("code") { lines.append(mediaTitle(issue)) }
+            for item in try chunk.requireArray("items") {
+                let id = try item.requiredText("item_id")
+                lines.append((names[id.opaqueID] ?? id) + " · " + state)
+            }
+        }
+        try await rememberOperation(id)
+        operation = data
+        receipt = lines
+        form["operation"] = id
+    }
+
+    private func reconcileReceipts(_ chunks: [WatchValue]) async throws {
+        let waiting = try await api.client.pendingCommandIDs(awaitingReceiptOnly: true)
+        guard !waiting.isEmpty else { return }
+        for chunk in chunks where chunk["state"].string != "uncommitted" {
+            let reserved = try chunk.requiredText("command_id")
+            guard let id = waiting.first(where: { $0.opaqueID == reserved.opaqueID }) else { continue }
+            try await validate()
+            guard try await api.client.recoverCommand(id)?.terminal == true else { throw ClientError.outcomeUnknown(id) }
+            try await validate()
+        }
+    }
+
+    func resume(_ shown: WatchValue, confirm: @MainActor (String, String) -> Bool) async throws -> AdminSnapshot {
+        let id = try shown.requiredText("id")
+        let chunks = try MediaBulkPlan(operation: shown).unsent(in: api.project)
+        guard !chunks.isEmpty, try await lookup(id) == shown else { throw WatchIssue.changed }
+        guard confirm("Send \(chunks.count) remaining parts?", receipt.joined(separator: "\n")) else {
+            return try snapshot(.cancelled)
+        }
+        var current = shown
+        for chunk in chunks {
+            let before = current
+            do {
+                try await chunk.send(using: api.client) { [self] in try await verify(chunk, in: before) }
+            } catch {
+                try await showOperation(id)
+                return try snapshot(.pending, "Stopped. Check the saved receipts before resuming.")
+            }
+            didChange = true
+            try await showOperation(id)
+            guard let latest = operation else { throw WatchIssue.changed }
+            current = latest
+        }
+        return try snapshot(.recorded)
+    }
+
+    private func verify(_ chunk: MediaReservedChunk, in data: WatchValue) async throws {
+        try await validate()
+        guard try await lookup(chunk.operationID) == data,
+              let part = data["chunk_results"].array.first(where: { $0["id"] == .string(chunk.chunkID) }),
+              let records else { throw WatchIssue.changed }
+        let items = try part.requireArray("items")
+        let ids = try items.map { try $0.requiredText("item_id") }
+        let query = try selection(records, retry: ids)
+        guard let check = try await query.read(), check["manifest_id"] == data["manifest_id"],
+              check["observed_context_token"] == data["intent"]["observed_context_token"],
+              check["entries"].array.count == ids.count else { throw WatchIssue.changed }
+        try await verifyItems(items, check: check)
+        try await validate()
+    }
+
+    private func verifyItems(_ items: [WatchValue], check: WatchValue) async throws {
+        let key = WatchID(api.project, round)
+        let notes = try await MediaRoundDesk.notes(api.client, key)
+        let pending = try await MediaRoundDesk.openItems(api.client, key)
+        for item in items {
+            let id = try item.requiredText("item_id").opaqueID
+            if let changed = notes[id]?["winner_id"].string, .string(changed) != item["winner_id"] { throw WatchIssue.changed }
+            guard !pending.contains(id), notes[id]?.text("note") == nil,
+                  let row = check["entries"].array.first(where: { $0["item_id"] == item["item_id"] }),
+                  row["expected_revision"] == item["expected_revision"], row["target_id"] == item["target_id"],
+                  row["review_basis_signature"] == item["review_basis_signature"] else { throw WatchIssue.changed }
+        }
+        try await validate()
+    }
+}

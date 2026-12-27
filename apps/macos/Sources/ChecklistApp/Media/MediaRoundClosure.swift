@@ -34,18 +34,16 @@ struct MediaClosureReference: Equatable, Sendable {
     }
 }
 
-struct MediaRoundClosure: Equatable, Sendable {
+package struct MediaRoundClosure: Equatable, Sendable {
     let project: String
     let round: String
     let scope: InstallationScope
-    let fields: [String: WatchValue]
+    package let fields: [String: WatchValue]
     let counts: [MediaClosureBlock: Int64]
     let references: [MediaClosureReference]?
     let etag: String?
-
-    var isBlocked: Bool { counts.values.contains(where: { $0 > 0 }) }
-
-    static func read(_ round: String, using api: MediaClient) async throws -> Self? {
+    package var isBlocked: Bool { counts.values.contains(where: { $0 > 0 }) }
+    package static func read(_ round: String, using api: MediaClient) async throws -> Self? {
         let scope = try await api.client.currentProjectScope(api.project)
         guard let header = try await api.roundHeader(round), header.value["state"].string == "open" else { return nil }
         guard let counts = try await counts(header.value, round: round, using: api) else { return nil }

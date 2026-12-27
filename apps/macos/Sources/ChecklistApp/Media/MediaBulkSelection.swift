@@ -2,14 +2,16 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct MediaBulkSelection: Sendable {
+package struct MediaBulkSelection: Sendable {
     let api: MediaClient
     let round: String
     let list: WatchValue
     let explicit: [String]?
     let filter: WatchValue
-
-    func read() async throws -> WatchValue? {
+    package init(api: MediaClient, round: String, list: WatchValue, explicit: [String]?, filter: WatchValue) {
+        self.api = api; self.round = round; self.list = list; self.explicit = explicit; self.filter = filter
+    }
+    package func read() async throws -> WatchValue? {
         var fields: [String: WatchValue] = ["round_id": .string(round), "list": list]
         if let explicit { fields["item_ids"] = .array(explicit.map(WatchValue.string)) }
         else { fields["filter"] = filter }
@@ -19,19 +21,16 @@ struct MediaBulkSelection: Sendable {
         catch ClientError.refused(501, _) { return try await fallback() }
         return try validated(value)
     }
-
     func revalidate(_ shown: WatchValue, local: [OpaqueID: WatchValue] = [:], drafts: MediaDecisionDraftRead? = nil) async throws {
         guard try await read() == shown else { throw WatchIssue.changed }
         let current = try await drafts?(api.client, .init(api.project, round)) ?? [:]
         guard selectedDrafts(current, snapshot: shown) == local else { throw WatchIssue.changed }
     }
-
     func selectedDrafts(_ drafts: [OpaqueID: WatchValue], snapshot: WatchValue) -> [OpaqueID: WatchValue] {
         if explicit == nil, filter["has_note"].bool == true { return drafts }
         let ids = Set(snapshot["entries"].array.compactMap { $0["item_id"].string.opaqueID })
         return drafts.filter { ids.contains($0.key) }
     }
-
     private func validated(_ value: WatchValue) throws -> WatchValue {
         let entries = try value.requireArray("entries")
         let ids = try entries.map { try MediaBulkPlan.entry($0).requiredText("item_id").opaqueID }
@@ -46,7 +45,6 @@ struct MediaBulkSelection: Sendable {
         }
         return value
     }
-
     private func fallback() async throws -> WatchValue? {
         guard let explicit else { return nil }
         let current = try await api.exact(.roundHeader(round))
@@ -64,7 +62,6 @@ struct MediaBulkSelection: Sendable {
         fields["context_attention"] = .boolean(!current["attention"].array.isEmpty)
         return try validated(.object(fields))
     }
-
     private static func entry(_ item: WatchValue) -> WatchValue {
         .object([
             "item_id": item["id"], "expected_revision": item["revision"], "target_id": item["target"]["id"],

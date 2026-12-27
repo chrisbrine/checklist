@@ -2,17 +2,19 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct MediaClient: Sendable {
-    let client: ChecklistClient
-    let project: String
+package struct MediaClient: Sendable {
+    package let client: ChecklistClient
+    package let project: String
     var sendChunk: (@Sendable (MediaReservedChunk) async throws -> Void)? = nil
     /// Off for the project's count, which joins the next change instead.
     var repeatsReads = true
-
-    func query(_ name: String, _ fields: [String: WatchValue] = [:]) async throws -> WatchValue {
+    package init(client: ChecklistClient, project: String, sendChunk: (@Sendable (MediaReservedChunk) async throws -> Void)? = nil,
+                 repeatsReads: Bool = true) {
+        self.client = client; self.project = project; self.sendChunk = sendChunk; self.repeatsReads = repeatsReads
+    }
+    package func query(_ name: String, _ fields: [String: WatchValue] = [:]) async throws -> WatchValue {
         try await projection(name, fields).decode(WatchValue.self)
     }
-
     func projection(_ name: String, _ fields: [String: WatchValue] = [:], reusable: Bool = false) async throws -> Projection {
         let arguments = try MediaQueryWire.arguments(for: name, fields: fields)
         return try await read(.init(
@@ -33,11 +35,9 @@ struct MediaClient: Sendable {
             }
         }
     }
-
-    func exact(_ route: MediaDetailRoute) async throws -> WatchValue {
+    package func exact(_ route: MediaDetailRoute) async throws -> WatchValue {
         try await detail(route, reusable: false).value
     }
-
     func detail(_ route: MediaDetailRoute, reusable: Bool) async throws -> MediaProjection {
         let response = try await projection(route.method, route.fields, reusable: reusable)
         let value = try response.decode(WatchValue.self)
@@ -48,7 +48,6 @@ struct MediaClient: Sendable {
         }
         return .init(value: value, etag: response.etag)
     }
-
     func roundHeader(_ id: String) async throws -> MediaProjection? {
         do {
             return try await detail(.roundHeader(id), reusable: true)
@@ -63,9 +62,8 @@ struct MediaProjection: Sendable {
     let etag: String?
 }
 
-enum MediaDetailRoute: Sendable {
+package enum MediaDetailRoute: Sendable {
     case type(String), roundHeader(String), item(round: String, id: String)
-
     var method: String {
         switch self {
         case .type: "media_type_get"
@@ -73,7 +71,6 @@ enum MediaDetailRoute: Sendable {
         case .item: "media_item_get"
         }
     }
-
     var fields: [String: WatchValue] {
         switch self {
         case .type(let id): ["type_id": .string(id)]
@@ -81,26 +78,23 @@ enum MediaDetailRoute: Sendable {
         case .item(let round, let id): ["round_id": .string(round), "item_id": .string(id)]
         }
     }
-
     var id: String {
         switch self {
         case .type(let id), .roundHeader(let id), .item(_, let id): id
         }
     }
-
     var round: String? {
         if case .item(let round, _) = self { return round }
         return nil
     }
 }
 
-struct MediaCommand: Sendable {
-    let title: String
-    let method: String
-    let subject: String
-    let fields: [String: WatchValue]
+package struct MediaCommand: Sendable {
+    package let title: String
+    package let method: String
+    package let subject: String
+    package let fields: [String: WatchValue]
     var verify: @Sendable () async throws -> Void = {}
-
     func action(using api: MediaClient) throws -> OwnerAction {
         try OwnerAction(method, project: api.project, subject: subject, fields: fields, verify: verify)
     }
@@ -114,30 +108,26 @@ extension MediaRoundState: Identifiable {
     var id: String { rawValue }
 }
 
-enum MediaDisposition: String, CaseIterable, Identifiable {
+package enum MediaDisposition: String, CaseIterable, Identifiable {
     case pending, accepted, stale, changesRequested = "changes_requested", needsLook = "needs_look", excluded
-
-    var id: String { rawValue }
+    package var id: String { rawValue }
 }
 
-struct MediaRow: Identifiable, Equatable, Sendable {
-    let id: String
-    let record: WatchValue
-
-    init(_ record: WatchValue, key: String = "id") throws {
+package struct MediaRow: Identifiable, Equatable, Sendable {
+    package let id: String
+    package let record: WatchValue
+    package init(_ record: WatchValue, key: String = "id") throws {
         id = try record.requiredText(key)
         self.record = record
     }
-
-    var title: String { record.text("title") ?? id }
+    package var title: String { record.text("title") ?? id }
 }
 
-struct MediaPage {
-    let rows: [MediaRow]
-    let next: String?
+package struct MediaPage {
+    package let rows: [MediaRow]
+    package let next: String?
     let counts: [String: WatchValue]
-
-    init(_ result: WatchValue, round: String) throws {
+    package init(_ result: WatchValue, round: String) throws {
         guard result["round_id"].string.opaqueID == round.opaqueID,
               let more = result["has_more"].bool else { throw ClientError.invalidResponse }
         rows = try result.requireArray("rows").map { try MediaRow($0) }
@@ -150,6 +140,6 @@ struct MediaPage {
     }
 }
 
-func mediaTitle(_ raw: String) -> String {
+package func mediaTitle(_ raw: String) -> String {
     raw.replacingOccurrences(of: "_", with: " ").capitalized
 }
