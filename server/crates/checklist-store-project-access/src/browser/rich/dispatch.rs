@@ -1,9 +1,11 @@
-use super::{pages::{Rows, Window}, *};
-use checklist_store_ticket_browser::{
-    PageWindow, groups::GroupRequest, tickets::SectionRequest,
+use super::{
+    pages::{Rows, Window},
+    *,
 };
+use checklist_store_identity_service::activity::Cursor;
+use checklist_store_ticket_browser::{PageWindow, groups::GroupRequest, tickets::SectionRequest};
 use checklist_store_workspace_overview::{OverviewScope, OverviewSlices};
-use checklist_store_workspace_people::{PeopleScope, PeopleWindow};
+use checklist_store_workspace_people::{ActivityCursorCodec, PeopleScope, PeopleWindow};
 use checklist_store_workspace_queries::SelectionAudience;
 
 pub(super) async fn read_external(
@@ -15,6 +17,13 @@ pub(super) async fn read_external(
 ) -> Result<Option<BrowserResponse>, Error> {
     if checklist_store_workspace_overview::is_overview_kind(scope.kind) {
         return read_overview(scope, db).await.map(Some);
+    }
+    if scope.kind == ReadKind::WorkspaceActivity {
+        let codec = ActivityCursor(key, binding);
+        let value =
+            checklist_store_workspace_people::read_activity(db, &people_scope(scope), &codec)
+                .await?;
+        return scope.wrap_detail(value, None).map(Some);
     }
     let is_media = checklist_store_media_browser::is_media_kind(scope.kind);
     let is_record = checklist_store_ticket_records::is_record_kind(scope.kind);
@@ -96,11 +105,11 @@ pub(super) async fn select_ticket_browser(
     let rights = scope.reader_rights(&needs_you);
     let bw = window.to_browser();
     match scope.kind {
-        Tickets => checklist_store_ticket_browser::tickets::page(
-            db, &scope.ids, scope.query, &bw, rights,
-        )
-        .await
-        .map(Rows::from_browser),
+        Tickets => {
+            checklist_store_ticket_browser::tickets::page(db, &scope.ids, scope.query, &bw, rights)
+                .await
+                .map(Rows::from_browser)
+        }
         Triages | Epics => {
             let req = GroupRequest {
                 kind: scope.kind,
@@ -163,6 +172,18 @@ pub(super) fn audience(scope: &Scope<'_>) -> SelectionAudience {
     }
 }
 
+struct ActivityCursor<'a>(&'a CursorKey, &'a Value);
+
+impl ActivityCursorCodec for ActivityCursor<'_> {
+    fn open(&self, query: &Value, now: i64, token: &str) -> Result<Vec<u8>, Error> {
+        Cursor::new(self.0, now, "workspace-activity-v1", self.1, query)?.open_payload(token)
+    }
+
+    fn seal(&self, query: &Value, now: i64, bytes: &[u8]) -> Result<String, Error> {
+        Cursor::new(self.0, now, "workspace-activity-v1", self.1, query)?.seal_payload(bytes)
+    }
+}
+
 fn people_scope<'a>(scope: &'a Scope<'a>) -> PeopleScope<'a> {
     PeopleScope {
         kind: scope.kind,
@@ -170,6 +191,14 @@ fn people_scope<'a>(scope: &'a Scope<'a>) -> PeopleScope<'a> {
         project: scope.project.as_deref(),
         session: scope.object.as_deref(),
         ids: &scope.ids,
+        ticket_ids: scope
+            .reader
+            .grants()
+            .iter()
+            .filter(|g| g.capabilities.contains(&BrowserCapability::TicketsRead))
+            .map(|g| g.project_id.as_str())
+            .collect(),
+        has_grants: !scope.reader.grants().is_empty(),
         query: scope.query,
     }
 }

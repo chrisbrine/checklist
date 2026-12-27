@@ -1738,7 +1738,7 @@
       "sites": [
         {
           "crate": "checklist-store-workspace-people",
-          "file": "server/crates/checklist-store-workspace-people/src/lib.rs",
+          "file": "server/crates/checklist-store-workspace-people/src/agents.rs",
           "function": "require_session",
           "kind": "query_scalar"
         }
@@ -5338,6 +5338,18 @@
       ]
     },
     {
+      "id": "2e6a65a75cb7",
+      "sql": "WITH RECURSIVE live_sessions AS MATERIALIZED ( SELECT r.project_id, s.id AS session_id, s.principal, s.authorization_generation, COALESCE(m_ib.id, 'unknown') AS computer_id, CASE WHEN m_ib.id IS NULL THEN 'Unknown computer' WHEN h.computer_id IS NOT NULL THEN h.name ELSE COALESCE(NULLIF(left(m_ib.display_label, 128), ''), 'Computer') END AS computer_label, CASE WHEN m_ib.id IS NULL THEN 'unknown' WHEN h.computer_id IS NOT NULL AND EXISTS ( SELECT 1 FROM checklist.roster_host_history rh WHERE rh.computer_id = h.computer_id ) THEN 'verified' WHEN h.computer_id IS NOT NULL THEN 'reported' WHEN NULLIF(btrim(m_ib.display_label), '') IS NOT NULL THEN 'verified' ELSE 'unknown' END AS name_source, CASE WHEN m_ib.id IS NOT NULL THEN h.platform END AS platform, CASE WHEN b.session_id IS NULL OR m_ib.id IS NULL THEN NULL WHEN b.attestation->>'binding_scope' IN ('claude_container', 'codex_container', 'gemini_container') THEN 'container' WHEN b.attestation ? 'binding_scope' THEN 'host' END AS environment, CASE WHEN m_ib.id IS NOT NULL AND m_ib.generation = b.machine_generation THEN s.last_seen END AS verified_seen, COALESCE( NULLIF(left(s.details->>'label', 128), ''), NULLIF(left(s.details->>'native_conversation_title', 128), ''), initcap(left(s.provider, 64)) || ' · ' || left(s.id, 8) ) AS label, left(s.provider, 64) AS provider, COALESCE(NULLIF(left(s.details->>'role', 64), ''), 'worker') AS role, CASE WHEN sr.statement IS NOT NULL AND NULLIF(left(sr.statement->>'role', 64), '') IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object( 'role', left(sr.statement->>'role', 64), 'note', NULLIF(left(sr.statement->>'note', 256), ''), 'stated_at', NULLIF(left(sr.statement->>'stated_at', 64), '') )) END AS stated_role, ( r.is_current AND s.state IN ('active', 'connected', 'current') AND s.ended_at IS NULL AND COALESCE(sp.status = 'active', false) AND issuer.id IS NOT NULL AND issuer.revoked_at IS NULL AND issuer.generation = s.authorization_generation ) AS is_live, CASE WHEN issuer.revoked_at IS NOT NULL THEN 'revoked' WHEN ( r.is_current AND s.state IN ('active', 'connected', 'current') AND s.ended_at IS NULL AND COALESCE(sp.status = 'active', false) AND issuer.id IS NOT NULL AND issuer.generation = s.authorization_generation ) THEN 'current' WHEN s.state IN ('active', 'connected', 'current') THEN 'ended' ELSE left(s.state, 64) END AS lifecycle FROM checklist.agents_roster_sessions r JOIN checklist.sessions s ON s.id = r.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id = r.project_id AND sp.session_id = r.session_id LEFT JOIN checklist.issuer_bindings issuer ON issuer.id = s.id AND issuer.kind = 'agent_session' LEFT JOIN checklist.roster_session_roles sr ON sr.session_id = s.id LEFT JOIN checklist.identity_broker_sessions b ON b.session_id = s.id LEFT JOIN checklist.identity_machines machine ON machine.issuer_id = s.machine_id AND b.session_id IS NOT NULL LEFT JOIN checklist.issuer_bindings m_ib ON m_ib.id = machine.issuer_id AND m_ib.kind = 'machine' AND m_ib.revoked_at IS NULL AND m_ib.id <> 'unknown' LEFT JOIN checklist.roster_physical_hosts h ON h.computer_id = machine.physical_host_id AND m_ib.id IS NOT NULL WHERE r.project_id = ANY($1::text[]) AND ($3::text IS NULL OR (r.machine_id = $3 AND COALESCE(m_ib.id, 'unknown') = $3)) AND ($4::boolean OR (r.is_current AND s.state IN ('active', 'connected', 'current') AND s.ended_at IS NULL AND COALESCE(sp.status = 'active', false) AND issuer.id IS NOT NULL AND issuer.revoked_at IS NULL AND issuer.generation = s.authorization_generation )) ), active_tickets AS ( SELECT t.project_id, t.id, t.key, left(t.title, 256) AS title, t.active_attempt_id, COALESCE( NULLIF(left(regexp_replace(st.name, E'[\\\\x00-\\\\x1F\\\\x7F]', '', 'g'), 64), ''), st.category ) AS state FROM checklist.tickets t JOIN checklist.statuses st ON st.project_id = t.project_id AND st.id = t.status_id WHERE t.active_attempt_id IS NOT NULL AND t.project_id = ANY($2::text[]) AND t.project_id IN (SELECT project_id FROM live_sessions WHERE is_live) AND NOT (t.archived OR t.trashed OR t.purged) AND st.category NOT IN ('done', 'completed', 'canceled', 'cancelled') ), current_claims AS ( SELECT a.project_id, a.id, a.task_id, a.session_id, a.principal, a.authorization_generation, a.phase, a.started_at FROM active_tickets t JOIN checklist.attempts a ON (a.project_id, a.task_id, a.id) = (t.project_id, t.id, t.active_attempt_id) JOIN checklist.installation i ON (i.incarnation, i.authority_epoch) = (a.authority_incarnation, a.authority_epoch) WHERE a.state = 'active' AND a.ended_at IS NULL AND a.phase IN ('implementation', 'review') AND a.parent_attempt_id IS NULL UNION ALL SELECT a.project_id, a.id, a.task_id, a.session_id, a.principal, a.authorization_generation, a.phase, a.started_at FROM current_claims parent JOIN checklist.attempts a ON (a.project_id, a.task_id, a.parent_attempt_id) = (parent.project_id, parent.task_id, parent.id) JOIN checklist.installation i ON (i.incarnation, i.authority_epoch) = (a.authority_incarnation, a.authority_epoch) WHERE a.state = 'active' AND a.ended_at IS NULL AND a.phase IN ('implementation', 'review') ), ticket_work AS ( SELECT DISTINCT ON (s.project_id, s.session_id, t.id) s.project_id, s.session_id, 'ticket'::text AS kind, t.id, t.key, t.title, t.state, CASE a.phase WHEN 'implementation' THEN 'implementer' ELSE 'reviewer' END AS role, a.started_at AS since FROM live_sessions s JOIN current_claims a ON a.project_id = s.project_id AND a.session_id = s.session_id AND a.principal = s.principal AND a.authorization_generation = s.authorization_generation JOIN active_tickets t ON t.project_id = a.project_id AND t.id = a.task_id WHERE s.is_live ORDER BY s.project_id, s.session_id, t.id, a.started_at DESC NULLS LAST, a.id ), all_work AS ( SELECT * FROM ticket_work UNION ALL SELECT s.project_id, s.session_id, 'triage'::text AS kind, t.id, t.key, left(t.name, 256) AS title, 'orchestrating'::text AS state, 'orchestrator'::text AS role, o.started_at AS since FROM live_sessions s JOIN checklist.triage_orchestrations o ON o.project_id = s.project_id AND o.session_id = s.session_id AND o.authorization_generation = s.authorization_generation JOIN checklist.triages t ON t.project_id = o.project_id AND t.id = o.triage_id WHERE s.is_live AND s.project_id = ANY($2::text[]) AND o.ended_at IS NULL AND o.state = 'active' AND NOT t.archived AND COALESCE(o.details->'binding_generation', to_jsonb(o.authorization_generation)) = to_jsonb(o.authorization_generation) ), ranked_work AS ( SELECT project_id, session_id, kind, id, key, title, state, role, since, row_number() OVER ( PARTITION BY project_id, session_id ORDER BY since DESC NULLS LAST, kind, id ) AS rn FROM all_work ), work_arrays AS ( SELECT project_id, session_id, jsonb_agg(jsonb_strip_nulls(jsonb_build_object( 'kind', kind, 'project_id', project_id, 'id', id, 'key', key, 'title', title, 'state', state, 'role', role, 'since', to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') )) ORDER BY rn) AS items FROM ranked_work WHERE rn <= 50 GROUP BY project_id, session_id ), agent_rows AS ( SELECT s.*, CASE WHEN s.is_live AND s.project_id = ANY($2::text[]) THEN COALESCE(w.items, '[]'::jsonb) END AS work, (s.is_live AND ( w.items IS NOT NULL OR COALESCE( s.verified_seen BETWEEN statement_timestamp() - interval '2 hours' AND statement_timestamp(), false ) )) AS is_active FROM live_sessions s LEFT JOIN work_arrays w ON w.project_id = s.project_id AND w.session_id = s.session_id ) SELECT jsonb_strip_nulls(jsonb_build_object( 'id', session_id, 'project_id', project_id, 'label', label, 'provider', provider, 'lifecycle', lifecycle, 'role', role, 'observation', CASE WHEN verified_seen IS NOT NULL THEN 'observed' ELSE 'unknown' END, 'activity', CASE WHEN is_live THEN CASE WHEN is_active THEN 'active' ELSE 'quiet' END END, 'last_contact', to_char(verified_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), 'platform', platform, 'environment', environment, 'stated_role', stated_role, 'work', work )) || jsonb_build_object('machine_id', NULLIF(computer_id, 'unknown')) FROM agent_rows ORDER BY project_id COLLATE \"C\", is_live DESC, is_active DESC, label COLLATE \"C\", session_id COLLATE \"C\" LIMIT $5 OFFSET $6",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-people",
+          "file": "server/crates/checklist-store-workspace-people/src/agents.rs",
+          "function": "work_view_page",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "2e78726e8009",
       "sql": "SELECT state,details::jsonb FROM checklist.workflow_records WHERE project_id=$1 AND task_id=$2 AND id=$3 AND family=$4 FOR UPDATE",
       "sites": [
@@ -8262,7 +8274,7 @@
       "sites": [
         {
           "crate": "checklist-store-workspace-people",
-          "file": "server/crates/checklist-store-workspace-people/src/lib.rs",
+          "file": "server/crates/checklist-store-workspace-people/src/agents.rs",
           "function": "message",
           "kind": "query_as"
         }
@@ -8683,6 +8695,18 @@
       ]
     },
     {
+      "id": "4e31009bb3a1",
+      "sql": "WITH page AS MATERIALIZED ( SELECT r.project_id, r.recipient, r.sort_id, r.message_id, r.sort_task, r.sort_time, r.receipt FROM checklist.agents_received_rows r WHERE r.project_id = $1 AND r.recipient = $2 AND r.visible ORDER BY r.sort_task, r.sort_time, r.sort_id LIMIT $3 OFFSET $4 ) SELECT jsonb_strip_nulls(jsonb_build_object( 'id', r.sort_id, 'project_id', r.project_id, 'session_id', r.recipient, 'message_id', r.message_id, 'sender', CASE m.author_kind WHEN 'owner' THEN 'You' WHEN 'system' THEN 'Checklist' ELSE COALESCE( NULLIF(left(sender.details->>'label', 128), ''), NULLIF(left(m.details->>'author_display', 128), ''), 'Agent' ) END, 'origin', CASE m.origin WHEN 'owner_verified' THEN 'human_ui' ELSE left(m.origin, 64) END, 'kind', left(m.kind, 64), 'created_at', m.created_at, 'delivery_state', r.receipt->>'state', 'purpose', NULLIF(left(m.details->>'purpose', 64), ''), 'action_requested', NULLIF(left(m.details->>'action_requested', 256), ''), 'expected_response_state', NULLIF(left(m.details->'expected_response'->>'state', 64), ''), 'text_preview', left(m.body, 2048), 'truncated', char_length(m.body) > 2048, 'task_key', CASE WHEN $5::boolean THEN t.key END, 'task_title', CASE WHEN $5::boolean THEN NULLIF(left(t.title, 256), '') END, 'status_category', CASE WHEN $5::boolean THEN st.category END )) || jsonb_build_object( 'task_id', m.task_id, 'acknowledged_at', r.receipt->>'acknowledged_at' ) FROM page r JOIN checklist.messages m ON (m.project_id, m.id) = (r.project_id, r.message_id) LEFT JOIN checklist.tickets t ON $5::boolean AND m.task_id IS NOT NULL AND (t.project_id, t.id) = (m.project_id, m.task_id) AND NOT t.purged AND NOT t.trashed LEFT JOIN checklist.statuses st ON (st.project_id, st.id) = (t.project_id, t.status_id) LEFT JOIN checklist.sessions sender ON sender.id = m.author_session_id ORDER BY r.sort_task, r.sort_time, r.sort_id",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-people",
+          "file": "server/crates/checklist-store-workspace-people/src/agents.rs",
+          "function": "received",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "4e8797816bb6",
       "sql": "WITH due AS (SELECT s.id FROM checklist.clear_schedules s LEFT JOIN checklist.storage_jobs j ON j.id=s.applied_job_id WHERE s.expires_at<=clock_timestamp() AND (s.applied_job_id IS NULL OR j.state='complete') ORDER BY s.expires_at,s.id LIMIT 128 FOR UPDATE OF s SKIP LOCKED) DELETE FROM checklist.clear_schedules s USING due WHERE s.id=due.id",
       "sites": [
@@ -9026,6 +9050,12 @@
           "crate": "checklist-store-events",
           "file": "server/crates/checklist-store-events/src/fences.rs",
           "function": "event_time_bounds",
+          "kind": "query_as"
+        },
+        {
+          "crate": "checklist-store-workspace-people",
+          "file": "server/crates/checklist-store-workspace-people/src/activity.rs",
+          "function": "fetch_rows",
           "kind": "query_as"
         }
       ]
@@ -12274,6 +12304,18 @@
           "crate": "checklist-store-triage",
           "file": "server/crates/checklist-store-triage/src/work/overview/db_extra.rs",
           "function": "load_latest_verdicts",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "6f48dc6c2ad0",
+      "sql": "SELECT event_floor AS floor, event_head AS head, event_window_epoch AS epoch, extract(epoch FROM transaction_timestamp())::bigint AS now FROM checklist.installation WHERE singleton",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-people",
+          "file": "server/crates/checklist-store-workspace-people/src/activity.rs",
+          "function": "installation_window",
           "kind": "query_as"
         }
       ]
@@ -22374,8 +22416,8 @@
       "sites": [
         {
           "crate": "checklist-store-workspace-people",
-          "file": "server/crates/checklist-store-workspace-people/src/lib.rs",
-          "function": "roster",
+          "file": "server/crates/checklist-store-workspace-people/src/agents.rs",
+          "function": "legacy_roster",
           "kind": "query_scalar"
         }
       ]
@@ -23688,8 +23730,8 @@
       "sites": [
         {
           "crate": "checklist-store-workspace-people",
-          "file": "server/crates/checklist-store-workspace-people/src/lib.rs",
-          "function": "roster",
+          "file": "server/crates/checklist-store-workspace-people/src/agents.rs",
+          "function": "legacy_roster",
           "kind": "query_scalar"
         }
       ]
@@ -24331,6 +24373,18 @@
       ]
     },
     {
+      "id": "db8651f8b390",
+      "sql": "WITH RECURSIVE live_sessions AS MATERIALIZED ( SELECT r.project_id, s.id AS session_id, s.principal, s.authorization_generation, COALESCE(m_ib.id, 'unknown') AS computer_id, CASE WHEN m_ib.id IS NULL THEN 'Unknown computer' WHEN h.computer_id IS NOT NULL THEN h.name ELSE COALESCE(NULLIF(left(m_ib.display_label, 128), ''), 'Computer') END AS computer_label, CASE WHEN m_ib.id IS NULL THEN 'unknown' WHEN h.computer_id IS NOT NULL AND EXISTS ( SELECT 1 FROM checklist.roster_host_history rh WHERE rh.computer_id = h.computer_id ) THEN 'verified' WHEN h.computer_id IS NOT NULL THEN 'reported' WHEN NULLIF(btrim(m_ib.display_label), '') IS NOT NULL THEN 'verified' ELSE 'unknown' END AS name_source, CASE WHEN m_ib.id IS NOT NULL THEN h.platform END AS platform, CASE WHEN b.session_id IS NULL OR m_ib.id IS NULL THEN NULL WHEN b.attestation->>'binding_scope' IN ('claude_container', 'codex_container', 'gemini_container') THEN 'container' WHEN b.attestation ? 'binding_scope' THEN 'host' END AS environment, CASE WHEN m_ib.id IS NOT NULL AND m_ib.generation = b.machine_generation THEN s.last_seen END AS verified_seen, COALESCE( NULLIF(left(s.details->>'label', 128), ''), NULLIF(left(s.details->>'native_conversation_title', 128), ''), initcap(left(s.provider, 64)) || ' · ' || left(s.id, 8) ) AS label, left(s.provider, 64) AS provider, COALESCE(NULLIF(left(s.details->>'role', 64), ''), 'worker') AS role, CASE WHEN sr.statement IS NOT NULL AND NULLIF(left(sr.statement->>'role', 64), '') IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object( 'role', left(sr.statement->>'role', 64), 'note', NULLIF(left(sr.statement->>'note', 256), ''), 'stated_at', NULLIF(left(sr.statement->>'stated_at', 64), '') )) END AS stated_role, ( r.is_current AND s.state IN ('active', 'connected', 'current') AND s.ended_at IS NULL AND COALESCE(sp.status = 'active', false) AND issuer.id IS NOT NULL AND issuer.revoked_at IS NULL AND issuer.generation = s.authorization_generation ) AS is_live, CASE WHEN issuer.revoked_at IS NOT NULL THEN 'revoked' WHEN ( r.is_current AND s.state IN ('active', 'connected', 'current') AND s.ended_at IS NULL AND COALESCE(sp.status = 'active', false) AND issuer.id IS NOT NULL AND issuer.generation = s.authorization_generation ) THEN 'current' WHEN s.state IN ('active', 'connected', 'current') THEN 'ended' ELSE left(s.state, 64) END AS lifecycle FROM checklist.agents_roster_sessions r JOIN checklist.sessions s ON s.id = r.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id = r.project_id AND sp.session_id = r.session_id LEFT JOIN checklist.issuer_bindings issuer ON issuer.id = s.id AND issuer.kind = 'agent_session' LEFT JOIN checklist.roster_session_roles sr ON sr.session_id = s.id LEFT JOIN checklist.identity_broker_sessions b ON b.session_id = s.id LEFT JOIN checklist.identity_machines machine ON machine.issuer_id = s.machine_id AND b.session_id IS NOT NULL LEFT JOIN checklist.issuer_bindings m_ib ON m_ib.id = machine.issuer_id AND m_ib.kind = 'machine' AND m_ib.revoked_at IS NULL AND m_ib.id <> 'unknown' LEFT JOIN checklist.roster_physical_hosts h ON h.computer_id = machine.physical_host_id AND m_ib.id IS NOT NULL WHERE r.project_id = ANY($1::text[]) AND r.is_current AND s.state IN ('active', 'connected', 'current') AND s.ended_at IS NULL AND COALESCE(sp.status = 'active', false) AND issuer.id IS NOT NULL AND issuer.revoked_at IS NULL AND issuer.generation = s.authorization_generation ), active_tickets AS ( SELECT t.project_id, t.id, t.key, left(t.title, 256) AS title, t.active_attempt_id, COALESCE( NULLIF(left(regexp_replace(st.name, E'[\\\\x00-\\\\x1F\\\\x7F]', '', 'g'), 64), ''), st.category ) AS state FROM checklist.tickets t JOIN checklist.statuses st ON st.project_id = t.project_id AND st.id = t.status_id WHERE t.active_attempt_id IS NOT NULL AND t.project_id = ANY($2::text[]) AND t.project_id IN (SELECT project_id FROM live_sessions WHERE is_live) AND NOT (t.archived OR t.trashed OR t.purged) AND st.category NOT IN ('done', 'completed', 'canceled', 'cancelled') ), current_claims AS ( SELECT a.project_id, a.id, a.task_id, a.session_id, a.principal, a.authorization_generation, a.phase, a.started_at FROM active_tickets t JOIN checklist.attempts a ON (a.project_id, a.task_id, a.id) = (t.project_id, t.id, t.active_attempt_id) JOIN checklist.installation i ON (i.incarnation, i.authority_epoch) = (a.authority_incarnation, a.authority_epoch) WHERE a.state = 'active' AND a.ended_at IS NULL AND a.phase IN ('implementation', 'review') AND a.parent_attempt_id IS NULL UNION ALL SELECT a.project_id, a.id, a.task_id, a.session_id, a.principal, a.authorization_generation, a.phase, a.started_at FROM current_claims parent JOIN checklist.attempts a ON (a.project_id, a.task_id, a.parent_attempt_id) = (parent.project_id, parent.task_id, parent.id) JOIN checklist.installation i ON (i.incarnation, i.authority_epoch) = (a.authority_incarnation, a.authority_epoch) WHERE a.state = 'active' AND a.ended_at IS NULL AND a.phase IN ('implementation', 'review') ), ticket_work AS ( SELECT DISTINCT ON (s.project_id, s.session_id, t.id) s.project_id, s.session_id, 'ticket'::text AS kind, t.id, t.key, t.title, t.state, CASE a.phase WHEN 'implementation' THEN 'implementer' ELSE 'reviewer' END AS role, a.started_at AS since FROM live_sessions s JOIN current_claims a ON a.project_id = s.project_id AND a.session_id = s.session_id AND a.principal = s.principal AND a.authorization_generation = s.authorization_generation JOIN active_tickets t ON t.project_id = a.project_id AND t.id = a.task_id WHERE s.is_live ORDER BY s.project_id, s.session_id, t.id, a.started_at DESC NULLS LAST, a.id ), all_work AS ( SELECT * FROM ticket_work UNION ALL SELECT s.project_id, s.session_id, 'triage'::text AS kind, t.id, t.key, left(t.name, 256) AS title, 'orchestrating'::text AS state, 'orchestrator'::text AS role, o.started_at AS since FROM live_sessions s JOIN checklist.triage_orchestrations o ON o.project_id = s.project_id AND o.session_id = s.session_id AND o.authorization_generation = s.authorization_generation JOIN checklist.triages t ON t.project_id = o.project_id AND t.id = o.triage_id WHERE s.is_live AND s.project_id = ANY($2::text[]) AND o.ended_at IS NULL AND o.state = 'active' AND NOT t.archived AND COALESCE(o.details->'binding_generation', to_jsonb(o.authorization_generation)) = to_jsonb(o.authorization_generation) ), ranked_work AS ( SELECT project_id, session_id, kind, id, key, title, state, role, since, row_number() OVER ( PARTITION BY project_id, session_id ORDER BY since DESC NULLS LAST, kind, id ) AS rn FROM all_work ), work_arrays AS ( SELECT project_id, session_id, jsonb_agg(jsonb_strip_nulls(jsonb_build_object( 'kind', kind, 'project_id', project_id, 'id', id, 'key', key, 'title', title, 'state', state, 'role', role, 'since', to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') )) ORDER BY rn) AS items FROM ranked_work WHERE rn <= 50 GROUP BY project_id, session_id ), agent_rows AS ( SELECT s.*, CASE WHEN s.is_live AND s.project_id = ANY($2::text[]) THEN COALESCE(w.items, '[]'::jsonb) END AS work, (s.is_live AND ( w.items IS NOT NULL OR COALESCE( s.verified_seen BETWEEN statement_timestamp() - interval '2 hours' AND statement_timestamp(), false ) )) AS is_active FROM live_sessions s LEFT JOIN work_arrays w ON w.project_id = s.project_id AND w.session_id = s.session_id ) , visible_agents AS ( SELECT a.*, row_number() OVER ( PARTITION BY a.project_id, a.computer_id ORDER BY a.is_active DESC, a.label COLLATE \"C\", a.session_id COLLATE \"C\" ) AS session_rn, count(*) OVER (PARTITION BY a.project_id, a.computer_id) AS computer_sessions FROM agent_rows a WHERE a.is_active OR $3::boolean ), computers AS ( SELECT project_id, computer_id, min(computer_label) AS label, min(name_source) AS name_source, min(platform) AS platform, max(computer_sessions) AS session_count, jsonb_agg( jsonb_strip_nulls(jsonb_build_object( 'id', session_id, 'project_id', project_id, 'label', label, 'provider', provider, 'lifecycle', lifecycle, 'role', role, 'observation', CASE WHEN verified_seen IS NOT NULL THEN 'observed' ELSE 'unknown' END, 'activity', CASE WHEN is_active THEN 'active' ELSE 'quiet' END, 'last_contact', to_char(verified_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), 'platform', platform, 'environment', environment, 'stated_role', stated_role, 'work', work )) || jsonb_build_object('machine_id', NULLIF(computer_id, 'unknown')) ORDER BY session_rn ) FILTER (WHERE session_rn <= 12) AS sessions FROM visible_agents GROUP BY project_id, computer_id ) SELECT jsonb_strip_nulls(jsonb_build_object( 'project_id', project_id, 'id', computer_id, 'label', label, 'session_count', session_count::text, 'name_source', name_source, 'platform', platform, 'sessions', COALESCE(sessions, '[]'::jsonb) )) FROM computers ORDER BY project_id COLLATE \"C\", CASE WHEN computer_id = 'unknown' THEN 1 ELSE 0 END, label COLLATE \"C\", computer_id COLLATE \"C\" LIMIT $4 OFFSET $5",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-people",
+          "file": "server/crates/checklist-store-workspace-people/src/agents.rs",
+          "function": "work_view_page",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "db94e9daa47a",
       "sql": "SELECT id FROM checklist.worker_jobs WHERE kind = $1 AND dedupe_key = $2 AND project_id IS NOT DISTINCT FROM $3 AND machine_id IS NOT DISTINCT FROM $4 AND target_id = $5 AND expected_target_generation IS NOT DISTINCT FROM $6",
       "sites": [
@@ -24735,6 +24789,18 @@
           "file": "server/crates/checklist-store-identity/src/pairing.rs",
           "function": "approve_first_owner",
           "kind": "query!"
+        }
+      ]
+    },
+    {
+      "id": "dffdff68be84",
+      "sql": "WITH visible AS MATERIALIZED ( SELECT e.id, e.project_id, e.occurred_at, e.seq, t.id AS task_id, left(e.kind, 128) AS kind, CASE WHEN jsonb_typeof(e.payload->'reason') = 'string' THEN NULLIF(left(e.payload->>'reason', 256), '') END AS reason FROM unnest($1::text[]) AS allowed(project_id) CROSS JOIN LATERAL ( SELECT id, project_id, occurred_at, seq, entity_kind, entity_id, visibility, kind, payload FROM checklist.events WHERE project_id = allowed.project_id AND seq > $9 AND seq <= $2 AND occurred_at BETWEEN $7::timestamptz AND $8::timestamptz OFFSET 0 ) e LEFT JOIN checklist.tickets t ON e.entity_kind IN ('task', 'ticket') AND (t.project_id, t.id) = (e.project_id, e.entity_id) AND NOT t.trashed AND NOT t.purged WHERE (($6::boolean AND e.visibility IN ('project', 'owner', 'session', 'conversation')) OR (e.visibility IN ('project', 'owner') AND t.id IS NOT NULL AND e.occurred_at >= COALESCE(t.created_at, '-infinity'::timestamptz))) ), matching AS ( SELECT * FROM visible WHERE $3 = '' OR strpos(lower(kind), lower($3)) > 0 OR strpos(lower(replace(kind, '_', ' ')), lower($3)) > 0 OR strpos(lower(reason), lower($3)) > 0 ), page AS ( SELECT * FROM matching ORDER BY occurred_at DESC, seq DESC OFFSET $4 LIMIT $5 ) SELECT (SELECT count(*) FROM matching) AS total, COALESCE(jsonb_agg(jsonb_build_object( 'id', id, 'project_id', project_id, 'kind', kind, 'created_at', occurred_at, 'data', jsonb_strip_nulls(jsonb_build_object('reason', reason)), 'task_id', task_id ) ORDER BY occurred_at DESC, seq DESC), '[]'::jsonb) AS rows FROM page",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-people",
+          "file": "server/crates/checklist-store-workspace-people/src/activity.rs",
+          "function": "fetch_rows",
+          "kind": "query_as"
         }
       ]
     },
@@ -28098,18 +28164,6 @@
           "file": "server/crates/checklist-store-project-access/src/browser/compact.rs",
           "function": "tickets",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "fdd0c6f3bdca",
-      "sql": "SELECT jsonb_build_object('id',r.sort_id,'project_id',r.project_id,'session_id',r.recipient, 'task_id',m.task_id,'message_id',r.message_id,'sender',CASE m.author_kind WHEN 'owner' THEN 'You' WHEN 'system' THEN 'Checklist' ELSE COALESCE(sender.details->>'label',m.details->>'author_display','Agent') END, 'origin',CASE m.origin WHEN 'owner_verified' THEN 'human_ui' ELSE m.origin END, 'kind',m.kind,'created_at',m.created_at,'delivery_state',r.receipt->>'state', 'acknowledged_at',r.receipt->>'acknowledged_at', 'purpose',m.details->>'purpose','action_requested',m.details->>'action_requested', 'expected_response_state',m.details->'expected_response'->>'state', 'text_preview',left(m.body,2048),'truncated',length(m.body)>2048) FROM checklist.agents_received_rows r JOIN checklist.messages m ON (m.project_id,m.id)=(r.project_id,r.message_id) LEFT JOIN checklist.sessions sender ON sender.id=m.author_session_id WHERE r.project_id=$1 AND r.recipient=$2 AND r.visible ORDER BY r.sort_task,r.sort_time,r.sort_id LIMIT $3 OFFSET $4",
-      "sites": [
-        {
-          "crate": "checklist-store-workspace-people",
-          "file": "server/crates/checklist-store-workspace-people/src/lib.rs",
-          "function": "received",
-          "kind": "query_scalar"
         }
       ]
     },

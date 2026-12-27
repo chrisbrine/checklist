@@ -167,6 +167,7 @@ pub(super) fn prepare_tags(
     validator: Option<&str>,
 ) -> Result<PageTags, Error> {
     if !scope.kind.cacheable(scope.query)
+        || scope.query.get("view") == Some("work")
         || (matches!(
             scope.kind,
             ReadKind::RequestAnswers | ReadKind::RequestRecipients

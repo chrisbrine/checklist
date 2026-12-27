@@ -1,17 +1,21 @@
 use crate::dto::{
-    ActivityPage, ActivityRow, AgentWork, ComputerWork, ReceivedWork, StatedRole, WorkItem,
+    ActivityPage, ActivityRow, AgentWork, ComputerWork, Page, ReceivedWork, StatedRole, WorkItem,
 };
 use checklist_wire_reads::protocol::{
-    MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, cursor_valid, decimal_u64, decode_envelope, dto::Page,
-    id_valid, optional_id, pagination_valid, scope_includes, scope_projects_valid, unique_items,
+    MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, cursor_valid, decimal_u64, decode_envelope, id_valid,
+    optional_id, pagination_valid, scope_includes, scope_projects_valid, unique_items,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
 
 const INVALID: &str = "Invalid or out-of-scope Checklist people projection";
-const MAX_KIND_CHARS: usize = 128;
-const MAX_REASON_CHARS: usize = 256;
-const MAX_PREVIEW_CHARS: usize = 2048;
+pub(super) const MAX_KIND_CHARS: usize = 128;
+pub(super) const MAX_REASON_CHARS: usize = 256;
+pub(super) const MAX_PREVIEW_CHARS: usize = 2048;
+
+const MAX_LABEL_CHARS: usize = 128;
+const MAX_TITLE_CHARS: usize = 256;
+const MAX_SHORT_CHARS: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,17 +45,23 @@ pub fn decode_workspace_activity(body: &str, selected: &str) -> Result<String, &
 
 pub fn decode_agents_roster(body: &str, selected: &str) -> Result<String, &'static str> {
     decode::<Page<ComputerWork>>(body, selected, SMALL_PAGE_BYTES, |page, scope| {
-        page_valid(page, scope, |row| (&row.project_id, &row.id), |row| {
-            computer_valid(row, scope)
-        })
+        page_valid(
+            page,
+            scope,
+            |row| (&row.project_id, &row.id),
+            |row| computer_valid(row, scope),
+        )
     })
 }
 
 pub fn decode_agents(body: &str, selected: &str) -> Result<String, &'static str> {
     decode::<Page<AgentWork>>(body, selected, SMALL_PAGE_BYTES, |page, scope| {
-        page_valid(page, scope, |row| (&row.project_id, &row.id), |row| {
-            agent_valid(row, scope, None)
-        })
+        page_valid(
+            page,
+            scope,
+            |row| (&row.project_id, &row.id),
+            |row| agent_valid(row, scope, None),
+        )
     })
 }
 
@@ -60,7 +70,7 @@ pub fn decode_agent_received(body: &str, selected: &str) -> Result<String, &'sta
         page_valid(
             page,
             scope,
-            |row| (&row.base.project_id, &row.base.id),
+            |row| (&row.project_id, &row.id),
             |row| received_valid(row, scope),
         )
     })
@@ -89,17 +99,32 @@ fn page_valid<T>(
         && page.rows.iter().all(valid)
 }
 
+fn total_valid(page: &ActivityPage) -> bool {
+    let len = page.rows.len() as u64;
+    let paged = page.has_more || page.previous_cursor.is_some();
+    decimal_u64(&page.total).is_some_and(|count| {
+        if paged {
+            len > 0 && count > len
+        } else {
+            count == len
+        }
+    })
+}
+
 fn activity_valid(page: &ActivityPage, scope: &Scope) -> bool {
-    let total = decimal_u64(&page.total);
     page.schema_version == 1
         && page.workspace_version == 1
         && page.surface == "activity"
         && page.project_id == scope.project_id
-        && total.is_some_and(|count| count >= page.rows.len() as u64)
+        && scope.parent_id.is_none()
+        && scope.machine_id.is_none()
+        && total_valid(page)
         && pagination_valid(page.rows.len(), page.has_more, &page.next_cursor)
         && page.previous_cursor.as_deref().is_none_or(cursor_valid)
         && unique_items(
-            page.rows.iter().map(|row| (row.project_id.as_str(), row.id.as_str())),
+            page.rows
+                .iter()
+                .map(|row| (row.project_id.as_str(), row.id.as_str())),
             MAX_ROWS,
         )
         && page.rows.iter().all(|row| activity_row_valid(row, scope))
@@ -120,81 +145,184 @@ fn activity_row_valid(row: &ActivityRow, scope: &Scope) -> bool {
 }
 
 fn computer_valid(row: &ComputerWork, scope: &Scope) -> bool {
-    id_valid(&row.id)
+    let Some(count) = decimal_u64(&row.session_count) else {
+        return false;
+    };
+    let head_ok = id_valid(&row.id)
+        && scope.machine_id.as_ref().is_none_or(|id| id == &row.id)
         && scope.includes(&row.project_id)
-        && decimal_u64(&row.session_count).is_some()
+        && bounded_text(&row.label, MAX_LABEL_CHARS)
         && row
             .name_source
             .as_deref()
-            .is_none_or(|src| matches!(src, "verified" | "reported" | "unknown"))
-        && row.sessions.as_deref().is_none_or(|sessions| {
-            sessions.len() <= MAX_ROWS
-                && unique_items(
-                    sessions.iter().map(|s| (s.project_id.as_str(), s.id.as_str())),
-                    MAX_ROWS,
-                )
-                && sessions
-                    .iter()
-                    .all(|s| s.project_id == row.project_id && agent_valid(s, scope, Some(&row.id)))
+            .is_none_or(|s| matches!(s, "verified" | "reported" | "unknown"))
+        && optional_short_id(&row.platform);
+    head_ok
+        && row
+            .sessions
+            .as_deref()
+            .is_none_or(|s| embedded_sessions_valid(row, s, count, scope))
+}
+
+fn embedded_sessions_valid(
+    computer: &ComputerWork,
+    sessions: &[AgentWork],
+    count: u64,
+    scope: &Scope,
+) -> bool {
+    sessions.len() <= MAX_ROWS
+        && (sessions.len() as u64) <= count
+        && unique_items(
+            sessions
+                .iter()
+                .map(|s| (s.project_id.as_str(), s.id.as_str())),
+            MAX_ROWS,
+        )
+        && sessions.iter().all(|s| {
+            s.project_id == computer.project_id && agent_valid(s, scope, Some(&computer.id))
         })
 }
 
-fn machine_matches(machine: &Option<String>, scope: &Scope, expected: Option<&str>) -> bool {
-    match expected {
-        Some("unknown") => machine.is_none() || machine.as_deref() == Some("unknown"),
-        Some(target) => machine.as_deref() == Some(target),
-        None => scope.machine_id.as_ref().is_none_or(|m| machine.as_ref() == Some(m)),
-    }
-}
-
-fn stated_role_valid(role: &Option<StatedRole>) -> bool {
-    role.as_ref().is_none_or(|sr| {
-        id_valid(&sr.role) && sr.stated_at.as_deref().is_none_or(|ts| !ts.is_empty())
-    })
-}
-
 fn agent_valid(row: &AgentWork, scope: &Scope, expected_machine: Option<&str>) -> bool {
+    agent_identity_valid(row, scope, expected_machine) && agent_details_valid(row)
+}
+
+fn agent_identity_valid(row: &AgentWork, scope: &Scope, expected_machine: Option<&str>) -> bool {
+    let machine_ok = match expected_machine.or(scope.machine_id.as_deref()) {
+        Some("unknown") => row.machine_id.is_none() || row.machine_id.as_deref() == Some("unknown"),
+        Some(machine) => row.machine_id.as_deref() == Some(machine),
+        None => true,
+    };
     id_valid(&row.id)
         && scope.includes(&row.project_id)
         && optional_id(&row.machine_id)
-        && machine_matches(&row.machine_id, scope, expected_machine)
-        && [row.provider.as_str(), &row.lifecycle, &row.role].into_iter().all(id_valid)
-        && matches!(row.observation.as_str(), "observed" | "unknown")
-        && row.activity.as_deref().is_none_or(|a| matches!(a, "active" | "quiet"))
-        && stated_role_valid(&row.stated_role)
-        && row.work.as_deref().is_none_or(|items| work_list_valid(items, scope))
+        && machine_ok
+        && bounded_text(&row.label, MAX_LABEL_CHARS)
+        && id_valid(&row.provider)
+        && id_valid(&row.lifecycle)
+        && id_valid(&row.role)
 }
 
-fn work_list_valid(items: &[WorkItem], scope: &Scope) -> bool {
+fn agent_details_valid(row: &AgentWork) -> bool {
+    let obs_ok = matches!(row.observation.as_str(), "observed" | "unknown");
+    let contact_ok = row
+        .last_contact
+        .as_deref()
+        .is_none_or(|ts| row.observation == "observed" && bounded_text(ts, MAX_SHORT_CHARS));
+    let activity_ok = row
+        .activity
+        .as_deref()
+        .is_none_or(|a| matches!(a, "active" | "quiet"));
+    let meta_ok = optional_short_id(&row.platform)
+        && optional_short_id(&row.environment)
+        && row.stated_role.as_ref().is_none_or(stated_role_valid);
+    obs_ok
+        && contact_ok
+        && activity_ok
+        && meta_ok
+        && row
+            .work
+            .as_deref()
+            .is_none_or(|items| work_list_valid(items, &row.project_id))
+}
+
+fn stated_role_valid(stated: &StatedRole) -> bool {
+    bounded_text(&stated.role, MAX_SHORT_CHARS)
+        && stated
+            .note
+            .as_deref()
+            .is_none_or(|note| note.chars().count() <= MAX_REASON_CHARS)
+        && stated
+            .stated_at
+            .as_deref()
+            .is_none_or(|ts| bounded_text(ts, MAX_SHORT_CHARS))
+}
+
+fn work_list_valid(items: &[WorkItem], owner_project: &str) -> bool {
     if items.len() > MAX_ROWS {
         return false;
     }
     let mut seen = BTreeSet::new();
     items.iter().all(|item| {
-        matches!(item.kind.as_str(), "ticket" | "triage")
-            && scope.includes(&item.project_id)
-            && [item.id.as_str(), &item.key, &item.state].into_iter().all(id_valid)
-            && !item.title.is_empty()
-            && matches!(item.role.as_str(), "implementer" | "reviewer" | "orchestrator")
-            && seen.insert((item.kind.as_str(), item.project_id.as_str(), item.id.as_str()))
+        work_item_valid(item, owner_project)
+            && seen.insert((
+                item.kind.as_str(),
+                item.project_id.as_str(),
+                item.id.as_str(),
+            ))
     })
 }
 
-fn received_preview_valid(text: &str, truncated: bool) -> bool {
-    let chars = text.chars().count();
-    chars <= MAX_PREVIEW_CHARS && (!truncated || chars == MAX_PREVIEW_CHARS)
+fn work_item_valid(item: &WorkItem, owner_project: &str) -> bool {
+    matches!(item.kind.as_str(), "ticket" | "triage")
+        && item.project_id == owner_project
+        && id_valid(&item.id)
+        && id_valid(&item.key)
+        && bounded_text(&item.title, MAX_TITLE_CHARS)
+        && bounded_text(&item.state, MAX_SHORT_CHARS)
+        && matches!(
+            item.role.as_str(),
+            "implementer" | "reviewer" | "orchestrator"
+        )
+        && item
+            .since
+            .as_deref()
+            .is_none_or(|ts| bounded_text(ts, MAX_SHORT_CHARS))
 }
 
 fn received_valid(row: &ReceivedWork, scope: &Scope) -> bool {
-    let base = &row.base;
-    let task_meta_ok = base.task_id.is_some()
+    received_scope_valid(row, scope) && received_body_valid(row)
+}
+
+fn received_scope_valid(row: &ReceivedWork, scope: &Scope) -> bool {
+    let task_meta_ok = row.task_id.is_some()
         || (row.task_key.is_none() && row.task_title.is_none() && row.status_category.is_none());
-    let ids = [base.id.as_str(), &base.message_id, &base.origin, &base.kind, &base.delivery_state];
-    ids.into_iter().all(id_valid)
-        && scope.includes(&base.project_id)
-        && scope.parent_id.as_deref() == Some(base.session_id.as_str())
-        && optional_id(&base.task_id)
+    id_valid(&row.id)
+        && scope.includes(&row.project_id)
+        && scope.parent_id.as_deref() == Some(row.session_id.as_str())
+        && optional_id(&row.task_id)
         && task_meta_ok
-        && base.meta.expected_response_state.as_deref().is_none_or(id_valid)
-        && received_preview_valid(&base.text_preview, base.truncated)
+        && optional_id(&row.task_key)
+        && row
+            .task_title
+            .as_deref()
+            .is_none_or(|t| bounded_text(t, MAX_TITLE_CHARS))
+        && optional_short_id(&row.status_category)
+}
+
+fn received_meta_valid(row: &ReceivedWork) -> bool {
+    row.purpose
+        .as_deref()
+        .is_none_or(|v| bounded_text(v, MAX_SHORT_CHARS))
+        && row
+            .action_requested
+            .as_deref()
+            .is_none_or(|v| bounded_text(v, MAX_TITLE_CHARS))
+        && row
+            .expected_response_state
+            .as_deref()
+            .is_none_or(|v| bounded_text(v, MAX_SHORT_CHARS))
+}
+
+fn received_body_valid(row: &ReceivedWork) -> bool {
+    let preview_chars = row.text_preview.chars().count();
+    id_valid(&row.message_id)
+        && bounded_text(&row.sender, MAX_LABEL_CHARS)
+        && id_valid(&row.origin)
+        && id_valid(&row.kind)
+        && bounded_text(&row.created_at, MAX_SHORT_CHARS)
+        && id_valid(&row.delivery_state)
+        && received_meta_valid(row)
+        && preview_chars <= MAX_PREVIEW_CHARS
+        && (!row.truncated || preview_chars == MAX_PREVIEW_CHARS)
+}
+
+fn bounded_text(value: &str, max_chars: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= max_chars
+}
+
+fn optional_short_id(value: &Option<String>) -> bool {
+    value
+        .as_deref()
+        .is_none_or(|v| id_valid(v) && v.chars().count() <= MAX_SHORT_CHARS)
 }

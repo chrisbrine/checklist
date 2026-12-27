@@ -80,7 +80,10 @@ fn workspace_queries_enforce_closed_parameters_and_non_cacheable_snapshots() {
                 | ReadKind::WorkspaceOverview
                 | ReadKind::WorkspaceOverviewSummary
         ) {
-            assert!(!kind.cacheable(&query), "{kind:?} must remain non-cacheable");
+            assert!(
+                !kind.cacheable(&query),
+                "{kind:?} must remain non-cacheable"
+            );
         }
     }
     assert_invalid_queries();
@@ -220,11 +223,18 @@ async fn assert_f_stubs_refuse_explicitly(
     full: &reader::Reader,
     sel: &str,
 ) {
+    for path in ["/v1/workspace/activity", "/v1/agents/roster?view=work"] {
+        for reply in [
+            send_browser(http, path, full).await,
+            send_owner_web(http, f, path).await,
+        ] {
+            assert_eq!(reply.status(), StatusCode::OK, "{path}");
+            assert!(reply.headers().get(header::ETAG).is_none(), "{path}");
+        }
+    }
     let stubs = [
-        "/v1/workspace/activity".to_owned(),
         "/v1/workspace/overview?surface=overview".to_owned(),
         "/v1/workspace/overview/summary".to_owned(),
-        "/v1/agents/roster?view=work".to_owned(),
         format!("/v1/projects/{sel}?view=info"),
     ];
     for path in stubs {
@@ -238,11 +248,7 @@ async fn assert_f_stubs_refuse_explicitly(
     }
 }
 
-async fn assert_capability_refusals(
-    http: &Http,
-    projects_only: &reader::Reader,
-    sel: &str,
-) {
+async fn assert_capability_refusals(http: &Http, projects_only: &reader::Reader, sel: &str) {
     for path in [
         format!("/v1/workspace/activity?project_id={sel}"),
         "/v1/workspace/overview/summary".to_owned(),
