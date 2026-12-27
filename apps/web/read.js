@@ -24,57 +24,85 @@ function mediaType(response) {
 
 const forbiddenBody = '{"error":{"code":"CAPABILITY_FORBIDDEN"}}';
 
+function cancelBody(body, reason) {
+  void body?.cancel(reason).catch(() => {});
+}
+
+function throwIfCancelled(signal, body) {
+  if (!signal?.aborted) return;
+  cancelBody(body, signal.reason);
+  signal.throwIfAborted();
+}
+
+function isAbortFailure(error, signal) {
+  return Boolean(signal?.aborted || error?.name === "AbortError" || error instanceof TemporaryReadFailure);
+}
+
 /**
  * True only for the gateway's scoped refusal of one optional read: HTTP 403, exact `application/json`
  * and exact UTF-8 body `{"error":{"code":"CAPABILITY_FORBIDDEN"}}`. Any other 403, including
  * duplicate-key JSON, extra whitespace, an empty Authelia denial, or any 403 on Projects, Bootstrap,
- * Events or the session ends the browser session.
+ * Events or the session ends the browser session. A read aborted while its refusal body is in flight
+ * rethrows its cancellation instead of ending the session.
  */
-async function capabilityForbidden(response, path) {
+async function capabilityForbidden(response, path, signal) {
   if (corePaths.has(new URL(path, "https://checklist.invalid").pathname)) return false;
   if (response.headers.get("content-type") !== "application/json" || !response.body) return false;
   try {
-    return (await readBody(response.body, errorBytes, {ignoreBOM: true})).text === forbiddenBody;
-  } catch {
+    return (await readBody(response.body, errorBytes, {ignoreBOM: true, signal})).text === forbiddenBody;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (isAbortFailure(error, signal)) throw error;
     return false;
   }
 }
 
-async function errorCode(response) {
-  if (mediaType(response) !== "application/json" || !response.body) return null;
+async function errorCode(response, signal) {
+  if (mediaType(response) !== "application/json" || !response.body) {
+    cancelBody(response.body);
+    return null;
+  }
   try {
-    return JSON.parse((await readBody(response.body, errorBytes)).text)?.error?.code ?? null;
-  } catch {
+    return JSON.parse((await readBody(response.body, errorBytes, {signal})).text)?.error?.code ?? null;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (isAbortFailure(error, signal)) throw error;
     return null;
   }
 }
 
 const coded = new Set([400, 404, 409, 413, 422]);
 
-async function refuseCoded(response) {
-  const code = await errorCode(response);
+async function refuseCoded(response, signal) {
+  const code = await errorCode(response, signal);
   if (response.status === 409 && code === "CURSOR_RESET") throw new CursorReset();
   throw new ReadRefused(response.status, code);
 }
 
-async function refuse(response, path) {
+async function refuse(response, path, signal) {
   const {status} = response;
-  if (coded.has(status)) await refuseCoded(response);
-  if (status === 403 && await capabilityForbidden(response, path)) throw new CapabilityRefused();
-  void response.body?.cancel().catch(() => {});
+  throwIfCancelled(signal, response.body);
+  if (coded.has(status)) await refuseCoded(response, signal);
+  if (status === 403 && await capabilityForbidden(response, path, signal)) throw new CapabilityRefused();
+  cancelBody(response.body);
+  signal?.throwIfAborted();
   if (status === 401 || status === 403) throw new AccessRequired();
   if (status === 429 || status >= 500) throw new TemporaryReadFailure();
   throw new ReadRefused(status, null);
 }
 
-async function readBody(body, limit = pageBytes, {ignoreBOM = false} = {}) {
+async function readBody(body, limit = pageBytes, {ignoreBOM = false, signal = null} = {}) {
+  throwIfCancelled(signal, body);
   const reader = body.getReader();
+  const onAbort = () => cancelBody(reader, signal.reason);
+  signal?.addEventListener("abort", onAbort, {once: true});
   const decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM});
   const chunks = [];
   let bytes = 0;
   try {
     while (true) {
       const {value, done} = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > limit) throw new Error("Page exceeds byte limit");
@@ -83,9 +111,14 @@ async function readBody(body, limit = pageBytes, {ignoreBOM = false} = {}) {
     chunks.push(decoder.decode());
     return {text: chunks.join(""), bytes};
   } catch (error) {
+    if (signal?.aborted) {
+      cancelBody(reader, signal.reason);
+      signal.throwIfAborted();
+    }
     try { await reader.cancel(); } catch { /* The stream may already be closed or aborted. */ }
     throw error;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 }
@@ -93,19 +126,20 @@ async function readBody(body, limit = pageBytes, {ignoreBOM = false} = {}) {
 /** Read one GET response. Returns {status, text, bytes, etag}; status 304 carries no text. */
 export async function readResponse(path, signal, {headers = {}, type = "application/json"} = {}) {
   const response = await host().fetch(path, {...applicationFetch, headers, signal});
+  throwIfCancelled(signal, response.body);
   const etag = response.headers.get("etag");
   if (response.status === 304) {
-    void response.body?.cancel().catch(() => {});
+    cancelBody(response.body);
     return {status: 304, text: null, bytes: 0, etag};
   }
   if (!response.ok || mediaType(response) !== type || !response.body) {
     if (response.ok) {
-      void response.body?.cancel().catch(() => {});
+      cancelBody(response.body);
       throw new Error("Unexpected Checklist response type");
     }
-    await refuse(response, path);
+    await refuse(response, path, signal);
   }
-  const {text, bytes} = await readBody(response.body);
+  const {text, bytes} = await readBody(response.body, pageBytes, {signal});
   return {status: response.status, text, bytes, etag};
 }
 
@@ -118,15 +152,16 @@ export async function readPage(path, signal) {
  * CAPABILITY_FORBIDDEN 403 keeps the session, any other 401/403 is AccessRequired, coded 4xx is ReadRefused
  * and 429/5xx is TemporaryReadFailure. Decode the returned text with `decodeCommandReceipt`.
  */
-export async function writeText(response, path) {
+export async function writeText(response, path, signal = null) {
+  throwIfCancelled(signal, response.body);
   if (response.ok && mediaType(response) === "application/json" && response.body) {
-    return (await readBody(response.body, errorBytes * 4)).text;
+    return (await readBody(response.body, errorBytes * 4, {signal})).text;
   }
   if (response.ok) {
-    void response.body?.cancel().catch(() => {});
+    cancelBody(response.body);
     throw new TemporaryReadFailure("Unexpected Checklist response type");
   }
-  await refuse(response, path);
+  await refuse(response, path, signal);
   return null;
 }
 
@@ -198,6 +233,7 @@ export class BrowserSession {
       return value;
     } catch (error) {
       if (error instanceof AccessRequired) {
+        signal.throwIfAborted();
         this.clear();
         this.#onRefused();
       }
