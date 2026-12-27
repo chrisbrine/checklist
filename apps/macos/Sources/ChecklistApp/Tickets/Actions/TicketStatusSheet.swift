@@ -1,9 +1,16 @@
 import ChecklistOwner
 import ChecklistStyle
+import ChecklistTrustedControls
 import SwiftUI
 
-struct TicketStatusSheet: View {
+package struct TicketStatusSheet: View {
     let context: TicketFormContext
+    let entry: CommitEntry
+
+    package init(context: TicketFormContext, entry: CommitEntry = .native) {
+        self.context = context
+        self.entry = entry
+    }
 
     @State private var statuses: [TicketChoice] = []
     @State private var selection: TicketTransition?
@@ -13,7 +20,7 @@ struct TicketStatusSheet: View {
 
     private var target: TicketActionTarget { context.target }
 
-    var body: some View {
+    package var body: some View {
         TicketSheetFrame(title: "Status & readiness", context: context) {
             VStack(alignment: .leading, spacing: Spacing.group) {
                 availability
@@ -58,8 +65,9 @@ struct TicketStatusSheet: View {
         if let revision = target.revision, !target.archived, !target.closed, !target.superseded {
             let draft = target.record["readiness"].string == "draft"
             let brief = target.record["brief"].string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            Button(draft ? "Mark Ready" : "Mark Draft") { changeReadiness(draft, revision: revision) }
-                .disabled(!context.canWrite || (draft && brief.isEmpty))
+            let readyAllowed = context.canWrite && (!draft || !brief.isEmpty)
+            CommitButton(draft ? "Mark Ready" : "Mark Draft", key: "readiness-toggle", entry: entry,
+                         style: (false, false, readyAllowed)) { changeReadiness(draft, revision: revision) }
         }
         if loading { ProgressView("Reading statuses…").controlSize(.small) }
         if let readIssue {
@@ -88,9 +96,11 @@ struct TicketStatusSheet: View {
     private func confirmation(_ transition: TicketTransition) -> some View {
         section(transition.title) {
             TextField(transition.requiresReason(target) ? "Required reason" : "Reason (optional)", text: $reason, axis: .vertical)
-            Button("Confirm status change") { context.run { try transition.command(for: target, reason: reason) } }
-                .buttonStyle(.borderedProminent)
-                .disabled(!context.canWrite || (try? transition.command(for: target, reason: reason)) == nil)
+            let canConfirm = context.canWrite && (try? transition.command(for: target, reason: reason)) != nil
+            CommitButton("Confirm status change", key: "confirm-status", entry: entry,
+                         style: (true, false, canConfirm)) {
+                context.run { try transition.command(for: target, reason: reason) }
+            }
         }
     }
 

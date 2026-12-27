@@ -12,13 +12,13 @@ package final class TicketActionSession {
     private var observedClient: ObjectIdentifier?
     private var action: Task<Void, Never>?
 
-    private(set) var pending: PendingTicketAction?
-    private(set) var preview: TicketArchivePreview?
-    private(set) var undo: TicketMutation?
-    private(set) var notice: String?
-    private(set) var issue: String?
-    var busy: Bool { action != nil }
-    var blocked: Bool { busy || pending != nil }
+    package private(set) var pending: PendingTicketAction?
+    package private(set) var preview: TicketArchivePreview?
+    package private(set) var undo: TicketMutation?
+    package private(set) var notice: String?
+    package private(set) var issue: String?
+    package var busy: Bool { action != nil }
+    package var blocked: Bool { busy || pending != nil }
 
     package func observe(_ id: WatchID, client: ChecklistClient, connected: Bool) async {
         let newClient = ObjectIdentifier(client)
@@ -44,14 +44,14 @@ package final class TicketActionSession {
         }
     }
 
-    func close() {
+    package func close() {
         connected = false
         context = UUID()
         action?.cancel()
         action = nil
     }
 
-    func makeChannel(_ client: ChecklistClient, id: WatchID) -> TicketActionChannel {
+    package func makeChannel(_ client: ChecklistClient, id: WatchID) -> TicketActionChannel {
         let observed = context
         let identity = ObjectIdentifier(client)
         return TicketActionChannel(client: client, screen: id, active: { [weak self] in
@@ -63,18 +63,18 @@ package final class TicketActionSession {
         connected && context == observed && observing == id && observedClient == client
     }
 
-    func run(_ command: TicketMutation, channel: TicketActionChannel, finished: @escaping () -> Void) {
+    package func run(_ command: TicketMutation, channel: TicketActionChannel, finished: @escaping () -> Void) {
         guard !blocked else { return }
         if command.method == .preview { preview = nil }
         perform(command, channel: channel, prior: nil, finished: finished)
     }
 
-    func retry(channel: TicketActionChannel, finished: @escaping () -> Void) {
+    package func retry(channel: TicketActionChannel, finished: @escaping () -> Void) {
         guard !busy, let pending else { return }
         perform(pending.command, channel: channel, prior: pending.id, finished: finished)
     }
 
-    func display(_ error: any Error) { issue = TicketActionIssue.message(error) }
+    package func display(_ error: any Error) { issue = TicketActionIssue.message(error) }
 
     private func perform(
         _ command: TicketMutation, channel: TicketActionChannel, prior: String?, finished: @escaping () -> Void

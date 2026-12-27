@@ -1,0 +1,166 @@
+{
+  "about": "Canonical CL-864 T5 edit & capture command cases verifying shared quick panels, sheets, undo, and native routes sign identical wire arguments.",
+  "cases": [
+    {
+      "name": "mark_ready",
+      "kind": "readiness",
+      "ready": true,
+      "method": "task_edit",
+      "expected_patch": {"readiness": "ready"}
+    },
+    {
+      "name": "mark_draft",
+      "kind": "readiness",
+      "ready": false,
+      "method": "task_edit",
+      "expected_patch": {"readiness": "draft"}
+    },
+    {
+      "name": "status_blocked_no_reason",
+      "kind": "status",
+      "status_id": "st-blocked",
+      "reason": "",
+      "method": "task_transition",
+      "expected_fields": {"target_status_id": "st-blocked"}
+    },
+    {
+      "name": "cancel_with_reason",
+      "kind": "cancel",
+      "reason": "Superseded by CL-918",
+      "method": "task_transition",
+      "expected_fields": {"action": "cancel", "reason": "Superseded by CL-918"}
+    },
+    {
+      "name": "reopen_with_reason",
+      "kind": "reopen",
+      "reason": "Reproduced in release build",
+      "method": "task_transition",
+      "expected_fields": {"action": "reopen", "reason": "Reproduced in release build"}
+    },
+    {
+      "name": "priority_high",
+      "kind": "priority",
+      "priority": "high",
+      "method": "task_edit",
+      "expected_patch": {"priority": "high"}
+    },
+    {
+      "name": "tags_add",
+      "kind": "tags",
+      "tag_ids": ["tag-existing", "tag-ui"],
+      "method": "task_edit",
+      "expected_patch": {"tag_ids": ["tag-existing", "tag-ui"]}
+    },
+    {
+      "name": "assign_me_two_press",
+      "kind": "assign_me",
+      "method": "task_edit",
+      "expected_patch": {"planned_assignee": {"kind": "human"}}
+    },
+    {
+      "name": "assign_gemini_worker_with_reason",
+      "kind": "assign_worker",
+      "session_id": "sess-gemini-1",
+      "provider": "gemini",
+      "reason": "Assign to active Gemini worker",
+      "method": "task_edit",
+      "expected_patch": {
+        "planned_assignee": {"kind": "agent", "provider": "gemini", "session_id": "sess-gemini-1"},
+        "assignment_reason": "Assign to active Gemini worker"
+      }
+    },
+    {
+      "name": "assign_unassigned_with_reason",
+      "kind": "assign_unassigned",
+      "reason": "Clearing current assignee",
+      "method": "task_edit",
+      "expected_patch": {
+        "planned_assignee": {"kind": "unassigned"},
+        "assignment_reason": "Clearing current assignee"
+      }
+    },
+    {
+      "name": "primary_epic_move",
+      "kind": "epic_move",
+      "from_epic_id": "epic-1",
+      "to_epic_id": "epic-2",
+      "method": "group_membership",
+      "expected_fields": {
+        "action": "move",
+        "epic_id": "epic-2",
+        "from_epic_id": "epic-1",
+        "from_epic_revision": 2,
+        "expected_revision": 3
+      }
+    },
+    {
+      "name": "archive_preview_guarded",
+      "kind": "archive_preview",
+      "method": "attachment_cleanup_preview",
+      "expected_fields": {"task_id": "t1", "expected_revision": 5}
+    },
+    {
+      "name": "archive_keep_files",
+      "kind": "archive",
+      "cleanup": false,
+      "method": "task_archive",
+      "expected_fields": {"action": "archive", "cleanup": false}
+    },
+    {
+      "name": "unarchive",
+      "kind": "unarchive",
+      "reason": "Restoring ticket",
+      "method": "task_archive",
+      "expected_fields": {"action": "unarchive", "reason": "Restoring ticket"}
+    },
+    {
+      "name": "undo_status_from_queued",
+      "kind": "undo_status",
+      "method": "task_transition",
+      "expected_fields": {
+        "target_status_id": "st-queued",
+        "reason": "Undo the previous ticket status change"
+      }
+    },
+    {
+      "name": "undo_archive",
+      "kind": "undo_archive",
+      "method": "task_archive",
+      "expected_fields": {"action": "unarchive", "undo": true}
+    },
+    {
+      "name": "new_ticket_bug_starter",
+      "kind": "capture_bug",
+      "method": "task_create",
+      "expected_fields": {
+        "kind": "bug",
+        "starter_fields": {
+          "reproduction": "1. Open ticket 2. Press status",
+          "expected": "Opens panel",
+          "actual": "Crashes"
+        }
+      }
+    },
+    {
+      "name": "new_ticket_playtest_starter",
+      "kind": "capture_playtest",
+      "method": "task_create",
+      "expected_fields": {
+        "kind": "playtest",
+        "starter_fields": {
+          "build": "build-42",
+          "platform": "macOS",
+          "clip": "clip.mp4"
+        }
+      }
+    }
+  ],
+  "refusals": [
+    {"name": "cancel_blank_reason", "kind": "cancel", "reason": "   "},
+    {"name": "reopen_blank_reason", "kind": "reopen", "reason": "\n\t"},
+    {"name": "mark_ready_empty_brief", "kind": "readiness_empty_brief"},
+    {"name": "gemini_worker_missing_reason", "kind": "assign_worker_no_reason", "session_id": "sess-gemini-1"},
+    {"name": "trash_read_only_row_88", "kind": "trash"},
+    {"name": "stale_revision_refusal", "kind": "stale"}
+  ]
+}

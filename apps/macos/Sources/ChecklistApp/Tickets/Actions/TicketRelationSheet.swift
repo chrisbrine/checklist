@@ -1,11 +1,19 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct TicketRelationSheet: View {
+package struct TicketRelationSheet: View {
     let context: TicketFormContext
     let open: (WatchID) -> Void
+    let entry: CommitEntry
+
+    package init(context: TicketFormContext, open: @escaping (WatchID) -> Void, entry: CommitEntry = .native) {
+        self.context = context
+        self.open = open
+        self.entry = entry
+    }
 
     @State private var selection: WatchID?
     @State private var kind = TicketRelationKind.related
@@ -31,14 +39,21 @@ struct TicketRelationSheet: View {
         }
     }
 
-    var body: some View {
+    private var nativeRemovalDialog: Binding<Bool> {
+        Binding(get: { entry == .native && showRemoval }, set: { showRemoval = $0 })
+    }
+
+    package var body: some View {
         TicketSheetFrame(title: "Related tickets", context: context) {
             VStack(alignment: .leading, spacing: Spacing.group) {
                 currentRelations
+                if entry == .page, showRemoval, let pendingRemoval = removal {
+                    guardedRemovalConfirmation(pendingRemoval)
+                }
                 linkForm
             }
         }
-        .confirmationDialog("Remove this relation?", isPresented: $showRemoval, presenting: removal) { value in
+        .confirmationDialog("Remove this relation?", isPresented: nativeRemovalDialog, presenting: removal) { value in
             Button("Remove relation", role: .destructive) {
                 context.run { try value.relation.removal(source: value.revision) }
             }
@@ -129,10 +144,36 @@ struct TicketRelationSheet: View {
                 Text("This preserves the selected ticket as a duplicate and directs users to the canonical ticket.")
                     .foregroundStyle(.secondary)
             }
-            Button("Add relation", action: add)
-                .buttonStyle(.borderedProminent)
-                .disabled(!context.canWrite || selection == nil || (kind == .duplicate && target.locked))
+            let canAdd = context.canWrite && selection != nil && !(kind == .duplicate && target.locked)
+            CommitButton("Add relation", key: "add-relation", entry: entry,
+                         style: (true, false, canAdd), action: add)
         }
+    }
+
+    private func guardedRemovalConfirmation(_ value: TicketRelationRemoval) -> some View {
+        section("Remove this relation?") {
+            Text("Checklist retains its history. Removing a duplicate link does not reopen the duplicate.")
+                .checklistFont(.micro).foregroundStyle(.secondary)
+            removalButtons(value)
+        }
+    }
+
+    private func removalButtons(_ value: TicketRelationRemoval) -> some View {
+        HStack(spacing: Spacing.control) {
+            CommitButton("Remove relation", key: "remove-relation", entry: entry,
+                         style: (false, true, context.canWrite)) { commitRemoval(value) }
+            Button("Cancel", action: cancelRemoval)
+        }
+    }
+
+    private func commitRemoval(_ value: TicketRelationRemoval) {
+        showRemoval = false
+        context.run { try value.relation.removal(source: value.revision) }
+    }
+
+    private func cancelRemoval() {
+        showRemoval = false
+        removal = nil
     }
 
     private func add() {

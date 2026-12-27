@@ -1,1 +1,192 @@
-/* CL-864 T5 shell: shared fact-line quick-edit button styles. */
+/* Shared fact-line quick-edit triggers, ticket form bar and New Ticket button (CL-864 T5).
+ * Uses only tokens from tokens.css so light, dark, forced colors, 320 px and 180% text keep >= 4.5:1 contrast and zero overflow. */
+
+.edit-facts-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.edit-fact-btn {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--hit);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--s1) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: .8667rem;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: background-color var(--quick) var(--ease), border-color var(--quick) var(--ease);
+}
+
+.edit-fact-btn:hover {
+  background: var(--well);
+  border-color: var(--edge);
+}
+
+.edit-fact-btn.is-placeholder,
+.edit-fact-btn.is-planned {
+  color: var(--ink-2);
+}
+
+.edit-fact-btn.change {
+  color: var(--change);
+  font-weight: 560;
+}
+
+.edit-ready-btn {
+  border-color: var(--accept);
+  color: var(--accept);
+  font-weight: 560;
+}
+
+.edit-ready-btn:hover {
+  background: var(--well);
+  border-color: var(--accept);
+}
+
+.edit-fact-text {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  font-size: .8667rem;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.edit-fact-text.change {
+  color: var(--change);
+  font-weight: 560;
+}
+
+.edit-tags-plain {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.edit-tag-btn {
+  gap: var(--s1);
+}
+
+.edit-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--s1) var(--s3);
+  border-radius: var(--r-pill);
+  background: var(--well);
+  color: var(--ink-2);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.edit-trash-note {
+  color: var(--ink-2);
+  padding: var(--s1) var(--s2);
+}
+
+.edit-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.edit-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--hit);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--s1) var(--s3);
+  font-size: .8667rem;
+  font-weight: 520;
+  background: var(--sheet);
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.edit-action-btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.edit-new-ticket {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: var(--hit);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--s1) var(--s4);
+  font-size: .8667rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.edit-kbd {
+  opacity: .88;
+}
+
+.edit-browser-note {
+  margin: var(--s2) 0 0;
+  color: var(--ink-2);
+}
+
+@container page (max-width: 28.7rem) {
+  .edit-fact-btn,
+  .edit-action-btn,
+  .edit-new-ticket {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (pointer: coarse) {
+  .edit-fact-btn,
+  .edit-action-btn,
+  .edit-new-ticket {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  .edit-fact-btn,
+  .edit-action-btn,
+  .edit-new-ticket,
+  .edit-tag-chip {
+    border: 1px solid ButtonText;
+  }
+
+  .edit-fact-btn:focus-visible,
+  .edit-action-btn:focus-visible,
+  .edit-new-ticket:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

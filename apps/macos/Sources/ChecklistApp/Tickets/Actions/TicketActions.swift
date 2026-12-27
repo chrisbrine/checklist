@@ -1,6 +1,7 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
 public struct TicketActions: View {
@@ -88,45 +89,49 @@ private enum TicketActionsSheet: String, Identifiable {
 
 @MainActor
 package struct TicketFormContext {
-    let client: ChecklistClient
-    let target: TicketActionTarget
-    let connected: Bool
-    let session: TicketActionSession
-    let refresh: () -> Void
+    package let client: ChecklistClient
+    package let target: TicketActionTarget
+    package let connected: Bool
+    package let session: TicketActionSession
+    package let refresh: () -> Void
 
     package init(client: ChecklistClient, target: TicketActionTarget, connected: Bool,
                  session: TicketActionSession, refresh: @escaping () -> Void) {
         (self.client, self.target, self.connected, self.session, self.refresh) = (client, target, connected, session, refresh)
     }
 
-    var canWrite: Bool { connected && target.unavailable == nil && !session.blocked }
-    var channel: TicketActionChannel { session.makeChannel(client, id: target.id) }
+    package var canWrite: Bool { connected && target.unavailable == nil && !session.blocked }
+    package var channel: TicketActionChannel { session.makeChannel(client, id: target.id) }
 
-    func run(_ mutation: TicketMutation) {
+    package func run(_ mutation: TicketMutation) {
         guard canWrite else { return }
         session.run(mutation, channel: channel, finished: refresh)
     }
 
-    func run(_ mutation: () throws -> TicketMutation) {
+    package func run(_ mutation: () throws -> TicketMutation) {
         guard canWrite else { return }
         do { run(try mutation()) }
         catch { session.display(error) }
     }
 
-    func retry() {
+    package func retry() {
         session.retry(channel: channel, finished: refresh)
     }
 
-    func undo(_ change: TicketMutation) {
+    package func undo(_ change: TicketMutation) {
         guard target.revision == change.revision, !target.locked else { return }
         run(change)
     }
 }
 
-struct TicketActionFeedback: View {
+package struct TicketActionFeedback: View {
     let context: TicketFormContext
 
-    var body: some View {
+    package init(context: TicketFormContext) {
+        self.context = context
+    }
+
+    package var body: some View {
         let session = context.session
         if let issue = session.issue {
             Text(issue).checklistFont(.micro).foregroundStyle(.orange).textSelection(.enabled)
@@ -134,12 +139,13 @@ struct TicketActionFeedback: View {
         if session.busy {
             ProgressView("Checking ticket action…").controlSize(.small)
         } else if session.pending != nil {
-            Button("Check pending action", action: context.retry).disabled(!context.connected)
+            CommitButton("Check receipt", key: "check-pending",
+                         style: (false, false, context.connected), action: context.retry)
         } else if let notice = session.notice {
             Text(notice).checklistFont(.micro).foregroundStyle(.secondary)
             if let undo = session.undo, context.target.revision == undo.revision, !context.target.locked {
-                Button(undo.method == .archive ? "Undo archive" : "Undo status change") { context.undo(undo) }
-                    .disabled(!context.canWrite).buttonStyle(.link)
+                CommitButton(undo.method == .archive ? "Undo archive" : "Undo status change", key: "undo-action",
+                             style: (false, false, context.canWrite)) { context.undo(undo) }
             }
         }
     }

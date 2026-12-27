@@ -13,23 +13,23 @@ public struct TicketActionTarget: Sendable {
         self.relations = relations
     }
 
-    var revision: TicketRevision? { try? TicketRevision(id: id, record: record) }
-    var category: String { record["status_category"].string ?? "" }
-    var closed: Bool { ["done", "completed", "canceled", "cancelled"].contains(category) }
-    var superseded: Bool { record["disposition"] == .string("superseded") }
-    var archived: Bool { record["archived"].bool == true }
-    var trashed: Bool { record["trashed"].bool == true }
-    var purged: Bool { record["purged"].bool == true }
-    var locked: Bool {
+    package var revision: TicketRevision? { try? TicketRevision(id: id, record: record) }
+    package var category: String { record["status_category"].string ?? "" }
+    package var closed: Bool { ["done", "completed", "canceled", "cancelled"].contains(category) }
+    package var superseded: Bool { record["disposition"] == .string("superseded") }
+    package var archived: Bool { record["archived"].bool == true }
+    package var trashed: Bool { record["trashed"].bool == true }
+    package var purged: Bool { record["purged"].bool == true }
+    package var locked: Bool {
         record["active_attempt_id"].textValue != nil || record["active_verification_request_id"].textValue != nil
     }
-    var canonical: WatchID? {
+    package var canonical: WatchID? {
         guard superseded, let canonical = record["canonical_task_id"].textValue else { return nil }
         let result = WatchID(id.project, canonical)
         return result == id ? nil : result
     }
 
-    var unavailable: String? {
+    package var unavailable: String? {
         if purged { return "This ticket was permanently removed." }
         if trashed { return "This ticket is in Trash." }
         if revision == nil { return "The ticket revision is unavailable." }
@@ -37,12 +37,12 @@ public struct TicketActionTarget: Sendable {
     }
 }
 
-struct TicketRevision: Codable, Equatable, Sendable {
-    let project: String
-    let task: String
-    let version: Int64
+package struct TicketRevision: Codable, Equatable, Sendable {
+    package let project: String
+    package let task: String
+    package let version: Int64
 
-    init(id: WatchID, record: WatchValue) throws {
+    package init(id: WatchID, record: WatchValue) throws {
         guard record["project_id"].string.opaqueID == id.project.opaqueID,
               record["id"].string.opaqueID == id.id.opaqueID,
               !id.project.isEmpty, !id.id.isEmpty, record["purged"].bool != true else {
@@ -53,11 +53,11 @@ struct TicketRevision: Codable, Equatable, Sendable {
         version = try record.requiredRevision()
     }
 
-    var id: WatchID { WatchID(project, task) }
+    package var id: WatchID { WatchID(project, task) }
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.version == rhs.version }
+    package static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.version == rhs.version }
 
-    static func fetch(_ id: WatchID, using client: ChecklistClient) async throws -> TicketActionTarget {
+    package static func fetch(_ id: WatchID, using client: ChecklistClient) async throws -> TicketActionTarget {
         let result = try await client.ownerRead(ticketProjectPath(id) + ["tickets", id.id], project: id.project)
         let record = result["task"].fields.isEmpty ? result : result["task"]
         _ = try TicketRevision(id: id, record: record)
@@ -71,10 +71,10 @@ extension WatchValue {
     var textValue: String? { string.flatMap { $0.isEmpty ? nil : $0 } }
 }
 
-enum TicketActionIssue: LocalizedError {
+package enum TicketActionIssue: LocalizedError {
     case stale, invalidDraft, revisionRequired, reasonRequired, invalidPreview, unavailableSelection, actionLocked
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .stale: "The ticket or connection changed. Reload the current ticket and review the draft."
         case .invalidDraft: "Check the title, brief, acceptance items and tags."
@@ -86,7 +86,7 @@ enum TicketActionIssue: LocalizedError {
         }
     }
 
-    static func message(_ error: any Error) -> String {
+    package static func message(_ error: any Error) -> String {
         if let issue = error as? Self { return issue.errorDescription ?? "Could not change the ticket." }
         switch error {
         case ClientError.refused(_, "REVISION_CONFLICT"), ClientError.stale: return Self.stale.localizedDescription

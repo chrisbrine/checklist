@@ -2,10 +2,10 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-enum TicketAssignmentChoice: Codable, Equatable, Sendable {
+package enum TicketAssignmentChoice: Codable, Equatable, Sendable {
     case unassigned, owner, worker(TicketWorker, policy: Int64)
 
-    var value: WatchValue {
+    package var value: WatchValue {
         switch self {
         case .unassigned: .object(["kind": .string("unassigned")])
         case .owner: .object(["kind": .string("human")])
@@ -13,7 +13,7 @@ enum TicketAssignmentChoice: Codable, Equatable, Sendable {
         }
     }
 
-    var name: String {
+    package var name: String {
         switch self {
         case .unassigned: "Unassigned"
         case .owner: "Me"
@@ -21,18 +21,18 @@ enum TicketAssignmentChoice: Codable, Equatable, Sendable {
         }
     }
 
-    var reasonLimit: Int {
+    package var reasonLimit: Int {
         if case .worker = self { return 2000 }
         return 4000
     }
 
-    func requiresReason(_ existing: WatchValue) -> Bool {
+    package func requiresReason(_ existing: WatchValue) -> Bool {
         if case .worker = self { return true }
         let prior = existing["kind"].string ?? existing.string ?? "unassigned"
         return prior != "unassigned" && !prior.isEmpty && prior != value["kind"].string
     }
 
-    func sameAuthority(as other: Self?) -> Bool {
+    package func sameAuthority(as other: Self?) -> Bool {
         guard let other else { return false }
         if case let .worker(worker, policy) = self, case let .worker(candidate, currentPolicy) = other {
             return worker.matches(candidate) && policy == currentPolicy
@@ -41,25 +41,25 @@ enum TicketAssignmentChoice: Codable, Equatable, Sendable {
     }
 }
 
-struct TicketAssignmentDraft: Codable, Equatable, Sendable {
-    let revision: TicketRevision
-    let existing: WatchValue
-    var choice: TicketAssignmentChoice
-    var reason = ""
+package struct TicketAssignmentDraft: Codable, Equatable, Sendable {
+    package let revision: TicketRevision
+    package let existing: WatchValue
+    package var choice: TicketAssignmentChoice
+    package var reason = ""
 
-    init(_ target: TicketActionTarget, choice: TicketAssignmentChoice) throws {
+    package init(_ target: TicketActionTarget, choice: TicketAssignmentChoice) throws {
         guard let revision = target.revision else { throw TicketActionIssue.revisionRequired }
         self.revision = revision
         self.choice = choice
         existing = target.record["planned_assignee"]
     }
 
-    var validReason: Bool {
+    package var validReason: Bool {
         let text = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.utf8.count <= choice.reasonLimit && (!choice.requiresReason(existing) || !text.isEmpty)
     }
 
-    func command() throws -> TicketMutation {
+    package func command() throws -> TicketMutation {
         guard validReason else { throw TicketActionIssue.reasonRequired }
         let text = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         var patch = ["planned_assignee": choice.value]

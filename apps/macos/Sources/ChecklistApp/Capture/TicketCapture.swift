@@ -2,26 +2,26 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct TicketCapture: Codable, Equatable, Sendable {
-    static let storage = DraftScope(projectID: nil, form: "ticket-capture")
-    var identity = UUID()
-    var project = ""
-    var epic = ""
-    var title = ""
-    var brief = ""
-    var pending = false
-    var kind: CaptureKind?
-    var starterFields: [String: String]?
+package struct TicketCapture: Codable, Equatable, Sendable {
+    package static let storage = DraftScope(projectID: nil, form: "ticket-capture")
+    package var identity = UUID()
+    package var project = ""
+    package var epic = ""
+    package var title = ""
+    package var brief = ""
+    package var pending = false
+    package var kind: CaptureKind?
+    package var starterFields: [String: String]?
     var epicDraft: CaptureEpicDraft?
     var previousEpics: [OpaqueID: String]?
-    var files: [StagedTicketAttachment]?
+    package var files: [StagedTicketAttachment]?
     var processedInputs: Set<UUID>?
     var created: CaptureCompletion?
     var settledFile: CaptureFileCompletion?
     var settledEpic: CaptureEpicCompletion?
 
-    var target: DraftScope { .init(projectID: project, form: "capture:" + identity.uuidString) }
-    var ready: Bool {
+    package var target: DraftScope { .init(projectID: project, form: "capture:" + identity.uuidString) }
+    package var ready: Bool {
         !project.isEmpty && !epic.isEmpty && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -30,16 +30,16 @@ struct TicketCapture: Codable, Equatable, Sendable {
         return .init(projectID: nil, form: "ticket-capture:" + Data(draftID.utf8).ownerDigest)
     }
 
-    static func restore(using client: ChecklistClient, draftID: String? = nil) async throws -> Self? {
+    package static func restore(using client: ChecklistClient, draftID: String? = nil) async throws -> Self? {
         guard let data = try await client.draft(for: storage(for: draftID)) else { return nil }
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
-    func save(using client: ChecklistClient, draftID: String? = nil) async throws {
+    package func save(using client: ChecklistClient, draftID: String? = nil) async throws {
         try await client.saveDraft(JSONEncoder().encode(self), target: Self.storage(for: draftID))
     }
 
-    func submit(using client: ChecklistClient) async throws -> OwnerResult {
+    package func submit(using client: ChecklistClient) async throws -> OwnerResult {
         guard ready, pending, created == nil else { throw ClientError.invalidRequest }
         let scope = try await client.currentScope()
         let action = try OwnerAction("task_create", project: project, subject: identity.uuidString,
@@ -55,7 +55,7 @@ struct TicketCapture: Codable, Equatable, Sendable {
         return try await action.captureSubmit(using: client, scope: scope, target: target)
     }
 
-    func commandFields() throws -> [String: WatchValue] {
+    package func commandFields() throws -> [String: WatchValue] {
         guard title.utf8.count <= 2_000 else { throw CaptureInputError.longField("Title", 2_000) }
         guard brief.utf8.count <= 65_536 else { throw CaptureInputError.longField("Brief", 65_536) }
         var fields: [String: WatchValue] = ["title": .string(title), "brief": .string(brief), "epic_id": .string(epic)]
@@ -71,7 +71,7 @@ struct TicketCapture: Codable, Equatable, Sendable {
         entry["id"].string.opaqueID == epic.opaqueID && CaptureEpic(entry, project: project) != nil
     }
 
-    func createdTicket(_ data: WatchValue) throws -> WatchID {
+    package func createdTicket(_ data: WatchValue) throws -> WatchID {
         guard data["project_id"].string.opaqueID == project.opaqueID,
               data["epic_id"].string.opaqueID == epic.opaqueID,
               let id = data["id"].string, !id.isEmpty else { throw ClientError.invalidResponse }
@@ -91,6 +91,17 @@ struct TicketCapture: Codable, Equatable, Sendable {
     func followingDraft() -> Self {
         TicketCapture(project: project, epic: epic, previousEpics: previousEpics, processedInputs: processedInputs,
                       settledEpic: settledEpic)
+    }
+}
+
+extension TicketCapture {
+    package init(project: String = "", epic: String = "", title: String = "", brief: String = "",
+                 kind: CaptureKind? = nil) {
+        self.project = project
+        self.epic = epic
+        self.title = title
+        self.brief = brief
+        self.kind = kind
     }
 }
 

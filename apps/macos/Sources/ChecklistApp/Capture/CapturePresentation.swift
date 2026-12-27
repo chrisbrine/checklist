@@ -29,12 +29,14 @@ public final class CaptureLifecycle {
 
 public struct CapturePresentation {
     let initialProject: String?
+    let initialEpic: String?
     let inputs: [CaptureInput]
     let draftID: String?
     let lifecycle: CaptureLifecycle?
-    public init(initialProject: String? = nil, inputs: [CaptureInput] = [], draftID: String? = nil,
-                lifecycle: CaptureLifecycle? = nil) {
+    public init(initialProject: String? = nil, initialEpic: String? = nil, inputs: [CaptureInput] = [],
+                draftID: String? = nil, lifecycle: CaptureLifecycle? = nil) {
         self.initialProject = initialProject
+        self.initialEpic = initialEpic
         self.inputs = inputs
         self.draftID = draftID
         self.lifecycle = lifecycle

@@ -1,5 +1,6 @@
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
 struct CaptureEpicPicker: View {
@@ -57,8 +58,9 @@ struct CaptureEpicPicker: View {
         let name = Binding(get: { editor.draft.epicDraft?.name ?? "" }, set: { editor.draft.epicDraft?.name = $0 })
         return HStack {
             TextField("Epic name", text: name).disabled(pending)
-            Button(pending ? "Check Epic Creation" : "Create Epic") { Task { await editor.createEpic() } }
-                .disabled(name.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            let canCreateEpic = !name.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            CommitButton(pending ? "Check Epic Creation" : "Create Epic", key: "create-epic",
+                         style: (false, false, canCreateEpic)) { Task { await editor.createEpic() } }
             if !pending { Button("Cancel") { editor.draft.epicDraft = nil } }
         }
     }

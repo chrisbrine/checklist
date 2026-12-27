@@ -2,15 +2,15 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-enum TicketActionForm: String, Codable, CaseIterable, Sendable {
+package enum TicketActionForm: String, Codable, CaseIterable, Sendable {
     case edit, assignment, preview, other
 
-    func scope(_ id: WatchID) -> DraftScope {
+    package func scope(_ id: WatchID) -> DraftScope {
         DraftScope(projectID: id.project, form: "ticket-" + rawValue + ":" + id.id)
     }
 }
 
-enum TicketMutationMethod: String, Codable, Sendable {
+package enum TicketMutationMethod: String, Codable, Sendable {
     case edit = "task_edit"
     case transition = "task_transition"
     case archive = "task_archive"
@@ -18,14 +18,14 @@ enum TicketMutationMethod: String, Codable, Sendable {
     case relation = "task_link"
 }
 
-enum TicketMutationBasis: Codable, Equatable, Sendable {
+package enum TicketMutationBasis: Codable, Equatable, Sendable {
     case none
     case status(String, category: String)
     case tags([String])
     case worker(TicketWorker, policy: Int64)
     case ticket(String)
 
-    func verify(_ id: WatchID, using client: ChecklistClient) async throws {
+    package func verify(_ id: WatchID, using client: ChecklistClient) async throws {
         switch self {
         case .none: return
         case let .status(selector, category):
@@ -51,15 +51,15 @@ enum TicketMutationBasis: Codable, Equatable, Sendable {
     }
 }
 
-struct TicketMutation: Codable, Equatable, Sendable {
-    let method: TicketMutationMethod
-    let form: TicketActionForm
-    let revision: TicketRevision
-    let fields: [String: WatchValue]
-    var basis: TicketMutationBasis = .none
-    var priorStatus: TicketStatusUndo?
+package struct TicketMutation: Codable, Equatable, Sendable {
+    package let method: TicketMutationMethod
+    package let form: TicketActionForm
+    package let revision: TicketRevision
+    package let fields: [String: WatchValue]
+    package var basis: TicketMutationBasis = .none
+    package var priorStatus: TicketStatusUndo?
 
-    var arguments: [String: WatchValue] {
+    package var arguments: [String: WatchValue] {
         fields.merging(["task_id": .string(revision.task), "expected_revision": .integer(revision.version)]) { _, exact in exact }
     }
 
@@ -77,7 +77,7 @@ struct TicketMutation: Codable, Equatable, Sendable {
         }
     }
 
-    func result(_ value: WatchValue) throws -> TicketActionResult {
+    package func result(_ value: WatchValue) throws -> TicketActionResult {
         if method == .preview { return .preview(try TicketArchivePreview(value, revision: revision)) }
         let record = value["task"].fields.isEmpty ? value : value["task"]
         let after = try TicketRevision(id: revision.id, record: record)
@@ -99,22 +99,45 @@ struct TicketMutation: Codable, Equatable, Sendable {
     }
 }
 
-enum TicketActionResult: Sendable {
+extension TicketMutation {
+    package init(
+        method: TicketMutationMethod,
+        form: TicketActionForm,
+        revision: TicketRevision,
+        fields: [String: WatchValue],
+        basis: TicketMutationBasis = .none
+    ) {
+        self.method = method
+        self.form = form
+        self.revision = revision
+        self.fields = fields
+        self.basis = basis
+        self.priorStatus = nil
+    }
+}
+
+package enum TicketActionResult: Sendable {
     case preview(TicketArchivePreview)
     case changed(TicketMutation?, notice: String)
 }
 
-struct PendingTicketAction: Sendable {
-    let id: String
-    let command: TicketMutation
+package struct PendingTicketAction: Sendable {
+    package let id: String
+    package let command: TicketMutation
 }
 
-struct TicketActionChannel: Sendable {
-    let client: ChecklistClient
-    let screen: WatchID
-    let active: @Sendable () async -> Bool
+package struct TicketActionChannel: Sendable {
+    package let client: ChecklistClient
+    package let screen: WatchID
+    package let active: @Sendable () async -> Bool
 
-    func pending() async throws -> PendingTicketAction? {
+    package init(client: ChecklistClient, screen: WatchID, active: @escaping @Sendable () async -> Bool) {
+        self.client = client
+        self.screen = screen
+        self.active = active
+    }
+
+    package func pending() async throws -> PendingTicketAction? {
         for form in TicketActionForm.allCases {
             if let result = try await client.featureCommand(for: form.scope(screen)) {
                 guard let data = result.content else { throw ClientError.invalidResponse }
@@ -128,7 +151,7 @@ struct TicketActionChannel: Sendable {
         return nil
     }
 
-    func send(_ command: TicketMutation, retryID: String? = nil) async throws -> OwnerResult {
+    package func send(_ command: TicketMutation, retryID: String? = nil) async throws -> OwnerResult {
         let scope = try await client.currentScope()
         let target = command.form.scope(screen)
         let action = try command.action(using: client, on: screen, active: active)
@@ -140,19 +163,19 @@ struct TicketActionChannel: Sendable {
         return try await action.send(using: client, scope: scope, feature: feature)
     }
 
-    func finish(_ id: String, command: TicketMutation, result: WatchValue) async throws -> TicketActionResult {
+    package func finish(_ id: String, command: TicketMutation, result: WatchValue) async throws -> TicketActionResult {
         let effect = try command.result(result)
         let clearDraft = command.form == .edit || command.form == .assignment
         try await client.retireFeature(command.form.scope(screen), commandID: id, removeDraft: clearDraft)
         return effect
     }
 
-    func readDraft<D: Decodable>(_ type: D.Type, form: TicketActionForm) async throws -> D? {
+    package func readDraft<D: Decodable>(_ type: D.Type, form: TicketActionForm) async throws -> D? {
         guard let data = try await client.draft(for: form.scope(screen)) else { return nil }
         return try JSONDecoder().decode(type, from: data)
     }
 
-    func saveDraft<D: Encodable>(_ draft: D, form: TicketActionForm) async throws {
+    package func saveDraft<D: Encodable>(_ draft: D, form: TicketActionForm) async throws {
         try await client.saveDraft(JSONEncoder().encode(draft), target: form.scope(screen))
     }
 }

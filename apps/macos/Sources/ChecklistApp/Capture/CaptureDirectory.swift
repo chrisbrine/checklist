@@ -54,16 +54,22 @@ enum CaptureDirectory {
     }
 }
 
-struct CaptureEpicDraft: Codable, Equatable, Sendable {
-    var id = UUID()
-    var name = ""
-    var pending = false
+package struct CaptureEpicDraft: Codable, Equatable, Sendable {
+    package var id = UUID()
+    package var name = ""
+    package var pending = false
 
-    func target(project: String) -> DraftScope {
+    package init(id: UUID = UUID(), name: String = "", pending: Bool = false) {
+        self.id = id
+        self.name = name
+        self.pending = pending
+    }
+
+    package func target(project: String) -> DraftScope {
         .init(projectID: project, form: "capture-epic:" + id.uuidString)
     }
 
-    func submit(using client: ChecklistClient, project: String) async throws -> OwnerResult {
+    package func submit(using client: ChecklistClient, project: String) async throws -> OwnerResult {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw ClientError.invalidRequest }
         guard title.utf8.count <= 200 else { throw CaptureInputError.longField("Epic name", 200) }

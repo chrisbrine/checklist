@@ -1,10 +1,12 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct TicketAssignmentSheet: View {
+package struct TicketAssignmentSheet: View {
     let context: TicketFormContext
+    let entry: CommitEntry
 
     @State private var draft: TicketAssignmentDraft?
     @State private var workers: TicketWorkers?
@@ -12,7 +14,12 @@ struct TicketAssignmentSheet: View {
     @State private var issue: String?
     @State private var journal = TicketDraftJournal()
 
-    var body: some View {
+    package init(context: TicketFormContext, entry: CommitEntry = .native) {
+        self.context = context
+        self.entry = entry
+    }
+
+    package var body: some View {
         TicketSheetFrame(title: "Planned assignment", context: context) { fields }
         .task(id: context.target.id) { await load() }
         .onChange(of: draft) { prior, latest in stage(prior: prior, latest: latest) }
@@ -49,8 +56,8 @@ struct TicketAssignmentSheet: View {
             if loading { ProgressView("Checking worker eligibility…").controlSize(.small) }
             if workers == nil, !loading { Button("Retry worker eligibility", action: retryWorkers) }
             if !isCurrent(current) { reviewDraft(current) }
-            Button("Save planned assignment") { submit(current) }
-                .buttonStyle(.borderedProminent).disabled(!canSubmit(current))
+            CommitButton("Save planned assignment", key: "save-assignment", entry: entry,
+                         style: (true, false, canSubmit(current))) { submit(current) }
         }
         .disabled(journal.submitting || context.session.blocked)
     }

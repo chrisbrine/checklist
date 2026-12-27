@@ -1,6 +1,7 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
 @MainActor
@@ -14,6 +15,7 @@ public struct TicketCaptureView: View {
     @State private var receiver: CaptureInputReceiver
     @State private var lifecycleBinding = UUID()
     @FocusState private var titleFocused: Bool
+    @Environment(\.commitEntry) private var commitEntry
 
     public init(client: ChecklistClient, projects: [CaptureProject], presentation: CapturePresentation = .init(),
                 open: @escaping (WatchID) -> Void, close: @escaping () -> Void) {
@@ -104,9 +106,21 @@ public struct TicketCaptureView: View {
             Button("Save and Close", action: requestClose)
                 .keyboardShortcut(.cancelAction).disabled(editor.busy || receiver.draining)
             Spacer()
-            Button(submitLabel, action: requestSubmit)
-                .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-                .disabled(!editor.canSubmit || !canWriteProject || receiver.draining || receiver.hasUnattemptedInputs)
+            submitButton
+        }
+    }
+
+    private var canPressSubmit: Bool {
+        editor.canSubmit && canWriteProject && !receiver.draining && !receiver.hasUnattemptedInputs
+    }
+
+    @ViewBuilder private var submitButton: some View {
+        let button = CommitButton(submitLabel, key: "create-ticket", entry: commitEntry,
+                                  style: (true, false, canPressSubmit), action: requestSubmit)
+        if commitEntry == .native {
+            button.keyboardShortcut(.return, modifiers: .command)
+        } else {
+            button
         }
     }
 
@@ -125,7 +139,7 @@ public struct TicketCaptureView: View {
     }
 
     private func restore() async {
-        await editor.restore(initialProject: presentation.initialProject)
+        await editor.restore(initialProject: presentation.initialProject, initialEpic: presentation.initialEpic)
         titleFocused = editor.canEdit
         acceptPresentation()
     }

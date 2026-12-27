@@ -1,15 +1,29 @@
 import ChecklistOwner
 import ChecklistStyle
+import ChecklistTrustedControls
 import SwiftUI
 
-struct TicketEditor: View {
+package enum TicketEditFocus: Hashable, Sendable {
+    case title, brief, acceptance
+}
+
+package struct TicketEditor: View {
     let context: TicketFormContext
+    let focus: TicketEditFocus?
+    let entry: CommitEntry
     @State private var draft: TicketEditDraft?
     @State private var tags: [TicketChoice] = []
     @State private var readIssue: String?
     @State private var journal = TicketDraftJournal()
+    @FocusState private var activeField: TicketEditFocus?
 
-    var body: some View {
+    package init(context: TicketFormContext, focus: TicketEditFocus? = nil, entry: CommitEntry = .native) {
+        self.context = context
+        self.focus = focus
+        self.entry = entry
+    }
+
+    package var body: some View {
         TicketSheetFrame(title: "Edit ticket", context: context) {
             if let value = draft {
                 fields(Binding(get: { draft ?? value }, set: { draft = $0 }))
@@ -27,8 +41,9 @@ struct TicketEditor: View {
     private func fields(_ draft: Binding<TicketEditDraft>) -> some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             if draft.wrappedValue.revision != context.target.revision { staleDraft(draft.wrappedValue) }
-            TextField("Title", text: draft.content.title)
-            TextField("Brief & expected outcome", text: draft.content.brief, axis: .vertical).lineLimit(5...14)
+            TextField("Title", text: draft.content.title).focused($activeField, equals: .title)
+            TextField("Brief & expected outcome", text: draft.content.brief, axis: .vertical)
+                .lineLimit(5...14).focused($activeField, equals: .brief)
             priority(draft.content.priority)
             acceptance(draft.content.acceptance)
             tagPicker(draft.content.tags)
@@ -36,9 +51,8 @@ struct TicketEditor: View {
                 Text("Choose a primary Epic in the ticket details before saving. Your edit draft is kept.")
                     .checklistFont(.micro).foregroundStyle(.orange)
             }
-            Button("Save ticket changes") { submit(draft.wrappedValue) }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canSubmit(draft.wrappedValue))
+            CommitButton("Save ticket changes", key: "save-ticket", entry: entry,
+                         style: (true, false, canSubmit(draft.wrappedValue))) { submit(draft.wrappedValue) }
         }
         .disabled(context.session.blocked || journal.submitting)
     }
@@ -136,6 +150,7 @@ struct TicketEditor: View {
             guard !Task.isCancelled else { return }
             if let loaded, loaded.revision.id == context.target.id { draft = loaded }
             else { draft = try TicketEditDraft(context.target) }
+            if let focus { activeField = focus }
         } catch {
             if !Task.isCancelled { readIssue = TicketActionIssue.message(error) }
         }

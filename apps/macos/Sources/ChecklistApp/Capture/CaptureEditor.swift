@@ -46,13 +46,13 @@ final class CaptureEditor {
             (draft.created != nil || draft.pending || (draft.ready && defaults.kinds.contains(kind)))
     }
 
-    func restore(initialProject: String?) async {
+    func restore(initialProject: String?, initialEpic: String? = nil) async {
         guard !loaded, !busy, !Task.isCancelled else { return }
         busy = true
         defer { busy = false }
         do {
             draft = try await TicketCapture.restore(using: client, draftID: draftID) ??
-                TicketCapture(project: initialProject ?? "")
+                TicketCapture(project: initialProject ?? "", epic: initialEpic ?? "")
             try Task.checkCancellation()
             try? await finishEpic()
             loaded = true
