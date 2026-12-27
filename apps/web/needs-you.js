@@ -223,6 +223,13 @@ export class NeedsYouPage {
     return null;
   }
 
+  /** Overview supplies the whole filter at once. Stop a previous search before changing projects. */
+  showList(project, query) {
+    clearTimeout(this.#typing);
+    this.typed = query;
+    return this.setFilter({status: "open", project, text: query.trim()});
+  }
+
   search(text, isNow = false) {
     this.typed = clampText(text);
     clearTimeout(this.#typing);
