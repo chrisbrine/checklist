@@ -27,6 +27,8 @@ pub(crate) struct MockGiteaState {
     pub(crate) recorded_auth_headers: Vec<String>,
     pub(crate) inject_pr_even_when_issues_requested: bool,
     pub(crate) disable_timeline_and_assets: bool,
+    pub(crate) return_null_empty_lists: bool,
+    pub(crate) force_empty_repos: bool,
     pub(crate) omit_oauth_scopes: bool,
     pub(crate) reject_issue_search_scope: bool,
     pub(crate) reject_comment_write_scope: bool,
@@ -200,7 +202,16 @@ async fn handle_user_repos(
         )
             .into_response();
     }
-    paginate_json_array(repo_fixtures(), &params)
+    let (repos, null_empty) = {
+        let guard = state.lock().expect("lock state");
+        let repos = if guard.force_empty_repos {
+            Vec::new()
+        } else {
+            repo_fixtures()
+        };
+        (repos, guard.return_null_empty_lists)
+    };
+    paginate_json_array(repos, &params, null_empty)
 }
 
 async fn handle_repo_search(
@@ -215,20 +226,33 @@ async fn handle_repo_search(
         .get("q")
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    let matched: Vec<Value> = repo_fixtures()
-        .into_iter()
-        .filter(|r| {
-            r["full_name"]
-                .as_str()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .contains(&q)
-        })
-        .collect();
+    let (force_empty, null_empty) = {
+        let guard = state.lock().expect("lock state");
+        (guard.force_empty_repos, guard.return_null_empty_lists)
+    };
+    let matched: Vec<Value> = if force_empty {
+        Vec::new()
+    } else {
+        repo_fixtures()
+            .into_iter()
+            .filter(|r| {
+                r["full_name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .contains(&q)
+            })
+            .collect()
+    };
     let total = matched.len();
+    let data = if matched.is_empty() && null_empty {
+        Value::Null
+    } else {
+        Value::Array(matched)
+    };
     let mut resp = (
         http::StatusCode::OK,
-        Json(json!({ "ok": true, "data": matched })),
+        Json(json!({ "ok": true, "data": data })),
     )
         .into_response();
     resp.headers_mut().insert(
@@ -241,6 +265,7 @@ async fn handle_repo_search(
 pub(crate) fn paginate_json_array(
     items: Vec<Value>,
     params: &BTreeMap<String, String>,
+    null_when_empty: bool,
 ) -> Response {
     let total = items.len();
     let page = params
@@ -255,7 +280,12 @@ pub(crate) fn paginate_json_array(
         .max(1);
     let start = (page - 1).saturating_mul(limit);
     let slice: Vec<Value> = items.into_iter().skip(start).take(limit).collect();
-    let mut resp = (http::StatusCode::OK, Json(slice)).into_response();
+    let body = if slice.is_empty() && null_when_empty {
+        Value::Null
+    } else {
+        Value::Array(slice)
+    };
+    let mut resp = (http::StatusCode::OK, Json(body)).into_response();
     resp.headers_mut().insert(
         "x-total-count",
         http::HeaderValue::from_str(&total.to_string()).expect("x-total-count"),

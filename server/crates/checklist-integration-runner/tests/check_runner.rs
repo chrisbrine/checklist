@@ -6,6 +6,7 @@ mod support;
 mod check_runner {
     mod composite_runtime;
     mod diagnostics;
+    mod incremental_closed;
     mod regression_generations;
     mod safety_and_faults;
     mod schedule_and_admit;

@@ -214,6 +214,13 @@ impl GiteaTransport {
             message: format!("failed to parse Gitea JSON response: {err}"),
         })
     }
+
+    /// Decode a Gitea JSON array endpoint, treating Go's serialized nil-slice `null` as empty.
+    pub(crate) fn decode_json_list<T: DeserializeOwned>(
+        body: &[u8],
+    ) -> Result<Vec<T>, SourceError> {
+        Ok(Self::decode_json::<Option<Vec<T>>>(body)?.unwrap_or_default())
+    }
 }
 
 fn build_http_client(config: &GiteaClientConfig) -> Result<Client, SourceError> {

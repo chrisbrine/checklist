@@ -47,7 +47,8 @@ pub(crate) async fn handle_list_issues(
             .into_response();
     }
     let items = collect_listed_issues(&state, &params);
-    paginate_json_array(items, &params)
+    let null_empty = state.lock().expect("lock state").return_null_empty_lists;
+    paginate_json_array(items, &params, null_empty)
 }
 
 fn collect_listed_issues(
@@ -119,14 +120,14 @@ pub(crate) async fn handle_list_comments(
     if let Err(resp) = check_auth(&headers, &state) {
         return resp;
     }
-    let comments = state
-        .lock()
-        .expect("lock state")
-        .comments
-        .get(&index)
-        .cloned()
-        .unwrap_or_default();
-    paginate_json_array(comments, &params)
+    let (comments, null_empty) = {
+        let guard = state.lock().expect("lock state");
+        (
+            guard.comments.get(&index).cloned().unwrap_or_default(),
+            guard.return_null_empty_lists,
+        )
+    };
+    paginate_json_array(comments, &params, null_empty)
 }
 
 #[derive(Deserialize)]
@@ -206,15 +207,23 @@ fn handle_optional_subresource(
     if let Err(resp) = check_auth(headers, state) {
         return resp;
     }
-    if state
-        .lock()
-        .expect("lock state")
-        .disable_timeline_and_assets
-    {
+    let (disabled, null_empty) = {
+        let guard = state.lock().expect("lock state");
+        (
+            guard.disable_timeline_and_assets,
+            guard.return_null_empty_lists,
+        )
+    };
+    if disabled {
         return not_found_json("Not Found");
     }
     let rows = if index == 11 { seed() } else { Vec::new() };
-    (StatusCode::OK, Json(rows)).into_response()
+    let body = if rows.is_empty() && null_empty {
+        Value::Null
+    } else {
+        Value::Array(rows)
+    };
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 pub(crate) async fn handle_attachment(

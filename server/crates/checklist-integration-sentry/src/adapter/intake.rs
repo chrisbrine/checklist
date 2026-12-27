@@ -77,7 +77,7 @@ fn build_issues_path(org: &str, project: &str, request: ChangedItemsRequest<'_>)
         "sort=date".to_owned(),
         format!("limit={}", request.limit.clamp(1, 100)),
     ];
-    if !query_terms.is_empty() {
+    if !query_terms.is_empty() || request.filters.include_closed {
         params.push(format!("query={}", percent_encode(&query_terms.join(" "))));
     }
     for env in &request.filters.environments {

@@ -304,6 +304,77 @@ impl TestHarness {
         .expect("fetch observer outcome")
     }
 
+    pub(crate) async fn start_swappable_runtime(
+        scope: &str,
+        items: Vec<checklist_integration_core::FakeItemRecord>,
+        token: &str,
+        display: &str,
+    ) -> (
+        Self,
+        Arc<sources::SwappableSource>,
+        checklist_integration_runner::IntegrationRuntime,
+        String,
+    ) {
+        let mut cfg = checklist_integration_core::FakeSourceConfig::default();
+        cfg.credentials
+            .insert(token.into(), sources::valid_token_behavior(display));
+        cfg.scopes.push(sources::mock_scope(scope));
+        cfg.items.insert(scope.into(), items);
+        let src = sources::SwappableSource::new(cfg);
+        let registry = Arc::new(
+            IntegrationProviderRegistry::builder()
+                .register_source(
+                    Arc::clone(&src) as Arc<dyn checklist_integration_core::IssueSource>
+                )
+                .expect("register swappable source")
+                .build(),
+        );
+        let fx = Self::start(Arc::clone(&registry)).await;
+        let conn = fx.create_encrypted_connection(token, display).await;
+        let link_id = fx.create_link(&conn, "proj-alpha", scope, 25).await;
+        let runtime = checklist_integration_runner::IntegrationRuntime::from_edge_client(
+            Arc::clone(&fx.primary),
+            fx.store.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            registry,
+            fx.edge_client.clone(),
+        );
+        (fx, src, runtime, link_id)
+    }
+
+    pub(crate) async fn run_global_check(
+        &self,
+        runtime: &checklist_integration_runner::IntegrationRuntime,
+    ) -> (u64, u64, u64) {
+        let admitted = self.admit_owner_global_check().await;
+        let done = runtime
+            .runner()
+            .execute_run(&admitted.run_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            done.state,
+            checklist_store_integrations::CheckRunState::Succeeded
+        );
+        (
+            done.counts.new,
+            done.counts.skipped,
+            done.counts.carried_over,
+        )
+    }
+
+    pub(crate) async fn ticket_activity_notes(&self, task_id: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT body FROM checklist.messages
+             WHERE project_id = 'proj-alpha' AND task_id = $1 AND origin = 'integration_activity'
+             ORDER BY created_at ASC",
+        )
+        .bind(task_id)
+        .fetch_all(&self.pool)
+        .await
+        .expect("query ticket messages")
+    }
+
     pub(crate) async fn teardown(self) {
         self.edge_handle.shutdown();
         self.store.pool().close().await;

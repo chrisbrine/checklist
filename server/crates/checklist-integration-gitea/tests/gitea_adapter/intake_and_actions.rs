@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use crate::gitea_adapter::fixtures::{GITEA_HOST, PRIMARY_SCOPE_ID, TOKEN_VALID};
 use crate::gitea_adapter::mock_server::spawn_mock_gitea;
 
-fn test_ctx() -> EdgeRequestContext {
+pub(crate) fn test_ctx() -> EdgeRequestContext {
     EdgeRequestContext {
         correlation_id: "gitea-test".to_owned(),
         host: GITEA_HOST.to_owned(),
@@ -24,11 +24,11 @@ fn test_ctx() -> EdgeRequestContext {
     }
 }
 
-fn valid_cred() -> ResolvedCredential {
+pub(crate) fn valid_cred() -> ResolvedCredential {
     ResolvedCredential::new(CredentialKind::BotToken, TOKEN_VALID, GITEA_HOST)
 }
 
-fn primary_scope() -> ExternalScope {
+pub(crate) fn primary_scope() -> ExternalScope {
     ExternalScope {
         canonical_id: PRIMARY_SCOPE_ID.to_owned(),
         display_name: PRIMARY_SCOPE_ID.to_owned(),
@@ -38,7 +38,7 @@ fn primary_scope() -> ExternalScope {
     }
 }
 
-fn mock_source(origin: &str) -> GiteaIssueSource {
+pub(crate) fn mock_source(origin: &str) -> GiteaIssueSource {
     GiteaIssueSource::with_config(GiteaClientConfig {
         base_url_override: Some(origin.to_owned()),
         ..GiteaClientConfig::default()

@@ -184,10 +184,10 @@ pub(crate) async fn list_gitea_scopes(
 
 fn decode_repo_list(body: &[u8], is_search: bool) -> Result<Vec<GiteaRepo>, core::SourceError> {
     if is_search {
-        let wrapped: GiteaRepoSearchResponse = GiteaTransport::decode_json(body)?;
-        Ok(wrapped.data)
+        let wrapped: Option<GiteaRepoSearchResponse> = GiteaTransport::decode_json(body)?;
+        Ok(wrapped.and_then(|resp| resp.data).unwrap_or_default())
     } else {
-        GiteaTransport::decode_json(body)
+        GiteaTransport::decode_json_list(body)
     }
 }
 
@@ -228,7 +228,7 @@ pub(crate) async fn list_gitea_changed_items(
             ),
         )
         .await?;
-    let raw_issues: Vec<GiteaIssue> = GiteaTransport::decode_json(&resp.body)?;
+    let raw_issues: Vec<GiteaIssue> = GiteaTransport::decode_json_list(&resp.body)?;
     let raw_len = raw_issues.len();
     let mut items = Vec::with_capacity(raw_len);
     let mut high_water = request.cursor.since_timestamp;
