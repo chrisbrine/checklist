@@ -329,17 +329,71 @@ fn assert_no_event_partition_scan(label: &str, lines: &[String]) {
     assert!(plan.contains("event_fence_counters") && !plan.contains("events_20") && !plan.contains("events_default"), "{label}: bad plan:\n{plan}");
 }
 
+async fn prepared_ticket_fence(m: &MeasuredFixture) -> String {
+    // This fixture has one connection. Ask the real reader to prepare the entire
+    // statement, including the request visibility predicate appended to fence.sql.
+    let selector = browser_selector::encode(PROJECT).unwrap();
+    let query = ReadQuery::parse(ReadKind::Tickets, None).unwrap();
+    let spec = rich_spec(
+        ReadKind::Tickets,
+        &selector,
+        None,
+        &query,
+        BrowserCapability::TicketsRead,
+        None,
+    );
+    read_rich(m, &CursorKey::new(1, [77; 32]), spec)
+        .await
+        .unwrap();
+    let prefix = include_str!("../../../checklist-store-project-access/src/browser/rich/fence.sql");
+    sqlx::query_scalar(
+        "SELECT statement FROM pg_prepared_statements WHERE starts_with(statement, $1) AND cardinality(parameter_types) = 14",
+    )
+    .bind(prefix)
+    .fetch_one(&m.f.pool)
+    .await
+    .unwrap()
+}
+
+async fn explain_ticket_fence(m: &MeasuredFixture) {
+    let sql = prepared_ticket_fence(m).await;
+    // Default ticket page of the measured browser. It has no Needs You grant,
+    // no request or machine selector, and no session or full-text search.
+    let cursor: Vec<_> = "task ticket project tag status epic triage group message attempt session taxonomy import_receipt integration"
+        .split_ascii_whitespace()
+        .collect();
+    let mut validator = cursor.clone();
+    validator.extend("request human_request attachment object relation".split_ascii_whitespace());
+    let lines = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS) {sql}"
+    )))
+    .bind(vec![PROJECT])
+    .bind(cursor)
+    .bind(false)
+    .bind(vec!["sessions"])
+    .bind(Option::<&str>::None)
+    .bind(Option::<&str>::None)
+    .bind(false)
+    .bind(Vec::<&str>::new())
+    .bind(Vec::<&str>::new())
+    .bind(false)
+    .bind(false)
+    .bind(validator)
+    .bind(true)
+    .bind(Vec::<&str>::new())
+    .fetch_all(&m.f.pool)
+    .await
+    .unwrap();
+    assert_no_event_partition_scan("browser/rich/fence.sql", &lines);
+}
+
 #[tokio::test]
 async fn cl694_part2_explain_o1_validators_zero_event_partitions() {
     let m = MeasuredFixture::new().await;
     seed_large_board(&m, 50).await;
     owner_write(&m, "task_create", &json!({"title": "Emit real event", "kind": "work", "epic_id": "epic-cache-1"})).await;
 
-    let fence_sql = include_str!("../../../checklist-store-project-access/src/browser/rich/fence.sql");
-    let fence_lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS) {fence_sql}")))
-        .bind(vec![PROJECT]).bind(vec!["task", "ticket", "status", "project"]).bind(false).bind(vec!["sessions"]).bind(Option::<&str>::None)
-        .fetch_all(&m.f.pool).await.unwrap();
-    assert_no_event_partition_scan("browser/rich/fence.sql", &fence_lines);
+    explain_ticket_fence(&m).await;
 
     let head_sql = include_str!("../../../checklist-store-project-access/src/browser/ticket_head.sql");
     let head_lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS) {head_sql}")))

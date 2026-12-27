@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 const RECEIVERS: &str = "/recipients?answer=a1";
 const PARTS: [&str; 3] = ["?more=1", "/answers", RECEIVERS];
+const PAINT: &str = "5373bda3-9137-4200-a2f6-bbfaaae44f31";
+const REMOVE_PAINT: &str = "UPDATE checklist.objects SET state='trash_pending',trash_key='trash/'||id::text WHERE display_name='paint.png'";
 
 struct Page<'a> {
     http: &'a Http,
@@ -236,15 +238,7 @@ async fn acknowledge_after_cancel(f: &Fixture, p: &Page<'_>) {
 
 async fn remove_after_cancel(f: &Fixture, p: &Page<'_>) {
     let old = p.get("/answers").send().await.unwrap();
-    expect_change(
-        f,
-        p,
-        "object",
-        "5373bda3-9137-4200-a2f6-bbfaaae44f31",
-        "UPDATE checklist.objects SET state='trash_pending',trash_key='trash/'||id::text WHERE display_name='paint.png'",
-        true,
-    )
-    .await;
+    expect_change(f, p, "object", PAINT, REMOVE_PAINT, true).await;
     assert!(!p.data("/answers").await.to_string().contains("paint.png"));
     assert!(old.text().await.unwrap().contains("paint.png"));
     assert!(!p.data("?more=1").await.to_string().contains("paint.png"));
@@ -321,6 +315,44 @@ async fn revoked(f: &Fixture, p: &Page<'_>) {
     )
     .await;
     expect_change(f, p, "delivery", "d", "", false).await;
+}
+
+#[tokio::test]
+async fn request_file_changes_refresh_visible_detail_without_replacing_the_summary() {
+    let m = MeasuredFixture::with_connections(5).await;
+    seed(&m, 2).await;
+    let (http, _run) = Http::start(&m.f).await;
+    let page = reader_for(&m.f, &http, false).await;
+    let list = "/v1/workspace?surface=requests";
+    let list_tag = page.tag(list).await;
+    assert_eq!(page.data(list).await["open_count"], "1");
+    let cursor = page.cursor().await;
+    change(&m.f, "attachment", "unrelated", "").await;
+    assert!(!page.replay(&cursor).await.contains("\"needs_you\""));
+    assert_eq!(page.status(list, &list_tag).await, 304);
+
+    let answers = page.tag("/answers").await;
+    let files = page.tag("/files?kind=submitted").await;
+    assert_eq!(page.status("/answers", &answers).await, 304);
+    assert_eq!(page.status("/files?kind=submitted", &files).await, 304);
+    for path in ["?more=1", "/answers"] {
+        assert!(
+            page.data(path).await.to_string().contains("paint.png"),
+            "{path}"
+        );
+    }
+    let cursor = page.cursor().await;
+    change(&m.f, "object", PAINT, REMOVE_PAINT).await;
+    assert!(page.replay(&cursor).await.contains("\"needs_you\""));
+    assert_eq!(page.status(list, &list_tag).await, 304);
+    assert_eq!(page.status("/answers", &answers).await, 200);
+    assert_eq!(page.status("/files?kind=submitted", &files).await, 200);
+    for path in ["?more=1", "/answers"] {
+        assert!(
+            !page.data(path).await.to_string().contains("paint.png"),
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -205,7 +205,10 @@ async fn s1_real_attachment_add_update_and_settlement_invalidate_all_views() {
     let ny1 = read_needs_you(&m, &key, ny0.etag.as_deref()).await;
     let (t1, t_tag1) = read_native_owner_tickets(&m, Some(&t_tag0)).await;
     assert!(!a1.not_modified && body_json(&a1.body)["data"]["rows"].as_array().unwrap().len() == 1, "S1: upload_commit must invalidate Attachments");
-    assert!(!ny1.not_modified, "S1: upload_commit must invalidate NeedsYou");
+    // This ticket has no request and the reader has no Needs You grant. A ticket-only
+    // upload must not reveal a change through the requests-only list validator.
+    assert!(ny1.not_modified, "S1: unrelated upload changed the request list");
+    assert_eq!(ny1.etag, ny0.etag);
     assert_eq!(t1["tickets_page"]["tasks"][0]["attachment_count"], 1, "S1: upload_commit must invalidate native Read::Tickets");
 
     // 2. Real attachment_update (unlink + restore_link)
@@ -238,7 +241,8 @@ async fn s1_real_attachment_add_update_and_settlement_invalidate_all_views() {
     let ny_after_settle = read_needs_you(&m, &key, ny_before_settle.etag.as_deref()).await;
     let (t4, _) = read_native_owner_tickets(&m, Some(&t_tag3)).await;
     assert!(!a4.not_modified && body_json(&a4.body)["data"]["rows"][0]["availability"] == "original_missing", "S1: finish_settlement must invalidate Attachments");
-    assert!(!ny_after_settle.not_modified, "S1: finish_settlement must invalidate NeedsYou");
+    assert!(ny_after_settle.not_modified, "S1: unrelated settlement changed the request list");
+    assert_eq!(ny_after_settle.etag, ny_before_settle.etag);
     assert!(t4.get("tickets_page").is_some(), "S1: finish_settlement must invalidate native Read::Tickets");
 }
 
