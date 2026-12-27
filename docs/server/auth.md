@@ -852,6 +852,19 @@ identity and project grants work (`repo_bound = true`), while
 `/workspaces/` mount, so `work_source_capture` and workspace file staging remain
 scoped to `/workspaces/...`.
 
+#### Project scope for a container worker
+
+After enrollment, the owner can approve the existing grant replacement
+operation for each issuer. The signed Mac maintenance command accepts
+`--replace-grants ISSUER --all-projects CAPABILITY...` to include current
+and future active projects, or `--bound-projects` in the same position to
+withdraw that broad access. Omitting both preserves the current scope.
+The owner must sign the exact sorted capability list and, when selected,
+the `all_projects` boolean in the same grant permit. The app checks both
+against the receipt. Project reach and allowed actions are independent.
+Choose explicit worker capabilities for a worker. A project grant alone
+does not bind a directory or enable source capture.
+
 #### Container folder binding (CL-586)
 
 An enrolled container worker calls `project_workspace_bind` with the UUID of

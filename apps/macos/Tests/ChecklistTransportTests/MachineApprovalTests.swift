@@ -30,6 +30,16 @@ final class MachineApprovalTests: XCTestCase {
         XCTAssertEqual(body["machine"]["workspaces"].array.first?["capabilities"].array.compactMap(\.string), capabilities)
     }
 
+    func testWorkerProjectSetupAndSubmissionGrants() throws {
+        let names = ["changes_list", "my_work", "project_create", "work_resume", "work_submit_prepare", "work_validate"]
+        let input = try MachineApprovalWire.encode(MachineApprovalWire.form(capabilities: names))
+        XCTAssertNoThrow(try MachineApprovalIntent(input, digest: input.sha256, epoch: "1"))
+        for brokerTool in ["project_workspace_bind", "work_source_capture", "service_info", "operation_wait",
+                           "operation_get", "command_status"] {
+            XCTAssertFalse(AgentCapabilities.accepts([brokerTool]))
+        }
+    }
+
     func testDisabledAssistantContactCapabilitiesAreRefused() throws {
         XCTAssertTrue(AgentCapabilities.accepts(["message_send", "session_list"]))
         for capability in ["agent_message_send", "agent_resolve"] {

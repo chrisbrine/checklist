@@ -31,9 +31,11 @@ package struct MachineAdministration: Equatable, Sendable {
         return try .init(kind: .rename, identity: computer, body: ["name": .string(name)])
     }
 
-    package static func grants(issuer: String, capabilities: [String]) throws -> Self {
+    package static func grants(issuer: String, capabilities: [String], allProjects: Bool? = nil) throws -> Self {
         guard AgentCapabilities.accepts(capabilities) else { throw ClientError.invalidRequest }
-        return try .init(kind: .grants, identity: issuer, body: ["capabilities": .array(capabilities.sorted().map(WatchValue.string))])
+        var body: [String: WatchValue] = ["capabilities": .array(capabilities.sorted().map(WatchValue.string))]
+        if let allProjects { body["all_projects"] = .boolean(allProjects) }
+        return try .init(kind: .grants, identity: issuer, body: body)
     }
 
     private init(kind: Kind, identity: String, body: [String: WatchValue]) throws {
@@ -70,7 +72,7 @@ package struct MachineAdministration: Equatable, Sendable {
         case .grants: try grants(issuer: identity, capabilities: fields.requireArray("capabilities").map {
             guard let name = $0.string else { throw ClientError.invalidRequest }
             return name
-        })
+        }, allProjects: fields["all_projects"].bool)
         }
     }
 
@@ -80,6 +82,7 @@ package struct MachineAdministration: Equatable, Sendable {
         case .associate, .rename: try requireHostReceipt(data)
         case .grants:
             guard data["issuer_id"].string.opaqueID == identity.opaqueID, data["capabilities"] == body["capabilities"],
+                  body["all_projects"].map({ data["all_projects"] == $0 }) ?? true,
                   ["project_count", "workspace_count", "session_count"].allSatisfy({ (data[$0].integer ?? -1) >= 0 }) else {
                 throw ClientError.invalidResponse
             }
