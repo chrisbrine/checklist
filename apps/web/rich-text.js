@@ -171,7 +171,7 @@ function inlineToken(match, input) {
     const full = input.slice(match.index, found.end);
     return {token: inlineLinkToken(full, match[2], found.url), nextIndex: found.end};
   }
-  if (match.index > 0 && /[A-Za-z0-9]/.test(input[match.index - 1])) return {token: {kind: "text", text: stripBidi(raw)}, nextIndex: match.index + raw.length};
+  if (!isBoundaryBefore(input, match.index)) return {token: {kind: "text", text: stripBidi(raw)}, nextIndex: match.index + raw.length};
   return {token: inlineLinkToken(raw, null, raw), nextIndex: match.index + raw.length};
 }
 

@@ -3,8 +3,8 @@ import {renderTicketDetail} from "./detail-ticket.js";
 import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
 import {applicationFetch, host} from "./host.js";
 import {InspectorModel} from "./inspector-model.js";
-import {interrupted} from "./loader.js";
-import {attachmentItem, downloadLink, mediaCards} from "./media-view.js";
+import {failureText, interrupted, settledFailure} from "./loader.js";
+import {attachmentItem, dismissInspectorDialog, downloadLink, mediaCards, restoreInspectorFocus} from "./media-view.js";
 import {renderRichText} from "./rich-draw.js";
 import {decodeUtf8Preview, stripBidi} from "./rich-text.js";
 import {scopedKey} from "./routes.js";
@@ -156,7 +156,7 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
   return {
     open: pane.open, state: pane.sections, host: pane.host, handles: pane.extras.handles, openSources: pane.openSources,
     segment: pane.segmentState.activeFor("ticket"), canBack: pane.canBack, menuOpen: pane.flags.menu, submissionLoading: pane.flags.submissionLoading,
-    requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submission: pane.extras.submission,
+    requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submissions: pane.extras.submissions, submission: pane.extras.submission,
     metaOpen: pane.flags.meta, briefSourceOpen: pane.flags.briefSource, earlierOpen: pane.flags.earlier,
     facetName: (kind, id) => pane.app.facetName(kind, pane.view.project, id), media: pane.app.media(pane.view.project),
     onSegment: id => pane.selectSegment(id), onBack: () => void pane.back(), onClose: () => pane.close(),
@@ -168,6 +168,7 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
     onOpenMedia: (ref, trigger) => void pane.openEmbeddedMedia(ref, trigger),
     onInspectText: (item, trigger) => pane.textInspector.show(item, trigger),
     onOpenRequest: req => void openRequestInInbox(pane, req),
+    onRetryWork: () => void pane.loadWork(false), onMoreWork: () => void pane.loadWork(true),
     onToggleMeta: flip("meta"), onToggleBriefSource: flip("briefSource"), onToggleEarlier: flip("earlier"),
     onToggleSource: (key, next) => { if (next) pane.openSources.add(key); else pane.openSources.delete(key); repaint(); },
     onSection: id => pane.toggleSection(id), onMore: id => pane.loadSection(id, true),
@@ -176,7 +177,33 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
   };
 }
 
-/** Lazily load optional CL-864 T0/T8 reads (submissions, earlier files, desktop link handles); tolerates 400/404. */
+async function syncActiveSubmission(pane, rows, more, scope, signal) {
+  const active = rows.find(r => r.is_current) ?? rows[0] ?? null;
+  if (!active) { pane.extras.submission = null; return; }
+  if (more && pane.extras.submission?.summary?.id === active.id) return;
+  const path = ticketReads.submissionDetail(scope.project_id, scope.parent_id, active.id);
+  const detail = await pane.app.reader.json(path, "decodeSubmissionDetail", {...scope, object_id: active.id}, signal);
+  pane.extras.submission = detail.data.item ?? null;
+}
+
+/** Load or page Work submissions and active submission detail, clearing stale results on confirmed empty lists. */
+export async function loadWorkSubmissions(pane, more, signal) {
+  const {project, id} = pane.view, scope = {project_id: project, parent_id: id};
+  const prev = pane.extras.submissions ?? {rows: [], next: null, status: "loading", error: null};
+  try {
+    const page = await pane.app.reader.page(cursor => ticketReads.submissions(project, id, cursor), more ? prev.next : null, "decodeSubmissions", scope, signal);
+    const rows = more && !page.reset ? [...prev.rows, ...page.data.rows] : page.data.rows;
+    pane.extras.submissions = {rows, next: page.data.has_more ? page.data.next_cursor : null, status: "ready", error: null};
+    await syncActiveSubmission(pane, rows, more, scope, signal);
+    return null;
+  } catch (error) {
+    if (interrupted(error)) throw error;
+    pane.extras.submissions = {...(pane.extras.submissions ?? prev), status: "error", error: failureText(error)};
+    return settledFailure(error) ? null : error;
+  }
+}
+
+/** Lazily load optional CL-864 T0/T8 reads (requests, earlier files, desktop link handles); tolerates 400/404. */
 export async function loadOptionalTicketReads(pane, kind, signal) {
   const {project, id} = pane.view, scope = {project_id: project, parent_id: id};
   const tryRead = async (path, decoder, sc = scope) => {
@@ -188,10 +215,6 @@ export async function loadOptionalTicketReads(pane, kind, signal) {
     if (pane.host.can("handles")) pane.extras.handles = indexHostHandles(await pane.host.ask("handles", {project_id: project, task_id: id}).catch(() => null));
   } else if (kind === "files") {
     pane.extras.earlierFiles = await tryRead(ticketReads.earlierFiles(project, id), "decodeEarlierFiles");
-  } else if (kind === "work") {
-    const list = await tryRead(ticketReads.submissions(project, id), "decodeSubmissions");
-    const cur = list?.rows?.find(r => r.is_current) ?? list?.rows?.[0];
-    if (cur) pane.extras.submission = (await tryRead(ticketReads.submissionDetail(project, id, cur.id), "decodeSubmissionDetail", {...scope, object_id: cur.id}))?.item ?? null;
   }
 }
 
@@ -204,36 +227,27 @@ export async function verifyFileBytes(item, {fetcher = (p, init) => host().fetch
   if (!response.ok) throw new Error(`Could not load file (${response.status}).`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.byteLength > maxResultBytes) throw new Error("File exceeds the 4 MiB inspection limit.");
-  if (item.size !== null && item.size !== undefined && Number(item.size) !== bytes.byteLength) {
-    throw new Error("File size does not match verified metadata.");
-  }
-  const actualHash = toHex(await globalThis.crypto.subtle.digest("SHA-256", bytes));
-  if (actualHash !== item.sha256.toLowerCase()) throw new Error("File digest does not match verified SHA-256.");
+  if (item.size !== null && item.size !== undefined && Number(item.size) !== bytes.byteLength) throw new Error("File size does not match verified metadata.");
+  if (toHex(await globalThis.crypto.subtle.digest("SHA-256", bytes)) !== item.sha256.toLowerCase()) throw new Error("File digest does not match verified SHA-256.");
   return bytes;
 }
 
+const emptyInspectorState = (loading = false) => ({loading, error: null, bytes: null, text: "", truncated: false, results: null, resultError: null, showFailures: false});
+
 /** Accessible text, Markdown and test-result inspector (rows 99 & 155) with Styled/Raw toggle and SHA-256 check. */
 export class TextFileInspector {
-  model = new InspectorModel();
-  #dialog = null;
-  #trigger = null;
-  #abort = null;
-  #state = {loading: false, error: null, bytes: null, text: "", truncated: false, results: null, resultError: null, showFailures: false};
+  model = new InspectorModel(); #dialog = null; #trigger = null; #abort = null; #state = emptyInspectorState();
 
   get open() { return this.#dialog !== null; }
 
   show(item, trigger, {fetcher} = {}) {
-    this.teardown();
-    this.model.open([{...item, kind: "text", src: item.path}], 0, "single");
+    this.teardown(); this.model.open([{...item, kind: "text", src: item.path}], 0, "single");
     this.#trigger = {node: trigger ?? null, key: trigger?.dataset?.key ?? null};
-    this.#abort = new AbortController();
-    this.#state = {loading: true, error: null, bytes: null, text: "", truncated: false, results: null, resultError: null, showFailures: false};
+    this.#abort = new AbortController(); this.#state = emptyInspectorState(true);
     this.#dialog = el("dialog", {className: "inspector", attrs: {role: "dialog", "aria-modal": "true", "aria-labelledby": "text-inspector-title"},
       on: {cancel: e => { e.preventDefault(); e.stopPropagation?.(); this.close(); },
         keydown: e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); this.close(); } }}});
-    document.body.append(this.#dialog);
-    this.#dialog.showModal();
-    this.#render();
+    document.body.append(this.#dialog); this.#dialog.showModal(); this.#render();
     void this.#load(item, fetcher);
   }
 
@@ -260,16 +274,14 @@ export class TextFileInspector {
     const modeBtn = (mode, label) => button(label, () => { this.model.setTextMode(mode); this.#render(); },
       {data: {key: `text-mode:${mode}`}, attrs: {"aria-pressed": String(this.model.textMode === mode)}});
     return el("div", {className: "inspector-text-controls"}, modeBtn("styled", "Styled"), modeBtn("raw", "Raw"),
-      isTestResultFileName(item.label) && this.#state.bytes ? button("Read test results", () => this.#readResults(), {data: {key: "text:read-results"}}) : null,
-      downloadLink(item));
+      isTestResultFileName(item.label) && this.#state.bytes ? button("Read test results", () => this.#readResults(), {data: {key: "text:read-results"}}) : null, downloadLink(item));
   }
 
   #body(item) {
     if (this.#state.loading) return note("Verifying file…", "hint");
     if (this.#state.error) return note(this.#state.error, "warning");
     const content = this.model.textMode === "raw"
-      ? el("pre", {className: "plain"}, el("code", {text: this.#state.text}))
-      : renderRichText(this.#state.text, {baseHeadingLevel: 3});
+      ? el("pre", {className: "plain"}, el("code", {text: this.#state.text})) : renderRichText(this.#state.text, {baseHeadingLevel: 3});
     return el("div", {className: "inspector-text-stage"}, this.#controls(item),
       this.#state.results ? renderTestResults(this.#state.results, {showFailures: this.#state.showFailures, onToggleFailures: v => { this.#state.showFailures = v; this.#render(); }}) : null,
       this.#state.resultError ? note(this.#state.resultError, "warning") : null,
@@ -280,25 +292,15 @@ export class TextFileInspector {
     const item = this.model.current;
     this.#dialog.replaceChildren(
       el("div", {className: "inspector-head"}, el("h2", {text: stripBidi(item.label), attrs: {id: "text-inspector-title", tabindex: -1}}),
-        button("Close", () => this.close(), {data: {key: "text-inspector:close"}})),
-      this.#body(item));
+        button("Close", () => this.close(), {data: {key: "text-inspector:close"}})), this.#body(item));
     this.#dialog.querySelector("[data-key='text-inspector:close']")?.focus();
   }
 
-  close() {
-    const {node, key} = this.#trigger ?? {};
-    this.teardown();
-    (node?.isConnected ? node : key && document.querySelector(`[data-key="${CSS.escape(key)}"]`))?.focus();
-  }
+  close() { const trigger = this.#trigger; this.teardown(); restoreInspectorFocus(trigger); }
 
   teardown() {
-    this.#abort?.abort();
-    this.#abort = null;
-    const dialog = this.#dialog;
-    this.#dialog = null;
-    this.#trigger = null;
-    this.model.close();
-    if (dialog?.open) dialog.close();
-    dialog?.remove();
+    this.#abort?.abort(); this.#abort = null;
+    const dialog = this.#dialog; this.#dialog = this.#trigger = null;
+    this.model.close(); dismissInspectorDialog(dialog, false);
   }
 }

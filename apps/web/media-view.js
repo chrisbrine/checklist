@@ -18,44 +18,35 @@ const kindLabels = {image: "Image", video: "Video", audio: "Audio"};
 export const unavailableText = "Media preview unavailable or not granted for this project.";
 
 /** The inline destination for an exact MIME type, or null when the bytes may only download. */
-export function inlineKind(mime) {
-  return Object.keys(inlineTypes).find(kind => inlineTypes[kind].includes(mime)) ?? null;
-}
+export const inlineKind = mime => Object.keys(inlineTypes).find(kind => inlineTypes[kind].includes(mime)) ?? null;
 
 /** A MIME type inferred from a file name for media originals, whose rows carry no type. */
 export function typeFromName(name) {
-  const extension = /\.([A-Za-z0-9]{2,5})$/.exec(typeof name === "string" ? name : "")?.[1].toLowerCase();
-  return Object.hasOwn(extensionTypes, extension ?? "") ? extensionTypes[extension] : null;
+  const ext = /\.([A-Za-z0-9]{2,5})$/.exec(typeof name === "string" ? name : "")?.[1].toLowerCase();
+  return Object.hasOwn(extensionTypes, ext ?? "") ? extensionTypes[ext] : null;
 }
 
 /** Whether a file name is a verified text, Markdown or test-result file readable in the text inspector (rows 99, 155). */
 export function textFileKind(name) {
-  const extension = /\.([A-Za-z0-9]{2,8})$/.exec(typeof name === "string" ? name : "")?.[1].toLowerCase();
-  return Object.hasOwn(textExtensions, extension ?? "") ? textExtensions[extension] : null;
+  const ext = /\.([A-Za-z0-9]{2,8})$/.exec(typeof name === "string" ? name : "")?.[1].toLowerCase();
+  return Object.hasOwn(textExtensions, ext ?? "") ? textExtensions[ext] : null;
 }
 
-function attempt(build) {
-  try { return build(); } catch { return null; }
-}
+const attempt = build => { try { return build(); } catch { return null; } };
 
 /** One display item. `build(download)` makes the exact original path; `thumb()` an optional preview path. */
 function mediaItem(meta, build, thumb) {
-  const src = attempt(() => build(false));
-  const kind = src ? inlineKind(meta.mime) : null;
-  const image = kind === "image" ? (thumb && attempt(thumb)) || src : null;
-  return {...meta, kind, src: kind ? src : null, path: src, thumb: image, download: src ? attempt(() => build(true)) : null};
+  const src = attempt(() => build(false)), kind = src ? inlineKind(meta.mime) : null;
+  return {...meta, kind, src: kind ? src : null, path: src, thumb: kind === "image" ? (thumb && attempt(thumb)) || src : null, download: src ? attempt(() => build(true)) : null};
 }
 
 const isUnavailableRow = row => Boolean(row.cleaned_at || (row.availability && row.availability !== "available"));
-
-function attachmentMeta(row, blocked) {
-  return {
-    key: `attachment:${row.project_id}:${row.id}`, label: row.display_name, mime: row.media_type, size: row.size ?? null,
-    version: row.version, sha256: row.sha256, description: row.description ?? null, availability: row.availability ?? "available",
-    cleaned_at: row.cleaned_at ?? null, kept: row.kept ?? true, revision: row.revision ?? null, added_at: row.added_at ?? null,
-    is_reference: row.is_reference ?? false, textKind: blocked ? null : textFileKind(row.display_name),
-  };
-}
+const attachmentMeta = (row, blocked) => ({
+  key: `attachment:${row.project_id}:${row.id}`, label: row.display_name, mime: row.media_type, size: row.size ?? null,
+  version: row.version, sha256: row.sha256, description: row.description ?? null, availability: row.availability ?? "available",
+  cleaned_at: row.cleaned_at ?? null, kept: row.kept ?? true, revision: row.revision ?? null, added_at: row.added_at ?? null,
+  is_reference: row.is_reference ?? false, textKind: blocked ? null : textFileKind(row.display_name),
+});
 
 /** A ticket attachment; unavailable or cleaned rows carry no media path so they never offer Inspect or Download. */
 export function attachmentItem(row, selector) {
@@ -219,6 +210,18 @@ function stage(item, slot, onError) {
 
 const position = model => `${model.left + 1} of ${model.items.length}: ${model.current.label}`;
 
+/** Return keyboard focus to the trigger control that opened an inspector dialog. */
+export const restoreInspectorFocus = trigger =>
+  (trigger?.node?.isConnected ? trigger.node : trigger?.key && document.querySelector(`[data-key="${CSS.escape(trigger.key)}"]`))?.focus();
+
+/** Close and remove an inspector `<dialog>`, releasing media if requested. */
+export function dismissInspectorDialog(dialog, clearMedia = false) {
+  if (!dialog) return;
+  if (clearMedia) releaseMedia(dialog);
+  if (dialog.open) dialog.close();
+  dialog.remove();
+}
+
 /** The accessible media dialog. Escape and Close return focus to the control that opened it. */
 export class MediaInspector {
   model = new InspectorModel();
@@ -285,43 +288,38 @@ export class MediaInspector {
     this.#dialog.querySelector(".position").textContent = position(this.model);
   }
 
-  #replace(slot, item) {
-    const old = this.#dialog.querySelector(`[data-slot="${slot}"]`);
-    releaseMedia(old);
-    old.replaceWith(stage(item, slot, this.#onError));
-  }
-
-  close() {
-    const {node, key} = this.#trigger ?? {};
-    this.teardown();
-    const target = node?.isConnected ? node : key && document.querySelector(`[data-key="${CSS.escape(key)}"]`);
-    target?.focus();
-  }
-
-  teardown() {
-    const dialog = this.#dialog;
-    this.#dialog = null;
-    this.#trigger = null;
-    this.model.close();
-    if (!dialog) return;
-    releaseMedia(dialog);
-    if (dialog.open) dialog.close();
-    dialog.remove();
-  }
+  #replace(slot, item) { const old = this.#dialog.querySelector(`[data-slot="${slot}"]`); releaseMedia(old); old.replaceWith(stage(item, slot, this.#onError)); }
+  close() { const trigger = this.#trigger; this.teardown(); restoreInspectorFocus(trigger); }
+  teardown() { const dialog = this.#dialog; this.#dialog = this.#trigger = null; this.model.close(); dismissInspectorDialog(dialog, true); }
 }
 
-/** Verify and open an embedded rich-content attachment reference through the ticket's authorized attachments list. */
+const matchAttachment = (pane, ref) => (pane.sections.get("attachments")?.rows ?? [])
+  .find(r => r.id === ref.attachmentId && r.sha256?.toLowerCase() === ref.sha256.toLowerCase()) ?? null;
+
+async function resolveAttachmentRow(pane, view, ref) {
+  let att = pane.sections.get("attachments");
+  if (!att || att.status === "error") await pane.loadSection("attachments", false);
+  let row = pane.view === view ? matchAttachment(pane, ref) : null;
+  for (let hops = 0; !row && pane.view === view && hops < 20; hops += 1) {
+    att = pane.sections.get("attachments");
+    const cursor = att?.next;
+    if (!cursor || att?.status === "error") break;
+    await pane.loadSection("attachments", true);
+    row = pane.view === view ? matchAttachment(pane, ref) : null;
+    if (pane.sections.get("attachments")?.next === cursor) break;
+  }
+  return pane.view === view ? row : null;
+}
+
+/** Verify and open an embedded rich-content attachment reference across authorized attachment pages. */
 export async function openEmbeddedMedia(pane, ref, trigger, notify) {
   const view = pane.view;
   if (view?.kind !== "ticket" || !ref?.attachmentId || !ref?.sha256) return false;
-  const att = pane.sections.get("attachments");
-  if (!att || att.status === "error") await pane.loadSection("attachments", false);
+  const row = await resolveAttachmentRow(pane, view, ref);
   if (pane.view !== view) return false;
-  const row = (pane.sections.get("attachments")?.rows ?? []).find(r => r.id === ref.attachmentId && r.sha256?.toLowerCase() === ref.sha256.toLowerCase());
   const media = pane.app.media(view.project), item = row ? attachmentItem(row, media.selector) : null;
   if (!item?.path) { notify?.("Embedded attachment is unavailable."); return false; }
   if (item.kind) { media.open([item], 0, trigger, "single"); return true; }
   if (item.textKind) { pane.textInspector.show(item, trigger); return true; }
-  notify?.("This attachment cannot be inspected inline.");
-  return false;
+  notify?.("This attachment cannot be inspected inline."); return false;
 }

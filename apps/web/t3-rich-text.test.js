@@ -196,3 +196,17 @@ test("decodeUtf8Preview trims before split multi-byte UTF-8 boundary without thr
   assert.equal(preview.text.endsWith("aaa"), true);
   assert.throws(() => decodeUtf8Preview(new Uint8Array([0x61, 0xff, 0x62]), 131_072), "real invalid UTF-8 still fails");
 });
+
+test("scanner and inline link renderer share exact isBoundaryBefore rule for Unicode, +, - and . (F08)", () => {
+  for (const prefix of ["é", "+", "-", ".", "foo"]) {
+    const sample = `${prefix}https://example.com/foo`;
+    assert.deepEqual(scanLinks(sample), [], `scanner rejects ${prefix} prefix`);
+    const copied = [];
+    const browserNode = renderRichText(sample, {onCopyUrl: u => copied.push(u)});
+    const copyBtns = browserNode.querySelectorAll("BUTTON").filter(b => b.classes.has("rich-copy-url"));
+    assert.equal(copyBtns.length, 0, `renderer offers no Copy for ${prefix} prefix`);
+    const handles = new Map([["https://example.com/foo", "a".repeat(32)]]);
+    const desktopNode = renderRichText(sample, {handles, onOpenLink: () => copied.push("open")});
+    assert.equal(desktopNode.querySelectorAll("BUTTON").filter(b => b.classes.has("rich-link")).length, 0, `no handle button for ${prefix} prefix`);
+  }
+});

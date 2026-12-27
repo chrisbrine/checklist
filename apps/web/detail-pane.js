@@ -2,7 +2,7 @@ import {receivedView} from "./agents-view.js";
 import {DetailActions} from "./detail-actions.js";
 import {BackStack, TicketDependencyTracker, handleTicketKeydown, handleTicketOutsideClick} from "./detail-links.js";
 import {DetailSegmentState} from "./detail-segments.js";
-import {TextFileInspector, buildTicketPaneContext, loadOptionalTicketReads, sections, ticketDetail} from "./detail-view.js";
+import {TextFileInspector, buildTicketPaneContext, loadOptionalTicketReads, loadWorkSubmissions, sections, ticketDetail} from "./detail-view.js";
 import {button, note, replace} from "./dom.js";
 import {mediaSummary, missingRequestNotices, requestDetail} from "./inbox-view.js";
 import {announce, showDetail, showList, ui} from "./layout.js";
@@ -24,7 +24,7 @@ export class DetailPane {
   lane = new Lane(); lanes = new Map(); view = null; open = new Set(); openSources = new Set(); sections = new Map();
   history = new BackStack(); deps = new TicketDependencyTracker(); segmentState = new DetailSegmentState();
   textInspector = new TextFileInspector(); data = null; message = null; received = null; request = null; missing = null;
-  extras = {requests: null, earlierFiles: null, submission: null, handles: null};
+  extras = {requests: null, earlierFiles: null, submissions: null, submission: null, handles: null};
   flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   #quietTimer = null;
 
@@ -47,7 +47,7 @@ export class DetailPane {
   #reset() {
     this.abort(); this.textInspector.teardown(); this.lanes.clear(); this.open = new Set(); this.openSources = new Set(); this.sections = new Map(); this.deps.clear();
     this.data = this.message = this.received = this.request = this.missing = null;
-    this.extras = {requests: null, earlierFiles: null, submission: null, handles: null};
+    this.extras = {requests: null, earlierFiles: null, submissions: null, submission: null, handles: null};
     this.flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   }
 
@@ -58,13 +58,20 @@ export class DetailPane {
     return ids;
   }
 
+  #workPaths(v) {
+    if (this.segmentState.activeFor("ticket") !== "work") return [];
+    const subId = this.extras.submission?.summary?.id;
+    return [ticketReads.submissions(v.project, v.id, null), ...(subId ? [ticketReads.submissionDetail(v.project, v.id, subId)] : [])];
+  }
+
   paths() {
     const v = this.view;
     if (!v || v.kind === "round") return [];
     if (v.kind === "item") return [this.app.rounds.details.itemPath(v)];
     if (v.kind === "session") return [paths.received(v.project, v.id, null)];
     if (v.kind === "request") return v.row.kind === "media" ? [] : [paths.request(v.project, v.id)];
-    return [paths.ticket(v.project, v.id), paths.section(v.project, v.id, "relations", null), ...[...this.#activeSectionIds()].map(id => this.#sectionPath(id, null))];
+    return [paths.ticket(v.project, v.id), paths.section(v.project, v.id, "relations", null),
+      ...[...this.#activeSectionIds()].map(id => this.#sectionPath(id, null)), ...this.#workPaths(v)];
   }
 
   #sectionPath(id, cursor) {
@@ -98,20 +105,33 @@ export class DetailPane {
     const missing = name => !this.sections.get(name) || this.sections.get(name).status === "error";
     if (id === "files") { if (missing("attachments")) void this.loadSection("attachments", false); if (!this.extras.earlierFiles) void this.#loadExtra("files"); }
     if (id === "notes" && missing("history")) void this.loadSection("history", false);
-    if (id === "work" && !this.extras.submission) void this.#loadExtra("work");
+    if (id === "work" && (!this.extras.submissions || this.extras.submissions.status === "error")) void this.loadWork(false);
     this.repaint();
   }
 
   openEmbeddedMedia(ref, trigger) { return openEmbeddedMedia(this, ref, trigger, announce); }
 
+  async loadWork(more = false) {
+    const view = this.view, lane = this.lanes.get("extra:work") ?? new Lane();
+    if (view?.kind !== "ticket") return;
+    this.lanes.set("extra:work", lane);
+    this.flags.submissionLoading = true;
+    this.extras.submissions = {...(this.extras.submissions ?? emptyPage()), status: "loading", error: null};
+    this.repaint();
+    try {
+      const fail = await this.app.run(lane, signal => loadWorkSubmissions(this, more, signal));
+      if (fail) this.app.onFailed?.(fail);
+    } catch (error) { if (interrupted(error)) return; }
+    finally { if (this.view === view) this.flags.submissionLoading = false; }
+    if (this.view === view) this.repaint();
+  }
+
   async #loadExtra(kind) {
     const view = this.view, lane = this.lanes.get(`extra:${kind}`) ?? new Lane();
     if (view?.kind !== "ticket") return;
     this.lanes.set(`extra:${kind}`, lane);
-    if (kind === "work") this.flags.submissionLoading = true;
     try { await this.app.run(lane, signal => loadOptionalTicketReads(this, kind, signal)); }
     catch (error) { if (interrupted(error)) return; }
-    finally { if (this.view === view && kind === "work") this.flags.submissionLoading = false; }
     if (this.view === view) this.repaint();
   }
 
@@ -189,7 +209,8 @@ export class DetailPane {
       catch (error) { if (interrupted(error)) throw error; failure ??= this.#sectionError(section, error); }
     }
     const seg = this.segmentState.activeFor("ticket");
-    if (seg === "files" || seg === "work") await loadOptionalTicketReads(this, seg, signal);
+    if (seg === "files") await loadOptionalTicketReads(this, "files", signal);
+    else if (seg === "work") failure ??= await loadWorkSubmissions(this, false, signal);
     return failure;
   }
 

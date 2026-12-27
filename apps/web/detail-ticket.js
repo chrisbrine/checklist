@@ -195,37 +195,43 @@ function renderFilesSegment(ctx) {
   return [el("section", {className: "detail-section", attrs: {"aria-label": "Files"}}, attState?.error ? note(attState.error, "warning") : null, list, moreBtn, earlierFilesDisclosure(ctx))];
 }
 
+function submissionsList(subState, ctx) {
+  const rows = subState?.rows ?? [];
+  const items = rows.length ? el("ul", {className: "records"}, ...rows.map(r => el("li", {className: "record"},
+    el("div", {className: "record-head"}, el("span", {className: "record-title", text: [r.kind ? stripBidi(r.kind) : "Submission", r.author ? stripBidi(r.author) : null].filter(Boolean).join(" · ")}),
+      r.is_current ? el("span", {className: "micro accept", text: "Current"}) : null),
+    el("p", {className: "small quiet", text: [formatDate(r.created_at), r.check_count ? `${r.check_count} checks` : null, r.file_count ? `${r.file_count} files` : null].filter(Boolean).join(" · ")})))) : null;
+  const moreBtn = subState?.next && ctx.onMoreWork
+    ? button(subState.status === "loading" ? "Loading…" : "Load more", ctx.onMoreWork, {data: {key: "more:submissions"}}) : null;
+  return items || moreBtn ? el("section", {className: "detail-section", attrs: {"aria-label": "Submissions"}}, el("h3", {text: "Submissions"}), items, moreBtn) : null;
+}
+
 function renderWorkSegment(ctx) {
   const custom = detailSegments.get("ticket", "work");
   if (custom) return [custom(ctx)];
+  const subState = ctx.submissions, errBox = subState?.error
+    ? el("section", {className: "detail-section", attrs: {"aria-label": "Work status"}},
+      note(subState.error, "warning"), ctx.onRetryWork ? button("Retry", ctx.onRetryWork, {data: {key: "work:retry"}}) : null) : null;
   const sub = renderSubmissionResults(ctx.submission, {onInspectFile: ctx.onInspectSubmissionFile});
-  return [
-    sub ?? note(ctx.submissionLoading ? "Loading work…" : "No submission results recorded yet.", "hint"),
-    ...(ctx.legacyWorkSections?.() ?? []),
-  ];
+  const empty = sub || errBox ? null : note(ctx.submissionLoading || subState?.status === "loading" ? "Loading work…" : "No submission results recorded yet.", "hint");
+  return [errBox, sub ?? empty, submissionsList(subState, ctx), ...(ctx.legacyWorkSections?.() ?? [])].filter(Boolean);
 }
 
-function isSourceOpen(key, ctx) {
-  return Boolean(ctx.openSources?.has?.(key) || (key.startsWith("source:brief:") && ctx.briefSourceOpen));
-}
+const isSourceOpen = (key, ctx) => Boolean(ctx.openSources?.has?.(key) || (key.startsWith("source:brief:") && ctx.briefSourceOpen));
 
-function richOpts(sourceKey, contentJson, ctx) {
-  return {
-    baseHeadingLevel: 4, showSource: true, sourceKey, contentJson: contentJson ?? null, sourceOpen: isSourceOpen(sourceKey, ctx),
-    onToggleSource: next => (ctx.onToggleSource ? ctx.onToggleSource(sourceKey, next) : sourceKey.startsWith("source:brief:") && ctx.onToggleBriefSource?.(next)),
-    onCopySource: ctx.onCopySource, onCopyUrl: ctx.onCopyUrl, handles: ctx.handles ?? null,
-    onOpenLink: ctx.onOpenLink, onOpenMedia: ctx.onOpenMedia, allowHtml: Boolean(ctx.host?.can?.("html_blocks")),
-  };
-}
+const richOpts = (sourceKey, ctx, isBrief = false) => ({
+  baseHeadingLevel: 4, showSource: true, sourceKey, sourceOpen: isSourceOpen(sourceKey, ctx),
+  onToggleSource: next => (ctx.onToggleSource ? ctx.onToggleSource(sourceKey, next) : isBrief && ctx.onToggleBriefSource?.(next)),
+  onCopySource: isBrief || !ctx.host?.available ? ctx.onCopySource : null,
+  onCopyUrl: ctx.onCopyUrl, handles: ctx.handles ?? null, onOpenLink: ctx.onOpenLink,
+  onOpenMedia: ctx.onOpenMedia, allowHtml: Boolean(ctx.host?.can?.("html_blocks")),
+});
 
 function renderTicketSegment(detail, externalCard, ctx) {
-  const briefJson = detail.content_json ?? detail.brief_content_json ?? detail.content ?? null;
-  const briefNode = detail.brief
-    ? renderRichText(detail.brief, richOpts(`source:brief:${detail.summary.id}`, briefJson, ctx))
-    : note("No brief.", "hint");
+  const briefNode = detail.brief ? renderRichText(detail.brief, richOpts(`source:brief:${detail.summary.id}`, ctx, true)) : note("No brief.", "hint");
   const acceptanceNode = detail.acceptance?.length
     ? el("ol", {className: "acceptance"}, ...detail.acceptance.map((item, idx) =>
-      el("li", {}, renderRichText(item.text, richOpts(`source:acceptance:${item.id ?? idx}`, item.content_json ?? item.content ?? null, ctx)))))
+      el("li", {}, renderRichText(item.text, richOpts(`source:acceptance:${item.id ?? idx}`, ctx, false)))))
     : note("No acceptance criteria.", "hint");
   const linksNode = renderDetailLinks({
     detail, relations: ctx.state?.get?.("relations") ?? null,
