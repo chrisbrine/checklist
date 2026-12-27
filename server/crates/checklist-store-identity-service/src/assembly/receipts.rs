@@ -110,28 +110,47 @@ impl ReadContext<'_> {
         address: &ReceiptAddress,
         action: Option<AgentAction>,
     ) -> Result<ReceiptScope, AuthError> {
-        if subject.audience == Audience::Agent
-            && let (Some(project), Some(action)) = (address.project.as_deref(), action)
-            && action.method == address.method
-            && designated_request_method(action.method)
-        {
-            return authorize_agent_designated(db, subject, project, action).await;
+        if subject.audience == Audience::Agent {
+            return authorize_agent_receipt(db, subject, address, action).await;
         }
-        let grants = if subject.audience == Audience::Owner && address.project.is_none() {
+        let grants = if address.project.is_none() {
             Vec::new()
         } else {
             grants(db, subject, address.project.as_deref(), action).await?
         };
-        if subject.audience == Audience::Owner {
-            self.credentials
-                .check_original_device(db, subject, address.command_id.parse()?)
-                .await?;
-        }
+        self.credentials
+            .check_original_device(db, subject, address.command_id.parse()?)
+            .await?;
         Ok(ReceiptScope {
             grants,
             designation: None,
         })
     }
+}
+
+async fn authorize_agent_receipt(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    address: &ReceiptAddress,
+    action: Option<AgentAction>,
+) -> Result<ReceiptScope, AuthError> {
+    let act = action.ok_or(Error::Unauthorized)?;
+    let Some(project) = address.project.as_deref() else {
+        let (grants, designation) =
+            authorization::agent_store_check_scope(db, subject, &address.method, act).await?;
+        return Ok(ReceiptScope {
+            grants,
+            designation,
+        });
+    };
+    if act.method == address.method && designated_request_method(act.method) {
+        return authorize_agent_designated(db, subject, project, act).await;
+    }
+    let grants = grants(db, subject, Some(project), Some(act)).await?;
+    Ok(ReceiptScope {
+        grants,
+        designation: None,
+    })
 }
 
 pub(super) async fn hydrate_receipt_in_tx(

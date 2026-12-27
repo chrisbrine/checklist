@@ -1,11 +1,14 @@
 use super::super::{
     AgentAction, AgentScope, ReceiptAddress,
-    authorization::{check_verified_agent_project, designated_agent_scope},
+    authorization::{
+        agent_store_check_scope, check_verified_agent_project, designated_agent_scope,
+    },
     caller,
     live_actions::locked_project_actions,
 };
 use checklist_store_admission::{
-    Access, Authorize, Caller, CommandId, Receipt, Scope, StatusLookup, read_status_in_tx,
+    Access, Authorize, Caller, CommandId, CommandScope, Receipt, Scope, StatusLookup,
+    read_status_in_tx,
 };
 use checklist_store_core::Error;
 use checklist_store_identity::{CredentialIdentity, CredentialsStore};
@@ -17,13 +20,29 @@ pub(super) async fn read_agent_receipt(
     address: &ReceiptAddress,
     actions: &[AgentAction],
 ) -> Result<(Receipt, bool), Error> {
-    let project = address.project.as_deref().ok_or(Error::Unauthorized)?;
-    let (observed, action) =
-        select_agent_scope(db, subject, project, &address.method, actions).await?;
+    let (observed, action) = match address.project.as_deref() {
+        Some(project) => {
+            let (obs, action) =
+                select_agent_scope(db, subject, project, &address.method, actions).await?;
+            (Some((project, obs)), action)
+        }
+        None => {
+            let &action = actions
+                .iter()
+                .find(|a| a.method == address.method)
+                .ok_or(Error::Unauthorized)?;
+            agent_store_check_scope(db, subject, &address.method, action).await?;
+            (None, action)
+        }
+    };
+    let scope = match observed.as_ref() {
+        Some((project, obs)) => obs.bind(project, action.method),
+        None => CommandScope::Ordinary(Scope::Installation),
+    };
     let lookup = StatusLookup {
         authority_epoch: subject.epoch,
         caller: caller(subject),
-        scope: observed.bind(project, action.method),
+        scope,
         id: address.command_id.parse()?,
     };
     let policy = InTxPolicy::Agent {

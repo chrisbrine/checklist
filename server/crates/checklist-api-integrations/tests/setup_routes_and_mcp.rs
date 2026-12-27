@@ -12,6 +12,8 @@ mod fixture_edge;
 mod fixture_seed;
 #[path = "setup_routes_and_mcp/gitea_webhook.rs"]
 mod gitea_webhook;
+#[path = "setup_routes_and_mcp/global_check_poll.rs"]
+mod global_check_poll;
 #[path = "setup_routes_and_mcp/mcp_helper.rs"]
 mod mcp_helper;
 #[path = "setup_routes_and_mcp/review_regressions.rs"]

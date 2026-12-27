@@ -5,6 +5,7 @@ mod gitea_adapter {
     pub(crate) mod intake_and_actions;
     pub(crate) mod mock_issues;
     pub(crate) mod mock_server;
+    pub(crate) mod null_lists;
     pub(crate) mod webhook_nudge;
 }
 

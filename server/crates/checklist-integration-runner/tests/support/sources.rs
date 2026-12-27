@@ -1,16 +1,141 @@
 //! Deterministic `FakeIssueSource` fixture builders for `CL-747` runner tests.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use checklist_integration_core::{
-    ApiVersionPin, CredentialKind, DisplayNoun, ExternalActor, ExternalItem, ExternalScope,
+    ApiVersionPin, AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage,
+    ChangedItemsRequest, CredentialKind, DisplayNoun, DownloadedAttachment, EdgeRequestContext,
+    ExternalAction, ExternalActionReceipt, ExternalActor, ExternalItem, ExternalScope,
     ExternalVisibility, FakeCredentialBehavior, FakeIssueSource, FakeItemRecord, FakeSourceConfig,
-    HostMode, IntegrationProviderManifest, IntegrationProviderRegistry, NormalizedExternalState,
-    ProviderActionDescriptor, ProviderCapabilities, ProviderCategory, ProviderHostConfig,
-    REGISTRY_VERSION, RateLimitHints, SetupMethodDescriptor, SetupMethodKind, ValidatedAccount,
+    HostMode, IntegrationProviderManifest, IntegrationProviderRegistry, IssueSource,
+    NormalizedExternalState, ProviderActionDescriptor, ProviderCapabilities, ProviderCategory,
+    ProviderHostConfig, REGISTRY_VERSION, RateLimitHints, ResolvedCredential, ScopePage,
+    SetupMethodDescriptor, SetupMethodKind, SourceError, SourceFuture, ValidatedAccount,
 };
 use time::OffsetDateTime;
+
+pub(crate) struct SwappableSource {
+    manifest: IntegrationProviderManifest,
+    inner: Mutex<Arc<FakeIssueSource>>,
+    observed_include_closed: Mutex<Vec<bool>>,
+}
+
+impl SwappableSource {
+    pub(crate) fn new(config: FakeSourceConfig) -> Arc<Self> {
+        let manifest = mock_manifest();
+        let inner = Arc::new(FakeIssueSource::new(manifest.clone(), config));
+        Arc::new(Self {
+            manifest,
+            inner: Mutex::new(inner),
+            observed_include_closed: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(crate) fn replace(&self, config: FakeSourceConfig) {
+        let next = Arc::new(FakeIssueSource::new(self.manifest.clone(), config));
+        *self.inner.lock().expect("lock source") = next;
+    }
+
+    fn current(&self) -> Arc<FakeIssueSource> {
+        Arc::clone(&self.inner.lock().expect("lock source"))
+    }
+
+    pub(crate) fn recorded_include_closed(&self) -> Vec<bool> {
+        self.observed_include_closed.lock().expect("lock").clone()
+    }
+}
+
+impl IssueSource for SwappableSource {
+    fn manifest(&self) -> &IntegrationProviderManifest {
+        &self.manifest
+    }
+
+    fn validate_credential<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+    ) -> SourceFuture<'a, Result<ValidatedAccount, SourceError>> {
+        let inner = self.current();
+        Box::pin(async move { inner.validate_credential(ctx, credential).await })
+    }
+
+    fn list_scopes<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        query: Option<&'a str>,
+        cursor: Option<&'a str>,
+        limit: u32,
+    ) -> SourceFuture<'a, Result<ScopePage, SourceError>> {
+        let inner = self.current();
+        Box::pin(async move {
+            inner
+                .list_scopes(ctx, credential, query, cursor, limit)
+                .await
+        })
+    }
+
+    fn list_changed_items<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        request: ChangedItemsRequest<'a>,
+    ) -> SourceFuture<'a, Result<ChangedItemsPage, SourceError>> {
+        self.observed_include_closed
+            .lock()
+            .expect("lock")
+            .push(request.filters.include_closed);
+        let inner = self.current();
+        Box::pin(async move { inner.list_changed_items(ctx, credential, request).await })
+    }
+
+    fn fetch_item_full<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        scope: &'a ExternalScope,
+        external_id: &'a str,
+    ) -> SourceFuture<'a, Result<ExternalItem, SourceError>> {
+        let inner = self.current();
+        Box::pin(async move {
+            inner
+                .fetch_item_full(ctx, credential, scope, external_id)
+                .await
+        })
+    }
+
+    fn download_attachment<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        request: AttachmentDownloadRequest<'a>,
+        sink: &'a mut dyn AttachmentSink,
+    ) -> SourceFuture<'a, Result<DownloadedAttachment, SourceError>> {
+        let inner = self.current();
+        Box::pin(async move {
+            inner
+                .download_attachment(ctx, credential, request, sink)
+                .await
+        })
+    }
+
+    fn apply_action<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        scope: &'a ExternalScope,
+        external_id: &'a str,
+        action: &'a ExternalAction,
+    ) -> SourceFuture<'a, Result<ExternalActionReceipt, SourceError>> {
+        let inner = self.current();
+        Box::pin(async move {
+            inner
+                .apply_action(ctx, credential, scope, external_id, action)
+                .await
+        })
+    }
+}
 
 pub(crate) const TEST_PROVIDER: &str = "mockhub";
 pub(crate) const TEST_HOST: &str = "mockhub.example.test";

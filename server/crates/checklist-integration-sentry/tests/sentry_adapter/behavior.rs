@@ -163,6 +163,48 @@ async fn intake_applies_environment_and_level_filters() {
 }
 
 #[tokio::test]
+async fn intake_include_closed_omits_unresolved_and_returns_resolved_issues() {
+    let (source, _, regional_state) = spawn_split_region_adapter("us.sentry.io").await;
+    {
+        let mut guard = regional_state.lock().expect("lock");
+        let mut resolved = guard.issues[1].clone();
+        resolved["id"] = json!("4001");
+        resolved["shortId"] = json!("SUDOKU-4001");
+        resolved["status"] = json!("resolved");
+        guard.issues.push(resolved);
+    }
+    let filters = LinkFilterConfig {
+        include_closed: true,
+        ..LinkFilterConfig::default()
+    };
+    let page = list_primary_issues(&source, &filters).await;
+    let resolved = page
+        .items
+        .iter()
+        .find(|i| i.external_id == "4001")
+        .expect("resolved issue returned when include_closed=true");
+    assert_eq!(
+        resolved.normalized_state,
+        checklist_integration_core::NormalizedExternalState::Resolved
+    );
+    let queries = regional_state
+        .lock()
+        .expect("lock")
+        .recorded_queries
+        .clone();
+    assert!(
+        !queries[0].contains("is:unresolved"),
+        "include_closed must drop is:unresolved: {}",
+        queries[0]
+    );
+    assert!(
+        queries[0].contains("query="),
+        "include_closed must send explicit query= to override Sentry default: {}",
+        queries[0]
+    );
+}
+
+#[tokio::test]
 async fn intake_stops_at_retrieved_items_and_flags_regressions() {
     let (source, _, _) = spawn_split_region_adapter("us.sentry.io").await;
     let mut filters = LinkFilterConfig::default();

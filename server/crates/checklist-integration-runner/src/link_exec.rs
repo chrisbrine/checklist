@@ -220,6 +220,10 @@ fn build_list_request(
     cursor: &LinkCursorState,
     page_idx: usize,
 ) -> EdgeExecuteRequest {
+    let mut filters = target.link.filters.clone();
+    if cursor.since_timestamp.is_some() {
+        filters.include_closed = true;
+    }
     EdgeExecuteRequest {
         correlation_id: format!("run-{}-link-{}-p{page_idx}", exec.run_id, target.link.id),
         provider_id: target.link.provider_id.clone(),
@@ -228,7 +232,7 @@ fn build_list_request(
         operation: EdgeOperation::ListChangedItems {
             scope: target.scope.clone(),
             cursor: cursor.clone(),
-            filters: target.link.filters.clone(),
+            filters,
             limit: exec.runner.config().page_limit,
         },
     }

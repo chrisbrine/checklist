@@ -165,7 +165,7 @@ async fn load_issue_comments(
                 ),
             )
             .await?;
-        let batch: Vec<GiteaComment> = GiteaTransport::decode_json(&resp.body)?;
+        let batch: Vec<GiteaComment> = GiteaTransport::decode_json_list(&resp.body)?;
         let count = batch.len();
         comments.extend(batch);
         let Some(next) = compute_next_page(&resp.headers, page, COMMENT_SCAN_LIMIT, count) else {

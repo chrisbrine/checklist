@@ -1,3 +1,5 @@
+#[path = "pg_global_check_tests.rs"]
+mod pg_global_check_tests;
 #[path = "pg_revocation_tests.rs"]
 mod pg_revocation_tests;
 

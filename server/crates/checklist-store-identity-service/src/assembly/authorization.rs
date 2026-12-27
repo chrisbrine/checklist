@@ -6,7 +6,9 @@ use checklist_store_admission::Scope;
 use checklist_store_admission::authority::{
     CommandScope, DesignatedProject, designated_request_method,
 };
-use checklist_store_communication_service::communication::{Designation, request_designation};
+use checklist_store_communication_service::communication::{
+    Designation, current_designation, request_designation,
+};
 use checklist_store_identity::broker::verify_broker_session;
 
 pub(super) const MAX_PROJECTS: i64 = 2048;
@@ -215,6 +217,41 @@ pub async fn grants(
         return Ok(vec![(id.to_owned(), generation)]);
     }
     filter_agent_grants(db, subject, candidates, action).await
+}
+
+/// Authorize an agent's own store-scoped (`project_id IS NULL`) `integration_check_start`
+/// receipt or operation read, returning live coverage facts (`CL-938`).
+pub(super) async fn agent_store_check_scope(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    method: &str,
+    action: AgentAction,
+) -> Result<(Vec<(String, i64)>, Option<(Uuid, i64)>), Error> {
+    if subject.audience != Audience::Agent
+        || method != "integration_check_start"
+        || action.method != method
+    {
+        return Err(Error::Unauthorized);
+    }
+    verify_broker_session(db, &subject.id, subject.generation, None).await?;
+    if let Some(d) = current_designation(db, subject)
+        .await
+        .map_err(|_| Error::Unauthorized)?
+    {
+        return Ok((Vec::new(), Some((d.id, d.generation))));
+    }
+    let mut allowed = Vec::new();
+    for (pid, g) in grants(db, subject, None, Some(action)).await? {
+        if checklist_store_projects::project(db, &pid)
+            .await
+            .is_ok_and(|p| p["archived"] != true && p["policy"]["agent_rule_changes"] == "allowed")
+        {
+            allowed.push((pid, g));
+        }
+    }
+    (!allowed.is_empty())
+        .then_some((allowed, None))
+        .ok_or(Error::Unauthorized)
 }
 
 async fn filter_agent_grants(

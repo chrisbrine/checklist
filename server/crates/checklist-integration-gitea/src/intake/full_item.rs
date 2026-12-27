@@ -126,8 +126,8 @@ async fn fetch_paged_collection<T: DeserializeOwned>(
         if optional && !resp.status.is_success() {
             break;
         }
-        let raw_batch: Vec<Value> = GiteaTransport::decode_json(&resp.body)?;
-        let parsed_batch: Vec<T> = GiteaTransport::decode_json(&resp.body)?;
+        let raw_batch: Vec<Value> = GiteaTransport::decode_json_list(&resp.body)?;
+        let parsed_batch: Vec<T> = GiteaTransport::decode_json_list(&resp.body)?;
         let count = parsed_batch.len();
         raw_items.extend(raw_batch);
         parsed_items.extend(parsed_batch);
@@ -156,7 +156,7 @@ async fn fetch_optional_assets(
     if !resp.status.is_success() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let raw: Vec<Value> = GiteaTransport::decode_json(&resp.body)?;
-    let parsed: Vec<GiteaAsset> = GiteaTransport::decode_json(&resp.body)?;
+    let raw: Vec<Value> = GiteaTransport::decode_json_list(&resp.body)?;
+    let parsed: Vec<GiteaAsset> = GiteaTransport::decode_json_list(&resp.body)?;
     Ok((parsed, raw))
 }

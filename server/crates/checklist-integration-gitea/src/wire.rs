@@ -47,7 +47,7 @@ pub(crate) struct GiteaRepo {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct GiteaRepoSearchResponse {
     #[serde(default)]
-    pub(crate) data: Vec<GiteaRepo>,
+    pub(crate) data: Option<Vec<GiteaRepo>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
