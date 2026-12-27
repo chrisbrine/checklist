@@ -1,22 +1,22 @@
 import {Roster} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
-import {note, replace} from "./dom.js";
-import {buildSharedToolbar, initTicketControllers} from "./filters-view.js";
+import {note} from "./dom.js";
+import {initTicketControllers} from "./filters-view.js";
 import {integrationsPath} from "./integrations-model.js";
 import {loadIntegrations} from "./integrations-view.js";
-import {canReadList, leaveNeedsYou, mountNeedsYou, spec, views} from "./list-page.js";
+import {canReadList, leaveNeedsYou, mountNeedsYou, spec} from "./list-page.js";
 import {announce, nameMain, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchLoadedPages, interrupted, loadSurfacePage, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
+import {refreshTicketToolbar, renderMainPane} from "./main-render.js";
 import {reconcilePendingSourceFilter} from "./navigation.js";
 import {loadTriageMembersFor, reloadOpenTriagesFor} from "./past-triages.js";
 import {followReview} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
-import {activeScrollBox, keepScroll} from "./row-heights.js";
-import {offerHostCommands, paneApplyFilter, paneCloseDetail, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
+import {paneApplyFilter, paneCloseDetail, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
 import {adoptTicketWindow, readTicketWindow} from "./ticket-window.js";
-import {reportDesktopView, saveTicketsPlace, defaultRowFields, finishTicketsRender, prepareTicketsRender, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
-import {buildSharedRowContext, commitTicketUpdate, defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
+import {reportDesktopView, saveTicketsPlace, defaultRowFields, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
+import {commitTicketUpdate, defaultRowHeight, virtualThreshold} from "./tickets-view.js";
 
 const maxAutoFills = 12, preloadMarginPx = 450;
 
@@ -82,7 +82,7 @@ export class MainPane {
   closeDetail() { paneCloseDetail(this); }
   flushHeld() { this.held.flush(); }
   syncSummary() { this.#updatePager(); }
-  refreshToolbar() { if (this.page?.kind === "tickets") this.#paintToolbar(buildSharedToolbar(this, this.page.data, this.orderedTickets, announce), "passive", true); }
+  refreshToolbar() { refreshTicketToolbar(this); }
   #facetKey() { return this.app.state.surface === "project" ? this.app.state.project : "__all__"; }
   #applyCachedFacets(page) { return cachePageFacets(this.#facetCache, this.#facetKey(), page); }
   #currentSpec() { return this.app.state.surface === "integrations" ? {kind: "integrations", title: "Integrations"} : spec(this.app, this.#facetCache.has(this.#facetKey()) ? {facets: "none"} : null); }
@@ -268,53 +268,11 @@ export class MainPane {
     setPager({hasMore: Boolean(this.next), loading: this.loadingMore || this.wantsMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
   }
 
-  #keepToolbar(mode) {
-    if (mode !== "passive") return mode === "scroll";
-    // Media appends late groups to the focused picker and sorts them only on blur.
-    if (this.page.kind === "rounds") return ui.toolbar.contains(document.activeElement);
-    return document.activeElement?.dataset?.key === "filter:text";
-  }
-
-  #view(viewport, withToolbar = true, scrollList = null) {
-    if (this.page.kind !== "tickets") return views[this.page.kind](this.page.data, this.app, viewport);
-    const {ctx, ordered} = buildSharedRowContext(this, this.page.data, viewport, announce);
-    this.orderedTickets = ordered;
-    return {toolbar: withToolbar ? buildSharedToolbar(this, this.page.data, ordered, announce) : null, nodes: ticketSections(this.page.data, ctx, scrollList), next: this.page.data.tickets_page.has_more ? this.page.data.tickets_page.next_cursor : null};
-  }
-
-  #placeRows(seen, drawn) {
-    const now = this.viewport();
-    if (Math.abs(now.triagesHeight - seen.triagesHeight) >= 2 && ui.list.querySelector(".virtual-spacer")) replace(ui.list, this.#view(now, false).nodes, {passive: true, scroll: true, ...drawn});
-  }
-
-  #paintToolbar(toolbar, mode, passive) {
-    if (!toolbar || this.#keepToolbar(mode)) return;
-    const el = document.activeElement?.dataset?.key === "filter:text" ? document.activeElement : null, caret = el ? [el.selectionStart, el.selectionEnd] : null;
-    replace(ui.toolbar, [toolbar], {passive, announce});
-    const next = caret ? ui.toolbar.querySelector?.('[data-key="filter:text"]') : null;
-    if (next) { next.focus?.(); next.setSelectionRange?.(caret[0], caret[1]); }
-  }
-
-  #prepareCatalog() {
-    if (this.page.kind !== "epics") return;
-    ui.toolbar.replaceChildren();
-    if (this.host.available && !globalThis.window?.__checklistPage?.find) offerHostCommands(this);
-  }
-
   render(mode = "passive") {
     if (!this.page) return;
-    const scroll = mode === "scroll", passive = mode !== "enter" && mode !== "initial";
-    const seen = this.viewport(), box = activeScrollBox(ui.main), isTickets = this.page.kind === "tickets";
-    this.#prepareCatalog();
-    const anchor = isTickets ? prepareTicketsRender(this, mode, seen, ui.list, box, offerHostCommands) : null;
-    const view = this.#view(seen, !this.#keepToolbar(mode), scroll ? {list: ui.list, box} : null), drawn = {announce, placed: () => this.app.deck.place()};
-    this.#paintToolbar(view.toolbar, mode, passive);
-    if (view.nodes) keepScroll(ui.list, box, () => { replace(ui.list, view.nodes, {passive, scroll, ...drawn}); this.#placeRows(seen, drawn); }, {scroll});
-    else drawn.placed();
-    if (isTickets) finishTicketsRender(this, anchor, ui.list, box);
-    else if (this.page.kind === "rounds") this.app.reviewPage.placed();
+    const view = renderMainPane(this, mode);
     this.next = view.next;
-    if (!scroll) this.#summarize(view);
+    if (mode !== "scroll") this.#summarize(view);
     if (mode === "enter") ui.mainHeading.focus();
   }
 
