@@ -102,4 +102,4 @@ FROM checklist.events e CROSS JOIN LATERAL (
     (6, 'taxonomy', e.project_id = ANY($4::text[]) AND e.entity_kind IN ('status','tag','taxonomy')),
     (7, 'needs_you', e.project_id = ANY($8::text[]) AND (
       e.entity_kind IN ('request','human_request','media_round','media_item','task','ticket')
-      OR (e.entity_kind IN ('delivery','message','attachment','object','review','review_request','manifest','finding') AND 
+      OR (e.entity_kind IN ('delivery','message','attachment','object','review','review_request','manifest','finding') AND

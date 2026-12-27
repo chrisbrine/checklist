@@ -14,6 +14,8 @@ WHERE e.occurred_at >= $10::timestamptz AND e.occurred_at <= $11::timestamptz
       WHERE l.project_id = ANY($4::text[]) AND l.removed_at IS NULL AND (
         e.kind IN ('integration_settings_saved', 'integration_check_started', 'integration_check_waiting',
                    'integration_check_progress', 'integration_check_finished')
+        OR (e.kind = 'integration_links_resumed' AND jsonb_typeof(e.payload->'link_ids') = 'array'
+            AND (e.payload->'link_ids') ? l.id)
         OR (e.kind IN ('integration_connection_edited', 'integration_connection_disconnected')
             AND l.connection_id = e.entity_id)))))
   AND ('history' = ANY(classes.projections) OR e.visibility = 'project'
