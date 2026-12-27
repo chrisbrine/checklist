@@ -196,7 +196,7 @@ fn ticket_delta<'a>(
 }
 
 const CHANGES: &str = concat!(
-    "SELECT e.seq,e.project_id::text AS project_id,classes.projections,
+    "SELECT e.seq,COALESCE(e.project_id::text, '') AS project_id,classes.projections,
             CASE WHEN e.entity_kind IN ('task','ticket') AND EXISTS (
               SELECT 1 FROM checklist.tickets t
               WHERE (t.project_id,t.id)=(e.project_id,e.entity_id) AND NOT t.purged
@@ -204,14 +204,14 @@ const CHANGES: &str = concat!(
             e.entity_revision
      FROM checklist.events e CROSS JOIN LATERAL (
        SELECT array_agg(name ORDER BY ordinal) AS projections FROM (VALUES
-         (1,'projects',e.project_id=ANY($4::text[]) AND e.entity_kind='project'),
+         (1,'projects',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('project','project_settings')),
          (2,'tickets',(e.project_id=ANY($5::text[]) AND e.entity_kind IN ('task','ticket','status','tag','triage','epic','group'))
            OR (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','object','attempt','review','review_request','manifest','finding','relation'))),
          (3,'triages',e.project_id=ANY($5::text[]) AND (e.entity_kind IN ('triage','group','status')
             OR (e.entity_kind IN ('task','ticket') AND EXISTS (SELECT FROM checklist.triage_memberships tm
                 WHERE tm.project_id=e.project_id AND tm.task_id=e.entity_id)))),
          (4,'epics',e.project_id=ANY($6::text[]) AND e.entity_kind IN ('task','ticket','epic','group')),
-         (5,'policy',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('policy','project')),
+         (5,'policy',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('policy','project','project_settings')),
          (6,'taxonomy',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('status','tag','taxonomy')),
          (7,'needs_you',e.project_id=ANY($8::text[]) AND
              (e.entity_kind IN ('request','human_request','media_round','media_item','task','ticket')
@@ -243,21 +243,7 @@ const CHANGES: &str = concat!(
     include_str!("../../../checklist-store-core/src/owner_visible_message.sql"),
     " AND ",
     include_str!("../../../checklist-store-core/src/browser_history_message.sql"),
-    "))))
-       ) AS candidate(ordinal,name,allowed) WHERE allowed
-     ) classes
-     WHERE e.occurred_at>=$10::timestamptz AND e.occurred_at<=$11::timestamptz
-       AND e.seq>$1 AND e.seq<=$2 AND e.project_id=ANY($4::text[]) AND classes.projections IS NOT NULL
-       AND ('history'=ANY(classes.projections) OR e.visibility='project'
-          OR ('needs_you'=ANY(classes.projections) AND e.entity_kind IN
-              ('delivery','message','attachment','object','review','review_request','manifest','finding'))
-          OR (e.visibility='owner' AND (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','object','attempt','review','review_request','manifest','finding','relation')
-             OR e.project_id=ANY($8::text[]) AND e.entity_kind IN ('request','human_request','media_round','media_item')))
-          OR (e.project_id=ANY($9::text[]) AND e.entity_kind IN ('delivery','message')
-          AND EXISTS (SELECT FROM checklist.agents_received_rows received
-             WHERE received.project_id=e.project_id AND received.visible
-               AND (received.message_id=e.entity_id OR received.sort_id='d:'||e.entity_id))))
-     ORDER BY e.seq LIMIT $3"
+    include_str!("browser_changes_tail.sql")
 );
 
 const MEDIA_CHANGES: &str = "SELECT e.seq,e.project_id::text AS project_id,classes.projections,NULL::text AS ticket_id,NULL::bigint AS entity_revision

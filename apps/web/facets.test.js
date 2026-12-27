@@ -158,6 +158,7 @@ test("CL-694/CL-695 F1: refresh of a long list after facet change or reset updat
     return makeTicketPage(units, {hasMore: idx < 5, cursor: idx < 5 ? `c${idx + 2}` : null, matched: "300", facets: pageFacets, projectId});
   };
   const {app, workspace, calls, send, bootCount} = makeLiveHarness(t, path => {
+    if (!path.includes("/tickets?")) return new Response("", {status: 404});
     const match = path.match(/cursor=c(\d+)/);
     const idx = match ? Number(match[1]) - 1 : 0;
     return okJson(buildPage(idx, path, path.startsWith("/v1/tickets") ? null : project));

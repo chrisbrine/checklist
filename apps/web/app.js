@@ -7,7 +7,7 @@ import {
   setHeadingIcon, setMode, setPager, setStatus, ui, writeStoredNav,
 } from "./layout.js";
 import {Lane, Reader, interrupted, settledFailure} from "./loader.js";
-import {listContext} from "./list-page.js";
+import {listContext, spec} from "./list-page.js";
 import {MainPane} from "./main-pane.js";
 import {MediaPage} from "./media-page.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
@@ -145,11 +145,28 @@ export class App {
   applyProjects(projects) {
     const {state} = this;
     const missing = state.surface === "project" && !projects.some(project => project.id === state.project);
+    const previous = new Map(state.projects.map(p => [p.id, p.name]));
     state.projects = projects;
     state.icons.clear();
     if (missing) return this.go({surface: "all"});
     this.paintRail();
+    this.#refreshProjectNames(previous);
     return true;
+  }
+
+  /** Repaint labels from the adopted names without navigating or reloading the selected row. */
+  #refreshProjectNames(previous) {
+    const {state, main} = this;
+    if (state.surface === "project") {
+      if (previous.get(state.project) !== this.projectName(state.project) && main.page?.kind !== "rounds") {
+        ui.mainHeading.textContent = spec(this).title;
+      }
+      return;
+    }
+    const renamed = new Set(state.projects.filter(p => previous.get(p.id) !== p.name).map(p => p.id));
+    if (!renamed.size || !main.page) return;
+    if (main.page.kind === "integrations" && !main.page.data.links.some(link => renamed.has(link.project_id))) return;
+    if (["tickets", "agents", "inbox", "integrations"].includes(main.page.kind)) main.render("passive");
   }
 
   /** Close the inspector and blank every protected media element, for auth refusal and pagehide. */

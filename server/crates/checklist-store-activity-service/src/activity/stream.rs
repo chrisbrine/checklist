@@ -1,3 +1,4 @@
+mod change;
 mod resume;
 use resume::scan_resume;
 
@@ -259,7 +260,7 @@ impl PageScan {
         reserved_bytes: usize,
     ) -> Result<bool, Error> {
         let sealed = cursor.seal(sequence)?;
-        let wire = frame("change", &sealed, &data.to_string());
+        let wire = change::change_frame(&sealed, data, self.browser)?;
         if wire.len() + reserved_bytes > PAGE_BYTES {
             return Err(Error::CursorReset);
         }

@@ -2,6 +2,8 @@ mod dispatch;
 mod media;
 mod owner;
 mod page;
+#[cfg(test)]
+mod stream_tests;
 pub(crate) use dispatch::{Receipt, dispatch};
 pub(crate) use media::OBJECT_AUTHORITY;
 
@@ -24,6 +26,7 @@ use crate::{
     upstream::{self, AuthFailure, Upstream},
 };
 
+const STREAM_LIMIT: usize = 16;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const BAD_GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
 
@@ -52,7 +55,7 @@ impl Gateway {
             api: Arc::new(api),
             identity: Arc::new(identity),
             sessions: Sessions::default(),
-            streams: Arc::new(Semaphore::new(16)),
+            streams: Arc::new(Semaphore::new(STREAM_LIMIT)),
             stopping: CancellationToken::new(),
             media,
         })
@@ -176,7 +179,7 @@ impl Gateway {
         session: Arc<Session>,
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
-        let lease = self.reserve(&session)?;
+        let lease = Self::reserve(&self.streams, &session)?;
         let expiry = receipt.started + stream::LIFE;
         let connect = async {
             let access = self.access(&session).await?;
@@ -206,9 +209,9 @@ impl Gateway {
         Ok(typed_response("text/event-stream", body, true))
     }
 
-    fn reserve(&self, session: &Session) -> Result<StreamLease, StatusCode> {
+    fn reserve(streams: &Arc<Semaphore>, session: &Session) -> Result<StreamLease, StatusCode> {
         let full = StatusCode::TOO_MANY_REQUESTS;
-        let global = self.streams.clone().try_acquire_owned().map_err(|_| full)?;
+        let global = streams.clone().try_acquire_owned().map_err(|_| full)?;
         let per_session = session
             .streams
             .clone()
