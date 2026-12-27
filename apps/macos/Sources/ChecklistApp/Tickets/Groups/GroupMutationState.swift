@@ -37,7 +37,7 @@ enum GroupOperationError: Error {
 }
 
 @MainActor @Observable
-final class GroupMutationState {
+package final class GroupMutationState {
     private(set) var isReady = false
     private(set) var running = false
     private(set) var issue: String?
@@ -46,17 +46,17 @@ final class GroupMutationState {
     @ObservationIgnored private var installation: InstallationScope?
     @ObservationIgnored private var pending: GroupCommand?
 
-    let gateway: GroupGateway
-    let draftScope: DraftScope
+    package let gateway: GroupGateway
+    package let draftScope: DraftScope
 
-    init(using gateway: GroupGateway, feature: String) {
+    package init(using gateway: GroupGateway, feature: String) {
         self.gateway = gateway
         draftScope = DraftScope(projectID: gateway.project, form: "group:" + Data(feature.utf8).ownerDigest)
     }
 
-    var canSubmit: Bool { isReady && !running && pendingID == nil }
+    package var canSubmit: Bool { isReady && !running && pendingID == nil }
 
-    func restore() async {
+    package func restore() async {
         guard !isReady, !running else { return }
         running = true
         defer { running = false }
@@ -84,7 +84,7 @@ final class GroupMutationState {
         try await gateway.client.saveDraft(data, target: draftScope)
     }
 
-    func submit(_ build: () throws -> GroupCommand, draft: GroupTextDraft? = nil) async -> WatchID? {
+    package func submit(_ build: () throws -> GroupCommand, draft: GroupTextDraft? = nil) async -> WatchID? {
         guard canSubmit else { return nil }
         return await perform {
             let scope = try await requireSameInstallation()
@@ -98,7 +98,7 @@ final class GroupMutationState {
         }
     }
 
-    func recover(retry: Bool, clearDraft: Bool = false) async -> WatchID? {
+    package func recover(retry: Bool, clearDraft: Bool = false) async -> WatchID? {
         guard isReady, let pendingID, let pending else { return nil }
         return await perform {
             let scope = try await requireSameInstallation()
@@ -113,7 +113,7 @@ final class GroupMutationState {
         }
     }
 
-    func report(_ error: Error) { issue = GroupOperationError.message(error) }
+    package func report(_ error: Error) { issue = GroupOperationError.message(error) }
 
     private func perform(_ run: () async throws -> WatchID?) async -> WatchID? {
         guard !running else { return nil }

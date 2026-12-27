@@ -4,7 +4,8 @@ import Foundation
 import Observation
 
 @MainActor @Observable
-final class TicketActionSession {
+package final class TicketActionSession {
+    package init() {}
     private var context = UUID()
     private var connected = false
     private var observing: WatchID?
@@ -19,7 +20,7 @@ final class TicketActionSession {
     var busy: Bool { action != nil }
     var blocked: Bool { busy || pending != nil }
 
-    func observe(_ id: WatchID, client: ChecklistClient, connected: Bool) async {
+    package func observe(_ id: WatchID, client: ChecklistClient, connected: Bool) async {
         let newClient = ObjectIdentifier(client)
         if observing != id || observedClient != newClient {
             close()

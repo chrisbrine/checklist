@@ -1,11 +1,18 @@
 import ChecklistOwner
 import ChecklistStyle
+import ChecklistTrustedControls
 import Foundation
 import SwiftUI
 
-struct TicketArchiveSheet: View {
+package struct TicketArchiveSheet: View {
     let context: TicketFormContext
+    let entry: CommitEntry
     @State private var reason = ""
+
+    package init(context: TicketFormContext, entry: CommitEntry = .native) {
+        self.context = context
+        self.entry = entry
+    }
 
     private var target: TicketActionTarget { context.target }
     private var preview: TicketArchivePreview? {
@@ -13,7 +20,7 @@ struct TicketArchiveSheet: View {
         return preview
     }
 
-    var body: some View {
+    package var body: some View {
         TicketSheetFrame(title: target.archived ? "Unarchive ticket" : "Archive ticket", context: context) {
             VStack(alignment: .leading, spacing: Spacing.group) {
                 if target.archived { unarchive }
@@ -22,14 +29,15 @@ struct TicketArchiveSheet: View {
             }
         }
         .task(id: target.revision?.version) {
-            if !target.archived, preview == nil { requestPreview() }
+            if entry == .native, !target.archived, preview == nil { requestPreview() }
         }
     }
 
     private var awaitingPreview: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             Text("Read the file-retention impact before archiving.")
-            Button("Read file-retention preview", action: requestPreview).disabled(!context.canWrite)
+            CommitButton("Preview what will be cleaned up", key: "preview", entry: entry,
+                         style: (false, false, context.canWrite), action: requestPreview)
         }
     }
 
@@ -37,9 +45,9 @@ struct TicketArchiveSheet: View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             Text("Restore this ticket to the normal ticket list. Previously cleaned originals stay unavailable.")
             TextField("Reason (optional)", text: $reason, axis: .vertical)
-            Button("Unarchive", action: restore)
-                .disabled(!context.canWrite || target.locked || reason.utf8.count > 4000)
-                .buttonStyle(.borderedProminent)
+            CommitButton("Unarchive", key: "unarchive", entry: entry,
+                         style: (true, false, context.canWrite && !target.locked && reason.utf8.count <= 4000),
+                         action: restore)
         }
     }
 
@@ -59,14 +67,16 @@ struct TicketArchiveSheet: View {
 
     private func archiveButtons(_ preview: TicketArchivePreview) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            Button("Archive and keep files") { archive(preview, clean: false) }
+            let canAct = context.canWrite && !target.locked
+            CommitButton("Archive and keep files", key: "archive-keep", entry: entry,
+                         style: (false, false, canAct)) { archive(preview, clean: false) }
             if preview.cleanBytes > 0 {
-                Button("Archive and clean eligible originals", role: .destructive) {
-                    archive(preview, clean: true)
-                }
+                CommitButton("Archive and clean eligible originals", key: "archive-clean", entry: entry,
+                             style: (false, true, canAct)) { archive(preview, clean: true) }
             }
-            Button("Refresh preview", action: requestPreview).buttonStyle(.link)
-        }.disabled(!context.canWrite || target.locked)
+            CommitButton("Refresh preview", key: "refresh-preview", entry: entry,
+                         style: (false, false, canAct), action: requestPreview)
+        }
     }
 
     private func archive(_ preview: TicketArchivePreview, clean: Bool) {

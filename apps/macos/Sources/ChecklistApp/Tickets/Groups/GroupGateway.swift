@@ -3,9 +3,14 @@ import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
 
-struct GroupGateway: Sendable {
-    let client: ChecklistClient
-    let project: String
+package struct GroupGateway: Sendable {
+    package let client: ChecklistClient
+    package let project: String
+
+    package init(client: ChecklistClient, project: String) {
+        self.client = client
+        self.project = project
+    }
     private let readerID = UUID()
 
     private var base: [String] { ["v1", "projects", project] }
@@ -18,7 +23,7 @@ struct GroupGateway: Sendable {
         try await client.read(query.forWorkspaceReader(readerID)).decode(WatchValue.self)
     }
 
-    func group(_ kind: ChecklistGroupKind, _ id: String) async throws -> GroupRecord {
+    package func group(_ kind: ChecklistGroupKind, _ id: String) async throws -> GroupRecord {
         let arguments = [URLQueryItem(name: kind.selector, value: id)]
         let body = try await read(kind.endpoint, arguments: arguments)
         let groups = try body.requireArray("groups")
@@ -69,7 +74,7 @@ struct GroupGateway: Sendable {
         return try WatchTicketPage(response, project: project, excluding: [])
     }
 
-    func epics(cursor: String?) async throws -> (rows: [GroupRecord], next: String?, reset: Bool) {
+    package func epics(cursor: String?) async throws -> (rows: [GroupRecord], next: String?, reset: Bool) {
         let page = try await fetchEpics(client, project: project, cursor: cursor, generation: readerID.uuidString)
         let retained = Set(["id", "kind", "project_id", "key", "name", "archived", "revision"])
         let rows = try page.rows.map { row in

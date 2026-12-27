@@ -1,11 +1,18 @@
+import ChecklistOverview
+import ChecklistOwner
 import ChecklistTransport
+import ChecklistWatchCore
 import SwiftUI
 
-struct T3TicketActions: View {
+package struct T3TicketActions: View {
     let ticket: T3Ticket
     let client: ChecklistClient?
     let connected: Bool
     let refresh: () -> Void
+
+    package init(ticket: T3Ticket, client: ChecklistClient?, connected: Bool, refresh: @escaping () -> Void) {
+        (self.ticket, self.client, self.connected, self.refresh) = (ticket, client, connected, refresh)
+    }
 
     @State private var preview: T3Ticket?
     @State private var pending: String?
@@ -13,7 +20,7 @@ struct T3TicketActions: View {
     @State private var issue: String?
     @State private var started = false
 
-    var body: some View {
+    package var body: some View {
         if let client, connected {
             VStack(alignment: .leading, spacing: 8) {
                 startControls(client)
@@ -151,7 +158,7 @@ struct T3TicketActions: View {
     }
 }
 
-func agentActionIssue(_ error: any Error) -> String {
+package func agentActionIssue(_ error: any Error) -> String {
     switch error {
     case WatchIssue.changed:
         "The destination changed. Select it again before signing."

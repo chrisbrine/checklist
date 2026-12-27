@@ -11,6 +11,7 @@ final class WorkspaceWindowState {
     let windowID: UUID?
     let preferences: UserDefaults
     let sharedMedia: PagePreference
+    let ticketPages: TicketPagePreferences
     let needsYou: NeedsYouVisit
     let watcher: WatchModel
     let inbox: OwnerInboxModel
@@ -36,6 +37,7 @@ final class WorkspaceWindowState {
         self.windowID = windowID
         self.preferences = preferences
         sharedMedia = PagePreference(window: windowID, defaults: preferences)
+        ticketPages = TicketPagePreferences(window: windowID, defaults: preferences)
         needsYou = NeedsYouVisit(window: windowID, defaults: preferences)
         watcher = WatchModel(windowID: windowID)
         inbox = OwnerInboxModel(windowID: windowID)
@@ -57,7 +59,7 @@ final class WorkspaceWindowState {
         synchronizedClient = nil
         destination = .tickets
         mediaProject = nil
-        if watcher.status == .revoked { sharedMedia.leave() }
+        if watcher.status == .revoked { sharedMedia.leave(); ticketPages.leave() }
     }
 
     func restoreNavigation() async {

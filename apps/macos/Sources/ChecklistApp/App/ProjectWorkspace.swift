@@ -17,6 +17,11 @@ struct ProjectWorkspace: View {
             if watcher.selectedProject != nil { tabs }
             if reviewingMedia, let configuration, let scope, let client = watcher.client {
                 media(scope, configuration, client)
+            } else if let ticketPages = routes.state?.ticketPages {
+                SharedTicketsView(watcher: watcher, preferences: ticketPages,
+                                  events: routes.runtime?.connection.desktopEvents, callbacks: ticketCallbacks) {
+                    WatchView(model: watcher, connectionLabel: connectionLabel)
+                }
             } else {
                 WatchView(model: watcher, connectionLabel: connectionLabel)
             }
@@ -39,8 +44,18 @@ struct ProjectWorkspace: View {
     private var tabs: some View {
         ProjectWorkspaceTabs(selected: watcher.tab, mediaSelected: reviewingMedia && configuration != nil,
                              allowsMedia: configuration != nil, waiting: configuration?.waiting, chooseTab: chooseTab,
-                             chooseMedia: { mediaProject = watcher.selectedProject?.project.opaqueID }, preference: routes.state?.sharedMedia)
+                             chooseMedia: { mediaProject = watcher.selectedProject?.project.opaqueID },
+                             preference: routes.state?.sharedMedia, ticketPages: routes.state?.ticketPages)
             .disabled(watcher.navigation.current != nil)
+    }
+
+    private var ticketCallbacks: TicketPageCallbacks {
+        var callbacks = TicketPageCallbacks()
+        callbacks.openRequest = { project, id in routes.openInbox(project: project, kind: "request", id: id) }
+        callbacks.openProject = { watcher.open(.project($0)) }
+        callbacks.openProjectSettings = { id, work in routes.open(work ? .projectWorkSettings(id) : .projectSettings(id)) }
+        callbacks.openTicket = openTicket
+        return callbacks
     }
 
     private func chooseTab(_ tab: WatchTab) {
@@ -110,6 +125,7 @@ struct ProjectWorkspaceTabs: View {
     let chooseMedia: () -> Void
 
     var preference: PagePreference?
+    var ticketPages: TicketPagePreferences?
 
     var body: some View {
         VStack(spacing: Spacing.none) {
@@ -127,7 +143,11 @@ struct ProjectWorkspaceTabs: View {
                 WorkspaceTabButton("Media review", selected: mediaSelected, waiting: waiting?.tab, action: chooseMedia)
             }
             Spacer(minLength: 0)
-            if mediaSelected, let preference { PageSwitch(preference: preference) }
+            if mediaSelected, let preference {
+                PageSwitch(preference: preference)
+            } else if !mediaSelected, let ticketPages {
+                PageSwitch(preference: ticketPages.preference(for: selected), page: ticketPages.pageTitle(for: selected))
+            }
         }
         .padding(.horizontal, Spacing.section)
     }

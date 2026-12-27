@@ -7,7 +7,7 @@ package final class PagePreference {
     private let defaults: UserDefaults
     private let key: String
     let place = KeptPlace()
-    package internal(set) var shared: Bool {
+    package var shared: Bool {
         didSet {
             reason = nil
             place.forget()

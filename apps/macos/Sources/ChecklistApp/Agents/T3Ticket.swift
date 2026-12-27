@@ -1,14 +1,17 @@
+import ChecklistOverview
+import ChecklistOwner
 import ChecklistTransport
+import ChecklistWatchCore
 import Foundation
 
-struct T3Binding: Sendable {
+package struct T3Binding: Sendable {
     static let fields = ["environment_id", "machine_id", "model", "provider",
                          "provider_instance_id", "t3_project_id", "workspace_identity"]
 
-    let values: [String: String]
-    let digest: String
-    let machineLabel: String?
-    let projectLabel: String?
+    package let values: [String: String]
+    package let digest: String
+    package let machineLabel: String?
+    package let projectLabel: String?
 
     init(_ preview: WatchValue) throws {
         let binding = preview["binding"]
@@ -21,7 +24,7 @@ struct T3Binding: Sendable {
         projectLabel = preview["t3_project_label"].string
     }
 
-    static func digest(of values: [String: String]) throws -> String {
+    package static func digest(of values: [String: String]) throws -> String {
         let binding = try Dictionary(uniqueKeysWithValues: fields.map { field in
             guard let value = values[field] else { throw ClientError.invalidResponse }
             return (field, value)
@@ -29,23 +32,27 @@ struct T3Binding: Sendable {
         return try CanonicalJSON.encode(JSONEncoder().encode(binding)).ownerDigest
     }
 
-    var expected: T3ExpectedStart {
+    package var expected: T3ExpectedStart {
         T3ExpectedStart(machine: values["machine_id"] ?? "", project: values["t3_project_id"] ?? "",
                         environment: values["environment_id"] ?? "")
     }
 }
 
-struct T3ExpectedStart: Codable, Equatable, Sendable {
-    let machine: String
-    let project: String
-    let environment: String
+package struct T3ExpectedStart: Codable, Equatable, Sendable {
+    package let machine: String
+    package let project: String
+    package let environment: String
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package init(machine: String, project: String, environment: String) {
+        (self.machine, self.project, self.environment) = (machine, project, environment)
+    }
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.machine.opaqueID == rhs.machine.opaqueID && lhs.project.opaqueID == rhs.project.opaqueID &&
             lhs.environment.opaqueID == rhs.environment.opaqueID
     }
 
-    func startedThread(_ data: WatchValue) -> String? {
+    package func startedThread(_ data: WatchValue) -> String? {
         guard data["state"].string == "started", data["machine_id"].string.opaqueID == machine.opaqueID,
               data["t3_project_id"].string.opaqueID == project.opaqueID,
               data["environment_id"].string.opaqueID == environment.opaqueID,
@@ -54,15 +61,15 @@ struct T3ExpectedStart: Codable, Equatable, Sendable {
     }
 }
 
-struct T3Ticket: Sendable {
-    let id: WatchID
-    let revision: Int64?
-    let binding: T3Binding?
-    let reason: String?
-    let site: URL?
-    let thread: URL?
+package struct T3Ticket: Sendable {
+    package let id: WatchID
+    package let revision: Int64?
+    package let binding: T3Binding?
+    package let reason: String?
+    package let site: URL?
+    package let thread: URL?
 
-    init(id: WatchID, ticket: WatchValue) {
+    package init(id: WatchID, ticket: WatchValue) {
         self.id = id
         let t3 = ticket["t3"]
         let exact = ticket["project_id"].string.opaqueID == id.project.opaqueID && ticket["id"].string.opaqueID == id.id.opaqueID
@@ -95,11 +102,11 @@ struct T3Ticket: Sendable {
         }
     }
 
-    static func draft(for id: WatchID) -> DraftScope {
+    package static func draft(for id: WatchID) -> DraftScope {
         DraftScope(projectID: id.project, form: "t3-start:" + id.id)
     }
 
-    func action(using client: ChecklistClient) throws -> OwnerAction {
+    package func action(using client: ChecklistClient) throws -> OwnerAction {
         guard let revision, let binding else { throw WatchIssue.changed }
         let fields: [String: WatchValue] = [
             "task_id": .string(id.id), "expected_revision": .integer(revision),

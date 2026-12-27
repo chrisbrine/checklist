@@ -42,6 +42,8 @@ package final class WatchModel {
     @ObservationIgnored weak var workspacePeers: WatchWorkspacePeers?
     /// The last media read failed, so the next change of any kind repeats it.
     @ObservationIgnored package var needsMedia = false
+    /// While the shared Tickets or Epics page is shown, the model does not read lists itself.
+    @ObservationIgnored package var suppressListingReads = false
     @ObservationIgnored private var mediaChange: Task<Void, Never>?
     @ObservationIgnored private var mediaLimit: ContinuousClock.Instant?
     @ObservationIgnored private var lastMediaChange = ContinuousClock.now

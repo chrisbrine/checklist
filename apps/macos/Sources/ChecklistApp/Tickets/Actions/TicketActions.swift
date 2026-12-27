@@ -87,12 +87,17 @@ private enum TicketActionsSheet: String, Identifiable {
 }
 
 @MainActor
-struct TicketFormContext {
+package struct TicketFormContext {
     let client: ChecklistClient
     let target: TicketActionTarget
     let connected: Bool
     let session: TicketActionSession
     let refresh: () -> Void
+
+    package init(client: ChecklistClient, target: TicketActionTarget, connected: Bool,
+                 session: TicketActionSession, refresh: @escaping () -> Void) {
+        (self.client, self.target, self.connected, self.session, self.refresh) = (client, target, connected, session, refresh)
+    }
 
     var canWrite: Bool { connected && target.unavailable == nil && !session.blocked }
     var channel: TicketActionChannel { session.makeChannel(client, id: target.id) }

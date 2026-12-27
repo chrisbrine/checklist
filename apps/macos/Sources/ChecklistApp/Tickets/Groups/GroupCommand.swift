@@ -2,7 +2,7 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct GroupCommandTarget: Codable, Equatable, Sendable {
+package struct GroupCommandTarget: Codable, Equatable, Sendable {
     let kind: ChecklistGroupKind
     let resourceID: String?
 
@@ -12,7 +12,7 @@ struct GroupCommandTarget: Codable, Equatable, Sendable {
     }
 }
 
-struct GroupCommand: Codable, Equatable, Sendable {
+package struct GroupCommand: Codable, Equatable, Sendable {
     let method: String
     let target: GroupCommandTarget
     let fields: [String: WatchValue]
@@ -66,7 +66,7 @@ struct GroupCommand: Codable, Equatable, Sendable {
     }
 }
 
-struct GroupTextDraft: Codable, Equatable, Sendable {
+package struct GroupTextDraft: Codable, Equatable, Sendable {
     var name = ""
     var brief = ""
     var basedOnRevision: Int64?

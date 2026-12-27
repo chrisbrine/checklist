@@ -128,13 +128,13 @@ struct GroupMembershipSheet: View {
     }
 }
 
-struct PreparedMembership {
-    let ticket: GroupTicket
-    let title: String
-    let confirmation: String
-    let command: GroupCommand
+package struct PreparedMembership {
+    package let ticket: GroupTicket
+    package let title: String
+    package let confirmation: String
+    package let command: GroupCommand
 
-    static func move(_ ticket: GroupTicket, from source: GroupRecord?, to destination: GroupRecord) throws -> Self {
+    package static func move(_ ticket: GroupTicket, from source: GroupRecord?, to destination: GroupRecord) throws -> Self {
         let command = try GroupCommand.move(ticket, from: source, to: destination)
         let confirmation = if let source {
             "Move from \(source.title) to \(destination.title). The ticket keeps its Triage."

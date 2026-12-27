@@ -69,7 +69,7 @@ extension WatchModel {
         let query = self.query
         let entry = navigation.current
         let denied = deniedProjects
-        let listingAllowed = query.project.opaqueID.map { !denied.contains($0) } ?? true
+        let listingAllowed = canLoadListing(project: query.project, denied: denied)
         let tab = self.tab
         let detailCursor = entry?.cursors.last
         let epicFilter = epicCatalog
@@ -111,6 +111,10 @@ extension WatchModel {
         } else {
             publish()
         }
+    }
+
+    private func canLoadListing(project: String?, denied: Set<OpaqueID>) -> Bool {
+        !suppressListingReads && (project.opaqueID.map { !denied.contains($0) } ?? true)
     }
 
     private func publishLoad(
