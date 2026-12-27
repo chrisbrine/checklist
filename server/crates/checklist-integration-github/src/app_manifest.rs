@@ -47,6 +47,69 @@ pub struct GitHubAppConversionResult {
     pub html_url: String,
 }
 
+/// Encoded GitHub App manifest conversion payload ready for encrypted credential staging.
+pub struct EncodedGitHubAppConversion {
+    pub secret_json: String,
+    pub account_display: Option<String>,
+    pub install_url: Option<String>,
+}
+
+/// Convert a GitHub `/app-manifests/{code}/conversions` JSON object into a serialized
+/// `GitHubAppCredential` payload when numeric `id` and non-empty `pem` are present,
+/// scrubbing the raw `pem` from `payload`. Returns `Ok(None)` for non-GitHub-App shapes.
+pub fn encode_app_conversion_payload(
+    payload: &mut serde_json::Value,
+) -> Result<Option<EncodedGitHubAppConversion>, SourceError> {
+    let Some(map) = payload.as_object_mut() else {
+        return Ok(None);
+    };
+    let Some(app_id) = map
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&id| id > 0)
+    else {
+        return Ok(None);
+    };
+    let Some(serde_json::Value::String(pem_val)) = map.get_mut("pem") else {
+        return Ok(None);
+    };
+    if pem_val.is_empty() {
+        return Ok(None);
+    }
+    let private_key_pem = std::mem::take(pem_val);
+    let slug = map
+        .get("slug")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let name = map
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let cred = GitHubAppCredential {
+        app_id,
+        private_key_pem,
+        installation_id: None,
+        app_slug: slug.clone(),
+        account_login: None,
+    };
+    let encoded = serde_json::to_string(&cred);
+    let mut raw_pem = cred.private_key_pem.into_bytes();
+    raw_pem.fill(0);
+    std::hint::black_box(&raw_pem);
+    let secret_json = encoded.map_err(|err| SourceError::ProviderUnreachable {
+        status: None,
+        message: format!("failed encoding GitHub App credential: {err}"),
+    })?;
+    let install_url = slug.as_deref().map(app_install_url);
+    Ok(Some(EncodedGitHubAppConversion {
+        secret_json,
+        account_display: slug.or(name),
+        install_url,
+    }))
+}
+
 /// Build the GitHub App manifest with `issues: write`, `metadata: read`, and webhooks disabled.
 pub fn build_app_manifest(
     request: &GitHubAppManifestRequest,

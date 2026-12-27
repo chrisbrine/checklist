@@ -173,13 +173,21 @@ async fn spawn_app_flow_server(ca: &TestCa) -> (SocketAddr, Arc<AtomicUsize>) {
     let router = Router::new()
         .route(
             "/app-manifests/{code}/conversions",
-            post(|Path(code): Path<String>| async move {
-                if code == "bad-install-code" {
-                    r#"{"pem":"secret-pem-bad","slug":"bot","html_url":"https://evil.example.net/install"}"#
-                } else {
-                    r#"{"pem":"secret-pem-ok","slug":"checklist-bot","html_url":"https://api.github.com/apps/checklist/install"}"#
-                }
-            }),
+            post(
+                |Path(code): Path<String>, headers: axum::http::HeaderMap| async move {
+                    if code == "bad-install-code" {
+                        r#"{"pem":"secret-pem-bad","slug":"bot","html_url":"https://evil.example.net/install"}"#
+                    } else if code == "gh-app-code" {
+                        let ok = headers.contains_key(axum::http::header::USER_AGENT)
+                            && headers.contains_key(axum::http::header::ACCEPT)
+                            && headers.contains_key("x-github-api-version");
+                        assert!(ok, "GitHub app-flow request must send required headers");
+                        r#"{"id":98765,"slug":"checklist-bot","name":"Checklist","pem":"-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----","html_url":"https://github.com/apps/checklist-bot"}"#
+                    } else {
+                        r#"{"pem":"secret-pem-ok","slug":"checklist-bot","html_url":"https://api.github.com/apps/checklist/install"}"#
+                    }
+                },
+            ),
         )
         .route(
             "/repos/org/repo/issues",
@@ -253,6 +261,20 @@ async fn json_app_flow_exchanger_blocks_code_traversal_and_unallowlisted_install
     assert_eq!(
         ok.install_url.as_deref(),
         Some("https://api.github.com/apps/checklist/install")
+    );
+
+    let real_gh = checklist_integration_github::github_manifest();
+    let app = run_app_flow(&exchanger, &real_gh, &egress, &rl, "gh-app-code")
+        .await
+        .expect("real GitHub App manifest conversion succeeds");
+    let cred: checklist_integration_github::GitHubAppCredential =
+        serde_json::from_str(app.secret.expose()).expect("valid GitHubAppCredential JSON");
+    assert_eq!(cred.app_id, 98765);
+    assert_eq!(cred.app_slug.as_deref(), Some("checklist-bot"));
+    assert!(cred.private_key_pem.contains("BEGIN RSA PRIVATE KEY"));
+    assert_eq!(
+        app.install_url.as_deref(),
+        Some("https://github.com/apps/checklist-bot/installations/new")
     );
 }
 

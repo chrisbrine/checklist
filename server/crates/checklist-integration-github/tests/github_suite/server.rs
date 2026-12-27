@@ -123,6 +123,7 @@ impl FakeGitHubServer {
         GitHubIssueSource::with_config(GitHubClientConfig {
             api_base_url: format!("http://{}", self.addr),
             attachment_base_url: Some(format!("http://{}/__attachments", self.addr)),
+            public_ca_pem: None,
             connect_timeout_secs: 5,
             request_timeout_secs: 5,
         })

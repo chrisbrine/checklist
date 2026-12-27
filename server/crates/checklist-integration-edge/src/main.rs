@@ -1,21 +1,21 @@
 //! Dedicated `checklist-integration-edge` executable holding external integration
 //! credentials and performing all outbound external HTTP calls (§7–§8).
 
-use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
-use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{collections::BTreeMap, path::Path, process::ExitCode, sync::Arc, time::Duration};
 
 use axum_server::Handle;
-use checklist_integration_core::IntegrationProviderRegistry;
-use checklist_integration_edge::{
-    BridgeSecret, CliArgs, EdgeClientConfig, EdgeConfig, EdgeService, EdgeServiceParts,
-    EgressConfig, EgressHttpClient, FleetVaultClient, IntegrationEdgeClient, IntegrationKeyRing,
-    RateLimitScheduler, VaultSecretResolver, init_subscriber, load_tls_config,
-    read_public_pem_file, serve_edge,
+use checklist_integration_core::{CredentialKind, IntegrationProviderRegistry, IssueSource};
+use checklist_integration_edge as edge;
+use checklist_integration_gitea::{GiteaClientConfig, GiteaIssueSource};
+use checklist_integration_github::{
+    GITHUB_DEFAULT_API_BASE_URL, GITHUB_PROVIDER_ID, GitHubClientConfig, GitHubIssueSource,
 };
+use checklist_integration_sentry::{SentryConfig, SentryIssueSource};
 use clap::Parser;
+
+#[cfg(test)]
+mod main_tests;
 
 #[cfg(all(not(test), target_os = "linux"))]
 #[global_allocator]
@@ -25,7 +25,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args = CliArgs::parse();
+    let args = edge::CliArgs::parse();
     if args.version {
         println!("checklist-integration-edge {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
@@ -33,43 +33,52 @@ async fn main() -> ExitCode {
     if let Some(url) = args.probe_health.as_deref() {
         return finish(run_health_probe(&args, url).await, "probe failed");
     }
-    init_subscriber();
+    edge::init_subscriber();
     finish(run_server(&args).await, "exited")
 }
 
 fn finish(res: Result<(), String>, label: &str) -> ExitCode {
-    match res {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(msg) => {
-            eprintln!("checklist-integration-edge {label}: {msg}");
-            ExitCode::FAILURE
-        }
+    if let Err(msg) = res {
+        eprintln!("checklist-integration-edge {label}: {msg}");
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
-async fn run_health_probe(args: &CliArgs, target_url: &str) -> Result<(), String> {
+fn str_err<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+fn load_opt_pem(path: Option<&Path>) -> Result<Option<Vec<u8>>, String> {
+    path.map(edge::read_public_pem_file)
+        .transpose()
+        .map_err(str_err)
+}
+
+async fn run_health_probe(args: &edge::CliArgs, target_url: &str) -> Result<(), String> {
     let path = args
         .bridge_secret_file
         .as_deref()
-        .ok_or_else(|| "--bridge-secret-file is required for --probe-health".to_owned())?;
-    let secret = BridgeSecret::load_file(path).map_err(|e| e.to_string())?;
-    let mut cfg = EdgeClientConfig::new(target_url, secret);
+        .ok_or("--bridge-secret-file is required for --probe-health")?;
+    let mut cfg = edge::EdgeClientConfig::new(
+        target_url,
+        edge::BridgeSecret::load_file(path).map_err(str_err)?,
+    );
     cfg.fleet_ca_pem = load_opt_pem(args.fleet_ca_file.as_deref())?;
-    let health = IntegrationEdgeClient::new(cfg)
-        .map_err(|e| e.to_string())?
+    let h = edge::IntegrationEdgeClient::new(cfg)
+        .map_err(str_err)?
         .health()
         .await
-        .map_err(|e| e.to_string())?;
-    if !health.ready {
-        return Err("edge is draining".to_owned());
-    }
-    Ok(())
+        .map_err(str_err)?;
+    h.ready
+        .then_some(())
+        .ok_or_else(|| "edge is draining".into())
 }
 
-async fn run_server(args: &CliArgs) -> Result<(), String> {
-    let cfg = EdgeConfig::from_cli(args).map_err(str::to_owned)?;
+async fn run_server(args: &edge::CliArgs) -> Result<(), String> {
+    let cfg = edge::EdgeConfig::from_cli(args).map_err(str::to_owned)?;
     let tls = match &cfg.tls {
-        Some(p) => Some(load_tls_config(p).await.map_err(|e| e.to_string())?),
+        Some(p) => Some(edge::load_tls_config(p).await.map_err(str_err)?),
         None => None,
     };
     let svc = build_edge_service(&cfg)?;
@@ -78,41 +87,44 @@ async fn run_server(args: &CliArgs) -> Result<(), String> {
     let handle = Handle::<SocketAddr>::new();
     spawn_shutdown_watcher(Arc::clone(&svc), handle.clone());
     tracing::info!(target: "checklist_integration_edge::lifecycle", "integration edge listening");
-    serve_edge(listener, tls, svc, handle)
+    edge::serve_edge(listener, tls, svc, handle)
         .await
         .map_err(|_| "integration edge listener exited with error".to_owned())
 }
 
-fn load_opt_pem(path: Option<&std::path::Path>) -> Result<Option<Vec<u8>>, String> {
-    path.map(read_public_pem_file)
-        .transpose()
-        .map_err(|e| e.to_string())
-}
-
-fn build_edge_service(cfg: &EdgeConfig) -> Result<Arc<EdgeService>, String> {
+fn build_edge_service(cfg: &edge::EdgeConfig) -> Result<Arc<edge::EdgeService>, String> {
     let key_ring =
-        IntegrationKeyRing::load_file(&cfg.integration_key_file).map_err(|e| e.to_string())?;
-    let bridge_secret =
-        BridgeSecret::load_file(&cfg.bridge_secret_file).map_err(|e| e.to_string())?;
-    let public_ca_pem = load_opt_pem(cfg.public_ca_bundle_file.as_deref())?;
-    let fleet_ca_pem = load_opt_pem(cfg.fleet_ca_file.as_deref())?;
-    let vault: Option<Arc<dyn VaultSecretResolver>> = cfg
+        edge::IntegrationKeyRing::load_file(&cfg.integration_key_file).map_err(str_err)?;
+    let bridge_secret = edge::BridgeSecret::load_file(&cfg.bridge_secret_file).map_err(str_err)?;
+    let public_ca = load_opt_pem(cfg.public_ca_bundle_file.as_deref())?;
+    let fleet_ca = load_opt_pem(cfg.fleet_ca_file.as_deref())?;
+    let vault: Option<Arc<dyn edge::VaultSecretResolver>> = cfg
         .vault
         .as_ref()
-        .map(|v| FleetVaultClient::from_config(v).map(|c| Arc::new(c) as _))
+        .map(|v| edge::FleetVaultClient::from_config(v).map(|c| Arc::new(c) as _))
         .transpose()
-        .map_err(|e| e.to_string())?;
-    let egress = EgressHttpClient::new(EgressConfig {
-        public_ca_pem,
-        fleet_ca_pem: fleet_ca_pem.clone(),
+        .map_err(str_err)?;
+    let egress = edge::EgressHttpClient::new(edge::EgressConfig {
+        public_ca_pem: public_ca.clone(),
+        fleet_ca_pem: fleet_ca.clone(),
         pinned_gitea: cfg.pinned_gitea.clone(),
         dns_lookup: None,
     })
     .map(Arc::new)
-    .map_err(|e| e.to_string())?;
-    let registry = Arc::new(IntegrationProviderRegistry::builder().build());
-    let rate_limiter = Arc::new(RateLimitScheduler::from_registry(&registry));
-    EdgeService::new(EdgeServiceParts {
+    .map_err(str_err)?;
+    let registry = build_registry(
+        public_ca.as_deref(),
+        fleet_ca.as_deref(),
+        cfg.pinned_gitea.as_ref(),
+    )?;
+    let rate_limiter = Arc::new(edge::RateLimitScheduler::from_registry(&registry));
+    let url = format!("{GITHUB_DEFAULT_API_BASE_URL}/app-manifests/{{code}}/conversions");
+    let gh = edge::JsonAppFlowExchanger::new(
+        url,
+        CredentialKind::GithubAppInstallation,
+        "api.github.com",
+    );
+    edge::EdgeService::new(edge::EdgeServiceParts {
         server_id: cfg.server_id,
         store_incarnation: cfg.store_incarnation,
         key_ring,
@@ -121,32 +133,46 @@ fn build_edge_service(cfg: &EdgeConfig) -> Result<Arc<EdgeService>, String> {
         egress,
         rate_limiter,
         vault,
-        app_flow_exchangers: BTreeMap::new(),
-        internal_ca_pem: fleet_ca_pem,
+        app_flow_exchangers: BTreeMap::from([(GITHUB_PROVIDER_ID.to_owned(), Arc::new(gh) as _)]),
+        internal_ca_pem: fleet_ca,
     })
     .map(Arc::new)
     .map_err(|e| e.safe_message().to_owned())
 }
 
-fn spawn_shutdown_watcher(service: Arc<EdgeService>, handle: Handle<SocketAddr>) {
+fn build_registry(
+    pub_ca: Option<&[u8]>,
+    fleet_ca: Option<&[u8]>,
+    pinned: Option<&edge::PinnedGiteaTarget>,
+) -> Result<Arc<IntegrationProviderRegistry>, String> {
+    let pin = pinned.map(|p| (p.host.clone(), SocketAddr::new(p.ip, p.port)));
+    let g_cfg = GiteaClientConfig::with_tls_and_pin(fleet_ca.or(pub_ca), pin);
+    let gt = GiteaIssueSource::with_config(g_cfg).map_err(str_err)?;
+    let gh = GitHubIssueSource::with_config(GitHubClientConfig::with_public_ca(pub_ca))
+        .map_err(str_err)?;
+    let sn = SentryIssueSource::try_with_config(SentryConfig::with_public_ca(pub_ca))
+        .map_err(str_err)?;
+    let srcs: [Arc<dyn IssueSource>; 3] = [Arc::new(gt), Arc::new(gh), Arc::new(sn)];
+    srcs.into_iter()
+        .try_fold(IntegrationProviderRegistry::builder(), |b, s| {
+            b.register_source(s)
+        })
+        .map(|b| Arc::new(b.build()))
+        .map_err(str_err)
+}
+
+fn spawn_shutdown_watcher(service: Arc<edge::EdgeService>, handle: Handle<SocketAddr>) {
     tokio::spawn(async move {
-        wait_for_shutdown_signal().await;
+        #[cfg(unix)]
+        if let Ok(mut t) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            tokio::select! { _ = t.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
         service.start_draining();
         handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
     });
-}
-
-async fn wait_for_shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }

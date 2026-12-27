@@ -2,6 +2,8 @@
 
 use tracing_subscriber::{EnvFilter, filter::filter_fn, fmt::MakeWriter, prelude::*};
 
+pub use checklist_integration_core::edge_helpers::{sanitize_correlation_id, sanitize_provider_id};
+
 /// Fixed allowlisted HTTP route labels (§8.4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EdgeRouteLabel {
@@ -18,17 +20,18 @@ pub enum EdgeRouteLabel {
 
 impl EdgeRouteLabel {
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Health => "internal_health",
-            Self::HealthLive => "health_live",
-            Self::HealthReady => "health_ready",
-            Self::StageCredential => "stage_credential",
-            Self::ConsumeHandle => "consume_handle",
-            Self::Execute => "execute",
-            Self::WebhookSecretProvision => "webhook_secret_provision",
-            Self::WebhookVerify => "webhook_verify",
-            Self::Unknown => "unknown_route",
-        }
+        const LABELS: [&str; 9] = [
+            "internal_health",
+            "health_live",
+            "health_ready",
+            "stage_credential",
+            "consume_handle",
+            "execute",
+            "webhook_secret_provision",
+            "webhook_verify",
+            "unknown_route",
+        ];
+        LABELS[self as usize]
     }
 }
 
@@ -86,19 +89,13 @@ pub struct EdgeAuditRecord {
     pub correlation_id: String,
 }
 
-macro_rules! log_audit_event {
-    ($level:ident, $r:expr, $pid:expr, $cid:expr) => {
-        tracing::$level!(
+macro_rules! log_audit {
+    ($lvl:ident, $r:expr, $pid:expr, $cid:expr) => {
+        tracing::$lvl!(
             target: "checklist_integration_edge::audit",
-            route = $r.route.as_str(),
-            operation = $r.operation.as_str(),
-            provider_id = $pid,
-            status = $r.status,
-            duration_ms = $r.duration_ms,
-            bytes = $r.bytes,
-            reason_code = $r.reason_code,
-            correlation_id = $cid,
-            "edge_event"
+            route = $r.route.as_str(), operation = $r.operation.as_str(),
+            provider_id = $pid, status = $r.status, duration_ms = $r.duration_ms,
+            bytes = $r.bytes, reason_code = $r.reason_code, correlation_id = $cid, "edge_event"
         )
     };
 }
@@ -117,14 +114,12 @@ pub fn emit_audit_log(r: &EdgeAuditRecord) {
 }
 
 fn emit_warn(r: &EdgeAuditRecord, pid: &str, cid: &str) {
-    log_audit_event!(warn, r, pid, cid);
+    log_audit!(warn, r, pid, cid);
 }
 
 fn emit_info(r: &EdgeAuditRecord, pid: &str, cid: &str) {
-    log_audit_event!(info, r, pid, cid);
+    log_audit!(info, r, pid, cid);
 }
-
-pub use checklist_integration_core::edge_helpers::{sanitize_correlation_id, sanitize_provider_id};
 
 pub fn build_subscriber<W>(writer: W, filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync
 where

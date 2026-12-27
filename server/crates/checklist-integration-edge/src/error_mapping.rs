@@ -4,6 +4,9 @@ use checklist_integration_core::{IntegrationRefusalCode as R, SourceError as S};
 
 use crate::error::EdgeError as E;
 
+const INTERNAL: &str = "EDGE_INTERNAL_ERROR";
+const INVALID: &str = "INVALID_INPUT";
+
 pub(crate) struct EdgeErrorMeta {
     pub(crate) status: u16,
     pub(crate) wire_code: &'static str,
@@ -11,7 +14,7 @@ pub(crate) struct EdgeErrorMeta {
     pub(crate) message: &'static str,
 }
 
-type RawMeta = (u16, &'static str, &'static str, &'static str);
+type Raw = (u16, &'static str, &'static str, &'static str);
 
 pub(crate) fn edge_meta(err: &E) -> EdgeErrorMeta {
     let (status, wire_code, log_reason, message) = edge_raw(err);
@@ -23,44 +26,26 @@ pub(crate) fn edge_meta(err: &E) -> EdgeErrorMeta {
     }
 }
 
-fn edge_raw(err: &E) -> RawMeta {
+fn edge_raw(err: &E) -> Raw {
     if let Some(hit) = auth_cred_raw(err) {
         return hit;
     }
-    let act_unsup = R::IntegrationActionUnsupported.as_str();
+    let act = R::IntegrationActionUnsupported.as_str();
+    let cap = "EDGE_CAPACITY_EXCEEDED";
+    let up = "ATTACHMENT_UPLOAD_FAILED";
     match err {
-        E::HandleCapacityExceeded => (
-            429,
-            "EDGE_CAPACITY_EXCEEDED",
-            "handle_capacity_exceeded",
-            "staging full",
-        ),
+        E::HandleCapacityExceeded => (429, cap, "handle_capacity_exceeded", "staging full"),
         E::Refusal(c) => (c.http_status(), c.as_str(), c.as_str(), refusal_msg(*c)),
         E::Source(src) => src_raw(src),
-        E::AttachmentUploadFailed(s) => (
-            502,
-            "ATTACHMENT_UPLOAD_FAILED",
-            "attachment_upload_failed",
-            s,
-        ),
-        E::AppFlowUnsupported => (
-            400,
-            act_unsup,
-            "app_flow_unsupported",
-            "app-flow unsupported",
-        ),
+        E::AttachmentUploadFailed(s) => (502, up, "attachment_upload_failed", s),
+        E::AppFlowUnsupported => (400, act, "app_flow_unsupported", "app-flow unsupported"),
         E::AppFlowFailed(s) => (502, "APP_FLOW_EXCHANGE_FAILED", "app_flow_failed", s),
-        E::Internal(s) => (500, "EDGE_INTERNAL_ERROR", "internal_error", s),
-        _ => (
-            500,
-            "EDGE_INTERNAL_ERROR",
-            "internal_error",
-            "internal edge error",
-        ),
+        E::Internal(s) => (500, INTERNAL, "internal_error", s),
+        _ => (500, INTERNAL, "internal_error", "internal edge error"),
     }
 }
 
-fn auth_cred_raw(err: &E) -> Option<RawMeta> {
+fn auth_cred_raw(err: &E) -> Option<Raw> {
     let bad_h = R::IntegrationCredentialHandleInvalid.as_str();
     let bad_c = R::IntegrationCredentialValidationFailed.as_str();
     Some(match err {
@@ -76,29 +61,30 @@ fn auth_cred_raw(err: &E) -> Option<RawMeta> {
             "auth_invalid",
             "edge auth refused",
         ),
-        E::BadRequest(s) => (400, "INVALID_INPUT", "invalid_input", s),
+        E::BadRequest(s) => (400, INVALID, "invalid_input", s),
         E::CredentialHandleInvalid => (400, bad_h, "credential_handle_invalid", "handle invalid"),
         E::CredentialDecryptFailed => (422, bad_c, "credential_decrypt_failed", "decrypt failed"),
-        E::CredentialEncryptFailed => (
-            500,
-            "EDGE_INTERNAL_ERROR",
-            "credential_encrypt_failed",
-            "encrypt failed",
-        ),
+        E::CredentialEncryptFailed => {
+            (500, INTERNAL, "credential_encrypt_failed", "encrypt failed")
+        }
         _ => return None,
     })
 }
 
-fn src_raw(err: &S) -> RawMeta {
+fn src_raw(err: &S) -> Raw {
     let (s, c, msg) = src_tuple(err);
-    let status = err.refusal_code().map_or(s, R::http_status);
-    let wire_code = err.refusal_code().map_or(c, R::as_str);
+    let rc = err.refusal_code();
     let reason = err
         .reason_code()
         .map(|r| r.as_str())
-        .or_else(|| err.refusal_code().map(R::as_str))
+        .or_else(|| rc.map(R::as_str))
         .unwrap_or("invalid_input");
-    (status, wire_code, reason, msg)
+    (
+        rc.map_or(s, R::http_status),
+        rc.map_or(c, R::as_str),
+        reason,
+        msg,
+    )
 }
 
 const fn src_tuple(err: &S) -> (u16, &'static str, &'static str) {
@@ -113,19 +99,19 @@ const fn src_tuple(err: &S) -> (u16, &'static str, &'static str) {
         S::AttachmentAccessDenied { .. } => (403, "ATTACHMENT_ACCESS_DENIED", "attachment denied"),
         S::AttachmentTooLarge { .. } => (413, "ATTACHMENT_TOO_LARGE", "attachment too large"),
         S::AttachmentHostDisallowed { .. } => (403, "ATTACHMENT_HOST_DISALLOWED", "host blocked"),
-        S::ActionUnsupported(_) => (400, "INVALID_INPUT", "action unsupported by provider"),
-        S::WebhookSignatureInvalid => (400, "INVALID_INPUT", "invalid webhook signature"),
-        _ => (400, "INVALID_INPUT", "invalid provider input"),
+        S::ActionUnsupported(_) => (400, INVALID, "action unsupported by provider"),
+        S::WebhookSignatureInvalid => (400, INVALID, "invalid webhook signature"),
+        _ => (400, INVALID, "invalid provider input"),
     }
 }
 
 const fn src_cred_tuple(err: &S) -> Option<(u16, &'static str, &'static str)> {
     Some(match err {
-        S::CredentialRejected { .. } => (400, "INVALID_INPUT", "provider rejected credential"),
-        S::CredentialExpired { .. } => (400, "INVALID_INPUT", "provider credential expired"),
-        S::PermissionMissing { .. } => (400, "INVALID_INPUT", "missing provider permissions"),
-        S::ApprovalPending { .. } => (400, "INVALID_INPUT", "credential approval pending"),
-        S::InstallationMissing { .. } => (400, "INVALID_INPUT", "app installation missing"),
+        S::CredentialRejected { .. } => (400, INVALID, "provider rejected credential"),
+        S::CredentialExpired { .. } => (400, INVALID, "provider credential expired"),
+        S::PermissionMissing { .. } => (400, INVALID, "missing provider permissions"),
+        S::ApprovalPending { .. } => (400, INVALID, "credential approval pending"),
+        S::InstallationMissing { .. } => (400, INVALID, "app installation missing"),
         S::VaultUnavailable { .. } => (503, "VAULT_UNAVAILABLE", "vault secret unavailable"),
         _ => return None,
     })

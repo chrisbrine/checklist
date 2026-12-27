@@ -218,6 +218,8 @@ impl GiteaTransport {
 
 fn build_http_client(config: &GiteaClientConfig) -> Result<Client, SourceError> {
     let mut builder = Client::builder()
+        .no_proxy()
+        .https_only(config.base_url_override.is_none())
         .connect_timeout(
             config
                 .connect_timeout
@@ -234,9 +236,16 @@ fn build_http_client(config: &GiteaClientConfig) -> Result<Client, SourceError> 
             field: "fleet_ca_pem",
             message: format!("invalid Fleet CA PEM bundle: {err}"),
         })?;
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
+        if certs.is_empty() {
+            return Err(SourceError::InvalidInput {
+                field: "fleet_ca_pem",
+                message: "Fleet CA PEM bundle contains no certificates".to_owned(),
+            });
         }
+        builder = builder.tls_certs_only(certs);
+    }
+    if let Some((host, addr)) = &config.pinned_resolve {
+        builder = builder.resolve(host, *addr);
     }
     builder
         .build()

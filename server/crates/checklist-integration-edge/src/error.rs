@@ -81,13 +81,10 @@ impl EgressError {
     }
 
     pub fn into_attachment_source_error(self, filename: &str, host: &str) -> SourceError {
-        let filename = filename.to_owned();
+        let (filename, host) = (filename.to_owned(), host.to_owned());
         match self {
             Self::NonHttpsScheme | Self::InvalidUrl | Self::HostDisallowed | Self::SsrfBlocked => {
-                SourceError::AttachmentHostDisallowed {
-                    filename,
-                    host: host.to_owned(),
-                }
+                SourceError::AttachmentHostDisallowed { filename, host }
             }
             Self::ResponseTooLarge { max_bytes } => SourceError::AttachmentTooLarge {
                 filename,
@@ -141,17 +138,15 @@ impl EdgeError {
     }
 
     pub fn missing_permissions(&self) -> Vec<String> {
-        match self {
-            Self::Source(err) => err.missing_permissions().to_vec(),
-            _ => Vec::new(),
-        }
+        let Self::Source(err) = self else {
+            return Vec::new();
+        };
+        err.missing_permissions().to_vec()
     }
 
     pub const fn retry_after_at(&self) -> Option<OffsetDateTime> {
-        match self {
-            Self::Source(err) => err.retry_after(),
-            _ => None,
-        }
+        let Self::Source(err) = self else { return None };
+        err.retry_after()
     }
 
     pub fn safe_message(&self) -> &'static str {
@@ -195,12 +190,12 @@ impl fmt::Display for EdgeClientError {
             Self::ResponseTooLarge => f.write_str("integration edge response exceeded limit"),
             Self::InvalidResponse => f.write_str("integration edge returned invalid response"),
             Self::EdgeRefused {
-                status,
-                code,
-                message,
+                status: s,
+                code: c,
+                message: m,
                 ..
             } => {
-                write!(f, "integration edge refused ({status} {code}): {message}")
+                write!(f, "integration edge refused ({s} {c}): {m}")
             }
         }
     }

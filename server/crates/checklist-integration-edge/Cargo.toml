@@ -10,6 +10,9 @@ axum-server.workspace = true
 base64.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-integration-core.workspace = true
+checklist-integration-gitea.workspace = true
+checklist-integration-github.workspace = true
+checklist-integration-sentry.workspace = true
 checklist-object-operations = { path = "../checklist-object-operations" }
 clap.workspace = true
 futures-util.workspace = true
