@@ -11,7 +11,8 @@ pub(super) async fn taxonomy_detail(
     project: &str,
     revision: &str,
 ) -> Result<Value, Error> {
-    let (statuses, tags) = checklist_store_ticket_browser::facets::taxonomy(db, &[project]).await?;
+    let (statuses, tags) =
+        checklist_store_ticket_browser::facets::taxonomy(db, &[project]).await?;
     detail!(
         Taxonomy,
         json!({"project_id":project,"revision":revision,"statuses":statuses,"tags":tags})
@@ -21,14 +22,21 @@ pub(super) async fn taxonomy_detail(
 pub(super) async fn detail(db: &mut PgConnection, scope: &Scope<'_>) -> Result<Value, Error> {
     let project = scope.project()?;
     match scope.kind {
-        ReadKind::Project => detail!(Project, project_detail(db, project).await?),
+        ReadKind::Project => {
+            detail!(Project, project_detail(db, project, scope.query.has("more")).await?)
+        }
         ReadKind::Policy => detail!(Policy, policy(db, project).await?),
         _ => Err(Error::InvalidInput),
     }
 }
 
-async fn project_detail(db: &mut PgConnection, p: &str) -> Result<Value, Error> {
-    sqlx::query_scalar(include_str!("projects_detail.sql"))
+async fn project_detail(db: &mut PgConnection, p: &str, more: bool) -> Result<Value, Error> {
+    let sql = if more {
+        include_str!("projects_detail_more.sql")
+    } else {
+        include_str!("projects_detail.sql")
+    };
+    sqlx::query_scalar(sql)
         .bind(p)
         .fetch_optional(db)
         .await?

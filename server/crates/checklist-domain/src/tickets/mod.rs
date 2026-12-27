@@ -18,18 +18,20 @@ pub fn action_category(action: &str) -> Option<&'static str> {
     }
 }
 
-pub fn pickup_eligible(
-    queue_eligible: bool,
-    readiness: &str,
-    category: &str,
-    blocked: bool,
-) -> bool {
-    queue_eligible && readiness == "ready" && matches!(category, "queued" | "blocked") && !blocked
+pub fn pickup_eligible(queue: bool, readiness: &str, category: &str, blocked: bool) -> bool {
+    queue && readiness == "ready" && matches!(category, "queued" | "blocked") && !blocked
+}
+
+pub fn readiness_target_error(target: &str, brief: &str, superseded: bool) -> Option<&'static str> {
+    match target {
+        "draft" => None,
+        "ready" if brief.trim().is_empty() => Some("NOT_READY"),
+        "ready" if superseded => Some("TASK_SUPERSEDED"),
+        "ready" => None,
+        _ => Some("INVALID_INPUT"),
+    }
 }
 
 pub fn relation_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "depends_on" | "follow_up_of" | "parent_child" | "related_to" | "duplicate_of"
-    )
+    matches!(kind, "depends_on" | "follow_up_of" | "parent_child" | "related_to" | "duplicate_of")
 }

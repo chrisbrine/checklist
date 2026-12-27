@@ -1,4 +1,5 @@
 use super::*;
+use checklist_domain::tickets::readiness_target_error;
 struct Fields<'a> { title: &'a str, brief: &'a str, kind: &'a str, priority: &'a str, readiness: &'a str, epic: &'a str }
 struct Assignment<'a> {
     patched: bool, changed: bool, reason: Option<&'a str>, owner: bool,
@@ -44,13 +45,12 @@ fn validated_fields<'a>(
     if update["kind"] != before["kind"] && has_work(before) { return Err(Fault::code("CLAIM_CONFLICT")); }
     let priority = string(&update["priority"], 30, false)?;
     validate_priority(priority)?;
-    let readiness = update["readiness"]
-        .as_str()
-        .filter(|s| matches!(*s, "draft" | "ready"))
-        .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-    if readiness == "ready" && brief.trim().is_empty() { return Err(Fault::code("NOT_READY")); }
-    if patch.get("readiness").is_some_and(|v| v == "ready") && before["disposition"] == "superseded" {
-        return Err(Fault::Rule("TASK_SUPERSEDED", json!({"duplicate_of_task_id":before["duplicate_of_task_id"]})));
+    let readiness = update["readiness"].as_str().ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    let superseded = patch.get("readiness").is_some_and(|v| v == "ready") && before["disposition"] == "superseded";
+    if let Some(code) = readiness_target_error(readiness, brief, superseded) {
+        return Err(if code == "TASK_SUPERSEDED" {
+            Fault::Rule(code, json!({"duplicate_of_task_id": before["duplicate_of_task_id"]}))
+        } else { Fault::code(code) });
     }
     let epic = checklist_store_projects::id(&update["epic_id"]).map_err(|_| Fault::code("EPIC_REQUIRED"))?;
     if before["epic_id"] != epic {

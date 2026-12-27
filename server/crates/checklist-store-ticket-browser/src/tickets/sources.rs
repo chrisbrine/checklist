@@ -32,6 +32,7 @@ pub struct SourceWindowOutput {
     pub matched: i64,
     pub window: Value,
     pub categories: Value,
+    pub matched_counts: HashMap<(String, String), Value>,
 }
 
 const SHARED_SOURCES_SQL: &str =
@@ -54,7 +55,18 @@ const FACETS_FILTERED: &str = "), facets AS (
 const CATEGORIES_TAIL: &str = "AS search_fits,COALESCE((SELECT jsonb_agg(
     jsonb_build_object('category',category,'count',count::text) ORDER BY category)
     FROM (SELECT COALESCE(display_category,'unknown') category,count(*) count FROM styled
-          GROUP BY display_category) groups),'[]'::jsonb) AS categories";
+          GROUP BY display_category) groups),'[]'::jsonb) AS categories,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('project_id', project_id, 'triage_id', triage_id, 'counts', counts))
+    FROM (SELECT project_id, triage_id, jsonb_agg(jsonb_build_object(
+      'category', cat, 'name', name, 'count', cnt::text) ORDER BY
+      CASE lower(cat) WHEN 'active' THEN 0 WHEN 'in_progress' THEN 0 WHEN 'working' THEN 0
+        WHEN 'review' THEN 1 WHEN 'in_review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3
+        WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6
+        WHEN 'done' THEN 7 WHEN 'completed' THEN 7 WHEN 'canceled' THEN 8 WHEN 'cancelled' THEN 8 ELSE 99 END, name) AS counts
+      FROM (SELECT project_id, triage_id, COALESCE(category, 'unknown') AS cat, COALESCE(status_name, '') AS name, count(*) AS cnt
+            FROM matching WHERE triage_id IS NOT NULL AND $6::boolean
+            GROUP BY project_id, triage_id, COALESCE(category, 'unknown'), COALESCE(status_name, '')) mc
+      GROUP BY project_id, triage_id) grouped), '[]'::jsonb) AS matched_counts";
 
 fn source_window_sql(owner_view: bool) -> &'static str {
     static WORKER: OnceLock<String> = OnceLock::new();
@@ -86,25 +98,18 @@ pub async fn load_sources_many(
     db: &mut PgConnection,
     keys: &[(&str, &str)],
 ) -> Result<HashMap<(String, String), Value>, Error> {
-    if keys.is_empty() {
-        return Ok(HashMap::new());
-    }
     let providers = registered_provider_meta();
-    let (projects, tasks) = crate::facets::split_keys(keys);
-    let rows: Vec<(String, String, Value)> = sqlx::query_as(SHARED_SOURCES_SQL)
-        .bind(&projects)
-        .bind(&tasks)
-        .fetch_all(db)
-        .await?;
-    let mut out = HashMap::with_capacity(rows.len());
-    for (p, id, mut s) in rows {
+    crate::facets::keyed_batch(db, keys, SHARED_SOURCES_SQL.to_owned(), |mut s| {
         enrich_ticket_source(&mut s, &providers);
-        out.insert((p, id), s);
-    }
-    Ok(out)
+        Ok(s)
+    })
+    .await
 }
 
-pub async fn load_sources_facet(db: &mut PgConnection, ids: &[&str]) -> Result<Vec<Value>, Error> {
+pub async fn load_sources_facet(
+    db: &mut PgConnection,
+    ids: &[&str],
+) -> Result<Vec<Value>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -166,10 +171,7 @@ pub(super) async fn attach_detail_integrations(
 
 pub(super) fn has_source_filter(query: &ReadQuery) -> bool {
     query.ticket_filter().is_some_and(|f| {
-        f.view
-            .source_provider
-            .as_deref()
-            .is_some_and(|v| v != "all")
+        f.view.source_provider.as_deref().is_some_and(|v| v != "all")
             || f.view.external_state.as_deref().is_some_and(|v| v != "all")
     })
 }
@@ -185,13 +187,14 @@ pub(super) async fn source_browser_units(
         .map(|f| f.view)
         .unwrap_or_else(View::default_tickets);
     let text = query.get("text").unwrap_or_default().trim();
+    let include_triages = matches!(view.surface.as_str(), "tickets" | "archived");
     let req = SourceWindowRequest {
         ids,
         query_input: view_query_input(&view, text),
         text,
         locale: "en-US",
         owner_view: true,
-        include_triages: true,
+        include_triages,
         cursor,
         limit: query.limit(25) as i64 + 1,
     };
@@ -202,6 +205,7 @@ pub(super) async fn source_browser_units(
         matched: out.matched,
         units,
         categories: out.categories,
+        matched_counts: out.matched_counts,
     })
 }
 
@@ -214,27 +218,47 @@ pub async fn run_source_window(
         .map(serde_json::to_value)
         .transpose()
         .map_err(|_| Error::Conflict)?;
-    let backward = cursor_val.as_ref().is_some_and(|v| v["backward"] == true);
-    let (scoped, matched, window, search_fits, categories): (i64, i64, Value, bool, Value) =
-        sqlx::query_as(sqlx::AssertSqlSafe(source_window_sql(req.owner_view)))
-            .bind(req.ids)
-            .bind(req.query_input)
-            .bind(like_pattern(req.text))
-            .bind(req.locale)
-            .bind(req.owner_view)
-            .bind(req.include_triages)
-            .bind(cursor_val)
-            .bind(backward)
-            .bind(req.limit)
-            .fetch_one(db)
-            .await?;
+    let backward = cursor_val
+        .as_ref()
+        .is_some_and(|v| v["backward"] == true);
+    let (scoped, matched, window, search_fits, categories, raw_matched): (
+        i64,
+        i64,
+        Value,
+        bool,
+        Value,
+        Value,
+    ) = sqlx::query_as(sqlx::AssertSqlSafe(source_window_sql(req.owner_view)))
+        .bind(req.ids)
+        .bind(req.query_input)
+        .bind(like_pattern(req.text))
+        .bind(req.locale)
+        .bind(req.owner_view)
+        .bind(req.include_triages)
+        .bind(cursor_val)
+        .bind(backward)
+        .bind(req.limit)
+        .fetch_one(db)
+        .await?;
     if !search_fits {
         return Err(Error::ResultTooLarge);
     }
+    let matched_counts = parse_matched_counts(raw_matched);
     Ok(SourceWindowOutput {
         scoped,
         matched,
         window,
         categories,
+        matched_counts,
     })
+}
+
+fn parse_matched_counts(raw: Value) -> HashMap<(String, String), Value> {
+    let mut map = HashMap::new();
+    for item in raw.as_array().into_iter().flatten() {
+        if let (Some(p), Some(t)) = (item["project_id"].as_str(), item["triage_id"].as_str()) {
+            map.insert((p.to_owned(), t.to_owned()), item["counts"].clone());
+        }
+    }
+    map
 }

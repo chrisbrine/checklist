@@ -24,13 +24,13 @@ pub(super) struct ListPage<'a> {
 pub(super) async fn projects(
     db: &mut PgConnection,
     reader: &BrowserRead,
-    owner_writes: bool,
+    (owner_writes, archived): (bool, bool),
     page: &ListPage<'_>,
 ) -> Result<Value, Error> {
-    let rows = rows(db, reader, owner_writes).await?;
+    let rows = rows(db, reader, owner_writes, archived).await?;
     let start = match page.cursor {
         Some(token) => {
-            let offset = cursor(db, page, &rows).await?.open(token)?;
+            let offset = cursor(db, page, archived, &rows).await?.open(token)?;
             usize::try_from(offset)
                 .ok()
                 .filter(|offset| (1..rows.len()).contains(offset))
@@ -40,7 +40,7 @@ pub(super) async fn projects(
     };
     let end = start + fitting(&rows[start..])?;
     let next = if end < rows.len() {
-        Some(cursor(db, page, &rows).await?.seal_stable(end as i64)?)
+        Some(cursor(db, page, archived, &rows).await?.seal_stable(end as i64)?)
     } else {
         None
     };
@@ -70,13 +70,18 @@ fn fitting(rows: &[Value]) -> Result<usize, Error> {
 async fn cursor<'a>(
     db: &mut PgConnection,
     page: &ListPage<'a>,
+    archived: bool,
     rows: &[Value],
 ) -> Result<Cursor<'a>, Error> {
     let now: i64 = sqlx::query_scalar("SELECT extract(epoch from statement_timestamp())::bigint")
         .fetch_one(db)
         .await?;
     let list = Digest::canonical(&rows).map_err(|_| Error::Conflict)?;
-    let selector = json!([list.to_string()]);
+    let selector = if archived {
+        json!(["archived", list.to_string()])
+    } else {
+        json!([list.to_string()])
+    };
     Cursor::new(
         page.key,
         now,
@@ -90,12 +95,17 @@ async fn rows(
     db: &mut PgConnection,
     reader: &BrowserRead,
     owner_writes: bool,
+    archived: bool,
 ) -> Result<Vec<Value>, Error> {
     let grants: BTreeMap<_, _> = reader
         .grants()
         .iter()
+        .filter(|grant| grant.project_archived == archived)
         .map(|grant| (grant.project_id.as_str(), grant.capabilities.as_slice()))
         .collect();
+    if grants.is_empty() {
+        return Ok(Vec::new());
+    }
     let readable_tickets: Vec<_> = grants
         .iter()
         .filter(|(_, capabilities)| capabilities.contains(&BrowserCapability::TicketsRead))
@@ -104,10 +114,11 @@ async fn rows(
     let mut projects: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'selector','p1_' || pg_catalog.encode(pg_catalog.convert_to(id,'UTF8'),'hex'),
                 'name',left(name,256),'tickets_readable',id=ANY($2::text[]))
-         FROM checklist.projects WHERE id=ANY($1::text[]) AND NOT archived ORDER BY name,id",
+         FROM checklist.projects WHERE id=ANY($1::text[]) AND archived=$3 ORDER BY name,id",
     )
     .bind(grants.keys().copied().collect::<Vec<_>>())
     .bind(readable_tickets)
+    .bind(archived)
     .fetch_all(db)
     .await?;
     for item in &mut projects {
@@ -116,11 +127,15 @@ async fn rows(
             .and_then(|id| grants.get(id))
             .copied()
             .unwrap_or_default();
-        let actions: Vec<_> = BrowserAction::ALL
-            .into_iter()
-            .filter(|action| owner_writes && BrowserCapability::allows_write(capabilities, *action))
-            .map(BrowserAction::method)
-            .collect();
+        let actions: Vec<_> = if archived {
+            Vec::new()
+        } else {
+            BrowserAction::ALL
+                .into_iter()
+                .filter(|action| owner_writes && BrowserCapability::allows_write(capabilities, *action))
+                .map(BrowserAction::method)
+                .collect()
+        };
         item["writable_actions"] = json!(actions);
     }
     Ok(projects)
@@ -131,8 +146,6 @@ mod tests {
     use super::{PROJECT_PAGE_BYTES, fitting};
     use serde_json::json;
 
-    /// The page stops at a row boundary within the budget and always emits
-    /// at least one row.
     #[test]
     fn a_page_keeps_whole_rows_within_the_byte_budget() {
         let row = json!({"id": "p", "name": "n".repeat(1000)});

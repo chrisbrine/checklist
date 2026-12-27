@@ -14,12 +14,15 @@ pub(super) async fn check(
     let kind = mutation.change["kind"].as_str().ok_or(Error::InvalidInput)?;
     match kind {
         "status" => preview_status(db, (p, task_id), input, before, mutation, row).await,
-        "archive" => preview_archive(db, (p, task_id), input, before, (mutation, effects), row).await,
+        "readiness" => readiness::preview(db, (p, task_id), (input, before), mutation, row).await,
+        "archive" => {
+            preview_archive(db, (p, task_id), input, before, (mutation, effects), row).await
+        }
         _ => preview_via_savepoint(db, p, input, before, (mutation, effects)).await,
     }
 }
 
-fn check_common(input: &Value, task: &Value) -> Result<(), Fault> {
+pub(super) fn check_common(input: &Value, task: &Value) -> Result<(), Fault> {
     revision(input, task["revision"].as_i64().ok_or(Error::Conflict)?)?;
     if crate::has_work(task) {
         return Err(Fault::code("CLAIM_CONFLICT"));
@@ -38,9 +41,10 @@ async fn preview_status(
     check_common(input, task)?;
     let mut call = input.clone();
     let mut compensation = mutation.change.clone();
-    let is_undo = operation::prepare_undo(db, (p, task_id), task, mutation, &mut call, &mut compensation)
-        .await?
-        .is_some();
+    let is_undo =
+        operation::prepare_undo(db, (p, task_id), task, mutation, &mut call, &mut compensation)
+            .await?
+            .is_some();
     if !is_undo {
         call["action"] = compensation["action"].clone();
         if let Some(reason) = compensation.get("reason") {

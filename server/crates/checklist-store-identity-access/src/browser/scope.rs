@@ -7,31 +7,33 @@ use checklist_store_identity_service::activity::{ActivitySubject, Coverage};
 use serde_json::Value;
 use sqlx::PgConnection;
 
-type GrantRow = (String, i64, Option<String>, Value, i64, i64, i64);
+type GrantRow = (String, i64, Option<String>, Value, i64, i64, i64, bool);
 
 pub(super) async fn browser_grants(
     db: &mut PgConnection,
     issuer: &str,
+    include_archived: bool,
 ) -> Result<Vec<BrowserProjectGrant>, AuthError> {
-    let rows: Vec<GrantRow> = sqlx::query_as(
-        "SELECT project_id,generation,workspace_id,capabilities,project_revision,policy_revision,taxonomy_revision FROM (
-           SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,
-                  g.capabilities::jsonb,p.revision::bigint AS project_revision,
-                  p.policy_revision::bigint,p.taxonomy_revision::bigint
-           FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
-           WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived
-           ORDER BY g.capabilities ? 'events_read' DESC,p.created_at DESC,p.id LIMIT $2) newest
-         ORDER BY project_id",
-    )
-    .bind(issuer)
-    .bind(BROWSER_PROJECT_LIMIT as i64)
-    .fetch_all(db)
-    .await?;
+    let rows: Vec<GrantRow> = sqlx::query_as(include_str!("browser_grants.sql"))
+        .bind(issuer)
+        .bind(BROWSER_PROJECT_LIMIT as i64)
+        .bind(include_archived)
+        .fetch_all(db)
+        .await?;
     rows.into_iter().map(decode_grant).collect()
 }
 
 fn decode_grant(row: GrantRow) -> Result<BrowserProjectGrant, AuthError> {
-    let (project_id, generation, workspace_id, encoded, project_revision, policy_revision, taxonomy_revision) = row;
+    let (
+        project_id,
+        generation,
+        workspace_id,
+        encoded,
+        project_revision,
+        policy_revision,
+        taxonomy_revision,
+        project_archived,
+    ) = row;
     let capabilities: Vec<_> = serde_json::from_value(encoded).map_err(|_| Error::Unauthorized)?;
     if workspace_id.is_some()
         || !browser_capabilities_valid(&capabilities)
@@ -46,7 +48,7 @@ fn decode_grant(row: GrantRow) -> Result<BrowserProjectGrant, AuthError> {
         project_revision,
         policy_revision,
         taxonomy_revision,
-        project_archived: false,
+        project_archived,
     })
 }
 
@@ -56,11 +58,12 @@ pub fn coverage(
     required: bool,
 ) -> Result<Coverage, Error> {
     if let Some(id) = project {
-        reader.require(id, BrowserCapability::EventsRead)?;
+        reader.require_active(id, BrowserCapability::EventsRead)?;
     }
     let mut grants = reader
         .grants()
         .iter()
+        .filter(|grant| !grant.project_archived)
         .filter(|grant| project.is_none_or(|id| grant.project_id == id))
         .filter(|grant| grant.capabilities.contains(&BrowserCapability::EventsRead))
         .peekable();
@@ -95,6 +98,7 @@ pub fn coverage(
     let visible = reader
         .grants()
         .iter()
+        .filter(|grant| !grant.project_archived)
         .map(|grant| (grant.project_id.to_owned(), grant.generation))
         .collect();
     Coverage::browser(subject, scope, project, visible)
@@ -108,7 +112,7 @@ mod tests {
     use checklist_store_core::Identity;
     use uuid::Uuid;
 
-    fn reader(grants: Vec<(&str, Vec<BrowserCapability>)>) -> BrowserRead {
+    fn reader(grants: Vec<(&str, Vec<BrowserCapability>, bool)>) -> BrowserRead {
         BrowserRead {
             audience: Audience::Browser,
             id: "fixture-reader".into(),
@@ -118,22 +122,20 @@ mod tests {
             family_id: Uuid::nil(),
             grants: grants
                 .into_iter()
-                .map(|(project_id, capabilities)| BrowserProjectGrant {
+                .map(|(project_id, capabilities, project_archived)| BrowserProjectGrant {
                     project_id: project_id.into(),
                     generation: 1,
                     capabilities,
                     project_revision: 1,
                     policy_revision: 1,
                     taxonomy_revision: 1,
-                    project_archived: false,
+                    project_archived,
                 })
                 .collect(),
             remaining_millis: 0,
         }
     }
 
-    /// A project the reader sees without `events_read` still belongs to the
-    /// stream authority, so swapping it for another resets an open stream.
     #[test]
     fn visible_projects_without_events_change_the_stream_authority() {
         use BrowserCapability::{EventsRead, ProjectsRead};
@@ -143,8 +145,8 @@ mod tests {
         };
         let binding = |hidden: &str| {
             let read = reader(vec![
-                ("events-project", vec![EventsRead, ProjectsRead]),
-                (hidden, vec![ProjectsRead]),
+                ("events-project", vec![EventsRead, ProjectsRead], false),
+                (hidden, vec![ProjectsRead], false),
             ]);
             coverage(&read, None, true).unwrap().binding(identity)
         };
@@ -152,19 +154,39 @@ mod tests {
         assert_eq!(binding("visible-a"), binding("visible-a"));
     }
 
-    /// Whether a reader can stream depends on its `events_read` grants, not on
-    /// the visible bound: without any, a small and an oversized reader are
-    /// refused alike (pre-CL-591 behaviour, `browser_reader/partial.rs`).
     #[test]
     fn a_reader_without_events_read_is_refused_at_any_grant_count() {
         use BrowserCapability::ProjectsRead;
         for count in [2, 33] {
             let ids: Vec<_> = (0..count).map(|n| format!("project-{n:02}")).collect();
-            let read = reader(ids.iter().map(|id| (id.as_str(), vec![ProjectsRead])).collect());
+            let read = reader(
+                ids.iter()
+                    .map(|id| (id.as_str(), vec![ProjectsRead], false))
+                    .collect(),
+            );
             assert!(matches!(
                 coverage(&read, None, true),
                 Err(checklist_store_core::Error::Unauthorized)
             ));
         }
+    }
+
+    #[test]
+    fn archived_projects_are_excluded_from_event_coverage() {
+        use BrowserCapability::{EventsRead, ProjectsRead};
+        let read = reader(vec![
+            ("active-p", vec![EventsRead, ProjectsRead], false),
+            ("archived-p", vec![EventsRead, ProjectsRead], true),
+        ]);
+        assert!(matches!(
+            coverage(&read, Some("archived-p"), true),
+            Err(checklist_store_core::Error::Unauthorized)
+        ));
+        assert!(coverage(&read, Some("active-p"), true).is_ok());
+        let only_archived = reader(vec![("archived-p", vec![EventsRead, ProjectsRead], true)]);
+        assert!(matches!(
+            coverage(&only_archived, None, true),
+            Err(checklist_store_core::Error::Unauthorized)
+        ));
     }
 }

@@ -2,6 +2,7 @@ mod conflicts;
 mod operation;
 mod phases;
 mod preview;
+mod readiness;
 mod recovery;
 mod triage;
 mod validation;
@@ -38,7 +39,6 @@ pub(super) async fn apply(
     Ok(receipt)
 }
 
-/// Read the selected rows and the preview flag, and check the row shape for this kind.
 fn selection(args: &Value, undo: bool) -> Result<(&[Value], bool), Fault> {
     let tasks = args["tasks"].as_array().filter(|rows| (1..=200).contains(&rows.len())).ok_or(Error::InvalidInput)?;
     let preview = args.get("preview").map(|v| v.as_bool().ok_or(Error::InvalidInput)).transpose()?.unwrap_or(true);
@@ -50,7 +50,7 @@ fn selection(args: &Value, undo: bool) -> Result<(&[Value], bool), Fault> {
 
 async fn original(db: &mut PgConnection, p: &str, args: &Value, actor: &Actor) -> Result<Value, Fault> {
     let id = string(&args["original_command_id"], 100, false)?.parse::<CommandId>()?.to_string();
-    let record: Option<(Option<Value>,Option<uuid::Uuid>)>=sqlx::query_as("SELECT result::jsonb,payload_id FROM checklist.commands
+    let record: Option<(Option<Value>,Option<uuid::Uuid>)> = sqlx::query_as("SELECT result::jsonb,payload_id FROM checklist.commands
         WHERE principal=$1 AND project_id=$2 AND command_id=$3 AND method='task_bulk_edit' AND state='succeeded'
             AND replay_until>statement_timestamp()").bind(&actor.principal).bind(p).bind(id).fetch_optional(&mut *db).await?;
     let data = match record {
@@ -82,6 +82,7 @@ async fn undo_row<'a>(
 fn undo_field(kind: &str, change: &Value) -> Result<&'static str, Fault> {
     Ok(match kind {
         "status" => "status_id",
+        "readiness" => "readiness",
         "archive" if matches!(change["action"].as_str(), Some("restore" | "trash")) => "trashed",
         "archive" => "archived",
         "assignee" => "planned_assignee",
@@ -102,30 +103,8 @@ async fn memberships(db: &mut PgConnection, p: &str, task: &str) -> Result<Vec<V
 }
 
 async fn progress(db: &mut PgConnection, p: &str, task: &str, ticket: &Value) -> Result<String, Error> {
-    let summary: Vec<(String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT kind,total,max_rev,sum_rev,max_id FROM (
-            SELECT 'attempt'::text AS kind,count(*)::bigint AS total,
-                   COALESCE(max(revision::bigint),0::bigint) AS max_rev,
-                   COALESCE(sum(revision::bigint),0::numeric)::bigint AS sum_rev,
-                   COALESCE(max(id::text),''::text) AS max_id
-            FROM checklist.attempts WHERE project_id=$1 AND task_id=$2
-            UNION ALL SELECT 'review_request'::text,count(*)::bigint,
-                   COALESCE(max(revision::bigint),0::bigint),
-                   COALESCE(sum(revision::bigint),0::numeric)::bigint,
-                   COALESCE(max(id::text),''::text)
-            FROM checklist.review_requests WHERE project_id=$1 AND task_id=$2
-            UNION ALL SELECT 'review'::text,count(*)::bigint,
-                   COALESCE(max(revision::bigint),0::bigint),
-                   COALESCE(sum(revision::bigint),0::numeric)::bigint,
-                   COALESCE(max(id::text),''::text)
-            FROM checklist.reviews WHERE project_id=$1 AND task_id=$2
-            UNION ALL SELECT 'request'::text,count(*)::bigint,
-                   COALESCE(max(revision::bigint),0::bigint),
-                   COALESCE(sum(revision::bigint),0::numeric)::bigint,
-                   COALESCE(max(id::text),''::text)
-            FROM checklist.human_requests WHERE project_id=$1 AND task_id=$2
-        ) observed ORDER BY kind",
-    ).bind(p).bind(task).fetch_all(db).await?;
+    let summary: Vec<(String, i64, i64, i64, String)> = sqlx::query_as(include_str!("bulk/progress.sql"))
+        .bind(p).bind(task).fetch_all(db).await?;
     Ok(Digest::canonical(&(
         summary, &ticket["current_manifest_id"], &ticket["acceptance_revision"],
         &ticket["active_attempt_id"], &ticket["active_verification_request_id"],

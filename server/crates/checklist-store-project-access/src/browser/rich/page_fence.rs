@@ -136,6 +136,7 @@ pub(super) async fn fence<'a>(
         .fetch_optional(db)
         .await?
         .ok_or(Error::NotFound)?;
+    let cursor_read_rev = (scope.kind != ReadKind::Review).then_some(read_revision.as_str());
     let normalized = json!([
         scope.kind,
         scope.project,
@@ -143,7 +144,7 @@ pub(super) async fn fence<'a>(
         scope.query.without_cursor(),
         cursor_seq,
         epoch,
-        read_revision
+        cursor_read_rev
     ]);
     let state = json!([cursor_seq, validator_seq, event_count, epoch, read_revision]);
     Ok(Fence {

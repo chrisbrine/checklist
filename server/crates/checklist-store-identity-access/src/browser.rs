@@ -83,8 +83,27 @@ impl BrowserRead {
         }
     }
 
+    pub fn require_active(
+        &self,
+        project: &str,
+        capability: BrowserCapability,
+    ) -> Result<(), Error> {
+        if self.grants.iter().any(|grant| {
+            !grant.project_archived
+                && grant.project_id == project
+                && grant.capabilities.contains(&capability)
+        }) {
+            Ok(())
+        } else {
+            Err(Error::Unauthorized)
+        }
+    }
+
     pub fn projects_state(&self) -> Vec<(&str, i64, bool)> {
-        self.grants.iter().map(|g| (g.project_id.as_str(), g.project_revision, g.project_archived)).collect()
+        self.grants
+            .iter()
+            .map(|g| (g.project_id.as_str(), g.project_revision, g.project_archived))
+            .collect()
     }
 
     pub fn binding(&self, identity: Identity) -> Value {
@@ -108,7 +127,7 @@ impl IdentityService {
     ) -> Result<(Transaction<'static, Postgres>, BrowserRead), AuthError> {
         let (mut tx, installation) = self.primary.begin(Lane::Snapshot).await?;
         let reader = self
-            .check_browser_access(&mut tx, access, peer, installation.authority_epoch)
+            .check_browser_access(&mut tx, access, peer, (installation.authority_epoch, true))
             .await?;
         Ok((tx, reader))
     }
@@ -123,7 +142,7 @@ impl IdentityService {
                 &mut tx,
                 &request.access,
                 request.peer(),
-                installation.authority_epoch,
+                (installation.authority_epoch, false),
             )
             .await?;
         Ok((tx, reader, self.primary.identity()))
@@ -164,13 +183,13 @@ impl IdentityService {
         db: &mut PgConnection,
         access: &str,
         peer: BrowserPeer<'_>,
-        epoch: i64,
+        (epoch, include_archived): (i64, bool),
     ) -> Result<BrowserRead, AuthError> {
         let (identity, family_id, remaining_millis) = self
             .credentials
             .check_browser_session(db, access, peer, epoch)
             .await?;
-        let grants = browser_grants(db, &identity.id).await?;
+        let grants = browser_grants(db, &identity.id, include_archived).await?;
         Ok(BrowserRead {
             audience: Audience::Browser,
             id: identity.id,
@@ -244,7 +263,7 @@ impl BrowserActivity {
         .fetch_one(&mut *db)
         .await?;
         self.identity
-            .check_browser_access(db, &self.request.access, self.request.peer(), epoch)
+            .check_browser_access(db, &self.request.access, self.request.peer(), (epoch, false))
             .await
     }
 }

@@ -151,6 +151,8 @@ fn workspace_families(kind: ReadKind) -> &'static [&'static str] {
         History => &[
             "task",
             "ticket",
+            "triage",
+            "group",
             "message",
             "delivery",
             "conversation",

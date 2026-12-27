@@ -1,4 +1,5 @@
 use super::*;
+
 pub(in crate::mutations::bulk) async fn prepare(
     db: &mut PgConnection,
     scope: (&str, &str),
@@ -19,17 +20,23 @@ pub(in crate::mutations::bulk) async fn prepare(
         let before = &row["before"];
         let after = &row["after"];
         let field = undo_field(kind, change)?;
+        if kind == "readiness" && task["revision"] != row["after_revision"] {
+            return Err(Fault::code("UNDO_CONFLICT"));
+        }
         if kind != "tags" && task[field] != after[field] {
             return Err(Fault::code("UNDO_CONFLICT"));
         }
         if kind == "status" {
             status(before, after, args, orig, call)?;
-            return Ok(Some(before["current_manifest_id"].as_str().map(str::to_owned)));
+            return Ok(Some(
+                before["current_manifest_id"].as_str().map(str::to_owned),
+            ));
         }
         compensate(kind, field, before, after, task, compensation)?;
     }
     Ok(None)
 }
+
 fn status(
     before: &Value,
     after: &Value,
@@ -62,6 +69,7 @@ fn status(
     call["reason"] = json!(reason);
     Ok(())
 }
+
 fn compensate(
     kind: &str,
     field: &str,
@@ -71,6 +79,9 @@ fn compensate(
     compensation: &mut Value,
 ) -> Result<(), Fault> {
     match kind {
+        "readiness" => {
+            compensation["to"] = before[field].clone();
+        }
         "archive" => {
             compensation["action"] = json!(match (field, before[field] == true) {
                 ("trashed", true) => "trash",

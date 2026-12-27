@@ -62,10 +62,12 @@ async fn project(api: &BrowserApi, parts: &Parts) -> Result<BrowserResponse, Aut
     let access = api.identity.project_access();
     let projection = match path.kind {
         BrowserReadRoute::Projects => {
-            if query.has("state") {
-                return Err(Error::InvalidInput.into());
+            let cursor = query.get("cursor").map(str::to_owned);
+            match query.get("state") {
+                None => BrowserProjection::Projects(cursor),
+                Some("archived") => BrowserProjection::ArchivedProjects(cursor),
+                Some(_) => return Err(Error::InvalidInput.into()),
             }
-            BrowserProjection::Projects(query.get("cursor").map(str::to_owned))
         }
         BrowserReadRoute::Bootstrap => BrowserProjection::Bootstrap,
         _ => {

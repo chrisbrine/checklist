@@ -15,18 +15,17 @@ pub(super) async fn hydrate(
     let mut page_members: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
     let mut task_order = Vec::new();
     for (pid, task, group, count) in units {
-        if let Some(group) = group.as_deref() {
-            if seen_groups.insert((pid.as_str(), group)) {
-                group_order.push((pid.as_str(), group, *count));
+        if let Some(group) = group.as_deref()
+            && seen_groups.insert((pid.as_str(), group))
+        {
+            group_order.push((pid.as_str(), group, *count));
+        }
+        match (group.as_deref(), task.as_deref()) {
+            (Some(group), Some(task)) => {
+                page_members.entry((pid.as_str(), group)).or_default().push(task);
             }
-            if let Some(task) = task.as_deref() {
-                page_members
-                    .entry((pid.as_str(), group))
-                    .or_default()
-                    .push(task);
-            }
-        } else if let Some(task) = task {
-            ordinary.push(task.clone());
+            (None, Some(task)) => ordinary.push(task.to_owned()),
+            _ => {}
         }
         if let Some(task) = task.as_deref() {
             task_order.push((pid.as_str(), task));
@@ -126,6 +125,7 @@ async fn project_ticket_rows(
     }
     Ok(by_id)
 }
+
 pub(super) async fn owner(
     db: &mut PgConnection,
     context: &QueryContext<'_>,
@@ -162,15 +162,11 @@ pub(super) async fn owner(
         let tags = taxonomy::rows(db, ids, "tag").await?;
         let epics = facet_groups(db, ids, "epics").await?;
         let triages = facet_groups(db, ids, "triages").await?;
-        let (outstanding, human): (i64, i64) = sqlx::query_as("SELECT
-            (SELECT count(*) FROM checklist.human_requests
-              WHERE project_id=ANY($1::text[]) AND state NOT IN ('answered','canceled','cancelled','superseded','resolved')),
-            (SELECT count(*) FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-              WHERE t.project_id=ANY($1::text[]) AND NOT t.archived AND NOT t.trashed AND NOT t.purged
-                AND COALESCE(s.category,'') NOT IN ('done','completed','canceled','cancelled')
-                AND (t.assigned_owner OR t.details->>'planned_assignee'='human' OR t.details->'planned_assignee'->>'kind'='human' OR t.details->>'assignee'='human'))")
-            .bind(ids)
-            .fetch_one(&mut *db).await?;
+        let (outstanding, human): (i64, i64) =
+            sqlx::query_as(include_str!("owner_counts.sql"))
+                .bind(ids)
+                .fetch_one(&mut *db)
+                .await?;
         (statuses, tags, epics, triages, outstanding, human)
     };
     let (request_count, requests) = if surface == "overview" && !input.skip_facets() {
@@ -186,6 +182,7 @@ pub(super) async fn owner(
         "service":{},
     }}))
 }
+
 async fn facet_groups(
     db: &mut PgConnection,
     ids: &[&str],
@@ -210,19 +207,13 @@ async fn overview(
     pattern: &str,
     locale: &str,
 ) -> Result<(i64, Value), Error> {
-    Ok(sqlx::query_as("WITH matching AS MATERIALIZED (
-        SELECT r.storage_order,r.details || r.form || jsonb_strip_nulls(jsonb_build_object(
-            'id',r.id,'project_id',r.project_id,'task_id',r.task_id,'revision',r.revision,
-            'state',r.state,'blocking',r.blocking,'created_at',r.created_at,'form_revision',r.form_revision,
-            'task_key',COALESCE(t.key,''),'project_name',p.name)) AS request
-        FROM checklist.human_requests r JOIN checklist.projects p ON p.id=r.project_id
-        LEFT JOIN checklist.tickets t ON t.project_id=r.project_id AND t.id=r.task_id
-        WHERE r.project_id=ANY($1::text[]) AND r.state NOT IN ('answered','canceled','cancelled','superseded','resolved')
-          AND ($2='' OR checklist.ticket_contains(COALESCE(r.form->>'title',r.details->>'title','') || ' ' ||
-            COALESCE(t.key,'') || ' ' || p.name,$3,$4)))
-        SELECT (SELECT count(*) FROM matching),COALESCE((SELECT jsonb_agg(request ORDER BY storage_order)
-            FROM (SELECT * FROM matching ORDER BY storage_order LIMIT 3) preview),'[]')").bind(ids).bind(query)
-        .bind(pattern).bind(locale).fetch_one(db).await?)
+    Ok(sqlx::query_as(include_str!("overview.sql"))
+        .bind(ids)
+        .bind(query)
+        .bind(pattern)
+        .bind(locale)
+        .fetch_one(db)
+        .await?)
 }
 
 async fn triage_summaries_many(
@@ -233,47 +224,9 @@ async fn triage_summaries_many(
     if gids.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(sqlx::query_as("WITH members AS (
-        SELECT m.triage_id,s.id,s.name,s.category,t.active_attempt_id FROM checklist.triage_memberships m
-        JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id LEFT JOIN checklist.statuses s
-        ON s.project_id=t.project_id AND s.id=t.status_id
-        WHERE m.project_id=$1 AND m.triage_id=ANY($2::text[]) AND m.exited_at IS NULL AND NOT t.trashed AND NOT t.purged
-      ), counts AS (
-        SELECT triage_id,COALESCE(name,'') name,COALESCE(category,'unknown') category,count(*) count
-          FROM members GROUP BY triage_id,name,category
-      ), holder AS (
-        SELECT DISTINCT ON (o.triage_id) o.triage_id,o.session_id,o.state,s.provider,
-            o.details->>'actor_display' AS actor_display,
-            s.authorization_generation=o.authorization_generation AND s.ended_at IS NULL AS current
-        FROM checklist.triage_orchestrations o LEFT JOIN checklist.sessions s ON s.id=o.session_id
-        WHERE o.project_id=$1 AND o.triage_id=ANY($2::text[])
-        ORDER BY o.triage_id,o.ended_at DESC NULLS FIRST,o.revision DESC
-      ), summary AS (
-        SELECT triage_id,count(*) total,count(DISTINCT id)=1 AS uniform,min(id) item,min(name) label,min(category) category,
-            count(*) FILTER(WHERE active_attempt_id IS NOT NULL OR category='active') working
-          FROM members GROUP BY triage_id
-      )
-      SELECT g.id::text, jsonb_build_object('id',g.id,'project_id',g.project_id,'revision',g.revision,'kind','triage',
-        'key',g.key,'name',g.name,'purpose',COALESCE(g.details->>'purpose',''),'phase',COALESCE(g.details->>'phase',''),
-        'archived',g.archived,'member_count',COALESCE(s.total,0),
-        'status_state',CASE WHEN COALESCE(s.uniform,false) THEN 'uniform' ELSE 'mixed' END,
-        'status_id',CASE WHEN COALESCE(s.uniform,false) THEN s.item END,
-        'status_name',CASE WHEN COALESCE(s.uniform,false) THEN s.label ELSE 'Mixed' END,
-        'status_category',CASE WHEN COALESCE(s.uniform,false) THEN s.category ELSE 'mixed' END,
-        'member_status_counts',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',c.name,'category',c.category,'count',c.count) ORDER BY
-          CASE lower(c.category) WHEN 'active' THEN 0 WHEN 'in_progress' THEN 0 WHEN 'working' THEN 0
-            WHEN 'review' THEN 1 WHEN 'in_review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3
-            WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6
-            WHEN 'done' THEN 7 WHEN 'completed' THEN 7 WHEN 'canceled' THEN 8 WHEN 'cancelled' THEN 8 ELSE 99 END,
-          c.name) FROM counts c WHERE c.triage_id=g.id),'[]'),
-        'member_working_count',COALESCE(s.working,0),
-        'active_attention',COALESCE(h.state='active',false) OR COALESCE(s.working,0)>0)
-        || CASE WHEN h.state IS NOT NULL THEN jsonb_build_object('orchestration',jsonb_build_object(
-             'session_id',h.session_id,'state',h.state,'provider',COALESCE(h.provider,''),'actor_display',COALESCE(h.actor_display,'')))
-             ELSE '{}'::jsonb END
-        || CASE WHEN h.state='active' THEN jsonb_build_object('orchestration_connection',
-             CASE WHEN h.current THEN 'current' ELSE 'recovery_required' END) ELSE '{}'::jsonb END
-      FROM checklist.triages g LEFT JOIN summary s ON s.triage_id=g.id LEFT JOIN holder h ON h.triage_id=g.id
-      WHERE g.project_id=$1 AND g.id=ANY($2::text[])")
-      .bind(pid).bind(gids).fetch_all(db).await?)
+    Ok(sqlx::query_as(include_str!("triage_summaries.sql"))
+        .bind(pid)
+        .bind(gids)
+        .fetch_all(db)
+        .await?)
 }

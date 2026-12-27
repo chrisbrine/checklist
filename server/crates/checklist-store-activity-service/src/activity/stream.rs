@@ -157,8 +157,6 @@ async fn scan_events(
     head: i64,
     replaying: bool,
 ) -> Result<PageScan, Error> {
-    // The first LIMIT bounds the global scan, including withheld rows.
-    // Never read payloads, even when checking message/delivery visibility.
     let projects = coverage.project_ids();
     let mut rows = sqlx::query_as::<_, Row>(EVENT_ROWS)
         .bind(after)
@@ -170,7 +168,6 @@ async fn scan_events(
         .bind(coverage.subject.generation())
         .fetch(db);
     let mut scan = PageScan::new(after, false);
-    // Reserve room for a checkpoint and, during replay, a frontier marker.
     let reserved_bytes = CONTROL_FRAME_BYTES * (1 + usize::from(replaying));
     while let Some(row) = rows.try_next().await? {
         scan.scanned += 1;
@@ -223,8 +220,8 @@ impl PageScan {
         if change.projections.len() > 1 {
             data["projections"] = json!(change.projections);
         }
-        if let Some((id, rev)) = change.ticket {
-            data["tickets"] = super::browser::ticket_delta_json(id, rev);
+        if !change.tickets.is_empty() {
+            data["tickets"] = super::browser::ticket_deltas_json(change.tickets);
         }
         if !self.push_frame(change.sequence, cursor, &data, change.reserved_bytes)? {
             self.truncated = true;
@@ -308,7 +305,6 @@ impl PageScan {
             self.body.push_str(&wire);
             self.token = Some(sealed);
         }
-        // Keep the same boundary token when there is no frame.
         let token = self.token.unwrap_or_else(|| resume.to_owned());
         Ok(EventPage {
             body: self.body,

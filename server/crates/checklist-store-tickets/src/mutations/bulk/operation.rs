@@ -21,14 +21,9 @@ pub(super) async fn perform(
     dispatch(db, p, task, (&mut call, &compensation, mutation, kind), effects).await
 }
 
-pub(super) async fn check_archive_policy(
-    db: &mut PgConnection,
-    p: &str,
-    actor: &Actor,
-) -> Result<(), Fault> {
+pub(super) async fn check_archive_policy(db: &mut PgConnection, p: &str, actor: &Actor) -> Result<(), Fault> {
     if actor.proof.is_none()
-        && checklist_store_projects::project(db, p).await?["policy"]["agent_rule_changes"]
-            == "owner_only"
+        && checklist_store_projects::project(db, p).await?["policy"]["agent_rule_changes"] == "owner_only"
     {
         return Err(Fault::code("POLICY_DENIED"));
     }
@@ -51,12 +46,13 @@ async fn archive_change(
             && task["archived_at"] == row["after"]["archived_at"]
         {
             sqlx::query("UPDATE checklist.tickets SET details=(details-'archived_at') ||
-                        CASE WHEN $3::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('archived_at',$3::text) END
-                        WHERE project_id=$1 AND id=$2").bind(p).bind(task_id).bind(row["before"]["archived_at"].as_str()).execute(&mut *db).await?;
+                CASE WHEN $3::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('archived_at',$3::text) END
+                WHERE project_id=$1 AND id=$2").bind(p).bind(task_id).bind(row["before"]["archived_at"].as_str()).execute(&mut *db).await?;
         }
     }
     Ok(result)
 }
+
 async fn assignment_change(
     db: &mut PgConnection, p: &str, task: &Value, call: &mut Value,
     (compensation, undo): (&Value, bool), effects: &mut Effects<'_>,
@@ -74,10 +70,8 @@ async fn assignment_change(
     }
     let rev = edit(db, p, task, call, actor, effects.events).await?;
     if clear_reason {
-        sqlx::query(
-            "UPDATE checklist.tickets SET details=details-'assignment_reason'
-                    WHERE project_id=$1 AND id=$2",
-        ).bind(p).bind(task_id).execute(&mut *db).await?;
+        sqlx::query("UPDATE checklist.tickets SET details=details-'assignment_reason' WHERE project_id=$1 AND id=$2")
+            .bind(p).bind(task_id).execute(&mut *db).await?;
     }
     Ok(rev)
 }
@@ -125,6 +119,7 @@ async fn dispatch(
             if let Some(reason) = compensation.get("reason") { call["reason"] = reason.clone(); }
             transition(db, p, task, call, None, effects).await
         }
+        "readiness" => readiness::apply(db, p, task, call, compensation, effects).await,
         "archive" => {
             call["action"] = compensation["action"].clone();
             archive_change(db, p, task, call, mutation, effects).await

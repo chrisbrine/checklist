@@ -111,14 +111,20 @@ impl<'a> Scope<'a> {
             .iter()
             .filter(|grant| {
                 grant.capabilities.contains(&capability)
-                    && project.as_ref().is_none_or(|id| *id == grant.project_id)
+                    && match project.as_deref() {
+                        Some(id) => id == grant.project_id,
+                        None => !grant.project_archived || path.kind == ReadKind::NeedsYou,
+                    }
             })
             .map(|grant| grant.project_id.as_str())
             .collect();
         let media_ids = reader
             .grants()
             .iter()
-            .filter(|grant| grant.capabilities.contains(&BrowserCapability::MediaRead))
+            .filter(|grant| {
+                !grant.project_archived
+                    && grant.capabilities.contains(&BrowserCapability::MediaRead)
+            })
             .map(|grant| grant.project_id.as_str())
             .collect();
         let object = path.object.and_then(browser_protocol::path_id).or_else(|| {
@@ -164,6 +170,36 @@ impl<'a> Scope<'a> {
         json!([self.kind, self.project, self.object, self.item, self.query])
     }
 
+    fn needs_you_projects(&self) -> Vec<&'a str> {
+        self.ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.reader
+                    .require(id, BrowserCapability::NeedsYouRead)
+                    .is_ok()
+            })
+            .collect()
+    }
+
+    fn can_read_project_cap(&self, cap: BrowserCapability) -> bool {
+        self.project
+            .as_deref()
+            .is_some_and(|p| self.reader.require(p, cap).is_ok())
+    }
+
+    fn reader_rights<'b>(
+        &self,
+        needs_you: &'b [&'b str],
+    ) -> checklist_store_ticket_browser::ReaderRights<'b> {
+        checklist_store_ticket_browser::ReaderRights {
+            is_owner: self.reader.is_owner(),
+            can_read_agents: self.can_read_project_cap(BrowserCapability::AgentsRead),
+            can_read_needs_you: self.can_read_project_cap(BrowserCapability::NeedsYouRead),
+            needs_you_projects: needs_you,
+        }
+    }
+
     async fn resolve_ticket_id(
         &mut self,
         db: &mut PgConnection,
@@ -203,24 +239,10 @@ impl<'a> Scope<'a> {
             return self.resolve_ticket(db, false).await;
         }
         if self.kind == ReadKind::History && self.query.has("triage_id") {
-            return Err(Error::InvalidInput);
+            return validator::require_triage(db, self.project()?, self.object()?).await;
         }
         if self.kind == ReadKind::History {
             return self.resolve_ticket(db, true).await;
-        }
-        Ok(())
-    }
-
-    async fn check_triage_validator(
-        &self,
-        db: &mut PgConnection,
-        validator: Option<&str>,
-    ) -> Result<(), Error> {
-        let Some(triage) = self.object.as_deref() else {
-            return Ok(());
-        };
-        if self.kind == ReadKind::Triages && validator.is_some() {
-            validator::require_triage(db, self.project()?, triage).await?;
         }
         Ok(())
     }
@@ -239,7 +261,12 @@ impl<'a> Scope<'a> {
         if let Some(response) = self.prepare_received(db).await? {
             return Ok(response);
         }
-        self.check_triage_validator(db, validator).await?;
+        if self.kind == ReadKind::Triages
+            && validator.is_some()
+            && let Some(triage) = self.object.as_deref()
+        {
+            validator::require_triage(db, self.project()?, triage).await?;
+        }
         if self.kind.paged() {
             return pages::read(db, self, key, binding, validator).await;
         }

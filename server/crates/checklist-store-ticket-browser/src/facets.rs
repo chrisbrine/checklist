@@ -1,10 +1,12 @@
 use crate::PageWindow;
-use checklist_domain::protocol::dto::Taxon;
+use checklist_domain::protocol::dto::{StatusCount, Taxon};
 use checklist_store_core::Error;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::HashMap;
+
+const MAX_STATUS_COUNTS: usize = 64;
 
 const STATUSES_SQL: &str = "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name,
   'revision',revision::text,'category',category,'color',color,'sort_order',sort_order::text,'retired',retired)
@@ -24,6 +26,27 @@ pub(crate) fn detail_envelope<T: DeserializeOwned + Serialize>(
 ) -> Result<Value, Error> {
     let item = typed_row::<T>(value)?;
     Ok(json!({"schema_version": 1, "item": item}))
+}
+
+/// Cap status-count lists to 64 entries, summing any overflow into `"other"`.
+pub(crate) fn cap_status_counts(raw: Value) -> Result<Vec<StatusCount>, Error> {
+    let entries: Vec<StatusCount> = serde_json::from_value(raw).map_err(|_| Error::Conflict)?;
+    if entries.len() <= MAX_STATUS_COUNTS {
+        return Ok(entries);
+    }
+    let mut kept: Vec<StatusCount> = entries.into_iter().collect();
+    let overflow = kept.split_off(MAX_STATUS_COUNTS - 1);
+    let mut other_sum = 0_u64;
+    for item in overflow {
+        let count = item.count.parse::<u64>().map_err(|_| Error::Conflict)?;
+        other_sum = other_sum.checked_add(count).ok_or(Error::Conflict)?;
+    }
+    kept.push(StatusCount {
+        category: "other".to_owned(),
+        name: "Other".to_owned(),
+        count: other_sum.to_string(),
+    });
+    Ok(kept)
 }
 
 pub async fn taxonomy(
@@ -107,10 +130,6 @@ pub(crate) async fn ticket_rows(
         .await?)
 }
 
-pub(crate) fn split_keys<'a>(keys: &[(&'a str, &'a str)]) -> (Vec<&'a str>, Vec<&'a str>) {
-    keys.iter().copied().unzip()
-}
-
 pub(crate) async fn keyed_batch(
     db: &mut PgConnection,
     keys: &[(&str, &str)],
@@ -120,7 +139,7 @@ pub(crate) async fn keyed_batch(
     if keys.is_empty() {
         return Ok(HashMap::new());
     }
-    let (projects, ids) = split_keys(keys);
+    let (projects, ids): (Vec<&str>, Vec<&str>) = keys.iter().copied().unzip();
     let rows: Vec<(String, String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&projects)
         .bind(&ids)

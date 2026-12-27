@@ -1,54 +1,86 @@
-use crate::{
-    PageWindow,
-    facets::{ticket_rows, typed_row},
-};
-use checklist_domain::protocol::dto::History;
+use crate::{PageWindow, facets::typed_row};
+use checklist_domain::protocol::{ReadQuery, dto::History};
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
 
-const HISTORY_SQL: &str = concat!(
-    "WITH combined AS (
-       SELECT e.id,e.occurred_at,'event' AS kind,e.kind AS event,
-         COALESCE(e.payload->>'actor_display',CASE WHEN e.owner_proof_id IS NOT NULL THEN 'Owner' ELSE e.actor END) actor,
-         COALESCE(e.payload->>'origin','service') origin,COALESCE(e.payload->>'reason','') body,
-         NULL::text delivery_state
-       FROM checklist.events e WHERE e.project_id=$1 AND e.entity_id=$2
-         AND e.occurred_at >= (SELECT created_at FROM checklist.tickets WHERE project_id=$1 AND id=$2)
-         AND e.entity_kind IN ('task','ticket') AND e.visibility IN ('project','owner')
-       UNION ALL
-       SELECT m.id,m.created_at,'message',m.kind,CASE m.author_kind
-           WHEN 'owner' THEN 'Owner' WHEN 'system' THEN 'Checklist'
-           ELSE COALESCE(m.details->>'author_display',s.details->>'label','Agent') END,
-         CASE m.origin WHEN 'owner_verified' THEN 'human_ui' ELSE m.origin END,m.body,
-         CASE WHEN m.pickup_pending THEN 'saved_for_pickup' END
-       FROM checklist.messages m LEFT JOIN checklist.conversations c ON (c.project_id,c.id)=(m.project_id,m.conversation_id)
-       LEFT JOIN checklist.sessions s ON s.id=m.author_session_id
-       WHERE m.project_id=$1 AND m.task_id=$2 AND (",
+const TICKET_HISTORY_SQL: &str = concat!(
+    include_str!("history/ticket_history_head.sql"),
     include_str!("../../checklist-store-core/src/visible_note.sql"),
-    ")
-    )
-    SELECT jsonb_build_object('id',id,'project_id',$1::text,'task_id',$2::text,'kind',kind,'event',event,
-      'actor',actor,'origin',origin,'occurred_at',occurred_at,'text_preview',left(body,2048),
-      'truncated',length(body)>2048,'delivery_state',delivery_state)
-    FROM combined ORDER BY occurred_at DESC,kind,id LIMIT $3 OFFSET $4"
+    include_str!("history/ticket_history_tail.sql"),
+);
+
+const TRIAGE_HISTORY_SQL: &str = concat!(
+    include_str!("history/triage_history_head.sql"),
+    include_str!("../../checklist-store-core/src/visible_note.sql"),
+    include_str!("history/triage_history_tail.sql"),
+);
+
+const TICKET_META_SQL: &str = concat!(
+    include_str!("history/message_meta_head.sql"),
+    " AND m.task_id = $3 AND (",
+    include_str!("../../checklist-store-core/src/visible_note.sql"),
+    ")",
+    include_str!("history/message_meta_tail.sql"),
+);
+
+const TRIAGE_META_SQL: &str = concat!(
+    include_str!("history/message_meta_head.sql"),
+    " AND m.triage_id = $3 AND (",
+    include_str!("../../checklist-store-core/src/visible_note.sql"),
+    ")",
+    include_str!("history/message_meta_tail.sql"),
 );
 
 pub async fn ticket_history(
     db: &mut PgConnection,
     project: &str,
     task: &str,
+    query: &ReadQuery,
     window: &PageWindow,
 ) -> Result<Vec<Value>, Error> {
-    let mut rows = ticket_rows(db, project, task, window, HISTORY_SQL).await?;
-    hydrate_message_semantics(db, project, &mut rows).await?;
+    read_history(db, (project, task), query.get("kind"), window, false).await
+}
+
+pub async fn triage_history(
+    db: &mut PgConnection,
+    project: &str,
+    triage: &str,
+    query: &ReadQuery,
+    window: &PageWindow,
+) -> Result<Vec<Value>, Error> {
+    read_history(db, (project, triage), query.get("kind"), window, true).await
+}
+
+async fn read_history(
+    db: &mut PgConnection,
+    (project, parent): (&str, &str),
+    kind: Option<&str>,
+    window: &PageWindow,
+    is_triage: bool,
+) -> Result<Vec<Value>, Error> {
+    let sql = if is_triage {
+        TRIAGE_HISTORY_SQL
+    } else {
+        TICKET_HISTORY_SQL
+    };
+    let mut rows: Vec<Value> = sqlx::query_scalar(sql)
+        .bind(project)
+        .bind(parent)
+        .bind(kind)
+        .bind(window.fetch())
+        .bind(window.offset)
+        .fetch_all(&mut *db)
+        .await?;
+    hydrate_message_semantics(db, (project, parent), is_triage, &mut rows).await?;
     rows.into_iter().map(typed_row::<History>).collect()
 }
 
 async fn hydrate_message_semantics(
     db: &mut PgConnection,
-    project: &str,
+    (project, parent): (&str, &str),
+    is_triage: bool,
     rows: &mut [Value],
 ) -> Result<(), Error> {
     let ids: Vec<String> = rows
@@ -59,20 +91,18 @@ async fn hydrate_message_semantics(
     if ids.is_empty() {
         return Ok(());
     }
-    type MessageMetaRow = (String, Option<String>, Option<String>, Option<String>);
-    let meta: Vec<MessageMetaRow> = sqlx::query_as(
-        "SELECT id::text, details->>'purpose', details->>'action_requested',
-                details->'expected_response'->>'state'
-         FROM checklist.messages WHERE project_id=$1 AND id=ANY($2::text[])",
-    )
-    .bind(project)
-    .bind(&ids)
-    .fetch_all(db)
-    .await?;
-    let by_id: BTreeMap<_, _> = meta
-        .into_iter()
-        .map(|(id, purpose, action, resp)| (id, (purpose, action, resp)))
-        .collect();
+    let sql = if is_triage {
+        TRIAGE_META_SQL
+    } else {
+        TICKET_META_SQL
+    };
+    let meta: Vec<(String, Value)> = sqlx::query_as(sql)
+        .bind(project)
+        .bind(&ids)
+        .bind(parent)
+        .fetch_all(db)
+        .await?;
+    let by_id: BTreeMap<String, Value> = meta.into_iter().collect();
     for row in rows.iter_mut() {
         if row["kind"] != "message" {
             continue;
@@ -80,18 +110,33 @@ async fn hydrate_message_semantics(
         let Some(id) = row["id"].as_str() else {
             continue;
         };
-        let Some((purpose, action, resp)) = by_id.get(id) else {
-            continue;
-        };
-        if let Some(p) = purpose {
-            row["purpose"] = json!(p);
-        }
-        if let Some(a) = action {
-            row["action_requested"] = json!(a);
-        }
-        if let Some(r) = resp {
-            row["expected_response_state"] = json!(r);
+        if let Some(extra) = by_id.get(id) {
+            apply_message_meta(row, extra);
         }
     }
     Ok(())
+}
+
+fn apply_message_meta(row: &mut Value, extra: &Value) {
+    for key in [
+        "purpose",
+        "action_requested",
+        "expected_response_state",
+        "revision_state",
+    ] {
+        if let Some(val) = extra.get(key).filter(|v| !v.is_null()) {
+            row[key] = val.clone();
+        }
+    }
+    if let Some(rich) = extra.get("rich").and_then(Value::as_bool) {
+        row["rich"] = json!(rich);
+    }
+    if let Some(own) = extra.get("is_own").and_then(Value::as_bool) {
+        row["is_own"] = json!(own);
+    }
+    if let Some(rel) = extra.get("related").and_then(Value::as_array)
+        && !rel.is_empty()
+    {
+        row["related"] = json!(rel);
+    }
 }

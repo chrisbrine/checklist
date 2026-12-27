@@ -21,6 +21,14 @@ impl PageWindow {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct ReaderRights<'a> {
+    pub is_owner: bool,
+    pub needs_you_projects: &'a [&'a str],
+    pub can_read_agents: bool,
+    pub can_read_needs_you: bool,
+}
+
 pub struct PageRows {
     pub rows: Vec<Value>,
     pub metadata: Value,

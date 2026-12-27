@@ -11,6 +11,7 @@ pub(super) async fn validate(
     validate_keys(kind, change)?;
     match kind {
         "status" => status(change),
+        "readiness" => readiness::validate(change),
         "archive" => action(change, &["archive", "unarchive", "trash", "restore"]),
         "tags" => tags(db, p, change).await,
         "assignee" => change
@@ -28,6 +29,7 @@ pub(super) async fn validate(
 fn validate_keys(kind: &str, change: &Value) -> Result<(), Fault> {
     let keys: &[&str] = match kind {
         "status" => &["action", "reason"],
+        "readiness" => &["to"],
         "archive" => &["action"],
         "tags" => &["add", "remove"],
         "assignee" => &["planned_assignee", "assignment_reason"],

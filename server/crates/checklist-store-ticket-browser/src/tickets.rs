@@ -1,11 +1,11 @@
 use crate::{
-    PageRows, PageWindow,
-    facets::{detail_envelope, inline_taxonomy, keyed_batch, typed_row},
+    PageRows, PageWindow, ReaderRights,
+    facets::{cap_status_counts, inline_taxonomy, typed_row},
     groups,
 };
 use checklist_domain::protocol::{
-    MAX_ROWS, ReadQuery,
-    dto::{Facet, TicketDetail, TicketSummary, TicketUnit},
+    ReadQuery,
+    dto::{Facet, TicketUnit},
 };
 use checklist_store_core::Error;
 use checklist_store_project_service::projects::ticket_page::{
@@ -15,21 +15,36 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 
+mod detail;
+mod requirements;
 mod sections;
 pub mod sources;
+mod step;
+mod summary;
 
-pub use sections::section;
+pub use detail::detail;
+pub use sections::{SectionRequest, section};
+pub(crate) use summary::triage_members;
 
 const MAX_INLINE_FACETS: usize = 500;
+
+const BOUNDED_EPICS_SQL: &str =
+    "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name)
+     FROM checklist.epics WHERE project_id=ANY($1::text[]) ORDER BY storage_order LIMIT $2";
+
+const BOUNDED_TRIAGES_SQL: &str =
+    "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name)
+     FROM checklist.triages WHERE project_id=ANY($1::text[]) ORDER BY storage_order LIMIT $2";
 
 pub async fn page(
     db: &mut PgConnection,
     ids: &[&str],
     query: &ReadQuery,
     window: &PageWindow,
+    rights: ReaderRights<'_>,
 ) -> Result<PageRows, Error> {
     if let Some(ticket_ids) = query.ticket_ids() {
-        return delta_page(db, ids, query, &ticket_ids).await;
+        return delta_page(db, ids, query, &ticket_ids, rights).await;
     }
     let cursor = window
         .cursor_bytes
@@ -41,12 +56,14 @@ pub async fn page(
         matched,
         units,
         categories,
+        matched_counts,
     } = if sources::has_source_filter(query) {
         sources::source_browser_units(db, ids, query, cursor.as_ref()).await?
     } else {
         browser_ticket_units(db, ids, query, cursor.as_ref()).await?
     };
-    let (rows, keys) = hydrate_units(db, units).await?;
+    let filtered = has_filter_or_search(query);
+    let (rows, keys) = hydrate_units(db, units, rights, filtered, matched_counts).await?;
     let skip_facets = window.cursor_bytes.is_some() || query.skip_facets();
     let facets_value = if skip_facets {
         empty_facets()
@@ -68,9 +85,35 @@ pub async fn page(
     })
 }
 
+pub(crate) fn has_filter_or_search(query: &ReadQuery) -> bool {
+    if query.get("text").is_some_and(|t| !t.trim().is_empty()) {
+        return true;
+    }
+    let Some(filter) = query.ticket_filter() else {
+        return false;
+    };
+    let v = &filter.view;
+    v.status_filter != "all"
+        || v.tag_filter != "all"
+        || !v.tag_ids.as_deref().unwrap_or(&[]).is_empty()
+        || !is_all(v.planned_assignee.as_deref())
+        || !is_all(v.actual_assignee.as_deref())
+        || !is_all(v.epic_id.as_deref())
+        || !is_all(v.triage_id.as_deref())
+        || !is_all(v.source_provider.as_deref())
+        || !is_all(v.external_state.as_deref())
+}
+
+fn is_all(value: Option<&str>) -> bool {
+    matches!(value, None | Some("all"))
+}
+
 async fn hydrate_units(
     db: &mut PgConnection,
     units: Vec<KeyedUnit>,
+    rights: ReaderRights<'_>,
+    filtered: bool,
+    mut matched_counts: HashMap<(String, String), Value>,
 ) -> Result<(Vec<Value>, Vec<Vec<u8>>), Error> {
     let ticket_keys: Vec<(&str, &str)> = units
         .iter()
@@ -84,27 +127,39 @@ async fn hydrate_units(
                 .flatten()
         })
         .collect();
-    let mut tickets = summary_many(db, &ticket_keys).await?;
+    let mut tickets = summary::summary_many(db, &ticket_keys, rights).await?;
     let mut triages = groups::triage_many(db, &triage_keys).await?;
     let mut rows = Vec::with_capacity(units.len());
     let mut keys = Vec::with_capacity(units.len());
     for unit in units {
         keys.push(unit.cursor.to_bytes()?);
-        let entry = if let Some(task) = unit.id {
-            let summary = tickets
-                .remove(&(unit.project_id, task))
-                .ok_or(Error::NotFound)?;
-            json!({"kind": "ticket", "ticket": summary})
-        } else {
-            let triage_id = unit.group_id.ok_or(Error::Conflict)?;
-            let triage = triages
-                .remove(&(unit.project_id, triage_id))
-                .ok_or(Error::NotFound)?;
-            json!({"kind": "triage", "triage": triage})
-        };
+        let entry = build_unit_row(unit, &mut tickets, &mut triages, filtered, &mut matched_counts)?;
         rows.push(typed_row::<TicketUnit>(entry)?);
     }
     Ok((rows, keys))
+}
+
+fn build_unit_row(
+    unit: KeyedUnit,
+    tickets: &mut HashMap<(String, String), Value>,
+    triages: &mut HashMap<(String, String), Value>,
+    filtered: bool,
+    matched_counts: &mut HashMap<(String, String), Value>,
+) -> Result<Value, Error> {
+    if let Some(task) = unit.id {
+        let summary = tickets
+            .remove(&(unit.project_id, task))
+            .ok_or(Error::NotFound)?;
+        return Ok(json!({"kind": "ticket", "ticket": summary}));
+    }
+    let triage_id = unit.group_id.ok_or(Error::Conflict)?;
+    let key = (unit.project_id, triage_id);
+    let mut triage = triages.remove(&key).ok_or(Error::NotFound)?;
+    if filtered {
+        let raw = matched_counts.remove(&key).unwrap_or_else(|| json!([]));
+        triage["matched_counts"] = json!(cap_status_counts(raw)?);
+    }
+    Ok(json!({"kind": "triage", "triage": triage}))
 }
 
 async fn delta_page(
@@ -112,8 +167,12 @@ async fn delta_page(
     project_ids: &[&str],
     query: &ReadQuery,
     ids: &[&str],
+    rights: ReaderRights<'_>,
 ) -> Result<PageRows, Error> {
-    let summaries = summary_by_ids(db, project_ids, ids).await?;
+    let trash_surface = query
+        .ticket_filter()
+        .is_some_and(|f| f.view.surface == "trash");
+    let summaries = summary::summary_by_ids(db, project_ids, ids, rights, trash_surface).await?;
     let mut rows = Vec::with_capacity(summaries.len());
     for summary in summaries {
         rows.push(typed_row::<TicketUnit>(
@@ -143,8 +202,8 @@ fn empty_facets() -> Value {
 
 async fn inline_facets(db: &mut PgConnection, ids: &[&str]) -> Result<Value, Error> {
     let (statuses, tags) = inline_taxonomy(db, ids, MAX_INLINE_FACETS).await?;
-    let epics = bounded_facets(db, ids, "epics").await?;
-    let triages = bounded_facets(db, ids, "triages").await?;
+    let epics = bounded_facets(db, ids, BOUNDED_EPICS_SQL).await?;
+    let triages = bounded_facets(db, ids, BOUNDED_TRIAGES_SQL).await?;
     let sources = sources::load_sources_facet(db, ids).await?;
     Ok(json!({
         "statuses": statuses,
@@ -158,122 +217,12 @@ async fn inline_facets(db: &mut PgConnection, ids: &[&str]) -> Result<Value, Err
 async fn bounded_facets(
     db: &mut PgConnection,
     ids: &[&str],
-    table: &str,
+    query: &'static str,
 ) -> Result<Vec<Value>, Error> {
-    let query = format!(
-        "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name)
-        FROM checklist.{table} WHERE project_id=ANY($1::text[])
-        ORDER BY storage_order LIMIT $2"
-    );
-    let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+    let rows: Vec<Value> = sqlx::query_scalar(query)
         .bind(ids)
         .bind(MAX_INLINE_FACETS as i64)
         .fetch_all(db)
         .await?;
     rows.into_iter().map(typed_row::<Facet>).collect()
-}
-
-pub(crate) async fn triage_members(
-    db: &mut PgConnection,
-    project: &str,
-    triage: &str,
-    window: &PageWindow,
-) -> Result<Vec<Value>, Error> {
-    let ids: Vec<String> = sqlx::query_scalar(include_str!("tickets/triage_members.sql"))
-        .bind(project)
-        .bind(triage)
-        .bind(window.fetch())
-        .bind(window.offset)
-        .fetch_all(&mut *db)
-        .await?;
-    let keys: Vec<(&str, &str)> = ids.iter().map(|id| (project, id.as_str())).collect();
-    let mut map = summary_many(db, &keys).await?;
-    let mut rows = Vec::with_capacity(ids.len());
-    for id in ids {
-        rows.push(
-            map.remove(&(project.to_owned(), id))
-                .ok_or(Error::NotFound)?,
-        );
-    }
-    Ok(rows)
-}
-
-async fn summary_many(
-    db: &mut PgConnection,
-    keys: &[(&str, &str)],
-) -> Result<HashMap<(String, String), Value>, Error> {
-    let mut map = keyed_batch(
-        db,
-        keys,
-        include_str!("tickets/summary_many.sql").to_owned(),
-        Ok,
-    )
-    .await?;
-    let mut src = sources::load_sources_many(db, keys).await?;
-    for (k, row) in &mut map {
-        if let Some(s) = src.remove(k) {
-            row["source"] = s;
-        }
-        *row = typed_row::<TicketSummary>(std::mem::take(row))?;
-    }
-    Ok(map)
-}
-
-async fn summary_by_ids(
-    db: &mut PgConnection,
-    projects: &[&str],
-    ids: &[&str],
-) -> Result<Vec<Value>, Error> {
-    if projects.is_empty() || ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<Value> = sqlx::query_scalar(include_str!("tickets/summary_by_ids.sql"))
-        .bind(projects)
-        .bind(ids)
-        .bind(MAX_ROWS as i64)
-        .fetch_all(&mut *db)
-        .await?;
-    let keys: Vec<(&str, &str)> = rows
-        .iter()
-        .filter_map(|r| Some((r["project_id"].as_str()?, r["id"].as_str()?)))
-        .collect();
-    let mut src = sources::load_sources_many(db, &keys).await?;
-    rows.into_iter()
-        .map(|mut row| {
-            let key = (
-                row["project_id"].as_str().unwrap_or_default().to_owned(),
-                row["id"].as_str().unwrap_or_default().to_owned(),
-            );
-            if let Some(s) = src.remove(&key) {
-                row["source"] = s;
-            }
-            typed_row::<TicketSummary>(row)
-        })
-        .collect()
-}
-
-async fn summary(db: &mut PgConnection, p: &str, t: &str) -> Result<Value, Error> {
-    summary_many(db, &[(p, t)])
-        .await?
-        .remove(&(p.to_owned(), t.to_owned()))
-        .ok_or(Error::NotFound)
-}
-
-pub async fn detail(db: &mut PgConnection, p: &str, t: &str) -> Result<Value, Error> {
-    let summary = summary(db, p, t).await?;
-    let (brief, acceptance, evidence): (String, Value, Option<Value>) =
-        sqlx::query_as(include_str!("tickets/detail.sql"))
-            .bind(p)
-            .bind(t)
-            .fetch_one(&mut *db)
-            .await?;
-    let closed = summary["archived"] == true
-        || matches!(
-            summary["status_category"].as_str(),
-            Some("done" | "canceled")
-        );
-    let mut payload =
-        json!({"summary": summary, "brief": brief, "acceptance": acceptance, "evidence": evidence});
-    sources::attach_detail_integrations(db, p, t, closed, &mut payload).await?;
-    detail_envelope::<TicketDetail>(payload)
 }

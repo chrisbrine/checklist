@@ -1,4 +1,4 @@
-use super::triage;
+use super::{readiness, triage};
 
 const ROW_FAILURES: &[(&str, &str, &str)] = &[
     ("SOURCE_EXECUTION_ACTIVE", "This ticket has an active or unverified source execution.",
@@ -40,14 +40,13 @@ const TRIAGE_NEXT_STEPS: &[(&str, &str)] = &[
 ];
 
 pub(super) fn row_failure(code: &str, kind: &str, undo: bool) -> (&'static str, &'static str) {
-    if kind == "triage"
-        && let Some(reason) = triage::failure_reason(code, undo)
-    {
+    if kind == "triage" && let Some(reason) = triage::failure_reason(code, undo) {
         return (reason, lookup_triage_next_step(code));
     }
-    if code == "CLAIM_CONFLICT" {
-        return claim_conflict_failure(undo);
+    if kind == "readiness" && let Some(pair) = readiness::failure_reason(code, undo) {
+        return pair;
     }
+    if code == "CLAIM_CONFLICT" { return claim_conflict_failure(undo); }
     if code == "INVALID_INPUT" && kind == "assignee" && !undo {
         return (
             "assignment_reason is required to change an existing planned assignee.",
@@ -55,31 +54,23 @@ pub(super) fn row_failure(code: &str, kind: &str, undo: bool) -> (&'static str, 
         );
     }
     ROW_FAILURES.iter().find(|(entry, _, _)| *entry == code).map_or(
-        (
-            "The ticket could not be changed.",
-            "Inspect the ticket with task_get and adjust the selection or parameters before retrying.",
-        ),
+        ("The ticket could not be changed.",
+         "Inspect the ticket with task_get and adjust the selection or parameters before retrying."),
         |(_, reason, next)| (*reason, *next),
     )
 }
 
 fn claim_conflict_failure(undo: bool) -> (&'static str, &'static str) {
     if undo {
-        (
-            "This ticket has active work or review. Undo cannot apply.",
-            "Release or finish the active work or review claim on this ticket, then retry task_bulk_undo.",
-        )
+        ("This ticket has active work or review. Undo cannot apply.",
+         "Release or finish the active work or review claim on this ticket, then retry task_bulk_undo.")
     } else {
-        (
-            "This ticket has active work or review. Release it first.",
-            "Release or finish the active work or review claim on this ticket, or exclude it from tasks and retry.",
-        )
+        ("This ticket has active work or review. Release it first.",
+         "Release or finish the active work or review claim on this ticket, or exclude it from tasks and retry.")
     }
 }
 
 fn lookup_triage_next_step(code: &str) -> &'static str {
-    TRIAGE_NEXT_STEPS.iter().find(|(entry, _)| *entry == code).map_or(
-        "Preview again with current Triage memberships before retrying.",
-        |(_, next)| *next,
-    )
+    TRIAGE_NEXT_STEPS.iter().find(|(entry, _)| *entry == code)
+        .map_or("Preview again with current Triage memberships before retrying.", |(_, next)| *next)
 }

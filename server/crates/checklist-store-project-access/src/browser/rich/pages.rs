@@ -22,7 +22,7 @@ impl Window {
         self.limit as i64 + 1
     }
 
-    fn to_browser(&self) -> PageWindow {
+    pub(super) fn to_browser(&self) -> PageWindow {
         PageWindow {
             offset: self.offset,
             cursor_bytes: self.cursor_bytes.clone(),
@@ -38,7 +38,7 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    fn from_browser(page: PageRows) -> Self {
+    pub(super) fn from_browser(page: PageRows) -> Self {
         Self {
             rows: page.rows,
             metadata: page.metadata,
@@ -67,8 +67,17 @@ async fn read_ticket_ids(
         cursor_bytes: None,
         limit: ids.len().max(1),
     };
+    let needs_you = scope.needs_you_projects();
+    let rights = scope.reader_rights(&needs_you);
     let rows = Rows::from_browser(
-        checklist_store_ticket_browser::tickets::page(db, &scope.ids, scope.query, &window).await?,
+        checklist_store_ticket_browser::tickets::page(
+            db,
+            &scope.ids,
+            scope.query,
+            &window,
+            rights,
+        )
+        .await?,
     );
     let wrapped = json!({"data": envelope(scope, &rows, rows.rows.len(), None)});
     if json_bytes(&wrapped)? > scope.kind.byte_limit(scope.query) {
@@ -149,56 +158,13 @@ async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Re
     use ReadKind::*;
     match scope.kind {
         Tickets | Triages | Epics | Attempts | Review | Relations | Attachments | History => {
-            select_ticket_browser(db, scope, window).await
+            dispatch::select_ticket_browser(db, scope, window).await
         }
         RequestAnswers | RequestFiles | RequestRecipients => {
             requests::parts(db, scope, window).await
         }
         NeedsYou => requests::page(db, scope, window).await,
         Roster | Agents | Received => agents::page(db, scope, window).await.map(Into::into),
-        _ => Err(Error::InvalidInput),
-    }
-}
-
-async fn select_ticket_browser(
-    db: &mut PgConnection,
-    scope: &Scope<'_>,
-    window: &Window,
-) -> Result<Rows, Error> {
-    use ReadKind::*;
-    let bw = window.to_browser();
-    match scope.kind {
-        Tickets => checklist_store_ticket_browser::tickets::page(db, &scope.ids, scope.query, &bw)
-            .await
-            .map(Rows::from_browser),
-        Triages | Epics => checklist_store_ticket_browser::groups::page(
-            db,
-            scope.kind,
-            scope.project()?,
-            scope.object.as_deref(),
-            &bw,
-        )
-        .await
-        .map(Rows::from_browser),
-        Attempts | Review | Relations | Attachments => {
-            checklist_store_ticket_browser::tickets::section(
-                db,
-                scope.kind,
-                scope.project()?,
-                scope.object()?,
-                &bw,
-            )
-            .await
-            .map(Into::into)
-        }
-        History => checklist_store_ticket_browser::history::ticket_history(
-            db,
-            scope.project()?,
-            scope.object()?,
-            &bw,
-        )
-        .await
-        .map(Into::into),
         _ => Err(Error::InvalidInput),
     }
 }

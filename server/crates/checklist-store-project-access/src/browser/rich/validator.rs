@@ -1,4 +1,4 @@
-//! Validator-first deterministic strong ETags for browser projections (CL-694 Part 2 / CL-913).
+//! Validator-first deterministic strong ETags for browser projections (CL-694 Part 2 / CL-913 / CL-914).
 
 use super::{projects::ICON_SQL, *};
 
@@ -53,14 +53,27 @@ pub(super) async fn check_project(
         return Ok(None);
     };
     let project = scope.project()?;
-    let sql =
-        format!("SELECT p.revision::text,({ICON_SQL}) FROM checklist.projects p WHERE p.id=$1");
-    let (rev, icon): (String, Option<Value>) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(project)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::NotFound)?;
-    let etag = detail_tag(binding, &scope.selector(), "project", &json!([rev, icon]))?;
+    let more = scope.query.has("more");
+    let sql = format!(
+        "SELECT p.revision::text,({ICON_SQL}),
+                CASE WHEN $2::boolean THEN jsonb_build_object(
+                  'group_by',COALESCE(nullif(btrim(p.details->'default_view'->>'group_by'),''),'status'),
+                  'order_by',COALESCE(nullif(btrim(p.details->'default_view'->>'order_by'),''),'manual')) END
+         FROM checklist.projects p WHERE p.id=$1"
+    );
+    let (rev, icon, default_view): (String, Option<Value>, Option<Value>) =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(project)
+            .bind(more)
+            .fetch_optional(db)
+            .await?
+            .ok_or(Error::NotFound)?;
+    let state = if more {
+        json!([rev, icon, default_view])
+    } else {
+        json!([rev, icon])
+    };
+    let etag = detail_tag(binding, &scope.selector(), "project", &state)?;
     Ok((etag == given).then_some(etag))
 }
 
@@ -70,29 +83,25 @@ pub(super) async fn ticket_state(
     id: &str,
     include_requests: bool,
 ) -> Result<Value, Error> {
-    let row: (String, String, i64, i64, String) = sqlx::query_as(
-        "SELECT t.revision::text, p.taxonomy_revision::text,
-                COALESCE(f.max_seq, 0), COALESCE(f.event_count, 0),
-                COALESCE((SELECT sum(revision)::text FROM checklist.agents_scope_revision
-                  WHERE project_id=$1 AND family='sessions'), '0')
-         FROM checklist.tickets t
-         JOIN checklist.projects p ON p.id=t.project_id
-         LEFT JOIN LATERAL (
-             SELECT max(max_seq) AS max_seq, sum(event_count)::bigint AS event_count
-             FROM checklist.event_fence_counters
-             WHERE project_id=$1 AND project_id<>''
-               AND ($3::boolean OR family NOT IN ('request','human_request'))
-               AND family=ANY('{task,ticket,group,triage,attempt,status,tag,taxonomy,manifest,session,import_receipt,integration,request,human_request,attachment,object,relation,review,review_request,finding,batch,policy,project}'::text[])
-         ) f ON true
-         WHERE t.project_id=$1 AND t.id=$2 AND NOT t.trashed AND NOT t.purged",
-    )
-    .bind(project)
-    .bind(id)
-    .bind(include_requests)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::NotFound)?;
-    Ok(json!([row.0, row.1, row.2, row.3, row.4]))
+    type TicketStateRow = (String, bool, String, String, String, i64, i64, String);
+    let row: TicketStateRow = sqlx::query_as(include_str!("ticket_state.sql"))
+        .bind(project)
+        .bind(id)
+        .bind(include_requests)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    Ok(json!([
+        row.0,
+        row.1,
+        row.2,
+        row.3,
+        row.4,
+        row.5,
+        row.6,
+        row.7,
+        include_requests
+    ]))
 }
 
 pub(super) async fn require_triage(
@@ -135,19 +144,22 @@ async fn read_ticket_detail(
 ) -> Result<BrowserResponse, Error> {
     let id = scope.resolve_ticket_id(db, false).await?;
     let project = scope.project()?;
-    let include_requests = scope
-        .reader
-        .require(project, BrowserCapability::NeedsYouRead)
-        .is_ok();
+    let include_requests = scope.can_read_project_cap(BrowserCapability::NeedsYouRead);
     let state = ticket_state(db, project, &id, include_requests).await?;
     scope.object = Some(id);
     let etag = detail_tag(binding, &scope.selector(), "ticket", &state)?;
     if validator == Some(etag.as_str()) {
         return Ok(not_modified_response(etag));
     }
-    let value =
-        checklist_store_ticket_browser::tickets::detail(db, scope.project()?, scope.object()?)
-            .await?;
+    let needs_you = scope.needs_you_projects();
+    let rights = scope.reader_rights(&needs_you);
+    let value = checklist_store_ticket_browser::tickets::detail(
+        db,
+        scope.project()?,
+        scope.object()?,
+        rights,
+    )
+    .await?;
     scope.wrap_detail(value, Some(etag))
 }
 
@@ -192,7 +204,15 @@ async fn read_project_detail(
         return Ok(not_modified_response(matched));
     }
     let value = projects::detail(db, scope).await?;
-    let state = json!([value["item"]["revision"], value["item"]["icon"]]);
+    let state = if scope.query.has("more") {
+        json!([
+            value["item"]["revision"],
+            value["item"]["icon"],
+            value["item"]["default_view"]
+        ])
+    } else {
+        json!([value["item"]["revision"], value["item"]["icon"]])
+    };
     let etag = detail_tag(binding, &scope.selector(), "project", &state)?;
     scope.wrap_detail(value, Some(etag))
 }

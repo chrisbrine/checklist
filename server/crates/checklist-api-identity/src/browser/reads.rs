@@ -55,8 +55,8 @@ async fn project(
         .await
 }
 
-/// The project list takes an optional continuation `cursor` (CL-592); `state=archived` is
-/// reserved in T0 and implemented by T1.
+/// The project list takes an optional continuation `cursor` (CL-592) and optional
+/// `state=archived` for read-only archived projects (CL-914).
 pub(super) fn project_list(uri: &axum::http::Uri) -> Result<BrowserProjection, AuthError> {
     if uri
         .path_and_query()
@@ -66,12 +66,12 @@ pub(super) fn project_list(uri: &axum::http::Uri) -> Result<BrowserProjection, A
     }
     let query =
         ReadQuery::parse(ReadKind::Projects, uri.query()).map_err(|_| Error::InvalidInput)?;
-    if query.has("state") {
-        return Err(Error::InvalidInput.into());
+    let cursor = query.get("cursor").map(str::to_owned);
+    match query.get("state") {
+        None => Ok(BrowserProjection::Projects(cursor)),
+        Some("archived") => Ok(BrowserProjection::ArchivedProjects(cursor)),
+        Some(_) => Err(Error::InvalidInput.into()),
     }
-    Ok(BrowserProjection::Projects(
-        query.get("cursor").map(str::to_owned),
-    ))
 }
 
 pub(super) fn read_target<'a>(

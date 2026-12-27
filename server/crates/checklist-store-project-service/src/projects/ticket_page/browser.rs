@@ -1,11 +1,13 @@
 use super::*;
 use crate::browser_protocol::ReadQuery;
+use std::collections::HashMap;
 
 pub struct BrowserUnits {
     pub scoped: i64,
     pub matched: i64,
     pub units: Vec<KeyedUnit>,
     pub categories: Value,
+    pub matched_counts: HashMap<(String, String), Value>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -13,6 +15,7 @@ struct BrowserWindow {
     #[sqlx(flatten)]
     window: Window,
     categories: Value,
+    matched_counts: Value,
 }
 
 pub fn owner_visible_message() -> &'static str {
@@ -56,6 +59,7 @@ pub async fn browser_ticket_units(
             matched: fast.matched,
             units: fast.units,
             categories: fast.categories,
+            matched_counts: HashMap::new(),
         });
     }
     let query = query::input(db, &input)
@@ -64,37 +68,52 @@ pub async fn browser_ticket_units(
             Fault::Store(error) => error,
             Fault::Rule(_, _) => Error::InvalidInput,
         })?;
-    let BrowserWindow { window, categories }: BrowserWindow =
-        sqlx::query_as(sqlx::AssertSqlSafe(browser_window_sql()))
-            .bind(ids)
-            .bind(query)
-            .bind(query::pattern(input.query()))
-            .bind(input.locale())
-            .bind(true)
-            .bind(true)
-            .bind(
-                cursor
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .map_err(|_| Error::Conflict)?,
-            )
-            .bind(cursor.is_some_and(|c| c.backward))
-            .bind(input.limit() + 1)
-            .fetch_one(db)
-            .await?;
-    window_to_browser_units(window, categories)
+    let include_triages = matches!(input.surface(), "tickets" | "archived");
+    let BrowserWindow {
+        window,
+        categories,
+        matched_counts,
+    }: BrowserWindow = sqlx::query_as(sqlx::AssertSqlSafe(browser_window_sql()))
+        .bind(ids)
+        .bind(query)
+        .bind(query::pattern(input.query()))
+        .bind(input.locale())
+        .bind(true)
+        .bind(include_triages)
+        .bind(
+            cursor
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|_| Error::Conflict)?,
+        )
+        .bind(cursor.is_some_and(|c| c.backward))
+        .bind(input.limit() + 1)
+        .fetch_one(db)
+        .await?;
+    window_to_browser_units(window, categories, matched_counts)
 }
 
-fn window_to_browser_units(window: Window, categories: Value) -> Result<BrowserUnits, Error> {
+fn window_to_browser_units(
+    window: Window,
+    categories: Value,
+    raw_matched_counts: Value,
+) -> Result<BrowserUnits, Error> {
     if !window.search_fits {
         return Err(Error::ResultTooLarge);
     }
     let units = serde_json::from_value(window.window).map_err(|_| Error::Conflict)?;
+    let mut matched_counts = HashMap::new();
+    for item in raw_matched_counts.as_array().into_iter().flatten() {
+        if let (Some(p), Some(t)) = (item["project_id"].as_str(), item["triage_id"].as_str()) {
+            matched_counts.insert((p.to_owned(), t.to_owned()), item["counts"].clone());
+        }
+    }
     Ok(BrowserUnits {
         scoped: window.scoped,
         matched: window.matched,
         units,
         categories,
+        matched_counts,
     })
 }
 
@@ -106,10 +125,7 @@ fn browser_window_sql() -> String {
         )
         .replace(
             "AS search_fits",
-            "AS search_fits,COALESCE((SELECT jsonb_agg(
-            jsonb_build_object('category',category,'count',count::text) ORDER BY category)
-            FROM (SELECT COALESCE(display_category,'unknown') category,count(*) count FROM styled
-                  GROUP BY display_category) groups),'[]'::jsonb) AS categories",
+            include_str!("browser_window_tail.sql"),
         )
 }
 

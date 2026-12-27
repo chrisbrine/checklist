@@ -1,4 +1,7 @@
-use super::*;
+use super::{pages::{Rows, Window}, *};
+use checklist_store_ticket_browser::{
+    PageWindow, groups::GroupRequest, tickets::SectionRequest,
+};
 
 pub(super) async fn read_external(
     scope: &Scope<'_>,
@@ -72,6 +75,75 @@ pub(super) fn store_error(fault: checklist_store_projects::Fault) -> Error {
         checklist_store_projects::Fault::Rule("NOT_FOUND", _) => Error::NotFound,
         checklist_store_projects::Fault::Rule(_, _) => Error::InvalidInput,
     }
+}
+
+pub(super) async fn select_ticket_browser(
+    db: &mut PgConnection,
+    scope: &Scope<'_>,
+    window: &Window,
+) -> Result<Rows, Error> {
+    use ReadKind::*;
+    let needs_you = scope.needs_you_projects();
+    let rights = scope.reader_rights(&needs_you);
+    let bw = window.to_browser();
+    match scope.kind {
+        Tickets => checklist_store_ticket_browser::tickets::page(
+            db, &scope.ids, scope.query, &bw, rights,
+        )
+        .await
+        .map(Rows::from_browser),
+        Triages | Epics => {
+            let req = GroupRequest {
+                kind: scope.kind,
+                project: scope.project()?,
+                object: scope.object.as_deref(),
+                query: scope.query,
+            };
+            checklist_store_ticket_browser::groups::page(db, &req, &bw, rights)
+                .await
+                .map(Rows::from_browser)
+        }
+        Attempts | Review | Relations | Attachments => {
+            let req = SectionRequest {
+                kind: scope.kind,
+                project: scope.project()?,
+                task: scope.object()?,
+                query: scope.query,
+            };
+            checklist_store_ticket_browser::tickets::section(db, &req, &bw, rights)
+                .await
+                .map(Into::into)
+        }
+        History => select_history(db, scope, &bw).await,
+        _ => Err(Error::InvalidInput),
+    }
+}
+
+async fn select_history(
+    db: &mut PgConnection,
+    scope: &Scope<'_>,
+    bw: &PageWindow,
+) -> Result<Rows, Error> {
+    let rows = if scope.query.has("triage_id") {
+        checklist_store_ticket_browser::history::triage_history(
+            db,
+            scope.project()?,
+            scope.object()?,
+            scope.query,
+            bw,
+        )
+        .await?
+    } else {
+        checklist_store_ticket_browser::history::ticket_history(
+            db,
+            scope.project()?,
+            scope.object()?,
+            scope.query,
+            bw,
+        )
+        .await?
+    };
+    Ok(rows.into())
 }
 
 pub(super) fn needs_ticket_resolution(kind: ReadKind) -> bool {

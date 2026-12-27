@@ -13,15 +13,21 @@ use checklist_store_identity_service::activity::prepare_covered_bootstrap;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 
-/// The project list (with an optional continuation cursor) or the bootstrap
-/// snapshot, whose first project page shares the covered event cursor.
+/// The active project list, archived project list (each with an optional
+/// continuation cursor), or the bootstrap snapshot whose first active project
+/// page shares the covered event cursor.
 pub enum BrowserProjection {
     Projects(Option<String>),
+    ArchivedProjects(Option<String>),
     Bootstrap,
 }
 
 fn not_modified_response(etag: String) -> BrowserResponse {
-    BrowserResponse { body: BrowserBody::Json(Value::Null), etag: Some(etag), not_modified: true }
+    BrowserResponse {
+        body: BrowserBody::Json(Value::Null),
+        etag: Some(etag),
+        not_modified: true,
+    }
 }
 
 struct ReadListOptions<'a> {
@@ -46,7 +52,11 @@ impl ProjectAccess<'_> {
             .browser_snapshot(&request.access, request.peer())
             .await?;
         let options = ReadListOptions {
-            key, projection, owner_writes, session: &request.session, validator,
+            key,
+            projection,
+            owner_writes,
+            session: &request.session,
+            validator,
         };
         self.read_snapshot(tx, &reader, options).await
     }
@@ -60,7 +70,11 @@ impl ProjectAccess<'_> {
     ) -> Result<BrowserResponse, AuthError> {
         let (tx, reader) = self.identity.owner_web_snapshot(access).await?;
         let options = ReadListOptions {
-            key, projection, owner_writes: true, session: "owner_web", validator,
+            key,
+            projection,
+            owner_writes: true,
+            session: "owner_web",
+            validator,
         };
         self.read_snapshot(tx, &reader, options).await
     }
@@ -73,10 +87,10 @@ impl ProjectAccess<'_> {
     ) -> Result<BrowserResponse, AuthError> {
         let bootstrap = matches!(options.projection, BrowserProjection::Bootstrap);
         let events_covered = bootstrap
-            && reader
-                .grants()
-                .iter()
-                .any(|grant| grant.capabilities.contains(&BrowserCapability::EventsRead));
+            && reader.grants().iter().any(|grant| {
+                !grant.project_archived
+                    && grant.capabilities.contains(&BrowserCapability::EventsRead)
+            });
         if events_covered {
             return self.read_covered_bootstrap(tx, reader, options).await;
         }
@@ -114,8 +128,13 @@ impl ProjectAccess<'_> {
             binding: identity_binding,
             cursor: None,
         };
-        let data =
-            list::projects(snapshot.connection(), reader, options.owner_writes, &page).await?;
+        let data = list::projects(
+            snapshot.connection(),
+            reader,
+            (options.owner_writes, false),
+            &page,
+        )
+        .await?;
         let cursor = snapshot.finish().await?;
         Ok(BrowserResponse {
             body: BrowserBody::Json(
@@ -133,24 +152,34 @@ impl ProjectAccess<'_> {
         options: ReadListOptions<'_>,
         bootstrap: bool,
     ) -> Result<BrowserResponse, AuthError> {
-        let cursor = match &options.projection {
-            BrowserProjection::Projects(cursor) => cursor.as_deref(),
-            BrowserProjection::Bootstrap => None,
+        let (archived, cursor) = match &options.projection {
+            BrowserProjection::Projects(cursor) => (false, cursor.as_deref()),
+            BrowserProjection::ArchivedProjects(cursor) => (true, cursor.as_deref()),
+            BrowserProjection::Bootstrap => (false, None),
         };
         let identity_binding = reader.binding(self.primary.identity());
         let scoped = json!([&identity_binding, options.session]);
-        let selector = projects_selector(bootstrap, options.owner_writes, cursor);
+        let selector = projects_selector(bootstrap, archived, options.owner_writes, cursor);
         let (has_int, state) = bootstrap_state(&mut tx, reader, bootstrap).await?;
         let tag_plain = rich::validator_tag(&scoped, &selector, &state, None)?;
         if cursor.is_none() && options.validator == Some(tag_plain.as_str()) {
             tx.commit().await?;
             return Ok(not_modified_response(tag_plain));
         }
-        let page = list::ListPage { key: options.key, binding: identity_binding, cursor };
-        let data = list::projects(&mut tx, reader, options.owner_writes, &page).await?;
-        let etag =
-            projects_etag(&mut tx, options.key, (&scoped, &selector, &state), &data, tag_plain)
-                .await?;
+        let page = list::ListPage {
+            key: options.key,
+            binding: identity_binding,
+            cursor,
+        };
+        let data = list::projects(&mut tx, reader, (options.owner_writes, archived), &page).await?;
+        let etag = projects_etag(
+            &mut tx,
+            options.key,
+            (&scoped, &selector, &state),
+            &data,
+            tag_plain,
+        )
+        .await?;
         let not_modified = options.validator == Some(etag.as_str());
         tx.commit().await?;
         if not_modified {
@@ -187,8 +216,19 @@ impl ProjectAccess<'_> {
     }
 }
 
-fn projects_selector(bootstrap: bool, owner_writes: bool, cursor: Option<&str>) -> Value {
-    if bootstrap { json!(["bootstrap", owner_writes]) } else { json!(["projects", owner_writes, cursor]) }
+fn projects_selector(
+    bootstrap: bool,
+    archived: bool,
+    owner_writes: bool,
+    cursor: Option<&str>,
+) -> Value {
+    if bootstrap {
+        json!(["bootstrap", owner_writes])
+    } else if archived {
+        json!(["archived_projects", owner_writes, cursor])
+    } else {
+        json!(["projects", owner_writes, cursor])
+    }
 }
 
 async fn projects_etag(
@@ -224,7 +264,7 @@ async fn has_integrations(db: &mut PgConnection, reader: &BrowserRead) -> Result
     let ids: Vec<&str> = reader
         .grants()
         .iter()
-        .filter(|g| g.capabilities.contains(&BrowserCapability::ProjectsRead))
+        .filter(|g| !g.project_archived && g.capabilities.contains(&BrowserCapability::ProjectsRead))
         .map(|g| g.project_id.as_str())
         .collect();
     if ids.is_empty() {
@@ -236,11 +276,20 @@ async fn has_integrations(db: &mut PgConnection, reader: &BrowserRead) -> Result
         .await?)
 }
 
-fn projects_response(bootstrap: bool, has_integrations: bool, data: Value, etag: String) -> BrowserResponse {
+fn projects_response(
+    bootstrap: bool,
+    has_integrations: bool,
+    data: Value,
+    etag: String,
+) -> BrowserResponse {
     let body = if bootstrap {
         json!({"data":data,"events_covered":false,"event_cursor":null,"has_integrations":has_integrations})
     } else {
         json!({"data":data})
     };
-    BrowserResponse { body: BrowserBody::Json(body), etag: Some(etag), not_modified: false }
+    BrowserResponse {
+        body: BrowserBody::Json(body),
+        etag: Some(etag),
+        not_modified: false,
+    }
 }
