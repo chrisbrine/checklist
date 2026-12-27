@@ -73,12 +73,8 @@ impl Http {
         let listener = WakeListener::connect_browser_pool(&f.pool).await.unwrap();
         let wake = tokio::spawn(forward_wakes(listener, notify));
         let (changed, changes_rx) = watch::channel(());
-        let mut listener = WakeListener::connect_pool(&f.pool).await.unwrap();
-        let changes = tokio::spawn(async move {
-            while let Ok(Wake::Changes | Wake::Jobs) = listener.next().await {
-                changed.send_replace(());
-            }
-        });
+        let listener = WakeListener::connect_pool(&f.pool).await.unwrap();
+        let changes = tokio::spawn(forward_changes(listener, changed));
         let registry = registry_with_wakes(f, objects, changes_rx);
         let server = tokio::spawn(async move {
             checklist_server::base::serve_browser_ingress_fixture(
@@ -141,6 +137,12 @@ fn client(ip: IpAddr, address: std::net::SocketAddr, pem: &str) -> Client {
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap()
+}
+
+async fn forward_changes(mut listener: WakeListener, changed: watch::Sender<()>) {
+    while let Ok(Wake::Changes | Wake::Jobs) = listener.next().await {
+        changed.send_replace(());
+    }
 }
 
 async fn forward_wakes(mut listener: WakeListener, notify: watch::Sender<Option<u64>>) {

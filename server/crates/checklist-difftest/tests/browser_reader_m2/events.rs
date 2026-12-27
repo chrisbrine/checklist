@@ -221,16 +221,19 @@ async fn integration_changes_are_scoped_live_and_on_replay() {
         json!({"project_id":"","projection":"integration"}),
         json!({"project_id":"","projection":"integration"}),
     ];
-    let received = tokio::time::timeout(std::time::Duration::from_secs(8), async {
-        let mut output = String::new();
-        while output.matches("\n\n").count() < expected.len() {
-            let chunk = live.chunk().await.unwrap().unwrap();
-            output.push_str(std::str::from_utf8(&chunk).unwrap());
-        }
-        parse_changes(&output)
-    })
-    .await
-    .unwrap();
+    let timeout = std::time::Duration::from_secs(8);
+    let received = tokio::time::timeout(timeout, live_changes(&mut live, expected.len()))
+        .await
+        .unwrap();
     assert_eq!(received, expected);
     assert_eq!(change_frames(&mut connect().await.unwrap()).await, expected);
+}
+
+async fn live_changes(live: &mut reqwest::Response, count: usize) -> Vec<serde_json::Value> {
+    let mut output = String::new();
+    while output.matches("\n\n").count() < count {
+        let chunk = live.chunk().await.unwrap().unwrap();
+        output.push_str(std::str::from_utf8(&chunk).unwrap());
+    }
+    parse_changes(&output)
 }
