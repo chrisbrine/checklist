@@ -9,6 +9,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 checklist-domain = { path = "../checklist-domain", default-features = false }
+checklist-wire-overview.workspace = true
+checklist-wire-people.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

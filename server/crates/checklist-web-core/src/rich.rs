@@ -1,5 +1,7 @@
 use crate::protocol::{
-    MAX_PROJECTS, MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, cursor_valid, dto::*, id_valid,
+    MAX_PROJECTS, MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, bounded_unique, cursor_valid,
+    decimal_u64, digest_valid as digest, dto::*, id_valid, optional_id,
+    pagination_valid as pagination, revision_valid as revision, unique_items as unique,
 };
 use checklist_domain::json_input;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -89,54 +91,17 @@ fn page_valid<T: Row>(page: &Page<T>, scope: &Scope, validate: impl Fn(&T) -> bo
         && page.rows.iter().all(validate)
 }
 
-fn pagination(rows: usize, more: bool, next: &Option<String>) -> bool {
-    rows <= MAX_ROWS
-        && match (more, next) {
-            (true, Some(cursor)) => rows > 0 && cursor_valid(cursor),
-            (false, None) => true,
-            _ => false,
-        }
-}
-
 trait Row {
     fn key(&self) -> (&str, &str, &str);
     fn valid(&self, scope: &Scope) -> bool;
 }
 
-fn unique<T: Ord>(items: impl Iterator<Item = T>, max: usize) -> bool {
-    let mut seen = BTreeSet::new();
-    items
-        .take(max + 1)
-        .all(|item| seen.len() < max && seen.insert(item))
-}
-
-fn bounded_unique<'a>(ids: impl Iterator<Item = &'a str>, max: usize) -> bool {
-    let mut seen = BTreeSet::new();
-    ids.take(max + 1)
-        .all(|id| seen.len() < max && id_valid(id) && seen.insert(id))
-}
-
 fn decimal(value: &str) -> bool {
-    value.parse::<u64>().is_ok_and(|v| value == v.to_string())
+    decimal_u64(value).is_some()
 }
 
 fn signed(value: &str) -> bool {
     value.parse::<i64>().is_ok_and(|v| value == v.to_string())
-}
-
-fn revision(value: &str) -> bool {
-    signed(value) && !value.starts_with('-') && value != "0"
-}
-
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-fn optional_id(id: &Option<String>) -> bool {
-    id.as_deref().is_none_or(id_valid)
 }
 
 macro_rules! export {
@@ -158,7 +123,6 @@ export!(decode_triages, decodeTriages, tickets::triages);
 export!(decode_epics, decodeEpics, |body, scope| page::<Epic>(
     body, scope, PAGE_BYTES
 ));
-export!(decode_project_detail, decodeProjectDetail, detail::project);
 export!(decode_policy, decodePolicy, detail::policy);
 export!(decode_taxonomy, decodeTaxonomy, detail::taxonomy);
 export!(decode_ticket_detail, decodeTicketDetail, detail::ticket);
@@ -250,19 +214,6 @@ export!(
     requests::recipients
 );
 export!(request_state, requestState, state::compute);
-export!(
-    decode_agents_roster,
-    decodeAgentsRoster,
-    |body, scope| page::<Computer>(body, scope, SMALL_PAGE_BYTES)
-);
-export!(decode_agents, decodeAgents, |body, scope| page::<Agent>(
-    body,
-    scope,
-    SMALL_PAGE_BYTES
-));
-export!(decode_agent_received, decodeAgentReceived, |body, scope| {
-    page::<Received>(body, scope, SMALL_PAGE_BYTES)
-});
 
 export!(decode_media_types, decodeMediaTypes, media::types);
 export!(decode_media_rounds, decodeMediaRounds, media::rounds);

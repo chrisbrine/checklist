@@ -18,6 +18,7 @@ checklist-store-owner = { path = "../checklist-store-owner" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-retention = { path = "../checklist-store-retention" }
 checklist-store-review-mutations = { path = "../checklist-store-review-mutations" }
+checklist-store-workspace-queries.workspace = true
 ring.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

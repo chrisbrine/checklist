@@ -56,6 +56,12 @@ checklist-store-identity-access = { path = "crates/checklist-store-identity-acce
 checklist-store-integrations = { path = "crates/checklist-store-integrations" }
 checklist-store-migrations = { path = "crates/checklist-store-migrations" }
 checklist-store-project-access = { path = "crates/checklist-store-project-access" }
+checklist-store-workspace-overview = { path = "crates/checklist-store-workspace-overview" }
+checklist-store-workspace-people = { path = "crates/checklist-store-workspace-people" }
+checklist-store-workspace-queries = { path = "crates/checklist-store-workspace-queries" }
+checklist-wire-overview = { path = "crates/checklist-wire-overview" }
+checklist-wire-people = { path = "crates/checklist-wire-people" }
+checklist-wire-reads = { path = "crates/checklist-wire-reads" }
 crc32fast = "=1.5.6"
 zune-core = { version = "=0.5.4", default-features = false }
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std", "x86", "neon"] }

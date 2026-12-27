@@ -5,7 +5,6 @@ use checklist_store_core::DraftReadiness;
 use checklist_store_media_browser::json_bytes;
 use checklist_store_projects::keys::{KeyKind, resolve_id};
 
-mod agents;
 mod dispatch;
 mod fence_families;
 mod page_fence;
@@ -111,6 +110,8 @@ impl<'a> Scope<'a> {
             .iter()
             .filter(|grant| {
                 grant.capabilities.contains(&capability)
+                    && (path.kind != ReadKind::WorkspaceActivity
+                        || grant.capabilities.contains(&BrowserCapability::EventsRead))
                     && match project.as_deref() {
                         Some(id) => id == grant.project_id,
                         None => !grant.project_archived || path.kind == ReadKind::NeedsYou,
@@ -258,7 +259,7 @@ impl<'a> Scope<'a> {
         if let Some(response) = dispatch::read_external(self, db, key, binding, validator).await? {
             return Ok(response);
         }
-        if let Some(response) = self.prepare_received(db).await? {
+        if let Some(response) = dispatch::prepare_received(self, db).await? {
             return Ok(response);
         }
         if self.kind == ReadKind::Triages
@@ -273,25 +274,11 @@ impl<'a> Scope<'a> {
         validator::read_detail(db, self, binding, validator).await
     }
 
-    async fn prepare_received(
+    pub(super) fn wrap_detail(
         &self,
-        db: &mut PgConnection,
-    ) -> Result<Option<BrowserResponse>, Error> {
-        if self.kind != ReadKind::Received {
-            return Ok(None);
-        }
-        if let Some(message) = self.query.get("message_id") {
-            return Ok(Some(BrowserResponse {
-                body: BrowserBody::Text(agents::message(db, self, message).await?),
-                etag: None,
-                not_modified: false,
-            }));
-        }
-        agents::require_session(db, self).await?;
-        Ok(None)
-    }
-
-    fn wrap_detail(&self, value: Value, etag: Option<String>) -> Result<BrowserResponse, Error> {
+        value: Value,
+        etag: Option<String>,
+    ) -> Result<BrowserResponse, Error> {
         let wrapped = json!({"data":value});
         if json_bytes(&wrapped)? > self.kind.byte_limit(self.query) {
             return Err(Error::ResultTooLarge);

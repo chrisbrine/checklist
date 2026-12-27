@@ -24,6 +24,7 @@ mod summary;
 
 pub use detail::detail;
 pub use sections::{SectionRequest, section};
+pub use summary::summary_many;
 pub(crate) use summary::triage_members;
 
 const MAX_INLINE_FACETS: usize = 500;

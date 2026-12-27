@@ -10,22 +10,6 @@ pub(super) fn decode_detail<T: DeserializeOwned + Serialize>(
     })
 }
 
-pub(super) fn project(body: &str, selected: &str) -> Decoded {
-    decode_detail::<Project>(body, selected, |row, scope| {
-        scope.includes(&row.id)
-            && revision(&row.revision)
-            && checklist_domain::browser_selector::decode(&row.selector).as_ref() == Some(&row.id)
-            && bounded_unique(row.pinned_decisions.iter().map(|d| d.id.as_str()), 1000)
-            && row.icon.as_ref().is_none_or(|icon| {
-                revision(&icon.version) && digest(&icon.sha256) && optional_id(&icon.object_id)
-            })
-            && row.default_view.as_ref().is_none_or(|v| {
-                matches!(v.group_by.as_str(), "status" | "epic" | "none")
-                    && matches!(v.order_by.as_str(), "manual" | "priority" | "updated_desc")
-            })
-    })
-}
-
 pub(super) fn policy(body: &str, selected: &str) -> Decoded {
     decode_detail::<Policy>(body, selected, |row, scope| {
         scope.includes(&row.project_id)

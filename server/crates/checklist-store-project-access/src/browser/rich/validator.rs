@@ -1,6 +1,7 @@
 //! Validator-first deterministic strong ETags for browser projections (CL-694 Part 2 / CL-913 / CL-914).
 
-use super::{projects::ICON_SQL, *};
+use super::*;
+use checklist_store_workspace_overview::ICON_SQL;
 
 /// Deterministic strong ETag computed solely from `(binding, selector, state, cursor_window)`.
 /// Cursorless projections pass `cursor_window = None`; cursor-bearing projections bind both
@@ -200,7 +201,9 @@ async fn read_project_detail(
     binding: &Value,
     validator: Option<&str>,
 ) -> Result<BrowserResponse, Error> {
-    if let Some(matched) = check_project(db, scope, binding, validator).await? {
+    if !scope.query.has("view")
+        && let Some(matched) = check_project(db, scope, binding, validator).await?
+    {
         return Ok(not_modified_response(matched));
     }
     let value = projects::detail(db, scope).await?;

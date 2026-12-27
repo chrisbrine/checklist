@@ -19,7 +19,7 @@ struct BrowserWindow {
 }
 
 pub fn owner_visible_message() -> &'static str {
-    include_str!("../../../../checklist-store-core/src/owner_visible_message.sql")
+    checklist_store_workspace_queries::OWNER_VISIBLE_MESSAGE_SQL
 }
 
 /// O(1) category totals for browser `?ids=` delta reads from `ticket_category_counters`.

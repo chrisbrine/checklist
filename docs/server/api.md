@@ -128,7 +128,30 @@ project and event-stream bootstrap.
 
 The [shared Needs You reads](web-client.md#milestone-2--scoped-read-projections-and-web-workspace) use browser authority or the owner prefix `/v1/owner/web`. For those audiences `GET /v1/projects/{p}/requests/{r}?more=1` opts into the extended detail. Append `/answers`, `/files?kind=…` or `/recipients?answer=…` to the request path for separate cursor pages. Each page binds its request and selector. Request history in detail is capped at 1 MiB. Answer pages aim for 2 MiB and allow a single larger answer under the 4 MiB ceiling. Recipient pages permit 256 KiB. Structured working directories, proofs, storage keys and delivery identifiers never appear on these routes. The native owner route still supplies the exact signing context.
 
-The [shared Tickets, Epics and Triages reads](shared-tickets-design.md#read-contract) use the same browser authority or owner prefix `/v1/owner/web` with no new capabilities and no new writes. `GET /v1/projects/{p}?more=1` and `GET /v1/projects/{p}/tickets/{t}/attachments?more=1` opt into extended fields (`default_view` and attachment metadata) while leaving replies without `more=1` byte-for-byte unchanged for older Mac Media review clients. Eleven additional read paths are registered across `checklist-wire`, `checklist-api-identity` (41 total owner-web GET paths), and `checklist-web-core`: `/triages/{g}/stays`, `/triages/{g}/batches`, `/batches/{b}` (`members` cursor), `/tickets/{t}/requests` (requires both `ticket_detail_read` and `needs_you_read`), `/tickets/{t}/health`, `/tickets/{t}/earlier-files`, `/tickets/{t}/sources`, `/tickets/{t}/submissions`, `/tickets/{t}/submissions/{m}`, `/messages/{m}`, and `/messages/{m}/deliveries`. `TicketSources`, `Note`, and `NoteDeliveries` return `Cache-Control: no-store` with no `ETag`; `Note` and `NoteDeliveries` enforce the shared `visible_note.sql` rule and return uniform 404 responses for hidden, invalid, or foreign records. In T0, all eleven new routes, `Projects?state=archived`, and `History?triage_id=…` return HTTP 400 `INVALID_INPUT` until T1/T8 implement their backing queries.
+The [shared Tickets, Epics and Triages reads](shared-tickets-design.md#read-contract) use the same browser authority or owner prefix `/v1/owner/web` with no new capabilities and no new writes. `GET /v1/projects/{p}?more=1` and `GET /v1/projects/{p}/tickets/{t}/attachments?more=1` opt into extended fields (`default_view` and attachment metadata) while leaving replies without `more=1` byte-for-byte unchanged for older Mac Media review clients. Eleven additional read paths are registered across `checklist-wire`, `checklist-api-identity` (41 total owner-web GET paths before CL-865 F, 44 after), and `checklist-web-core`: `/triages/{g}/stays`, `/triages/{g}/batches`, `/batches/{b}` (`members` cursor), `/tickets/{t}/requests` (requires both `ticket_detail_read` and `needs_you_read`), `/tickets/{t}/health`, `/tickets/{t}/earlier-files`, `/tickets/{t}/sources`, `/tickets/{t}/submissions`, `/tickets/{t}/submissions/{m}`, `/messages/{m}`, and `/messages/{m}/deliveries`. `TicketSources`, `Note`, and `NoteDeliveries` return `Cache-Control: no-store` with no `ETag`; `Note` and `NoteDeliveries` enforce the shared `visible_note.sql` rule and return uniform 404 responses for hidden, invalid, or foreign records. In T0, all eleven new routes, `Projects?state=archived`, and `History?triage_id=…` return HTTP 400 `INVALID_INPUT` until T1/T8 implement their backing queries.
+
+### Shared workspace reads (CL-865)
+
+Shared Agents, Activity, Overview, Summary and Project Info reads serve both
+authenticated browser readers and the native desktop prefix `/v1/owner/web`
+through one route registration and decoder contract (44 total owner-web GET
+paths):
+
+- `GET /v1/agents/roster` and `GET /v1/agents` accept optional `view=work`
+  (in addition to existing `project_id`, `machine_id`, `include_quiet`,
+  `include_ended`, `limit`, `cursor`) to opt into grouped current-work rows
+  while preserving default rows when omitted.
+- `GET /v1/workspace/activity` accepts optional `project_id`, `text`, `limit`
+  and `cursor`. Requires `projects_read`, `ticket_detail_read` and
+  `events_read`. Non-cacheable (`Cache-Control: no-store`, no `ETag`).
+- `GET /v1/workspace/overview` requires `surface` (`overview` or one of the 8
+  focused groups) and accepts optional `project_id`, `since` (with `overview`
+  or `completed_since`), `limit` and `cursor` (focused groups only). Non-cacheable.
+- `GET /v1/workspace/overview/summary` accepts optional `project_id`, `text`,
+  `limit` and `cursor`. Requires `projects_read` plus `tickets_read` and/or
+  `needs_you_read`, scoping each slice independently. Non-cacheable.
+- `GET /v1/projects/{p}` accepts optional `view=info` (mutually exclusive with
+  `more=1`) for authorized display facts without settings or policy editing.
 
 The shared list counts open requests in active projects, with the same owner rule as the native inbox and the browser's installation exclusions. Neither spelling of canceled enters any list, search or count. Extended detail maps both to `canceled` with no actions. Old detail gives 404 for canceled requests and for protected requests that lack a truthful target. A form change cannot relabel a saved answer. Missing and oversized historical forms are reported as `not_kept` and `too_large`.
 

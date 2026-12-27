@@ -28,6 +28,9 @@ impl<'a> ReadPath<'a> {
         use ReadKind::*;
         match parts {
             ["workspace", "bootstrap"] => Some(Bootstrap),
+            ["workspace", "activity"] => Some(WorkspaceActivity),
+            ["workspace", "overview"] => Some(WorkspaceOverview),
+            ["workspace", "overview", "summary"] => Some(WorkspaceOverviewSummary),
             ["agents", "roster"] => Some(Roster),
             [one] => lookup(
                 &[

@@ -26,7 +26,7 @@ const EXISTING_REPLIES: &[(&str, Decoder, &str, &str)] = &[
     ),
     (
         "project-more",
-        decode_project_detail,
+        crate::decode_project_detail,
         DEMO_SCOPE,
         include_str!("../../tests/ticket-replies/project-more.json"),
     ),

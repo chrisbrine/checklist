@@ -1,0 +1,67 @@
+{
+  "data": {
+    "schema_version": 1,
+    "workspace_version": 1,
+    "surface": "overview",
+    "groups": {
+      "project_counts": {
+        "rows": [
+          {"id": "proj-alpha", "project_id": "proj-alpha", "ticket_count": "7"},
+          {"id": "proj-beta", "project_id": "proj-beta", "ticket_count": "0"}
+        ],
+        "total": "2",
+        "has_more": false,
+        "next_cursor": null,
+        "previous_cursor": null
+      },
+      "needs_pickup": {"rows": [], "total": "0", "has_more": false, "next_cursor": null, "previous_cursor": null},
+      "needs_review": {"rows": [], "total": "0", "has_more": false, "next_cursor": null, "previous_cursor": null},
+      "needs_active": {
+        "rows": [
+          {
+            "project_id": "proj-alpha",
+            "id": "task-9",
+            "key": "A-9",
+            "title": "Verify workspace reads",
+            "revision": "4",
+            "status_id": "st-active",
+            "category": "active",
+            "status_name": "In progress",
+            "readiness": "ready",
+            "attempt": {
+              "phase": "implementation",
+              "handler": "Session 1",
+              "provider": "codex",
+              "state": "active",
+              "last_checkpoint": "2026-12-26T17:20:00Z"
+            }
+          }
+        ],
+        "total": "1",
+        "has_more": false,
+        "next_cursor": null,
+        "previous_cursor": null
+      },
+      "needs_quiet": {"rows": [], "total": "0", "has_more": false, "next_cursor": null, "previous_cursor": null},
+      "needs_recovery": {"rows": [], "total": "0", "has_more": false, "next_cursor": null, "previous_cursor": null},
+      "recent_reviews": {
+        "rows": [
+          {
+            "project_id": "proj-alpha",
+            "id": "rev-1",
+            "task_id": "task-5",
+            "key": "A-5",
+            "title": "Check decoder contract",
+            "verdict": "pass",
+            "created_at": "2026-12-26T17:10:00Z"
+          }
+        ],
+        "total": "1",
+        "has_more": false,
+        "next_cursor": null,
+        "previous_cursor": null
+      },
+      "completed_since": {"rows": [], "total": "0", "has_more": false, "next_cursor": null, "previous_cursor": null}
+    }
+  }
+}

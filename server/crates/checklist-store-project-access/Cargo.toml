@@ -19,6 +19,9 @@ checklist-store-project-service = { path = "../checklist-store-project-service" 
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-project-transfer = { path = "../checklist-store-project-transfer" }
 checklist-store-triage = { path = "../checklist-store-triage" }
+checklist-store-workspace-overview.workspace = true
+checklist-store-workspace-people.workspace = true
+checklist-store-workspace-queries.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["macros"] }
 uuid.workspace = true

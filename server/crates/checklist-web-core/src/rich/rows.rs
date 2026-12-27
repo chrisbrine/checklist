@@ -118,30 +118,6 @@ fn history_valid(r: &History, scope: &Scope) -> bool {
             .is_none_or(|rel| ticket_records::related_tickets_valid(rel, &r.project_id))
 }
 
-row!(Computer, "machine", |r, _scope| decimal(&r.session_count));
-
-row!(Agent, "session", |r, scope| {
-    optional_id(&r.machine_id)
-        && scope
-            .machine_id
-            .as_ref()
-            .is_none_or(|m| r.machine_id.as_ref() == Some(m))
-        && id_valid(&r.provider)
-        && id_valid(&r.lifecycle)
-        && id_valid(&r.role)
-        && matches!(r.observation.as_str(), "observed" | "unknown")
-});
-
-row!(Received, "receipt", |r, scope| {
-    scope.parent(&r.session_id)
-        && optional_id(&r.task_id)
-        && id_valid(&r.message_id)
-        && id_valid(&r.origin)
-        && id_valid(&r.kind)
-        && id_valid(&r.delivery_state)
-        && preview_valid(&r.text_preview, r.truncated)
-});
-
 row!(Taxon, "taxonomy", |r, _scope| {
     revision(&r.revision)
         && signed(&r.sort_order)

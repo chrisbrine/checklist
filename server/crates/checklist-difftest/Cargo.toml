@@ -82,6 +82,7 @@ checklist-store-records-service = { path = "../checklist-store-records-service" 
 checklist-store-retention = { path = "../checklist-store-retention" }
 checklist-store-runtime = { path = "../checklist-store-runtime", features = ["difftest-fixture"] }
 checklist-store-triage = { path = "../checklist-store-triage" }
+checklist-web-core = { path = "../checklist-web-core" }
 ring.workspace = true
 object_store.workspace = true
 jsonschema = { version = "=0.66.0", default-features = false }

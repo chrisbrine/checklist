@@ -1,0 +1,13 @@
+[package]
+name = "checklist-wire-overview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-wire-reads = { path = "../checklist-wire-reads" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

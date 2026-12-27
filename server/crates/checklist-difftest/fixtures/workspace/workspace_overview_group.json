@@ -1,0 +1,22 @@
+{
+  "data": {
+    "schema_version": 1,
+    "workspace_version": 1,
+    "surface": "recent_reviews",
+    "rows": [
+      {
+        "project_id": "proj-alpha",
+        "id": "rev-1",
+        "task_id": "task-5",
+        "key": "A-5",
+        "title": "Check decoder contract",
+        "verdict": "pass",
+        "created_at": "2026-12-26T17:10:00Z"
+      }
+    ],
+    "total": "1",
+    "has_more": false,
+    "next_cursor": null,
+    "previous_cursor": null
+  }
+}

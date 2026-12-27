@@ -22,12 +22,30 @@ pub(super) fn event_families(kind: ReadKind) -> &'static [&'static str] {
             "import_receipt",
         ],
         Relations => &["task", "ticket", "relation", "project", "import_receipt"],
-        Roster | Agents => &["session", "machine", "project"],
+        Roster | Agents => &[
+            "session",
+            "machine",
+            "project",
+            "task",
+            "ticket",
+            "triage",
+            "group",
+            "attempt",
+        ],
         Received => &[
             "task",
             "ticket",
             "message",
             "delivery",
+            "session",
+            "import_receipt",
+        ],
+        WorkspaceActivity => &[
+            "task",
+            "ticket",
+            "message",
+            "delivery",
+            "conversation",
             "session",
             "import_receipt",
         ],
@@ -168,9 +186,11 @@ pub(super) fn agent_families(kind: ReadKind) -> &'static [&'static str] {
         ReadKind::Roster => &["computers", "current", "sessions"],
         ReadKind::Agents => &["current", "sessions"],
         ReadKind::Received => &["received", "sessions"],
-        ReadKind::Tickets | ReadKind::Triages | ReadKind::Attempts | ReadKind::History => {
-            &["sessions"]
-        }
+        ReadKind::Tickets
+        | ReadKind::Triages
+        | ReadKind::Attempts
+        | ReadKind::History
+        | ReadKind::WorkspaceActivity => &["sessions"],
         _ => &[],
     }
 }

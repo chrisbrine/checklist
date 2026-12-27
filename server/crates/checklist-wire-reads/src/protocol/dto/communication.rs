@@ -1,13 +1,13 @@
 use super::*;
 
-#[derive(Default, Deserialize, Serialize)]
-struct MessageMeta {
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MessageMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    purpose: Option<String>,
+    pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    action_requested: Option<String>,
+    pub action_requested: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    expected_response_state: Option<String>,
+    pub expected_response_state: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -136,7 +136,7 @@ record!(Agent {
     id: String, project_id: String, machine_id: Option<String>, label: String, provider: String,
     lifecycle: String, role: String, observation: String,
 });
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Received {
     pub id: String,
     pub project_id: String,
@@ -150,7 +150,7 @@ pub struct Received {
     pub text_preview: String,
     pub truncated: bool,
     pub delivery_state: String,
-    acknowledged_at: Option<String>,
+    pub acknowledged_at: Option<String>,
     #[serde(flatten)]
-    meta: MessageMeta,
+    pub meta: MessageMeta,
 }

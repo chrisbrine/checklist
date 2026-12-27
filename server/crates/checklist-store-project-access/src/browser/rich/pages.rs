@@ -164,7 +164,9 @@ async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Re
             requests::parts(db, scope, window).await
         }
         NeedsYou => requests::page(db, scope, window).await,
-        Roster | Agents | Received => agents::page(db, scope, window).await.map(Into::into),
+        kind if checklist_store_workspace_people::is_people_kind(kind) => {
+            dispatch::read_people(scope, db, window).await.map(Into::into)
+        }
         _ => Err(Error::InvalidInput),
     }
 }

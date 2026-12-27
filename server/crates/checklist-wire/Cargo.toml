@@ -9,6 +9,7 @@ browser-media-wire = ["dep:uuid"]
 
 [dependencies]
 checklist-wire-communication = { path = "../checklist-wire-communication" }
+checklist-wire-reads.workspace = true
 checklist-council = { path = "../checklist-council" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }

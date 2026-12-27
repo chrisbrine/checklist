@@ -1,0 +1,28 @@
+{
+  "data": {
+    "schema_version": 1,
+    "tickets_page": {
+      "tickets_available": true,
+      "requests_available": true,
+      "matched_count": "1",
+      "tasks": [],
+      "overview_request_count": "4",
+      "overview_snoozed_count": "1",
+      "overview_actionable_count": "3",
+      "overview_requests": [
+        {
+          "project_id": "proj-alpha",
+          "id": "req-1",
+          "kind": "request",
+          "title": "Choose an option",
+          "state": "open",
+          "project_name": "Alpha",
+          "task_key": "A-3"
+        }
+      ],
+      "previous_cursor": null,
+      "next_cursor": null,
+      "has_more": false
+    }
+  }
+}

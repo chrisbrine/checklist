@@ -1,0 +1,49 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": null,
+    "parent_id": null,
+    "rows": [
+      {
+        "project_id": "proj-alpha",
+        "id": "machine-1",
+        "label": "Computer 1",
+        "session_count": "1",
+        "name_source": "verified",
+        "sessions": [
+          {
+            "id": "session-1",
+            "project_id": "proj-alpha",
+            "machine_id": "machine-1",
+            "label": "Session 1",
+            "provider": "codex",
+            "lifecycle": "active",
+            "role": "worker",
+            "observation": "observed",
+            "activity": "active",
+            "last_contact": "2026-12-26T17:20:00Z",
+            "stated_role": {
+              "role": "reviewer",
+              "note": "Independent review",
+              "stated_at": "2026-12-26T17:00:00Z"
+            },
+            "work": [
+              {
+                "kind": "ticket",
+                "project_id": "proj-alpha",
+                "id": "task-7",
+                "key": "A-7",
+                "title": "Verify workspace reads",
+                "state": "review",
+                "role": "reviewer",
+                "since": "2026-12-26T17:05:00Z"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

@@ -54,7 +54,7 @@ pub(crate) async fn triage_members(
     Ok(rows)
 }
 
-pub(super) async fn summary_many(
+pub async fn summary_many(
     db: &mut PgConnection,
     keys: &[(&str, &str)],
     rights: ReaderRights<'_>,

@@ -227,25 +227,7 @@ impl WorkspaceSnapshot {
         })
     }
 }
-async fn scoped_projects(
-    db: &mut PgConnection,
-    allowed: &[String],
-    project: Option<&str>,
-    allow_archived: bool,
-) -> Result<Vec<String>, Error> {
-    if project.is_some_and(|id| !allowed.iter().any(|allowed| allowed == id)) {
-        return Err(Error::Unauthorized);
-    }
-    Ok(sqlx::query_scalar(
-        "SELECT id::text FROM checklist.projects WHERE id::text=ANY($1::text[])
-         AND ($2::text IS NULL OR id=$2) AND (NOT archived OR ($2 IS NOT NULL AND $3)) ORDER BY id",
-    )
-    .bind(allowed)
-    .bind(project)
-    .bind(allow_archived)
-    .fetch_all(db)
-    .await?)
-}
+use checklist_store_workspace_queries::scoped_projects;
 pub fn validate_query(input: &WorkspaceQuery) -> Result<(), Error> {
     input.view().map(|_| ())
 }

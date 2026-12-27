@@ -54,6 +54,9 @@ read_paths! {
     "/v1/projects/{p}/messages/{m}",
     "/v1/projects/{p}/messages/{m}/deliveries",
     "/v1/workspace",
+    "/v1/workspace/activity",
+    "/v1/workspace/overview",
+    "/v1/workspace/overview/summary",
     "/v1/projects/{p}/requests/{r}",
     "/v1/projects/{p}/requests/{r}/answers",
     "/v1/projects/{p}/requests/{r}/files",
@@ -136,13 +139,16 @@ fn capability(kind: ReadKind) -> BrowserCapability {
     use BrowserCapability::*;
     use ReadKind::*;
     match kind {
-        Projects | Bootstrap | Project | Policy | Taxonomy | Integrations => ProjectsRead,
+        Projects | Bootstrap | Project | Policy | Taxonomy | Integrations
+        | WorkspaceOverview | WorkspaceOverviewSummary => ProjectsRead,
         Tickets | Triages | TriageStays => TicketsRead,
         Events => EventsRead,
         Epics => EpicsRead,
         Ticket | Attempts | Review | Relations | Attachments | History | TriageBatches
         | BatchDetail | TicketRequests | TicketHealth | EarlierFiles | TicketSources
-        | Submissions | SubmissionDetail | Note | NoteDeliveries => TicketDetailRead,
+        | Submissions | SubmissionDetail | Note | NoteDeliveries | WorkspaceActivity => {
+            TicketDetailRead
+        }
         NeedsYou | Request | RequestAnswers | RequestFiles | RequestRecipients => NeedsYouRead,
         Roster | Agents | Received => AgentsRead,
         MediaTypes | MediaRounds | MediaRoundHeader | MediaItems | MediaItemCounts
@@ -170,7 +176,7 @@ mod tests {
             ("messages/msg1", ReadKind::Note, BrowserCapability::TicketDetailRead),
             ("messages/msg1/deliveries", ReadKind::NoteDeliveries, BrowserCapability::TicketDetailRead),
         ];
-        assert_eq!(OWNER_WEB_GET_PATHS.len(), 41);
+        assert_eq!(OWNER_WEB_GET_PATHS.len(), 44);
         for (tail, kind, cap) in cases {
             let path = format!("/v1/projects/{p}/{tail}");
             assert_eq!(BrowserRoute::recognize(&Method::GET, &path), Some(BrowserRoute::Read(kind, cap)), "{path}");

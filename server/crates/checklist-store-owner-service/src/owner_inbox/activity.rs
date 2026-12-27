@@ -1,12 +1,11 @@
 use super::workspace_page::PageLinks;
 use super::{WorkspaceCursorKey, WorkspaceSnapshot, scoped_projects};
-use checklist_domain::identity::identifier_valid;
 use checklist_store_core::{AuthError, Error};
+use checklist_store_workspace_queries::{
+    ACTIVITY_SQL, SelectionAudience, validate_activity_filter,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-const MAX_ROWS: usize = 50;
-const MAX_SEARCH_BYTES: usize = 4000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,20 +19,10 @@ pub struct WorkspaceActivityQuery {
 
 impl WorkspaceActivityQuery {
     fn filter(&self) -> Result<(usize, &str), Error> {
-        let limit = self.limit.unwrap_or(MAX_ROWS);
-        let text = self.text.as_deref().unwrap_or_default().trim();
-        if self.surface != "activity"
-            || !(1..=MAX_ROWS).contains(&limit)
-            || text.len() > MAX_SEARCH_BYTES
-            || text.contains('\0')
-            || self
-                .project_id
-                .as_deref()
-                .is_some_and(|id| !identifier_valid(id))
-        {
+        if self.surface != "activity" {
             return Err(Error::InvalidInput);
         }
-        Ok((limit, text))
+        validate_activity_filter(self.project_id.as_deref(), self.text.as_deref(), self.limit)
     }
 }
 
@@ -63,7 +52,8 @@ pub async fn workspace_activity(
         ..
     } = snapshot;
     let project = input.project_id.as_deref();
-    let projects = scoped_projects(&mut db, &projects, project, true).await?;
+    let projects =
+        scoped_projects(&mut db, &projects, project, true, SelectionAudience::Owner).await?;
     let window: Window = sqlx::query_as(
         "SELECT event_floor AS floor,event_head AS head,event_window_epoch AS epoch
          FROM checklist.installation",
@@ -77,7 +67,7 @@ pub async fn workspace_activity(
         limit,
     )?;
     let (head, offset) = boundary(key, &scope, input.cursor.as_deref(), &window)?;
-    let page: Page = sqlx::query_as(include_str!("activity.sql"))
+    let page: Page = sqlx::query_as(ACTIVITY_SQL)
         .bind(&projects)
         .bind(head)
         .bind(text)

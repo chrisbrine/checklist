@@ -1,5 +1,5 @@
 )))),
-    (8, 'agents', e.project_id = ANY($9::text[]) AND e.entity_kind IN ('session','machine','project','task','ticket','delivery')),
+    (8, 'agents', e.project_id = ANY($9::text[]) AND e.entity_kind IN ('session','machine','project','task','ticket','delivery','triage','group','attempt')),
     (9, 'received', e.project_id = ANY($9::text[]) AND (e.entity_kind IN ('task','ticket')
       OR (e.entity_kind IN ('delivery','message') AND EXISTS (
         SELECT FROM checklist.agents_received_rows received

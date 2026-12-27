@@ -3,16 +3,25 @@
 mod media_view;
 mod paths;
 mod query;
+mod validate;
 mod view;
+mod workspace_query;
 
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
 mod ticket_tests;
+#[cfg(test)]
+mod workspace_tests;
 
 pub use media_view::{MediaSameAs, MediaSort, MediaView};
 pub use query::{QueryError, ReadQuery, TicketFilter, cursor_valid, strong_etag};
+pub use validate::{
+    bounded_unique, decimal_u64, decode_envelope, digest_valid, optional_id, pagination_valid,
+    revision_valid, scope_includes, scope_projects_valid, unique_items,
+};
 pub use view::{PreparedTicketArgs, SourceFilter, View, like_pattern, view_query_input};
+pub use workspace_query::{OVERVIEW_SURFACES, overview_surface_valid, since_valid};
 
 use crate::browser_selector;
 
@@ -67,6 +76,9 @@ pub enum ReadKind {
     Roster,
     Agents,
     Received,
+    WorkspaceActivity,
+    WorkspaceOverview,
+    WorkspaceOverviewSummary,
     MediaTypes,
     MediaRounds,
     MediaRoundHeader,
@@ -158,7 +170,14 @@ impl ReadKind {
     pub fn cacheable(self, query: &ReadQuery) -> bool {
         !matches!(
             self,
-            Self::Events | Self::Request | Self::TicketSources | Self::Note | Self::NoteDeliveries
+            Self::Events
+                | Self::Request
+                | Self::TicketSources
+                | Self::Note
+                | Self::NoteDeliveries
+                | Self::WorkspaceActivity
+                | Self::WorkspaceOverview
+                | Self::WorkspaceOverviewSummary
         ) && !query.has("message_id")
             && !query.has("ids")
     }

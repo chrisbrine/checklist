@@ -1514,6 +1514,7 @@ dependencies = [
  "checklist-store-runtime",
  "checklist-store-triage",
  "checklist-transfer-edge",
+ "checklist-web-core",
  "futures-util",
  "jsonschema",
  "object_store",
@@ -2349,6 +2350,7 @@ dependencies = [
  "checklist-store-projects",
  "checklist-store-retention",
  "checklist-store-review-mutations",
+ "checklist-store-workspace-queries",
  "ring",
  "serde",
  "serde_json",
@@ -2397,6 +2399,9 @@ dependencies = [
  "checklist-store-ticket-browser",
  "checklist-store-ticket-records",
  "checklist-store-triage",
+ "checklist-store-workspace-overview",
+ "checklist-store-workspace-people",
+ "checklist-store-workspace-queries",
  "serde_json",
  "sqlx",
  "uuid",
@@ -2418,6 +2423,7 @@ dependencies = [
  "checklist-store-retention",
  "checklist-store-tickets",
  "checklist-store-triage",
+ "checklist-store-workspace-queries",
  "serde",
  "serde_json",
  "sqlx",
@@ -2707,6 +2713,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-store-workspace-overview"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-ticket-browser",
+ "checklist-store-workspace-queries",
+ "checklist-wire-overview",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
+name = "checklist-store-workspace-people"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-workspace-queries",
+ "checklist-wire-people",
+ "serde",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
+name = "checklist-store-workspace-queries"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
 name = "checklist-transfer-edge"
 version = "0.1.0"
 dependencies = [
@@ -2731,6 +2773,8 @@ name = "checklist-web-core"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-wire-overview",
+ "checklist-wire-people",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -2767,6 +2811,7 @@ version = "0.1.0"
 dependencies = [
  "checklist-council",
  "checklist-wire-communication",
+ "checklist-wire-reads",
  "serde",
  "serde_json",
  "uuid",
@@ -2774,6 +2819,32 @@ dependencies = [
 
 [[package]]
 name = "checklist-wire-communication"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "checklist-wire-overview"
+version = "0.1.0"
+dependencies = [
+ "checklist-wire-reads",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "checklist-wire-people"
+version = "0.1.0"
+dependencies = [
+ "checklist-wire-reads",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "checklist-wire-reads"
 version = "0.1.0"
 dependencies = [
  "serde",

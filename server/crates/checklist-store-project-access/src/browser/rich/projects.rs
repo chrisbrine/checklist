@@ -1,11 +1,5 @@
 use super::*;
 
-pub(super) const ICON_SQL: &str =
-    "SELECT jsonb_build_object('object_id',o.id,'version',o.object_version::text,'sha256',encode(o.sha256,'hex'))
-     FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
-     WHERE r.project_id=p.id AND r.ref_kind='project' AND r.ref_id=p.id AND r.representation='icon' AND r.active
-       AND o.project_id=p.id AND o.state='available' ORDER BY o.object_version DESC,o.id LIMIT 1";
-
 pub(super) async fn taxonomy_detail(
     db: &mut PgConnection,
     project: &str,
@@ -23,24 +17,17 @@ pub(super) async fn detail(db: &mut PgConnection, scope: &Scope<'_>) -> Result<V
     let project = scope.project()?;
     match scope.kind {
         ReadKind::Project => {
-            detail!(Project, project_detail(db, project, scope.query.has("more")).await?)
+            checklist_store_workspace_overview::project_detail(
+                db,
+                project,
+                scope.query,
+                dispatch::audience(scope),
+            )
+            .await
         }
         ReadKind::Policy => detail!(Policy, policy(db, project).await?),
         _ => Err(Error::InvalidInput),
     }
-}
-
-async fn project_detail(db: &mut PgConnection, p: &str, more: bool) -> Result<Value, Error> {
-    let sql = if more {
-        include_str!("projects_detail_more.sql")
-    } else {
-        include_str!("projects_detail.sql")
-    };
-    sqlx::query_scalar(sql)
-        .bind(p)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::NotFound)
 }
 
 async fn policy(db: &mut PgConnection, p: &str) -> Result<Value, Error> {

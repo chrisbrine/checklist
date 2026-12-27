@@ -1,0 +1,22 @@
+{
+  "data": {
+    "schema_version": 1,
+    "item": {
+      "id": "proj-alpha",
+      "selector": "p1_70726f6a2d616c706861",
+      "name": "Alpha",
+      "revision": "5",
+      "archived": false,
+      "brief": "Project brief",
+      "pinned_decisions": [
+        {"id": "pin-1", "text": "Keep shared reads on one path"}
+      ],
+      "icon": null,
+      "key_prefix": "AL",
+      "symbol": "folder",
+      "required_gates": ["review"],
+      "overrides": [],
+      "cleanup": ["Closed tickets purge after 15 days"]
+    }
+  }
+}

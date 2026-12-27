@@ -49,6 +49,9 @@ pub fn decode_command_receipt(body: &str, scope: &str) -> Result<String, JsError
 pub mod media_rules;
 pub mod mp4;
 
+mod workspace;
+pub use workspace::*;
+
 #[cfg(target_arch = "wasm32")]
 mod media_exports;
 

@@ -207,13 +207,15 @@ async fn overview(
     pattern: &str,
     locale: &str,
 ) -> Result<(i64, Value), Error> {
-    Ok(sqlx::query_as(include_str!("overview.sql"))
-        .bind(ids)
-        .bind(query)
-        .bind(pattern)
-        .bind(locale)
-        .fetch_one(db)
-        .await?)
+    checklist_store_workspace_queries::overview_requests_preview(
+        db,
+        ids,
+        query,
+        pattern,
+        locale,
+        checklist_store_workspace_queries::SelectionAudience::Owner,
+    )
+    .await
 }
 
 async fn triage_summaries_many(

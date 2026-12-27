@@ -2,6 +2,9 @@ use super::{pages::{Rows, Window}, *};
 use checklist_store_ticket_browser::{
     PageWindow, groups::GroupRequest, tickets::SectionRequest,
 };
+use checklist_store_workspace_overview::{OverviewScope, OverviewSlices};
+use checklist_store_workspace_people::{PeopleScope, PeopleWindow};
+use checklist_store_workspace_queries::SelectionAudience;
 
 pub(super) async fn read_external(
     scope: &Scope<'_>,
@@ -10,6 +13,9 @@ pub(super) async fn read_external(
     binding: &Value,
     validator: Option<&str>,
 ) -> Result<Option<BrowserResponse>, Error> {
+    if checklist_store_workspace_overview::is_overview_kind(scope.kind) {
+        return read_overview(scope, db).await.map(Some);
+    }
     let is_media = checklist_store_media_browser::is_media_kind(scope.kind);
     let is_record = checklist_store_ticket_records::is_record_kind(scope.kind);
     if !is_media && !is_record {
@@ -65,6 +71,9 @@ pub(super) fn require_project_caps(
     reader.require(project, capability)?;
     if kind == ReadKind::TicketRequests {
         reader.require(project, BrowserCapability::NeedsYouRead)?;
+    }
+    if kind == ReadKind::WorkspaceActivity {
+        reader.require(project, BrowserCapability::EventsRead)?;
     }
     Ok(())
 }
@@ -144,6 +153,93 @@ async fn select_history(
         .await?
     };
     Ok(rows.into())
+}
+
+pub(super) fn audience(scope: &Scope<'_>) -> SelectionAudience {
+    if scope.reader.is_owner() {
+        SelectionAudience::Owner
+    } else {
+        SelectionAudience::Browser
+    }
+}
+
+fn people_scope<'a>(scope: &'a Scope<'a>) -> PeopleScope<'a> {
+    PeopleScope {
+        kind: scope.kind,
+        audience: audience(scope),
+        project: scope.project.as_deref(),
+        session: scope.object.as_deref(),
+        ids: &scope.ids,
+        query: scope.query,
+    }
+}
+
+pub(super) async fn read_people(
+    scope: &Scope<'_>,
+    db: &mut PgConnection,
+    w: &Window,
+) -> Result<Vec<Value>, Error> {
+    let window = PeopleWindow {
+        offset: w.offset,
+        limit: w.limit,
+    };
+    checklist_store_workspace_people::page(db, &people_scope(scope), &window).await
+}
+
+pub(super) async fn prepare_received(
+    scope: &Scope<'_>,
+    db: &mut PgConnection,
+) -> Result<Option<BrowserResponse>, Error> {
+    if scope.kind != ReadKind::Received {
+        return Ok(None);
+    }
+    let people = people_scope(scope);
+    if let Some(message) = scope.query.get("message_id") {
+        let text = checklist_store_workspace_people::message(db, &people, message).await?;
+        return Ok(Some(BrowserResponse {
+            body: BrowserBody::Text(text),
+            etag: None,
+            not_modified: false,
+        }));
+    }
+    checklist_store_workspace_people::require_session(db, &people).await?;
+    Ok(None)
+}
+
+async fn read_overview(scope: &Scope<'_>, db: &mut PgConnection) -> Result<BrowserResponse, Error> {
+    let slice = |cap| {
+        scope
+            .reader
+            .grants()
+            .iter()
+            .filter(|g| {
+                g.capabilities.contains(&cap)
+                    && match scope.project.as_deref() {
+                        Some(id) => id == g.project_id,
+                        None => !g.project_archived,
+                    }
+            })
+            .map(|g| g.project_id.as_str())
+            .collect::<Vec<_>>()
+    };
+    let projects = slice(BrowserCapability::ProjectsRead);
+    let tickets = slice(BrowserCapability::TicketsRead);
+    let ticket_detail = slice(BrowserCapability::TicketDetailRead);
+    let requests = slice(BrowserCapability::NeedsYouRead);
+    let overview = OverviewScope {
+        kind: scope.kind,
+        audience: audience(scope),
+        project: scope.project.as_deref(),
+        query: scope.query,
+        slices: OverviewSlices {
+            projects: &projects,
+            tickets: &tickets,
+            ticket_detail: &ticket_detail,
+            requests: &requests,
+        },
+    };
+    let value = checklist_store_workspace_overview::read_workspace(db, &overview).await?;
+    scope.wrap_detail(value, None)
 }
 
 pub(super) fn needs_ticket_resolution(kind: ReadKind) -> bool {

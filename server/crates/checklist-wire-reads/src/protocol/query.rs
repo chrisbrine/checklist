@@ -1,6 +1,7 @@
 use super::{
     MAX_ROWS, MediaView, ReadKind, TARGET_BYTES, View, id_valid,
     media_view::{parse_match_fields, parse_media_filter},
+    workspace_query,
 };
 use crate::{browser_selector, json_input};
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,7 @@ impl ReadQuery {
             Received => self.received_invalid(),
             Tickets => self.has("ids") && self.has("cursor"),
             MediaRoundHeader => self.has("directions") && self.has("tickets"),
-            _ => false,
+            other => workspace_query::cross_check(other, self),
         };
         if invalid { Err(QueryError) } else { Ok(()) }
     }
@@ -136,15 +137,30 @@ fn limit_valid(kind: ReadKind, value: &str) -> bool {
 fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
     use ReadKind::*;
     match (kind, key) {
-        (Tickets | NeedsYou | Triages | Epics, "text") => {
-            value.len() <= 4000 && !value.contains('\0')
-        }
+        (
+            Tickets
+            | NeedsYou
+            | Triages
+            | Epics
+            | WorkspaceActivity
+            | WorkspaceOverviewSummary,
+            "text",
+        ) => value.len() <= 4000 && !value.contains('\0'),
         (Tickets, "filter") => filter(value).is_some(),
         (Tickets, "ids") => ids_valid(value),
         (Tickets, "facets") => value == "none",
         (Projects, "state") => value == "archived",
         (Project | Attachments, "more") => value == "1",
-        (NeedsYou | Roster | Agents | Received, "project_id") => browser_selector::valid(value),
+        (
+            NeedsYou
+            | Roster
+            | Agents
+            | Received
+            | WorkspaceActivity
+            | WorkspaceOverview
+            | WorkspaceOverviewSummary,
+            "project_id",
+        ) => browser_selector::valid(value),
         (Roster, "include_quiet") | (Agents, "include_ended") | (Epics, "archived") => {
             matches!(value, "true" | "false")
         }
@@ -181,7 +197,7 @@ fn request_selector(kind: ReadKind, key: &str, value: &str) -> bool {
         (NeedsYou, "owner_inbox_status") => {
             matches!(value, "all" | "open" | "snoozed" | "answered")
         }
-        _ => media_selector(kind, key, value),
+        _ => workspace_query::selector(kind, key, value) || media_selector(kind, key, value),
     }
 }
 

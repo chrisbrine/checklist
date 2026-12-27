@@ -20,6 +20,7 @@ checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-retention = { path = "../checklist-store-retention" }
 checklist-store-tickets = { path = "../checklist-store-tickets" }
 checklist-store-triage = { path = "../checklist-store-triage" }
+checklist-store-workspace-queries.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["json", "time", "uuid"] }
