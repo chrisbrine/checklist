@@ -45,6 +45,18 @@ impl SentryHttp {
         })
     }
 
+    pub(crate) fn with_client(
+        config: SentryConfig,
+        client: Client,
+        manifest: IntegrationProviderManifest,
+    ) -> Self {
+        Self {
+            client,
+            config,
+            manifest,
+        }
+    }
+
     pub(crate) fn try_new(
         config: SentryConfig,
         manifest: IntegrationProviderManifest,

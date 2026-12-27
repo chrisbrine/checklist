@@ -46,8 +46,13 @@ impl TestCa {
     }
 
     pub(crate) async fn server_tls(&self, dns_name: &str) -> RustlsConfig {
+        self.server_tls_sans(&[dns_name]).await
+    }
+
+    pub(crate) async fn server_tls_sans(&self, dns_names: &[&str]) -> RustlsConfig {
         let leaf_key = KeyPair::generate().expect("generate leaf key");
-        let params = CertificateParams::new(vec![dns_name.to_owned()]).expect("leaf params");
+        let names: Vec<String> = dns_names.iter().map(|s| (*s).to_owned()).collect();
+        let params = CertificateParams::new(names).expect("leaf params");
         let cert = params
             .signed_by(&leaf_key, &self.issuer)
             .expect("sign leaf cert");

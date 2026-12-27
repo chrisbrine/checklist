@@ -19,6 +19,7 @@ use checklist_integration_core::{
     NormalizedExternalState, ResolvedCredential, ScopePage, SourceError, SourceFuture,
     ValidatedAccount,
 };
+use reqwest::Client;
 
 use crate::api::SentryOrganization;
 use crate::config::SentryConfig;
@@ -59,15 +60,16 @@ impl SentryIssueSource {
         }
     }
 
-    /// Construct a `SentryIssueSource`, failing fast if the supplied CA PEM bundle is invalid.
-    pub fn try_with_config(config: SentryConfig) -> Result<Self, SourceError> {
+    /// Construct a `SentryIssueSource` backed by a caller-supplied `reqwest::Client`
+    /// (e.g. the edge's SSRF-guarded public CA client).
+    pub fn with_client(config: SentryConfig, client: Client) -> Self {
         let manifest = sentry_manifest();
-        let http = SentryHttp::try_new(config, manifest.clone())?;
-        Ok(Self {
+        let http = SentryHttp::with_client(config, client, manifest.clone());
+        Self {
             manifest,
             http,
             region_cache: RwLock::new(BTreeMap::new()),
-        })
+        }
     }
 
     pub(crate) fn cache_region(&self, org_slug: &str, region_host: &str) {

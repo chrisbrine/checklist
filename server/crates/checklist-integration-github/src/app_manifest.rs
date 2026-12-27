@@ -1,6 +1,7 @@
 //! GitHub App manifest builder, registration URLs and install URLs (§7.1 #4).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{Ordering, compiler_fence};
 
 use checklist_integration_core::{EdgeRequestContext, SourceError};
 use reqwest::Method;
@@ -96,8 +97,7 @@ pub fn encode_app_conversion_payload(
     };
     let encoded = serde_json::to_string(&cred);
     let mut raw_pem = cred.private_key_pem.into_bytes();
-    raw_pem.fill(0);
-    std::hint::black_box(&raw_pem);
+    zeroize_bytes(&mut raw_pem);
     let secret_json = encoded.map_err(|err| SourceError::ProviderUnreachable {
         status: None,
         message: format!("failed encoding GitHub App credential: {err}"),
@@ -108,6 +108,14 @@ pub fn encode_app_conversion_payload(
         account_display: slug.or(name),
         install_url,
     }))
+}
+
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, aligned, exclusively borrowed mutable reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
 }
 
 /// Build the GitHub App manifest with `issues: write`, `metadata: read`, and webhooks disabled.

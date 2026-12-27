@@ -6,7 +6,7 @@ use checklist_integration_core::{
     ExternalScope, IntegrationProviderManifest, IssueSource, LinkMappingConfig, MappedDraftFields,
     ResolvedCredential, ScopePage, SourceError, SourceFuture, ValidatedAccount,
 };
-use reqwest::Method;
+use reqwest::{Client, Method};
 
 use crate::actions::apply_github_action;
 use crate::app_manifest::convert_app_manifest_code;
@@ -43,16 +43,6 @@ impl Default for GitHubClientConfig {
     }
 }
 
-impl GitHubClientConfig {
-    /// Construct production config optionally trusting an explicit public CA PEM bundle.
-    pub fn with_public_ca(public_ca_pem: Option<&[u8]>) -> Self {
-        Self {
-            public_ca_pem: public_ca_pem.map(<[u8]>::to_vec),
-            ..Self::default()
-        }
-    }
-}
-
 /// GitHub REST API v2022-11-28 provider implementing `IssueSource`.
 pub struct GitHubIssueSource {
     http: GitHubHttpClient,
@@ -77,6 +67,16 @@ impl GitHubIssueSource {
             http,
             token_cache: TokenCache::default(),
         })
+    }
+
+    /// Construct a `GitHubIssueSource` backed by a caller-supplied `reqwest::Client`
+    /// (e.g. the edge's SSRF-guarded public CA client).
+    pub fn with_client(config: GitHubClientConfig, client: Client) -> Self {
+        let http = GitHubHttpClient::with_client(config, client, github_manifest());
+        Self {
+            http,
+            token_cache: TokenCache::default(),
+        }
     }
 
     async fn validate_credential_impl(

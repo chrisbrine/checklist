@@ -7,13 +7,15 @@ use std::{collections::BTreeMap, path::Path, process::ExitCode, sync::Arc, time:
 use axum_server::Handle;
 use checklist_integration_core::{CredentialKind, IntegrationProviderRegistry, IssueSource};
 use checklist_integration_edge as edge;
-use checklist_integration_gitea::{GiteaClientConfig, GiteaIssueSource};
+use checklist_integration_gitea::GiteaIssueSource;
 use checklist_integration_github::{
-    GITHUB_DEFAULT_API_BASE_URL, GITHUB_PROVIDER_ID, GitHubClientConfig, GitHubIssueSource,
+    GITHUB_DEFAULT_API_BASE_URL, GITHUB_PROVIDER_ID, GitHubIssueSource,
 };
-use checklist_integration_sentry::{SentryConfig, SentryIssueSource};
+use checklist_integration_sentry::SentryIssueSource;
 use clap::Parser;
 
+#[cfg(test)]
+mod main_test_support;
 #[cfg(test)]
 mod main_tests;
 
@@ -112,11 +114,7 @@ fn build_edge_service(cfg: &edge::EdgeConfig) -> Result<Arc<edge::EdgeService>, 
     })
     .map(Arc::new)
     .map_err(str_err)?;
-    let registry = build_registry(
-        public_ca.as_deref(),
-        fleet_ca.as_deref(),
-        cfg.pinned_gitea.as_ref(),
-    )?;
+    let registry = build_registry(&egress, &public_ca, &fleet_ca, &cfg.pinned_gitea)?;
     let rate_limiter = Arc::new(edge::RateLimitScheduler::from_registry(&registry));
     let url = format!("{GITHUB_DEFAULT_API_BASE_URL}/app-manifests/{{code}}/conversions");
     let gh = edge::JsonAppFlowExchanger::new(
@@ -141,24 +139,31 @@ fn build_edge_service(cfg: &edge::EdgeConfig) -> Result<Arc<edge::EdgeService>, 
 }
 
 fn build_registry(
-    pub_ca: Option<&[u8]>,
-    fleet_ca: Option<&[u8]>,
-    pinned: Option<&edge::PinnedGiteaTarget>,
+    egress: &edge::EgressHttpClient,
+    pub_ca: &Option<Vec<u8>>,
+    fleet_ca: &Option<Vec<u8>>,
+    pinned: &Option<edge::PinnedGiteaTarget>,
 ) -> Result<Arc<IntegrationProviderRegistry>, String> {
-    let pin = pinned.map(|p| (p.host.clone(), SocketAddr::new(p.ip, p.port)));
-    let g_cfg = GiteaClientConfig::with_tls_and_pin(fleet_ca.or(pub_ca), pin);
-    let gt = GiteaIssueSource::with_config(g_cfg).map_err(str_err)?;
-    let gh = GitHubIssueSource::with_config(GitHubClientConfig::with_public_ca(pub_ca))
-        .map_err(str_err)?;
-    let sn = SentryIssueSource::try_with_config(SentryConfig::with_public_ca(pub_ca))
-        .map_err(str_err)?;
-    let srcs: [Arc<dyn IssueSource>; 3] = [Arc::new(gt), Arc::new(gh), Arc::new(sn)];
-    srcs.into_iter()
-        .try_fold(IntegrationProviderRegistry::builder(), |b, s| {
-            b.register_source(s)
-        })
-        .map(|b| Arc::new(b.build()))
-        .map_err(str_err)
+    let pub_client = egress.public_adapter_client();
+    let gt_client = match pinned {
+        Some(p) => {
+            let ca = fleet_ca.as_deref().or(pub_ca.as_deref());
+            edge::EgressHttpClient::build_pinned_gitea_client(p, ca).map_err(str_err)?
+        }
+        None => pub_client.clone(),
+    };
+    let gt = GiteaIssueSource::with_client(Default::default(), gt_client);
+    let gh = GitHubIssueSource::with_client(Default::default(), pub_client.clone());
+    let sn = SentryIssueSource::with_client(Default::default(), pub_client);
+    let mut b = IntegrationProviderRegistry::builder();
+    for s in [
+        Arc::new(gt) as Arc<dyn IssueSource>,
+        Arc::new(gh),
+        Arc::new(sn),
+    ] {
+        b = b.register_source(s).map_err(str_err)?;
+    }
+    Ok(Arc::new(b.build()))
 }
 
 fn spawn_shutdown_watcher(service: Arc<edge::EdgeService>, handle: Handle<SocketAddr>) {

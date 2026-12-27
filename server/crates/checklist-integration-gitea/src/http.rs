@@ -244,9 +244,6 @@ fn build_http_client(config: &GiteaClientConfig) -> Result<Client, SourceError> 
         }
         builder = builder.tls_certs_only(certs);
     }
-    if let Some((host, addr)) = &config.pinned_resolve {
-        builder = builder.resolve(host, *addr);
-    }
     builder
         .build()
         .map_err(|err| SourceError::ProviderUnreachable {
