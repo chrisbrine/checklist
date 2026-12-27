@@ -121,6 +121,7 @@ export function renderWorkPanel(ctx = {}) {
     ? null
     : note("Everything else is changed in the Checklist desktop app.", "micro quiet work-browser-hint");
   return el("div", {className: "work-panel", data: {ticket: plainText(data.taskId ?? "")}},
+    ...[ctx.attempts, ctx.review, ctx.health, ctx.sources].filter(page => page?.error).map(page => note(page.error, "warning")),
     renderAttemptsSection({
       detail: data.detail, health: data.health, attempts: data.attempts, host: data.host,
       now: ctx.now ?? Date.now(), expanded: data.expanded, onToggle: ctx.onToggle, onAsk: ctx.onAsk,
@@ -129,8 +130,9 @@ export function renderWorkPanel(ctx = {}) {
     renderSubmissionsSection({
       projectId: data.projectId, taskId: data.taskId, submissions: data.submissions, submission: data.submission,
       selectedSubmissionId: ctx.selectedSubmissionId ?? null, sources: data.sources, host: data.host,
-      handles: ctx.handles ?? null, expanded: data.expanded, onToggle: ctx.onToggle,
-      onSelectSubmission: ctx.onSelectSubmission, onInspectFile: ctx.onInspectSubmissionFile ?? ctx.onInspectFile,
+      handles: ctx.fileHandles ?? ctx.handles ?? null, expanded: data.expanded, onToggle: ctx.onToggle,
+      state: ctx.submissions, onRetry: ctx.onRetryWork, onMore: ctx.onMoreWork,
+      fileAction: ctx.submissionFileAction, onSelectSubmission: ctx.onSelectSubmission, onInspectFile: ctx.onInspectSubmissionFile ?? ctx.onInspectFile,
       onAsk: ctx.onAsk, onMoreSources: ctx.onMoreSources,
     }),
     renderReviewsSection({

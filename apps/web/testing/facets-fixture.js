@@ -53,6 +53,12 @@ export function makeTicketPage(units, {hasMore = false, cursor = null, matched =
   };
 }
 
+export function ticketSection(path, row) {
+  const section = path.split("?")[0].split("/").at(-1);
+  if (!["relations", "requests"].includes(section) || !path.includes(`/tickets/${row.id}/`)) return null;
+  return okJson({schema_version: 1, project_id: row.project_id, parent_id: row.id, rows: [], has_more: false, next_cursor: null});
+}
+
 export async function waitFor(check, attempts = 80) {
   for (let i = 0; i < attempts; i += 1) {
     if (check()) return;

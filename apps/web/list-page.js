@@ -4,7 +4,8 @@ import {integrationsView} from "./integrations-view.js";
 import {setPager, setStatus, ui} from "./layout.js";
 import {nextCursor} from "./loader.js";
 import {NeedsYouPage} from "./needs-you.js";
-import {epicRows, mediaPage} from "./project-view.js";
+import {epicCatalog, epicSpec} from "./group-catalog.js";
+import {mediaPage} from "./project-view.js";
 import {isUnfilteredTickets, paths, placeOf, scopedKey} from "./routes.js";
 import {ticketSections} from "./tickets-view.js";
 
@@ -25,7 +26,7 @@ export function spec(app, ticketOptions = null) {
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You"};
   if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
-  if (state.tab === "epics") return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
+  if (state.tab === "epics") return epicSpec(app, `${name} · Epics`);
   if (state.tab === "media" && !app.rounds.isOld) return {kind: "rounds", title: `${name} · Media review`};
   if (state.tab === "media") return {kind: "media", title: `${name} · Media review`, build: c => paths.mediaReviews(state.project, c), decoder: "decodeNeedsYou", scope: local};
   if (state.tab === "info") return {kind: "info", title: `${name} · Info`};
@@ -38,7 +39,7 @@ export const views = {
     nodes: ticketSections(data, {...app.listContext(), viewport}),
     next: nextCursor("tickets", data),
   }),
-  epics: (data, app) => ({nodes: epicRows(data, app.listContext()), next: nextCursor("epics", data)}),
+  epics: epicCatalog,
   media: mediaPage,
   rounds: (_data, app) => app.reviewPage.view(),
   agents: (data, app) => ({nodes: rosterView(data, app.listContext()), next: nextCursor("agents", data)}),

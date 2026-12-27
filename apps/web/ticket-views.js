@@ -5,6 +5,7 @@ import {Popover, menuHead, menuRow} from "./popover.js";
 import {interrupted} from "./loader.js";
 import {applyPendingPlace, reportDesktopView, restoreTicketsPlace, saveTicketsPlace} from "./past-triages.js";
 import {defaultFilters} from "./routes.js";
+import {selectTicketWindow} from "./ticket-window.js";
 import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
 import {captureFocusedRow, reattachFocusedRow, rememberVisibleAnchor} from "./ticket-stability.js";
@@ -164,7 +165,9 @@ function renderSavedSection(ctx, state, refresh) {
   }
   if (activeViewId) {
     nodes.push(menuRow({key: "view:update", title: "Update"}, async () => { await onUpdate(activeViewId); refresh(); }));
-    if (state.confirmRemove) {
+    if (ctx.nativeConfirmation) {
+      nodes.push(menuRow({key: "view:remove", title: "Remove…", isDanger: true}, async () => { await onRemove(activeViewId); refresh(); }));
+    } else if (state.confirmRemove) {
       nodes.push(el("div", {className: "view-confirm-row"},
         note("Remove this saved view?", "hint"),
         button("Remove", async () => { await onRemove(activeViewId); state.confirmRemove = false; refresh(); }, {className: "danger", data: {key: "view:confirm-remove"}}),
@@ -219,7 +222,7 @@ export class ViewPopoverController {
   #build() {
     const ctx = this.#latest, refresh = () => this.#pop?.refresh();
     const views = ctx.getViews ? ctx.getViews() : ctx.views;
-    const activeId = views.some(v => v.id === this.activeViewId) ? this.activeViewId : null;
+    const activeId = views.some(v => v.id === this.activeViewId) ? this.activeViewId : views.find(v => v.active)?.id ?? null;
     const shortcutsBtn = el("button", {
       className: "setting", attrs: {type: "button", role: "switch", "aria-checked": ctx.singleKeyShortcuts ? "true" : "false"},
       data: {key: "view:shortcuts"}, on: {click: () => { ctx.onToggleShortcuts(); refresh(); }},
@@ -267,10 +270,13 @@ export function buildViewPopoverArgs(pane, projectId, announce) {
   const {state} = pane.app, rowFields = pane.currentRowFields();
   return {
     announce, filters: state.filters, rowFields, singleKeyShortcuts: pane.singleKeyShortcuts,
-    getViews: () => pane.viewsStore.list(projectId), canUseDefaults: Boolean(projectId),
+    nativeConfirmation: pane.viewsStore.usesHost, getViews: () => pane.viewsStore.list(projectId), canUseDefaults: Boolean(projectId),
     onApply: async view => {
       pane.viewPop.activeViewId = view.id;
-      if (pane.viewsStore.usesHost) { await pane.viewsStore.applyHost(projectId, view.id); pane.viewPop.close(); return; }
+      if (pane.viewsStore.usesHost) {
+        pane.viewPop.close();
+        return selectTicketWindow(pane, await pane.viewsStore.applyHost(projectId, view.id));
+      }
       if (view.rowFields) { pane.rowFieldsOverride = view.rowFields; saveListPrefs({rowFields: view.rowFields, singleKeyShortcuts: pane.singleKeyShortcuts}); }
       pane.applyTicketFilter({...defaultFilters(), ...view.filters}, {keepActiveView: true}); pane.viewPop.close();
     },
@@ -283,7 +289,7 @@ export function buildViewPopoverArgs(pane, projectId, announce) {
     onToggleShortcuts: () => { pane.singleKeyShortcuts = !pane.singleKeyShortcuts; saveListPrefs({rowFields: pane.rowFieldsOverride, singleKeyShortcuts: pane.singleKeyShortcuts}); },
     onUseDefaults: async () => {
       pane.viewPop.activeViewId = null;
-      if (pane.viewsStore.usesHost) return pane.viewsStore.applyDefaultsHost(projectId);
+      if (pane.viewsStore.usesHost) return selectTicketWindow(pane, await pane.viewsStore.applyDefaultsHost(projectId));
       const dv = await loadProjectDefaultView(pane.app.reader, projectId, new AbortController().signal);
       if (dv) pane.applyTicketFilter({...state.filters, group: dv.group_by, order: dv.order_by});
     },

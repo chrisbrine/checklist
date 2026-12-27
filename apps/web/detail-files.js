@@ -95,7 +95,7 @@ function fileRowActions({row, item, card, handle, ctx}) {
   const available = !fileAvailabilityNote(row);
   if (available && ctx.onInspectText && textExtensions.test(row.display_name ?? "") && item?.path) {
     actions.push(button("Inspect text", event => ctx.onInspectText(item, event.currentTarget),
-      {className: "link small", data: {key: `file-text:${row.id}`}}));
+      {className: "link small", data: {key: `text:${row.id}`}}));
   }
   if (ctx.host?.available) actions.push(...desktopFileActions({row, available, handle, ctx}));
   else if (available && !card && !item?.kind && item?.download) actions.push(downloadLink(item));
@@ -173,6 +173,7 @@ function renderEarlierSection(ctx) {
 
 function linkedFilesList(attState, ctx) {
   const rows = attState.rows ?? [];
+  if (!rows.length && attState.error) return null;
   if (!rows.length) return note(attState.status === "loading" ? "Loading files…" : "No files linked.", "hint");
   const items = rows.map(row => (ctx.media?.selector ? attachmentItem(row, ctx.media.selector) : null));
   const cards = ctx.media ? mediaCards(items.filter(Boolean), ctx.media) : [];

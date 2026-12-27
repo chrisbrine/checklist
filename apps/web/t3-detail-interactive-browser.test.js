@@ -157,10 +157,10 @@ async function runPaneChecks() {
     const errBody = document.getElementById("detail-body").innerText;
     const workErrorRetry = !errBody.includes("No submission results recorded yet.") && Boolean(document.querySelector('[data-key="work:retry"]'));
 
-    await pane.toggleSection("review");
+    // Work now reads the review with the other panels on entry.
     const revText = document.getElementById("detail-body").innerText;
     const reviewClean = revText.includes("Auditor") && !/\\bsub-1\\b|aaaaaaaaaaaa|Revision/i.test(revText);
-    document.querySelector("#detail-body details.detail-verification summary").click();
+    document.querySelector('#detail-body [data-key^="work:gate-verify:"]').click();
     const reviewRevealed = /sub-1/.test(document.getElementById("detail-body").innerText);
 
     pane.selectSegment("ticket"); document.querySelector('[data-key="req:req-0"]').click();

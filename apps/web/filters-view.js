@@ -9,7 +9,8 @@ import {FilterPopoverController, WorkerCatalog, activeFilterCount, renderActiveC
 import {aliases, categoryLabels, categoryOrder} from "./ticket-groups.js";
 import {TicketHost} from "./ticket-intents.js";
 import {TicketSelection, paneApplyFilter, paneFlushHeld, paneOpenNewTicket, paneToggleSelectMode, renderSelectionBar} from "./ticket-select.js";
-import {SavedViewsStore, ViewPopoverController, buildViewPopoverArgs, loadListPrefs, restoreTicketsPlace, saveTicketsPlace} from "./ticket-views.js";
+import {openNewTriage} from "./triage-detail.js";
+import {reportDesktopView, SavedViewsStore, ViewPopoverController, buildViewPopoverArgs, loadListPrefs, restoreTicketsPlace, saveTicketsPlace} from "./ticket-views.js";
 
 export const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
 const closedCategories = new Set(["done", "canceled"]);
@@ -47,7 +48,7 @@ const statusOptions = [["all", "All statuses"], ...Object.entries(categoryLabels
 const scopedOptions = (items, projectName) => items.map(item => [scopedKey(item.project_id, item.id), projectName ? `${item.name} · ${projectName(item.project_id)}` : item.name]);
 
 /** Live debounced search box (300 ms) with clear ✕ button (rows 27, 45). */
-export function renderSearchBox(filters, {onSearch, onClear, debounceState}) {
+export function renderSearchBox(filters, {onSearch, onClear, onInput, debounceState}) {
   const input = el("input", {
     className: "ticket-search-input",
     attrs: {type: "search", name: "text", placeholder: "Search tickets…", "aria-label": "Search tickets", value: filters.text ?? "", autocomplete: "off", spellcheck: "false"},
@@ -55,6 +56,7 @@ export function renderSearchBox(filters, {onSearch, onClear, debounceState}) {
     on: {
       input: event => {
         const val = clampText(event.currentTarget.value);
+        onInput?.(val);
         clearTimeout(debounceState.timer);
         debounceState.timer = setTimeout(() => onSearch(val), 300);
       },
@@ -126,6 +128,17 @@ export function renderStatePills(counts, filters, onFilter) {
     allPill, ...cats.map(cat => statePill(cat, byCat.get(cat) ?? 0, active, filters, onFilter)));
 }
 
+function createTicketButtons(options, filters) {
+  const canCreate = options.projectId && !options.project?.archived && filters.surface !== "trash";
+  const triageBtn = canCreate && options.host?.can("group_form") ? button("New Triage…", () => {
+    void openNewTriage(options.host, options.projectId).catch(() => options.announce?.("Could not open New Triage."));
+  }, {className: "quiet-button", data: {key: "toolbar:new-triage"}}) : null;
+  const newBtn = canCreate && options.host?.can("new_ticket") ? button("New ticket…", () => options.onNewTicket?.(), {
+    className: "primary", data: {key: "toolbar:new-ticket"},
+  }) : null;
+  return [triageBtn, newBtn];
+}
+
 function sharedTicketToolbar(filters, facets, onFilter, projectName, options) {
   const count = activeFilterCount(filters);
   const filterBtn = button(count ? `Filter · ${count}` : "Filter", () => options.onPrimeWorkers?.(), {
@@ -140,15 +153,13 @@ function sharedTicketToolbar(filters, facets, onFilter, projectName, options) {
   const selectBtn = options.canSelect ? button("Select", () => options.onToggleSelect?.(), {
     className: "quiet-button", attrs: {"aria-pressed": options.selection?.active ? "true" : "false"}, data: {key: "toolbar:select"},
   }) : null;
-  const newBtn = options.host?.can("new_ticket") && options.projectId ? button("New ticket…", () => options.onNewTicket?.(), {
-    className: "primary", data: {key: "toolbar:new-ticket"},
-  }) : null;
+  const create = createTicketButtons(options, filters);
   const debounceState = options.debounceState ?? {timer: null};
   const liveFilters = () => options.getFilters?.() ?? filters;
   const topRow = el("div", {className: "ticket-bar-top"},
-    renderSearchBox(filters, {onSearch: text => onFilter({...liveFilters(), text}), onClear: () => onFilter({...liveFilters(), text: ""}), debounceState}),
-    el("div", {className: "ticket-bar-actions"}, filterBtn, viewBtn, selectBtn, newBtn));
-  const secondRow = options.selection?.active
+    renderSearchBox(filters, {onInput: options.onInput, onSearch: text => onFilter({...liveFilters(), text}), onClear: () => onFilter({...liveFilters(), text: ""}), debounceState}),
+    el("div", {className: "ticket-bar-actions"}, filterBtn, viewBtn, selectBtn, ...create));
+  const secondRow = options.canSelect && options.selection?.active
     ? renderSelectionBar(options.selection, options.ordered ?? [], {projectId: options.projectId, host: options.host, onChange: options.onSelectionChange})
     : el("div", {className: "ticket-bar-second"}, renderStatePills(options.counts, filters, onFilter), renderSurfaceSegments(filters, onFilter, debounceState));
   const clearAll = options.onClearAll ?? (() => onFilter({...defaultFilters(), epic_id: "", triage_id: "", group: filters.group, order: filters.order}));
@@ -185,7 +196,8 @@ export function buildSharedToolbar(pane, data, ordered, announce) {
     state.surface === "all" ? id => pane.app.projectName(id) : null, {
       shared: true, projectId, project, host: pane.host, announce, counts: data.tickets_page.counts,
       filterPop: pane.filterPop, viewPop: pane.viewPop, viewArgs: buildViewPopoverArgs(pane, projectId, announce),
-      selection: pane.selection, canSelect: pane.host.can("bulk_form"), ordered, workers,
+      selection: pane.selection, canSelect: pane.host.can("bulk_form") && !project?.archived && state.filters.surface !== "trash", ordered, workers,
+      onInput: text => reportDesktopView(pane, {...state.filters, text}),
       budgetError: pane.budgetError, debounceState: pane.filterPop.debounce, getFilters: () => pane.app.state.filters,
       onPrimeWorkers: () => { if (projectId) void pane.workers.load(pane.app, projectId, null, () => pane.filterPop.refresh(pane.workers.stateFor(projectId))); },
       onPrimeViews: () => { if (pane.viewsStore.usesHost) void pane.viewsStore.syncHost(projectId).then(() => pane.viewPop.refresh()); },

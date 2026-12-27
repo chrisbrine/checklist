@@ -72,7 +72,7 @@ function nonHumanGateActions(gate, ctx, askReview) {
   const actions = [button("Inspect…", askReview("inspect"), {className: "work-btn work-quiet-btn", data: {key: `work:inspect-gate:${gate.id}`}})];
   const state = plainText(gate.state).toLowerCase();
   const isCurrent = gate.is_current !== false;
-  const retryable = state === "blocked" || state === "evidence_requested" || plainText(gate.verdict).toLowerCase() === "reject";
+  const retryable = state === "blocked" || state === "evidence_requested";
   if (isCurrent && state === "queued") actions.push(button("Prepare…", askReview("prepare"), {className: "work-btn", data: {key: `work:prepare:${gate.id}`}}));
   if (isCurrent && retryable) actions.push(button("Retry…", askReview("retry"), {className: "work-btn", data: {key: `work:retry:${gate.id}`}}));
   if (ctx.ownerReviewClaim) actions.push(button("Release…", askReview("release"), {className: "work-btn", data: {key: `work:release-review:${gate.id}`}}));

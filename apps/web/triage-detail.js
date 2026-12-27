@@ -1,6 +1,7 @@
 /* Shared Triage details pane: orchestration status, purpose, Tickets/Notes/Batches/History segments and native group intents (CL-864 T6: rows 104-110). */
 import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
 import {detailSegments, renderDetailSegments} from "./detail-segments.js";
+import {aliases} from "./ticket-groups.js";
 import {renderGroupMenu, renderGroupTicketRow} from "./epic-detail.js";
 import {cleanText, formatDate, parseCount} from "./epics-view.js";
 import {ticketStateMark} from "./glyphs.js";
@@ -69,12 +70,18 @@ function renderStatusCounts(triage) {
   if (!counts.length) return null;
   return el("div", {className: "triage-counts", attrs: {"aria-label": "Member states"}},
     ...counts.map(entry => el("span", {className: "triage-count-chip"},
-      ticketStateMark(entry.category, `${cleanText(entry.name)} ${parseCount(entry.count) ?? 0}`))));
+      ticketStateMark(aliases[entry.category] ?? entry.category, `${cleanText(entry.name)} ${parseCount(entry.count) ?? 0}`))));
+}
+
+function orchestrationState(triage) {
+  const orch = triage?.orchestration;
+  if (orch?.connection === "recovery_required") return orch.connection;
+  return orch?.state || (triage?.orchestrator?.current ? "active" : "plan");
 }
 
 function renderOrchestrationLine(triage, ctx) {
   const orch = triage?.orchestration;
-  const stateKey = orch?.state || (triage?.orchestrator?.current ? "active" : "plan");
+  const stateKey = orchestrationState(triage);
   const stateWord = orchLabels[stateKey] ?? cleanText(stateKey);
   const who = cleanText(triage?.orchestrator?.label) || (stateKey === "plan" ? null : "an agent");
   const progress = cleanText(orch?.progress || "");
@@ -113,7 +120,7 @@ export function renderTriageTicketsPanel(data = {}, ctx = {}) {
 
 /** Render the Triage Notes panel (row 106: reading-only in browser, native strip focus on desktop). */
 export function renderTriageNotesPanel(data = {}, ctx = {}) {
-  const canWriteNote = Boolean(ctx.host?.can?.("note") && ctx.host?.hasStrip);
+  const canWriteNote = Boolean(ctx.triage?.project_id && ctx.triage.id && ctx.host?.can?.("note") && ctx.host?.hasStrip);
   const topHint = canWriteNote
     ? el("div", {className: "triage-note-bar"},
       button("Write a note…", () => void ctx.host.ask("note", {project_id: ctx.triage.project_id, triage_id: ctx.triage.id}).catch(() => {}), {
@@ -227,7 +234,7 @@ export function renderTriageDetail(triage, ctx = {}) {
   const panelBody = el("div", {
     className: "triage-segment-body",
     attrs: {role: "tabpanel", id: `triage-panel-${active}`, "aria-labelledby": `triage-panel-tab-${active}`},
-  }, renderer(ctx.panels?.[active] ?? {}, {...ctx, triage}));
+  }, active === "notes" && ctx.notesPanel ? ctx.notesPanel() : renderer(ctx.panels?.[active] ?? {}, {...ctx, triage}));
   const details = disclosure({
     label: "Details", key: "triage:details", expanded: Boolean(ctx.detailsOpen),
     onToggle: (_k, next) => ctx.onToggleDetails?.(next),

@@ -10,6 +10,27 @@ cross-platform direction keeps the installed client responsible for trust,
 drafts and decisions. Retain native playback until cold entry and independent
 inspection pass the [card gates](shared-mac-web.md#measurement-contract).
 
+## Shared Tickets, Epics and Triages
+
+Tickets and Epics each have a **Shared | Native** switch. Native remains
+the default. The [shared pages](shared-tickets-design.md) keep their window’s
+project, search, filters, expanded Triages and open records when switching.
+A ticket opened from an Epic stays on the Epics tab. Back returns to the
+parent record. Close returns to the list. The place note keeps the scroll
+anchor, pane width and selected section. Search text stays out of the place
+note and the URL.
+
+Open a Triage beside its list to see Tickets, Notes, Batches or History.
+The ticket pane offers Ticket, Notes, Files and Work. Trash is read-only.
+On a project, **New Triage** opens the native form. **Select** offers bulk
+changes, Undo and Recover. The app checks the displayed IDs and revisions
+and opens the form. Preview and Apply each require a deliberate press on
+a native control. The journal and unsent notes stay with the app.
+
+A browser has the same reading surfaces and retains its existing four
+owner actions. It cannot open native forms, sign desktop changes or select
+local files through the ticket bridge.
+
 ## Shared Media review
 
 The **Shared | Native** switch at the top right of Media review remembers

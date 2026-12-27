@@ -1,5 +1,6 @@
 /* Shared Epic details pane: head, brief, whole-catalog progress, Open/Closed tickets and native group intents (CL-864 T6: rows 111-116). */
 import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
+import {displayCategory} from "./ticket-groups.js";
 import {cleanText, formatDate, renderEpicProgress} from "./epics-view.js";
 import {glyph, ticketStateMark} from "./glyphs.js";
 import {Popover, menuRow} from "./popover.js";
@@ -117,10 +118,7 @@ function renderSurfaceSwitch(activeSurface, onSurface) {
 }
 
 function stateKeyFor(ticket) {
-  const cat = String(ticket.status_category || "queued").toLowerCase();
-  if (cat === "completed") return "done";
-  if (cat === "cancelled") return "canceled";
-  if (cat === "queued" && ticket.readiness === "draft") return "draft";
+  const cat = displayCategory(ticket);
   if (cat === "queued" && ticket.readiness === "ready") return "ready";
   return cat;
 }

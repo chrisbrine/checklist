@@ -9,6 +9,7 @@ import {activeScrollBox} from "./row-heights.js";
 import {selectedTagIds} from "./ticket-filter.js";
 import {findTicketIndex, triageStateCounts} from "./ticket-groups.js";
 import {canRestorePlaceNow, scrollBoxTo, snapTicketAnchor} from "./ticket-stability.js";
+import {openedRecords} from "./ticket-window.js";
 import {writeTicketsPlace} from "./ticket-intents.js";
 import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
@@ -208,7 +209,6 @@ export async function reloadOpenTriagesFor(pane, signal, fetchRows) {
 }
 
 const rawId = val => scopedParts(val)?.[1] || (val && val !== "all" ? val : "");
-const openRecordKinds = new Set(["ticket", "triage", "batch", "epic", "project"]);
 const placeTriageKey = (entry, fallback) => {
   const pid = typeof entry === "string" ? fallback : entry?.project;
   const id = typeof entry === "string" ? entry : entry?.id;
@@ -231,7 +231,7 @@ export function restoreTicketsPlace(pane) {
   if (place.paneWidth) pane.rail.setDetailWidth(place.paneWidth);
   const curProject = pane.app.state.project;
   if (place.project && curProject && place.project !== curProject) return;
-  restoreOpenTriages(pane.app.state.expanded, place.openTriages, curProject || place.project);
+  if (!pane.windowTriages) restoreOpenTriages(pane.app.state.expanded, place.openTriages, curProject || place.project);
   const pending = pendingPlace(place);
   if (pending) pane.pendingPlaceRestore = pending;
   if (curProject || !place.project) pane.placeRestored = true;
@@ -262,13 +262,23 @@ export function saveTicketsPlace(pane) {
     project: project || "", tab: tab === "epics" ? "epics" : "tickets", openTriages,
     paneWidth: pane.rail.detailWidth, scrollTop: Math.max(0, Math.round(box?.scrollTop ?? pane.viewport().scrollTop ?? 0)),
     anchors: anchor ? [{item: `ticket:${anchor.key}`, top: Math.round(anchor.top)}] : [],
-    ...(open?.id && open?.project && open?.kind ? {open: {kind: open.kind, project: open.project, id: open.id}} : {}),
+    segment: activeSegment(pane.app.detail), open,
   });
   void pane.host.ask("place", {place}).catch(() => {});
 }
 
+function activeSegment(detail) {
+  const kind = detail?.view?.kind;
+  if (kind === "ticket" || kind === "triage") return detail.segmentState?.activeFor(kind);
+}
+
+function desktopSurface(filters) {
+  const closed = ["done", "canceled", "archived"].includes(filters.status) ? filters.status : "closed";
+  return filters.surface === "trash" ? "trash" : filters.archived ? closed : "current";
+}
+
 function desktopQuery(projectId, filters = {}) {
-  const surface = filters.surface === "trash" ? "trash" : filters.archived ? "closed" : "current";
+  const surface = desktopSurface(filters);
   const query = {surface, status: rawId(filters.status) || "all", grouping: filters.group || "status", order: filters.order || "manual", tag_mode: filters.tag_mode || "any"};
   const tags = selectedTagIds(filters).map(rawId).filter(Boolean).slice(0, 64);
   if (tags.length) query.tag_ids = tags;
@@ -284,7 +294,7 @@ function desktopQuery(projectId, filters = {}) {
 export function reportDesktopView(pane, filters = pane.app.state.filters) {
   if (!pane.host?.can("view")) return;
   const projectId = pane.app.state.surface === "project" ? pane.app.state.project : null;
-  const v = pane.app.detail?.view;
-  const open = v?.project && v?.id && openRecordKinds.has(v.kind) ? [{kind: v.kind, project: v.project, id: v.id}] : null;
-  void pane.host.ask("view", {...(projectId ? {project_id: projectId} : {}), query: desktopQuery(projectId, filters), ...(open ? {open} : {})}).catch(() => {});
+  if (pane.app.state.tab === "epics") filters = pane.epicFilters;
+  const open = openedRecords(pane.app.detail);
+  void pane.host.ask("view", {...(projectId ? {project_id: projectId} : {}), query: desktopQuery(projectId, filters), open}).catch(() => {});
 }

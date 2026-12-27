@@ -54,19 +54,20 @@ function handleTicketEscape(pane, event) {
 
 /** Keyboard handler for Escape, Back (`Meta+[` / `Alt+ArrowLeft`) and 1-4 segment switching (rows 24, 117). */
 export function handleTicketKeydown(pane, event) {
-  if (pane.view?.kind !== "ticket" || event?.defaultPrevented) return;
+  if (!["ticket", "epic", "triage", "batch"].includes(pane.view?.kind) || event?.defaultPrevented) return;
   if (event.key === "Escape") return void handleTicketEscape(pane, event);
   if ((event.metaKey && event.key === "[") || (event.altKey && event.key === "ArrowLeft")) {
     consumeKey(event);
     return void pane.back();
   }
-  const seg = pane.segmentState.segmentFromKey("ticket", event, {singleKeyShortcuts: singleKeysEnabled(pane)});
+  if (!["triage", "ticket"].includes(pane.view.kind)) return;
+  const seg = pane.segmentState.segmentFromKey(pane.view.kind, event, {singleKeyShortcuts: singleKeysEnabled(pane)});
   if (seg) { consumeKey(event); pane.selectSegment(seg); }
 }
 
 /** Pressing an empty part of the list closes details while keeping typed drafts safe (row 117). */
 export function handleTicketOutsideClick(pane, event) {
-  if (pane.view?.kind !== "ticket") return;
+  if (!["ticket", "epic", "triage", "batch"].includes(pane.view?.kind)) return;
   if (!event?.target || event.target.closest?.(".row, button, a, input, select, textarea, details, summary, .toolbar, #detail, dialog")) return;
   pane.close();
 }

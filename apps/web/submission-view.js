@@ -31,7 +31,7 @@ function chooserBar(rows, selectedId, onSelect) {
     }));
 }
 
-function fileActionButton(clean, available, {projectId, host, handles, onInspectFile, onAsk}) {
+function fileActionButton(clean, available, {projectId, host, handles, onInspectFile, fileAction, onAsk}) {
   if (!available) return null;
   const handle = fileHandleFor(handles, clean.attachment_id);
   const keyId = clean.attachment_id ?? clean.name;
@@ -42,6 +42,7 @@ function fileActionButton(clean, available, {projectId, host, handles, onInspect
       return void host.ask("hand_out", payload).catch(() => {});
     }, {className: "work-btn work-quiet-btn", data: {key: `work:file:${keyId}`}});
   }
+  if (fileAction) return fileAction(clean);
   if (!onInspectFile) return null;
   return button("Inspect", e => onInspectFile(clean, e.currentTarget), {className: "work-btn work-quiet-btn", data: {key: `work:inspect:${keyId}`}});
 }
@@ -179,15 +180,19 @@ export function renderSubmissionsSection(opts = {}) {
   const rows = (Array.isArray(opts.submissions?.rows) ? opts.submissions.rows : []).map(item => scrubWorkPayload(item));
   const activeId = chosenSubmissionId(rows, opts.selectedSubmissionId, opts.submission);
   const expanded = opts.expanded ?? new Set();
-  const fileCtx = {projectId: opts.projectId, host: opts.host, handles: opts.handles, onInspectFile: opts.onInspectFile, onAsk: opts.onAsk};
-  const body = opts.submission
+  const fileCtx = {projectId: opts.projectId, host: opts.host, handles: opts.handles, fileAction: opts.fileAction, onInspectFile: opts.onInspectFile, onAsk: opts.onAsk};
+  const body = opts.state?.error
+    ? el("div", {}, note(opts.state.error, "warning"), button("Retry", opts.onRetry, {data: {key: "work:retry"}}))
+    : opts.submission
     ? submissionBody(opts.submission, fileCtx, {expanded, onToggle: opts.onToggle})
-    : note("No submissions recorded yet.", "small quiet");
+    : note(opts.state?.status === "loading" ? "Loading work…" : "No submission results recorded yet.", "small quiet");
   const sourcesNode = allSourcesFold({
     projectId: opts.projectId, taskId: opts.taskId, sources: opts.sources, host: opts.host,
     expanded, onToggle: opts.onToggle, onAsk: opts.onAsk, onMoreSources: opts.onMoreSources,
   });
   return el("section", {className: "work-section", attrs: {"aria-label": "Submissions"}},
     el("div", {className: "work-section-head"}, el("h3", {text: "Submissions"})),
-    chooserBar(rows, activeId, opts.onSelectSubmission), body, sourcesNode);
+    chooserBar(rows, activeId, opts.onSelectSubmission), body,
+    opts.submissions?.next && opts.onMore ? button("Load more submissions", opts.onMore, {data: {key: "more:submissions"}}) : null,
+    sourcesNode);
 }

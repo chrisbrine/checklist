@@ -1,4 +1,6 @@
 /* Multi-select state, bulk selection bar (desktop only), keyboard navigation and list interaction wiring (CL-864 T2: rows 23, 61, 63). */
+import {bulkBarActions, bulkCountText, openBulkSheet} from "./bulk-bar.js";
+import {selectTicketWindow} from "./ticket-window.js";
 import {button, el} from "./dom.js";
 import {scopedKey, scopedParts} from "./routes.js";
 import {activeScrollBox} from "./row-heights.js";
@@ -11,16 +13,13 @@ import {reportDesktopView, saveTicketsPlace} from "./ticket-views.js";
 export {TicketSelection, adjacentTicket, maxBulkSelection};
 const byId = id => globalThis.document?.getElementById?.(id) ?? null;
 
-export const bulkActions = Object.freeze([
-  ["status", "Status…"], ["tags", "Tags…"], ["assignee", "Assignee…"],
-  ["epic", "Epic…"], ["triage", "Triage…"], ["archive", "Archive…"],
-]);
+export const bulkActions = bulkBarActions.map(({change, label}) => [change, label]);
 
-function selectionCountText(summary) {
-  if (!summary.totalSelected) return "0 selected";
-  const base = `${summary.totalSelected} selected`;
-  if (summary.crossProject) return `${base} · ${summary.eligibleCount} in one project`;
-  return summary.capped ? `${base} · first ${maxBulkSelection} eligible` : base;
+function recoveryAction(host, projectId, change, label) {
+  if (!projectId || !host?.can("bulk_form")) return null;
+  return button(label, () => void openBulkSheet(host, {projectId, change}).catch(() => {}), {
+    className: "quiet-button", data: {key: "bulk:" + change},
+  });
 }
 
 /** Render the bulk selection bar that replaces the state pills while Select mode is on (desktop only). */
@@ -30,16 +29,18 @@ export function renderSelectionBar(selection, orderedTickets, {projectId = null,
   const fire = change => {
     if (!canSubmit) return;
     if (onAction) onAction(change, summary);
-    else void host?.ask?.("bulk_form", {project_id: summary.projectId, task_ids: summary.ids, change}).catch(() => {});
+    else void openBulkSheet(host, {projectId: summary.projectId, taskIds: summary.ids, change}).catch(() => {});
   };
   return el("div", {className: "bulk-bar", attrs: {role: "toolbar", "aria-label": "Bulk ticket actions"}},
-    el("span", {className: "bulk-count", text: selectionCountText(summary)}),
+    el("span", {className: "bulk-count", text: bulkCountText(summary)}),
     button("Select shown", () => { selection.selectShown(orderedTickets, projectId); onChange?.(); }, {className: "quiet-button", data: {key: "select:shown"}}),
     button("Clear", () => { selection.clear(); onChange?.(); }, {className: "quiet-button", attrs: {disabled: summary.totalSelected === 0}, data: {key: "select:clear"}}),
     el("div", {className: "bulk-actions"},
       ...bulkActions.map(([change, label]) => button(label, () => fire(change), {
         className: "bulk-action", attrs: {disabled: !canSubmit}, data: {key: `bulk:${change}`},
-      }))),
+      })),
+      recoveryAction(host, projectId, "undo", "Undo…"),
+      recoveryAction(host, projectId, "recover", "Recover…")),
     button("✕", () => { selection.exit(); onChange?.(); }, {
       className: "icon bulk-close", attrs: {"aria-label": "Exit selection"}, data: {key: "select:exit"},
     }));
@@ -161,14 +162,25 @@ export function offerHostCommands(pane) {
   pane.host.offer({
     refresh: () => media?.refresh?.(),
     move: delta => (pane.page?.kind === "tickets" ? pane.stepTicket(Math.sign(delta)) : media?.move?.(delta)),
-    select: id => (pane.page?.kind === "tickets" ? paneSelectById(pane, String(id)) : media?.select?.(id)),
-    find: () => byId("toolbar")?.querySelector?.('[data-key="filter:text"]')?.focus?.(),
-    back: () => pane.closeDetail(),
+    select: value => {
+      if (pane.host.can("view") && (typeof value === "object" || String(value).startsWith("{"))) {
+        return selectTicketWindow(pane, value);
+      }
+      return pane.page?.kind === "tickets" ? paneSelectById(pane, String(value)) : media?.select?.(value);
+    },
+    find: () => (pane.page?.kind === "epics" ? byId("list")?.querySelector?.('[data-key="epics:search"]')
+      : byId("toolbar")?.querySelector?.('[data-key="filter:text"]'))?.focus?.(),
+    back: () => pane.app.detail?.canBack ? pane.app.detail.back() : pane.closeDetail(),
     close: () => pane.closeDetail(),
     preview: () => { const k = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? pane.activeRowKey; const t = k && pane.findOrderedTicket(k); if (t) panePreviewTicket(pane, t); },
   });
   const curPage = globalThis.window?.__checklistPage;
   if (curPage) globalThis.window.__checklistPage = composeHostTextScale(pane, media, curPage);
+}
+
+function canSelectTickets(pane) {
+  const {project, projects, filters} = pane.app.state;
+  return pane.host.can("bulk_form") && filters.surface !== "trash" && !projects.find(row => row.id === project)?.archived;
 }
 
 function dispatchPaneKeydown(pane, event) {
@@ -177,7 +189,7 @@ function dispatchPaneKeydown(pane, event) {
   const key = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? null;
   handleTicketKeydown(event, {
     inList: Boolean(list?.contains(document.activeElement)), focusedTicket: key ? pane.findOrderedTicket(key) : null,
-    selection: pane.selection, canSelect: pane.host.can("bulk_form"), singleKeyShortcuts: pane.singleKeyShortcuts,
+    selection: pane.selection, canSelect: canSelectTickets(pane), singleKeyShortcuts: pane.singleKeyShortcuts,
     modifier: pane.host.modifier, hasDetail: shell?.dataset.view === "detail", hasSearch: Boolean(pane.app.state.filters.text),
     closePopovers: () => { const open = pane.filterPop.isOpen || pane.viewPop.isOpen; pane.filterPop.close(); pane.viewPop.close(); return open; },
     onMove: delta => paneStepTicket(pane, delta),
@@ -234,6 +246,7 @@ export function paneSelectById(pane, id) {
   void pane.app.select(ticket, node);
 }
 export function paneCloseDetail(pane) {
+  if (pane.app.detail.view && pane.app.detail.close) return pane.app.detail.close();
   pane.app.detail.clear(); pane.app.state.selected = null;
   const s = byId("shell"); if (s) s.dataset.view = "list";
   if (pane.host?.can("deselect")) {

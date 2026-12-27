@@ -222,7 +222,7 @@ function noteCardContext(row, ctx, panelState) {
 
 async function runNoteLoad(pane, laneKey, task, repaint) {
   const view = pane.view;
-  if (view?.kind !== "ticket") return;
+  if (!["triage", "ticket"].includes(view?.kind)) return;
   const lane = pane.lanes.get(laneKey) ?? new Lane();
   pane.lanes.set(laneKey, lane);
   try {
@@ -238,7 +238,7 @@ export function bindNotesContext(pane, repaint, notify = null) {
   const loadDel = (messageId, more) => void runNoteLoad(pane, `delivery:${messageId}`, (view, signal) =>
     pane.notesState.loadDeliveries({reader: pane.app.reader, project: view.project, messageId, more, signal}), repaint);
   const project = pane.app.state.projects.find(item => item.id === pane.view?.project);
-  const base = pane.actions.notesPanelContext("ticket");
+  const base = pane.actions.notesPanelContext(pane.view.kind);
   return {
     ...base,
     archived: Boolean(project?.archived),
@@ -246,7 +246,7 @@ export function bindNotesContext(pane, repaint, notify = null) {
     composer: () => (pane.app.writes ? base.composer() : null),
     onNotesMode: mode => { if (pane.notesState.setMode(mode)) repaint(); },
     onLoadNoteDetail: row => row?.id && void runNoteLoad(pane, `note:${row.id}`, (view, signal) => pane.notesState.loadNoteDetail({
-      reader: pane.app.reader, project: view.project, messageId: row.id, parentKind: "ticket", parentId: view.id, signal,
+      reader: pane.app.reader, project: view.project, messageId: row.id, parentKind: view.kind, parentId: view.id, signal,
     }), repaint),
     onToggleDelivery: (messageId, open) => {
       if (open) { pane.notesState.deliveryOpen.add(messageId); if (!pane.notesState.deliveries.has(messageId)) return loadDel(messageId, false); }

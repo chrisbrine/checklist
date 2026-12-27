@@ -1,15 +1,15 @@
-import {dispatchFactChange, dispatchNextStep, indexHostHandles, openRequestInInbox} from "./detail-links.js";
+import {dispatchNextStep, openRequestInInbox} from "./detail-links.js";
 import {renderTicketDetail} from "./detail-ticket.js";
 import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
 import {applicationFetch, host} from "./host.js";
 import {InspectorModel} from "./inspector-model.js";
-import {failureText, interrupted, settledFailure} from "./loader.js";
-import {attachmentItem, dismissInspectorDialog, downloadLink, mediaCards, restoreInspectorFocus} from "./media-view.js";
+import {attachmentItem, dismissInspectorDialog, downloadLink, mediaCards, restoreInspectorFocus, typeFromName} from "./media-view.js";
 import {renderRichText} from "./rich-draw.js";
 import {decodeUtf8Preview, stripBidi} from "./rich-text.js";
 import {scopedKey} from "./routes.js";
 import {isTestResultFileName, maxResultBytes, parseTestResults, renderTestResults} from "./test-results.js";
-import {ticketReads} from "./ticket-routes.js";
+import {panelContext} from "./ticket-panels.js";
+export {loadOptionalTicketReads, loadWorkSubmissions} from "./ticket-panels.js";
 
 const maxPreviewTextBytes = 128 * 1024;
 
@@ -150,10 +150,25 @@ const copyOrIntent = (pane, part, value, label, notify) => (pane.host.can("copy_
   ? void pane.host.ask("copy_text", {project_id: pane.view.project, task_id: pane.view.id, part}).catch(() => {})
   : copyFeedback(value, label, notify));
 
+function submissionFileAction(pane, file) {
+  const {project, id} = pane.view, media = pane.app.media(project);
+  if (!media.selector || !file.attachment_id || !file.version || !file.sha256) return null;
+  const item = attachmentItem({...file, id: file.attachment_id, task_id: id, project_id: project,
+    display_name: file.name, media_type: typeFromName(file.name)}, media.selector);
+  if (!item.path) return null;
+  if (!item.kind && !item.textKind) return downloadLink(item);
+  return button("Inspect", event => {
+    if (item.textKind) pane.textInspector.show(item, event.currentTarget);
+    else media.open([item], 0, event.currentTarget, "single");
+  }, {className: "work-btn work-quiet-btn", data: {key: "work:inspect:" + file.attachment_id}});
+}
+
 /** Build the `renderTicketDetail` context wired to `DetailPane` state, host intents and browser fallbacks. */
 export function buildTicketPaneContext(pane, repaint, notify = null) {
   const flip = name => value => { pane.flags[name] = value; repaint(); };
   return {
+    ...panelContext(pane, repaint),
+    submissionFileAction: pane.host.available ? null : file => submissionFileAction(pane, file),
     open: pane.open, state: pane.sections, host: pane.host, handles: pane.extras.handles, openSources: pane.openSources,
     segment: pane.segmentState.activeFor("ticket"), canBack: pane.canBack, menuOpen: pane.flags.menu, submissionLoading: pane.flags.submissionLoading,
     requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submissions: pane.extras.submissions,
@@ -162,7 +177,7 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
     facetName: (kind, id) => pane.app.facetName(kind, pane.view.project, id), media: pane.app.media(pane.view.project),
     onSegment: id => pane.selectSegment(id), onBack: () => void pane.back(), onClose: () => pane.close(),
     onMenu: () => flip("menu")(!pane.flags.menu), onToggleMenu: flip("menu"), onOpenTicket: ref => void pane.openRelated(ref),
-    onFactChange: (what, node) => dispatchFactChange(pane, what, node), onNextStepAction: (step, node) => dispatchNextStep(pane, step, node),
+    onNextStepAction: (step, node) => dispatchNextStep(pane, step, node),
     onCopyKey: key => copyFeedback(key, key, notify), onCopyUrl: url => copyFeedback(url, "link", notify),
     onCopySource: raw => copyOrIntent(pane, "source", raw, "source", notify), onCopyId: (v, label) => copyOrIntent(pane, "id", v, label, notify),
     onOpenLink: handle => void pane.host.ask("hand_out", {project_id: pane.view.project, handle}).catch(() => {}),
@@ -176,49 +191,6 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
     legacyNotesSections: () => legacySectionDisclosures(pane, ["history"]),
     legacyWorkSections: () => legacySectionDisclosures(pane, ["attempts", "review"]),
   };
-}
-
-async function syncActiveSubmission(pane, rows, more, scope, signal) {
-  const active = rows.find(r => r.is_current) ?? rows[0] ?? null;
-  pane.extras.selectedSubmissionId = active?.id ?? null;
-  if (!active) { pane.extras.submission = null; return; }
-  if (pane.extras.submission?.summary?.id !== active.id) pane.extras.submission = null;
-  if (more && pane.extras.submission?.summary?.id === active.id) return;
-  const path = ticketReads.submissionDetail(scope.project_id, scope.parent_id, active.id);
-  const detail = await pane.app.reader.json(path, "decodeSubmissionDetail", {...scope, object_id: active.id}, signal);
-  pane.extras.submission = detail.data.item ?? null;
-}
-
-/** Load or page Work submissions and active submission detail, clearing stale results on confirmed empty lists. */
-export async function loadWorkSubmissions(pane, more, signal) {
-  const {project, id} = pane.view, scope = {project_id: project, parent_id: id};
-  const prev = pane.extras.submissions ?? {rows: [], next: null, status: "loading", error: null};
-  try {
-    const page = await pane.app.reader.page(cursor => ticketReads.submissions(project, id, cursor), more ? prev.next : null, "decodeSubmissions", scope, signal);
-    const rows = more && !page.reset ? [...prev.rows, ...page.data.rows] : page.data.rows;
-    pane.extras.submissions = {rows, next: page.data.has_more ? page.data.next_cursor : null, status: "ready", error: null};
-    await syncActiveSubmission(pane, rows, more, scope, signal);
-    return null;
-  } catch (error) {
-    if (interrupted(error)) throw error;
-    pane.extras.submissions = {...(pane.extras.submissions ?? prev), status: "error", error: failureText(error)};
-    return settledFailure(error) ? null : error;
-  }
-}
-
-/** Lazily load optional CL-864 T0/T8 reads (requests, earlier files, desktop link handles); tolerates 400/404. */
-export async function loadOptionalTicketReads(pane, kind, signal) {
-  const {project, id} = pane.view, scope = {project_id: project, parent_id: id};
-  const tryRead = async (path, decoder, sc = scope) => {
-    try { return (await pane.app.reader.json(path, decoder, sc, signal)).data; }
-    catch (error) { if (interrupted(error)) throw error; return null; }
-  };
-  if (kind === "ticket") {
-    pane.extras.requests = await tryRead(ticketReads.ticketRequests(project, id), "decodeTicketRequests");
-    if (pane.host.can("handles")) pane.extras.handles = indexHostHandles(await pane.host.ask("handles", {project_id: project, task_id: id}).catch(() => null));
-  } else if (kind === "files") {
-    pane.extras.earlierFiles = await tryRead(ticketReads.earlierFiles(project, id), "decodeEarlierFiles");
-  }
 }
 
 const toHex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, "0")).join("");

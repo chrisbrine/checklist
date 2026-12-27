@@ -1,5 +1,6 @@
 /* Shared read-only review batch detail view: phase, dates, paged members with verdicts, outcome and folded Details (CL-864 T6: row 105). */
 import {badge, button, disclosure, el, facts, note} from "./dom.js";
+import {displayCategory} from "./ticket-groups.js";
 import {cleanText, formatDate, parseCount} from "./epics-view.js";
 import {ticketStateMark} from "./glyphs.js";
 import {scopedKey} from "./routes.js";
@@ -59,7 +60,7 @@ function renderMemberRow(member, onOpenTicket) {
   return el("li", {className: "record batch-member-row"},
     el("div", {className: "record-head"},
       heading,
-      ticket ? ticketStateMark(ticket.status_category, cleanText(ticket.status_name)) : null,
+      ticket ? ticketStateMark(displayCategory(ticket), cleanText(ticket.status_name)) : null,
       verdict ? badge(`Verdict: ${verdict}`, verdictTones[verdict.toLowerCase()] ?? "neutral") : null,
       stateWord ? badge(stateWord, "neutral") : null),
     member.reason ? el("p", {className: "small quiet", text: cleanText(member.reason)}) : null);

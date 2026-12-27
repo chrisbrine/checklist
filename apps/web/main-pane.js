@@ -14,7 +14,8 @@ import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
 import {activeScrollBox, keepScroll} from "./row-heights.js";
 import {offerHostCommands, paneApplyFilter, paneCloseDetail, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
-import {defaultRowFields, finishTicketsRender, prepareTicketsRender, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
+import {adoptTicketWindow, readTicketWindow} from "./ticket-window.js";
+import {reportDesktopView, saveTicketsPlace, defaultRowFields, finishTicketsRender, prepareTicketsRender, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
 import {buildSharedRowContext, commitTicketUpdate, defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
 
 const maxAutoFills = 12, preloadMarginPx = 450;
@@ -31,12 +32,14 @@ export class MainPane {
   #facetCache = new Map(); #raf = null; #scrollRaf = null; #lastVirtualBand = null; #listed = null; #wired = false;
 
   abort() {
+    clearTimeout(this.epicFilters?.timer); this.windowTurn = null;
     clearTimeout(this._placeTimer); this._placeTimer = null;
     for (const part of [this.lane, this.moreLane, this.roster.lane, this.triageLane, this.pastTriages, this.app.pages]) part?.abort();
     this.loadingMore = false;
   }
 
   clear(place = null) {
+    clearTimeout(this.epicFilters?.timer); this.epicFilters = this.windowTurn = null;
     clearTimeout(this._placeTimer); this._placeTimer = null; leaveNeedsYou(this);
     this.page = this.next = this.loadMoreError = this.#lastVirtualBand = this.budgetError = null;
     this.#listed = place; this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.orderedTickets = [];
@@ -115,10 +118,22 @@ export class MainPane {
     this.rail.sync(this.app);
   }
 
+  rememberWindow() {
+    if (!["tickets", "epics"].includes(this.page?.kind) || this.windowTurn) return;
+    reportDesktopView(this);
+    saveTicketsPlace(this);
+  }
+
+  async #restoreWindow() {
+    const snapshot = await this.app.run(this.lane, signal => readTicketWindow(this.app, signal));
+    adoptTicketWindow(this.app, snapshot);
+  }
+
   async load(mode) {
+    if (mode === "initial" && this.host.can("view")) await this.#restoreWindow();
     if (this.app.state.surface === "inbox") return mountNeedsYou(this, mode, c => this.#name(c), p => { this.#listed = p; });
     leaveNeedsYou(this);
-    if (mode === "enter" || mode === "initial") { this.invalidateFacets(this.app.state.surface === "project" ? this.app.state.project : null); this.pastTriages.reset(); }
+    if (["enter", "initial"].includes(mode)) this.#enterList();
     const current = this.#currentSpec();
     this.#name(current);
     if (mode !== "passive") this.#resetBeforeLoad();
@@ -161,7 +176,14 @@ export class MainPane {
     return this.applyDeltas(new Map([[projectId, ids]]));
   }
 
+  #enterList() {
+    const {surface, project} = this.app.state;
+    this.invalidateFacets(surface === "project" ? project : null);
+    this.pastTriages.reset();
+  }
+
   #resetBeforeLoad() {
+    clearTimeout(this.epicFilters?.timer);
     clearTimeout(this.filterPop.debounce.timer);
     this.moreLane.abort(); this.triageLane.abort(); this.triageLoads.clear(); this.held.clear();
     this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null; setStatus("Loading…");
@@ -268,10 +290,17 @@ export class MainPane {
     if (next) { next.focus?.(); next.setSelectionRange?.(caret[0], caret[1]); }
   }
 
+  #prepareCatalog() {
+    if (this.page.kind !== "epics") return;
+    ui.toolbar.replaceChildren();
+    if (this.host.available && !globalThis.window?.__checklistPage?.find) offerHostCommands(this);
+  }
+
   render(mode = "passive") {
     if (!this.page) return;
     const scroll = mode === "scroll", passive = mode !== "enter" && mode !== "initial";
     const seen = this.viewport(), box = activeScrollBox(ui.main), isTickets = this.page.kind === "tickets";
+    this.#prepareCatalog();
     const anchor = isTickets ? prepareTicketsRender(this, mode, seen, ui.list, box, offerHostCommands) : null;
     const view = this.#view(seen, !this.#keepToolbar(mode)), drawn = {announce, placed: () => this.app.deck.place()};
     this.#paintToolbar(view.toolbar, mode, passive);

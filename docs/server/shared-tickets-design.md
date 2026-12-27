@@ -7,7 +7,7 @@ The design, the read contract and the ticket split for the shared pages of ticke
 | Ticket | CL-900 "Design shared Tickets, Epics, and Triages UI, host/read contract, and parallel ticket split (CL-864)", in CL-T170 "Pass 42 · One shared version for web and Mac" |
 | Prepares | CL-864 "Work with tickets, Epics and Triages on shared pages on the Mac: lists, details and the daily changes" |
 | Builds on | [Architecture and security rules](shared-mac-web.md) (CL-857), [design tokens and building blocks](shared-ui-design.md) (CL-891), [host, strip and modules of Needs You](shared-needs-you.md) (CL-899), [function map](shared-mac-web-functions.md), [web client](web-client.md), [Mac contract](ui.md). Where this page and CL-857 differ, CL-857 wins. For the Mac host, CL-899 wins |
-| Status | A design. It changes no product code, removes no function and authorizes no release. No prototype was drawn, so sizes in this page are targets that the tickets must measure |
+| Status | Design and implementation contract. The nine parts are CL-913 through CL-921. Shared and Native still require the paired measurements and independent qualification below before a default changes |
 | Gate | No answer of the owner is awaited. On 26 December 2026 the owner gave the comparison of CL-862 "Let the owner compare the shared Media review page with the native one, and get a yes or no for the rest" to an independent agent, and let the work run in parallel. CL-862 says so since its acceptance revision 2, and CL-863 and CL-864 have no prerequisite any more. What remains is an order of files: T0 needs the files of [the tickets of CL-863](#order-in-practice) |
 
 Code facts come from local `main` at `5ca62b89` and, for the points of the first review, at `90dc6a31`, both of 26 December 2026. The host follows CL-899 as revised in `4912a554`.
@@ -246,7 +246,7 @@ A press opens the native bulk sheet with that kind of change chosen. **It opens 
 
 1. **Status…** opens with **Queue** chosen, as the sheet does today. It also offers Mark Ready, Back to Draft, Defer, Block, Cancel… and Reopen…. The other kinds have their present choices, and **Archive…** opens with Archive chosen.
 2. **Preview** is a guarded button. The sheet then lists what will change and names every ticket that cannot, with its reason.
-3. **Apply to 11 eligible tickets** is the only filled button and appears after the preview. The strip then says "11 tickets changed · Undo…".
+3. **Apply to 11 eligible tickets** is the only filled button and appears after the preview. In a project, **Select** also offers **Undo…** for the latest receipt and **Recover…** for pending work.
 
 A change of the choice or of the selection drops the preview, and Apply goes away with it. Limits stay: 200 tickets, one project. Mark Ready and Back to Draft are [new for several tickets](#ready-for-several-tickets).
 
@@ -409,9 +409,11 @@ Every request carries the view, its number, the `project_id` and only the fields
 | `review_form` | `task_id`, `form` (prepare, retry, inspect, waive, release), the ID of the request or finding | The present review sheets | `review_request`, `finding_waive`, `work_release` |
 | `handoff_form` | `task_id`, `form` (codex, manual, access) | The present provider sheets | `task_handoff_prepare`, `connection_allow`, `connection_revoke` |
 | `open_request`, `open_project`, `native_sheet`, `native_page` | The ID, or the name of the sheet (project_settings, requirements) | Native navigation | |
-| `view` | `query`, `open` | Stores filters and the open record of the window | |
+| `view` | Empty to read, or `query`, `open` and optional `project_id` to report | Shares filters and the stack of open records with the active window | |
 | `saved_view` | `form` (list, apply, save, update, remove, defaults), `id` or `name` | The app's saved views, with a confirmation to remove | |
 | `place` | At most 8,000 bytes | As today | |
+
+An empty `view` request returns the current `tab`, `project` (empty for All Tickets) and JSON strings `query`, `open` and `openTriages`. The host also sends this snapshot with `select` when native navigation changes and returns it after applying a saved view or project defaults. The page restores up to 16 open records from root to current, scoped by project, kind and ID. An empty array clears the previous selection or expanded Triages. Search travels only in the window query. On Epics the query carries the Epic search and whether to include archived Epics. The app confirms removal of a saved view once.
 
 One field has at most 8,192 bytes, as today. `task_ids` gets its own limit of 131,072 bytes, so that 200 IDs of 512 bytes fit. While a native panel or sheet is open, a further request for one is refused and changes nothing in it.
 
@@ -495,7 +497,7 @@ Undo exists where it exists today: a status change from Queued or Canceled, an a
 
 ### Ready for several tickets
 
-Row 64 asks for Ready in a bulk change. Neither the server nor the app has it today: `task_bulk_edit` knows the status actions queue, reopen, defer, block and cancel, and readiness is changed only on one ticket. So it is built, in two parts that do not wait for each other.
+Row 64 adds bulk changes of readiness to the service and the native sheet. The [live command contract](../mcp-contract.md) describes preview, apply and Undo.
 
 | Part | Work | Ticket |
 | --- | --- | --- |

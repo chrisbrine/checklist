@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {deleteFacetEntries, rowDeltaPayload} from "./cache.js";
 import {LiveFrontier, facetChanged, mergeBatch} from "./live-frontier.js";
 import {paths} from "./routes.js";
-import {emptyFacets, makeFacets, makeLiveHarness, makeTicket, makeTicketPage, okJson, otherProject, otherSelector, project, selector, skip, ui, waitFor} from "./testing/facets-fixture.js";
+import {emptyFacets, makeFacets, makeLiveHarness, makeTicket, makeTicketPage, okJson, otherProject, otherSelector, project, selector, skip, ticketSection, ui, waitFor} from "./testing/facets-fixture.js";
 
 test("facetChanged, mergeBatch, deleteFacetEntries and rowDeltaPayload classify facet vs ticket-only changes", () => {
   const oneDelta = new Map([["t-1", "2"]]);
@@ -39,6 +39,8 @@ test("CL-694/CL-695 F1: SSE taxonomy/epics/triages invalidate facets while pure 
   let facets = makeFacets("v1");
   let tickets = [makeTicket(1, {title: "Initial 1", triage_id: "tr-1"})];
   const {app, workspace, calls, send} = makeLiveHarness(t, path => {
+    const section = ticketSection(path, tickets[0]);
+    if (section) return section;
     if (path.includes("/tickets/t-1")) return okJson({schema_version: 1, item: {summary: tickets[0], brief: "", acceptance: [], evidence: null}});
     if (path.includes("ids=t-1")) return okJson(makeTicketPage([makeTicket(1, {title: "Delta 1", revision: "2", triage_id: "tr-1"})].map(ticket => ({kind: "ticket", ticket}))));
     if (path.includes("ids=t-2")) return okJson(makeTicketPage([makeTicket(2, {title: "Entered 2"})].map(ticket => ({kind: "ticket", ticket}))));
@@ -158,6 +160,7 @@ test("CL-694/CL-695 F1: refresh of a long list after facet change or reset updat
     return makeTicketPage(units, {hasMore: idx < 5, cursor: idx < 5 ? `c${idx + 2}` : null, matched: "300", facets: pageFacets, projectId});
   };
   const {app, workspace, calls, send, bootCount} = makeLiveHarness(t, path => {
+    if (!path.includes("/tickets?")) return new Response("", {status: 404});
     const match = path.match(/cursor=c(\d+)/);
     const idx = match ? Number(match[1]) - 1 : 0;
     return okJson(buildPage(idx, path, path.startsWith("/v1/tickets") ? null : project));
