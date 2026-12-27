@@ -107,7 +107,7 @@ test("items stand in the order of the Mac app, whose server sorts titles by thei
 test("a list that is refused when the owner presses the tab is read again by itself, and the tab drops its old number", {skip}, async () => {
   await page.open(cards(), phone);
   await page.press("#tabs button", "Epics");
-  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  await tab.until("the other page", () => /No Epics yet/.test(document.querySelector("#list").textContent));
   state.isListRefused = true;
   await page.press("#tabs button", "Media review (1)");
   await tab.until("the refusal", () => /The server refused this list/.test(document.querySelector("#list").textContent));
@@ -121,14 +121,14 @@ test("a list that is refused when the owner presses the tab is read again by its
 test("a list that is refused while another page is still on the screen never leaves that page under its heading", {skip}, async () => {
   await page.open(cards(), phone);
   await page.press("#tabs button", "Epics");
-  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  await tab.until("the other page", () => /No Epics yet/.test(document.querySelector("#list").textContent));
   const held = async count => { for (let tries = 0; state.held.length < count; tries += 1) { assert.ok(tries < 500, `${state.held.length} reads`); await wait(10); } };
   state.held = [];
   await page.press("#tabs button", "Media review (1)");
   await held(1); // The read of the press.
   state.change();
   await held(2); // The page reads again by itself, which ends the first read. Epics is still on the screen.
-  assert.match((await page.texts("#list"))[0], /no Epics/);
+  assert.match((await page.texts("#list"))[0], /No Epics yet/);
   const answers = state.held;
   Object.assign(state, {held: null, isListRefused: true});
   answers.forEach(answer => answer());
@@ -144,19 +144,19 @@ test("the owner far down in a long list stays there when an Epic comes and anoth
   await page.open([], phone);
   await page.press("#tabs button", "Epics");
   for (const count of [50, 100, 150, 200]) {
-    await tab.until(`${count} Epics`, wanted => document.querySelectorAll(".row.epic").length >= wanted, count);
+    await tab.until(`${count} Epics`, wanted => document.querySelectorAll(".row.epic-row").length >= wanted, count);
     await tab.run(() => window.scrollTo(0, document.documentElement.scrollHeight));
   }
-  const top = () => tab.run(() => { const row = [...document.querySelectorAll(".row.epic")].find(one => one.getBoundingClientRect().top > 100); return [row.querySelector(".title").textContent, Math.round(row.getBoundingClientRect().top)]; });
-  await tab.run(() => [...document.querySelectorAll(".row.epic")][170].scrollIntoView({block: "center"}));
-  const before = await top(), count = await tab.run(() => document.querySelectorAll(".row.epic").length);
+  const top = () => tab.run(() => { const row = [...document.querySelectorAll(".row.epic-row")].find(one => one.getBoundingClientRect().top > 100); return [row.querySelector(".epic-title").textContent, Math.round(row.getBoundingClientRect().top)]; });
+  await tab.run(() => [...document.querySelectorAll(".row.epic-row")][170].scrollIntoView({block: "center"}));
+  const before = await top(), count = await tab.run(() => document.querySelectorAll(".row.epic-row").length);
   state.epics = ["Epic new", ...state.epics.filter(title => title !== "Epic 9")];
   state.version += 1;
   state.change("epics");
-  await tab.until("the new Epic", () => document.querySelector(".row.epic .title").textContent === "Epic new");
+  await tab.until("the new Epic", () => document.querySelector(".row.epic-row .epic-title").textContent === "Epic new");
   assert.deepEqual(await top(), before, "the same row at the same height");
-  assert.equal(await tab.run(() => document.querySelectorAll(".row.epic").length), count);
-  assert.ok(!(await page.texts(".row.epic .title")).includes("Epic 9"));
+  assert.equal(await tab.run(() => document.querySelectorAll(".row.epic-row").length), count);
+  assert.ok(!(await page.texts(".row.epic-row .epic-title")).includes("Epic 9"));
 });
 
 test("the details of an item say when its round was canceled", {skip}, async () => {
@@ -173,7 +173,7 @@ test("the tab counts reviews, not items, and is there only in a project with rev
   await page.open([...cards(), card("Wizard", [0, 1], "second")], phone);
   assert.deepEqual(await page.texts(".round > h3"), ["Card fronts: pick a look", "Card fronts: pick a look"]);
   await page.press("#tabs button", "Epics");
-  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  await tab.until("the other page", () => /No Epics yet/.test(document.querySelector("#list").textContent));
   assert.deepEqual(await page.texts("#tabs button"), ["Tickets", "Epics", "Media review (2)", "Info"]);
   await page.open([], phone);
   assert.deepEqual([await page.texts("#list"), await page.texts("#status")], [["No review waits for your decision."], [""]]);
@@ -186,7 +186,7 @@ test("the tab counts reviews, not items, and is there only in a project with rev
 test("the tab follows a round that is published or decided while another tab is open", {skip}, async () => {
   await page.open([], phone);
   await page.press("#tabs button", "Epics");
-  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  await tab.until("the other page", () => /No Epics yet/.test(document.querySelector("#list").textContent));
   const shows = (what, label) => tab.until(what, wanted => [...document.querySelectorAll("#tabs button")].some(node => node.textContent === wanted), label);
   state.rows = cards();
   state.change();
@@ -204,7 +204,7 @@ test("an older server that does not count reviews still gives the tab and its nu
 
 test("the tabs of a project are gone in the general places", {skip}, async () => {
   await page.open(cards(), phone);
-  assert.deepEqual(await page.texts("#workspace-nav button"), ["All Tickets", "Needs You", "Agents"]);
+  assert.deepEqual(await page.texts("#workspace-nav button"), ["Overview", "All Tickets", "Needs You", "Agents", "Activity"]);
   await page.press("#workspace-nav button", "Needs You");
   await tab.until("Needs You", () => /Nothing needs you/.test(document.querySelector("#list").textContent));
   assert.equal(await tab.run(() => document.querySelector("#tabs").offsetHeight), 0, "a tab here would ask for a project named null");
@@ -220,7 +220,7 @@ test("a refused list and a refused picture say so and never look empty", {skip},
   await drawn(3); // Without a press.
   state.isListRefused = true;
   await page.press("#tabs button", "Epics");
-  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  await tab.until("the other page", () => /No Epics yet/.test(document.querySelector("#list").textContent));
   assert.deepEqual(await page.texts("#tabs button"), ["Tickets", "Epics", "Media review", "Info"], "the tab stays, without a count");
   page.calm();
   state.refuse = id => (id === "Fire-0" ? 403 : null);
