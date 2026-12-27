@@ -1,0 +1,113 @@
+import {button, el, heading, note} from "./dom.js";
+
+// Only the named Storage controls have a presentation. All effects use the
+// desk's current snapshot. Even the selected backup is an opaque row handle.
+const labels = new Map(Object.entries({
+  back: "Back", refresh: "Refresh", create_backup: "Back up now…", save_retention: "Save retention…",
+  preview_prune: "Review retained backups…", preview_incomplete: "Inspect incomplete backups…",
+  apply_prune: "Prune reviewed backups…", retire_incomplete: "Retire reviewed backups…",
+  pin_backup: "Pin backup…", unpin_backup: "Unpin backup…", retire_protection: "Retire protection…",
+  preview_restore: "Preview restore…", prepare_restore: "Prepare isolated copy…",
+  export_backup: "Export from backup…", export_project: "Export project…", save_export: "Save export…",
+  open_ticket: "Open ticket", open_request: "Open request", open_note: "Open note", dismiss_warning: "Dismiss alert…",
+  save_archive: "Save archive rule…", save_cleanup: "Save cleanup rule…", check_files: "Check required files",
+  check_catalog: "Check historical catalogs", record_missing: "Record missing…", load_receipts: "Cleanup receipts",
+  load_jobs: "Archive jobs", cancel_job: "Cancel remaining cleanup…", retry_job: "Retry cleanup…",
+  undo_archive: "Undo archive…", check_operation: "Check progress", retry_original: "Retry original change…",
+  previous_page: "Previous", next_page: "Next", more_files: "More files", more_receipts: "More receipts",
+  more_results: "More results", show_items: "Items", show_objects: "Objects", show_cache: "Source build cache",
+  show_history: "Retention history", show_projects: "Project storage", select_export: "Choose export project",
+}));
+
+const editors = new Map([
+  ["edit_retention", [["keep", "Verified backups to keep"]]],
+  ["edit_archive", [
+    ["preset", "On archive", {clean_large_managed_on_archive: "Clean large originals", keep_originals: "Keep originals"}],
+    ["threshold", "Large original threshold"], ["budget", "Retained budget"], ["unit", "Size unit", {bytes: "Bytes", mib: "MiB"}],
+  ]],
+  ["edit_cleanup", [
+    ["done", "Delete managed evidence after Done", "check"],
+    ["purge", "Purge unchanged Done and Canceled tickets", "check"], ["days", "Days to keep closed tickets"],
+  ]],
+]);
+const selections = new Set(["select_backup", "select_project", "select_missing", "select_job", "select_receipt"]);
+const primary = new Set(["create_backup", "prepare_restore", "check_operation", "save_export"]);
+const destructive = new Set(["apply_prune", "retire_incomplete", "record_missing", "retire_protection"]);
+
+function field([name, title, options], group, limit) {
+  const value = group.values[name], attrs = {name}, data = {key: group.editor + "-" + name};
+  let input;
+  if (options === "check") {
+    input = el("input", {attrs: {...attrs, type: "checkbox", checked: value === "true"}, data});
+    return el("label", {className: "field check"}, input, title);
+  }
+  if (options) {
+    input = el("select", {attrs, data}, ...Object.entries(options).map(([key, text]) =>
+      el("option", {attrs: {value: key, selected: key === value}, text})));
+  } else {
+    input = el("input", {attrs: {...attrs, type: "text", required: true, inputmode: "numeric",
+      pattern: "[0-9]+", maxlength: limit, value, autocomplete: "off"}, data});
+  }
+  return el("label", {className: "field"}, title, input);
+}
+
+function editor(group, {snapshot, change, propose}) {
+  const fields = editors.get(group.editor), limits = snapshot.drafts[group.editor];
+  if (!fields || !limits || !fields.every(([name]) => limits[name])) return null;
+  const save = group.editor.replace("edit_", "save_");
+  const form = el("form", {className: "storage-edit", on: {
+    submit(event) {
+      event.preventDefault();
+      if (group.actions.includes(save)) propose(save);
+    },
+    input() {
+      const values = {};
+      for (const [name] of fields) {
+        const node = form.elements.namedItem(name);
+        values[name] = node.type === "checkbox" ? String(node.checked) : node.value;
+      }
+      change(group.editor, values);
+    },
+  }}, ...fields.map(spec => field(spec, group, limits[spec[0]])));
+  if (group.actions.includes(save) && snapshot.proposals.includes(save)) {
+    form.append(el("button", {text: labels.get(save), attrs: {type: "submit"}, data: {key: save}}));
+  }
+  return form;
+}
+
+function action(name, ui) {
+  if (!labels.has(name) || !ui.snapshot.proposals.includes(name)) return null;
+  const tone = primary.has(name) ? "primary" : destructive.has(name) ? "danger" : "";
+  return button(labels.get(name), () => ui.propose(name), {data: {key: name, tone}});
+}
+
+function rows(group, ui) {
+  const name = group.selection;
+  const select = selections.has(name) && ui.snapshot.drafts[name]?.ref;
+  return el("ul", {className: "storage-rows"}, ...group.rows.map(row => {
+    const text = [el("strong", {text: row.title}), el("span", {className: "small", text: row.detail})];
+    const selectable = select && row.ref && row.ref.length <= select;
+    const control = selectable ? el("button", {attrs: {type: "button"}, data: {key: row.ref},
+      on: {click: () => ui.select(name, row.ref)}}, ...text) : el("div", {}, ...text);
+    return el("li", {}, control);
+  }));
+}
+
+function section(group, ui) {
+  const actions = group.actions.filter(key => !["back", "refresh", "save_retention", "save_cleanup", "save_archive"].includes(key))
+    .map(name => action(name, ui)).filter(Boolean);
+  return el("section", {data: {tone: group.tone ?? ""}},
+    heading(2, group.title), group.detail && note(group.detail, "small"),
+    group.facts.length > 0 && el("dl", {}, ...group.facts.map(({label, value}) =>
+      el("div", {}, el("dt", {text: label}), el("dd", {text: value})))),
+    group.rows.length > 0 && rows(group, ui), editor(group, ui),
+    actions.length > 0 && el("div", {className: "toolbar"}, ...actions));
+}
+
+export function storageView(ui) {
+  const {title, groups} = ui.snapshot.display;
+  return [
+    el("header", {}, action("back", ui), heading(1, title, "storage-title"), action("refresh", ui)),
+    ...(groups.length ? groups.map(group => section(group, ui)) : [note("No storage details available.")]),
+  ];
+}
