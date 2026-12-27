@@ -4,30 +4,6 @@ import ChecklistTransport
 import SwiftUI
 import UniformTypeIdentifiers
 
-public struct OwnerProjectSettingsButton<Storage: View>: View {
-    private let project: WatchValue
-    private let client: ChecklistClient?
-    private let refresh: () -> Void
-    private let storage: () -> Storage
-    @State private var presented = false
-
-    public init(project: WatchValue, client: ChecklistClient?, refresh: @escaping () -> Void,
-                @ViewBuilder storage: @escaping () -> Storage) {
-        self.project = project
-        self.client = client
-        self.refresh = refresh
-        self.storage = storage
-    }
-
-    public var body: some View {
-        Button("Project settings…") { presented = true }
-            .sheet(isPresented: $presented) {
-                ProjectSettingsSheet(project: project, client: client, refresh: refresh, storage: storage)
-                    .id(project["id"].string.opaqueID)
-            }
-    }
-}
-
 public struct ProjectSettingsSheet<Storage: View>: View {
     private let client: ChecklistClient?
     private let refresh: () -> Void

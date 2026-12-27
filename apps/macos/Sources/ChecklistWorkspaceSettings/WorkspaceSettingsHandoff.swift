@@ -7,7 +7,6 @@ package struct WorkspaceSettingsTarget: Equatable, Sendable, Identifiable {
     let row: WatchRow
     package var id: WatchID { row.id }
     package var projectID: String { id.project }
-    package var title: String { row.title }
 
     package func refreshed(using client: ChecklistClient) async throws -> Self {
         let scope = try await client.currentProjectScope(projectID)

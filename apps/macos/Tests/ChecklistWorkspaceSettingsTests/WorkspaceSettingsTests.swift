@@ -20,7 +20,7 @@ final class WorkspaceSettingsTests: XCTestCase {
         let target = WorkspaceSettingsHandoff.resolve(projectID: "project-z", visibleProjects: rows, connected: true)
         XCTAssertEqual(target?.projectID, "project-z")
         XCTAssertEqual(target?.row, archived)
-        XCTAssertEqual(target?.title, "Studio")
+        XCTAssertEqual(target?.row.title, "Studio")
         XCTAssertEqual(Set(ProjectSettingsTab.allCases), [.identity, .work, .taxonomy, .storage, .media])
     }
 
