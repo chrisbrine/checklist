@@ -199,6 +199,10 @@ export class Workspace {
     return this.app.main.load("passive");
   }
 
+  #detailTouched(batch, detailed, hit) {
+    return hit(detailed) || Boolean(this.app.detail.touches?.(batch));
+  }
+
   #queueIntegrationsFlag(batch, work) {
     if (batchHasIntegration(batch) && this.app.state.surface !== "integrations") {
       work.push(this.app.run(this.integrationsLane, signal => refreshIntegrationsFlag(this.app, signal)));
@@ -213,7 +217,8 @@ export class Workspace {
     if (projectsChanged(batch)) keep.add("/v1/projects");
     this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
     const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
-    const mainHit = hit(listed) || (this.app.main.page?.kind === "rounds" && this.app.rounds.touches(batch)), detailHit = hit(detailed), work = [];
+    const mainHit = hit(listed) || (this.app.main.page?.kind === "rounds" && this.app.rounds.touches(batch));
+    const detailHit = this.#detailTouched(batch, detailed, hit), work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
     this.#queueIntegrationsFlag(batch, work);
     if (hit(counted)) work.push(this.app.loadReviews());

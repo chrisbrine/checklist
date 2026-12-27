@@ -127,7 +127,7 @@ export function renderTabs(state, go) {
   const isProject = state.surface === "project", isMedia = isProject && state.tab === "media", reviews = state.reviews.get(state.project);
   ui.shell.dataset.surface = isMedia ? "media" : state.surface;
   ui.tabs.hidden = !isProject;
-  showVersions(isMedia);
+  showVersions(state, isMedia);
   const label = reviews?.count ? `Media review (${reviews.count})` : "Media review";
   const words = text => (text.startsWith("Media review") ? [el("span", {text: "Media"}), el("span", {className: "wide", text: " review"}), el("span", {className: "visually-hidden", text: text.slice(12)})] : [el("span", {text})]);
   const tabs = !isProject ? [] : [["tickets", "Tickets"], ["epics", "Epics"], ...(isMedia || reviews?.isShown ? [["media", label]] : []), ["info", "Info"]];
@@ -140,7 +140,13 @@ export function renderTabs(state, go) {
 }
 
 /** In the desktop app a page can also be the app's own one. The switch is there only when the app offers it. */
-function showVersions(isMedia) { if (ui.versions) ui.versions.hidden = !isMedia || !desktop().can("native_page"); }
+function showVersions(state, isMedia) {
+  if (!ui.versions) return;
+  const host = desktop();
+  const isTicketsOrEpics = state.surface === "all" || (state.surface === "project" && (state.tab === "tickets" || state.tab === "epics"));
+  const canSwitch = isMedia ? host.can("native_page") : isTicketsOrEpics && host.can("native_page") && host.can("ticket_selection");
+  ui.versions.hidden = !canSwitch;
+}
 
 function pagerSummary(state) {
   if (state.error) return state.error;

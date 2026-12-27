@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {defaultFilters, paths, projectSelector} from "./routes.js";
+import {ticketReads} from "./ticket-routes.js";
 import {passesEdge} from "./testing/edge.js";
 
 /* CL-877: the page read the Media review list with a query name that the web edge did not know. The edge answered 404 by itself, so the page
@@ -131,4 +132,35 @@ test("the web edge enforces printable-ASCII targets and the 16,384-byte octet ce
   ]) {
     assert.equal(passesEdge(bad), false, `len=${Buffer.byteLength(bad, "utf8")}`);
   }
+});
+
+test("the web edge allows every CL-864 T0 shared ticket read and refuses malformed or duplicate queries", () => {
+  const p = `/v1/projects/${projectSelector(id)}`;
+  const ok = [
+    ticketReads.projects({archived: true}), ticketReads.projects({cursor}), ticketReads.projects({archived: true, cursor}),
+    ticketReads.projectMore(id), ticketReads.triages(id, {state: "current", text: "pass 42"}, cursor),
+    ticketReads.triages(id, {state: "past"}), ticketReads.triages(id, {state: "all"}),
+    ticketReads.epics(id, {epicId: "e1", text: "shared", archived: true}, cursor), ticketReads.epics(id, {archived: false}),
+    ticketReads.history(id, {taskId: "t1", kind: "message"}, cursor), ticketReads.history(id, {triageId: "g1", kind: "event"}),
+    ticketReads.attachmentsMore(id, "task one", cursor), ticketReads.triageStays(id, "g1", {state: "current"}, cursor),
+    ticketReads.triageStays(id, "g1", {state: "past"}), ticketReads.triageBatches(id, "g1", cursor),
+    ticketReads.batchDetail(id, "b1"), ticketReads.batchDetail(id, "b1", cursor),
+    ticketReads.ticketRequests(id, "t1", cursor), ticketReads.ticketHealth(id, "t1"),
+    ticketReads.earlierFiles(id, "t1", cursor), ticketReads.ticketSources(id, "t1", cursor),
+    ticketReads.submissions(id, "t1", cursor), ticketReads.submissionDetail(id, "t1", "sub 1"),
+    ticketReads.note(id, "msg 1"), ticketReads.noteDeliveries(id, "msg 1", cursor),
+  ];
+  for (const path of ok) assert.ok(passesEdge(path), path);
+  const bad = [
+    "/v1/projects?state=active", "/v1/projects?limit=10", "/v1/projects?state=archived&state=archived",
+    "/v1/projects?cursor=a&cursor=b", `${p}?more=0`, `${p}?more=1&more=1`, `${p}/policy?more=1`,
+    `${p}/triages?state=unknown`, `${p}/triages?state=current&state=past`, `${p}/epics?archived=yes`,
+    `${p}/history?task_id=t1&triage_id=g1`, `${p}/history?task_id=t1&kind=other`,
+    `${p}/tickets/t1/attachments?more=0`, `${p}/tickets/t1/attachments?more=1&limit=51`, `${p}/tickets/t1/attempts?more=1`,
+    `${p}/triages/g1/stays?state=all`, `${p}/triages/g1/stays?limit=51`, `${p}/triages/g1/batches?limit=51`,
+    `${p}/triages/g1`, `${p}/batches/b1?limit=10`, `${p}/batches/b1?cursor=x`, `${p}/batches/b1?members=a&members=b`,
+    `${p}/tickets/t1/requests?limit=51`, `${p}/tickets/t1/health?limit=1`, `${p}/tickets/t1/submissions/s1?limit=1`,
+    `${p}/messages/m1?limit=1`, `${p}/messages/m1/deliveries?limit=51`, `${p}/messages/m1/deliveries?cursor=a&cursor=b`,
+  ];
+  for (const path of bad) assert.equal(passesEdge(path), false, path);
 });

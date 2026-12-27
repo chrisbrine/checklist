@@ -1,0 +1,74 @@
+{
+  "about": "Common host and page link extraction cases for shared Tickets, Epics and Triages (CL-864 T0). Only https addresses without userinfo, control characters, or bidi marks earn a handle.",
+  "cases": [
+    {
+      "name": "plain_https_url",
+      "text": "See https://example.com/docs/guide for details.",
+      "links": ["https://example.com/docs/guide"]
+    },
+    {
+      "name": "trailing_sentence_punctuation_trimmed",
+      "text": "Open https://example.com/a/b, then https://example.com/c/d! Also (https://example.com/e/f).",
+      "links": [
+        "https://example.com/a/b",
+        "https://example.com/c/d",
+        "https://example.com/e/f"
+      ]
+    },
+    {
+      "name": "markdown_link_and_balanced_parens",
+      "text": "Read [Swift](https://en.wikipedia.org/wiki/Swift_(programming_language)) and [Home](https://example.com/home).",
+      "links": [
+        "https://en.wikipedia.org/wiki/Swift_(programming_language)",
+        "https://example.com/home"
+      ]
+    },
+    {
+      "name": "uppercase_scheme_normalized",
+      "text": "Link: HTTPS://Example.COM/Path?q=1#top",
+      "links": ["https://Example.COM/Path?q=1#top"]
+    },
+    {
+      "name": "deduplicates_preserving_first_order",
+      "text": "First https://example.com/one then https://example.com/two and again https://example.com/one.",
+      "links": [
+        "https://example.com/one",
+        "https://example.com/two"
+      ]
+    },
+    {
+      "name": "rejects_non_https_schemes",
+      "text": "http://example.com javascript:alert(1) data:text/html,hi file:///etc/passwd ftp://example.com/a mailto:a@b.com checklist-app://localhost/index.html",
+      "links": []
+    },
+    {
+      "name": "rejects_userinfo_and_empty_userinfo",
+      "text": "https://user@example.com/a https://user:pass@example.com/b https://@example.com/c",
+      "links": []
+    },
+    {
+      "name": "rejects_control_and_bidi_override",
+      "text": "https://example.com/good\u202Eevil https://example.com/\u2066iso",
+      "links": []
+    },
+    {
+      "name": "rejects_empty_host",
+      "text": "https:///only-path https://",
+      "links": []
+    },
+    {
+      "name": "rejects_embedded_scheme_in_word",
+      "text": "foohttps://example.com/not-a-link",
+      "links": []
+    },
+    {
+      "name": "stops_at_angle_and_quote_delimiters",
+      "text": "<https://example.com/angle> \"https://example.com/quoted\" `https://example.com/code`",
+      "links": [
+        "https://example.com/angle",
+        "https://example.com/quoted",
+        "https://example.com/code"
+      ]
+    }
+  ]
+}

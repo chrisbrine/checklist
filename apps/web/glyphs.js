@@ -25,6 +25,9 @@ const shapes = {
   list: [path("M2.6 4h.1M2.6 8h.1M2.6 12h.1M5.6 4h8M5.6 8h8M5.6 12h8")],
   bell: [path("M4 11V7.4a4 4 0 0 1 8 0V11l1.2 1.4H2.8zM6.8 14h2.4")],
   people: [["circle", {cx: 6, cy: 5.4, r: 2.4}], path("M1.8 13c.3-2.8 2-4.2 4.2-4.2s3.9 1.4 4.2 4.2M10.8 3.4a2.3 2.3 0 0 1 0 4.2M12 9.2c1.3.5 2.1 1.8 2.3 3.8")],
+  active: [circle(5.8), path("M8 2.2a5.8 5.8 0 0 0 0 11.6z", solid)],
+  ready: [circle(5.8), circle(2.2, solid)],
+  parked: [path("M5.6 3.6v8.8M10.4 3.6v8.8", {"stroke-width": 2.2})],
   check: [path("M3.4 8.4l2.8 2.8 6.4-6.6")],
 };
 
@@ -65,3 +68,22 @@ export function adviceMark(text) {
 
 /** What a suggestion asks for, as a choice of the owner. */
 export const choiceWord = disposition => ({accepted: "Accept", excluded: "Exclude"})[disposition] ?? states[disposition].word;
+
+/** The nine ticket states with their shapes and color tokens (shared-tickets-design.md). Done stays gray on purpose. */
+export const ticketStates = Object.freeze({
+  active: {word: "Active", sign: "active", tone: "accept"},
+  review: {word: "Review", sign: "look", tone: "look"},
+  ready: {word: "Ready", sign: "ready", tone: "accept"},
+  queued: {word: "Queued", sign: "wait", tone: "wait"},
+  blocked: {word: "Blocked", sign: "change", tone: "change"},
+  parked: {word: "Parked", sign: "parked", tone: "stale"},
+  draft: {word: "Draft", sign: "draft", tone: "wait"},
+  done: {word: "Done", sign: "accept", tone: "wait"},
+  canceled: {word: "Canceled", sign: "out", tone: "out"},
+});
+
+/** Ticket state sign and word paired together for rows and detail fact lines. */
+export function ticketStateMark(state, label = null) {
+  const spec = ticketStates[state] ?? ticketStates.queued;
+  return el("span", {className: `state ${spec.tone}`}, glyph(spec.sign), el("span", {text: label || spec.word}));
+}

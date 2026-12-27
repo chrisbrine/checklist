@@ -49,6 +49,10 @@ select, input[type="search"], input[type="text"], textarea {
 .segments { display: inline-flex; flex: none; padding: 2px; border-radius: calc(var(--r-control) + 2px); background: var(--well); }
 .segments button { min-height: calc(var(--hit) - 4px); padding: .1rem .65rem; border: 0; background: none; font-size: .8667rem; font-weight: 520; color: var(--ink-2); white-space: nowrap; }
 .segments button[aria-pressed="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .14); }
+.detail-segments { display: inline-flex; flex-wrap: wrap; gap: var(--s1); padding: 2px; border-radius: calc(var(--r-control) + 2px); background: var(--well); margin-bottom: var(--s4); }
+.detail-segment { display: inline-flex; align-items: center; gap: var(--s2); min-height: calc(var(--hit) - 4px); padding: .1rem .65rem; border: 0; background: none; font-size: .8667rem; font-weight: 520; color: var(--ink-2); }
+.detail-segment[aria-selected="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .14); }
+.segment-count { color: var(--ink-3); }
 
 .pane-head { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .5rem; }
 .pane-head h2 { flex: 1 1 12rem; }
@@ -81,7 +85,8 @@ button.badge.chip[aria-pressed="true"] { background: var(--accent-soft); box-sha
   display: flex; flex-wrap: wrap; gap: .25rem .5rem; width: 100%; text-align: left;
   background: var(--sheet); padding: .55rem .75rem; align-items: center;
 }
-.row[aria-current] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft); }
+/* On a selected row, --ink-3 and --out fail 4.5 contrast in dark mode against --accent-soft (4.43). */
+.row[aria-current] { --ink-3: var(--ink-2); --out: var(--wait); border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft); }
 .row .title { order: 2; flex: 1 0 100%; }
 .row .progress {
   order: 3; flex: 1 0 100%; min-width: 0; color: var(--ink-3); font-size: .82rem; font-style: italic;

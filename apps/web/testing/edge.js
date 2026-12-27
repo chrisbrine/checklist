@@ -1,45 +1,75 @@
 /* Test-only: the reads that the web edge lets through. It answers any other path under /v1/ with 404 by itself, and no log of the gateway or the
  * server shows that. The rules are those of matcher `@api` in Fleet stacks/checklist/web-active.caddy.tmpl. Change both together: a new query name
  * of the page that only stands here works in every test and never on the live site (CL-877). */
+const ASCII_TARGET = /^[!-~]+$/;
+const B64 = "(?:(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])|(?:[A-Za-z0-9_-]{4})+)";
+const SEG = "(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+";
+const PROJ = "p1_([0-9a-f]{2})+";
+const LIM = "(?:[1-9]|[1-4][0-9]|50)";
+const CUR = "[A-Za-z0-9_-]+";
+const q = (...parts) => `([?](?:${parts.join("|")})(&(?:${parts.join("|")}))*)?$`;
+const re = body => new RegExp(body);
+
 const allowed = [
   /^\/v1\/(web\/session|projects|workspace\/bootstrap)$/,
   /^\/v1\/events(\?cursor=[A-Za-z0-9_-]+)?$/,
   /^(\/v1|\/v1\/projects\/p1_([0-9a-f]{2})+)\/tickets(\?(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+|text=[^&]*|filter=[A-Za-z0-9_-]+|facets=none|ids=[^&]+)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+|text=[^&]*|filter=[A-Za-z0-9_-]+|facets=none|ids=[^&]+))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/triages(\?(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+|triage_id=[^&]*)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+|triage_id=[^&]*))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/epics(\?(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+(\/(policy|taxonomy)|\/requests\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/tickets\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+(\/(attempts|review|relations|attachments)(\?(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?)?$/,
-  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/history(\?(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+|task_id=[^&]*)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+|task_id=[^&]*))*)?$/,
+  re(`^/v1/projects/${PROJ}(/(policy|taxonomy)|/requests/${SEG})?$`),
+  re(`^/v1/projects/${PROJ}[?]more=1$`),
+  re(`^/v1/projects/${PROJ}/requests/${SEG}[?]more=1$`),
+  re(`^/v1/projects/${PROJ}/tickets/${SEG}(/(attempts|review|relations|attachments)${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)})?$`),
+  re(`^/v1/projects/${PROJ}/batches/${SEG}([?]members=${CUR})?$`),
+  re(`^/v1/projects/${PROJ}/(tickets/${SEG}/(health|submissions/${SEG})|messages/${SEG})$`),
   /^\/v1\/workspace(\?(?:surface=requests|project_id=[^&]*|owner_inbox_status=[^&]*|owner_inbox_kind=media|text=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:surface=requests|project_id=[^&]*|owner_inbox_status=[^&]*|owner_inbox_kind=media|text=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents\/roster(\?(?:project_id=[^&]*|include_quiet=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|include_quiet=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents(\?(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
-  /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received(\?(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
-  /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received\?(project_id=p1_([0-9a-f]{2})+&message_id=[^&]+|message_id=[^&]+&project_id=p1_([0-9a-f]{2})+)$/,
+  re(`^/v1/agents/${SEG}/received${q("project_id=[^&]*", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`),
+  re(`^/v1/agents/${SEG}/received[?](project_id=${PROJ}&message_id=[^&]+|message_id=[^&]+&project_id=${PROJ})$`),
   /^\/v1\/integrations(\?(?:limit=(?:[1-9]|[1-4][0-9]|50)(?:&cursor=[A-Za-z0-9_-]+)?|cursor=[A-Za-z0-9_-]+(?:&limit=(?:[1-9]|[1-4][0-9]|50))?))?$/,
 ];
 
-const ASCII_TARGET = /^[!-~]+$/;
-const B64 = "(?:(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])|(?:[A-Za-z0-9_-]{4})+)";
-const SEG = "(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+";
-const PFX = "^\\/v1\\/projects\\/p1_([0-9a-f]{2})+\\/media";
-const mediaRules = [
-  {re: new RegExp(`${PFX}\\/types([?](?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`)},
-  {re: new RegExp(`${PFX}\\/rounds([?](?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`)},
-  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}([?](?:directions|tickets)=[A-Za-z0-9_-]+)?$`)},
-  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/items([?](?:filter=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:filter=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`), bounded: ["filter", 10923]},
-  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/counts([?](?:filter=${B64}|item_id=[^&;]*)(&(?:filter=${B64}|item_id=[^&;]*))*)?$`), bounded: ["filter", 10923]},
-  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/items\\/${SEG}$`)},
-  {re: new RegExp(`${PFX}\\/rounds\\/${SEG}\\/items\\/${SEG}\\/examples([?](?:match=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:match=${B64}|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$`), bounded: ["match", 2731]},
+const uniqueRules = [
+  {re: re(`^/v1/projects[?](?:state=archived|cursor=${CUR})(&(?:state=archived|cursor=${CUR}))?$`), unique: ["state", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/triages${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "triage_id=[^&]*", "state=(current|past|all)", "text=[^&]*")}`), unique: ["limit", "cursor", "triage_id", "state", "text"]},
+  {re: re(`^/v1/projects/${PROJ}/epics${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "epic_id=[^&]*", "text=[^&]*", "archived=(true|false)")}`), unique: ["limit", "cursor", "epic_id", "text", "archived"]},
+  {re: re(`^/v1/projects/${PROJ}/history${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "task_id=[^&]*", "triage_id=[^&]*", "kind=(event|message)")}`), unique: ["limit", "cursor", "task_id", "triage_id", "kind"], xor: ["task_id", "triage_id"]},
+  {re: re(`^/v1/projects/${PROJ}/requests/${SEG}(/answers${q(`limit=${LIM}`, `cursor=${CUR}`)}|/files[?](?:(?:limit=${LIM}|cursor=${CUR})&){0,2}kind=(submitted|earlier_request|earlier_review)(?:&(?:limit=${LIM}|cursor=${CUR})){0,2}|/recipients[?](?:(?:limit=${LIM}|cursor=${CUR})&){0,2}answer=[^&;]+(?:&(?:limit=${LIM}|cursor=${CUR})){0,2})$`), unique: ["limit", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/tickets/${SEG}/attachments[?](?:limit=${LIM}|cursor=${CUR}|more=1)(&(?:limit=${LIM}|cursor=${CUR}|more=1)){0,2}$`), unique: ["limit", "cursor", "more"]},
+  {re: re(`^/v1/projects/${PROJ}/triages/${SEG}(/stays([?](?:state=(current|past)|limit=${LIM}|cursor=${CUR})(&(?:state=(current|past)|limit=${LIM}|cursor=${CUR})){0,2})?|/batches([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?)$`), unique: ["state", "limit", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/tickets/${SEG}/(requests|submissions|sources|earlier-files)([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?$`), unique: ["limit", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/messages/${SEG}/deliveries([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?$`), unique: ["limit", "cursor"]},
 ];
 
+const PFX = `^/v1/projects/${PROJ}/media`;
+const mediaRules = [
+  {re: re(`${PFX}/types${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`)},
+  {re: re(`${PFX}/rounds${q("type_id=[^&]*", "state=(live|earlier|draft|open|closed|canceled|archived)", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`)},
+  {re: re(`${PFX}/rounds/${SEG}([?](?:directions|tickets)=${CUR})?$`)},
+  {re: re(`${PFX}/rounds/${SEG}/items${q(`filter=${B64}`, "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`), bounded: ["filter", 10923]},
+  {re: re(`${PFX}/rounds/${SEG}/counts${q(`filter=${B64}`, "item_id=[^&;]*")}`), bounded: ["filter", 10923]},
+  {re: re(`${PFX}/rounds/${SEG}/items/${SEG}$`)},
+  {re: re(`${PFX}/rounds/${SEG}/items/${SEG}/examples${q(`match=${B64}`, "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`), bounded: ["match", 2731]},
+];
+
+const queryParts = path => (path.includes("?") ? path.slice(path.indexOf("?") + 1).split("&") : []);
+
 const singleBounded = (path, [name, max]) => {
-  const query = path.includes("?") ? path.slice(path.indexOf("?") + 1) : "";
-  const hits = query ? query.split("&").filter(part => part.startsWith(`${name}=`)) : [];
+  const hits = queryParts(path).filter(part => part.startsWith(`${name}=`));
   return hits.length <= 1 && (hits.length === 0 || hits[0].length - name.length - 1 <= max);
 };
+
+function passesUnique(path, {re: pattern, unique, xor}) {
+  if (!pattern.test(path)) return false;
+  const parts = queryParts(path);
+  if (unique.some(name => parts.filter(part => part.startsWith(`${name}=`)).length > 1)) return false;
+  if (xor && xor.every(name => parts.some(part => part.startsWith(`${name}=`)))) return false;
+  return true;
+}
 
 /** Whether the edge passes this path with its query on to the gateway. */
 export const passesEdge = path =>
   ASCII_TARGET.test(path) &&
   Buffer.byteLength(path, "utf8") <= 16384 &&
-  (allowed.some(rule => rule.test(path)) || mediaRules.some(r => r.re.test(path) && (!r.bounded || singleBounded(path, r.bounded))));
+  (allowed.some(rule => rule.test(path))
+    || uniqueRules.some(rule => passesUnique(path, rule))
+    || mediaRules.some(r => r.re.test(path) && (!r.bounded || singleBounded(path, r.bounded))));

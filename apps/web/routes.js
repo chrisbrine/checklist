@@ -1,3 +1,5 @@
+import {isUncacheableTicketRoute, matchTicketRoute} from "./ticket-routes.js";
+
 const encoder = new TextEncoder();
 const textLimit = 4000;
 const pathSafe = /^[A-Za-z0-9_~!$&'()+,;=:@.-]$/;
@@ -69,7 +71,7 @@ const optionalFacets = ["tag_ids", "tag_mode", "planned_assignee", "actual_assig
 export function encodeFilter(filters) {
   const status = scopedParts(filters.status)?.[1] || filters.status || "all";
   const view = {
-    surface: filters.archived ? "archived" : "tickets",
+    surface: filters.surface === "trash" || filters.trash ? "trash" : filters.archived ? "archived" : "tickets",
     status_filter: status,
     tag_filter: "all",
     group_by: filters.group || "status",
@@ -86,14 +88,22 @@ function sourceFacet(filters) {
   return {source_provider: provider, external_state: state};
 }
 
-function facetValues(filters) {
+function tagFacet(filters) {
+  if (Array.isArray(filters.tag_ids) && filters.tag_ids.length) {
+    const ids = [...new Set(filters.tag_ids.map(item => scopedParts(item)?.[1] || item).filter(Boolean))];
+    return ids.length ? {tag_ids: ids, tag_mode: filters.tag_mode || "any"} : {};
+  }
   const tag = scopedParts(filters.tag)?.[1] || filters.tag || undefined;
+  return tag ? {tag_ids: [tag], tag_mode: filters.tag_mode || "any"} : {};
+}
+
+function facetValues(filters) {
   return {
-    tag_ids: tag ? [tag] : undefined,
-    tag_mode: tag ? "any" : undefined,
-    actual_assignee: clampText(filters.assignee ?? "") || undefined,
-    epic_id: scopedParts(filters.epic)?.[1] || undefined,
-    triage_id: scopedParts(filters.triage)?.[1] || undefined,
+    ...tagFacet(filters),
+    planned_assignee: clampText(filters.planned_assignee ?? "") || undefined,
+    actual_assignee: clampText(filters.actual_assignee ?? filters.assignee ?? "") || undefined,
+    epic_id: scopedParts(filters.epic)?.[1] || filters.epic_id || undefined,
+    triage_id: scopedParts(filters.triage)?.[1] || filters.triage_id || undefined,
     ...sourceFacet(filters),
   };
 }
@@ -227,7 +237,7 @@ const routeTable = [
   [/^\/v1\/projects\/[^/]+\/policy$/, ["policy"], "projects_read"],
   [/^\/v1\/projects\/[^/]+\/taxonomy$/, ["taxonomy"], "projects_read"],
   [/^\/v1\/projects\/[^/]+\/history$/, ["tickets", "received", "history"], "ticket_detail_read"],
-  [/^\/v1\/projects\/[^/]+\/tickets\/[^/]+(\/[a-z]+)?$/, ["tickets", "taxonomy", "integration"], "ticket_detail_read"],
+  [/^\/v1\/projects\/[^/]+\/tickets\/[^/]+(\/(attempts|review|relations|attachments))?$/, ["tickets", "taxonomy", "integration"], "ticket_detail_read"],
   [/^\/v1\/projects\/[^/]+\/requests\/[^/]+$/, ["needs_you"], "needs_you_read"],
   [/^\/v1\/projects\/[^/]+\/media\/(types|rounds(\/[^/]+(\/counts|\/items(\/[^/]+(\/examples)?)?)?)?)$/, ["media"], "media_read"],
 ];
@@ -235,10 +245,13 @@ const routeTable = [
 /** Describe a read path: its project selector (or null), projection classes and capability. */
 export function describe(path) {
   const url = new URL(path, "https://checklist.invalid");
-  const match = routeTable.find(([pattern]) => pattern.test(url.pathname));
-  if (!match) return null;
+  const ticketMatch = matchTicketRoute(url.pathname);
+  const match = ticketMatch ? null : routeTable.find(([pattern]) => pattern.test(url.pathname));
+  if (!ticketMatch && !match) return null;
   const project = url.pathname.match(/^\/v1\/projects\/([^/]+)/)?.[1] ?? url.searchParams.get("project_id");
-  return {project, classes: match[1], capability: match[2]};
+  return ticketMatch
+    ? {project, classes: ticketMatch.classes, capability: ticketMatch.capability}
+    : {project, classes: match[1], capability: match[2]};
 }
 
 /** Normalize a read path: sorted query keys so equivalent reads share one cache key. */
@@ -253,6 +266,7 @@ export function cacheable(path) {
   const url = new URL(path, "https://checklist.invalid");
   if (["/v1/web/session", "/v1/events", "/v1/projects", "/v1/workspace/bootstrap"].includes(url.pathname)) return false;
   if (/^\/v1\/projects\/[^/]+\/requests\//.test(url.pathname)) return false;
+  if (isUncacheableTicketRoute(url.pathname)) return false;
   return !url.searchParams.has("message_id") && !url.searchParams.has("ids") && describe(path) !== null;
 }
 

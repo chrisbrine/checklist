@@ -3,7 +3,7 @@ import {glyph} from "./glyphs.js";
 import {announce, setNav, setStatus, ui} from "./layout.js";
 import {Workspace} from "./live.js";
 import {deadlineMilliseconds} from "./loader.js";
-import {offerPage} from "./media-host.js";
+import {desktop, offerPage} from "./media-host.js";
 import {loadWebCore} from "./read.js";
 
 let workspace;
@@ -24,7 +24,11 @@ function wire(current) {
   ui.loadMore.addEventListener("click", () => current.loadMore(true));
   current.main.observeScroll();
   current.reviewPage.observe();
-  ui.native.addEventListener("click", () => current.reviewPage.openNative());
+  ui.native.addEventListener("click", () => {
+    if (current.state.surface === "project" && current.state.tab === "media") return current.reviewPage.openNative();
+    const page = current.state.surface === "project" && current.state.tab === "epics" ? "epics" : "tickets";
+    void desktop().request("native_page", {project_id: current.state.project, page}).catch(() => {});
+  });
   offerPage(window, {refresh: () => void workspace.bootstrap(true), move: delta => current.rounds.move(Math.sign(delta)),
     select: item => void current.rounds.jump(String(item)), playAll: () => current.reviewPage.playAll()});
   window.addEventListener("hashchange", () => current.syncFromHash());
