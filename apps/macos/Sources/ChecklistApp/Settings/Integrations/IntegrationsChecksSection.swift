@@ -1,3 +1,4 @@
+import ChecklistIntegrations
 import ChecklistStyle
 import SwiftUI
 

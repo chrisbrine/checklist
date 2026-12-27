@@ -13,6 +13,7 @@ public struct LinkPreviewRequest: Encodable, Equatable, Sendable {
 
 public struct ScopesListRequest: Equatable, Sendable {
     public var connectionID: String, projectID: String?, query: String?, cursor: String?, limit: Int, gitRemotes: [String] = []
+    public var organization: String?
     public init(connectionID: String, projectID: String? = nil, query: String? = nil, cursor: String? = nil, limit: Int = 25) {
         self.connectionID = connectionID; self.projectID = projectID; self.query = query; self.cursor = cursor; self.limit = limit
     }
@@ -136,6 +137,7 @@ public protocol IntegrationsClientProtocol: Sendable {
     func fetchProviders() async throws -> [IntegrationProviderManifest]
     func fetchOverview() async throws -> IntegrationsOverviewPayload
     func fetchStatus(projectID: String?) async throws -> IntegrationStatusSnapshot
+    func fetchOrganizations(_ request: ScopesListRequest) async throws -> IntegrationOrganizationsPage
     func fetchScopes(_ request: ScopesListRequest) async throws -> IntegrationScopesPage
     func previewLink(_ request: LinkPreviewRequest) async throws -> IntegrationLinkPreview
     func stageCredential(_ request: CredentialStageRequest) async throws -> CredentialStageResponse
@@ -155,4 +157,7 @@ public protocol IntegrationsClientProtocol: Sendable {
 
 public extension IntegrationsClientProtocol {
     func fetchStatus() async throws -> IntegrationStatusSnapshot { try await fetchStatus(projectID: nil) }
+    func fetchOrganizations(_ request: ScopesListRequest) async throws -> IntegrationOrganizationsPage {
+        throw IntegrationsClientError.featureUnavailable
+    }
 }

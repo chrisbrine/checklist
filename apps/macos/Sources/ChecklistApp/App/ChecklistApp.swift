@@ -1,4 +1,6 @@
 import AppKit
+import ChecklistPreferences
+import ChecklistProjectSettings
 import ChecklistTransport
 import SwiftUI
 
@@ -77,7 +79,11 @@ struct ChecklistApp: App {
 
     private func workspace(_ id: UUID? = nil) -> some View {
         WorkspaceWindowScene(registry: runtime.windows, windowID: id) { state in
+            let refreshID = state.watcher.integrationInvalidationID
             WorkspaceRoot(runtime: runtime, state: state)
+                .environment(\.projectIntegrations, .init(refreshID: refreshID) { project, client in
+                    AnyView(ProjectIntegrationsView(project: project, client: client, refreshID: refreshID))
+                })
                 .task { await runtime.start(delegate: delegate) { openWindow(id: "checklist") } }
         }
     }

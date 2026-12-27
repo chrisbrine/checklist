@@ -81,11 +81,14 @@ final class IntegrationsStoreAndLinkTests: XCTestCase {
         XCTAssertFalse(store.showingCustomInterval)
     }
 
-    func testLinkViewModelNoSilentProjectSelectionRaceGuardsAndConflictReload() async throws {
+    func testLinkViewModelNoSilentProjectSelectionAndAccountRaceGuards() async {
         let client = FakeIntegrationsClient()
         let slowScopesGate = AsyncGate()
+        let started = AsyncGate()
+        client.offerOwners("old", "new")
         client.scopesHandler = { req in
             if req.connectionID == "c-slow" {
+                await started.open()
                 await slowScopesGate.wait()
                 return IntegrationScopesPage(scopes: [IntegrationScopeEntry(canonicalID: "old/repo", displayName: "old/repo")])
             }
@@ -106,17 +109,28 @@ final class IntegrationsStoreAndLinkTests: XCTestCase {
         XCTAssertEqual(model.saveBlockedReason, "Choose a project first.")
 
         // Race-safe loadScopes: slow reply for c-slow MUST NOT overwrite c-fast (§D #23).
+        model.selectProject("p-1")
+        model.selectConnection("c-slow")
+        await model.loadOrganizations()
+        model.selectOrganization("old")
         let slowTask = Task { await model.loadScopes() }
-        try await Task.sleep(for: .milliseconds(10))
+        await started.wait()
         model.selectConnection("c-fast")
+        await model.loadOrganizations()
+        model.selectOrganization("new")
         await model.loadScopes()
         await slowScopesGate.open()
         await slowTask.value
         XCTAssertEqual(model.scopes.map(\.canonicalID), ["new/repo"])
         // Cross-referenced from existingLinks so "Linked to Sudoku Haven" shows even without server linked_project_id (§A #5).
         XCTAssertEqual(model.scopes.first?.linkedProjectName, "Sudoku Haven")
+    }
 
-        // Edit conflict reloads fresh revision from server so re-saving works (§B #13).
+    func testEditConflictReloadsFreshRevisionAndCanCheckReceipt() async {
+        let client = FakeIntegrationsClient()
+        let connB = IntegrationConnection(id: "c-fast", providerID: "github", accountDisplay: "bot-b")
+        let config = LinkProjectConfig(providers: [IntegrationTestFixtures.githubManifest()], connections: [connB],
+                                       projects: [.init(id: "p-1", name: "Sudoku Haven")])
         var staleLink = IntegrationLink(id: "l-edit", connectionID: "c-fast", projectID: "p-1", providerID: "github", scope: "acme/sudoku")
         staleLink.revision = 2
         var freshLink = staleLink; freshLink.revision = 4
@@ -164,9 +178,13 @@ final class IntegrationsStoreAndLinkTests: XCTestCase {
         let sPub = IntegrationSuggestion(scope: "acme/pub", reason: "Matches remote")
         let sLinked = IntegrationSuggestion(scope: "acme/linked", reason: "Already linked")
         let sUnknown = IntegrationSuggestion(scope: "acme/mystery", reason: "Unknown visibility")
-        client.scopesHandler = { _ in IntegrationScopesPage(scopes: [publicScope, linkedScope], suggestions: [sPub, sLinked, sUnknown]) }
+        let unknown = IntegrationScopeEntry(canonicalID: "acme/mystery", displayName: "Mystery", visibility: .unknown)
+        client.offerOwners("acme")
+        client.scopesHandler = { _ in .init(scopes: [publicScope, linkedScope, unknown], suggestions: [sPub, sLinked, sUnknown]) }
 
-        let vm = store.makeLinkProjectViewModel(preselectedConnectionID: "c-gh")
+        let vm = store.makeLinkProjectViewModel(preselectedProjectID: "p-linked", preselectedConnectionID: "c-gh")
+        await vm.loadOrganizations()
+        vm.selectOrganization("acme")
         await vm.loadScopes()
         XCTAssertEqual(vm.suggestions.first(where: { $0.scopeCanonicalID == "acme/pub" })?.visibility, .public)
         XCTAssertTrue(vm.suggestions.first(where: { $0.scopeCanonicalID == "acme/linked" })?.isAlreadyLinked == true)
@@ -218,6 +236,7 @@ final class IntegrationsStoreAndLinkTests: XCTestCase {
 
     func testAccountSwitchClearsSuggestionsAndHostAwareDuplicateDetection() async {
         let client = FakeIntegrationsClient()
+        client.offerOwners("fleet", provider: "gitea")
         var giteaA = IntegrationConnection(id: "c-a", providerID: "gitea", accountDisplay: "bot-a", state: .active)
         giteaA.host = "git-a.example.com:3443"
         var giteaB = IntegrationConnection(id: "c-b", providerID: "gitea", accountDisplay: "bot-b", state: .active)
@@ -238,10 +257,12 @@ final class IntegrationsStoreAndLinkTests: XCTestCase {
         }
         var config = LinkProjectConfig(
             providers: [IntegrationTestFixtures.giteaManifest()], connections: [giteaA, giteaB],
-            projects: [.init(id: "p-1", name: "Proj 1")], preselectedConnectionID: "c-a"
+            projects: [.init(id: "p-1", name: "Proj 1")], preselectedProjectID: "p-1", preselectedConnectionID: "c-a"
         )
         config.existingLinks = [existingOnA]
         let vm = LinkProjectViewModel(client: client, config: config)
+        await vm.loadOrganizations()
+        vm.selectOrganization("fleet")
         await vm.loadScopes()
         XCTAssertTrue(vm.scopes.first?.isAlreadyLinked == true)
         XCTAssertEqual(vm.suggestions.count, 1)
@@ -249,9 +270,11 @@ final class IntegrationsStoreAndLinkTests: XCTestCase {
         // Switching accounts clears suggestions immediately and different host is NOT flagged as duplicate.
         vm.selectConnection("c-b")
         XCTAssertTrue(vm.suggestions.isEmpty)
+        await vm.loadOrganizations()
+        vm.selectOrganization("fleet")
         await vm.loadScopes()
         XCTAssertTrue(vm.suggestions.isEmpty)
-        XCTAssertFalse(vm.scopes.first?.isAlreadyLinked == true)
+        XCTAssertEqual(vm.scopes.first?.isAlreadyLinked, false)
     }
 
     func testPlainEnglishSuggestionReasonsNoRawServerMessagesAndNoVaultSecretNames() {

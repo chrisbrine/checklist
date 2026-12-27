@@ -1,4 +1,5 @@
 import AppKit
+import ChecklistIntegrations
 import ChecklistStyle
 import SwiftUI
 
@@ -6,9 +7,8 @@ import SwiftUI
 public struct IntegrationsSettingsView: View {
     @Bindable var store: IntegrationsStore
     private let refreshID: UUID?
-    @State private var addAccountModel: AddAccountViewModel?; @State private var linkSheetModel: LinkProjectViewModel?
+    @State private var addAccountModel: AddAccountViewModel?
     @State private var detailsAccount: IntegrationConnection?; @State private var pendingDisconnect: IntegrationConnection?
-    @State private var pendingRemoveLink: IntegrationLink?
 
     public init(store: IntegrationsStore, refreshID: UUID? = nil) { self.store = store; self.refreshID = refreshID }
 
@@ -17,15 +17,10 @@ public struct IntegrationsSettingsView: View {
             .accessibilityIdentifier("integrations.settings")
             .task(id: refreshID) { await store.refresh() }
             .sheet(item: addAccountBinding) { box in
-                AddAccountWizardSheet(model: box.model, onFinished: { handleAccountFinished(shouldOpenLink: $0) })
-            }
-            .sheet(item: linkSheetBinding) { box in
-                LinkProjectSheet(model: box.model, onSaved: { saved in
-                    if let started = box.model.startedCheckRun {
-                        store.recordStartedProjectCheck(projectID: started.projectID, runID: started.runID)
-                    }
-                    Task { await store.refresh(eventProjectID: saved.projectID) }
-                })
+                AddAccountWizardSheet(model: box.model) { _ in
+                    addAccountModel = nil
+                    Task { await store.refresh() }
+                }
             }
             .sheet(item: $detailsAccount) { acct in
                 AccountDetailsSheet(connection: acct, provider: store.provider(for: acct.providerID), methodLabel: store.methodDisplayLabel(for: acct), timeZone: store.timeZone)
@@ -36,14 +31,6 @@ public struct IntegrationsSettingsView: View {
             } message: {
                 if let acct = pendingDisconnect {
                     Text(IntegrationCopy.disconnectMessage(linkCount: store.linkCount(for: acct.id), pendingActionCount: acct.pendingActionCount))
-                }
-            }
-            .confirmationDialog(removeLinkTitle, isPresented: removeLinkPresented, titleVisibility: .visible) {
-                Button("Cancel", role: .cancel) { pendingRemoveLink = nil }
-                Button("Remove link", role: .destructive) { confirmRemoveLink() }
-            } message: {
-                if let link = pendingRemoveLink {
-                    Text(IntegrationCopy.removeLinkMessage(itemPlural: store.provider(for: link.providerID)?.itemNoun.plural ?? "issues"))
                 }
             }
     }
@@ -83,13 +70,9 @@ public struct IntegrationsSettingsView: View {
             IntegrationsChecksSection(store: store)
             IntegrationsAccountsSection(store: store, actions: AccountRowCallbacks(
                 onAdd: { openAddAccount() }, onEdit: { openAddAccount(editing: $0, preferredMethod: $1) },
-                onDetails: { detailsAccount = $0 }, onDisconnect: { pendingDisconnect = $0 },
-                onLinkProject: { openLinkSheet(connectionID: $0.id) }
+                onDetails: { detailsAccount = $0 }, onDisconnect: { pendingDisconnect = $0 }
             ))
-            IntegrationsLinkedProjectsSection(
-                store: store, onAddLink: { openLinkSheet(projectID: $0) },
-                onEditLink: { openLinkSheet(editing: $0) }, onRemoveLink: { pendingRemoveLink = $0 }
-            )
+            IntegrationsLinkedProjectsSection(store: store)
         }
         .formStyle(.grouped)
     }
@@ -143,28 +126,14 @@ public struct IntegrationsSettingsView: View {
     private func openAddAccount(editing: IntegrationConnection? = nil, preferredMethod: SetupMethodKind? = nil) {
         addAccountModel = store.makeAddAccountViewModel(editing: editing, preferredMethod: preferredMethod, openURL: { NSWorkspace.shared.open($0) })
     }
-    private func openLinkSheet(projectID: String? = nil, connectionID: String? = nil, editing: IntegrationLink? = nil) {
-        linkSheetModel = store.makeLinkProjectViewModel(preselectedProjectID: projectID, preselectedConnectionID: connectionID, editing: editing)
-    }
-    private func handleAccountFinished(shouldOpenLink: Bool) {
-        let createdID = addAccountModel?.connectedAccountID; addAccountModel = nil
-        Task { await store.refresh(); if shouldOpenLink { openLinkSheet(connectionID: createdID) } }
-    }
 
     private var addAccountBinding: Binding<SheetBox<AddAccountViewModel>?> { Binding(get: { addAccountModel.map(SheetBox.init) }, set: { if $0 == nil { addAccountModel = nil } }) }
-    private var linkSheetBinding: Binding<SheetBox<LinkProjectViewModel>?> { Binding(get: { linkSheetModel.map(SheetBox.init) }, set: { if $0 == nil { linkSheetModel = nil } }) }
     private var disconnectPresented: Binding<Bool> { Binding(get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }) }
-    private var removeLinkPresented: Binding<Bool> { Binding(get: { pendingRemoveLink != nil }, set: { if !$0 { pendingRemoveLink = nil } }) }
     private var disconnectTitle: String {
         guard let acct = pendingDisconnect else { return "Disconnect account?" }
         return "Disconnect \(store.provider(for: acct.providerID)?.displayName ?? "Account") (\(acct.accountDisplay))?"
     }
-    private var removeLinkTitle: String { pendingRemoveLink.map { "Remove the link to \($0.scopeDisplay)?" } ?? "Remove link?" }
     private func confirmDisconnect() { guard let acct = pendingDisconnect else { return }; pendingDisconnect = nil; Task { await store.disconnectConnection(acct) } }
-    private func confirmRemoveLink() { guard let link = pendingRemoveLink else { return }; pendingRemoveLink = nil; Task { await store.removeLink(link) } }
 }
 
 private struct SheetBox<Model: AnyObject>: Identifiable { var id: ObjectIdentifier { ObjectIdentifier(model) }; let model: Model }
-private extension AddAccountViewModel {
-    var connectedAccountID: String? { if case .connected(let c, _) = outcome { return c.id }; return nil }
-}

@@ -141,6 +141,7 @@ final class FakeIntegrationsClient: IntegrationsClientProtocol, @unchecked Senda
     var overviewResult: Result<IntegrationsOverviewPayload, Error> = .success(.init())
     var statusResult: Result<IntegrationStatusSnapshot, Error> = .success(.init())
     var scopesPage = IntegrationScopesPage()
+    var organizationsHandler: (@Sendable (ScopesListRequest) async throws -> IntegrationOrganizationsPage)?
     var scopesHandler: (@Sendable (ScopesListRequest) async throws -> IntegrationScopesPage)?
     var stageResult: Result<CredentialStageResponse, Error> = .success(.init(credentialHandle: "handle-one-use-1"))
     var appFlowStartResult: Result<AppFlowStartResponse, Error> = .success(
@@ -168,6 +169,18 @@ final class FakeIntegrationsClient: IntegrationsClientProtocol, @unchecked Senda
     func fetchStatus(projectID: String?) async throws -> IntegrationStatusSnapshot {
         if let handler = lock.withLock({ statusHandler }) { return try await handler(projectID) }
         return try lock.withLock { statusResult }.get()
+    }
+
+    func offerOwners(_ owners: String..., provider: String = "github") {
+        organizationsHandler = { request in
+            .init(connectionID: request.connectionID, providerID: provider,
+                  organizations: owners.map { .init(id: $0, displayName: $0) })
+        }
+    }
+
+    func fetchOrganizations(_ request: ScopesListRequest) async throws -> IntegrationOrganizationsPage {
+        guard let handler = lock.withLock({ organizationsHandler }) else { throw IntegrationsClientError.featureUnavailable }
+        return try await handler(request)
     }
 
     func fetchScopes(_ request: ScopesListRequest) async throws -> IntegrationScopesPage {

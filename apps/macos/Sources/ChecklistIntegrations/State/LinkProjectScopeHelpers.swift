@@ -5,11 +5,12 @@ import Foundation
 extension LinkProjectViewModel {
     func matchedScope(for suggestion: IntegrationSuggestion) -> IntegrationScopeEntry? {
         let lower = suggestion.scopeCanonicalID.lowercased()
-        let connHost = normalizedHost(selectedConnection?.host)
-        return scopes.first {
-            $0.canonicalID.lowercased() == lower
-                && (connHost.isEmpty || normalizedHost($0.host).isEmpty || normalizedHost($0.host) == connHost)
-        }
+        return scopes.first { $0.canonicalID.lowercased() == lower }
+    }
+
+    func matchesHost(_ scope: IntegrationScopeEntry) -> Bool {
+        guard selectedProvider?.host.mode == .configurable else { return true }
+        return hostsMatch(existing: scope.host, target: normalizedHost(selectedConnection?.host))
     }
 
     func linkedProject(for canonicalID: String, host: String?, providerID: String?) -> (id: String, name: String)? {

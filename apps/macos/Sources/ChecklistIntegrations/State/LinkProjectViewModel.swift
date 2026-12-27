@@ -25,47 +25,58 @@ public struct LinkProjectConfig: Sendable {
 /// `@MainActor` observable view model for `LinkProjectSheet` (create & edit modes, §2.5, §D #21-#24).
 @MainActor
 @Observable
-public final class LinkProjectViewModel {
+public final class LinkProjectViewModel: Identifiable {
     public static let maxSuggestions = 5
     public let providers: [IntegrationProviderManifest], connections: [IntegrationConnection]
     public let projects: [IntegrationProjectSummary], existingLinks: [IntegrationLink]
     public private(set) var editingLink: IntegrationLink?
 
-    public var selectedConnectionID: String?; public var selectedProjectID: String?; public var selectedScope: IntegrationScopeEntry?
-    public var scopeSearchQuery = ""; public var epicMode: EpicMode = .createOnFirstItem; public var selectedEpicID: String?
+    public private(set) var selectedConnectionID: String?
+    public private(set) var selectedProjectID: String?
+    public internal(set) var selectedOrganizationID: String?
+    public internal(set) var selectedScope: IntegrationScopeEntry?
+    public internal(set) var organizations: [IntegrationOrganization] = []
+    public internal(set) var nextOrganizationCursor: String?
+    public internal(set) var organizationsError: String?
+    public internal(set) var loadingOrganizations = false
+    public var scopeSearchQuery = "" {
+        didSet { if oldValue != scopeSearchQuery { clearScopes() } }
+    }
+    public var epicMode: EpicMode = .createOnFirstItem; public var selectedEpicID: String?
     public var startMode: StartMode = .allOpen; public var writeBack = LinkWriteBackConfig()
     public var activityNotesEnabled = true; public var checkNowAfterSaving = true
 
-    public private(set) var scopes: [IntegrationScopeEntry] = []; public private(set) var suggestions: [IntegrationSuggestion] = []
-    public private(set) var nextScopeCursor: String?; public private(set) var loadingScopes = false; public private(set) var scopesError: String?
+    public internal(set) var scopes: [IntegrationScopeEntry] = []; public internal(set) var suggestions: [IntegrationSuggestion] = []
+    public internal(set) var nextScopeCursor: String?; public internal(set) var loadingScopes = false; public internal(set) var scopesError: String?
     public private(set) var previewState: LinkPreviewState = .idle; public private(set) var saving = false
-    public private(set) var saveError: String?; public private(set) var uncertainSaveCommandID: String?
+    public internal(set) var saveError: String?; public private(set) var uncertainSaveCommandID: String?
     public internal(set) var startedCheckRun: (projectID: String, runID: String)?
     private var loadedEpicsByProject: [String: [IntegrationEpicSummary]] = [:]
-    private var loadedRemotesByProject: [String: [String]] = [:]
+    var loadedRemotesByProject: [String: [String]] = [:]
 
     @ObservationIgnored let client: any IntegrationsClientProtocol; @ObservationIgnored private let announce: @MainActor (String) -> Void
     @ObservationIgnored private let loadProjectEpics: (@Sendable (String) async -> [IntegrationEpicSummary])?
-    @ObservationIgnored private let loadProjectGitRemotes: (@Sendable (String) async -> [String])?
+    @ObservationIgnored let loadProjectGitRemotes: (@Sendable (String) async -> [String])?
     @ObservationIgnored private var previewTask: Task<Void, Never>?; @ObservationIgnored private var previewToken: UInt64 = 0
-    @ObservationIgnored private var scopesTask: Task<Void, Never>?; @ObservationIgnored private var scopesToken: UInt64 = 0
+    @ObservationIgnored var scopesToken: UInt64 = 0
+    @ObservationIgnored var organizationsToken: UInt64 = 0
     @ObservationIgnored private var epicLoadTask: Task<Void, Never>?
 
     public init(client: any IntegrationsClientProtocol, config: LinkProjectConfig, editing: IntegrationLink? = nil) {
-        self.client = client; self.providers = config.providers; self.connections = config.connections
+        self.client = client; self.providers = config.providers; self.connections = config.connections.filter { $0.state == .active || $0.id == editing?.connectionID }
         self.projects = config.projects; self.existingLinks = config.existingLinks
         self.editingLink = editing; self.loadProjectEpics = config.loadProjectEpics
         self.loadProjectGitRemotes = config.loadProjectGitRemotes; self.announce = config.announce
         if let editing { configureEditing(editing) } else {
-            selectedConnectionID = config.preselectedConnectionID ?? config.connections.first?.id
-            selectedProjectID = config.preselectedProjectID
+            selectedProjectID = projects.first { $0.id == config.preselectedProjectID && !$0.archived }?.id
+            selectedConnectionID = connections.first { $0.id == config.preselectedConnectionID }?.id
             applyProviderActionDefaults()
         }
     }
 
     public var isEditing: Bool { editingLink != nil }
     public var isStartModeLocked: Bool { editingLink?.startModeLocked == true }
-    public var showsAccountPicker: Bool { !isEditing && connections.count > 1 }
+    public var showsAccountPicker: Bool { !isEditing }
     public var selectedConnection: IntegrationConnection? { connections.first { $0.id == selectedConnectionID } }
     public var selectedProject: IntegrationProjectSummary? { projects.first { $0.id == selectedProjectID } }
     public var availableEpics: [IntegrationEpicSummary] {
@@ -81,45 +92,34 @@ public final class LinkProjectViewModel {
 
     public var saveBlockedReason: String? {
         if saving { return "Saving link…" }
-        if selectedConnectionID == nil { return "Choose an account first." }
+        if uncertainSaveCommandID != nil { return "Check the receipt before saving again." }
         if selectedProjectID == nil { return "Choose a project first." }
+        if selectedConnectionID == nil { return "Choose an account first." }
+        if !isEditing, selectedOrganizationID == nil { return "Choose an \(organizationLabel.lowercased())." }
         if selectedScope == nil { return "Choose a \(selectedProvider?.scopeNoun.singular ?? "source") first." }
         if epicMode == .existing, selectedEpicID == nil { return "Choose an Epic." }
         return previewBlockedReason
     }
 
-    public func loadScopes(append: Bool = false) async {
-        if let task = beginLoadScopes(append: append) { await task.value }
+    public var organizationLabel: String {
+        selectedProvider?.category == .codeHost ? "Organization or owner" : "Organization"
     }
 
-    private func beginLoadScopes(append: Bool) -> Task<Void, Never>? {
-        guard !isEditing, let connectionID = selectedConnectionID else { return nil }
-        scopesTask?.cancel(); scopesToken &+= 1; let token = scopesToken
-        var req = ScopesListRequest(
-            connectionID: connectionID, projectID: selectedProjectID,
-            query: scopeSearchQuery.isEmpty ? nil : scopeSearchQuery, cursor: append ? nextScopeCursor : nil, limit: 25
-        )
-        req.gitRemotes = selectedProject?.gitRemotes ?? []
-        loadingScopes = true; scopesError = nil
-        let task = Task<Void, Never> { [weak self] in await self?.runLoadScopes(req, append: append, token: token) }
-        scopesTask = task; return task
-    }
-
-    public func selectConnection(_ connectionID: String) {
-        guard !isEditing, connectionID != selectedConnectionID else { return }
-        scopesTask?.cancel(); scopesToken &+= 1
-        selectedConnectionID = connectionID; selectedScope = nil; scopes = []; suggestions = []; nextScopeCursor = nil
-        cancelPreview(); applyProviderActionDefaults()
+    public func selectConnection(_ connectionID: String?) {
+        guard canChangeSource, selectedProject != nil, connectionID != selectedConnectionID else { return }
+        clearOrganizations()
+        selectedConnectionID = connections.first { $0.id == connectionID }?.id
+        applyProviderActionDefaults()
     }
 
     public func selectProject(_ projectID: String?) {
-        guard !isEditing, projectID != selectedProjectID else { return }
-        scopesTask?.cancel(); scopesToken &+= 1; suggestions = []
-        selectedProjectID = projectID
-        if epicMode == .existing, !availableEpics.contains(where: { $0.id == selectedEpicID }) { selectedEpicID = availableEpics.first?.id }
+        guard canChangeSource, projectID != selectedProjectID else { return }
+        clearOrganizations()
+        selectedConnectionID = nil
+        selectedProjectID = projects.first { $0.id == projectID && !$0.archived }?.id
+        epicMode = .createOnFirstItem
+        selectedEpicID = nil
         loadEpicsForSelectedProject()
-        if selectedConnectionID != nil { _ = beginLoadScopes(append: false) }
-        if selectedScope != nil { requestPreview() }
     }
 
     public func loadEpicsForSelectedProject() {
@@ -138,29 +138,16 @@ public final class LinkProjectViewModel {
     }
 
     public func applySuggestion(_ suggestion: IntegrationSuggestion) {
-        guard !isEditing else { return }
-        let matched = matchedScope(for: suggestion)
-        let providerID = suggestion.providerID ?? selectedConnection?.providerID
-        let targetHost = matched?.host.isEmpty == false ? matched?.host : selectedConnection?.host
-        guard !suggestion.isAlreadyLinked, matched?.isAlreadyLinked != true,
-              linkedProject(for: suggestion.scopeCanonicalID, host: targetHost, providerID: providerID) == nil else { return }
-        let switched = suggestion.connectionID != nil && suggestion.connectionID != selectedConnectionID
-        if let connID = suggestion.connectionID { selectedConnectionID = connID }
-        if let projID = suggestion.projectID { selectedProjectID = projID; loadEpicsForSelectedProject() }
-        let resolvedVisibility = (matched?.visibility).flatMap { $0 == .unknown ? nil : $0 } ?? suggestion.visibility
-        var entry = IntegrationScopeEntry(
-            canonicalID: matched?.canonicalID ?? suggestion.scopeCanonicalID,
-            displayName: matched?.displayName ?? suggestion.scopeDisplay, visibility: resolvedVisibility
-        )
-        entry.host = targetHost ?? ""; selectedScope = entry
-        applyProviderActionDefaults()
-        if switched { scopes = []; suggestions = []; nextScopeCursor = nil; _ = beginLoadScopes(append: false) }
-        requestPreview()
+        guard suggestions.contains(suggestion), !suggestion.isAlreadyLinked,
+              let scope = matchedScope(for: suggestion) else { return }
+        selectScope(scope)
     }
 
     public func selectScope(_ scope: IntegrationScopeEntry) {
-        guard !isEditing, !scope.isAlreadyLinked else { return }
-        selectedScope = scope; requestPreview()
+        guard canChangeSource, selectedOrganizationID != nil, scopes.contains(scope), !scope.isAlreadyLinked else { return }
+        saveError = nil
+        selectedScope = scope
+        requestPreview()
     }
 
     public func selectStartMode(_ mode: StartMode) {
@@ -179,7 +166,11 @@ public final class LinkProjectViewModel {
     }
 
     public func cancelPreview() { previewTask?.cancel(); previewTask = nil; previewToken &+= 1; previewState = .idle }
-    public func cancelPendingWork() { cancelPreview(); scopesTask?.cancel(); scopesTask = nil; scopesToken &+= 1; epicLoadTask?.cancel(); epicLoadTask = nil }
+    public func cancelPendingWork() {
+        if !isEditing { clearOrganizations() }
+        epicLoadTask?.cancel()
+        epicLoadTask = nil
+    }
 
     public func save() async -> IntegrationLink? {
         guard saveBlockedReason == nil, let connectionID = selectedConnectionID,
@@ -219,7 +210,7 @@ public final class LinkProjectViewModel {
     }
 
     private var previewBlockedReason: String? {
-        guard !isEditing, startMode == .allOpen else { return nil }
+        guard !isEditing else { return nil }
         let plural = selectedProvider?.itemNoun.plural ?? "items"
         switch previewState {
         case .loaded: return nil
@@ -234,32 +225,6 @@ public final class LinkProjectViewModel {
         entry.host = editing.host; selectedScope = entry
         epicMode = editing.epicMode; selectedEpicID = editing.epicID; startMode = editing.startMode
         writeBack = editing.writeBack; activityNotesEnabled = editing.activityNotesEnabled; checkNowAfterSaving = false
-    }
-
-    private func runLoadScopes(_ request: ScopesListRequest, append: Bool, token: UInt64) async {
-        defer { if scopesToken == token { loadingScopes = false } }
-        do {
-            guard let resolved = await resolveRemotes(for: request, token: token) else { return }
-            let page = try await client.fetchScopes(resolved)
-            guard !Task.isCancelled, scopesToken == token else { return }
-            let providerID = page.providerID ?? selectedConnection?.providerID
-            let annotated = annotateLinkedScopes(page.scopes, providerID: providerID)
-            if append { scopes.append(contentsOf: annotated) } else {
-                scopes = annotated
-                suggestions = annotateSuggestions(page.suggestions, scopes: annotated, providerID: providerID)
-            }
-            nextScopeCursor = page.nextCursor
-        } catch { guard !Task.isCancelled, scopesToken == token else { return }; scopesError = IntegrationCopy.clientErrorMessage(error) }
-    }
-
-    private func resolveRemotes(for request: ScopesListRequest, token: UInt64) async -> ScopesListRequest? {
-        var resolved = request
-        guard resolved.gitRemotes.isEmpty, let pid = resolved.projectID, let loader = loadProjectGitRemotes else { return resolved }
-        if let cached = loadedRemotesByProject[pid] { resolved.gitRemotes = cached; return resolved }
-        let loaded = await loader(pid)
-        guard !Task.isCancelled, scopesToken == token else { return nil }
-        loadedRemotesByProject[pid] = loaded; resolved.gitRemotes = loaded
-        return resolved
     }
 
     private func runPreview(_ request: LinkPreviewRequest, token: UInt64) async {

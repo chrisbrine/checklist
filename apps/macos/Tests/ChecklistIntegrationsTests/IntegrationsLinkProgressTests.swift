@@ -37,8 +37,15 @@ final class IntegrationsLinkProgressTests: XCTestCase {
                 preselectedProjectID: "p-new", preselectedConnectionID: "c-1"
             )
         )
-        vm.selectScope(.init(canonicalID: "acme/new", displayName: "acme/new", visibility: .private))
+        client.offerOwners("acme")
+        let scope = IntegrationScopeEntry(canonicalID: "acme/new", displayName: "acme/new")
+        client.scopesPage = .init(scopes: [scope])
+        await vm.loadOrganizations()
+        vm.selectOrganization("acme")
+        await vm.loadScopes()
         vm.selectStartMode(.onlyNew)
+        vm.selectScope(scope)
+        await vm.awaitPreviewForTest()
         vm.checkNowAfterSaving = true
         let saved = await vm.save()
         XCTAssertNotNil(saved)
@@ -50,21 +57,19 @@ final class IntegrationsLinkProgressTests: XCTestCase {
         XCTAssertEqual(Set(store.displayedActiveRuns.compactMap(\.projectID)), ["p-ext", "p-new"])
     }
 
-    func testProjectSwitchClearsAndDropsLateSuggestionsAndSendsGitRemotes() async throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cl756-git-\(UUID().uuidString)")
-        let gitDir = tmp.appendingPathComponent(".git")
-        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        try "[remote \"origin\"]\n\turl = https://github.com/acme/project-b.git\n".write(
-            to: gitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8
-        )
-
+    func testProjectSwitchClearsAndDropsLateSuggestionsAndSendsGitRemotes() async {
+        let remotes = IntegrationGitConfig.parseRemotes(from: """
+            [remote "origin"]
+                url = https://github.com/acme/project-b.git
+            """)
         let gateA = AsyncGate()
+        let started = AsyncGate()
         let recordedRemotes = LockedList<[String]>()
         let client = FakeIntegrationsClient()
         client.scopesHandler = { req in
             recordedRemotes.append(req.gitRemotes)
             if req.projectID == "p-a" {
+                await started.open()
                 await gateA.wait()
                 return IntegrationScopesPage(
                     scopes: [.init(canonicalID: "acme/project-a", displayName: "acme/project-a")],
@@ -83,13 +88,20 @@ final class IntegrationsLinkProgressTests: XCTestCase {
             client: client,
             projects: [.init(id: "p-a", name: "Project A"), .init(id: "p-b", name: "Project B")],
             projectID: "p-a",
-            loadRemotes: { pid in pid == "p-b" ? IntegrationGitConfig.readRemotes(workspacePath: tmp.path) : [] }
+            loadRemotes: { pid in pid == "p-b" ? remotes : [] }
         )
+        client.offerOwners("acme")
+        await vm.loadOrganizations()
+        vm.selectOrganization("acme")
         let loadA = Task { await vm.loadScopes() }
-        try await Task.sleep(for: .milliseconds(25))
+        await started.wait()
 
         vm.selectProject("p-b")
         XCTAssertTrue(vm.suggestions.isEmpty)
+        XCTAssertNil(vm.selectedConnectionID)
+        vm.selectConnection("c-1")
+        await vm.loadOrganizations()
+        vm.selectOrganization("acme")
         await vm.loadScopes()
         XCTAssertEqual(vm.suggestions.map(\.scopeCanonicalID), ["acme/project-b"])
         XCTAssertTrue(recordedRemotes.snapshot().contains(["origin=https://github.com/acme/project-b.git"]))

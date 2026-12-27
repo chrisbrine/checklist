@@ -9,10 +9,28 @@ enum ProjectWorkSection: String, CaseIterable {
     case context = "Context"
     case defaults = "Defaults"
     case workflow = "Workflow"
+    case integrations = "Integrations"
+}
+
+package extension EnvironmentValues {
+    @Entry var projectIntegrations: ProjectIntegrationsContent? = nil
+}
+
+package struct ProjectIntegrationsContent: Equatable {
+    private let refreshID: UUID
+    let render: @MainActor (WatchValue, ChecklistClient) -> AnyView
+
+    package init(refreshID: UUID, render: @MainActor @escaping (WatchValue, ChecklistClient) -> AnyView) {
+        self.refreshID = refreshID
+        self.render = render
+    }
+
+    package static func == (lhs: Self, rhs: Self) -> Bool { lhs.refreshID == rhs.refreshID }
 }
 
 struct ProjectWorkPanel: View {
     let access: ProjectPanelAccess
+    @Environment(\.projectIntegrations) private var integrations
     @State private var page: ProjectWorkSection
 
     init(access: ProjectPanelAccess, initialPage: ProjectWorkSection = .context) {
@@ -30,6 +48,15 @@ struct ProjectWorkPanel: View {
         case .context: ProjectContextPanel(access: access)
         case .defaults: ProjectDefaultsPanel(access: access)
         case .workflow: ProjectWorkflowPanel(access: access)
+        case .integrations:
+            if let integrations, let client = access.client, let id = access.project["id"].string, !id.isEmpty {
+                integrations.render(access.project, client)
+                    .id(id)
+                    .id(ObjectIdentifier(client))
+                    .disabled(access.operation.blocked)
+            } else {
+                Text("Connect this Mac to Checklist to manage project integrations.").foregroundStyle(.secondary)
+            }
         }
     }
 }
