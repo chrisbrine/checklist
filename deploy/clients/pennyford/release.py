@@ -122,10 +122,12 @@ def recover(root, service, registry=None):
         raise ValueError("invalid rollback target")
     if not transaction.get("registry_only"):
         restore(root, root / name if name else None, service)
-    if transaction.get("remove_registration"):
+    if "restore_registration" in transaction:
         if registry is None:
             raise ValueError("registration recovery requires Fleet settings")
-        registry.register(add=False)
+        # Fleet removes and re-adds other tools during sync. Even a matching or
+        # absent Checklist row cannot prove that an interrupted sync finished.
+        registry.register(add=transaction["restore_registration"], force=True)
     pending.rename(root / f".resolved-{uuid.uuid4().hex}")
 
 
@@ -134,7 +136,8 @@ def switch(root, source, profile, pin, service, registry=None):
     recover(root, service, registry)
     prior = active(root)
     verify(source, pin)
-    registered = registry is None or registry.inspect()
+    if registry is not None:
+        registry.inspect()  # Reject conflicts before changing the active service.
     unchanged = False
     if prior and source.samefile(prior / "checklist"):
         current = config(prior)
@@ -142,8 +145,8 @@ def switch(root, source, profile, pin, service, registry=None):
         unchanged = current == host_config(profile, prior, pin)
     candidate = prior if unchanged else stage(root, source, profile, pin, prior)
     record = root / f".resolved-{uuid.uuid4().hex}"
-    private_json(record, {"previous": prior.name if prior else None, "registry_only": unchanged,
-                          "remove_registration": not registered})
+    transaction = {"previous": prior.name if prior else None, "registry_only": unchanged}
+    private_json(record, transaction)
     record.rename(root / "pending")
     try:
         if unchanged:
@@ -152,6 +155,11 @@ def switch(root, source, profile, pin, service, registry=None):
             point(root, candidate)
             service.restart()
         if registry is not None:
+            # A Fleet kit refresh can drop the registry entry while the old
+            # release still serves every provider. Restore it on any upgrade.
+            transaction["restore_registration"] = registry.inspect() or prior is not None
+            private_json(record, transaction)
+            record.replace(root / "pending")
             registry.register()
     except Exception:
         recover(root, service, registry)

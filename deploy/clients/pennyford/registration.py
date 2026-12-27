@@ -72,13 +72,13 @@ class Registry:
     def matches(self, expected):
         return self.docker("python3", "-IB", "-c", CHECK, json.dumps(expected)) == b"yes"
 
-    def register(self, add=True):
+    def register(self, add=True, *, force=False):
         self.edit(add)
         expected = profile.MCP if add else None
         mounted = self.docker("jq", "-c", ".mcpServers.checklist", "/shared/mcp.json")
         if json.loads(mounted) != expected:
             raise RuntimeError("stale MCP file mount, reload T3 during maintenance")
-        if not self.matches(expected):
+        if force or not self.matches(expected):
             self.docker("fleet-agent", "sync-mcp", timeout=420)
             if not self.matches(expected):
                 raise RuntimeError("Checklist registration did not reach all provider settings")

@@ -132,8 +132,9 @@ class Releases(unittest.TestCase):
     def fail_registration(self, error):
         before = {"existing": {"command": "keep"}}
         registry = self.registry(before)
-        registry.docker.side_effect = [json.dumps(profile.MCP), b"no", error, b"null", b"yes"]
         previous = release.active(self.root)
+        restored = profile.MCP if previous else None
+        registry.docker.side_effect = [json.dumps(profile.MCP), b"no", error, json.dumps(restored), b"", b"yes"]
         with self.assertRaises(type(error)):
             release.switch(self.root, self.source, SETTINGS, self.publish(b"new"), self.service, registry)
         if isinstance(error, KeyboardInterrupt):
@@ -141,7 +142,9 @@ class Releases(unittest.TestCase):
             release.recover(self.root, self.service, registry)
         self.assertEqual(release.active(self.root), previous)
         self.assertFalse((self.root / "pending").exists())
-        self.assertEqual(json.loads(registry.path.read_bytes())["mcpServers"], before)
+        expected = {**before, "checklist": profile.MCP} if previous else before
+        self.assertEqual(json.loads(registry.path.read_bytes())["mcpServers"], expected)
+        self.assertEqual(sum(call.args[0] == "fleet-agent" for call in registry.docker.call_args_list), 2)
 
     def test_sync_failure_stops_an_initial_install(self):
         self.fail_registration(subprocess.CalledProcessError(1, "sync-mcp"))
@@ -155,6 +158,33 @@ class Releases(unittest.TestCase):
     def test_interrupted_sync_recovers_before_the_next_update(self):
         self.switch(self.pin)
         self.fail_registration(KeyboardInterrupt())
+
+    def test_failed_restart_does_not_touch_working_providers_after_kit_refresh(self):
+        self.switch(self.pin)
+        saved = release.active(self.root)
+        registry = self.registry({"unrelated": {}})
+        self.service.restart.side_effect = [RuntimeError("host failed"), None]
+        with self.assertRaisesRegex(RuntimeError, "host failed"):
+            release.switch(self.root, self.source, SETTINGS, self.publish(b"new"), self.service, registry)
+        registry.docker.assert_not_called()
+        self.assertEqual(release.active(self.root), saved)
+        self.assertFalse((self.root / "pending").exists())
+
+    def test_partial_first_sync_always_reconciles_other_tools_and_retains_pending_on_failure(self):
+        registry = self.registry({"existing": {"command": "keep"}})
+        registry.docker.side_effect = [json.dumps(profile.MCP), b"no", KeyboardInterrupt()]
+        with self.assertRaises(KeyboardInterrupt):
+            release.switch(self.root, self.source, SETTINGS, self.pin, self.service, registry)
+        registry.docker.side_effect = [b"null", RuntimeError("cannot finish sync")]
+        with self.assertRaisesRegex(RuntimeError, "cannot finish sync"):
+            release.recover(self.root, self.service, registry)
+        self.assertTrue((self.root / "pending").exists())
+        self.assertIsNone(release.active(self.root))
+        registry.docker.side_effect = [b"null", b"", b"yes"]
+        release.recover(self.root, self.service, registry)
+        self.assertFalse((self.root / "pending").exists())
+        self.assertEqual(sum(c.args[0] == "fleet-agent" for c in registry.docker.call_args_list), 3)
+        self.assertEqual(json.loads(registry.path.read_bytes())["mcpServers"], {"existing": {"command": "keep"}})
 
     def test_executable_and_ownership_checks(self):
         self.source.chmod(0o600)
