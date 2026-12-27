@@ -21,7 +21,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
-use crate::auth::{authorized_read_projects, require_project_rule_changes};
+use crate::auth::{
+    authorized_read_projects, precheck_project_link_access, require_project_rule_changes,
+};
 use crate::commands::edge_validate::{EphemeralWebhookSecret, provision_link_webhook};
 use crate::commands::helpers::{default_write_back_config, validate_write_back_config};
 use crate::commands::{CommandInput, mk_event, submit_ephemeral_event, validate_scope_and_cap};
@@ -62,7 +64,8 @@ pub(crate) async fn integration_link_create(
         return Err(bad("epic_id", "epic_id required for epic_mode=existing"));
     }
     let link_id = new_id();
-    let (webhook_ct, ephemeral) = maybe_provision_webhook(svc, &args, &link_id).await?;
+    let (webhook_ct, ephemeral) =
+        maybe_provision_webhook(svc, input.access, pid, &args, &link_id).await?;
     let (all_vis, readable) =
         authorized_read_projects(&svc.identity, input.access, None, "integration_list")
             .await
@@ -106,12 +109,15 @@ pub(crate) async fn integration_link_create(
 
 async fn maybe_provision_webhook(
     svc: &Svc,
+    access: &str,
+    pid: &str,
     args: &LinkCreateArgs,
     link_id: &str,
 ) -> ApiRes<(Option<Vec<u8>>, Option<EphemeralWebhookSecret>)> {
     if !args.enable_webhook {
         return Ok((None, None));
     }
+    precheck_project_link_access(&svc.identity, access, pid, "integration_link_create").await?;
     let conn = svc
         .store
         .integrations()

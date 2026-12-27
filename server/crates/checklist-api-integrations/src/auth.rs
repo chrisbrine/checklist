@@ -1,4 +1,4 @@
-//! Authorization, browser refusal, orchestrator designation (`CL-532`), and `agent_rule_changes` (§7.2–§7.5).
+//! Authorization, browser refusal, orchestrator designation (`CL-532`), and rule-change gates (§7.2–§7.5).
 
 use std::collections::BTreeSet;
 
@@ -34,7 +34,7 @@ impl AuthenticatedCaller {
 #[derive(Clone)]
 pub struct SetupAuthority {
     pub caller: AuthenticatedCaller,
-    pub(crate) rule_allowed_projects: Option<Vec<String>>,
+    pub(crate) methods: Option<Vec<&'static str>>,
 }
 
 pub(crate) fn setup_authority_required(msg: &str) -> ApiError {
@@ -156,7 +156,7 @@ pub async fn require_integration_setup_authority(
         tx.commit().await.map_err(StoreError::from)?;
         return Ok(SetupAuthority {
             caller,
-            rule_allowed_projects: None,
+            methods: None,
         });
     }
     let allowed =
@@ -167,7 +167,7 @@ pub async fn require_integration_setup_authority(
     }
     Ok(SetupAuthority {
         caller,
-        rule_allowed_projects: Some(allowed),
+        methods: Some(methods.to_vec()),
     })
 }
 
@@ -176,9 +176,14 @@ pub(crate) async fn check_connection_manage_access(
     auth: &SetupAuthority,
     conn: &ConnectionRecord,
 ) -> ApiRes<()> {
-    let Some(allowed) = auth.rule_allowed_projects.as_deref() else {
+    let Some(methods) = auth.methods.as_deref() else {
         return Ok(());
     };
+    let allowed =
+        agent_rule_allowed_projects(db, &auth.caller.subject, methods, Permission::Write).await?;
+    if allowed.is_empty() {
+        return Err(setup_authority_required("setup authority required"));
+    }
     let ls: Vec<_> = links::list_all_non_removed_links(db)
         .await?
         .into_iter()
@@ -198,11 +203,33 @@ pub(crate) async fn precheck_connection_manage(
     auth: &SetupAuthority,
     conn: &ConnectionRecord,
 ) -> ApiRes<()> {
-    if auth.rule_allowed_projects.is_none() {
+    if auth.methods.is_none() {
         return Ok(());
     }
     let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
     check_connection_manage_access(&mut tx, auth, conn).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    Ok(())
+}
+
+pub(crate) async fn precheck_project_link_access(
+    id: &IdentityService,
+    access: &str,
+    pid: &str,
+    method: &'static str,
+) -> ApiRes<()> {
+    let aud = parse_client_audience(access)?;
+    let (mut tx, subject) = id.scoped_snapshot(access, aud).await?;
+    if aud == A::Agent {
+        let act = Some(worker_action(method, Permission::Write));
+        if grants(&mut tx, &credential_identity(&subject), Some(pid), act)
+            .await?
+            .is_empty()
+        {
+            return Err(ApiError::forbidden("project grant required"));
+        }
+    }
+    let _ = require_project_rule_changes(&mut tx, pid, aud == A::Owner).await?;
     tx.commit().await.map_err(StoreError::from)?;
     Ok(())
 }

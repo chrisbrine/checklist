@@ -12,20 +12,15 @@ use std::{path::Path, time::Duration};
 /// The time for one holder pass over all stdio objects of a channel.
 const HOLDER_BUDGET: Duration = Duration::from_millis(750);
 
-/// The provider kind that a configured executable path names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
-    /// Claude Code.
     Claude,
-    /// Codex.
     Codex,
-    /// Gemini (Antigravity).
     Gemini,
 }
 
 impl ProviderKind {
-    /// The container binding scope served for this provider.
     pub fn container_scope(self) -> &'static str {
         match self {
             Self::Claude => "claude_container",
@@ -35,29 +30,20 @@ impl ProviderKind {
     }
 }
 
-/// Fixed host settings for admission.
+/// Fixed host settings for admission (container uid/gid, pinned shim dev/ino, provider paths).
 pub struct Policy<'a> {
-    /// The container user ID (1000 on Nalgrove).
     pub uid: u32,
-    /// The container group ID (1000 on Nalgrove).
     pub gid: u32,
-    /// Device and inode of each pinned root-owned shim file: the current release and
-    /// at most one previous release.
     pub shims: &'a [(u64, u64)],
-    /// Provider executable paths inside the containers and their kinds.
     pub providers: &'a [(&'a str, ProviderKind)],
 }
 
-/// An admitted connection. The host rechecks it before each dispatch.
+/// An admitted connection (container, provider kind, pinned shim and parent PID/stat).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Admission<'a> {
-    /// The container that holds both processes.
     pub container: &'a LiveContainer,
-    /// The provider kind of the shim's parent.
     pub provider: ProviderKind,
-    /// The shim PID and its pinned start time.
     pub shim: (i32, Stat),
-    /// The provider PID and its pinned start time.
     pub parent: (i32, Stat),
 }
 
@@ -68,25 +54,7 @@ pub fn admit<'a>(
     live: &'a [LiveContainer],
     pid: i32,
 ) -> Result<Admission<'a>, Refusal> {
-    let (container, shim_stat) = admit_shim(proc, policy, live, pid, false)?;
-    let parent = Process::new(proc, shim_stat.ppid);
-    let parent_stat = parent.stat()?;
-    if resolve(&parent, live)? != container || !parent.has_user((policy.uid, policy.gid))? {
-        return Err(Refusal::UnknownProcess);
-    }
-    let exe = parent.exe()?;
-    let provider = policy
-        .providers
-        .iter()
-        .find_map(|(path, kind)| (*path == exe).then_some(*kind))
-        .ok_or(Refusal::UnknownProcess)?;
-    finish_admission(
-        proc,
-        container,
-        provider,
-        (pid, shim_stat),
-        (shim_stat.ppid, parent_stat),
-    )
+    admit_with_hops(proc, policy, live, pid, false, 1)
 }
 
 /// Admit a read-only CLI shim process in a configured container without requiring a
@@ -120,17 +88,28 @@ impl Policy<'_> {
         live: &'a [LiveContainer],
         pid: i32,
     ) -> Result<Admission<'a>, Refusal> {
-        let (container, shim_stat) = admit_shim(proc, self, live, pid, true)?;
-        let (parent_pid, parent_stat, provider) =
-            find_provider_ancestor(proc, self, live, container, shim_stat.ppid)?;
-        finish_admission(
-            proc,
-            container,
-            provider,
-            (pid, shim_stat),
-            (parent_pid, parent_stat),
-        )
+        admit_with_hops(proc, self, live, pid, true, MAX_ANCESTOR_HOPS)
     }
+}
+
+fn admit_with_hops<'a>(
+    proc: &Path,
+    policy: &Policy<'_>,
+    live: &'a [LiveContainer],
+    pid: i32,
+    check_group: bool,
+    max_hops: usize,
+) -> Result<Admission<'a>, Refusal> {
+    let (container, shim_stat) = admit_shim(proc, policy, live, pid, check_group)?;
+    let (parent_pid, parent_stat, provider) =
+        find_provider_ancestor(proc, policy, live, container, shim_stat.ppid, max_hops)?;
+    finish_admission(
+        proc,
+        container,
+        provider,
+        (pid, shim_stat),
+        (parent_pid, parent_stat),
+    )
 }
 
 fn finish_admission<'a>(
@@ -155,10 +134,10 @@ fn find_provider_ancestor(
     policy: &Policy<'_>,
     live: &[LiveContainer],
     container: &LiveContainer,
-    start_pid: i32,
+    mut current: i32,
+    max_hops: usize,
 ) -> Result<(i32, Stat, ProviderKind), Refusal> {
-    let mut current = start_pid;
-    for _ in 0..MAX_ANCESTOR_HOPS {
+    for _ in 0..max_hops {
         if current <= 1 {
             break;
         }
@@ -244,15 +223,8 @@ impl Admission<'_> {
 /// One stdio object of a channel, as descriptor link text.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Link {
-    /// A pipe, for example `pipe:[9]`.
     Pipe(String),
-    /// The shim's socket (`socket:[7]`) and its connected peer endpoint (`socket:[8]`).
-    Socket {
-        /// The shim's own end.
-        local: String,
-        /// The connected end that the provider holds.
-        peer: String,
-    },
+    Socket { local: String, peer: String },
 }
 
 impl Link {

@@ -11,13 +11,11 @@ use crate::{
 };
 use checklist_cli_container_relay::Registry;
 use checklist_cli_native_proof::integration_stdin::{
-    error_reply, parse_requested_session, read_bounded_request, select_session_index, write_reply,
+    error_reply, prepare_guarded_request, write_reply,
 };
-use checklist_client::commands::{Session, execute_integration_stdin};
+use checklist_client::commands::execute_integration_stdin;
 use serde_json::Value;
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
-use tokio::sync::watch;
-use uuid::Uuid;
 
 const EXEC_TIMEOUT: Duration = Duration::from_secs(65);
 
@@ -36,20 +34,18 @@ pub(super) fn start(host: &Arc<Host>, registry: &Registry, gate: &Arc<Gate>, str
     let (host, registry) = (Arc::clone(host), registry.clone());
     if let Err(err) = std::thread::Builder::new()
         .name("checklist-int-stdin".into())
-        .spawn(move || handle(&host, &registry, &stream, permit))
+        .spawn(move || {
+            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+            let reply = admit_and_run(&host, &registry, &stream, permit).unwrap_or_else(|r| {
+                log_refusal(r);
+                error_reply(Value::Null, r.code(), r.code())
+            });
+            let _ = write_reply(&stream, &reply);
+        })
     {
         log(format_args!("no integration_stdin thread: {err}"));
     }
-}
-
-fn handle(host: &Host, registry: &Registry, stream: &UnixStream, permit: Permit) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let reply = admit_and_run(host, registry, stream, permit).unwrap_or_else(|refusal| {
-        log_refusal(refusal);
-        error_reply(Value::Null, refusal.code(), refusal.code())
-    });
-    let _ = write_reply(stream, &reply);
 }
 
 fn admit_and_run(
@@ -62,8 +58,11 @@ fn admit_and_run(
     if (cred.uid, cred.gid) != (host.config.uid, host.config.gid) {
         return Err(Refusal::WrongUser);
     }
-    let pidfd = peer::pidfd(stream)?;
-    let (live, providers) = (host.live_containers()?, host.config.provider_paths());
+    let (pidfd, live, providers) = (
+        peer::pidfd(stream)?,
+        host.live_containers()?,
+        host.config.provider_paths(),
+    );
     let policy = Policy {
         uid: host.config.uid,
         gid: host.config.gid,
@@ -85,27 +84,16 @@ fn run_admitted(
     admission: &Admission<'_>,
     mut stream: &UnixStream,
 ) -> Result<Value, Refusal> {
-    let request = match read_bounded_request(&mut stream) {
-        Ok(req) => req,
-        Err((code, msg)) => return Ok(error_reply(Value::Null, code, msg)),
-    };
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let requested = match parse_requested_session(&request) {
-        Ok(sid) => sid,
-        Err(msg) => return Ok(error_reply(id, "INVALID_INPUT", msg)),
-    };
     let cwd = Process::new(proc, admission.shim.0).cwd().ok();
-    let sessions = registry.live_sessions_for_provider(
+    let (cid, ppid, pstart) = (
         &admission.container.id,
         admission.parent.0,
         admission.parent.1.start,
     );
-    let pairs: Vec<_> = sessions
-        .iter()
-        .map(|(id, ws, _)| (*id, ws.clone()))
-        .collect();
-    let idx = match select_session_index(&pairs, cwd.as_deref(), requested, &id) {
-        Ok(i) => i,
+    let sessions = registry.live_sessions_for_provider(cid, ppid, pstart);
+    let pairs: Vec<_> = sessions.iter().map(|(s, w, _)| (*s, w.clone())).collect();
+    let (mut guard, id, idx) = match prepare_guarded_request(&mut stream, &pairs, cwd.as_deref()) {
+        Ok(ok) => ok,
         Err(reply) => return Ok(reply),
     };
     let (sid, _, live) = &sessions[idx];
@@ -113,42 +101,27 @@ fn run_admitted(
         "integration_stdin container={} provider={:?} session={sid}",
         admission.container.name, admission.provider
     ));
-    execute_on_runtime(proc, registry, admission, (*sid, live), request, id)
-}
-
-fn execute_on_runtime(
-    proc: &Path,
-    registry: &Registry,
-    admission: &Admission<'_>,
-    (sid, live): (Uuid, &watch::Receiver<Session>),
-    request: Value,
-    id: Value,
-) -> Result<Value, Refusal> {
-    let session = live.borrow().clone();
-    let (cid, ppid, pstart) = (
-        admission.container.id.clone(),
-        admission.parent.0,
-        admission.parent.1.start,
-    );
+    let (session, sid) = (live.borrow().clone(), *sid);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| unavailable(format_args!("integration_stdin runtime: {e}")))?;
+    let req = guard.take();
     let reply = rt.block_on(async {
         let mut verify = async || {
             admission
                 .recheck(proc)
                 .map_err(|r| io::Error::other(r.code()))?;
             registry
-                .live_sessions_for_provider(&cid, ppid, pstart)
+                .live_sessions_for_provider(cid, ppid, pstart)
                 .iter()
-                .any(|(id, _, _)| *id == sid)
+                .any(|(s, _, _)| *s == sid)
                 .then_some(())
                 .ok_or_else(|| io::Error::other("SESSION_CLOSED"))
         };
         tokio::time::timeout(
             EXEC_TIMEOUT,
-            execute_integration_stdin(&session, request, &mut verify),
+            execute_integration_stdin(&session, req, &mut verify),
         )
         .await
         .unwrap_or_else(|_| error_reply(id, "CHECKLIST_UNAVAILABLE", "timed out"))

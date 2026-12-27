@@ -5,11 +5,14 @@ use checklist_api_integrations::cli_stdin::{StdinTarget, read_token_from_reader}
 #[cfg(all(target_os = "linux", not(test)))]
 use checklist_cli_container_host::shim::INTEGRATION_SOCKET;
 use checklist_cli_host::shim::Channel;
-use checklist_client::commands::{INTEGRATION_STDIN_METHOD, zeroize_bytes, zeroize_string};
+#[cfg(target_os = "linux")]
+use checklist_client::commands::zeroize_bytes;
+use checklist_client::commands::{INTEGRATION_STDIN_METHOD, zeroize_string};
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::{
     io::{self, Read},
-    path::Path,
     process::ExitCode,
 };
 #[cfg(target_os = "linux")]

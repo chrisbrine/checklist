@@ -6,7 +6,9 @@ use std::sync::{
 };
 
 use crate::IntegrationApiService as Svc;
-use crate::auth::{require_owner_audience, require_project_rule_changes};
+use crate::auth::{
+    precheck_project_link_access, require_owner_audience, require_project_rule_changes,
+};
 use crate::commands::edge_validate::{EphemeralWebhookSecret, provision_link_webhook};
 use crate::commands::helpers::validate_write_back_config;
 use crate::commands::link_create::require_project_id;
@@ -73,6 +75,7 @@ pub(crate) async fn integration_link_edit(
     }
     let (webhook_change, ephemeral) = prepare_webhook_edit(
         svc,
+        input.access,
         pid,
         &a.link_id,
         a.enable_webhook,
@@ -113,6 +116,7 @@ pub(crate) async fn integration_link_edit(
 
 async fn prepare_webhook_edit(
     svc: &Svc,
+    access: &str,
     pid: &str,
     link_id: &str,
     enable: Option<bool>,
@@ -124,6 +128,7 @@ async fn prepare_webhook_edit(
     if !rotate && enable != Some(true) {
         return Ok((None, None));
     }
+    precheck_project_link_access(&svc.identity, access, pid, "integration_link_edit").await?;
     let cur = svc.store.integrations().get_link(link_id).await?;
     if cur.project_id != pid || cur.removed_at.is_some() {
         return Err(ApiError::not_found("link_id"));

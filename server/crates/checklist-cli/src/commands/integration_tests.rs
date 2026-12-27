@@ -8,7 +8,9 @@ use checklist_client::commands::{
     INTEGRATION_STDIN_METHOD,
     mcp::channel::{read_value, write_frame},
 };
-use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use serde_json::Value;
+use serde_json::json;
 use std::io;
 use std::process::ExitCode;
 use tokio::io::BufReader;

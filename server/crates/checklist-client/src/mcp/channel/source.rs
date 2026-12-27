@@ -44,20 +44,12 @@ pub(super) fn source_refresh_needed(request: &Value, refresh_at: Instant) -> boo
 pub(super) async fn broker_exchange(
     mcp: &mut Mcp, binding: &BrokerBinding,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    request: Value, deadline: Instant, dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+    mut request: Value, deadline: Instant, dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
 ) -> Value {
     if request["method"] == crate::commands::INTEGRATION_STDIN_METHOD {
         let mut verify = async || check.verify().await.map_err(io::Error::other);
         return crate::commands::execute_integration_stdin(&mcp.session, request, &mut verify).await;
     }
-    broker_exchange_rpc(mcp, binding, check, request, deadline, dispatch).await
-}
-
-async fn broker_exchange_rpc(
-    mcp: &mut Mcp, binding: &BrokerBinding,
-    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    mut request: Value, deadline: Instant, dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-) -> Value {
     let source = check.source;
     let params = &request["params"];
     if let Some(asset) = Asset::local_call(&request) {
