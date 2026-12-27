@@ -64,6 +64,26 @@ function restoreTyping(content, edits) {
   }
 }
 
+// Making the form inert can move keyboard focus to the document before
+// the outstanding save returns. Capture the selection before that happens.
+function rememberFocus(content, display) {
+  const field = document.activeElement;
+  if (!content.contains(field)) return;
+  return {key: field.dataset.key, from: field.selectionStart, to: field.selectionEnd,
+    direction: field.selectionDirection, target: target(display)};
+}
+
+function resumeFocus(content, remembered, display) {
+  const invalid = content.querySelector('[aria-invalid="true"]');
+  if (invalid) return invalid.focus();
+  if (!remembered || !display) return;
+  const same = equivalent(remembered.target, target(display));
+  const field = same && [...content.querySelectorAll("[data-key]")].find(node => node.dataset.key === remembered.key);
+  if (!field) return content.querySelector("h1")?.focus();
+  field.focus({preventScroll: true});
+  if (remembered.from != null) field.setSelectionRange(remembered.from, remembered.to, remembered.direction);
+}
+
 // One in-flight port call per page, including autosaves. Edits made during
 // a save stay in the editor and are flushed before the next user action.
 export function mountAdmin(root, port) {
@@ -126,6 +146,10 @@ export function mountAdmin(root, port) {
     if (!name || !snapshot?.drafts[name] || !active || busy) return;
     event.target.setCustomValidity("");
     event.target.removeAttribute("aria-invalid");
+    schedule(name);
+  }
+
+  function schedule(name) {
     dirty = name;
     clearTimeout(timer);
     timer = setTimeout(() => void flush(), 250);
@@ -161,7 +185,8 @@ export function mountAdmin(root, port) {
     if (!status.textContent) status.textContent = "The details changed. Check them before continuing.";
     if (same && unsaved) {
       restoreTyping(content, edits);
-      dirty = name;
+      if (next.status === "saved") schedule(name);
+      else dirty = name;
     } else if (unsaved) {
       const text = edits.map(edit => edit.value).filter(Boolean).join("\n");
       if (text) content.append(el("label", {className: "field"}, "Unsaved text from the previous selection",
@@ -192,12 +217,13 @@ export function mountAdmin(root, port) {
     if (busy || !active || !snapshot) return;
     const selection = ref !== undefined;
     if (selection ? !snapshot.drafts[name] : !snapshot.proposals.includes(name)) return;
+    const remembered = rememberFocus(content, snapshot.display);
     clearTimeout(timer);
     working(true);
     try {
       if (!await flush()) {
         working(false);
-        content.querySelector('[aria-invalid="true"]')?.focus();
+        resumeFocus(content, remembered, snapshot?.display);
         return;
       }
       status.textContent = "Checking with the Mac…";

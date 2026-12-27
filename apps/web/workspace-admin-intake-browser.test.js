@@ -63,14 +63,19 @@ function scenario(mountAdmin) {
       if (section === "source" && !fields.text) proposals.splice(proposals.indexOf("preview"), 1);
     }
   }
+  function refusal() {
+    if (window.rejectReply) throw Error("private failure");
+    if (window.replaceTarget) slot = "b";
+    if (window.stale) return snapshot("stale", "This plan changed.");
+    if (window.refusal) return snapshot(window.refusal);
+  }
   async function step(...args) {
     const [shown, name, values] = args;
     if (shown !== "v" + version) throw Error("Old snapshot");
     log.push(args);
     if (window.pause) await new Promise(resolve => { window.release = resolve; });
-    if (window.rejectReply) throw Error("private failure");
-    if (window.stale) return snapshot("stale", "This plan changed.");
-    if (window.refusal) return snapshot(window.refusal);
+    const refused = refusal();
+    if (refused) return refused;
     if (name === "select_slot") slot = values.ref;
     if (name === "include") window.effect = [slot, accepted.group];
     if (values && !name.startsWith("select_")) Object.assign(accepted, values);
@@ -275,4 +280,77 @@ test("Stale and refused draft replies keep newer typing and show fallback feedba
     assert.deepEqual(await tab.run(() => [document.activeElement.dataset.key, at("input-text").value]), ["input-text", "newer"]);
   }
   assert.deepEqual(await tab.run(() => log.map(call => call[1])), ["edit_source", "edit_source"]);
+});
+
+async function keyPress(tab, key) {
+  const enter = key === "Enter";
+  for (const type of ["keyDown", "keyUp"]) {
+    await tab.send("Input.dispatchKeyEvent", {type, key, code: enter ? "Enter" : "KeyX",
+      windowsVirtualKeyCode: enter ? 13 : 88, text: type === "keyDown" ? (enter ? "\r" : key) : ""});
+  }
+}
+
+test("Pasting during a save that withdraws Preview automatically saves the newer TSV", {skip: !browser}, async t => {
+  const tab = await setup(t);
+  await tab.run(() => { window.dynamic = true; show("source"); });
+  await tab.run(() => edit("text", "Bird\tNorth"));
+  await tab.until("Preview available", () => !!at("preview"));
+  await tab.run(() => { window.pause = true; edit("text", ""); });
+  await tab.until("clear pending", () => !!window.release);
+  await tab.run(() => { edit("text", "Heron\tSouth"); window.pause = false; release(); });
+  await tab.until("new paste accepted", () => log.length === 3 && !!at("preview"));
+  assert.deepEqual(await tab.run(() => log.map(call => call.slice(1))), [
+    ["edit_source", {text: "Bird\tNorth"}], ["edit_source", {text: ""}], ["edit_source", {text: "Heron\tSouth"}],
+  ]);
+  assert.equal(await tab.run(() => at("input-text").value), "Heron\tSouth");
+});
+
+async function waitingGroup(tab, status) {
+  await tab.run(value => {
+    window.dynamic = true; window.pause = true; window.release = null; window.refusal = value;
+    log.length = 0;
+    show("plan");
+  }, status);
+  await tab.run(() => { at("input-group").focus(); edit("group", "Wren"); });
+  await tab.until("save pending", () => !!window.release);
+  await tab.run(() => at("input-group").setSelectionRange(1, 4));
+  await keyPress(tab, "Enter");
+  await tab.until("waiting for save", () => !!document.querySelector('[aria-busy="true"]'));
+}
+
+test("Enter waiting for a changed, refused or stale save restores keyboard focus and selection", {skip: !browser}, async t => {
+  const tab = await setup(t);
+  for (const status of ["refused", "stale", null]) {
+    await waitingGroup(tab, status);
+    await tab.run(() => { window.pause = false; release(); });
+    await tab.until("press cancelled", idle);
+    assert.deepEqual(await tab.run(() => [document.activeElement.dataset.key, document.activeElement.selectionStart,
+      document.activeElement.selectionEnd]), ["input-group", 1, 4], status);
+    await keyPress(tab, "x");
+    assert.equal(await tab.run(() => at("input-group").value), "Wx");
+    assert.deepEqual(await tab.run(() => log.map(call => call[1])), ["edit_row"]);
+  }
+});
+
+test("A later Group edit survives a changed reply and needs a fresh Include", {skip: !browser}, async t => {
+  const tab = await setup(t);
+  await tab.run(() => { window.dynamic = true; window.pause = true; show("plan"); });
+  await tab.run(() => edit("group", "First"));
+  await tab.until("first held", () => !!window.release);
+  await tab.run(() => { edit("group", "Second"); press("include"); window.pause = false; release(); });
+  await tab.until("second saved", () => document.body.innerText.includes("Included · Second"));
+  assert.deepEqual(await tab.run(() => log.map(call => call[1])), ["edit_row", "edit_row"]);
+  await tab.run(() => press("include"));
+  await tab.until("fresh Include", () => !!window.effect);
+  assert.deepEqual(await tab.run(() => effect), ["a", "Second"]);
+});
+
+test("A cancelled Enter never copies the old group into a replacement target", {skip: !browser}, async t => {
+  const tab = await setup(t);
+  await waitingGroup(tab, "stale");
+  await tab.run(() => { window.replaceTarget = true; window.pause = false; release(); });
+  await tab.until("replacement", () => !!document.querySelector("textarea[readonly]"));
+  assert.deepEqual(await tab.run(() => [document.activeElement.dataset.key, at("select_slot").value,
+    at("input-group").value, document.querySelector("textarea[readonly]").value]), ["heading", "b", "", "Wren"]);
+  assert.deepEqual(await tab.run(() => log.map(call => call[1])), ["edit_row"]);
 });
