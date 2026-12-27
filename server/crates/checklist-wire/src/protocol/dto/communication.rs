@@ -14,7 +14,10 @@ struct MessageMeta {
 pub struct History {
     pub id: String,
     pub project_id: String,
-    pub task_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triage_id: Option<String>,
     pub kind: HistoryKind,
     pub event: String,
     pub actor: String,
@@ -23,6 +26,14 @@ pub struct History {
     pub text_preview: String,
     pub truncated: bool,
     pub delivery_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rich: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    is_own: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related: Option<Vec<TicketRef>>,
     #[serde(flatten)]
     meta: MessageMeta,
 }

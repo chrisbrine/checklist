@@ -1,4 +1,4 @@
-//! Validator-first deterministic strong ETags for browser projections (CL-694 Part 2).
+//! Validator-first deterministic strong ETags for browser projections (CL-694 Part 2 / CL-913).
 
 use super::{projects::ICON_SQL, *};
 
@@ -53,9 +53,8 @@ pub(super) async fn check_project(
         return Ok(None);
     };
     let project = scope.project()?;
-    let sql = format!(
-        "SELECT p.revision::text,({ICON_SQL}) FROM checklist.projects p WHERE p.id=$1"
-    );
+    let sql =
+        format!("SELECT p.revision::text,({ICON_SQL}) FROM checklist.projects p WHERE p.id=$1");
     let (rev, icon): (String, Option<Value>) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project)
         .fetch_optional(db)
@@ -69,6 +68,7 @@ pub(super) async fn ticket_state(
     db: &mut PgConnection,
     project: &str,
     id: &str,
+    include_requests: bool,
 ) -> Result<Value, Error> {
     let row: (String, String, i64, i64, String) = sqlx::query_as(
         "SELECT t.revision::text, p.taxonomy_revision::text,
@@ -81,12 +81,14 @@ pub(super) async fn ticket_state(
              SELECT max(max_seq) AS max_seq, sum(event_count)::bigint AS event_count
              FROM checklist.event_fence_counters
              WHERE project_id=$1 AND project_id<>''
-               AND family=ANY('{task,ticket,group,triage,attempt,status,tag,taxonomy,manifest,session,import_receipt,integration}'::text[])
+               AND ($3::boolean OR family NOT IN ('request','human_request'))
+               AND family=ANY('{task,ticket,group,triage,attempt,status,tag,taxonomy,manifest,session,import_receipt,integration,request,human_request,attachment,object,relation,review,review_request,finding,batch,policy,project}'::text[])
          ) f ON true
          WHERE t.project_id=$1 AND t.id=$2 AND NOT t.trashed AND NOT t.purged",
     )
     .bind(project)
     .bind(id)
+    .bind(include_requests)
     .fetch_optional(db)
     .await?
     .ok_or(Error::NotFound)?;
@@ -132,13 +134,20 @@ async fn read_ticket_detail(
     validator: Option<&str>,
 ) -> Result<BrowserResponse, Error> {
     let id = scope.resolve_ticket_id(db, false).await?;
-    let state = ticket_state(db, scope.project()?, &id).await?;
+    let project = scope.project()?;
+    let include_requests = scope
+        .reader
+        .require(project, BrowserCapability::NeedsYouRead)
+        .is_ok();
+    let state = ticket_state(db, project, &id, include_requests).await?;
     scope.object = Some(id);
     let etag = detail_tag(binding, &scope.selector(), "ticket", &state)?;
     if validator == Some(etag.as_str()) {
         return Ok(not_modified_response(etag));
     }
-    let value = tickets::detail(db, scope.project()?, scope.object()?).await?;
+    let value =
+        checklist_store_ticket_browser::tickets::detail(db, scope.project()?, scope.object()?)
+            .await?;
     scope.wrap_detail(value, Some(etag))
 }
 

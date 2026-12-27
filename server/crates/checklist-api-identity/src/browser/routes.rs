@@ -33,6 +33,9 @@ read_paths! {
     "/v1/projects/{p}",
     "/v1/projects/{p}/tickets",
     "/v1/projects/{p}/triages",
+    "/v1/projects/{p}/triages/{g}/stays",
+    "/v1/projects/{p}/triages/{g}/batches",
+    "/v1/projects/{p}/batches/{b}",
     "/v1/projects/{p}/epics",
     "/v1/projects/{p}/policy",
     "/v1/projects/{p}/taxonomy",
@@ -41,7 +44,15 @@ read_paths! {
     "/v1/projects/{p}/tickets/{t}/review",
     "/v1/projects/{p}/tickets/{t}/relations",
     "/v1/projects/{p}/tickets/{t}/attachments",
+    "/v1/projects/{p}/tickets/{t}/requests",
+    "/v1/projects/{p}/tickets/{t}/health",
+    "/v1/projects/{p}/tickets/{t}/earlier-files",
+    "/v1/projects/{p}/tickets/{t}/sources",
+    "/v1/projects/{p}/tickets/{t}/submissions",
+    "/v1/projects/{p}/tickets/{t}/submissions/{m}",
     "/v1/projects/{p}/history",
+    "/v1/projects/{p}/messages/{m}",
+    "/v1/projects/{p}/messages/{m}/deliveries",
     "/v1/workspace",
     "/v1/projects/{p}/requests/{r}",
     "/v1/projects/{p}/requests/{r}/answers",
@@ -126,10 +137,12 @@ fn capability(kind: ReadKind) -> BrowserCapability {
     use ReadKind::*;
     match kind {
         Projects | Bootstrap | Project | Policy | Taxonomy | Integrations => ProjectsRead,
-        Tickets | Triages => TicketsRead,
+        Tickets | Triages | TriageStays => TicketsRead,
         Events => EventsRead,
         Epics => EpicsRead,
-        Ticket | Attempts | Review | Relations | Attachments | History => TicketDetailRead,
+        Ticket | Attempts | Review | Relations | Attachments | History | TriageBatches
+        | BatchDetail | TicketRequests | TicketHealth | EarlierFiles | TicketSources
+        | Submissions | SubmissionDetail | Note | NoteDeliveries => TicketDetailRead,
         NeedsYou | Request | RequestAnswers | RequestFiles | RequestRecipients => NeedsYouRead,
         Roster | Agents | Received => AgentsRead,
         MediaTypes | MediaRounds | MediaRoundHeader | MediaItems | MediaItemCounts
@@ -140,6 +153,30 @@ fn capability(kind: ReadKind) -> BrowserCapability {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_all_eleven_shared_ticket_record_routes_with_capabilities() {
+        let p = browser_selector::encode("proj-demo").unwrap();
+        let cases = [
+            ("triages/g1/stays", ReadKind::TriageStays, BrowserCapability::TicketsRead),
+            ("triages/g1/batches", ReadKind::TriageBatches, BrowserCapability::TicketDetailRead),
+            ("batches/b1", ReadKind::BatchDetail, BrowserCapability::TicketDetailRead),
+            ("tickets/t1/requests", ReadKind::TicketRequests, BrowserCapability::TicketDetailRead),
+            ("tickets/t1/health", ReadKind::TicketHealth, BrowserCapability::TicketDetailRead),
+            ("tickets/t1/earlier-files", ReadKind::EarlierFiles, BrowserCapability::TicketDetailRead),
+            ("tickets/t1/sources", ReadKind::TicketSources, BrowserCapability::TicketDetailRead),
+            ("tickets/t1/submissions", ReadKind::Submissions, BrowserCapability::TicketDetailRead),
+            ("tickets/t1/submissions/m1", ReadKind::SubmissionDetail, BrowserCapability::TicketDetailRead),
+            ("messages/msg1", ReadKind::Note, BrowserCapability::TicketDetailRead),
+            ("messages/msg1/deliveries", ReadKind::NoteDeliveries, BrowserCapability::TicketDetailRead),
+        ];
+        assert_eq!(OWNER_WEB_GET_PATHS.len(), 41);
+        for (tail, kind, cap) in cases {
+            let path = format!("/v1/projects/{p}/{tail}");
+            assert_eq!(BrowserRoute::recognize(&Method::GET, &path), Some(BrowserRoute::Read(kind, cap)), "{path}");
+            assert_eq!(BrowserRoute::recognize(&Method::POST, &path), None, "{path}");
+        }
+    }
 
     #[test]
     fn browser_routes_allow_only_get_integrations_and_refuse_setup_check_and_webhook_paths() {

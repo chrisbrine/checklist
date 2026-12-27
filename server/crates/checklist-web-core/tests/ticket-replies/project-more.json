@@ -1,0 +1,21 @@
+{
+  "data": {
+    "schema_version": 1,
+    "item": {
+      "id": "proj-demo",
+      "selector": "p1_70726f6a2d64656d6f",
+      "name": "Checklist Demo",
+      "revision": "7",
+      "archived": false,
+      "brief": "Demo project for shared Tickets, Epics and Triages.",
+      "pinned_decisions": [
+        {"id": "pin-1", "text": "Native controls own every signature."}
+      ],
+      "icon": null,
+      "default_view": {
+        "group_by": "status",
+        "order_by": "priority"
+      }
+    }
+  }
+}

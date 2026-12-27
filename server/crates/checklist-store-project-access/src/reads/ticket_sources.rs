@@ -1,5 +1,5 @@
 use super::*;
-use crate::browser::rich::tickets::sources::{
+use checklist_store_ticket_browser::sources::{
     SourceWindowOutput, SourceWindowRequest, load_sources_facet, load_sources_many, run_source_window,
 };
 use checklist_domain::{identity::Digest, protocol::PreparedTicketArgs};

@@ -2369,7 +2369,6 @@ name = "checklist-store-project-access"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
- "checklist-integration-writeback",
  "checklist-store-admission",
  "checklist-store-communication-service",
  "checklist-store-core",
@@ -2380,6 +2379,8 @@ dependencies = [
  "checklist-store-project-transfer",
  "checklist-store-projects",
  "checklist-store-request-browser",
+ "checklist-store-ticket-browser",
+ "checklist-store-ticket-records",
  "checklist-store-triage",
  "serde_json",
  "sqlx",
@@ -2634,6 +2635,31 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "checklist-store-ticket-browser"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-integration-writeback",
+ "checklist-store-core",
+ "checklist-store-project-service",
+ "serde",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
+name = "checklist-store-ticket-records"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-activity",
+ "checklist-store-core",
+ "checklist-store-request-browser",
+ "serde_json",
+ "sqlx",
 ]
 
 [[package]]

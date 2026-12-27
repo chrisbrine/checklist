@@ -1,0 +1,35 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "sub-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "is_current": true,
+        "kind": "files",
+        "author": "Painter",
+        "created_at": "2026-12-26T17:30:00Z",
+        "file_count": "2",
+        "check_count": "2",
+        "has_playtest": true
+      },
+      {
+        "id": "sub-0",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "is_current": false,
+        "kind": "decision",
+        "author": "Painter",
+        "created_at": "2026-12-26T16:10:00Z",
+        "file_count": "0",
+        "check_count": "1",
+        "has_playtest": false
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

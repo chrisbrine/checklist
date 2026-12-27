@@ -1,0 +1,40 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": null,
+    "rows": [
+      {
+        "id": "triage-1",
+        "project_id": "proj-demo",
+        "key": "CL-T1",
+        "name": "Pass 42 · Shared ticket pages",
+        "purpose": "Coordinate T0–T8 ticket page rollout.",
+        "revision": "4",
+        "archived": false,
+        "status_state": "mixed",
+        "status_name": null,
+        "member_count": "3",
+        "orchestrator": {
+          "label": "Painter",
+          "provider": "claude",
+          "current": true
+        },
+        "status_counts": [
+          {"category": "active", "name": "In progress", "count": "1"},
+          {"category": "blocked", "name": "Blocked", "count": "1"},
+          {"category": "queued", "name": "Queued", "count": "1"}
+        ],
+        "orchestration": {
+          "state": "active",
+          "connection": "claude-t3-live",
+          "progress": "Staging T0 contract and fixtures",
+          "started_at": "2026-12-26T16:00:00Z"
+        },
+        "created_at": "2026-12-26T15:30:00Z"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

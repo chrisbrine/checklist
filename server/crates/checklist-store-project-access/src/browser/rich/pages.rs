@@ -1,6 +1,7 @@
 use super::page_fence::{PageTags, fence, prepare_tags};
 use super::*;
 use checklist_store_identity_service::activity::Cursor;
+use checklist_store_ticket_browser::{PageRows, PageWindow};
 
 pub(super) struct Window {
     pub offset: i64,
@@ -20,6 +21,14 @@ impl Window {
     pub(super) fn fetch(&self) -> i64 {
         self.limit as i64 + 1
     }
+
+    fn to_browser(&self) -> PageWindow {
+        PageWindow {
+            offset: self.offset,
+            cursor_bytes: self.cursor_bytes.clone(),
+            limit: self.limit,
+        }
+    }
 }
 
 pub(super) struct Rows {
@@ -28,19 +37,14 @@ pub(super) struct Rows {
     pub keys: Option<Vec<Vec<u8>>>,
 }
 
-pub(super) async fn ticket_rows(
-    db: &mut PgConnection,
-    scope: &Scope<'_>,
-    window: &Window,
-    sql: impl sqlx::SqlSafeStr,
-) -> Result<Vec<Value>, Error> {
-    Ok(sqlx::query_scalar(sql)
-        .bind(scope.project()?)
-        .bind(scope.object()?)
-        .bind(window.fetch())
-        .bind(window.offset)
-        .fetch_all(db)
-        .await?)
+impl Rows {
+    fn from_browser(page: PageRows) -> Self {
+        Self {
+            rows: page.rows,
+            metadata: page.metadata,
+            keys: page.keys,
+        }
+    }
 }
 
 impl From<Vec<Value>> for Rows {
@@ -58,12 +62,14 @@ async fn read_ticket_ids(
     scope: &Scope<'_>,
     ids: &[&str],
 ) -> Result<BrowserResponse, Error> {
-    let window = Window {
+    let window = PageWindow {
         offset: 0,
         cursor_bytes: None,
         limit: ids.len().max(1),
     };
-    let rows = tickets::page(db, scope, &window).await?;
+    let rows = Rows::from_browser(
+        checklist_store_ticket_browser::tickets::page(db, &scope.ids, scope.query, &window).await?,
+    );
     let wrapped = json!({"data": envelope(scope, &rows, rows.rows.len(), None)});
     if json_bytes(&wrapped)? > scope.kind.byte_limit(scope.query) {
         return Err(Error::ResultTooLarge);
@@ -142,17 +148,57 @@ pub(super) async fn read(
 async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Result<Rows, Error> {
     use ReadKind::*;
     match scope.kind {
-        Tickets => tickets::page(db, scope, window).await,
-        Triages | Epics => projects::page(db, scope, window).await,
-        Attempts | Review | Relations | Attachments => {
-            tickets::section(db, scope, window).await.map(Into::into)
+        Tickets | Triages | Epics | Attempts | Review | Relations | Attachments | History => {
+            select_ticket_browser(db, scope, window).await
         }
         RequestAnswers | RequestFiles | RequestRecipients => {
             requests::parts(db, scope, window).await
         }
         NeedsYou => requests::page(db, scope, window).await,
-        History => requests::history(db, scope, window).await.map(Into::into),
         Roster | Agents | Received => agents::page(db, scope, window).await.map(Into::into),
+        _ => Err(Error::InvalidInput),
+    }
+}
+
+async fn select_ticket_browser(
+    db: &mut PgConnection,
+    scope: &Scope<'_>,
+    window: &Window,
+) -> Result<Rows, Error> {
+    use ReadKind::*;
+    let bw = window.to_browser();
+    match scope.kind {
+        Tickets => checklist_store_ticket_browser::tickets::page(db, &scope.ids, scope.query, &bw)
+            .await
+            .map(Rows::from_browser),
+        Triages | Epics => checklist_store_ticket_browser::groups::page(
+            db,
+            scope.kind,
+            scope.project()?,
+            scope.object.as_deref(),
+            &bw,
+        )
+        .await
+        .map(Rows::from_browser),
+        Attempts | Review | Relations | Attachments => {
+            checklist_store_ticket_browser::tickets::section(
+                db,
+                scope.kind,
+                scope.project()?,
+                scope.object()?,
+                &bw,
+            )
+            .await
+            .map(Into::into)
+        }
+        History => checklist_store_ticket_browser::history::ticket_history(
+            db,
+            scope.project()?,
+            scope.object()?,
+            &bw,
+        )
+        .await
+        .map(Into::into),
         _ => Err(Error::InvalidInput),
     }
 }
@@ -249,24 +295,4 @@ fn envelope(scope: &Scope<'_>, rows: &Rows, count: usize, next: Option<String>) 
         value["parent_id"] = json!(scope.object);
         value
     }
-}
-
-pub(super) async fn keyed_batch(
-    db: &mut PgConnection,
-    keys: &[(&str, &str)],
-    sql: String,
-    project: impl Fn(Value) -> Result<Value, Error>,
-) -> Result<std::collections::HashMap<(String, String), Value>, Error> {
-    if keys.is_empty() {
-        return Ok(std::collections::HashMap::new());
-    }
-    let (projects, ids): (Vec<&str>, Vec<&str>) = keys.iter().copied().unzip();
-    let rows: Vec<(String, String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(&projects)
-        .bind(&ids)
-        .fetch_all(db)
-        .await?;
-    rows.into_iter()
-        .map(|(project_id, id, row)| Ok(((project_id, id), project(row)?)))
-        .collect()
 }

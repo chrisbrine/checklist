@@ -1,0 +1,47 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "triage-1",
+    "rows": [
+      {
+        "id": "stay-1",
+        "project_id": "proj-demo",
+        "triage_id": "triage-1",
+        "ticket": {
+          "id": "task-1",
+          "project_id": "proj-demo",
+          "key": "CL-101",
+          "title": "Render shared ticket list with measured row heights",
+          "status_name": "Blocked",
+          "status_category": "blocked"
+        },
+        "joined_at": "2026-12-26T16:15:00Z",
+        "join_reason": "Added to Pass 42 shared ticket pages rollout",
+        "exited_at": null,
+        "exit_reason": null,
+        "actor": "Painter"
+      },
+      {
+        "id": "stay-0",
+        "project_id": "proj-demo",
+        "triage_id": "triage-1",
+        "ticket": {
+          "id": "task-2",
+          "project_id": "proj-demo",
+          "key": "CL-102",
+          "title": "Lay the shared ground for ticket pages",
+          "status_name": "In progress",
+          "status_category": "active"
+        },
+        "joined_at": "2026-12-26T15:35:00Z",
+        "join_reason": "Initial Triage plan",
+        "exited_at": "2026-12-26T16:05:00Z",
+        "exit_reason": "Moved to foundation follow-up",
+        "actor": "Painter"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

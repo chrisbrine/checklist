@@ -1,0 +1,901 @@
+{
+  "about": "Shared cases for next-step.js and server Step projections (CL-864 T0 / CL-913). Every line of the next-step table, all 4 owner_requests states on one Draft, each missing known input, precedence pairs, closed_as other, unnamed holder and quiet_after clock boundary.",
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "line_01_owner_requests",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Draft",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "first_request_id", "life", "closed_as", "ended_at", "readiness", "has_brief", "canonical", "waits_for", "waits_count", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": "1",
+        "first_request_id": "req-1",
+        "life": "open",
+        "closed_as": null,
+        "ended_at": null,
+        "readiness": "draft",
+        "has_brief": true,
+        "canonical": null,
+        "waits_for": null,
+        "waits_count": "0",
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "expected": {
+        "kind": "owner_requests",
+        "sentence": "A question waits for you.",
+        "button": "Answer in Needs You",
+        "action": "open_request",
+        "target_id": "req-1"
+      }
+    },
+    {
+      "name": "line_02_trash",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life"],
+        "owner_requests": "0",
+        "life": "trash"
+      },
+      "expected": {
+        "kind": "trash",
+        "sentence": "This ticket is in Trash.",
+        "button": null,
+        "action": null,
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_03_archived_done",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Done",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "closed_as", "ended_at"],
+        "owner_requests": "0",
+        "life": "archived",
+        "closed_as": "done",
+        "ended_at": "2026-12-03T12:00:00Z"
+      },
+      "expected": {
+        "kind": "archived",
+        "sentence": "Done, archived on 3 December.",
+        "button": "Unarchive…",
+        "action": "ticket_form:archive",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_03_archived_canceled",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Canceled",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "closed_as", "ended_at"],
+        "owner_requests": "0",
+        "life": "archived",
+        "closed_as": "canceled",
+        "ended_at": "2026-12-03T12:00:00Z"
+      },
+      "expected": {
+        "kind": "archived",
+        "sentence": "Canceled, archived on 3 December.",
+        "button": "Unarchive…",
+        "action": "ticket_form:archive",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_03_archived_other",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Superseded",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "closed_as", "ended_at"],
+        "owner_requests": "0",
+        "life": "archived",
+        "closed_as": "other",
+        "ended_at": "2026-12-03T12:00:00Z"
+      },
+      "expected": {
+        "kind": "archived",
+        "sentence": "Archived on 3 December.",
+        "button": "Unarchive…",
+        "action": "ticket_form:archive",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_04_canonical_duplicate",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Canceled",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical"],
+        "owner_requests": "0",
+        "life": "closed",
+        "canonical": {
+          "id": "task-12",
+          "project_id": "proj-demo",
+          "key": "CL-12",
+          "title": "Canonical ticket",
+          "status_name": "In progress",
+          "status_category": "active"
+        }
+      },
+      "expected": {
+        "kind": "canonical",
+        "sentence": "This is a duplicate of CL-12.",
+        "button": "Open CL-12",
+        "action": "open_ticket",
+        "target_id": "task-12"
+      }
+    },
+    {
+      "name": "line_05_closed_done",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Done",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "ended_at"],
+        "owner_requests": "0",
+        "life": "closed",
+        "canonical": null,
+        "closed_as": "done",
+        "ended_at": "2026-12-24T12:00:00Z"
+      },
+      "expected": {
+        "kind": "done",
+        "sentence": "Done on 24 December.",
+        "button": "Reopen…",
+        "action": "ticket_change:status",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_06_closed_canceled_with_reason",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Canceled",
+      "status_reason": {"text": "Superseded by unified rollout", "actor": "Owner", "at": "2026-12-24T12:00:00Z"},
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "ended_at"],
+        "owner_requests": "0",
+        "life": "closed",
+        "canonical": null,
+        "closed_as": "canceled",
+        "ended_at": "2026-12-24T12:00:00Z"
+      },
+      "expected": {
+        "kind": "canceled",
+        "sentence": "Canceled on 24 December. Superseded by unified rollout",
+        "button": "Reopen…",
+        "action": "ticket_change:status",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_07_draft_with_brief",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "draft",
+        "has_brief": true
+      },
+      "expected": {
+        "kind": "draft_with_brief",
+        "sentence": "Not ready for pickup yet.",
+        "button": "Mark Ready",
+        "action": "ticket_change:status",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_08_draft_without_brief",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "draft",
+        "has_brief": false
+      },
+      "expected": {
+        "kind": "draft_without_brief",
+        "sentence": "Write a brief before this can start.",
+        "button": "Edit…",
+        "action": "ticket_form:brief",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_09_waits_for",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Blocked",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "waits_count"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": {
+          "id": "task-862",
+          "project_id": "proj-demo",
+          "key": "CL-862",
+          "title": "Compare shared Media review page",
+          "status_name": "In progress",
+          "status_category": "active"
+        },
+        "waits_count": "1"
+      },
+      "expected": {
+        "kind": "waits_for",
+        "sentence": "Waits for CL-862 Compare shared Media review page",
+        "button": "Open CL-862",
+        "action": "open_ticket",
+        "target_id": "task-862"
+      }
+    },
+    {
+      "name": "line_10_holder_is_owner",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "In progress",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": {
+          "name": "You",
+          "is_owner": true,
+          "phase": "implementation",
+          "last_sign_at": "2026-12-26T17:40:00Z",
+          "quiet_after": "2026-12-26T17:50:00Z",
+          "waiting": null,
+          "progress": null
+        }
+      },
+      "expected": {
+        "kind": "holder_owner",
+        "sentence": "You are working on this.",
+        "button": "Submit evidence…",
+        "action": "work_form:submit",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_11_holder_quiet_named",
+      "now": "2026-12-26T18:20:00Z",
+      "status_name": "In progress",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": {
+          "name": "Painter",
+          "is_owner": false,
+          "phase": "implementation",
+          "last_sign_at": "2026-12-26T17:40:00Z",
+          "quiet_after": "2026-12-26T18:10:00Z",
+          "waiting": null,
+          "progress": null
+        }
+      },
+      "expected": {
+        "kind": "holder_quiet",
+        "sentence": "No sign of Painter for 40 minutes.",
+        "button": "Check stopped work…",
+        "action": "work_form:check_stopped",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_11_holder_quiet_unnamed",
+      "now": "2026-12-26T18:20:00Z",
+      "status_name": "In progress",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": {
+          "name": null,
+          "is_owner": false,
+          "phase": "implementation",
+          "last_sign_at": "2026-12-26T17:40:00Z",
+          "quiet_after": "2026-12-26T18:10:00Z",
+          "waiting": null,
+          "progress": null
+        }
+      },
+      "expected": {
+        "kind": "holder_quiet",
+        "sentence": "No sign of an agent for 40 minutes.",
+        "button": "Check stopped work…",
+        "action": "work_form:check_stopped",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_12_holder_active_at_quiet_boundary",
+      "now": "2026-12-26T18:10:00Z",
+      "status_name": "In progress",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": {
+          "name": "Painter",
+          "is_owner": false,
+          "phase": "implementation",
+          "last_sign_at": "2026-12-26T17:40:00Z",
+          "quiet_after": "2026-12-26T18:10:00Z",
+          "waiting": "capture window",
+          "progress": "Draft is written"
+        }
+      },
+      "expected": {
+        "kind": "holder_active",
+        "sentence": "Painter works on this. Waiting: capture window · Draft is written",
+        "button": null,
+        "action": null,
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_12_holder_active_unnamed",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "In progress",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": {
+          "name": null,
+          "is_owner": false,
+          "phase": "implementation",
+          "last_sign_at": "2026-12-26T17:55:00Z",
+          "quiet_after": null,
+          "waiting": null,
+          "progress": null
+        }
+      },
+      "expected": {
+        "kind": "holder_active",
+        "sentence": "an agent works on this.",
+        "button": null,
+        "action": null,
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_13_owner_can_start",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "can_pick_up"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": null,
+        "owner_can_start": true,
+        "can_pick_up": true
+      },
+      "expected": {
+        "kind": "owner_can_start",
+        "sentence": "Yours to start.",
+        "button": "Start my work",
+        "action": "work_form:start",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_14_release_hold",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Review",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "can_complete"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": "R12",
+        "can_complete": true
+      },
+      "expected": {
+        "kind": "release_hold",
+        "sentence": "Held for release set R12.",
+        "button": null,
+        "action": null,
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_15_gates_open",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Review",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "1", "passed": "0", "failed": "0"},
+        "can_complete": false
+      },
+      "expected": {
+        "kind": "gates_open",
+        "sentence": "Waits for a review.",
+        "button": "Prepare review…",
+        "action": "review_form:prepare",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_16_can_complete",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Review",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "1", "failed": "0"},
+        "can_complete": true,
+        "can_pick_up": true
+      },
+      "expected": {
+        "kind": "can_complete",
+        "sentence": "Ready to complete.",
+        "button": "Check and complete…",
+        "action": "work_form:complete",
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_17_can_pick_up",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": true
+      },
+      "expected": {
+        "kind": "can_pick_up",
+        "sentence": "Ready for pickup.",
+        "button": null,
+        "action": null,
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_18_fallback_status_reason",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Parked",
+      "status_reason": {"text": "Deferred until next milestone", "actor": "Owner", "at": "2026-12-26T17:00:00Z"},
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": "0",
+        "life": "open",
+        "canonical": null,
+        "closed_as": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "expected": {
+        "kind": "reason",
+        "sentence": "Deferred until next milestone",
+        "button": null,
+        "action": null,
+        "target_id": null
+      }
+    },
+    {
+      "name": "line_18_closed_other_never_says_done",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Closed custom",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": "0",
+        "life": "closed",
+        "canonical": null,
+        "closed_as": "other",
+        "readiness": "ready",
+        "has_brief": true,
+        "waits_for": null,
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "0", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "expected": {
+        "kind": "closed_other",
+        "sentence": "Closed custom",
+        "button": null,
+        "action": null,
+        "target_id": null
+      }
+    },
+    {
+      "name": "draft_four_cases_1_missing_right",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["life", "closed_as", "ended_at", "readiness", "has_brief", "canonical", "waits_for", "waits_count", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": null,
+        "life": "open",
+        "closed_as": null,
+        "ended_at": null,
+        "readiness": "draft",
+        "has_brief": true,
+        "canonical": null,
+        "waits_for": null,
+        "waits_count": "0",
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "draft_four_cases_2_read_failed",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["life", "closed_as", "ended_at", "readiness", "has_brief", "canonical", "waits_for", "waits_count", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": null,
+        "life": "open",
+        "closed_as": null,
+        "ended_at": null,
+        "readiness": "draft",
+        "has_brief": true,
+        "canonical": null,
+        "waits_for": null,
+        "waits_count": "0",
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "draft_four_cases_3_zero_requests",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "first_request_id", "life", "closed_as", "ended_at", "readiness", "has_brief", "canonical", "waits_for", "waits_count", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": "0",
+        "first_request_id": null,
+        "life": "open",
+        "closed_as": null,
+        "ended_at": null,
+        "readiness": "draft",
+        "has_brief": true,
+        "canonical": null,
+        "waits_for": null,
+        "waits_count": "0",
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "expected": {
+        "kind": "draft_with_brief",
+        "sentence": "Not ready for pickup yet.",
+        "button": "Mark Ready",
+        "action": "ticket_change:status",
+        "target_id": null
+      }
+    },
+    {
+      "name": "draft_four_cases_4_one_request",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {
+        "as_of": "2026-12-26T17:59:00Z",
+        "known": ["owner_requests", "first_request_id", "life", "closed_as", "ended_at", "readiness", "has_brief", "canonical", "waits_for", "waits_count", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+        "owner_requests": "1",
+        "first_request_id": "req-1",
+        "life": "open",
+        "closed_as": null,
+        "ended_at": null,
+        "readiness": "draft",
+        "has_brief": true,
+        "canonical": null,
+        "waits_for": null,
+        "waits_count": "0",
+        "holder": null,
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"},
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "expected": {
+        "kind": "owner_requests",
+        "sentence": "A question waits for you.",
+        "button": "Answer in Needs You",
+        "action": "open_request",
+        "target_id": "req-1"
+      }
+    },
+    {
+      "name": "older_server_no_step",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": {"text": "Existing reason", "actor": null, "at": null},
+      "step": null,
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_life",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests"], "owner_requests": "0"},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_canonical",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life"], "owner_requests": "0", "life": "open"},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_closed_as",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical"], "owner_requests": "0", "life": "open", "canonical": null},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_readiness",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_has_brief_for_draft",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "draft"},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_waits_for",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_holder",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": null},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_owner_can_start",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": null, "holder": null},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_release_hold",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": null, "holder": null, "owner_can_start": false},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_gates",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Review",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "can_complete"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": null, "holder": null, "owner_can_start": false, "release_hold": null, "can_complete": true},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_can_complete",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Review",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_pick_up"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": null, "holder": null, "owner_can_start": false, "release_hold": null, "gates": {"required": "1", "open": "0", "passed": "1", "failed": "0"}, "can_pick_up": true},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "unknown_stops_at_can_pick_up",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": {"text": "Fallback reason", "actor": null, "at": null},
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": null, "holder": null, "owner_can_start": false, "release_hold": null, "gates": {"required": "1", "open": "0", "passed": "0", "failed": "0"}, "can_complete": false},
+      "expected": {"kind": null, "sentence": null, "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "precedence_owner_requests_over_trash",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "first_request_id", "life"], "owner_requests": "1", "first_request_id": "req-1", "life": "trash"},
+      "expected": {"kind": "owner_requests", "sentence": "A question waits for you.", "button": "Answer in Needs You", "action": "open_request", "target_id": "req-1"}
+    },
+    {
+      "name": "precedence_trash_over_canonical",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Queued",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical"], "owner_requests": "0", "life": "trash", "canonical": {"id": "task-12", "project_id": "proj-demo", "key": "CL-12", "title": "Canonical", "status_name": "Queued", "status_category": "queued"}},
+      "expected": {"kind": "trash", "sentence": "This ticket is in Trash.", "button": null, "action": null, "target_id": null}
+    },
+    {
+      "name": "precedence_draft_over_waits_for",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Blocked",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "draft", "has_brief": true, "waits_for": {"id": "task-2", "project_id": "proj-demo", "key": "CL-102", "title": "Prereq", "status_name": "In progress", "status_category": "active"}},
+      "expected": {"kind": "draft_with_brief", "sentence": "Not ready for pickup yet.", "button": "Mark Ready", "action": "ticket_change:status", "target_id": null}
+    },
+    {
+      "name": "precedence_waits_for_over_holder",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Blocked",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": {"id": "task-2", "project_id": "proj-demo", "key": "CL-102", "title": "Prereq", "status_name": "In progress", "status_category": "active"}, "holder": {"name": "Painter", "is_owner": true, "phase": "implementation", "last_sign_at": "2026-12-26T17:55:00Z", "quiet_after": null, "waiting": null, "progress": null}},
+      "expected": {"kind": "waits_for", "sentence": "Waits for CL-102 Prereq", "button": "Open CL-102", "action": "open_ticket", "target_id": "task-2"}
+    },
+    {
+      "name": "precedence_gates_open_over_can_complete",
+      "now": "2026-12-26T18:00:00Z",
+      "status_name": "Review",
+      "status_reason": null,
+      "step": {"as_of": "2026-12-26T17:59:00Z", "known": ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete"], "owner_requests": "0", "life": "open", "canonical": null, "closed_as": null, "readiness": "ready", "has_brief": true, "waits_for": null, "holder": null, "owner_can_start": false, "release_hold": null, "gates": {"required": "2", "open": "1", "passed": "1", "failed": "0"}, "can_complete": true},
+      "expected": {"kind": "gates_open", "sentence": "Waits for a review.", "button": "Prepare review…", "action": "review_form:prepare", "target_id": null}
+    }
+  ]
+}

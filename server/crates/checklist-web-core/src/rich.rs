@@ -18,12 +18,21 @@ mod state;
 mod rows;
 mod media;
 mod media_items;
+mod scope;
+mod ticket_decoders;
+mod ticket_records;
 mod tickets;
 
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ticket_bounds_tests;
+#[cfg(test)]
+mod ticket_replies_tests;
+
+use scope::{Scope, read_change};
 
 #[cfg(target_arch = "wasm32")]
 type DecodeError = wasm_bindgen::JsError;
@@ -41,52 +50,6 @@ fn error() -> DecodeError {
     return DecodeError::new(INVALID);
     #[cfg(not(target_arch = "wasm32"))]
     INVALID
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Scope {
-    #[serde(default)]
-    allowed_projects: Vec<String>,
-    project_id: Option<String>,
-    parent_id: Option<String>,
-    machine_id: Option<String>,
-    /// The item of a read that names a round and an item.
-    object_id: Option<String>,
-    /// The list of a round header that this reply continues: `directions` or `tickets`.
-    part: Option<String>,
-    kind: Option<String>,
-    answer_id: Option<String>,
-}
-
-impl Scope {
-    fn valid(&self) -> bool {
-        bounded_unique(
-            self.allowed_projects.iter().map(String::as_str),
-            MAX_PROJECTS,
-        ) && optional_id(&self.project_id)
-            && optional_id(&self.parent_id)
-            && optional_id(&self.machine_id)
-            && optional_id(&self.object_id)
-            && matches!(self.part.as_deref(), None | Some("directions" | "tickets"))
-            && (self.allowed_projects.is_empty()
-                || self
-                    .project_id
-                    .as_ref()
-                    .is_none_or(|p| self.allowed_projects.contains(p)))
-    }
-
-    fn includes(&self, project: &str) -> bool {
-        id_valid(project)
-            && match &self.project_id {
-                Some(selected) => selected == project,
-                None => self.allowed_projects.iter().any(|id| id == project),
-            }
-    }
-
-    fn parent(&self, id: &str) -> bool {
-        id_valid(id) && self.parent_id.as_deref() == Some(id)
-    }
 }
 
 #[derive(Deserialize)]
@@ -218,6 +181,61 @@ export!(
 export!(decode_ticket_history, decodeTicketHistory, |body, scope| {
     page::<History>(body, scope, PAGE_BYTES)
 });
+export!(
+    decode_triage_stays,
+    decodeTriageStays,
+    ticket_decoders::triage_stays
+);
+export!(
+    decode_triage_batches,
+    decodeTriageBatches,
+    ticket_decoders::triage_batches
+);
+export!(
+    decode_batch_detail,
+    decodeBatchDetail,
+    ticket_decoders::batch_detail
+);
+export!(
+    decode_ticket_requests,
+    decodeTicketRequests,
+    ticket_decoders::ticket_requests
+);
+export!(
+    decode_ticket_health,
+    decodeTicketHealth,
+    ticket_decoders::ticket_health
+);
+export!(
+    decode_earlier_files,
+    decodeEarlierFiles,
+    ticket_decoders::earlier_files
+);
+export!(
+    decode_ticket_sources,
+    decodeTicketSources,
+    ticket_decoders::ticket_sources
+);
+export!(
+    decode_submissions,
+    decodeSubmissions,
+    ticket_decoders::submissions
+);
+export!(
+    decode_submission_detail,
+    decodeSubmissionDetail,
+    ticket_decoders::submission_detail
+);
+export!(
+    decode_note_detail,
+    decodeNoteDetail,
+    ticket_decoders::note_detail
+);
+export!(
+    decode_note_deliveries,
+    decodeNoteDeliveries,
+    ticket_decoders::note_deliveries
+);
 export!(decode_needs_you, decodeNeedsYou, detail::needs_you);
 export!(decode_request_detail, decodeRequestDetail, detail::request);
 export!(
@@ -258,18 +276,3 @@ export!(
     media_items::examples
 );
 export!(decode_change, decodeChange, read_change);
-
-fn read_change(payload: &str, selected: &str) -> Decoded {
-    if payload.len() > 4096 || selected.len() > SCOPE_BYTES {
-        return Err(error());
-    }
-    let scope: Scope = json_input::decode(selected.as_bytes()).map_err(|_| error())?;
-    let change: Change = json_input::decode(payload.as_bytes()).map_err(|_| error())?;
-    if !scope.valid()
-        || !change.valid()
-        || (!change.is_installation_integration() && !scope.includes(&change.project_id))
-    {
-        return Err(error());
-    }
-    serde_json::to_string(&change).map_err(|_| error())
-}

@@ -1,0 +1,37 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "att-old-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "4",
+        "name": "initial-row-heights.png",
+        "size": "48120",
+        "description": "Earlier row measurement capture before 180% text fix",
+        "added_at": "2026-12-26T15:20:00Z",
+        "unlinked_at": "2026-12-26T16:50:00Z",
+        "can_restore": true,
+        "reason": null
+      },
+      {
+        "id": "att-old-2",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "2",
+        "name": "temporary-trace.log",
+        "size": "12040",
+        "description": null,
+        "added_at": "2026-12-26T15:05:00Z",
+        "unlinked_at": "2026-12-26T15:45:00Z",
+        "can_restore": false,
+        "reason": "Removed during retention cleanup"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

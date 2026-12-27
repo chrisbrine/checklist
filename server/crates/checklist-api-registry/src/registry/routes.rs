@@ -319,12 +319,15 @@ mod route_tests {
     #[test]
     fn browser_route_table_keeps_owner_web_reads_on_the_native_listener() {
         let templates = browser::OWNER_WEB_GET_PATHS;
-        assert_eq!(templates.len(), 30);
+        assert_eq!(templates.len(), 41);
         let selector = checklist_domain::browser_selector::encode(&"a".repeat(512)).unwrap();
         for template in templates {
             let path = template
                 .replace("{p}", &selector)
                 .replace("{t}", "ticket")
+                .replace("{g}", "triage")
+                .replace("{b}", "batch")
+                .replace("{m}", "message")
                 .replace("{r}", "request")
                 .replace("{i}", "item")
                 .replace("{s}", "session");

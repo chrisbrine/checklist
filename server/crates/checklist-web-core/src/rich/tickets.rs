@@ -97,6 +97,8 @@ fn gate_valid(gate: &ReviewGate, scope: &Scope) -> bool {
         && gate.verdict.as_deref().is_none_or(verdict)
         && gate.verdict.is_some() == gate.verdict_id.is_some()
         && optional_id(&gate.verdict_id)
+        && optional_id(&gate.submission_id)
+        && ticket_records::optional_timestamp(&gate.decided_at)
 }
 
 fn finding_valid(finding: &ReviewFinding, scope: &Scope) -> bool {

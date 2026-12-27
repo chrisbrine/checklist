@@ -1,0 +1,54 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "kind": "gate",
+        "id": "gate-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "2",
+        "gate": "review",
+        "manifest_id": "sub-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "decided",
+        "verdict": "reject",
+        "verdict_id": "verdict-1",
+        "reviewer": "Auditor",
+        "rationale": "One narrow viewport row overlapped on 320 px.",
+        "report": "Checked 320 px, 375 px and 1280 px in Chromium and WebKit.",
+        "decided_at": "2026-12-26T17:20:00Z",
+        "submission_id": "sub-1",
+        "is_current": true
+      },
+      {
+        "kind": "finding",
+        "id": "finding-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "2",
+        "gate": "review",
+        "request_id": "gate-1",
+        "parent_gate": {
+          "id": "gate-1",
+          "project_id": "proj-demo",
+          "task_id": "task-1",
+          "gate": "review",
+          "manifest_id": "sub-1",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "manifest_id": "sub-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "severity": "high",
+        "disposition": "waived",
+        "text": "Narrow badge wraps onto a third line at 180% text.",
+        "resolution": "Deferred to follow-up responsive polish.",
+        "waived_reason": "Acceptable in T0 scaffold before T2 list styling."
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

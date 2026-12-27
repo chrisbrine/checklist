@@ -1,0 +1,40 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "src-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "submission_id": "sub-1",
+        "state": "completed",
+        "kind": "git_capture",
+        "result": "clean",
+        "started_at": "2026-12-26T17:28:00Z",
+        "finished_at": "2026-12-26T17:29:12Z",
+        "facts": [
+          {"name": "Commit", "value": "b5a4fb43"},
+          {"name": "Changed files", "value": "12"}
+        ]
+      },
+      {
+        "id": "src-standalone",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "submission_id": null,
+        "state": "completed",
+        "kind": "check_run",
+        "result": "passed",
+        "started_at": "2026-12-26T16:40:00Z",
+        "finished_at": "2026-12-26T16:41:05Z",
+        "facts": [
+          {"name": "Suite", "value": "web-layout-smoke"}
+        ]
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

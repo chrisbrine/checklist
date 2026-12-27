@@ -1,0 +1,106 @@
+{
+  "data": {
+    "schema_version": 1,
+    "item": {
+      "summary": {
+        "id": "sub-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "is_current": true,
+        "kind": "files",
+        "author": "Painter",
+        "created_at": "2026-12-26T17:30:00Z",
+        "file_count": "2",
+        "check_count": "2",
+        "has_playtest": true
+      },
+      "decision": {
+        "text": "Submitted measured row-height implementation and browser verification bundle",
+        "actor": "Painter",
+        "at": "2026-12-26T17:30:00Z"
+      },
+      "files": [
+        {
+          "attachment_id": "att-1",
+          "name": "layout-results.xml",
+          "version": "1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "availability": "available",
+          "role": "log"
+        },
+        {
+          "attachment_id": "att-2",
+          "name": "dark-selected-row.png",
+          "version": "2",
+          "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "availability": "available",
+          "role": "screenshot"
+        }
+      ],
+      "checks": [
+        {
+          "name": "chromium-320px-layout",
+          "result": "passed",
+          "detail": "0 horizontal overflow across 1,500 rows"
+        },
+        {
+          "name": "webkit-180pct-text",
+          "result": "passed",
+          "detail": "Anchor scroll delta 0 px"
+        }
+      ],
+      "measures": [
+        {
+          "name": "first_page_ms",
+          "unit": "ms",
+          "before": "4.2",
+          "after": "2.9",
+          "limit": "16.0"
+        },
+        {
+          "name": "frame_p95_ms",
+          "unit": "ms",
+          "before": "12.5",
+          "after": "8.4",
+          "limit": "16.6"
+        }
+      ],
+      "playtest": {
+        "scenario": "Scroll 1,500 tickets with 30 open Triages",
+        "build": "web-2026-12-26",
+        "version": "1.0.0",
+        "platform": "macOS-WebKit",
+        "files": [
+          {
+            "attachment_id": "att-2",
+            "name": "dark-selected-row.png",
+            "version": "2",
+            "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+            "availability": "available",
+            "role": "screenshot"
+          }
+        ]
+      },
+      "sources": [
+        {
+          "id": "src-1",
+          "project_id": "proj-demo",
+          "task_id": "task-1",
+          "submission_id": "sub-1",
+          "state": "completed",
+          "kind": "git_capture",
+          "result": "clean",
+          "started_at": "2026-12-26T17:28:00Z",
+          "finished_at": "2026-12-26T17:29:12Z",
+          "facts": [
+            {"name": "Commit", "value": "b5a4fb43"}
+          ]
+        }
+      ],
+      "facts": [
+        {"name": "Manifest ID", "value": "sub-1"},
+        {"name": "Acceptance revision", "value": "3"}
+      ]
+    }
+  }
+}

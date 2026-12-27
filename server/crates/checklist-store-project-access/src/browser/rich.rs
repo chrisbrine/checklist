@@ -6,11 +6,12 @@ use checklist_store_media_browser::json_bytes;
 use checklist_store_projects::keys::{KeyKind, resolve_id};
 
 mod agents;
+mod dispatch;
+mod fence_families;
 mod page_fence;
 mod pages;
 mod projects;
 mod requests;
-pub(crate) mod tickets;
 mod validator;
 
 pub(super) use validator::{match_paged_tag, validator_tag};
@@ -103,8 +104,7 @@ impl<'a> Scope<'a> {
             .map(|id| browser_selector::decode(id).ok_or(Error::InvalidInput))
             .transpose()?;
         if let Some(project) = &project {
-            reader.require(project, BrowserCapability::ProjectsRead)?;
-            reader.require(project, capability)?;
+            dispatch::require_project_caps(reader, project, capability, path.kind)?;
         }
         let ids = reader
             .grants()
@@ -176,7 +176,7 @@ impl<'a> Scope<'a> {
         } else {
             resolve_id(db, project, KeyKind::Task, "task_id", selector)
                 .await
-                .map_err(store_error)?
+                .map_err(dispatch::store_error)?
         };
         Ok(id)
     }
@@ -198,6 +198,33 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
+    async fn resolve_scoped_object(&mut self, db: &mut PgConnection) -> Result<(), Error> {
+        if dispatch::needs_ticket_resolution(self.kind) {
+            return self.resolve_ticket(db, false).await;
+        }
+        if self.kind == ReadKind::History && self.query.has("triage_id") {
+            return Err(Error::InvalidInput);
+        }
+        if self.kind == ReadKind::History {
+            return self.resolve_ticket(db, true).await;
+        }
+        Ok(())
+    }
+
+    async fn check_triage_validator(
+        &self,
+        db: &mut PgConnection,
+        validator: Option<&str>,
+    ) -> Result<(), Error> {
+        let Some(triage) = self.object.as_deref() else {
+            return Ok(());
+        };
+        if self.kind == ReadKind::Triages && validator.is_some() {
+            validator::require_triage(db, self.project()?, triage).await?;
+        }
+        Ok(())
+    }
+
     async fn read(
         &mut self,
         db: &mut PgConnection,
@@ -205,42 +232,18 @@ impl<'a> Scope<'a> {
         binding: &Value,
         validator: Option<&str>,
     ) -> Result<BrowserResponse, Error> {
-        use ReadKind::*;
-        if checklist_store_media_browser::is_media_kind(self.kind) {
-            return self.read_media(db, key, binding, validator).await;
-        }
-        if matches!(
-            self.kind,
-            Attempts | Review | Relations | Attachments | History
-        ) {
-            self.resolve_ticket(db, self.kind == History).await?;
+        self.resolve_scoped_object(db).await?;
+        if let Some(response) = dispatch::read_external(self, db, key, binding, validator).await? {
+            return Ok(response);
         }
         if let Some(response) = self.prepare_received(db).await? {
             return Ok(response);
         }
-        let triage = (self.kind == Triages && validator.is_some())
-            .then_some(self.object.as_deref())
-            .flatten();
-        if let Some(triage) = triage {
-            validator::require_triage(db, self.project()?, triage).await?;
-        }
+        self.check_triage_validator(db, validator).await?;
         if self.kind.paged() {
             return pages::read(db, self, key, binding, validator).await;
         }
         validator::read_detail(db, self, binding, validator).await
-    }
-
-    async fn read_media(
-        &self, db: &mut PgConnection, key: &CursorKey, binding: &Value, validator: Option<&str>,
-    ) -> Result<BrowserResponse, Error> {
-        let project = self.project()?;
-        let can_read_tickets = self.reader.require(project, BrowserCapability::TicketsRead).is_ok();
-        let scope = checklist_store_media_browser::MediaScope {
-            kind: self.kind, project, round: self.object.as_deref(), item: self.item.as_deref(),
-            query: self.query, can_read_tickets,
-        };
-        let r = checklist_store_media_browser::read(db, &scope, key, binding, validator).await?;
-        Ok(BrowserResponse { body: BrowserBody::Json(r.body), etag: r.etag, not_modified: r.not_modified })
     }
 
     async fn prepare_received(
@@ -274,14 +277,6 @@ impl<'a> Scope<'a> {
     }
 }
 
-fn store_error(fault: checklist_store_projects::Fault) -> Error {
-    match fault {
-        checklist_store_projects::Fault::Store(error) => error,
-        checklist_store_projects::Fault::Rule("NOT_FOUND", _) => Error::NotFound,
-        checklist_store_projects::Fault::Rule(_, _) => Error::InvalidInput,
-    }
-}
-
 macro_rules! typed {
     ($ty:ty, $value:expr) => {{
         let value: $ty = serde_json::from_value($value).map_err(|_| Error::Conflict)?;
@@ -297,21 +292,3 @@ macro_rules! detail {
     }};
 }
 use detail;
-use pages::keyed_batch;
-
-async fn facet_rows(
-    db: &mut PgConnection,
-    ids: &[&str],
-    query: &'static str,
-    max_rows: usize,
-) -> Result<Vec<Value>, Error> {
-    let rows: Vec<Value> = sqlx::query_scalar(query)
-        .bind(ids)
-        .bind((max_rows + 1) as i64)
-        .fetch_all(db)
-        .await?;
-    if rows.len() > max_rows {
-        return Err(Error::ResultTooLarge);
-    }
-    Ok(rows)
-}

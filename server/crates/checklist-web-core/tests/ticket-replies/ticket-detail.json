@@ -1,0 +1,132 @@
+{
+  "data": {
+    "schema_version": 1,
+    "item": {
+      "summary": {
+        "id": "task-1",
+        "project_id": "proj-demo",
+        "key": "CL-101",
+        "title": "Render shared ticket list with measured row heights",
+        "revision": "5",
+        "status_id": "status-blocked",
+        "status_name": "Blocked",
+        "status_category": "blocked",
+        "kind": "work",
+        "readiness": "ready",
+        "priority": "high",
+        "epic_id": "epic-1",
+        "triage_id": "triage-1",
+        "planned_assignee": "Painter",
+        "actual_assignee": "Painter",
+        "waiting_for_resource": "capture window",
+        "active_progress": "Waiting on prerequisite contract commit",
+        "active_progress_truncated": false,
+        "tags": [
+          {"id": "tag-ui", "name": "UI", "color": "teal"}
+        ],
+        "archived": false,
+        "updated_at": "2026-12-26T17:45:00Z",
+        "order": "10",
+        "trashed": false,
+        "status_reason": "Waiting on CL-102 contract manifest",
+        "waits_for": {
+          "id": "task-2",
+          "project_id": "proj-demo",
+          "key": "CL-102",
+          "title": "Lay the shared ground for ticket pages",
+          "status_name": "In progress",
+          "status_category": "active"
+        },
+        "waits_count": "1",
+        "waits_ids": ["task-2"],
+        "waits_more": false,
+        "request_count": "0",
+        "file_count": "2",
+        "entered_at": "2026-12-26T16:15:00Z",
+        "created_at": "2026-12-26T15:00:00Z",
+        "planned_kind": "agent",
+        "quiet_after": "2026-12-26T18:30:00Z"
+      },
+      "brief": "Implement measured list rows, filters and Triages on the shared ticket page.",
+      "acceptance": [
+        {"id": "acc-1", "text": "Measured heights preserve scroll anchor at 180% text and 200% zoom."}
+      ],
+      "evidence": {
+        "manifest_id": "sub-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "acceptance_revision": "3"
+      },
+      "step": {
+        "as_of": "2026-12-26T17:50:00Z",
+        "known": [
+          "owner_requests",
+          "first_request_id",
+          "life",
+          "closed_as",
+          "ended_at",
+          "readiness",
+          "has_brief",
+          "canonical",
+          "waits_for",
+          "waits_count",
+          "holder",
+          "owner_can_start",
+          "release_hold",
+          "gates",
+          "can_complete",
+          "can_pick_up"
+        ],
+        "owner_requests": "0",
+        "first_request_id": null,
+        "life": "open",
+        "closed_as": null,
+        "ended_at": null,
+        "readiness": "ready",
+        "has_brief": true,
+        "canonical": null,
+        "waits_for": {
+          "id": "task-2",
+          "project_id": "proj-demo",
+          "key": "CL-102",
+          "title": "Lay the shared ground for ticket pages",
+          "status_name": "In progress",
+          "status_category": "active"
+        },
+        "waits_count": "1",
+        "holder": {
+          "name": "Painter",
+          "is_owner": false,
+          "phase": "implementation",
+          "last_sign_at": "2026-12-26T17:45:00Z",
+          "quiet_after": "2026-12-26T18:30:00Z",
+          "waiting": "capture window",
+          "progress": "Waiting on prerequisite contract commit"
+        },
+        "owner_can_start": false,
+        "release_hold": null,
+        "gates": {
+          "required": "1",
+          "open": "0",
+          "passed": "0",
+          "failed": "0"
+        },
+        "can_complete": false,
+        "can_pick_up": false
+      },
+      "status_reason": {
+        "text": "Waiting on CL-102 contract manifest",
+        "actor": "Painter",
+        "at": "2026-12-26T17:40:00Z"
+      },
+      "acceptance_revision": "3",
+      "earlier_keys": ["CL-42"],
+      "pending_rules": "10",
+      "requirements": {
+        "checks": ["Verify Chromium and WebKit layout at 320 px and 180% text"],
+        "reject_bar": "Any horizontal overflow or lost scroll anchor rejects.",
+        "required_evidence": ["test", "installed"],
+        "policy_revision": "9"
+      }
+    }
+  }
+}

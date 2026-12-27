@@ -1,0 +1,28 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "att-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "version": "1",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "media_type": "text/plain",
+        "display_name": "layout-check.txt",
+        "preview_available": false,
+        "availability": "available",
+        "revision": "2",
+        "size": "12480",
+        "description": "Measured row height report across 320 px and 1280 px",
+        "kept": true,
+        "is_reference": false,
+        "added_at": "2026-12-26T17:10:00Z"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

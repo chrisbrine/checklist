@@ -1,0 +1,41 @@
+{
+  "data": {
+    "schema_version": 1,
+    "item": {
+      "task_id": "task-1",
+      "project_id": "proj-demo",
+      "warnings": [
+        {
+          "text": "Active wait approaches planned window",
+          "actor": null,
+          "at": "2026-12-26T17:46:00Z"
+        }
+      ],
+      "wait": {
+        "text": "Waiting for capture window on CL-102",
+        "actor": "Painter",
+        "at": "2026-12-26T17:40:00Z"
+      },
+      "wait_due_at": "2026-12-26T18:15:00Z",
+      "check_open": false,
+      "last_sign_at": "2026-12-26T17:45:00Z",
+      "quiet_after": "2026-12-26T18:30:00Z",
+      "conversations": [
+        {
+          "label": "Painter",
+          "provider": "claude",
+          "role": "implementer",
+          "lifecycle": "active",
+          "observation": "observed"
+        },
+        {
+          "label": null,
+          "provider": "codex",
+          "role": "reviewer",
+          "lifecycle": "idle",
+          "observation": "unknown"
+        }
+      ]
+    }
+  }
+}

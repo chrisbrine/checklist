@@ -1,8 +1,9 @@
 use super::*;
 
-record!(Project {
+opt_record!(Project {
     id: String, selector: String, name: String, revision: String, archived: bool,
-    brief: String, pinned_decisions: Vec<Decision>, icon: Option<Icon>,
+    brief: String, pinned_decisions: Vec<Decision>, icon: Option<Icon>;
+    default_view: DefaultView
 });
 record!(Decision {
     id: String,
@@ -26,21 +27,17 @@ record!(Taxon {
     category: Option<String>, revision: String, sort_order: String, retired: bool,
 });
 record!(Taxonomy { project_id: String, revision: String, statuses: Vec<Taxon>, tags: Vec<Taxon> });
-record!(Epic {
-    id: String,
-    project_id: String,
-    key: String,
-    title: String,
-    summary: String,
-    revision: String,
-    status: String,
-    archived: bool,
-    ticket_count: String,
+opt_record!(Epic {
+    id: String, project_id: String, key: String, title: String, summary: String,
+    revision: String, status: String, archived: bool, ticket_count: String;
+    completed_count: String, brief: String
 });
-record!(Triage {
+opt_record!(Triage {
     id: String, project_id: String, key: String, name: String, purpose: String,
     revision: String, archived: bool, status_state: TriageStatus, status_name: Option<String>,
-    member_count: String, orchestrator: Option<Orchestrator>,
+    member_count: String, orchestrator: Option<Orchestrator>;
+    status_counts: Vec<StatusCount>, matched_counts: Vec<StatusCount>,
+    orchestration: TriageOrchestration, created_at: String
 });
 record!(Orchestrator {
     label: String,

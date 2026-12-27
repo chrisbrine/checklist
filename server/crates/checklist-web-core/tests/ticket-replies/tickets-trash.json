@@ -1,0 +1,55 @@
+{
+  "data": {
+    "schema_version": 1,
+    "tickets_page": {
+      "project_id": "proj-demo",
+      "units": [
+        {
+          "kind": "ticket",
+          "ticket": {
+            "id": "task-trash",
+            "project_id": "proj-demo",
+            "key": "CL-199",
+            "title": "Superseded draft experiment",
+            "revision": "2",
+            "status_id": "status-canceled",
+            "status_name": "Canceled",
+            "status_category": "canceled",
+            "kind": "work",
+            "readiness": "draft",
+            "priority": null,
+            "epic_id": null,
+            "triage_id": null,
+            "planned_assignee": null,
+            "actual_assignee": null,
+            "waiting_for_resource": null,
+            "active_progress": null,
+            "active_progress_truncated": null,
+            "tags": [],
+            "archived": false,
+            "updated_at": "2026-12-25T12:00:00Z",
+            "order": "99",
+            "trashed": true,
+            "status_reason": "Moved to Trash after superseding design",
+            "created_at": "2026-12-24T12:00:00Z"
+          }
+        }
+      ],
+      "counts": {
+        "scoped": "1",
+        "matched": "1",
+        "categories": [
+          {"category": "canceled", "count": "1"}
+        ]
+      },
+      "facets": {
+        "statuses": [],
+        "tags": [],
+        "epics": [],
+        "triages": []
+      },
+      "has_more": false,
+      "next_cursor": null
+    }
+  }
+}

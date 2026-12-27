@@ -1,0 +1,54 @@
+{
+  "data": {
+    "schema_version": 1,
+    "item": {
+      "id": "msg-1",
+      "project_id": "proj-demo",
+      "parent": "ticket",
+      "parent_id": "task-1",
+      "author": "Painter",
+      "origin": "agent",
+      "created_at": "2026-12-26T17:35:00Z",
+      "purpose": "update",
+      "action_requested": null,
+      "reply_state": "none",
+      "text": "Measured row heights passed in Chromium and WebKit at 180% text.",
+      "content_json": "{\"schema_version\":1,\"blocks\":[{\"kind\":\"markdown\",\"text\":\"Measured row heights passed in Chromium and WebKit at 180% text.\"}]}",
+      "content_verified": true,
+      "is_own": false,
+      "revision_state": "corrected",
+      "revisions": [
+        {
+          "id": "rev-1",
+          "kind": "correction",
+          "text": "Measured row heights passed in Chromium and WebKit at 180% text and 200% zoom.",
+          "content_json": null,
+          "author": "Painter",
+          "created_at": "2026-12-26T17:38:00Z"
+        }
+      ],
+      "more_revisions": false,
+      "related": [
+        {
+          "id": "task-2",
+          "project_id": "proj-demo",
+          "key": "CL-102",
+          "title": "Lay the shared ground for ticket pages",
+          "status_name": "In progress",
+          "status_category": "active"
+        }
+      ],
+      "files": [
+        {
+          "attachment_id": "att-1",
+          "name": "layout-results.xml",
+          "version": "1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "availability": "available",
+          "role": "log"
+        }
+      ],
+      "request_id": "req-1"
+    }
+  }
+}

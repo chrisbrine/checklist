@@ -1,0 +1,31 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "att-run-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "2",
+        "phase": "implementation",
+        "state": "active",
+        "holder": "Painter",
+        "checkpoint": "Waiting on prerequisite contract commit",
+        "outcome": null,
+        "parent_attempt_id": null,
+        "last_checkpoint_at": "2026-12-26T17:45:00Z",
+        "started_at": "2026-12-26T16:15:00Z",
+        "ended_at": null,
+        "provider": "claude",
+        "is_owner": false,
+        "is_current": true,
+        "waiting": "capture window",
+        "quiet_since": "2026-12-26T18:30:00Z"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

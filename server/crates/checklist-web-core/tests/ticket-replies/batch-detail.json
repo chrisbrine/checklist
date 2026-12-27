@@ -1,0 +1,63 @@
+{
+  "data": {
+    "schema_version": 1,
+    "item": {
+      "summary": {
+        "id": "batch-1",
+        "project_id": "proj-demo",
+        "triage_id": "triage-1",
+        "name": "Round 1 · Shared ground and list",
+        "phase": "review",
+        "state": "open",
+        "member_count": "2",
+        "created_at": "2026-12-26T16:20:00Z",
+        "submitted_at": "2026-12-26T17:30:00Z",
+        "finished_at": null
+      },
+      "reason": "Combined verification round for contract and list shell.",
+      "members": [
+        {
+          "ticket": {
+            "id": "task-1",
+            "project_id": "proj-demo",
+            "key": "CL-101",
+            "title": "Render shared ticket list with measured row heights",
+            "status_name": "Blocked",
+            "status_category": "blocked"
+          },
+          "state": "pending_review",
+          "verdict": null,
+          "reason": "Waiting on prerequisite CL-102"
+        },
+        {
+          "ticket": {
+            "id": "task-2",
+            "project_id": "proj-demo",
+            "key": "CL-102",
+            "title": "Lay the shared ground for ticket pages",
+            "status_name": "In progress",
+            "status_category": "active"
+          },
+          "state": "reviewed",
+          "verdict": "pass",
+          "reason": "Contract tests and SQL plan gate passed"
+        }
+      ],
+      "more_members": null,
+      "dispatch": {
+        "text": "Dispatched to independent review session",
+        "actor": "Painter",
+        "at": "2026-12-26T17:31:00Z"
+      },
+      "disposition": {
+        "text": "Awaiting final verdict on CL-101",
+        "actor": null,
+        "at": "2026-12-26T17:45:00Z"
+      },
+      "facts": [
+        {"name": "Batch ID", "value": "batch-1"},
+        {"name": "Revision", "value": "3"}
+      ]
+    }
+  }
+}

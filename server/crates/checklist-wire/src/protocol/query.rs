@@ -50,7 +50,7 @@ impl ReadQuery {
     fn cross_check(&self, kind: ReadKind) -> Result<(), QueryError> {
         use ReadKind::*;
         let invalid = match kind {
-            History => !self.has("task_id"),
+            History => self.has("task_id") == self.has("triage_id"),
             NeedsYou => self.get("surface") != Some("requests"),
             RequestFiles => !self.has("kind"),
             RequestRecipients => !self.has("answer"),
@@ -112,6 +112,7 @@ impl ReadQuery {
         query.0.remove("cursor");
         query.0.remove("directions");
         query.0.remove("tickets");
+        query.0.remove("members");
         query.0.remove("facets");
         query
     }
@@ -135,16 +136,34 @@ fn limit_valid(kind: ReadKind, value: &str) -> bool {
 fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
     use ReadKind::*;
     match (kind, key) {
-        (Tickets | NeedsYou, "text") => value.len() <= 4000 && !value.contains('\0'),
+        (Tickets | NeedsYou | Triages | Epics, "text") => {
+            value.len() <= 4000 && !value.contains('\0')
+        }
         (Tickets, "filter") => filter(value).is_some(),
         (Tickets, "ids") => ids_valid(value),
         (Tickets, "facets") => value == "none",
+        (Projects, "state") => value == "archived",
+        (Project | Attachments, "more") => value == "1",
         (NeedsYou | Roster | Agents | Received, "project_id") => browser_selector::valid(value),
-        (Roster, "include_quiet") | (Agents, "include_ended") => matches!(value, "true" | "false"),
+        (Roster, "include_quiet") | (Agents, "include_ended") | (Epics, "archived") => {
+            matches!(value, "true" | "false")
+        }
         (Agents, "machine_id")
-        | (Triages, "triage_id")
+        | (Triages | History, "triage_id")
+        | (Epics, "epic_id")
         | (History, "task_id")
         | (Received, "message_id") => id_valid(value),
+        _ => ticket_selector(kind, key, value),
+    }
+}
+
+fn ticket_selector(kind: ReadKind, key: &str, value: &str) -> bool {
+    use ReadKind::*;
+    match (kind, key) {
+        (Triages, "state") => matches!(value, "current" | "past" | "all"),
+        (TriageStays, "state") => matches!(value, "current" | "past"),
+        (BatchDetail, "members") => cursor_valid(value),
+        (History, "kind") => matches!(value, "event" | "message"),
         _ => request_selector(kind, key, value),
     }
 }
@@ -212,8 +231,11 @@ fn filter(value: &str) -> Option<TicketFilter> {
     let bytes = base64url(value)?;
     let result = json_input::decode(&bytes).ok()?;
     let parsed: TicketFilter = serde_json::from_value(result).ok()?;
-    (matches!(parsed.view.surface.as_str(), "tickets" | "archived") && parsed.view.valid())
-        .then_some(parsed)
+    (matches!(
+        parsed.view.surface.as_str(),
+        "tickets" | "archived" | "trash"
+    ) && parsed.view.valid())
+    .then_some(parsed)
 }
 
 fn media_filter(value: &str) -> Option<MediaView> {

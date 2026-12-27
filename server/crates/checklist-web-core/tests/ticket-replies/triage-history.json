@@ -1,0 +1,37 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "triage-1",
+    "rows": [
+      {
+        "id": "msg-triage-1",
+        "project_id": "proj-demo",
+        "task_id": null,
+        "triage_id": "triage-1",
+        "kind": "message",
+        "event": "note",
+        "actor": "Owner",
+        "origin": "human_ui",
+        "occurred_at": "2026-12-26T17:30:00Z",
+        "text_preview": "Land Contract before Page and Mac commits.",
+        "truncated": false,
+        "delivery_state": "saved_for_pickup",
+        "rich": false,
+        "is_own": true,
+        "related": [
+          {
+            "id": "task-1",
+            "project_id": "proj-demo",
+            "key": "CL-101",
+            "title": "Render shared ticket list with measured row heights",
+            "status_name": "Blocked",
+            "status_category": "blocked"
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

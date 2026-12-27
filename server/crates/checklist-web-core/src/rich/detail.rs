@@ -19,6 +19,10 @@ pub(super) fn project(body: &str, selected: &str) -> Decoded {
             && row.icon.as_ref().is_none_or(|icon| {
                 revision(&icon.version) && digest(&icon.sha256) && optional_id(&icon.object_id)
             })
+            && row.default_view.as_ref().is_none_or(|v| {
+                matches!(v.group_by.as_str(), "status" | "epic" | "none")
+                    && matches!(v.order_by.as_str(), "manual" | "priority" | "updated_desc")
+            })
     })
 }
 
@@ -65,6 +69,7 @@ pub(super) fn ticket(body: &str, selected: &str) -> Decoded {
             && row.evidence.as_ref().is_none_or(|e| {
                 id_valid(&e.manifest_id) && digest(&e.sha256) && revision(&e.acceptance_revision)
             })
+            && ticket_detail_extras_valid(row)
             && row
                 .external_refs
                 .as_deref()
@@ -74,6 +79,26 @@ pub(super) fn ticket(body: &str, selected: &str) -> Decoded {
                 .as_deref()
                 .is_none_or(integrations::detail_providers_valid)
     })
+}
+
+fn ticket_detail_extras_valid(row: &TicketDetail) -> bool {
+    row.step
+        .as_ref()
+        .is_none_or(|s| ticket_records::step_valid(s, &row.summary.project_id))
+        && row
+            .status_reason
+            .as_ref()
+            .is_none_or(ticket_records::reason_valid)
+        && row.acceptance_revision.as_deref().is_none_or(revision)
+        && row
+            .earlier_keys
+            .as_deref()
+            .is_none_or(ticket_records::earlier_keys_valid)
+        && row.pending_rules.as_deref().is_none_or(revision)
+        && row
+            .requirements
+            .as_ref()
+            .is_none_or(ticket_records::requirements_valid)
 }
 
 pub(super) fn request(body: &str, selected: &str) -> Decoded {

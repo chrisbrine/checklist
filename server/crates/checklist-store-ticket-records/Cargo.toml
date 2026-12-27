@@ -1,0 +1,16 @@
+[package]
+name = "checklist-store-ticket-records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-activity = { path = "../checklist-store-activity" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-request-browser = { path = "../checklist-store-request-browser" }
+serde_json.workspace = true
+sqlx.workspace = true
+
+[lints]
+workspace = true

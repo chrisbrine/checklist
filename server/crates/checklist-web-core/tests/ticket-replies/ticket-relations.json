@@ -1,0 +1,33 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "rel-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "1",
+        "relation": "depends_on",
+        "source_id": "task-1",
+        "target_id": "task-2",
+        "target_key": "CL-102",
+        "required": true,
+        "state": "active",
+        "other": {
+          "id": "task-2",
+          "project_id": "proj-demo",
+          "key": "CL-102",
+          "title": "Lay the shared ground for ticket pages",
+          "status_name": "In progress",
+          "status_category": "active"
+        },
+        "satisfied": false,
+        "reason": "Needs T0 decoders and example replies on main"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

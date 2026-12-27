@@ -21,6 +21,14 @@ path = "tests/parity_storage_access.rs"
 name = "parity_streams"
 path = "tests/parity_streams.rs"
 
+[[test]]
+name = "browser_tickets"
+path = "tests/browser_tickets/main.rs"
+
+[[test]]
+name = "browser_ticket_records"
+path = "tests/browser_ticket_records/main.rs"
+
 [features]
 # Enable the promotion tests when the production 3I server can be launched.
 assembled-3i = []

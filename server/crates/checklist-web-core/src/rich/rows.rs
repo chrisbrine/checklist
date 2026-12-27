@@ -16,7 +16,12 @@ macro_rules! row {
 }
 
 row!(Epic, "epic", |r, _scope| {
-    id_valid(&r.key) && revision(&r.revision) && decimal(&r.ticket_count)
+    id_valid(&r.key)
+        && revision(&r.revision)
+        && decimal(&r.ticket_count)
+        && r.completed_count.as_deref().is_none_or(|c| {
+            decimal(c) && c.parse::<u64>().ok() <= r.ticket_count.parse::<u64>().ok()
+        })
 });
 
 row!(Triage, "triage", |r, _scope| {
@@ -25,6 +30,16 @@ row!(Triage, "triage", |r, _scope| {
         && decimal(&r.member_count)
         && (matches!(r.status_state, TriageStatus::Empty) == (r.member_count == "0"))
         && (matches!(r.status_state, TriageStatus::Uniform) == r.status_name.is_some())
+        && r.status_counts
+            .as_deref()
+            .is_none_or(|c| ticket_records::status_counts_valid(c, &r.member_count, true))
+        && r.matched_counts
+            .as_deref()
+            .is_none_or(|c| ticket_records::status_counts_valid(c, &r.member_count, false))
+        && r.orchestration
+            .as_ref()
+            .is_none_or(|o| id_valid(&o.state) && ticket_records::optional_timestamp(&o.started_at))
+        && ticket_records::optional_timestamp(&r.created_at)
 });
 
 row!(Attempt, "attempt", |r, scope| {
@@ -36,6 +51,8 @@ row!(Attempt, "attempt", |r, scope| {
         )
         && id_valid(&r.state)
         && optional_id(&r.parent_attempt_id)
+        && optional_id(&r.provider)
+        && ticket_records::optional_timestamp(&r.quiet_since)
 });
 
 row!(Relation, "relation", |r, scope| {
@@ -48,6 +65,11 @@ row!(Relation, "relation", |r, scope| {
         && id_valid(&r.target_key)
         && id_valid(&r.relation)
         && id_valid(&r.state)
+        && r.other.as_ref().is_none_or(|o| {
+            ticket_records::ticket_ref_valid(o, &r.project_id)
+                && o.id != r.task_id
+                && (o.id == r.source_id || o.id == r.target_id)
+        })
 });
 
 row!(Attachment, "attachment", |r, scope| {
@@ -58,6 +80,10 @@ row!(Attachment, "attachment", |r, scope| {
             .as_ref()
             .is_none_or(|preview| revision(&preview.version) && digest(&preview.sha256))
         && id_valid(&r.availability)
+        && r.revision.as_deref().is_none_or(revision)
+        && r.size.as_deref().is_none_or(decimal)
+        && ticket_records::optional_timestamp(&r.cleaned_at)
+        && ticket_records::optional_timestamp(&r.added_at)
 });
 
 impl Row for History {
@@ -75,10 +101,21 @@ impl Row for History {
 }
 
 fn history_valid(r: &History, scope: &Scope) -> bool {
-    scope.parent(&r.task_id)
+    let parent_ok = match (&r.task_id, &r.triage_id) {
+        (Some(task), None) => scope.parent(task),
+        (None, Some(triage)) => scope.parent(triage),
+        _ => false,
+    };
+    parent_ok
         && id_valid(&r.event)
         && id_valid(&r.origin)
         && preview_valid(&r.text_preview, r.truncated)
+        && r.revision_state
+            .as_deref()
+            .is_none_or(|s| matches!(s, "corrected" | "retracted"))
+        && r.related
+            .as_deref()
+            .is_none_or(|rel| ticket_records::related_tickets_valid(rel, &r.project_id))
 }
 
 row!(Computer, "machine", |r, _scope| decimal(&r.session_count));
@@ -124,10 +161,27 @@ row!(TicketSummary, "ticket", |r, _scope| {
         && r.order.as_deref().is_none_or(signed)
         && bounded_unique(r.tags.iter().map(|tag| tag.id.as_str()), 1000)
         && active_attempt_valid(r)
+        && ticket_summary_extras_valid(r)
         && r.source
             .as_ref()
             .is_none_or(integrations::ticket_source_valid)
 });
+
+fn ticket_summary_extras_valid(r: &TicketSummary) -> bool {
+    r.waits_for
+        .as_ref()
+        .is_none_or(|w| ticket_records::ticket_ref_valid(w, &r.project_id))
+        && r.waits_count.as_deref().is_none_or(decimal)
+        && r.waits_ids
+            .as_deref()
+            .is_none_or(ticket_records::waits_ids_valid)
+        && r.request_count.as_deref().is_none_or(decimal)
+        && r.file_count.as_deref().is_none_or(decimal)
+        && ticket_records::optional_timestamp(&r.entered_at)
+        && ticket_records::optional_timestamp(&r.created_at)
+        && optional_id(&r.planned_kind)
+        && ticket_records::optional_timestamp(&r.quiet_after)
+}
 
 /// The active attempt's wait and progress are bounded previews; the truncation
 /// flag travels with progress and marks a full 200-character preview.

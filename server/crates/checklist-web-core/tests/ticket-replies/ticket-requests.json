@@ -1,0 +1,47 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "req-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "2",
+        "form_revision": "1",
+        "kind": "request",
+        "target_id": null,
+        "round_id": null,
+        "title": "Confirm coarse-pointer row height floor",
+        "status": "open",
+        "purpose": "question",
+        "task_key": "CL-101",
+        "requester": "Painter",
+        "withheld": [],
+        "blocking": true,
+        "created_at": "2026-12-26T17:10:00Z"
+      },
+      {
+        "id": "req-0",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "revision": "3",
+        "form_revision": "1",
+        "kind": "request",
+        "target_id": null,
+        "round_id": null,
+        "title": "Approve selected-row dark contrast rule",
+        "status": "answered",
+        "purpose": "review",
+        "task_key": "CL-101",
+        "requester": "Painter",
+        "withheld": [],
+        "blocking": false,
+        "created_at": "2026-12-26T15:50:00Z"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

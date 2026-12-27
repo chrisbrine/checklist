@@ -1,5 +1,8 @@
+use super::fence_families::{agent_families, push_unique, validator_families};
 use super::*;
 use checklist_store_identity_service::activity::Cursor;
+
+pub(super) use super::fence_families::event_families;
 
 pub(super) struct Fence<'a> {
     pub(super) cursor: Cursor<'a>,
@@ -23,10 +26,13 @@ fn fence_projects<'a>(scope: &'a Scope<'a>) -> Vec<&'a str> {
 struct FencePolicy<'a> {
     agents: Vec<&'a str>,
     notes: Vec<&'a str>,
-    events: Vec<&'static str>,
+    requests: Vec<&'a str>,
+    cursor_events: Vec<&'static str>,
+    validator_events: Vec<&'static str>,
     search: bool,
     page: bool,
     names: bool,
+    gate_requests: bool,
 }
 
 fn policy<'a>(scope: &'a Scope<'_>) -> Result<FencePolicy<'a>, Error> {
@@ -38,29 +44,55 @@ fn policy<'a>(scope: &'a Scope<'_>) -> Result<FencePolicy<'a>, Error> {
     if scope.kind == RequestFiles && !has_detail(scope) {
         return Err(Error::CapabilityForbidden);
     }
-    let requests = scope.kind == NeedsYou && !scope.query.has("owner_inbox_kind");
-    let search = requests && scope.query.get("text").is_some_and(|v| !v.is_empty());
-    let names = search || matches!(scope.kind, RequestAnswers | RequestRecipients);
+    let is_requests = scope.kind == NeedsYou && !scope.query.has("owner_inbox_kind");
+    let search = is_requests && scope.query.get("text").is_some_and(|v| !v.is_empty());
+    let names = search || matches!(scope.kind, RequestAnswers | RequestRecipients | Review);
+    let gate_requests = matches!(scope.kind, Tickets | Triages);
     let agents = granted(scope, BrowserCapability::AgentsRead, names);
     let notes = granted(scope, BrowserCapability::TicketDetailRead, search || page);
-    let mut events = event_families(scope.kind).to_vec();
-    if !agents.is_empty() {
-        events.push("session");
-    }
-    if search && !notes.is_empty() {
-        events.extend(["message", "conversation"]);
-    }
-    if requests {
-        events.retain(|k| !matches!(*k, "object" | "attachment"));
-    }
+    let requests = granted(scope, BrowserCapability::NeedsYouRead, gate_requests);
+    let (cursor_events, validator_events) = build_event_lists(
+        scope.kind,
+        !agents.is_empty(),
+        search && !notes.is_empty(),
+        is_requests,
+    );
     Ok(FencePolicy {
         agents,
         notes,
-        events,
+        requests,
+        cursor_events,
+        validator_events,
         search,
         page,
         names,
+        gate_requests,
     })
+}
+
+fn build_event_lists(
+    kind: ReadKind,
+    has_agents: bool,
+    search_notes: bool,
+    is_requests: bool,
+) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut cursor = event_families(kind).to_vec();
+    let mut validator = validator_families(kind);
+    if has_agents && kind != ReadKind::Review {
+        cursor.push("session");
+        push_unique(&mut validator, "session");
+    }
+    if search_notes {
+        for fam in ["message", "conversation"] {
+            cursor.push(fam);
+            push_unique(&mut validator, fam);
+        }
+    }
+    if is_requests {
+        cursor.retain(|k| !matches!(*k, "object" | "attachment"));
+        validator.retain(|k| !matches!(*k, "object" | "attachment"));
+    }
+    (cursor, validator)
 }
 
 pub(super) async fn fence<'a>(
@@ -80,7 +112,7 @@ pub(super) async fn fence<'a>(
         String,
     ) = sqlx::query_as(FENCE)
         .bind(&projects)
-        .bind(policy.events)
+        .bind(&policy.cursor_events)
         .bind(matches!(scope.kind, ReadKind::History | ReadKind::NeedsYou))
         .bind(if policy.agents.is_empty() {
             agent_families(scope.kind)
@@ -98,6 +130,9 @@ pub(super) async fn fence<'a>(
         .bind(&policy.notes)
         .bind(policy.names)
         .bind(policy.search || policy.page)
+        .bind(&policy.validator_events)
+        .bind(policy.gate_requests)
+        .bind(&policy.requests)
         .fetch_optional(db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -116,101 +151,6 @@ pub(super) async fn fence<'a>(
         state,
         bucket: now.div_euclid(3600),
     })
-}
-
-fn event_families(kind: ReadKind) -> &'static [&'static str] {
-    use ReadKind::*;
-    match kind {
-        Attachments => &["task", "ticket", "attachment", "object", "import_receipt"],
-        Attempts => &["task", "ticket", "attempt", "session", "import_receipt"],
-        Review => &[
-            "task",
-            "ticket",
-            "review",
-            "finding",
-            "manifest",
-            "review_request",
-            "batch",
-            "import_receipt",
-        ],
-        Relations => &["task", "ticket", "relation", "project", "import_receipt"],
-        Roster | Agents => &["session", "machine", "project"],
-        Received => &[
-            "task",
-            "ticket",
-            "message",
-            "delivery",
-            "session",
-            "import_receipt",
-        ],
-        _ => workspace_families(kind),
-    }
-}
-
-fn workspace_families(kind: ReadKind) -> &'static [&'static str] {
-    use ReadKind::*;
-    match kind {
-        Tickets => &[
-            "task",
-            "ticket",
-            "project",
-            "tag",
-            "status",
-            "epic",
-            "triage",
-            "group",
-            "message",
-            "attempt",
-            "session",
-            "taxonomy",
-            "import_receipt",
-            "integration",
-        ],
-        Triages => &[
-            "task",
-            "ticket",
-            "triage",
-            "group",
-            "status",
-            "tag",
-            "project",
-            "taxonomy",
-            "attempt",
-            "session",
-            "import_receipt",
-        ],
-        Epics => &[
-            "task",
-            "ticket",
-            "epic",
-            "group",
-            "project",
-            "status",
-            "import_receipt",
-        ],
-        History => &[
-            "task",
-            "ticket",
-            "message",
-            "delivery",
-            "conversation",
-            "session",
-            "import_receipt",
-        ],
-        _ => requests::event_families(kind),
-    }
-}
-
-fn agent_families(kind: ReadKind) -> &'static [&'static str] {
-    match kind {
-        ReadKind::Roster => &["computers", "current", "sessions"],
-        ReadKind::Agents => &["current", "sessions"],
-        ReadKind::Received => &["received", "sessions"],
-        ReadKind::Tickets | ReadKind::Triages | ReadKind::Attempts | ReadKind::History => {
-            &["sessions"]
-        }
-        _ => &[],
-    }
 }
 
 pub(super) enum PageTags {

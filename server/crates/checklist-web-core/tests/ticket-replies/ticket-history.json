@@ -1,0 +1,53 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": "task-1",
+    "rows": [
+      {
+        "id": "evt-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "kind": "event",
+        "event": "task_transition",
+        "actor": "Painter",
+        "origin": "agent",
+        "occurred_at": "2026-12-26T17:40:00Z",
+        "text_preview": "Waiting on CL-102 contract manifest",
+        "truncated": false,
+        "delivery_state": null
+      },
+      {
+        "id": "msg-1",
+        "project_id": "proj-demo",
+        "task_id": "task-1",
+        "kind": "message",
+        "event": "note",
+        "actor": "Owner",
+        "origin": "human_ui",
+        "occurred_at": "2026-12-26T17:35:00Z",
+        "text_preview": "Keep the anchor stable when row heights settle.",
+        "truncated": false,
+        "delivery_state": "saved_for_pickup",
+        "rich": true,
+        "revision_state": "corrected",
+        "is_own": true,
+        "related": [
+          {
+            "id": "task-2",
+            "project_id": "proj-demo",
+            "key": "CL-102",
+            "title": "Lay the shared ground for ticket pages",
+            "status_name": "In progress",
+            "status_category": "active"
+          }
+        ],
+        "purpose": "direction",
+        "action_requested": "acknowledge",
+        "expected_response_state": "pending"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

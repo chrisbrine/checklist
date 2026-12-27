@@ -7,6 +7,25 @@ macro_rules! record {
         #[derive(Deserialize, Serialize)]
         pub struct $name { $(pub $field: $ty,)* }
     };
+    ($name:ident; $($field:ident: $ty:ty),* $(,)?) => {
+        #[derive(Deserialize, Serialize)]
+        pub struct $name { $(pub $field: $ty,)* }
+    };
+}
+
+macro_rules! opt_record {
+    ($name:ident {
+        $($field:ident: $ty:ty),* $(,)?;
+        $($opt:ident: $oty:ty),* $(,)?
+        $(; $($priv_opt:ident: $poty:ty),* $(,)?)?
+    }) => {
+        #[derive(Deserialize, Serialize)]
+        pub struct $name {
+            $(pub $field: $ty,)*
+            $(#[serde(default, skip_serializing_if = "Option::is_none")] pub $opt: Option<$oty>,)*
+            $($(#[serde(default, skip_serializing_if = "Option::is_none")] $priv_opt: Option<$poty>,)*)?
+        }
+    };
 }
 
 mod change;
@@ -14,6 +33,7 @@ mod communication;
 mod media;
 mod projects;
 mod requests;
+mod ticket_records;
 mod tickets;
 
 pub use change::{Change, Projection};
@@ -21,6 +41,7 @@ pub use communication::*;
 pub use media::*;
 pub use projects::*;
 pub use requests::*;
+pub use ticket_records::*;
 pub use tickets::*;
 
 #[derive(Deserialize, Serialize)]

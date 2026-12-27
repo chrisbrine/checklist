@@ -1,0 +1,24 @@
+{
+  "data": {
+    "schema_version": 1,
+    "project_id": "proj-demo",
+    "parent_id": null,
+    "rows": [
+      {
+        "id": "epic-1",
+        "project_id": "proj-demo",
+        "key": "CL-E1",
+        "title": "Shared web and Mac UI",
+        "summary": "Unify Tickets, Epics and Triages across web and Mac.",
+        "revision": "8",
+        "status": "active",
+        "archived": false,
+        "ticket_count": "14",
+        "completed_count": "9",
+        "brief": "Full Epic brief describing the shared Tickets, Epics and Triages architecture and verification criteria."
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

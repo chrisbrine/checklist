@@ -1,0 +1,120 @@
+{
+  "data": {
+    "schema_version": 1,
+    "tickets_page": {
+      "project_id": "proj-demo",
+      "units": [
+        {
+          "kind": "triage",
+          "triage": {
+            "id": "triage-1",
+            "project_id": "proj-demo",
+            "key": "CL-T1",
+            "name": "Pass 42 · Shared ticket pages",
+            "purpose": "Coordinate T0–T8 ticket page rollout.",
+            "revision": "4",
+            "archived": false,
+            "status_state": "mixed",
+            "status_name": null,
+            "member_count": "3",
+            "orchestrator": {
+              "label": "Painter",
+              "provider": "claude",
+              "current": true
+            },
+            "status_counts": [
+              {"category": "active", "name": "In progress", "count": "1"},
+              {"category": "blocked", "name": "Blocked", "count": "1"},
+              {"category": "queued", "name": "Queued", "count": "1"}
+            ],
+            "matched_counts": [
+              {"category": "active", "name": "In progress", "count": "1"},
+              {"category": "blocked", "name": "Blocked", "count": "1"}
+            ],
+            "orchestration": {
+              "state": "active",
+              "connection": "claude-t3-live",
+              "progress": "Staging T0 contract and fixtures",
+              "started_at": "2026-12-26T16:00:00Z"
+            },
+            "created_at": "2026-12-26T15:30:00Z"
+          }
+        },
+        {
+          "kind": "ticket",
+          "ticket": {
+            "id": "task-1",
+            "project_id": "proj-demo",
+            "key": "CL-101",
+            "title": "Render shared ticket list with measured row heights",
+            "revision": "5",
+            "status_id": "status-blocked",
+            "status_name": "Blocked",
+            "status_category": "blocked",
+            "kind": "work",
+            "readiness": "ready",
+            "priority": "high",
+            "epic_id": "epic-1",
+            "triage_id": "triage-1",
+            "planned_assignee": "Painter",
+            "actual_assignee": "Painter",
+            "waiting_for_resource": "capture window",
+            "active_progress": "Waiting on prerequisite contract commit",
+            "active_progress_truncated": false,
+            "tags": [
+              {"id": "tag-ui", "name": "UI", "color": "teal"}
+            ],
+            "archived": false,
+            "updated_at": "2026-12-26T17:45:00Z",
+            "order": "10",
+            "trashed": false,
+            "status_reason": "Waiting on CL-102 contract manifest",
+            "waits_for": {
+              "id": "task-2",
+              "project_id": "proj-demo",
+              "key": "CL-102",
+              "title": "Lay the shared ground for ticket pages",
+              "status_name": "In progress",
+              "status_category": "active"
+            },
+            "waits_count": "1",
+            "waits_ids": ["task-2"],
+            "waits_more": false,
+            "request_count": "1",
+            "file_count": "2",
+            "entered_at": "2026-12-26T16:15:00Z",
+            "created_at": "2026-12-26T15:00:00Z",
+            "planned_kind": "agent",
+            "quiet_after": "2026-12-26T18:30:00Z"
+          }
+        }
+      ],
+      "counts": {
+        "scoped": "4",
+        "matched": "4",
+        "categories": [
+          {"category": "active", "count": "1"},
+          {"category": "blocked", "count": "1"},
+          {"category": "queued", "count": "2"}
+        ]
+      },
+      "facets": {
+        "statuses": [
+          {"id": "status-active", "project_id": "proj-demo", "name": "In progress", "color": "green", "category": "active", "revision": "1", "sort_order": "1", "retired": false},
+          {"id": "status-blocked", "project_id": "proj-demo", "name": "Blocked", "color": "orange", "category": "blocked", "revision": "1", "sort_order": "2", "retired": false}
+        ],
+        "tags": [
+          {"id": "tag-ui", "project_id": "proj-demo", "name": "UI", "color": "teal", "category": null, "revision": "1", "sort_order": "1", "retired": false}
+        ],
+        "epics": [
+          {"id": "epic-1", "project_id": "proj-demo", "name": "Shared web and Mac UI"}
+        ],
+        "triages": [
+          {"id": "triage-1", "project_id": "proj-demo", "name": "Pass 42 · Shared ticket pages"}
+        ]
+      },
+      "has_more": false,
+      "next_cursor": null
+    }
+  }
+}
