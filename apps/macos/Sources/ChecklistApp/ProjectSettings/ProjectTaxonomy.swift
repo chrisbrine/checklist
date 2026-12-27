@@ -148,9 +148,15 @@ private enum StatusRetirementSurface {
         let selection = try JSONEncoder().encode([status])
         var result = [URLQueryItem(name: "status_ids", value: String(decoding: selection, as: UTF8.self))]
         if self == .trash {
-            let view = ["surface": "trash", "status_filter": "all", "tag_filter": "all", "group_by": "none", "order_by": "manual"]
-            let data = try JSONEncoder().encode(view)
-            result.append(.init(name: "view", value: String(decoding: data, as: UTF8.self)))
+            // The server takes a filter only as canonical JSON, with its names in order. It refuses any other text with 400.
+            let view = ["group_by": "none", "order_by": "manual", "status_filter": "all", "surface": "trash", "tag_filter": "all"]
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let filter = try encoder.encode(["view": view]).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            result.append(.init(name: "filter", value: filter))
         } else {
             result.append(.init(name: "archived", value: self == .archived ? "true" : "false"))
             result.append(.init(name: "fields", value: #"["project_id","title","status_id"]"#))
