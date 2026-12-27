@@ -2049,7 +2049,9 @@ For safe replay: omit `command_id` on every fresh write so the broker obtains a 
 
 ## External issue integrations (`CL-751`, `CL-754`, `CL-755`)
 
-External issue integrations add provider-neutral Client, Browser, Webhook-nudge and private Integration-edge HTTP routes, the non-journaled one-use credential staging channel (`POST /v1/integrations/credentials/stage`), owner-only post-restore link resumption (`POST /v1/commands/integration_links_resume`), the `integration` SSE event family, optional `external_note` (`1..=4000` bytes) on `work_submit` and `task_complete`, and `sources`-gated ticket `View`/`task_list` filters (`source_provider`, `external_state`). Browser tokens receive `403 FORBIDDEN` on every setup, credential, app-flow, query, command, check, resume and webhook route. See [external integrations](../external-integrations.md#72-planned-http-routes-deployment-route-set-additions).
+The [integration routes](../external-integrations.md#72-http-routes) support account setup, project links, check runs and external items. **Setup authority** means the owner, a designated Checklist orchestrator or an agent with an eligible project write grant. The [authorization rules](auth.md#external-integration-principals-and-credentials-cl-751-cl-754) also restrict which accounts that agent may manage.
+
+Browser clients can read integration status and source information on authorized tickets. Browser tokens receive `403 FORBIDDEN` on integration setup, staging, app registration, client queries and commands, checks, resume and webhook routes. The `integration` event family signals changes. Ticket `View` and `task_list` accept `source_provider` and `external_state` filters when `sources` is present. Both `work_submit` and `task_complete` accept an optional `external_note` (1–4,000 UTF-8 bytes).
 
 | Method / surface | HTTP route | Class & access |
 |---|---|---|
@@ -2063,14 +2065,14 @@ External issue integrations add provider-neutral Client, Browser, Webhook-nudge 
 | `integration_scopes_list` | `GET /v1/queries/integration_scopes_list` | Client; Catalog, App (edge scopes + workspace git-remote/Sentry suggestions). |
 | `integration_link_preview` | `GET /v1/queries/integration_link_preview` | Client; Catalog, App (dry-run count). |
 | `external_item_get` | `GET /v1/queries/external_item_get` | Client; Catalog, App (stored snapshot or `refresh=true`). |
-| `integration_connect` | `POST /v1/commands/integration_connect` | Client; Catalog, App (owner-signed or active orchestrator designation). |
-| `integration_connection_edit` | `POST /v1/commands/integration_connection_edit` | Client; Catalog, App (owner-signed or active orchestrator designation, revision-checked). |
-| `integration_disconnect` | `POST /v1/commands/integration_disconnect` | Client; Catalog, App (owner-signed or active orchestrator designation, revision-checked). |
-| `integration_settings_save` | `POST /v1/commands/integration_settings_save` | Client; Catalog, App (owner-signed or active orchestrator designation; `24..=720` hours or `null`, revision-checked). |
+| `integration_connect` | `POST /v1/commands/integration_connect` | Client. Setup authority required. |
+| `integration_connection_edit` | `POST /v1/commands/integration_connection_edit` | Client. Setup authority and current revision required. |
+| `integration_disconnect` | `POST /v1/commands/integration_disconnect` | Client. Setup authority and current revision required. |
+| `integration_settings_save` | `POST /v1/commands/integration_settings_save` | Client. Setup authority and current revision required. Set the interval to 24–720 hours or `null` to turn off automatic checks. |
 | `integration_link_create` | `POST /v1/commands/integration_link_create` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`). |
 | `integration_link_edit` | `POST /v1/commands/integration_link_edit` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`, revision-checked). |
 | `integration_link_remove` | `POST /v1/commands/integration_link_remove` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`, revision-checked; preserves tickets & `external_items` tombstones). |
 | `integration_links_resume` | `POST /v1/commands/integration_links_resume` | Client; App **owner-only** (not in agent MCP catalog; resumes `paused_restore` links). |
-| `integration_check_start` | `POST /v1/commands/integration_check_start` | Client; Catalog, App (`project` requires project write grant; `global` requires owner or designated orchestrator). |
+| `integration_check_start` | `POST /v1/commands/integration_check_start` | Client. Project checks require owner authority or a project write grant. Global checks require setup authority. |
 | `external_item_link` | `POST /v1/commands/external_item_link` | Client; Catalog, App (owner or project worker). |
 | `external_item_unlink` | `POST /v1/commands/external_item_unlink` | Client; Catalog, App (owner or project worker). |

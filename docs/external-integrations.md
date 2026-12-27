@@ -1,6 +1,6 @@
 # External issue integrations (CL-E14)
 
-> **Status: Planned (not yet implemented).** This document is the authoritative contract for Epic `CL-E14` ("External issue integrations", authored under `CL-743`). No Rust server, edge, macOS app, web client or Fleet infrastructure code in this repository implements these routes, tables or tools yet. Later tickets (`CL-744` through `CL-760`) implement and qualify this design against one specification.
+> **Deployed on Nalgrove.** This is the contract for CL-E14 “External issue integrations”. GitHub, Sentry and Gitea are enabled providers. [Installed verification](#86-qualification-boundary-cl-760) covered live Fleet Gitea. Testing with live GitHub and Sentry accounts is deferred (CL-934).
 
 Checklist retrieves external issues and error reports that it has not yet retrieved from linked external systems and creates one **Draft** ticket for each, holding all data the source has. When the linked ticket finishes (Done after passing review), cancels or reopens, Checklist updates the external item through a durable outbox. Every external system plugs into one provider-neutral integration framework so adding another tracker (such as Linear, Jira or GitLab) requires only a new adapter crate and one registry entry—never a new storage schema, check model or client screen.
 
@@ -36,18 +36,18 @@ These decisions are mirrored verbatim in [started turns and runtime rules](agent
 
 External issue integrations follow the compiled-in, immutable, validated registry pattern of [versioned provider plugins](provider-plugins.md). There is no runtime dynamic plugin loader, no downloaded code, no mutable plugin directory and no arbitrary manifest shell command.
 
-### 1.1 Planned workspace crate layout
+### 1.1 Workspace crates
 
-All new Rust crates live under `server/crates/` and obey every file, function, cognitive-complexity, dead-code, reuse and crate-size limit in [code quality limits](agents/code-quality-limits.md). Crates are added to the live `quality-crate-map` in [server architecture](server/architecture.md#workspace-and-crate-boundaries) only as their implementing tickets land.
+The [server crate map](server/architecture.md#workspace-and-crate-boundaries) lists current dependencies and the API, runner, intake, activity and write-back crates. The following core components live under `server/crates/` and follow the [code quality limits](agents/code-quality-limits.md).
 
-| Planned crate | Ticket | Owns | Allowed workspace dependencies |
-| --- | --- | --- | --- |
-| `checklist-integration-core` | CL-745 | `IssueSource` trait, versioned `IntegrationProviderRegistry`, normalized item/comment/attachment/action/receipt models, shared pure mapping/markdown helpers, error/reason enums, `FakeIssueSource` and reusable conformance suite. Zero network I/O, zero SQL. | `checklist-domain`, `checklist-wire` |
-| `checklist-store-integrations` | CL-744 | Forward PostgreSQL 19 store layer for the five integration record families (plus check-run observer bindings and additive installation settings), dedicated bounded integration pool, atomic intake/outbox transactions, tombstone invariants and post-restore pause fences. | `checklist-domain`, `checklist-integration-core`, `checklist-store-admission`, `checklist-store-core`, `checklist-store-events`, `checklist-store-projects`, `checklist-store-tickets`, `checklist-store-triage` |
-| `checklist-integration-edge` | CL-746 | Separate `checklist-integration-edge` process: authenticated server↔edge lease protocol, `integration_key_file` AEAD encryption/decryption, Fleet secrets vault resolution, host allowlist, post-DNS/redirect SSRF guard, rate-limit scheduling and streaming attachment staging. | `checklist-domain`, `checklist-integration-core`, `checklist-integration-github`, `checklist-integration-sentry`, `checklist-integration-gitea`, `checklist-object-operations` |
-| `checklist-integration-github` | CL-752 | GitHub REST adapter implementing `IssueSource`, GitHub App manifest & installation-token minting, fine-grained PAT fallback, ETag conditional paging, PR exclusion, attachments and issue-form/label mapping. | `checklist-integration-core` |
-| `checklist-integration-sentry` | CL-753 | `sentry.io` API v0 adapter implementing `IssueSource`, regional API host discovery, unresolved-issue intake, latest/recommended event and stack-frame fetch, attachments, regression reporting and resolve modes. | `checklist-integration-core` |
-| `checklist-integration-gitea` | CL-754 | Gitea adapter implementing `IssueSource`, configurable Fleet Gitea host support, `type=issues` intake, attachments, shared pure mapping helpers from `checklist-integration-core` and `X-Gitea-Signature` HMAC-SHA256 nudge verification. | `checklist-integration-core` |
+| Crate | Ticket | Responsibility |
+| --- | --- | --- |
+| `checklist-integration-core` | CL-745 | `IssueSource` trait, versioned `IntegrationProviderRegistry`, normalized item/comment/attachment/action/receipt models, shared pure mapping/markdown helpers, error/reason enums, `FakeIssueSource` and reusable conformance suite. Zero network I/O, zero SQL. |
+| `checklist-store-integrations` | CL-744 | Forward PostgreSQL 19 store layer for the five integration record families (plus check-run observer bindings and additive installation settings), dedicated bounded integration pool, atomic intake/outbox transactions, tombstone invariants and post-restore pause fences. |
+| `checklist-integration-edge` | CL-746 | Separate `checklist-integration-edge` process: authenticated server↔edge lease protocol, `integration_key_file` AEAD encryption/decryption, Fleet secrets vault resolution, host allowlist, post-DNS/redirect SSRF guard, rate-limit scheduling and streaming attachment staging. |
+| `checklist-integration-github` | CL-752 | GitHub REST adapter implementing `IssueSource`, GitHub App manifest & installation-token minting, fine-grained PAT fallback, ETag conditional paging, PR exclusion, attachments and issue-form/label mapping. |
+| `checklist-integration-sentry` | CL-753 | `sentry.io` API v0 adapter implementing `IssueSource`, regional API host discovery, unresolved-issue intake, latest/recommended event and stack-frame fetch, attachments, regression reporting and resolve modes. |
+| `checklist-integration-gitea` | CL-754 | Gitea adapter implementing `IssueSource`, configurable Fleet Gitea host support, `type=issues` intake, attachments, shared pure mapping helpers from `checklist-integration-core` and `X-Gitea-Signature` HMAC-SHA256 nudge verification. |
 
 **Extensibility invariant:** Adding a fourth provider (for example Linear, Jira, GitLab or a test `"example_tracker"`) requires only one new adapter crate implementing `IssueSource` plus one compiled-in registry entry. It requires zero changes to core types, PostgreSQL tables, check/outbox runners, Mac views or web views.
 
@@ -311,7 +311,7 @@ Integration storage (`CL-744`) adds five provider-neutral record families in sch
 
 Integration checks, outbox leasing and status queries run on their own dedicated **4-connection** SQLx pool (`integration_pool`), mirroring the 4-connection delivery-hint pool in [server architecture](server/architecture.md#deployments) so integration queries can never starve the 28-connection main API pool.
 
-> **Connection-budget prerequisite:** Production PostgreSQL currently reserves 47 non-superuser slots (`max_connections = 50`), and existing server/recovery/edge ceilings already approach that envelope ([architecture.md](server/architecture.md#deployments)). Before enabling `integration_pool` on Nalgrove (`CL-759`), Fleet MUST raise PostgreSQL `max_connections` (at least `64`) and verify peak connection accounting.
+Nalgrove raised PostgreSQL `max_connections` to 64 for CL-759. Include this pool in the [connection budget](server/architecture.md#deployments) when adding instances.
 
 ### 2.3 Export, backup and post-restore pause invariants
 
@@ -367,12 +367,13 @@ AI agents (via MCP `integration_check_start`) and the owner (via signed Mac app 
 
 ## 4. Intake rules and ticket mapping
 
-Every item retrieved by a check that does not yet have an active/tombstoned `external_items` record becomes **exactly one Draft ticket** holding all source data (`CL-748`).
+A new item that matches the link’s filters creates one Draft ticket (CL-748). Existing links and tombstones prevent duplicate imports.
 
 ### 4.1 Item eligibility
 
-- **GitHub and Gitea:** Open issues only. Pull requests are strictly excluded (GitHub: skip any item with a `pull_request` object; Gitea: query `type=issues` and verify `pull_request` is null).
-- **Sentry:** Unresolved issues only (`is:unresolved`), newest first, stopping pagination once items already recorded in `external_items` are reached (outside the overlap/activity check window). Optional per-link filters for `environment` and `level` default to empty (retrieve everything).
+- By default, GitHub and Gitea import open issues. Both exclude pull requests. GitHub skips items with a `pull_request` object. Gitea requests `type=issues` and checks that `pull_request` is null.
+- Sentry imports unresolved issues by default (`is:unresolved`). Empty environment and level filters include all environments and levels.
+- Incremental checks also fetch closed or resolved items so linked tickets can receive activity notes. With the default `include_closed=false`, an unlinked closed item creates no Draft (CL-938).
 - **No external comment at import:** Importing an item creates zero comments or state changes on GitHub, Sentry or Gitea.
 
 ### 4.2 Mandatory Draft ticket contract
@@ -473,7 +474,7 @@ When a ticket linked to one or more active external items changes status, Checkl
 
 ### 6.2 Public-safe `external_note` and commit-message rule
 
-- **New `external_note` field (planned in `CL-749`):** `work_submit` and `task_complete` accept an optional `external_note` string (1–4,000 UTF-8 bytes) written specifically for outside readers of the linked issue/error.
+- `work_submit` and `task_complete` accept an optional `external_note` (1–4,000 UTF-8 bytes) written for readers of the linked issue or error (CL-749).
 - **Reviewer visibility:** `review_context` displays the submitted `external_note` alongside `external_refs[].visibility` so independent reviewers inspect and can reject inaccurate or leaky external notes before the ticket passes review.
 - **Comment text selection (`comment_style`):**
   - `agent_note_or_fixed` (default): uses the reviewed `external_note` if present; otherwise uses fixed text: `"Fixed in <short_sha>."` (when a verified fixing commit SHA is recorded) or `"Resolved."` / `"Closed."` / `"Reopened."`.
@@ -522,11 +523,12 @@ Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP t
    - On callback `?code=<code>&state=<state>`, the Mac verifies `state` in constant time, closes the listener, stages `code` through `POST /v1/integrations/credentials/stage`, and calls `integration_connect`. The edge exchanges `code` within GitHub's 1-hour manifest window, stores the encrypted App ID + private key and returns the GitHub installation URL.
    - Leaving before installing on any repository leaves the connection in `state = 'needs_attention'`, `reason_code = 'installation_missing'`, with **Continue setup**; the Mac re-checks installation on app activation and on **I installed it** (no polling timer).
 
-### 7.2 Planned HTTP routes (deployment route set additions)
+### 7.2 HTTP routes
 
 | HTTP route | Class | Auth & purpose |
 | --- | --- | --- |
 | `POST /v1/integrations/credentials/stage` | Client | Owner-signed or trusted broker; non-journaled, `no-store`; returns 5-minute single-use `credential_handle`. |
+| `POST /v1/integrations/app-flow/start` | Client | The owner starts GitHub App registration from the Mac app. Other callers receive `HUMAN_CHANNEL_REQUIRED` on the client route. |
 | `GET /v1/queries/integration_providers` | Client | Owner or enrolled agent; returns `IntegrationProviderManifest[]` (`registry_version: 1`). |
 | `GET /v1/queries/integration_list` | Client | Owner or enrolled agent; returns visible connections and links (scoped to caller's projects; zero secrets). |
 | `GET /v1/queries/integration_status` | Client | Owner or enrolled agent; returns `interval_hours`, `settings_revision`, `last_run`, `next_run_at`, `active_run` and per-link status. |
@@ -548,7 +550,7 @@ Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP t
 | `POST /v1/integrations/webhooks/gitea/{link_id}` | Webhook nudge | Dedicated route; verifies `X-Gitea-Signature` HMAC-SHA256; never stores payload; starts/joins per-project check. |
 | `POST /internal/integration-edge/stage-credential`, `POST /internal/integration-edge/execute`, `GET /internal/integration-edge/health` | Integration edge | Private internal server↔edge bridge only; refused on client and browser origins. |
 
-### 7.3 Planned MCP tools and existing tool extensions
+### 7.3 MCP tools and extensions
 
 All new MCP tools follow `CL-638` tool-set prefixes (`Work: ` or `Admin: `), omit `command_id` on new writes, avoid top-level JSON Schema combinators, carry revision guards on every mutation, and include `Needs agent_rule_changes (else HUMAN_CHANNEL_REQUIRED).` on project-scoped setup mutations.
 
@@ -584,14 +586,14 @@ All new MCP tools follow `CL-638` tool-set prefixes (`Work: ` or `Admin: `), omi
 
 ### 7.4 SSE event family and Mac invalidation
 
-- Add entity family **`"integration"`** to Checklist's application SSE stream for connection changes, link changes, check-run progress/completion, outbox receipt updates and interval setting changes. Check progress updates arrive over SSE (clients never run a polling timer).
-- **Mac invalidation rule (`CL-756`):** `apps/macos/Sources/ChecklistApp/Transport/ProjectionInvalidation.swift` treats unknown entity families as Media-affecting (`changesMedia`). Implementing tickets MUST add `"integration"` to `familiesWithoutMedia` and add a `.integrations` projection class mapping `"integration"` to `[.integrations, .ticketsList, .ticketDetail, .workspace]` so integration checks and outbox receipts never trigger Media review re-reads.
+- Checklist sends `integration` events for account and link changes, check progress, write-back receipts and interval changes.
+- On Mac, `ProjectionInvalidation.swift` maps project-level integration events to Integrations, ticket lists, ticket detail and workspace. Global integration events refresh Integrations. The `familiesWithoutMedia` set keeps these events from triggering Media reads.
 
 ### 7.5 Browser read-only contract (`CL-757`)
 
 - **Route:** `GET /v1/integrations` with closed query keys `limit` (default 25, max 50) and `cursor`, `schema_version: 1`, scoped strong ETag and `Cache-Control: no-store`.
 - **Capability reuse:** Requires existing `projects_read` for `/v1/integrations`, `tickets_read` for list source badges and filters, and `ticket_detail_read` for the ticket detail external item card (no new browser capability required).
-- **Account visibility rule:** Connections are installation-wide while browser grants are per project. `GET /v1/integrations` returns an account ONLY when it has at least one active or paused link in a project the browser reader is authorized to see. Unlinked accounts, links/counts of unauthorized projects, `vault_secret_name`, `credential_kind`, `credential_handle`, webhook secrets and raw upstream errors are strictly omitted. For `vault_unavailable`, the browser renders the generic text `"The saved secret could not be read."` without naming the secret.
+- Each response shows only accounts referenced by links on the current page in projects the reader can access. A disconnected account can still appear through a `no_account` link. The response omits unauthorized projects and their counts, unlinked accounts, credentials, vault names, webhook secrets and raw upstream errors. For `vault_unavailable`, the browser shows “The saved secret could not be read.”
 - **Inline provider display metadata:** `GET /v1/integrations` includes display metadata for the providers it references so the browser requires no registry route.
 - **Strict read-only isolation:** The web UI never renders Add, Edit, Check now, Disconnect, Remove, Resume, an interval picker, any form input or any disabled action button. Browser tokens attempting any provider, credential, connect, scope, link, preview, check, resume or interval route receive HTTP `403 FORBIDDEN` (and Caddy edge allowlisting rejects unknown paths/query names with `404`).
 - **Validated external link exception:** Both Mac and web render outbound links ONLY from server-validated `ExternalItemRef.url` and browser link `scope_url` fields (never from issue titles, descriptions, comments or other untrusted text), requiring `https://` and a host matching the connection's allowlisted host. Web links open with `target="_blank" rel="noopener noreferrer"`; `CL-757` adds this single validated external-link exception to [web-client.md](server/web-client.md#external-issue-integrations-cl-751-cl-757).
@@ -638,14 +640,15 @@ Following the isolation architecture of `checklist-transfer-edge` and the privat
 
 `checklist-integration-edge`, `checklist-server`, Caddy and metrics obey [the deployment log boundary](server/architecture.md#network-route-and-log-boundary): allowlist only fixed route/operation labels, `provider_id`, HTTP status, duration, byte counts, `reason_code` and correlation ID. Strictly omit tokens, credential handles, vault secret names, webhook secrets, full URLs/query strings, request/response bodies, external issue text, and internal addresses.
 
-### 8.5 Planned Fleet GitHub-write exception (`CL-759`)
+### 8.5 Fleet GitHub write exception (`CL-759`)
 
-Fleet's shared `AGENTS.md` states that Gitea is the forge, agents never push to GitHub, and `gh` reads the GitHub mirror only. Under the owner's 19 December 2026 authorization (`"For git I primarily want to support github"` and `"Whatever you need for it to be done properly."`), `CL-759` will record one narrow, dated exception in Fleet's `stacks/ai-agents/shared/AGENTS.md`: **only the Checklist service**, operating through its own configured GitHub App or token inside `checklist-integration-edge`, may comment on, close and reopen GitHub issues of linked repositories. Agents still never push to or write to GitHub with `git` or `gh`.
+Fleet uses Gitea as the forge. Under the owner’s 19 December 2026 exception, only the Checklist service using its own GitHub App or token in `checklist-integration-edge` may comment on, close and reopen issues in linked GitHub repositories. Agents may read the mirror with `gh` and must never write to GitHub with `git` or `gh`.
 
 ### 8.6 Qualification boundary (`CL-760`)
 
 - Routine builds, unit tests, conformance suites (`CL-745`–`CL-757`) and service gates use only recorded fixtures and fake servers; zero live calls to GitHub, Sentry or Gitea occur during routine tests.
-- End-to-end installed qualification (`CL-760`) requires explicit owner authorization before touching any external sandbox repository or Sentry test project, exercises both Mac app and AI setup, verifies zero credential leakage across transcripts/logs/notes/store reads, verifies intake, Draft creation, lazy Triage/Epic creation, duplicate suppression, activity notes, Done/cancel/reopen write-back, Sentry regression, rate-limit/revocation handling and read-only web rendering, records versions/timings/receipts in `/evidence/checklist/`, and cleans up all synthetic Checklist and external test data afterward.
+- On 27 December 2026, CL-760 verified live Fleet Gitea intake and write-back using installed binaries and an isolated PostgreSQL store. Checks covered Draft creation, duplicate suppression, external activity, closing and reopening, cancellation comments, rejected credentials and read-only browser access. The disposable repositories and credentials were retired. The earlier production probe project was unlinked and archived.
+- GitHub and Sentry checks covered provider registration and network access controls. The owner deferred live account testing under CL-934. That work still includes the Mac GitHub App flow, live intake and write-back, Sentry regression, rate limits, revocation and cleanup. Use authorized test targets and keep synthetic data out of production.
 
 ---
 
@@ -653,7 +656,7 @@ Fleet's shared `AGENTS.md` states that Gitea is the forge, agents never push to 
 
 | Ticket | Scope |
 | --- | --- |
-| `CL-743` | This contract (`docs/external-integrations.md`), verbatim dated owner rules and planned cross-links (docs only). |
+| `CL-743` | This contract, its cross-references and the dated owner decisions. |
 | `CL-744` | PostgreSQL migration, `checklist-store-integrations`, dedicated pool, tombstones, export/backup/restore pause. |
 | `CL-745` | `checklist-integration-core` (`IssueSource`, versioned registry, normalized model, mapping hooks, `FakeIssueSource`, conformance suite). |
 | `CL-746` | `checklist-integration-edge` binary, credential staging/encryption, vault resolution, SSRF guard, allowlist and rate limits. |
@@ -670,4 +673,4 @@ Fleet's shared `AGENTS.md` states that Gitea is the forge, agents never push to 
 | `CL-757` | Private web client read-only Integrations view (`GET /v1/integrations`), External item card, quiet list badge/filter and validated external-link exception. |
 | `CL-758` | Agent skill reference (`skills/checklist/references/external-intake.md`) covering AI setup, checks, untrusted Draft refinement and `external_note`/commit rules. |
 | `CL-759` | Fleet deployment of `checklist-integration-edge`, allowlisted egress, PostgreSQL `max_connections` headroom, Gitea webhook allowlist and narrow GitHub-write exception. |
-| `CL-760` | Installed end-to-end qualification against authorized synthetic GitHub, Sentry and Gitea test sources. |
+| `CL-760` | Installed checks with live Fleet Gitea and provider checks for GitHub and Sentry. See [qualification scope](#86-qualification-boundary-cl-760). |
