@@ -19,11 +19,11 @@ MCP = {"type": "stdio", "command": CLIENT, "args": ["mcp", "--container"]}
 HOST = "checklist.nalgrove.home.arpa"
 CA = "/etc/fleet/ca.pem"
 WORKER = sorted("""
-    attachment_add attachment_list attachment_read attachment_read_release changes_list command_status
+    attachment_add attachment_list attachment_read attachment_read_release changes_list
     message_ack message_send my_work project_create
-    operation_get operation_wait project_list project_resolve project_workspace_bind service_info
+    project_list project_resolve
     session_inbox task_context task_create task_edit task_get task_list work_checkpoint work_claim
-    work_resume work_scope_adjust work_source_capture work_submit work_submit_prepare work_validate
+    work_release work_resume work_scope_adjust work_submit work_submit_prepare work_validate
 """.split())
 PROVIDERS = {
     "claude": ["/opt/agent-cli/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"],

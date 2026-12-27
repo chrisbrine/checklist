@@ -12,6 +12,7 @@ import time
 # The installed version runs with -I. Only the root-installed modules are local.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import profile_config as profile
+from registration import Registry
 import release
 
 KIT = Path("/opt/fleet/pennyford")
@@ -111,55 +112,8 @@ def enrolled(settings):
         raise ValueError("server identity changed, review the enrollment before updating")
 
 
-def merge_mcp(data):
-    servers = data["mcpServers"]
-    if "checklist" in servers and servers["checklist"] != profile.MCP:
-        raise ValueError("refusing to replace a different Checklist registration")
-    servers["checklist"] = profile.MCP
-    return data
-
-
-def register():
-    # Fleet mounts this single file. Preserve its inode, including after kit refresh.
-    path = KIT / "mcp.json"
-    release.protected(path)
-    with path.open("r+b") as handle:
-        original = handle.read()
-        data = json.loads(original)
-        if data["mcpServers"].get("checklist") != profile.MCP:
-            encoded = (json.dumps(merge_mcp(data), indent=2) + "\n").encode()
-            try:
-                overwrite(handle, encoded)
-            except OSError:
-                overwrite(handle, original)
-                raise
-    actual = command(*DOCKER, "t3code", "jq", "-c", ".mcpServers.checklist", "/shared/mcp.json")
-    if json.loads(actual) != profile.MCP:
-        raise RuntimeError("stale MCP file mount, reload T3 during maintenance")
-    if not registered():
-        command(*DOCKER, "t3code", "fleet-agent", "sync-mcp", timeout=420)
-        if not registered():
-            raise RuntimeError("Checklist registration did not reach all provider settings")
-
-
-def overwrite(handle, content):
-    handle.seek(0)
-    handle.write(content)
-    handle.truncate()
-    handle.flush()
-    os.fsync(handle.fileno())
-
-
-def registered():
-    # Emit only a boolean. Never return a provider configuration to the host.
-    script = """
-    for file in "$HOME/.claude.json" "$HOME/.codex/config.toml" "$HOME/.gemini/config/mcp_config.json"
-    do
-        grep -Fq -- "$1" "$file" || { echo absent; exit 0; }
-    done
-    echo present
-    """
-    return command(*DOCKER, "t3code", "sh", "-c", script, "check", profile.CLIENT) == b"present"
+def docker(*args, timeout=20):
+    return command(*DOCKER, "t3code", *args, timeout=timeout)
 
 
 def update(pin):
@@ -172,8 +126,8 @@ def update(pin):
     profile.RELEASES.mkdir(exist_ok=True, mode=0o755)
     release.protected(profile.RELEASES, directory=True)
     profile.RELEASES.chmod(0o755)
-    state = release.switch(profile.RELEASES, profile.FEED, settings, pin, Service(settings))
-    register()
+    registry = Registry(KIT / "mcp.json", docker)
+    state = release.switch(profile.RELEASES, profile.FEED, settings, pin, Service(settings), registry)
     release.retire_old(profile.RELEASES, release.active(profile.RELEASES))
     print(f"Checklist relay {state}")
 

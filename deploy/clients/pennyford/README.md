@@ -13,6 +13,24 @@ transfer edge on 9443 for objects. Nalgrove remains the authority for
 tickets, reservations, messages, review and permissions. A network failure
 never starts an offline store or replays a write.
 
+## Using Checklist in any project
+
+Fleet registers Checklist for the whole agent container. The initial
+workspace list pins known folders to their projects. It does not limit
+where providers discover the tool. For worker access to all current and
+future active projects, use the separate signed project grant in step 4.
+It does not grant reviewer, coordinator or owner actions.
+
+In each new folder, start a provider conversation and call `project_resolve`.
+Verify the folder binding before selecting work. An unbound conversation
+can use the first configured project for enrollment. That fallback does
+not identify the local project. Find the intended project via `project_list`
+or use `project_create` for a genuinely new project. Call
+`project_workspace_bind` with its ID, then start a fresh conversation and
+verify resolution before claiming files. Providers in the same container
+can share a verified binding. Repeat the bind after a container or folder
+replacement if its identity changes. No other project's files are edited.
+
 ## Optional native client
 
 Build the [Rust client](../../../apps/relay/Cargo.toml) with Rust 1.85 or later.
@@ -57,7 +75,8 @@ Only the Linux host needs the broker. Building the optional native client is
 independent of installation.
 
 1. Confirm systemd, cgroup v2 with the systemd Docker driver, Python 3.11+,
-   Fleet's CA and an up-to-date Fleet kit on the Linux host. Check that
+   Fleet's CA and an up-to-date Fleet kit on the Linux host. Python 3.11+
+   is also required in the container to verify JSON and TOML settings. Check that
    `t3code` runs as 1000:1000 in its own PID namespace. It needs the read-only
    `/shared` mount and the local project directory at `/workspaces`.
    Keep one trust domain per container. The [host policy](../../../docs/server/auth.md#container-host)
@@ -95,6 +114,15 @@ independent of installation.
    stays on this host. Preserve mode 0600 and parent mode 0700.
    Never transfer an existing machine record. Re-pair only with the service
    stopped and the update hooks paused.
+
+   With explicit permission for broad project access, apply a separate
+   [signed project grant](../../../docs/server/auth.md#project-scope-for-a-container-worker)
+   to each paired issuer. Use `--replace-grants ISSUER --all-projects` and
+   exactly the sorted worker capabilities from the prepared profile. Use
+   the same installation and owner authority as enrollment. The signed
+   grant permit covers `issuer_id`, `capabilities` and `all_projects: true`.
+   Verify the receipt before enabling the service. Omit this operation for
+   an installation limited to configured projects and worker-created ones.
 5. While idle, run `sudo python3 -IB "$relay" update "$pin"`. Verify the
    result is `updated` or `current` before running
    `sudo systemctl enable checklist-container-host.service`. The update
@@ -127,8 +155,11 @@ which Fleet excludes from sync. The source and run directory must share a
 filesystem. Each activation keeps the previous admitted inode and atomically
 switches the executable and configuration together. It checks the new
 sockets, authenticated read-only connection, server ID, incarnation and
-home project before accepting the release. A failed restart restores the
-previous release. An interrupted switch recovers at the next run. Retired
+home project before accepting the release. It parses each provider's named
+Checklist command and arguments before committing the update. Failed startup
+or registration restores the previous release or stops a failed first
+install. Recovery removes a registry entry added by the failed activation
+and resyncs provider settings. An interrupted switch recovers at the next run. Retired
 directories go to Fleet Trash. Sync repairs the MCP entry after kit updates.
 An existing different Checklist entry is a conflict and stays untouched.
 If the mounted registry is stale, reload the container during maintenance
