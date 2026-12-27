@@ -57,7 +57,9 @@ export function pageSwitchTarget(state) {
 export function canShowVersions(state, scope = globalThis.window) {
   const target = pageSwitchTarget(state);
   if (!target) return false;
-  return desktop(scope).can("native_page") || workspaceHost(scope).can("native_page");
+  if (target === "media") return desktop(scope).can("native_page");
+  const host = workspaceHost(scope);
+  return host.can("native_page") && host.can("open_project");
 }
 
 function overviewDecoder(surface) {

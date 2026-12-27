@@ -19,6 +19,7 @@ const reads = {
   triage: [paths.triage(id, "g", null), paths.triage(id, "g", cursor)],
   epics: [paths.epics(id, null), paths.epics(id, cursor)],
   project: [paths.project(id)],
+  projectInfo: [paths.projectInfo(id)],
   policy: [paths.policy(id)],
   taxonomy: [paths.taxonomy(id)],
   ticket: [paths.ticket(id, "task one")],
@@ -31,6 +32,14 @@ const reads = {
   agents: [paths.agents(id, "m", null), paths.agents(id, "m", cursor)],
   received: [paths.received(id, "s", null), paths.received(id, "s", cursor)],
   message: [paths.message(id, "s", "m")],
+  activity: [paths.activity({}), paths.activity({project_id: id, text: "done", limit: 25, cursor})],
+  overview: [
+    paths.overview({surface: "overview"}),
+    paths.overview({surface: "overview", project_id: id, since: "2026-12-26T00:00:00Z"}),
+    paths.overview({surface: "completed_since", project_id: id, since: "2026-12-26T00:00:00.123Z", limit: 20}),
+    paths.overview({surface: "needs_pickup", limit: 5, cursor}),
+  ],
+  overviewSummary: [paths.overviewSummary({}), paths.overviewSummary({project_id: id, text: "help", limit: 25, cursor})],
   integrations: [paths.integrations(null), paths.integrations(cursor), paths.integrations("cHJvai0xfGxpbmstMQ", 25)],
 };
 

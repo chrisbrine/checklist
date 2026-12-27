@@ -41,10 +41,18 @@ test("pageSwitchTarget and canShowVersions cover Media and all four CL-865 works
   assert.equal(pageSwitchTarget({surface: "project", tab: "media"}), "media");
   assert.equal(pageSwitchTarget({surface: "all"}), null);
 
-  const desktopWindow = {__checklistHost: {version: 1, capabilities: ["native_page"], request: async () => ({})}};
-  assert.equal(canShowVersions({surface: "overview"}, desktopWindow), true);
-  assert.equal(canShowVersions({surface: "project", tab: "info"}, desktopWindow), true);
-  assert.equal(canShowVersions({surface: "all"}, desktopWindow), false);
+  const mediaHost = {__checklistHost: {version: 1, capabilities: ["native_page"], request: async () => ({})}};
+  const ticketsHost = {__checklistHost: {version: 1, capabilities: ["native_page", "ticket_selection"], request: async () => ({})}};
+  const workspaceHostWin = {__checklistHost: {version: 1, capabilities: ["native_page", "open_project"], request: async () => ({})}};
+  assert.equal(canShowVersions({surface: "project", tab: "media"}, mediaHost), true);
+  assert.equal(canShowVersions({surface: "project", tab: "info"}, mediaHost), false);
+  assert.equal(canShowVersions({surface: "overview"}, mediaHost), false);
+  assert.equal(canShowVersions({surface: "project", tab: "info"}, ticketsHost), false);
+  assert.equal(canShowVersions({surface: "overview"}, workspaceHostWin), true);
+  assert.equal(canShowVersions({surface: "activity"}, workspaceHostWin), true);
+  assert.equal(canShowVersions({surface: "agents"}, workspaceHostWin), true);
+  assert.equal(canShowVersions({surface: "project", tab: "info"}, workspaceHostWin), true);
+  assert.equal(canShowVersions({surface: "all"}, workspaceHostWin), false);
   assert.equal(canShowVersions({surface: "overview"}, {}), false);
 });
 

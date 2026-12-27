@@ -84,7 +84,7 @@ test("real Wasm decoder: bootstrap.has_integrations mounts Integrations rail ent
   app.adopt(boot.projects, false, boot.has_integrations);
   assert.deepEqual(
     ui.workspaceNav.querySelectorAll("BUTTON").map(btn => btn.dataset.key),
-    ["nav:all", "nav:inbox", "nav:agents", "nav:integrations"],
+    ["nav:overview", "nav:all", "nav:inbox", "nav:agents", "nav:activity", "nav:integrations"],
   );
 
   const decodedChange = JSON.parse(core.decodeChange(

@@ -263,7 +263,7 @@ test("renderRail, adopt preservation, live integration events and refreshIntegra
   const state = {...initialState(), projects, hasIntegrations: true, surface: "integrations"};
   renderRail(state, () => {});
   const keys = ui.workspaceNav.querySelectorAll("BUTTON").map(b => b.dataset.key);
-  assert.deepEqual(keys, ["nav:all", "nav:inbox", "nav:agents", "nav:integrations"]);
+  assert.deepEqual(keys, ["nav:overview", "nav:all", "nav:inbox", "nav:agents", "nav:activity", "nav:integrations"]);
 
   const hash = navToHash(extractNav(state));
   assert.equal(hash, "#surface=integrations");
