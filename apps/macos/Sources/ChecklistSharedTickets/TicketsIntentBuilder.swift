@@ -16,7 +16,7 @@ enum TicketsIntentBuilder {
     ) throws -> TicketIntent? {
         switch request.kind {
         case "ticket_selection": return try ticketSelection(request, shown: shown, projects: projects)
-        case "deselect": return .deselect
+        case "deselect": return try deselect(request, projects: projects)
         case "ticket_change": return try ticketChange(request, shown: shown, projects: projects)
         case "ticket_form": return try ticketForm(request, shown: shown, projects: projects)
         case "new_ticket": return try newTicket(request, shown: shown, projects: projects)
@@ -45,6 +45,12 @@ enum TicketsIntentBuilder {
         let id = PageID(request.text("project_id"))
         guard !id.text.isEmpty, projects.contains(id) else { throw PageRefusal() }
         return id
+    }
+
+    private static func deselect(_ request: PageRequest, projects: Set<PageID>) throws -> TicketIntent {
+        let raw = request.text("project_id")
+        if !raw.isEmpty, !projects.contains(PageID(raw)) { throw PageRefusal() }
+        return .deselect
     }
 
     static func ticketRevision(_ request: PageRequest, shown: DisplayedTickets, projects: Set<PageID>) throws -> DisplayedRevision {

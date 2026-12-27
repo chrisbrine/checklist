@@ -112,7 +112,8 @@ package enum TicketsReads {
         "update_failed",
         // Ticket detail, step, acceptance, evidence, integrations
         "summary", "brief", "acceptance", "text", "evidence", "manifest_id", "sha256", "acceptance_revision",
-        "step", "earlier_keys", "pending_rules", "requirements", "as_of", "known", "owner_requests",
+        "step", "earlier_keys", "pending_rules", "requirements", "reject_bar", "required_evidence", "policy_revision",
+        "as_of", "known", "owner_requests",
         "first_request_id", "life", "closed_as", "ended_at", "has_brief", "canonical", "holder",
         "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up", "is_owner", "phase",
         "last_sign_at", "waiting", "progress", "required", "open", "passed", "failed",

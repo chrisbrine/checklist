@@ -222,7 +222,7 @@ final class TicketsSurfaceTests: XCTestCase {
             let family = try XCTUnwrap(row["family"].string)
             let expected = Set(row["classes"].array.compactMap(\.string))
             let actual = Set(surface.classes(of: PageChange(kind: "changed", family: family, project: PageID("p"))))
-            XCTAssertTrue(expected.isSubset(of: actual), family)
+            XCTAssertEqual(actual, expected, family)
         }
         for quiet in fixture["quiet_families"].array.compactMap(\.string) {
             XCTAssertEqual(surface.classes(of: PageChange(kind: "changed", family: quiet, project: PageID("p"))), [], quiet)
@@ -231,10 +231,10 @@ final class TicketsSurfaceTests: XCTestCase {
             #"{"tickets_page":{"project_id":"p","units":[{"ticket":{"id":"t1","project_id":"p","key":"CL-1","revision":"7"}}]}}"#,
             "/v1/projects/p1_70/tickets", to: surface
         )
-        let rawPlace = try JSONDecoder().decode(WatchValue.self, from: Data(#"{"tab":"tickets","project":"p","search":"secret query","open":{"kind":"ticket","project":"p","id":"t1"},"anchors":[{"item":"ticket:[\"p\",\"t1\"]","top":12}]}"#.utf8))
+        let rawPlace = try JSONDecoder().decode(WatchValue.self, from: Data(#"{"kind":"tickets","tab":"tickets","project":"p","search":"secret query","open":{"kind":"ticket","project":"p","id":"t1"},"anchors":[{"item":"ticket:[\"p\",\"t1\"]","top":12}]}"#.utf8))
         let note = try XCTUnwrap(surface.kept(of: PageValue(rawPlace)))
         XCTAssertFalse(note.contains("secret query"))
-        XCTAssertTrue(note.contains(#""form":"tickets""#))
+        XCTAssertTrue(note.contains(#""kind":"tickets""#))
         XCTAssertTrue(note.contains(#""id":"t1""#))
     }
 

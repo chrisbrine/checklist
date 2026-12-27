@@ -244,7 +244,7 @@ final class HostileTicketPageTests: XCTestCase {
     }
 
     private func makeAllKindPayloads(handles: (file: String, link: String)) -> [TicketIntentKind: [String: String]] {
-        let anchor = #"{"x":10,"y":20,"w":40,"h":24}"#
+        let anchor = #"{"x":10,"y":20,"width":40,"height":24}"#
         return [
             .ticketSelection: ["project_id": "p", "task_id": "t1", "revision": "5"],
             .deselect: [:],

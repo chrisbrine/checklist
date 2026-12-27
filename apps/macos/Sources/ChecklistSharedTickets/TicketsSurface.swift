@@ -41,19 +41,23 @@ package final class TicketsSurface: PageSurface {
         self.sink = sink
         self.window = window
         self.title = start.tab == "epics" ? "Epics" : "Tickets"
-        var initial = ["surface": "tickets", "tab": start.tab]
-        if let projectID = start.projectID { initial["project"] = projectID }
+        var initial: [String: String] = ["tab": start.tab]
+        if let projectID = start.projectID {
+            initial["project"] = projectID
+        } else {
+            initial["surface"] = "all"
+        }
         self.start = initial
     }
 
     package var capabilities: [String] {
-        requests.keys.sorted() + ["html_blocks", "verified_links", "native_strip", "native_panels"]
+        requests.keys.sorted() + ["place", "html_blocks", "verified_links", "native_strip", "native_panels"]
     }
 
     package let requests: [String: PageRequestRule] = [
         "ticket_selection": .init(["project_id", "revision"], optional: ["task_id", "triage_id"]),
-        "deselect": .init(),
-        "ticket_change": .init(["project_id", "task_id", "revision", "what", "anchor"]),
+        "deselect": .init([], optional: ["project_id"]),
+        "ticket_change": .init(["project_id", "task_id", "revision", "what"], optional: ["anchor"]),
         "ticket_form": .init(["project_id", "task_id", "revision", "form"]),
         "new_ticket": .init(["project_id"], optional: ["epic_id"]),
         "note": .init(["project_id"], optional: ["task_id", "triage_id"]),
@@ -64,7 +68,7 @@ package final class TicketsSurface: PageSurface {
         "source_lookup": .init(["project_id", "task_id"]),
         "handles": .init(["project_id"], optional: ["task_id", "message_id"]),
         "hand_out": .init(["project_id", "handle"]),
-        "row_menu": .init(["project_id", "task_id", "anchor"]),
+        "row_menu": .init(["project_id", "task_id"], optional: ["anchor"]),
         "copy_text": .init(["project_id", "part"], optional: ["task_id", "message_id"]),
         "group_form": .init(["project_id", "group", "form"], optional: ["group_id", "revision"]),
         "bulk_form": .init(["project_id", "change"], optional: ["task_ids"], limits: ["task_ids": 131_072]),
@@ -74,8 +78,8 @@ package final class TicketsSurface: PageSurface {
         "open_request": .init(["project_id", "request_id"]),
         "open_project": .init(["project_id"]),
         "native_sheet": .init(["project_id", "sheet"]),
-        "native_page": .init(),
-        "view": .init(["query", "open"]),
+        "native_page": .init([], optional: ["project_id", "page"]),
+        "view": .init([], optional: ["project_id", "query", "open"]),
         "saved_view": .init(["form"], optional: ["project_id", "id", "name"]),
     ]
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {createHost, writeMethods} from "./host.js";
 import {
@@ -8,41 +9,22 @@ import {
 
 const project = "proj-demo";
 const handle = "0123456789abcdef0123456789abcdef";
+const parity = JSON.parse(readFileSync(new URL("../macos/Tests/Shared/ticket-bridge-parity.json", import.meta.url), "utf8"));
 
-test("every closed ticket intent kind builds cleanly with valid arguments", () => {
-  const valid = [
-    ["ticket_selection", {project_id: project, task_id: "task-1", revision: "4"}],
-    ["ticket_selection", {project_id: project, triage_id: "triage-1", revision: "2"}],
-    ["deselect", {project_id: project}],
-    ["ticket_change", {project_id: project, task_id: "task-1", revision: "4", what: "status", anchor: {x: 10, y: 20, width: 80, height: 30}}],
-    ["ticket_form", {project_id: project, task_id: "task-1", revision: "4", form: "archive"}],
-    ["new_ticket", {project_id: project, epic_id: "epic-1"}],
-    ["note", {project_id: project, task_id: "task-1"}],
-    ["note_correct", {project_id: project, message_id: "msg-1"}],
-    ["files_add", {project_id: project, task_id: "task-1"}],
-    ["file_manage", {project_id: project, task_id: "task-1", handle}],
-    ["file_lookup", {project_id: project, task_id: "task-1"}],
-    ["source_lookup", {project_id: project, task_id: "task-1"}],
-    ["handles", {project_id: project, task_id: "task-1"}],
-    ["hand_out", {project_id: project, handle}],
-    ["row_menu", {project_id: project, task_id: "task-1", anchor: {x: 12, y: 40}}],
-    ["copy_text", {project_id: project, message_id: "msg-1", part: "source"}],
-    ["group_form", {project_id: project, group: "triage", group_id: "triage-1", revision: "2", form: "orchestrate"}],
-    ["bulk_form", {project_id: project, task_ids: ["task-1", "task-2"], change: "status"}],
-    ["bulk_form", {project_id: project, change: "undo"}],
-    ["work_form", {project_id: project, task_id: "task-1", revision: "4", form: "complete"}],
-    ["review_form", {project_id: project, task_id: "task-1", form: "waive", finding_id: "find-1"}],
-    ["handoff_form", {project_id: project, task_id: "task-1", form: "codex"}],
-    ["open_request", {project_id: project, request_id: "req-1"}],
-    ["open_project", {project_id: project}],
-    ["native_sheet", {project_id: project, sheet: "project_settings"}],
-    ["native_page", {project_id: project, page: "epics"}],
-    ["view", {project_id: project, query: {status: "blocked"}, open: {kind: "ticket", id: "task-1"}}],
-    ["saved_view", {project_id: project, form: "save", name: "My view"}],
-    ["place", {place: writeTicketsPlace({openTriages: ["triage-1"], detailWidth: 520, segment: "work"})}],
-  ];
-  assert.deepEqual([...new Set(valid.map(([k]) => k))].sort(), Object.keys(ticketIntentKinds).sort());
-  for (const [kind, args] of valid) assert.ok(buildTicketIntent(kind, args), kind);
+test("every closed ticket intent kind builds cleanly with valid arguments and matches shared bridge parity", () => {
+  const substitute = obj => Object.fromEntries(Object.entries(obj).map(([k, v]) => [
+    k, v === "$FILE_HANDLE" || v === "$LINK_HANDLE" ? handle : v,
+  ]));
+  const seenKinds = new Set(["place"]);
+  for (const item of parity.intents) {
+    seenKinds.add(item.kind);
+    const actual = buildTicketIntent(item.kind, substitute(item.input));
+    assert.deepEqual(actual, substitute(item.wire), `wire mismatch for ${item.name}`);
+  }
+  assert.deepEqual([...seenKinds].sort(), Object.keys(ticketIntentKinds).sort());
+  const placeWire = buildTicketIntent("place", {place: writeTicketsPlace(parity.place.input)});
+  assert.equal(placeWire.place, parity.place.canonical);
+  assert.deepEqual(readTicketsPlace(parity.place.canonical), JSON.parse(parity.place.canonical));
 });
 
 test("hostile intent payloads are refused: unknown kinds, extra fields, raw URLs, oversized values and bad bulk sets", () => {
@@ -50,7 +32,12 @@ test("hostile intent payloads are refused: unknown kinds, extra fields, raw URLs
     ["task_transition", {project_id: project, task_id: "task-1"}],
     ["ticket_change", {project_id: project, task_id: "task-1", revision: "1", what: "status", new_status: "done"}],
     ["ticket_change", {project_id: project, task_id: "task-1", revision: "1", what: "delete"}],
+    ["ticket_change", {project_id: project, task_id: "task-1", revision: "1", what: "status", anchor: {x: 99_999, y: 0}}],
     ["ticket_selection", {project_id: project, task_id: "task-1", triage_id: "triage-1", revision: "1"}],
+    ["note", {project_id: project}],
+    ["note", {project_id: project, task_id: "t1", triage_id: "g1"}],
+    ["review_form", {project_id: project, task_id: "t1", form: "waive", request_id: "r1", finding_id: "f1"}],
+    ["native_sheet", {sheet: "project_settings"}],
     ["hand_out", {project_id: project, handle: "https://evil.example/payload"}],
     ["file_lookup", {project_id: project, task_id: "task-1", attachment_id: "att-1"}],
     ["source_lookup", {project_id: project, task_id: "task-1", source_id: "src-1"}],
@@ -81,13 +68,13 @@ test("TicketHost enforces capabilities, offers read-only navigation hooks and ex
     dispatchEvent() {},
     __checklistHost: {
       version: 1, modifier: "Ctrl", capabilities: ["ticket_selection", "row_menu", "place"],
-      place: writeTicketsPlace({openTriages: ["triage-1"], segment: "files", scrollTop: 120}),
+      place: writeTicketsPlace({project, openTriages: [{project, id: "triage-1"}], segment: "files", scrollTop: 120}),
       request: async (kind, payload) => { calls.push([kind, payload]); return {ok: true}; },
     },
   };
   const host = new TicketHost(scope);
   assert.deepEqual([host.available, host.hasStrip, host.modifier], [true, true, "Ctrl "]);
-  assert.deepEqual(host.place.openTriages, ["triage-1"]);
+  assert.deepEqual(host.place.openTriages, [{id: "triage-1", project}]);
   await assert.rejects(host.ask("ticket_form", {project_id: project, task_id: "task-1", revision: "1", form: "title"}));
   const menu = rowMenuAction(host, {projectId: project, taskId: "task-1", anchor: {x: 4, y: 8}});
   assert.equal(menu.mode, "host");
@@ -98,12 +85,20 @@ test("TicketHost enforces capabilities, offers read-only navigation hooks and ex
 });
 
 test("tickets place note never stores search text and trims long open-triage lists within 8,000 bytes", () => {
-  const raw = writeTicketsPlace({openTriages: ["triage-1"], detailWidth: 480, segment: "notes", scrollTop: 310, anchor: "task-1", text: "secret search", search: "secret"});
+  const raw = writeTicketsPlace({
+    tab: "epics", project, openTriages: ["triage-1"], paneWidth: 480, segment: "notes", scrollTop: 310,
+    anchors: [{item: `ticket:${JSON.stringify([project, "task-1"])}`, top: 24}],
+    open: {kind: "ticket", project, id: "task-1"}, text: "secret search", search: "secret",
+  });
   assert.doesNotMatch(raw, /secret/);
-  assert.deepEqual(readTicketsPlace(raw), {kind: "tickets", openTriages: ["triage-1"], detailWidth: 480, segment: "notes", scrollTop: 310, anchor: "task-1"});
+  assert.deepEqual(readTicketsPlace(raw), {
+    anchors: [{item: `ticket:${JSON.stringify([project, "task-1"])}`, top: 24}],
+    kind: "tickets", open: {id: "task-1", kind: "ticket", project},
+    openTriages: [{id: "triage-1", project}], paneWidth: 480, project, scrollTop: 310, segment: "notes", tab: "epics",
+  });
   assert.equal(readTicketsPlace(JSON.stringify({kind: "media", openTriages: []})), null);
-  const huge = Array.from({length: 200}, (_, i) => `triage-${i}-${"a".repeat(80)}`);
-  const trimmed = writeTicketsPlace({openTriages: huge});
+  const huge = Array.from({length: 64}, (_, i) => ({project, id: `triage-${i}-${"a".repeat(200)}`}));
+  const trimmed = writeTicketsPlace({project, openTriages: huge});
   assert.ok(Buffer.byteLength(trimmed, "utf8") <= placeMaxBytes);
   assert.ok(readTicketsPlace(trimmed).openTriages.length < huge.length);
 });

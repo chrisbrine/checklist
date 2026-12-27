@@ -23,7 +23,7 @@ extension TicketsIntentBuilder {
         case "open_request": return try openRequest(request, shown: shown, projects: projects)
         case "open_project": return .openProject(TicketID(try project(request, in: projects).text))
         case "native_sheet": return try nativeSheet(request, in: projects)
-        case "native_page": return .nativePage
+        case "native_page": return try nativePage(request, in: projects)
         case "view": return try viewUpdate(request, projects: projects)
         case "saved_view": return try savedView(request, projects: projects)
         default: throw PageRefusal()
@@ -31,11 +31,20 @@ extension TicketsIntentBuilder {
     }
 
     static func anchor(_ raw: String) throws -> TicketAnchor {
-        guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Int],
-              let x = obj["x"], let y = obj["y"], let w = obj["w"], let h = obj["h"],
-              (-10_000...20_000).contains(x), (-10_000...20_000).contains(y),
-              (0...10_000).contains(w), (0...10_000).contains(h) else { throw PageRefusal() }
-        return TicketAnchor(x: x, y: y, width: w, height: h)
+        if raw.isEmpty { return TicketAnchor(x: 0, y: 0, width: 0, height: 0) }
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              Set(obj.keys) == ["x", "y", "width", "height"],
+              let x = finiteNumber(obj["x"]), let y = finiteNumber(obj["y"]),
+              let w = finiteNumber(obj["width"]), let h = finiteNumber(obj["height"]),
+              (-10_000.0...20_000.0).contains(x), (-10_000.0...20_000.0).contains(y),
+              (0.0...10_000.0).contains(w), (0.0...10_000.0).contains(h) else { throw PageRefusal() }
+        return TicketAnchor(x: Int(x.rounded()), y: Int(y.rounded()), width: Int(w.rounded()), height: Int(h.rounded()))
+    }
+
+    private static func finiteNumber(_ raw: Any?) -> Double? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let value = number.doubleValue
+        return value.isFinite ? value : nil
     }
 
     private static func groupForm(_ request: PageRequest, shown: DisplayedTickets, projects: Set<PageID>) throws -> TicketIntent {
@@ -121,8 +130,24 @@ extension TicketsIntentBuilder {
         ))
     }
 
+    private static func nativePage(_ request: PageRequest, in projects: Set<PageID>) throws -> TicketIntent {
+        let rawProject = request.text("project_id")
+        if !rawProject.isEmpty, !projects.contains(PageID(rawProject)) { throw PageRefusal() }
+        let rawPage = request.text("page")
+        if !rawPage.isEmpty, !["tickets", "epics"].contains(rawPage) { throw PageRefusal() }
+        return .nativePage
+    }
+
     private static func viewUpdate(_ request: PageRequest, projects: Set<PageID>) throws -> TicketIntent {
-        let query = try parseQuery(request.text("query"), projects: projects)
+        let rawProject = request.text("project_id")
+        if !rawProject.isEmpty, !projects.contains(PageID(rawProject)) { throw PageRefusal() }
+        let rawQuery = request.text("query")
+        var query = rawQuery.isEmpty ? TicketQuery() : try parseQuery(rawQuery, projects: projects)
+        if !rawProject.isEmpty {
+            let scoped = TicketID(rawProject)
+            if let existing = query.project, existing != scoped { throw PageRefusal() }
+            query.project = scoped
+        }
         let opened = try parseOpened(request.text("open"), projects: projects)
         return .view(query: query, opened: opened)
     }

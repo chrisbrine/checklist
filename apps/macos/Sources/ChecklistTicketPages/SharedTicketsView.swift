@@ -62,7 +62,7 @@ package struct SharedTicketsView<Native: View>: View {
                     preference: activePreference,
                     callbacks: callbacks
                 )
-                .id(ObjectIdentifier(client))
+                .id(SharedMountKey(client: ObjectIdentifier(client), tab: activeTabKey))
             } else {
                 native
             }
@@ -75,6 +75,8 @@ package struct SharedTicketsView<Native: View>: View {
         }
     }
 
+    private var activeTabKey: String { watcher.tab == .epics ? "epics" : "tickets" }
+
     private var allTicketsBar: some View {
         HStack {
             Spacer(minLength: 0)
@@ -83,6 +85,11 @@ package struct SharedTicketsView<Native: View>: View {
         .padding(.horizontal, Spacing.section)
         .padding(.vertical, Spacing.small)
     }
+}
+
+private struct SharedMountKey: Hashable {
+    let client: ObjectIdentifier
+    let tab: String
 }
 
 private struct SharedTicketsMounted: View {

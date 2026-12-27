@@ -4,26 +4,32 @@ import Foundation
 
 extension DisplayedTickets {
     private static let maxNoteBytes = 8_000
+    private static let validSegments: Set<String> = ["ticket", "notes", "files", "work", "tickets", "batches", "history"]
 
     /// Rebuilds the tickets place note strictly from known IDs and closed enums.
+    /// Emits the exact unified JSON schema shared with `apps/web/ticket-intents.js` (`readTicketsPlace`/`writeTicketsPlace`).
     /// Never retains search text or arbitrary page strings.
     package func keptNote(of place: PageValue, in projects: Set<PageID>) -> String? {
-        guard !place.names.isEmpty else { return nil }
-        let project = place["project"].id.flatMap { projects.contains($0) ? $0.text : nil } ?? ""
-        let paneWidth = place["paneWidth"].number.flatMap { (240...1_200).contains($0) ? $0 : nil }
-        let tab = place["tab"].text.flatMap { ["tickets", "epics"].contains($0) ? $0 : nil } ?? "tickets"
-        var body: [String: Any] = [
-            "form": "tickets",
-            "tab": tab,
-            "project": project,
-            "openTriages": validOpenTriages(place["openTriages"].rows, projects: projects),
-            "anchors": validAnchors(place["anchors"].rows, projects: projects),
-        ]
-        if let paneWidth { body["paneWidth"] = paneWidth }
+        guard !place.names.isEmpty, place["kind"].text == nil || place["kind"].text == "tickets" else { return nil }
+        var body = basePlaceBody(place, projects: projects)
+        body["openTriages"] = validOpenTriages(place["openTriages"].rows, projects: projects)
+        body["anchors"] = validAnchors(place["anchors"].rows, projects: projects)
         if let open = validOpenRecord(place["open"], projects: projects) { body["open"] = open }
         guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes]),
               data.count <= Self.maxNoteBytes else { return nil }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    private func basePlaceBody(_ place: PageValue, projects: Set<PageID>) -> [String: Any] {
+        var body: [String: Any] = [
+            "kind": "tickets",
+            "tab": place["tab"].text == "epics" ? "epics" : "tickets",
+            "project": place["project"].id.flatMap { projects.contains($0) ? $0.text : nil } ?? "",
+            "scrollTop": place["scrollTop"].number.flatMap { (0...1_000_000).contains($0) ? $0 : nil } ?? 0,
+        ]
+        if let width = place["paneWidth"].number, (240...1_200).contains(width) { body["paneWidth"] = width }
+        if let segment = place["segment"].text, Self.validSegments.contains(segment) { body["segment"] = segment }
+        return body
     }
 
     private func validOpenTriages(_ rows: [PageValue], projects: Set<PageID>) -> [[String: String]] {

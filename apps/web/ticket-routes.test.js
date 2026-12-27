@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {cacheable, describe, encodeFilter, projectSelector, scopedKey} from "./routes.js";
 import {passesEdge} from "./testing/edge.js";
@@ -82,14 +83,19 @@ test("route builders reject invalid enums, limits and ambiguous history targets"
   assert.throws(() => ticketReads.history(project, {taskId: "t1", kind: "other"}));
 });
 
-test("ticketRouteSpecs decoder names and change families align with CL-913 contract-manifest", () => {
+test("ticketRouteSpecs decoder names and change families match shared change-families.json bidirectionally", () => {
   assert.deepEqual(ticketRouteSpecs.map(spec => spec.decoder), [
     "decodeTriageStays", "decodeTriageBatches", "decodeBatchDetail", "decodeTicketRequests",
     "decodeTicketHealth", "decodeEarlierFiles", "decodeTicketSources", "decodeSubmissions",
     "decodeSubmissionDetail", "decodeNoteDetail", "decodeNoteDeliveries",
   ]);
-  assert.deepEqual(ticketChangeFamilies.request, ["tickets", "needs_you"]);
-  assert.deepEqual(ticketChangeFamilies.batch, ["triages", "tickets"]);
-  assert.deepEqual(ticketChangeFamilies.message, ["history"]);
-  assert.equal(Object.keys(ticketChangeFamilies).length, 24);
+  const shared = JSON.parse(readFileSync(new URL("../macos/Tests/Shared/change-families.json", import.meta.url), "utf8"));
+  const expectedFamilies = shared.cases.map(entry => entry.family).sort();
+  assert.deepEqual(Object.keys(ticketChangeFamilies).sort(), expectedFamilies);
+  for (const {family, classes} of shared.cases) {
+    assert.deepEqual(ticketChangeFamilies[family], classes, `class mismatch for family ${family}`);
+  }
+  for (const quiet of shared.quiet_families) {
+    assert.equal(Object.hasOwn(ticketChangeFamilies, quiet), false, `quiet family ${quiet} must not be listed`);
+  }
 });
