@@ -116,3 +116,29 @@ test("a late selection cannot restore a ticket after a later close", async () =>
   await first;
   assert.equal(pane.windowTurn, null);
 });
+
+test("desktop Move and detail chevrons open the adjacent visible ticket with its project scope", {skip}, async t => {
+  const {app} = setup(t, snapshot([ticket]));
+  await app.main.load("initial");
+  const first = {project_id: project, id: ticket.id}, other = {project_id: "other", id: ticket.id};
+  app.main.orderedTickets = [first, other];
+  ui.list.replaceChildren(...app.main.orderedTickets.map(row => {
+    const button = document.createElement("button");
+    button.dataset.key = "ticket:" + scopedKey(row.project_id, row.id);
+    return button;
+  }));
+  app.main.activeRowKey = "ticket:" + scopedKey("other", ticket.id);
+  await app.detail.load("passive");
+  const selected = [];
+  app.select = (row, trigger) => {
+    selected.push(row);
+    app.state.selected = trigger.dataset.key;
+  };
+  offerHostCommands(app.main);
+  await window.__checklistPage.move(1);
+  assert.deepEqual(selected, [other]);
+  press(ui.detailBody, "detail:prev");
+  assert.deepEqual(selected, [other, first]);
+  await window.__checklistPage.move(-1);
+  assert.equal(selected.length, 2);
+});

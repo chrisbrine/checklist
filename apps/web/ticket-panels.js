@@ -1,6 +1,7 @@
 import {indexFileHandles} from "./detail-files.js";
 import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
 import {paths} from "./routes.js";
+import {openAdjacentTicket} from "./ticket-select.js";
 import {ticketReads} from "./ticket-routes.js";
 
 const extra = {
@@ -93,13 +94,13 @@ function chooseSubmission(pane, id) {
 }
 
 export function panelContext(pane, repaint) {
-  const {extras, data} = pane;
+  const {extras, data} = pane, main = pane.app.main;
   const expanded = extras.expanded ??= new Set();
   return {
     ...pane.actions.filesPanelContext(), detail: data,
     fileHandles: extras.fileHandles, earlierHandles: extras.earlierHandles,
     health: extras.health, attempts: extras.attempts, sources: extras.sources, review: extras.review,
-    onMove: pane.app.main?.stepTicket ? delta => pane.app.main.stepTicket(delta) : null,
+    onMove: main?.page?.kind === "tickets" && main.orderedTickets.length > 1 ? delta => openAdjacentTicket(main, delta) : null,
     expanded, onToggle: (key, show) => { if (show) expanded.add(key); else expanded.delete(key); repaint(); },
     onSelectSubmission: id => chooseSubmission(pane, id),
     onMoreAttempts: () => void moreRows(pane, "attempts"),

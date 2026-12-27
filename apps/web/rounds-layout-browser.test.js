@@ -152,7 +152,8 @@ test("a reader in a browser is told once where decisions are signed, and finds n
     await page.key("o");
     await tab.until("the options", () => document.querySelector(".pop.options:popover-open"));
     const names = await tab.run(() => [...document.querySelectorAll("button, [role=switch], input, select")].filter(node => node.checkVisibility()).map(node => (node.getAttribute("aria-label") ?? node.textContent).trim()));
-    const deciding = /^(keep|accept$|pick (old|painted|soft|candidate)|decide|withdraw|exclude$|publish|close round|cancel round|archive|delete|send|group decisions|new round|review types|rework|dismiss|clear flag)/i;
+    // Archive is a decision. The Archived projects disclosure only toggles a list in the rail.
+    const deciding = /^(keep|accept$|pick (old|painted|soft|candidate)|decide|withdraw|exclude$|publish|close round|cancel round|archive\b|delete|send|group decisions|new round|review types|rework|dismiss|clear flag)/i;
     assert.deepEqual(names.filter(name => deciding.test(name)), []);
     assert.deepEqual(await page.texts(".pop.options h3"), ["This list", "This page"]);
   }

@@ -161,7 +161,7 @@ export function offerHostCommands(pane) {
   const media = pane._mediaPage;
   pane.host.offer({
     refresh: () => media?.refresh?.(),
-    move: delta => (pane.page?.kind === "tickets" ? pane.stepTicket(Math.sign(delta)) : media?.move?.(delta)),
+    move: delta => (pane.page?.kind === "tickets" ? openAdjacentTicket(pane, delta) : media?.move?.(delta)),
     select: value => {
       if (pane.host.can("view") && (typeof value === "object" || String(value).startsWith("{"))) {
         return selectTicketWindow(pane, value);
@@ -221,18 +221,23 @@ export function paneFlushHeld(pane, nextPage) {
 }
 
 /** Open the ticket's files preview safely once detail data loads (never throws on scoped JSON keys or null detail). */
+function displaying(detail, ticket) {
+  return detail?.view?.kind === "ticket" && detail.view.id === ticket.id
+    && detail.data?.summary?.project_id === ticket.project_id;
+}
+
 export function panePreviewTicket(pane, ticket) {
   const key = `ticket:${scopedKey(ticket.project_id, ticket.id)}`;
   const node = byId("list")?.querySelector(`[data-key="${CSS.escape(key)}"]`) ?? {dataset: {key}};
   const detail = pane.app.detail;
-  if (detail?.view?.kind === "ticket" && detail.view.id === ticket.id && detail.data) {
+  if (displaying(detail, ticket)) {
     detail.selectSegment?.("files");
     return;
   }
   const opening = pane.app.select(ticket, node);
   if (typeof detail?.selectSegment === "function") {
     Promise.resolve(opening).then(() => {
-      if (pane.app.detail?.view?.id === ticket.id && pane.app.detail?.data) pane.app.detail.selectSegment("files");
+      if (displaying(pane.app.detail, ticket)) pane.app.detail.selectSegment("files");
     });
   }
 }
@@ -281,6 +286,18 @@ function mountRowForStep(pane, list, hit) {
   if (box && typeof box.scrollTop === "number") box.scrollTop = Math.max(0, y - Math.floor((vp.height || 600) / 3));
   pane.render("scroll");
   return list.querySelector(`[data-key="${CSS.escape(hit.key)}"]`);
+}
+
+/** Desktop Move and detail chevrons open a ticket. Arrow keys in the list only move focus. */
+export function openAdjacentTicket(pane, delta) {
+  const active = pane.app.state.selected ?? pane.activeRowKey;
+  const hit = adjacentTicket(pane.orderedTickets, active, Math.sign(delta));
+  if (!hit || hit.key === pane.app.state.selected) return;
+  pane.activeRowKey = pane.lastFocusedTicketKey = hit.key;
+  const list = byId("list");
+  const node = list?.querySelector(`[data-key="${CSS.escape(hit.key)}"]`) ?? (list && mountRowForStep(pane, list, hit));
+  node?.scrollIntoView?.({block: "nearest"});
+  return pane.app.select(hit.ticket, node ?? {dataset: {key: hit.key}});
 }
 
 export function paneStepTicket(pane, delta) {
