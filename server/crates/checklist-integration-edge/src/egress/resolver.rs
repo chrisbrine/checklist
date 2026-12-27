@@ -2,11 +2,8 @@
 
 #[cfg(test)]
 use std::collections::HashMap;
-use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::pin::Pin;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
@@ -16,17 +13,13 @@ use crate::error::EgressError;
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Boxed `Send` future returned by `DnsLookup`.
 pub type DnsLookupFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, EgressError>> + Send + 'a>>;
 
-/// Injectable DNS lookup abstraction wrapped by the SSRF-enforcing resolvers.
 pub trait DnsLookup: Send + Sync {
-    /// Resolve `host` to all IP addresses returned by DNS before any TCP connection opens.
     fn lookup<'a>(&'a self, host: &'a str, port: u16) -> DnsLookupFuture<'a>;
 }
 
-/// Production DNS lookup backed by `tokio::net::lookup_host` with a bounded timeout.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemDnsLookup;
 
@@ -37,16 +30,14 @@ impl DnsLookup for SystemDnsLookup {
 }
 
 async fn system_dns_lookup(host: &str, port: u16) -> Result<Vec<IpAddr>, EgressError> {
-    let lookup = tokio::net::lookup_host((host, port));
-    let resolved = tokio::time::timeout(DNS_TIMEOUT, lookup)
+    let resolved = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, port)))
         .await
         .map_err(|_| EgressError::Timeout)?
         .map_err(|_| EgressError::DnsFailed)?;
-    let ips: Vec<IpAddr> = resolved.map(|addr| addr.ip()).collect();
-    if ips.is_empty() {
-        return Err(EgressError::DnsFailed);
-    }
-    Ok(ips)
+    let ips: Vec<IpAddr> = resolved.map(|a| a.ip()).collect();
+    (!ips.is_empty())
+        .then_some(ips)
+        .ok_or(EgressError::DnsFailed)
 }
 
 /// `reqwest::dns::Resolve` for public providers rejecting every disallowed IP pre-connect.
@@ -79,12 +70,9 @@ impl PublicSsrfResolver {
 
 impl Resolve for PublicSsrfResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_ascii_lowercase();
-        let dns = Arc::clone(&self.dns);
+        let (host, dns) = (name.as_str().to_ascii_lowercase(), Arc::clone(&self.dns));
         #[cfg(test)]
-        let remap = self.test_dial_remap.clone();
-        #[cfg(test)]
-        return Box::pin(resolve_public_host(dns, host, remap));
+        return Box::pin(resolve_public_host(dns, host, self.test_dial_remap.clone()));
         #[cfg(not(test))]
         Box::pin(resolve_public_host(dns, host))
     }
@@ -103,12 +91,10 @@ async fn resolve_public_host(
         validate_resolved_ip("public", &host, 443, *ip, None)?;
     }
     #[cfg(test)]
-    if let Some(local) = remap.as_deref().and_then(|table| table.get(&host)) {
-        let addrs: Addrs = Box::new(std::iter::once(*local));
-        return Ok(addrs);
+    if let Some(local) = remap.as_deref().and_then(|t| t.get(&host)) {
+        return Ok(Box::new(std::iter::once(*local)));
     }
-    let addrs: Addrs = Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
-    Ok(addrs)
+    Ok(Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0))))
 }
 
 /// `reqwest::dns::Resolve` strictly scoped to the single pinned Fleet Gitea host and IP.
@@ -152,6 +138,25 @@ async fn resolve_pinned_gitea(
             return Err(Box::new(EgressError::SsrfBlocked));
         }
     }
-    let addrs: Addrs = Box::new(std::iter::once(SocketAddr::new(pinned.ip, pinned.port)));
-    Ok(addrs)
+    Ok(Box::new(std::iter::once(SocketAddr::new(
+        pinned.ip,
+        pinned.port,
+    ))))
+}
+
+/// Static pinned `reqwest::dns::Resolve` for `GiteaIssueSource`: resolves ONLY `pinned.host` to
+/// `(pinned.ip, pinned.port)` and refuses every other hostname with `HostDisallowed` (zero DNS).
+pub(crate) struct StaticPinnedGiteaResolver(pub(crate) PinnedGiteaTarget);
+
+impl Resolve for StaticPinnedGiteaResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let addr = SocketAddr::new(self.0.ip, self.0.port);
+        let res: Result<Addrs, Box<dyn std::error::Error + Send + Sync>> =
+            if name.as_str().eq_ignore_ascii_case(&self.0.host) {
+                Ok(Box::new(std::iter::once(addr)))
+            } else {
+                Err(Box::new(EgressError::HostDisallowed))
+            };
+        Box::pin(async move { res })
+    }
 }

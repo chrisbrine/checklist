@@ -1,7 +1,6 @@
 //! Egress redirect loop, HTTP client construction, error classification and audit logging.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use checklist_integration_core::{IntegrationProviderManifest, SourceError};
 use reqwest::{Client, Response, StatusCode, Url};
@@ -12,9 +11,8 @@ use super::{
     validate_target_url,
 };
 use crate::client::{base_http_client_builder, parse_ca_pem_bundle};
-use crate::error::EgressError;
 use crate::logging::{EdgeAuditRecord, EdgeOperationLabel, EdgeRouteLabel, emit_audit_log};
-use crate::rate_limit::{RateLimitScheduler, ResponseRateHeaders};
+use crate::{error::EgressError, rate_limit::RateLimitScheduler, rate_limit::ResponseRateHeaders};
 
 pub(super) async fn run_redirect_chain(
     client: &EgressHttpClient,
@@ -35,11 +33,9 @@ pub(super) async fn run_redirect_chain(
     loop {
         let resp = send_single_hop(client, &manifest.id, &url, (&host, port), &hop).await?;
         let status = resp.status();
-        let retry_until = record_hop_rate_limit(manifest, req, rl, &resp);
+        let retry_after_at = record_hop_rate_limit(manifest, req, rl, &resp);
         if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(EgressError::RateLimited {
-                retry_after_at: retry_until,
-            });
+            return Err(EgressError::RateLimited { retry_after_at });
         }
         if !redirect::is_redirect_status(status) {
             return Ok((resp, host, hops));
@@ -87,13 +83,17 @@ fn advance_redirect(
     }
     let next_url = redirect::resolve_redirect_url(cur.0, reply.0.headers())?;
     let (host, port) = validate_target_url(&next_url, manifest, cfg_host, client.pinned_gitea())?;
-    let next = redirect::HostPort { host: &host, port };
-    redirect::apply_redirect_hop(cur.1, next, reply.0.status(), hop);
+    redirect::apply_redirect_hop(
+        cur.1,
+        redirect::HostPort { host: &host, port },
+        reply.0.status(),
+        hop,
+    );
     Ok((next_url, host, port))
 }
 
 fn record_hop_rate_limit(
-    manifest: &IntegrationProviderManifest,
+    m: &IntegrationProviderManifest,
     req: &EgressRequest,
     rl: &RateLimitScheduler,
     resp: &Response,
@@ -101,10 +101,10 @@ fn record_hop_rate_limit(
     let meta = ResponseRateHeaders {
         status: resp.status().as_u16(),
         headers: resp.headers(),
-        reset_header_hint: manifest.rate_limit_hints.reset_header.as_deref(),
+        reset_header_hint: m.rate_limit_hints.reset_header.as_deref(),
     };
     rl.record_response_headers(
-        &manifest.id,
+        &m.id,
         req.scope_key.as_deref(),
         &meta,
         OffsetDateTime::now_utc(),
@@ -170,21 +170,19 @@ pub(super) fn check_attachment_status(
 pub(super) fn emit_egress_ok(
     op: EdgeOperationLabel,
     pid: &str,
-    status: u16,
-    started: Instant,
-    bytes: u64,
-    cid: &str,
+    outcome: (u16, u64),
+    timing: (Instant, &str),
 ) {
-    let reason = if status >= 400 {
+    let reason = if outcome.0 >= 400 {
         "upstream_error"
     } else {
         "ok"
     };
-    emit_egress_record(op, pid, (status, bytes, reason), (started, cid));
+    emit_egress_record(op, pid, (outcome.0, outcome.1, reason), timing);
 }
 
 pub(super) fn log_egress_err(
-    manifest: &IntegrationProviderManifest,
+    m: &IntegrationProviderManifest,
     cid: &str,
     started: Instant,
     err: &EgressError,
@@ -196,12 +194,8 @@ pub(super) fn log_egress_err(
         EgressError::Timeout => 504,
         _ => 502,
     };
-    emit_egress_record(
-        EdgeOperationLabel::OutboundHttp,
-        &manifest.id,
-        (st, 0, err.log_reason()),
-        (started, cid),
-    );
+    let rec = (st, 0, err.log_reason());
+    emit_egress_record(EdgeOperationLabel::OutboundHttp, &m.id, rec, (started, cid));
 }
 
 fn emit_egress_record(

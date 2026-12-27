@@ -7,7 +7,6 @@ mod handles;
 use std::fmt;
 
 use crate::auth::zeroize_bytes;
-
 pub use aead::{CredentialAad, EncryptedCredential, IntegrationKeyRing};
 pub use handles::{
     ConsumeHandleInput, ConsumedCredential, CredentialHandleStore, HANDLE_TTL_SECONDS,
@@ -21,16 +20,13 @@ pub struct SecretString {
 }
 
 impl SecretString {
-    /// Wrap a UTF-8 secret string in a zeroizing buffer.
     pub fn new(value: String) -> Self {
         Self {
             bytes: value.into_bytes(),
         }
     }
 
-    /// Borrow the underlying secret string strictly inside edge execution paths.
     pub fn expose(&self) -> &str {
-        // SAFETY: `SecretString` is only constructed from valid UTF-8 `String` values.
         std::str::from_utf8(&self.bytes).expect("SecretString always holds valid UTF-8")
     }
 }

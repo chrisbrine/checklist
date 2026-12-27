@@ -13,6 +13,7 @@ use crate::{credentials::SecretString, error::EdgeError, rate_limit::RateLimitSc
 
 const UA: &str = concat!("checklist-integration-edge/", env!("CARGO_PKG_VERSION"));
 const GH_ACCEPT: &str = "application/vnd.github+json";
+const SECRET_KEYS: [&str; 4] = ["pem", "secret", "client_secret", "webhook_secret"];
 
 pub type AppFlowFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -47,6 +48,25 @@ pub struct JsonAppFlowExchanger {
     default_host: String,
 }
 
+struct ZeroizingJson(serde_json::Value);
+impl Drop for ZeroizingJson {
+    fn drop(&mut self) {
+        scrub_json_secrets(&mut self.0);
+    }
+}
+
+fn scrub_json_secrets(val: &mut serde_json::Value) {
+    let Some(map) = val.as_object_mut() else {
+        return;
+    };
+    for key in SECRET_KEYS {
+        if let Some(serde_json::Value::String(s)) = map.get_mut(key) {
+            let mut raw = std::mem::take(s).into_bytes();
+            crate::auth::zeroize_bytes(&mut raw);
+        }
+    }
+}
+
 impl JsonAppFlowExchanger {
     pub fn new(url: impl Into<String>, kind: CredentialKind, host: impl Into<String>) -> Self {
         Self {
@@ -73,16 +93,17 @@ impl JsonAppFlowExchanger {
         }
         let parsed = serde_json::from_slice::<serde_json::Value>(&resp.body);
         crate::auth::zeroize_bytes(&mut resp.body);
-        let mut body =
-            parsed.map_err(|_| EdgeError::AppFlowFailed("invalid app-flow exchange payload"))?;
+        let mut body = ZeroizingJson(
+            parsed.map_err(|_| EdgeError::AppFlowFailed("invalid app-flow exchange payload"))?,
+        );
         let host = ctx.configured_host.unwrap_or(&self.default_host).to_owned();
-        let raw_url = json_str_any(&body, &["html_url", "install_url"]);
+        let raw_url = json_str_any(&body.0, &["html_url", "install_url"]);
         check_url(ctx.manifest, raw_url.as_deref(), Some(&host))?;
         let (secret, account_display, install_url) =
-            extract_fields(self.credential_kind, &mut body, raw_url)?;
+            extract_fields(self.credential_kind, &mut body.0, raw_url)?;
         check_url(ctx.manifest, install_url.as_deref(), Some(&host))?;
         Ok(AppFlowExchangeResult {
-            secret: SecretString::new(secret),
+            secret,
             credential_kind: self.credential_kind,
             host,
             account_display,
@@ -122,15 +143,24 @@ fn extract_fields(
     kind: CredentialKind,
     body: &mut serde_json::Value,
     raw_url: Option<String>,
-) -> Result<(String, Option<String>, Option<String>), EdgeError> {
-    if kind == CredentialKind::GithubAppInstallation
-        && let Some(c) = encode_app_conversion_payload(body)
-            .map_err(|_| EdgeError::AppFlowFailed("invalid GitHub App conversion payload"))?
-    {
-        return Ok((c.secret_json, c.account_display, c.install_url.or(raw_url)));
+) -> Result<(SecretString, Option<String>, Option<String>), EdgeError> {
+    if kind == CredentialKind::GithubAppInstallation {
+        let bad = || EdgeError::AppFlowFailed("invalid GitHub App conversion payload");
+        let conv = encode_app_conversion_payload(body)
+            .map_err(|_| bad())?
+            .ok_or_else(bad)?;
+        return Ok((
+            SecretString::new(conv.secret_json),
+            conv.account_display,
+            conv.install_url.or(raw_url),
+        ));
     }
     let s = take_json_secret(body).ok_or(EdgeError::AppFlowFailed("app-flow missing secret"))?;
-    Ok((s, json_str_any(body, &["slug", "name"]), raw_url))
+    Ok((
+        SecretString::new(s),
+        json_str_any(body, &["slug", "name"]),
+        raw_url,
+    ))
 }
 
 fn validate_app_flow_code(c: &str) -> Result<(), EdgeError> {

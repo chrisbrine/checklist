@@ -72,14 +72,22 @@ impl GitHubHttpClient {
                 status: None,
                 message: format!("failed to build GitHub HTTP client: {err}"),
             })?;
-        Ok(Self {
+        Ok(Self::with_client(config, client, manifest))
+    }
+
+    pub(crate) fn with_client(
+        config: GitHubClientConfig,
+        client: Client,
+        manifest: IntegrationProviderManifest,
+    ) -> Self {
+        Self {
             client,
             api_base_url: config.api_base_url.trim_end_matches('/').to_owned(),
             attachment_base_url: config
                 .attachment_base_url
                 .map(|url| url.trim_end_matches('/').to_owned()),
             manifest,
-        })
+        }
     }
 
     pub(crate) async fn send_api(

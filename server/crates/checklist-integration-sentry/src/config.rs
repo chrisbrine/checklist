@@ -35,13 +35,3 @@ impl Default for SentryConfig {
         }
     }
 }
-
-impl SentryConfig {
-    /// Construct production config optionally trusting an explicit public CA PEM bundle.
-    pub fn with_public_ca(public_ca_pem: Option<&[u8]>) -> Self {
-        Self {
-            public_ca_pem: public_ca_pem.map(<[u8]>::to_vec),
-            ..Self::default()
-        }
-    }
-}

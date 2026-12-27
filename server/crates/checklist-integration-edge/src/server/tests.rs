@@ -176,15 +176,17 @@ async fn spawn_app_flow_server(ca: &TestCa) -> (SocketAddr, Arc<AtomicUsize>) {
             post(
                 |Path(code): Path<String>, headers: axum::http::HeaderMap| async move {
                     if code == "bad-install-code" {
-                        r#"{"pem":"secret-pem-bad","slug":"bot","html_url":"https://evil.example.net/install"}"#
+                        r#"{"id":1,"pem":"secret-pem-bad","client_secret":"cs_bad","webhook_secret":"wh_bad","slug":"bot","html_url":"https://evil.example.net/install"}"#
+                    } else if code == "missing-id-code" {
+                        r#"{"pem":"raw-pem-no-id","slug":"bot","html_url":"https://github.com/apps/bot"}"#
                     } else if code == "gh-app-code" {
                         let ok = headers.contains_key(axum::http::header::USER_AGENT)
                             && headers.contains_key(axum::http::header::ACCEPT)
                             && headers.contains_key("x-github-api-version");
                         assert!(ok, "GitHub app-flow request must send required headers");
-                        r#"{"id":98765,"slug":"checklist-bot","name":"Checklist","pem":"-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----","html_url":"https://github.com/apps/checklist-bot"}"#
+                        r#"{"id":98765,"slug":"checklist-bot","name":"Checklist","pem":"-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----","client_secret":"cs_123","webhook_secret":"wh_456","html_url":"https://github.com/apps/checklist-bot"}"#
                     } else {
-                        r#"{"pem":"secret-pem-ok","slug":"checklist-bot","html_url":"https://api.github.com/apps/checklist/install"}"#
+                        r#"{"secret":"secret-tok-ok","slug":"checklist-bot","html_url":"https://api.github.com/apps/checklist/install"}"#
                     }
                 },
             ),
@@ -254,19 +256,15 @@ async fn json_app_flow_exchanger_blocks_code_traversal_and_unallowlisted_install
     let bad_url = run_app_flow(&exchanger, &manifest, &egress, &rl, "bad-install-code").await;
     assert!(matches!(bad_url, Err(EdgeError::AppFlowFailed(_))));
 
-    let ok = run_app_flow(&exchanger, &manifest, &egress, &rl, "valid_code-123.abc")
-        .await
-        .expect("valid app flow");
-    assert_eq!(ok.secret.expose(), "secret-pem-ok");
-    assert_eq!(
-        ok.install_url.as_deref(),
-        Some("https://api.github.com/apps/checklist/install")
-    );
-
     let real_gh = checklist_integration_github::github_manifest();
+    let missing_id = run_app_flow(&exchanger, &real_gh, &egress, &rl, "missing-id-code").await;
+    assert!(matches!(missing_id, Err(EdgeError::AppFlowFailed(_))));
+
     let app = run_app_flow(&exchanger, &real_gh, &egress, &rl, "gh-app-code")
         .await
         .expect("real GitHub App manifest conversion succeeds");
+    assert!(!app.secret.expose().contains("cs_123"));
+    assert!(!app.secret.expose().contains("wh_456"));
     let cred: checklist_integration_github::GitHubAppCredential =
         serde_json::from_str(app.secret.expose()).expect("valid GitHubAppCredential JSON");
     assert_eq!(cred.app_id, 98765);
@@ -276,6 +274,19 @@ async fn json_app_flow_exchanger_blocks_code_traversal_and_unallowlisted_install
         app.install_url.as_deref(),
         Some("https://github.com/apps/checklist-bot/installations/new")
     );
+
+    let generic = JsonAppFlowExchanger::new(
+        format!(
+            "https://api.github.com:{}/app-manifests/{{code}}/conversions",
+            addr.port()
+        ),
+        CredentialKind::FineGrainedPat,
+        "api.github.com",
+    );
+    let ok = run_app_flow(&generic, &manifest, &egress, &rl, "valid_code-123.abc")
+        .await
+        .expect("generic token app flow");
+    assert_eq!(ok.secret.expose(), "secret-tok-ok");
 }
 
 #[tokio::test]

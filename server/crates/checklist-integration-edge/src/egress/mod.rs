@@ -7,16 +7,15 @@ mod streaming;
 mod transport;
 
 #[cfg(test)]
+mod adapter_isolation_tests;
+#[cfg(test)]
 pub(crate) mod test_fixtures;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-use std::collections::HashMap;
-#[cfg(test)]
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{collections::HashMap, net::SocketAddr};
+use std::{sync::Arc, time::Duration, time::Instant};
 
 use checklist_integration_core::{
     AttachmentSink, DEFAULT_MAX_RESPONSE_BYTES, DownloadedAttachment, IntegrationProviderManifest,
@@ -24,10 +23,10 @@ use checklist_integration_core::{
 };
 use reqwest::{Client, Method, Url, header::HeaderMap};
 
-use crate::config::PinnedGiteaTarget;
-use crate::error::EgressError;
-use crate::logging::EdgeOperationLabel;
-use crate::rate_limit::RateLimitScheduler;
+use crate::{
+    config::PinnedGiteaTarget, error::EgressError, logging::EdgeOperationLabel,
+    rate_limit::RateLimitScheduler,
+};
 
 pub use ip_guard::{is_disallowed_ip, validate_resolved_ip, validate_target_url};
 pub use redirect::MAX_REDIRECT_HOPS;
@@ -132,6 +131,20 @@ impl EgressHttpClient {
         })
     }
 
+    /// Return a hardened, post-DNS SSRF-guarded `reqwest::Client` trusting ONLY `public_ca_pem`.
+    pub fn public_adapter_client(&self) -> Client {
+        self.public_client.clone()
+    }
+
+    /// Build a hardened `reqwest::Client` exclusively pinned to `pinned` (refusing all other hosts)
+    /// and trusting ONLY `ca_pem` when provided (§8.2).
+    pub fn build_pinned_gitea_client(
+        pinned: &PinnedGiteaTarget,
+        ca_pem: Option<&[u8]>,
+    ) -> Result<Client, EgressError> {
+        transport::build_client(resolver::StaticPinnedGiteaResolver(pinned.clone()), ca_pem)
+    }
+
     pub async fn execute(
         &self,
         manifest: &IntegrationProviderManifest,
@@ -155,10 +168,8 @@ impl EgressHttpClient {
         transport::emit_egress_ok(
             EdgeOperationLabel::OutboundHttp,
             &manifest.id,
-            status,
-            started,
-            body.len() as u64,
-            cid,
+            (status, body.len() as u64),
+            (started, cid),
         );
         Ok(EgressResponse {
             status,
@@ -204,10 +215,8 @@ impl EgressHttpClient {
         transport::emit_egress_ok(
             EdgeOperationLabel::DownloadAttachment,
             &manifest.id,
-            status.as_u16(),
-            started,
-            dl.bytes_written,
-            &req.correlation_id,
+            (status.as_u16(), dl.bytes_written),
+            (started, &req.correlation_id),
         );
         Ok(dl)
     }
@@ -217,9 +226,9 @@ impl EgressHttpClient {
     }
 
     pub(super) fn select_client(&self, provider_id: &str, host: &str, port: u16) -> &Client {
-        if ip_guard::is_pinned_gitea_target(provider_id, host, port, self.pinned_gitea.as_ref())
-            && let Some(fleet) = &self.fleet_gitea_client
-        {
+        let pinned =
+            ip_guard::is_pinned_gitea_target(provider_id, host, port, self.pinned_gitea.as_ref());
+        if pinned && let Some(fleet) = &self.fleet_gitea_client {
             return fleet;
         }
         &self.public_client

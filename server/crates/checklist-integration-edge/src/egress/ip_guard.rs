@@ -69,33 +69,28 @@ fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
 
 /// True only when calling `gitea` targeting the exact operator-pinned Fleet Gitea host and port.
 pub(super) fn is_pinned_gitea_target(
-    provider_id: &str,
+    pid: &str,
     host: &str,
     port: u16,
-    pinned_gitea: Option<&PinnedGiteaTarget>,
+    pinned: Option<&PinnedGiteaTarget>,
 ) -> bool {
-    provider_id == "gitea"
-        && pinned_gitea
-            .is_some_and(|pinned| host.eq_ignore_ascii_case(&pinned.host) && port == pinned.port)
+    pid == "gitea" && pinned.is_some_and(|p| host.eq_ignore_ascii_case(&p.host) && port == p.port)
 }
 
 /// Validate a resolved IP address against the SSRF policy and optional pinned Fleet Gitea exception.
 pub fn validate_resolved_ip(
-    provider_id: &str,
+    pid: &str,
     host: &str,
     port: u16,
     ip: IpAddr,
-    pinned_gitea: Option<&PinnedGiteaTarget>,
+    pinned: Option<&PinnedGiteaTarget>,
 ) -> Result<(), EgressError> {
-    if is_pinned_gitea_target(provider_id, host, port, pinned_gitea)
-        && pinned_gitea.is_some_and(|pinned| ip == pinned.ip)
-    {
+    if is_pinned_gitea_target(pid, host, port, pinned) && pinned.is_some_and(|p| ip == p.ip) {
         return Ok(());
     }
-    if is_disallowed_ip(ip) {
-        return Err(EgressError::SsrfBlocked);
-    }
-    Ok(())
+    (!is_disallowed_ip(ip))
+        .then_some(())
+        .ok_or(EgressError::SsrfBlocked)
 }
 
 /// Validate an outbound HTTPS URL against scheme rules, IP-literal SSRF checks and the active
@@ -117,51 +112,51 @@ fn validate_url_syntax(url: &Url) -> Result<(&str, u16), EgressError> {
     if url.scheme() != "https" {
         return Err(EgressError::NonHttpsScheme);
     }
-    let bad = url
-        .as_str()
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace());
-    if !url.username().is_empty() || url.password().is_some() || bad {
+    let bad = !url.username().is_empty()
+        || url.password().is_some()
+        || url
+            .as_str()
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace());
+    if bad {
         return Err(EgressError::InvalidUrl);
     }
     let raw_host = url.host_str().ok_or(EgressError::InvalidUrl)?;
     let port = url.port_or_known_default().unwrap_or(443);
-    if port == 0 {
-        return Err(EgressError::InvalidUrl);
-    }
-    Ok((raw_host, port))
+    (port != 0)
+        .then_some((raw_host, port))
+        .ok_or(EgressError::InvalidUrl)
 }
 
 fn reject_ip_literal(raw_host: &str) -> Result<(), EgressError> {
-    if let Ok(ip) = raw_host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        return Err(if is_disallowed_ip(ip) {
-            EgressError::SsrfBlocked
-        } else {
-            EgressError::HostDisallowed
-        });
-    }
-    Ok(())
+    let Ok(ip) = raw_host.trim_matches(['[', ']']).parse::<IpAddr>() else {
+        return Ok(());
+    };
+    Err(if is_disallowed_ip(ip) {
+        EgressError::SsrfBlocked
+    } else {
+        EgressError::HostDisallowed
+    })
 }
 
 fn validate_provider_host(
     host: &str,
     port: u16,
-    manifest: &IntegrationProviderManifest,
-    configured_host: Option<&str>,
+    m: &IntegrationProviderManifest,
+    cfg_host: Option<&str>,
     pinned: Option<&PinnedGiteaTarget>,
 ) -> Result<(), EgressError> {
-    let eff = configured_host.or_else(|| {
-        (manifest.id == "gitea")
+    let eff = cfg_host.or_else(|| {
+        (m.id == "gitea")
             .then(|| pinned.map(|p| p.host.as_str()))
             .flatten()
     });
-    if !manifest.host_allowed(host, eff) {
+    if !m.host_allowed(host, eff) {
         return Err(EgressError::HostDisallowed);
     }
-    if manifest.id == "gitea"
-        && pinned.is_some_and(|p| host.eq_ignore_ascii_case(&p.host) && port != p.port)
-    {
-        return Err(EgressError::HostDisallowed);
-    }
-    Ok(())
+    let wrong_port = m.id == "gitea"
+        && pinned.is_some_and(|p| host.eq_ignore_ascii_case(&p.host) && port != p.port);
+    (!wrong_port)
+        .then_some(())
+        .ok_or(EgressError::HostDisallowed)
 }
