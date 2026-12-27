@@ -14,18 +14,11 @@ extension StripContents {
     var decisionRow: some View {
         let layout = horizontalActions
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 8))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 4 : 6))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: compactExpanded ? 2 : (compact ? 4 : 6)))
         return layout {
             note
-            if horizontalActions { inlineChoices } else { choices }
+            choices.fixedSize(horizontal: horizontalActions, vertical: horizontalActions)
         }
-    }
-
-    private var inlineChoices: some View {
-        HStack(spacing: 6) {
-            if let keep = card.keep { decision("keep", review.keepLabel(keep), keep) }
-            ForEach(availableVerbs, id: \.self) { verb in decision(verb, StripText.verb(verb), card.own(verb)) }
-        }.fixedSize()
     }
 
     var waitingCopy: String {

@@ -61,11 +61,12 @@ struct StripContents: View {
     var ready: Bool { inspected && eligible }
     private var needsPlay: Bool { (!loop || reduced) && pictures.contains { TakeKind(name: $0.name) == .movie } }
     var compact: Bool { shortWindow && noteWidth < 660 }
+    var compactExpanded: Bool { compact && fullNote }
     var inlineAdvice: Bool { displayed.advice.map { !$0.isFlag && card.advice.count == 1 && noteWidth >= 520 } ?? false }
     var horizontalActions: Bool {
         !fullNote && !showExclude && review.state != "draft" && noteWidth >= 560 && review.candidates.count <= 1
     }
-    private var noteLines: Int { fullNote ? (compact ? 3 : 9) : (compact ? 2 : (horizontalActions ? 2 : 4)) }
+    private var noteLines: Int { fullNote ? (compact ? 2 : 9) : (compact ? 2 : (horizontalActions ? 2 : 4)) }
     private var noteFieldWidth: CGFloat { fieldWidth > 0 ? fieldWidth : (horizontalActions ? max(120, noteWidth - 410) : noteWidth) }
     private var overflow: Bool { StripText.overflow(card.note, width: noteFieldWidth, lines: noteLines) }
     private var showNoteOverflow: Bool { !card.state.decision.isUnknown && !review.recorded && overflow }
@@ -98,7 +99,7 @@ extension StripContents {
     private var stripRows: some View {
         VStack(alignment: .leading, spacing: 0) {
             Divider()
-            VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+            VStack(alignment: .leading, spacing: compactExpanded ? 2 : (compact ? 4 : 6)) {
                 previousReceipt
                 HStack(spacing: compact ? 10 : 12) { previews; heading; more }
                 if card.verifying { verification }
@@ -107,7 +108,9 @@ extension StripContents {
                 }
                 stripBody
             }
-            .padding(.horizontal, compact ? 12 : 16).padding(.top, compact ? 4 : 8).padding(.bottom, compact ? 6 : 10)
+            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.top, compactExpanded ? 2 : (compact ? 4 : 8))
+            .padding(.bottom, compactExpanded ? 3 : (compact ? 6 : 10))
         }
     }
 
@@ -150,30 +153,35 @@ extension StripContents {
 
     /// The room for the status stays, so that nothing moves when the take is ready.
     private var heading: some View {
-        VStack(alignment: .leading, spacing: compact ? 1 : 2) {
+        VStack(alignment: .leading, spacing: compactExpanded ? 0 : (compact ? 1 : 2)) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 HostButton(gate: card.gate, key: "title", title: title, help: displayed.identity)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(height: compactExpanded ? 18 : nil)
                 if inlineAdvice, let shown = displayed.advice {
                     adviceLabel(shown).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 8) {
-                if let status {
-                    Text(status).foregroundStyle(Color(nsColor: card.failed ? ink.warning : ink.detail)).font(.callout)
-                }
-                if card.failed {
-                    Button("Retry", action: retryPreview)
-                        .buttonStyle(.link)
-                        .foregroundStyle(Color(nsColor: ink.link))
-                        .font(.callout.weight(.medium))
-                        .accessibilityHint("Retry loading the verified preview.")
-                }
-                if inlineMoreNote { moreNoteButton }
-                if inlineBack { backButton }
-            }.frame(minHeight: 18, alignment: .leading)
-        }.frame(minHeight: compact ? 38 : 42)
+            statusRow
+        }.frame(minHeight: compactExpanded ? 33 : (compact ? 38 : 42))
+    }
+
+    private var statusRow: some View {
+        HStack(spacing: 8) {
+            if let status {
+                Text(status).foregroundStyle(Color(nsColor: card.failed ? ink.warning : ink.detail)).font(.callout)
+            }
+            if card.failed {
+                Button("Retry", action: retryPreview)
+                    .buttonStyle(.link)
+                    .foregroundStyle(Color(nsColor: ink.link))
+                    .font(.callout.weight(.medium))
+                    .accessibilityHint("Retry loading the verified preview.")
+            }
+            if inlineMoreNote { moreNoteButton }
+            if inlineBack { backButton }
+        }.frame(minHeight: compactExpanded ? 15 : 18, alignment: .leading)
     }
 
     private func retryPreview() {
@@ -260,17 +268,25 @@ extension StripContents {
     }
 
     private var moreNoteButton: some View {
-        Button("More note text") { fullNote.toggle(); writing = true }
+        Button("More note text") { fullNote = true; writing = true }
             .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
             .font(.callout.weight(.medium))
-            .accessibilityHint("Expand and scroll through the entire decision note.")
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityHint(fullNote
+                ? "Scroll in the note field to read the rest of the decision note."
+                : "Expand and scroll through the entire decision note.")
     }
 
     private var backButton: some View {
-        Button("Back to \(StripText.verb(card.waiting))") { writing = false; card.focusWaitingChoice() }
+        Button("Back to \(StripText.verb(card.waiting))") {
+            writing = false
+            fullNote = false
+            DispatchQueue.main.async { card.focusWaitingChoice() }
+        }
             .keyboardShortcut(.return, modifiers: .command)
             .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
             .font(.callout.weight(.medium))
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     var note: some View {

@@ -93,7 +93,17 @@ import XCTest
     }
 
     func testWrappedSuggestionAtSmallWindowShowsMoreNoteTextAndAdoptsUnchanged() async throws {
-        let wrapped = "Keep the pause before the leap. The landing reads clearly."
+        let cases: [(String, Bool)] = [
+            ("Keep the pause before the leap. The landing reads clearly.", false),
+            ("Keep the pause\nbefore the leap. The landing reads clearly.", false),
+            ("Keep the pause\nbefore the leap.\nThe landing reads clearly.", true),
+        ]
+        for (wrapped, stillOverflows) in cases {
+            try await assertSmallWindowNote(wrapped, stillOverflows: stillOverflows)
+        }
+    }
+
+    private func assertSmallWindowNote(_ wrapped: String, stillOverflows: Bool) async throws {
         let take = MediaPageNetwork.Take(suggestion: ("accepted", wrapped))
         let network = try await MediaPageNetwork([take], sheet: (64, 64))
         try await network.open(windows: 0) { _, fixture in
@@ -110,17 +120,30 @@ import XCTest
                     (card.gate.surface?.bounds.height ?? 999) <= 106
             }
             let surface = try XCTUnwrap(card.gate.surface)
-            XCTAssertLessThanOrEqual(surface.bounds.height, 106, "Compact strip with More note text must leave >= 293 pt for the card")
+            XCTAssertLessThanOrEqual(surface.bounds.height, 106, "Compact strip must leave >= 293 pt for the card")
             let editor = try await read(.more, view, card)
             XCTAssertEqual(editor.string, wrapped)
             let back = "Back to \(StripText.verb(card.waiting))"
             try await view.wait("compact expanded strip with Back") {
-                view.isEnabled(back) && surface.bounds.height <= 112
+                view.isEnabled(back) && surface.bounds.height <= 112 && view.isEnabled("More note text") == stillOverflows
             }
-            XCTAssertLessThanOrEqual(surface.bounds.height, 112, "Expanded compact strip must leave >= 287 pt so caption and Pause stay visible")
+            XCTAssertLessThanOrEqual(surface.bounds.height, 112, "Expanded compact strip must stay <= 112 pt")
+            if stillOverflows {
+                editor.scrollRangeToVisible(NSRange(location: editor.string.utf16.count, length: 0))
+                let container = try XCTUnwrap(editor.textContainer)
+                editor.layoutManager?.ensureLayout(for: container)
+                let used = try XCTUnwrap(editor.layoutManager).usedRect(for: container)
+                XCTAssertGreaterThan(used.height, editor.visibleRect.height, "3-line note scrolls inside the bounded 2-line editor")
+                XCTAssertLessThanOrEqual(surface.bounds.height, 112, "Scrolling must not grow the compact strip")
+            }
+            let window = try XCTUnwrap(surface.window)
             try await view.press(back)
-            try await view.wait("returning from note editor") { !card.editing && surface.bounds.height <= 112 }
-            XCTAssertLessThanOrEqual(surface.bounds.height, 112)
+            try await view.wait("returning from note editor") {
+                !card.editing && surface.bounds.height <= 106 &&
+                    self.button(card.waiting, view).map { window.firstResponder === $0 } == true
+            }
+            XCTAssertLessThanOrEqual(surface.bounds.height, 106)
+            XCTAssertTrue(window.firstResponder === button(card.waiting, view))
             try await verifyChoice("keep", view, card, fixture)
         }
     }
