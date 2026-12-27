@@ -16,13 +16,17 @@ struct IntegrationsSettingsTab: View {
         self.refreshID = refreshID
         self.namespace = namespace
         let initial = Self.mapProjects(projects)
-        _store = State(initialValue: IntegrationsStore(
+        let created = IntegrationsStore(
             client: IntegrationsClientAdapter.makeClient(client: client, namespace: namespace),
             projects: initial,
             loadProjectEpics: { projectID in
                 await IntegrationsProjectEpicLoader.loadEpics(client: client, projectID: projectID, namespace: namespace)
             }
-        ))
+        )
+        created.loadProjectGitRemotes = { projectID in
+            await IntegrationsWorkspaceRemotesLoader.loadRemotes(client: client, projectID: projectID, namespace: namespace)
+        }
+        _store = State(initialValue: created)
     }
 
     var body: some View {
@@ -38,10 +42,7 @@ struct IntegrationsSettingsTab: View {
         preservingEpics existing: [String: [IntegrationEpicSummary]] = [:]
     ) -> [IntegrationProjectSummary] {
         projects.map {
-            IntegrationProjectSummary(
-                id: $0.id, name: $0.name, archived: $0.archived,
-                epics: existing[$0.id] ?? [], workspacePath: $0.workspacePath
-            )
+            IntegrationProjectSummary(id: $0.id, name: $0.name, archived: $0.archived, epics: existing[$0.id] ?? [])
         }
     }
 }

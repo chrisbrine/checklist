@@ -118,7 +118,8 @@ public extension IntegrationsStore {
             providers: providers, connections: activeConnections, projects: projects.filter { !$0.archived },
             preselectedProjectID: preselectedProjectID, preselectedConnectionID: preselectedConnectionID
         )
-        config.existingLinks = links; config.loadProjectEpics = loadProjectEpics; config.announce = announce
+        config.existingLinks = links; config.loadProjectEpics = loadProjectEpics
+        config.loadProjectGitRemotes = loadProjectGitRemotes; config.announce = announce
         return LinkProjectViewModel(client: client, config: config, editing: link)
     }
 

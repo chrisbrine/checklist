@@ -3,20 +3,15 @@ import ChecklistStyle
 import SwiftUI
 
 struct AccountRowCallbacks {
-    let onAdd: () -> Void
-    let onEdit: (IntegrationConnection, SetupMethodKind?) -> Void
-    let onDetails: (IntegrationConnection) -> Void
-    let onDisconnect: (IntegrationConnection) -> Void
+    let onAdd: () -> Void; let onEdit: (IntegrationConnection, SetupMethodKind?) -> Void
+    let onDetails: (IntegrationConnection) -> Void; let onDisconnect: (IntegrationConnection) -> Void
     let onLinkProject: (IntegrationConnection) -> Void
 }
 
 /// Accounts section of Settings → Integrations (§2.2, §B #10, §C #14-#15, §D #22).
 struct IntegrationsAccountsSection: View {
-    let store: IntegrationsStore
-    let actions: AccountRowCallbacks
-
+    let store: IntegrationsStore; let actions: AccountRowCallbacks
     var body: some View { Section { sectionContent } header: { sectionHeader } }
-
     @ViewBuilder private var sectionContent: some View {
         if let err = store.sectionErrors[.providers] { OwnerIssueBanner(err) { Task { await store.refresh() } } }
         if let err = store.sectionErrors[.overview] { OwnerIssueBanner(err) { Task { await store.refresh() } } }
@@ -26,12 +21,10 @@ struct IntegrationsAccountsSection: View {
             ForEach(store.visibleConnections) { AccountRowView(account: $0, store: store, actions: actions) }
         }
     }
-
     private var sectionHeader: some View {
         HStack {
             Text("Accounts"); Spacer()
-            Button("Add account…", action: actions.onAdd)
-                .disabled(store.enabledProviders.isEmpty || store.isStale)
+            Button("Add account…", action: actions.onAdd).disabled(store.enabledProviders.isEmpty || store.isStale)
                 .accessibilityIdentifier("integrations.accounts.add")
         }
     }
@@ -39,15 +32,12 @@ struct IntegrationsAccountsSection: View {
 
 private struct AccountRowView: View {
     let account: IntegrationConnection, store: IntegrationsStore, actions: AccountRowCallbacks
-
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: Spacing.control) { accountInfo; Spacer(minLength: Spacing.small); trailingControls }
             VStack(alignment: .leading, spacing: Spacing.small) { accountInfo; trailingControls }
-        }
-        .padding(.vertical, Spacing.tight).help(tooltipText).accessibilityIdentifier("integrations.account.\(account.id)")
+        }.padding(.vertical, Spacing.tight).help(tooltipText).accessibilityIdentifier("integrations.account.\(account.id)")
     }
-
     private var accountInfo: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             titleRow
@@ -55,7 +45,6 @@ private struct AccountRowView: View {
             if account.state == .active, linkCount == 0 { noLinksRow }
         }
     }
-
     private var titleRow: some View {
         HStack(spacing: Spacing.compact) {
             Image(systemName: (provider?.category ?? .other).symbolName).checklistFont(.body).foregroundStyle(Color.checklistSecondaryText).accessibilityHidden(true)
@@ -64,14 +53,12 @@ private struct AccountRowView: View {
             else if account.state == .revoked { StatusPill(name: "Disconnected", category: "draft") }
         }
     }
-
     private var noLinksRow: some View {
         HStack(spacing: Spacing.small) {
             Text("No projects linked yet.").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
             Button("Link a project…") { actions.onLinkProject(account) }.buttonStyle(.link).disabled(store.isStale)
         }
     }
-
     private var trailingControls: some View {
         HStack(spacing: Spacing.small) {
             if isValidating { ProgressView().controlSize(.small) }
@@ -79,7 +66,6 @@ private struct AccountRowView: View {
             overflowMenu
         }
     }
-
     private var overflowMenu: some View {
         Menu { menuItems } label: { Image(systemName: "ellipsis.circle") }
             .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("More actions for \(providerName), \(account.accountDisplay)")

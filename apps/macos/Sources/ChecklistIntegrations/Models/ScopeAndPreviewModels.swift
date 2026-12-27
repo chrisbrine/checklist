@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 public struct IntegrationScopeEntry: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -138,9 +140,54 @@ public enum IntegrationGitConfig {
         let noUser = raw.split(separator: "@", maxSplits: 1).last.map(String.init) ?? raw
         guard let colon = noUser.firstIndex(of: ":") else { return nil }
         let host = String(noUser[..<colon])
-        let path = String(noUser[noUser.index(after: colon)...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !host.isEmpty, !path.isEmpty, !host.contains("/"), !path.contains("@") else { return nil }
+        let rawPath = String(noUser[noUser.index(after: colon)...])
+        let trimmedPath = rawPath.split(whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? ""
+        let path = trimmedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !host.isEmpty, !path.isEmpty, !host.contains("/"), !host.contains("?"), !host.contains("#"),
+              !path.contains("@"), !path.contains(where: \.isWhitespace) else { return nil }
         return "https://\(host)/\(path)"
+    }
+
+    public static func workspaceFingerprint(rootRef: String, device: UInt64, inode: UInt64) -> String {
+        let jcs = "[\"checklist-cli-workspace-v1\",\"\(rootRef)\",\"\(device)\",\"\(inode)\"]"
+        return SHA256.hash(data: Data(jcs.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    public static func defaultWorkspaceSearchRoots() -> [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return ["Developer", "Projects", "Code", "src", "Work", "Documents"].map { home.appendingPathComponent($0) } + [home, URL(fileURLWithPath: "/workspaces")]
+    }
+    /// Locates the local directory whose `(st_dev, st_ino)` matches `rootFingerprint` and returns its sanitized `.git/config` remotes.
+    public static func readVerifiedWorkspaceRemotes(rootRef: String, rootFingerprint: String, searchRoots: [URL]? = nil) -> [String] {
+        guard isValidRootRef(rootRef), isValidFingerprint(rootFingerprint) else { return [] }
+        var visited: Set<DirectoryIdentity> = []; var budget = 512
+        for root in (searchRoots ?? defaultWorkspaceSearchRoots()) where budget > 0 {
+            if let hit = matchDirectory(root, rootRef: rootRef, target: rootFingerprint, visited: &visited, budget: &budget) { return readRemotes(workspacePath: hit.path) }
+            for child in immediateDirectories(of: root) where budget > 0 {
+                if let hit = matchDirectory(child, rootRef: rootRef, target: rootFingerprint, visited: &visited, budget: &budget) { return readRemotes(workspacePath: hit.path) }
+            }
+        }
+        return []
+    }
+    private struct DirectoryIdentity: Hashable { let device: UInt64, inode: UInt64 }
+    private static func matchDirectory(_ url: URL, rootRef: String, target: String, visited: inout Set<DirectoryIdentity>, budget: inout Int) -> URL? {
+        budget -= 1
+        guard let id = directoryIdentity(path: url.path), visited.insert(id).inserted else { return nil }
+        return workspaceFingerprint(rootRef: rootRef, device: id.device, inode: id.inode) == target ? url : nil
+    }
+    private static func directoryIdentity(path: String) -> DirectoryIdentity? {
+        let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }; defer { Darwin.close(fd) }
+        var st = stat(); guard fstat(fd, &st) == 0 else { return nil }
+        return DirectoryIdentity(device: UInt64(bitPattern: Int64(st.st_dev)), inode: UInt64(st.st_ino))
+    }
+    private static func immediateDirectories(of root: URL) -> [URL] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        return entries.filter { let v = try? $0.resourceValues(forKeys: Set(keys)); return v?.isDirectory == true && v?.isSymbolicLink != true }
+    }
+    private static func isValidRootRef(_ value: String) -> Bool { value.utf8.count == 36 && UUID(uuidString: value)?.uuidString.lowercased() == value }
+    private static func isValidFingerprint(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
     }
 
     private static func remoteHeaderName(_ line: String) -> String? {
@@ -163,10 +210,9 @@ public enum IntegrationGitConfig {
 
 public struct IntegrationProjectSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String, name: String, archived = false, epics: [IntegrationEpicSummary] = []
-    public var workspacePath: String?, gitRemotes: [String] = []
-    public var resolvedGitRemotes: [String] { gitRemotes.isEmpty ? IntegrationGitConfig.readRemotes(workspacePath: workspacePath) : gitRemotes }
-    public init(id: String, name: String, archived: Bool = false, epics: [IntegrationEpicSummary] = [], workspacePath: String? = nil) {
-        self.id = id; self.name = name; self.archived = archived; self.epics = epics; self.workspacePath = workspacePath
+    public var gitRemotes: [String] = []
+    public init(id: String, name: String, archived: Bool = false, epics: [IntegrationEpicSummary] = []) {
+        self.id = id; self.name = name; self.archived = archived; self.epics = epics
     }
 }
 

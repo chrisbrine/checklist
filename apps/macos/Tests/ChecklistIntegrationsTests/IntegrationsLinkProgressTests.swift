@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import ChecklistIntegrations
@@ -80,8 +81,9 @@ final class IntegrationsLinkProgressTests: XCTestCase {
 
         let vm = makeGitHubLinkVM(
             client: client,
-            projects: [.init(id: "p-a", name: "Project A"), .init(id: "p-b", name: "Project B", workspacePath: tmp.path)],
-            projectID: "p-a"
+            projects: [.init(id: "p-a", name: "Project A"), .init(id: "p-b", name: "Project B")],
+            projectID: "p-a",
+            loadRemotes: { pid in pid == "p-b" ? IntegrationGitConfig.readRemotes(workspacePath: tmp.path) : [] }
         )
         let loadA = Task { await vm.loadScopes() }
         try await Task.sleep(for: .milliseconds(25))
@@ -152,77 +154,68 @@ final class IntegrationsLinkProgressTests: XCTestCase {
         XCTAssertEqual(onlyNewExact, "Creates no tickets now. 10 open issues are left out.")
     }
 
-    func testGitConfigSanitizesCredentialedRemotes() {
+    func testGitConfigSanitizesCredentialedAndSCPSuffixRemotes() {
         let config = """
         [remote "origin"]
-            url = https://alice:s3cr3t_pat_token@github.com/acme/checklist.git?access_token=abc
+            url = https://alice:s3cr3t_pat_token@github.com/acme/checklist.git?access_token=abc#readme
         [remote "upstream"]
             url = ssh://git:pw@git.example.com:22/org/checklist.git
         [remote "scp"]
-            url = git@github.com:acme/scp-repo.git
+            url = git@github.com:acme/scp-repo.git?x=1#section
+        [remote "scp_frag"]
+            url = user:pw@git.example.com:team/frag-repo.git#main
         """
         let remotes = IntegrationGitConfig.parseRemotes(from: config)
         XCTAssertEqual(remotes, [
             "origin=https://github.com/acme/checklist.git",
             "upstream=ssh://git.example.com:22/org/checklist.git",
             "scp=https://github.com/acme/scp-repo.git",
+            "scp_frag=https://git.example.com/team/frag-repo.git",
         ])
-        XCTAssertFalse(remotes.joined().contains("s3cr3t"))
-        XCTAssertFalse(remotes.joined().contains("alice"))
-        XCTAssertFalse(remotes.joined().contains("access_token"))
-        XCTAssertFalse(remotes.joined().contains("@"))
+        let joined = remotes.joined()
+        XCTAssertFalse(joined.contains("s3cr3t") || joined.contains("alice") || joined.contains("access_token"))
+        XCTAssertFalse(joined.contains("?") || joined.contains("#") || joined.contains("@"))
     }
 
-    func testSettingsProjectMappingCarriesSanitizedGitRemotesOnInitAndRefresh() async throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cl756-settings-map-\(UUID().uuidString)")
-        let gitDir = tmp.appendingPathComponent(".git")
-        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        try "[remote \"origin\"]\n\turl = https://alice:top_secret_pw@github.com/acme/mapped-app.git?token=leak\n".write(
-            to: gitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8
+    func testVerifiedWorkspaceFingerprintMatchesExactInodeAndIgnoresDecoyLabelDir() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cl756-fp-\(UUID().uuidString)")
+        let decoyDir = root.appendingPathComponent("decoy-label")
+        let realDir = root.appendingPathComponent("checkout-xyz")
+        try FileManager.default.createDirectory(at: decoyDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: realDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try "[remote \"origin\"]\n\turl = https://github.com/decoy/wrong-repo.git\n".write(
+            to: decoyDir.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8
+        )
+        try "[remote \"origin\"]\n\turl = git@github.com:real-org/real-repo.git?x=1#section\n".write(
+            to: realDir.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8
         )
 
-        let storageProjects = [StorageProject(id: "p-map", name: "Mapped App", workspacePath: tmp.path)]
-        // 1) Initial Settings mapping
-        let initial = IntegrationsSettingsTab.mapProjects(storageProjects)
-        XCTAssertEqual(initial.first?.workspacePath, tmp.path)
-        XCTAssertEqual(initial.first?.resolvedGitRemotes, ["origin=https://github.com/acme/mapped-app.git"])
-
-        // 2) Refresh mapping preserves loaded Epics AND keeps workspacePath / sanitized git_remotes
-        let refreshed = IntegrationsSettingsTab.mapProjects(
-            storageProjects,
-            preservingEpics: ["p-map": [IntegrationEpicSummary(id: "e-1", name: "Core")]]
+        var st = stat()
+        XCTAssertEqual(stat(realDir.path, &st), 0)
+        let rootRef = "11111111-2222-3333-4444-555555555555"
+        let fp = IntegrationGitConfig.workspaceFingerprint(
+            rootRef: rootRef, device: UInt64(bitPattern: Int64(st.st_dev)), inode: UInt64(st.st_ino)
         )
-        XCTAssertEqual(refreshed.first?.epics.map(\.name), ["Core"])
-        XCTAssertEqual(refreshed.first?.resolvedGitRemotes, ["origin=https://github.com/acme/mapped-app.git"])
-        XCTAssertFalse((refreshed.first?.resolvedGitRemotes.joined() ?? "").contains("top_secret_pw"))
-        XCTAssertFalse((refreshed.first?.resolvedGitRemotes.joined() ?? "").contains("alice"))
+        let matched = IntegrationGitConfig.readVerifiedWorkspaceRemotes(rootRef: rootRef, rootFingerprint: fp, searchRoots: [root])
+        XCTAssertEqual(matched, ["origin=https://github.com/real-org/real-repo.git"])
 
-        // 3) Origin-only suggestions work end-to-end through LinkProjectViewModel using the mapped projects
-        let client = FakeIntegrationsClient()
-        client.scopesHandler = { req in
-            let hit = req.gitRemotes == ["origin=https://github.com/acme/mapped-app.git"]
-            return IntegrationScopesPage(
-                scopes: [.init(canonicalID: "acme/mapped-app", displayName: "acme/mapped-app")],
-                suggestions: hit ? [.init(scope: "acme/mapped-app", reason: "git_remote_exact")] : []
-            )
-        }
-        let vm = makeGitHubLinkVM(client: client, projects: refreshed, projectID: "p-map")
-        await vm.loadScopes()
-        XCTAssertEqual(vm.suggestions.map(\.scopeCanonicalID), ["acme/mapped-app"])
+        let wrongFP = String(repeating: "0", count: 64)
+        XCTAssertTrue(IntegrationGitConfig.readVerifiedWorkspaceRemotes(rootRef: rootRef, rootFingerprint: wrongFP, searchRoots: [root]).isEmpty)
     }
 
     private func makeGitHubLinkVM(
-        client: FakeIntegrationsClient, projects: [IntegrationProjectSummary], projectID: String
+        client: FakeIntegrationsClient, projects: [IntegrationProjectSummary], projectID: String,
+        loadRemotes: (@Sendable (String) async -> [String])? = nil
     ) -> LinkProjectViewModel {
-        LinkProjectViewModel(
-            client: client,
-            config: LinkProjectConfig(
-                providers: [IntegrationTestFixtures.githubManifest()],
-                connections: [IntegrationConnection(id: "c-1", providerID: "github", accountDisplay: "bot", state: .active)],
-                projects: projects, preselectedProjectID: projectID, preselectedConnectionID: "c-1"
-            )
+        var config = LinkProjectConfig(
+            providers: [IntegrationTestFixtures.githubManifest()],
+            connections: [IntegrationConnection(id: "c-1", providerID: "github", accountDisplay: "bot", state: .active)],
+            projects: projects, preselectedProjectID: projectID, preselectedConnectionID: "c-1"
         )
+        config.loadProjectGitRemotes = loadRemotes
+        return LinkProjectViewModel(client: client, config: config)
     }
 }
 

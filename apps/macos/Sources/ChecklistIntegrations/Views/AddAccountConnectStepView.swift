@@ -24,42 +24,28 @@ struct AddAccountConnectStepView: View {
     @ViewBuilder private func methodBody(_ method: SetupMethodSpec) -> some View {
         Text(method.attribution).checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
         ScrollView { methodScrollContent(method) }.frame(maxHeight: 380)
-        AddAccountOutcomeBanner(model: model, providerName: provider.displayName)
-        footer(method)
+        AddAccountOutcomeBanner(model: model, providerName: provider.displayName); footer(method)
     }
-
     private func methodScrollContent(_ method: SetupMethodSpec) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.control) {
-            inputsSection(method); stepsAndPermissionsSection(method); credentialSection(method)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: Spacing.control) { inputsSection(method); stepsAndPermissionsSection(method); credentialSection(method) }
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
-
     private var header: some View {
         HStack {
-            if model.editingConnection == nil && model.providers.count > 1 {
-                Button("Back") { model.goBackToProviders() }.disabled(model.inputsDisabled)
-            }
-            Text(model.sheetTitle).checklistFont(.title).accessibilityAddTraits(.isHeader)
-            Spacer()
+            if model.editingConnection == nil && model.providers.count > 1 { Button("Back") { model.goBackToProviders() }.disabled(model.inputsDisabled) }
+            Text(model.sheetTitle).checklistFont(.title).accessibilityAddTraits(.isHeader); Spacer()
         }
     }
-
     private var methodPicker: some View {
         Picker("Setup method", selection: Binding(get: { model.selectedMethodIndex }, set: { model.selectMethod(index: $0) })) {
             ForEach(Array(provider.setupMethods.enumerated()), id: \.offset) { idx, method in Text(method.label).tag(idx) }
         }
-        .pickerStyle(.segmented).labelsHidden().disabled(model.inputsDisabled)
-        .accessibilityIdentifier("integrations.addAccount.methodPicker")
+        .pickerStyle(.segmented).labelsHidden().disabled(model.inputsDisabled).accessibilityIdentifier("integrations.addAccount.methodPicker")
     }
-
     @ViewBuilder private func inputsSection(_ method: SetupMethodSpec) -> some View {
         let preInputs = method.inputs.filter { $0.id != "vault_secret_name" }
-        if !preInputs.isEmpty {
-            VStack(alignment: .leading, spacing: Spacing.small) { ForEach(preInputs) { inputRow($0) } }
-        }
+        if !preInputs.isEmpty { VStack(alignment: .leading, spacing: Spacing.small) { ForEach(preInputs) { inputRow($0) } } }
     }
-
     private func inputRow(_ field: SetupInputField) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             LabeledContent(field.label) {
@@ -69,7 +55,6 @@ struct AddAccountConnectStepView: View {
             if !field.help.isEmpty { Text(field.help).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText) }
         }
     }
-
     @ViewBuilder private func stepsAndPermissionsSection(_ method: SetupMethodSpec) -> some View {
         if !method.steps.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.compact) {
@@ -79,7 +64,6 @@ struct AddAccountConnectStepView: View {
         if !method.permissions.isEmpty { permissionsCard(method.permissions) }
         if let expiry = method.expiryNote, !expiry.isEmpty { Text(expiry).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText) }
     }
-
     private func stepRow(index: Int, sentence: String, method: SetupMethodSpec) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             Text("\(index + 1). \(sentence)").checklistFont(.callout).fixedSize(horizontal: false, vertical: true)
@@ -89,27 +73,22 @@ struct AddAccountConnectStepView: View {
             }
         }
     }
-
     private func permissionsCard(_ permissions: [ProviderPermission]) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             Text("Required permissions").checklistFont(.captionStrong)
             ViewThatFits(in: .horizontal) { permissionsGrid(permissions); permissionsStacked(permissions) }
-        }
-        .checklistCard(padding: Spacing.control)
+        }.checklistCard(padding: Spacing.control)
     }
-
     private func permissionsGrid(_ permissions: [ProviderPermission]) -> some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Spacing.control, verticalSpacing: Spacing.tight) {
             ForEach(permissions) { perm in
                 GridRow {
-                    Text(perm.name).checklistFont(.captionEmphasis)
-                    Text(perm.level).checklistFont(.caption)
+                    Text(perm.name).checklistFont(.captionEmphasis); Text(perm.level).checklistFont(.caption)
                     Text(perm.reason).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
-
     private func permissionsStacked(_ permissions: [ProviderPermission]) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(permissions) { perm in
@@ -120,7 +99,6 @@ struct AddAccountConnectStepView: View {
             }
         }
     }
-
     @ViewBuilder private func credentialSection(_ method: SetupMethodSpec) -> some View {
         switch method.kind {
         case .token: tokenFieldSection
@@ -129,19 +107,16 @@ struct AddAccountConnectStepView: View {
         case .unknown: Text("This setup method is not supported in this version.").checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
         }
     }
-
     private var tokenFieldSection: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             LabeledContent(model.tokenMethodLabel) {
                 SecureField("Paste \(model.tokenMethodLabel.lowercased())", text: $model.ephemeralToken)
                     .textFieldStyle(.roundedBorder).disabled(model.inputsDisabled).focused($focusedField, equals: "token")
-                    .accessibilityLabel("\(provider.displayName) token, secure field")
-                    .accessibilityIdentifier("integrations.addAccount.tokenField")
+                    .accessibilityLabel("\(provider.displayName) token, secure field").accessibilityIdentifier("integrations.addAccount.tokenField")
             }
             Text("Sent once and stored encrypted. Checklist never shows it again.").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
         }
     }
-
     private var vaultFieldSection: some View {
         let spec = model.vaultFieldSpec
         let label = spec?.label.isEmpty == false ? spec!.label : "Secret name"
@@ -157,24 +132,19 @@ struct AddAccountConnectStepView: View {
             if let warning = model.vaultWarning { Text(warning).checklistFont(.caption).foregroundStyle(StatusPillColors.foreground(category: "blocked")) }
         }
     }
-
     private func footer(_ method: SetupMethodSpec) -> some View {
         let showsPrimary = showsPrimaryAction(method)
         return VStack(alignment: .trailing, spacing: Spacing.small) {
             if showsPrimary { OwnerStepHint(text: model.connectBlockedReason) }
             HStack(spacing: Spacing.small) {
-                Spacer()
-                Button(model.isAppCreatedWaitingInstall ? "Finish later" : "Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+                Spacer(); Button(model.isAppCreatedWaitingInstall ? "Finish later" : "Cancel", action: onCancel).keyboardShortcut(.cancelAction)
                 if showsPrimary { primaryFooterButton(method) }
             }
         }
     }
-
     private func showsPrimaryAction(_ method: SetupMethodSpec) -> Bool {
         guard method.kind == .appFlow else { return true }
-        if case .ready = model.appFlowPhase { return true }
-        if case .failed = model.appFlowPhase { return true }
-        return false
+        if case .ready = model.appFlowPhase { return true }; if case .failed = model.appFlowPhase { return true }; return false
     }
 
     private func primaryFooterButton(_ method: SetupMethodSpec) -> some View {

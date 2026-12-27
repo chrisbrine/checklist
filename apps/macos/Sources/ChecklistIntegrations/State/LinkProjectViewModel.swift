@@ -10,6 +10,7 @@ public struct LinkProjectConfig: Sendable {
     public var projects: [IntegrationProjectSummary], existingLinks: [IntegrationLink] = []
     public var preselectedProjectID: String?, preselectedConnectionID: String?
     public var loadProjectEpics: (@Sendable (String) async -> [IntegrationEpicSummary])?
+    public var loadProjectGitRemotes: (@Sendable (String) async -> [String])?
     public var announce: @MainActor (String) -> Void = { IntegrationVoiceOver.announce($0) }
 
     public init(
@@ -41,9 +42,11 @@ public final class LinkProjectViewModel {
     public private(set) var saveError: String?; public private(set) var uncertainSaveCommandID: String?
     public internal(set) var startedCheckRun: (projectID: String, runID: String)?
     private var loadedEpicsByProject: [String: [IntegrationEpicSummary]] = [:]
+    private var loadedRemotesByProject: [String: [String]] = [:]
 
     @ObservationIgnored let client: any IntegrationsClientProtocol; @ObservationIgnored private let announce: @MainActor (String) -> Void
     @ObservationIgnored private let loadProjectEpics: (@Sendable (String) async -> [IntegrationEpicSummary])?
+    @ObservationIgnored private let loadProjectGitRemotes: (@Sendable (String) async -> [String])?
     @ObservationIgnored private var previewTask: Task<Void, Never>?; @ObservationIgnored private var previewToken: UInt64 = 0
     @ObservationIgnored private var scopesTask: Task<Void, Never>?; @ObservationIgnored private var scopesToken: UInt64 = 0
     @ObservationIgnored private var epicLoadTask: Task<Void, Never>?
@@ -51,7 +54,8 @@ public final class LinkProjectViewModel {
     public init(client: any IntegrationsClientProtocol, config: LinkProjectConfig, editing: IntegrationLink? = nil) {
         self.client = client; self.providers = config.providers; self.connections = config.connections
         self.projects = config.projects; self.existingLinks = config.existingLinks
-        self.editingLink = editing; self.loadProjectEpics = config.loadProjectEpics; self.announce = config.announce
+        self.editingLink = editing; self.loadProjectEpics = config.loadProjectEpics
+        self.loadProjectGitRemotes = config.loadProjectGitRemotes; self.announce = config.announce
         if let editing { configureEditing(editing) } else {
             selectedConnectionID = config.preselectedConnectionID ?? config.connections.first?.id
             selectedProjectID = config.preselectedProjectID
@@ -85,16 +89,20 @@ public final class LinkProjectViewModel {
     }
 
     public func loadScopes(append: Bool = false) async {
-        guard !isEditing, let connectionID = selectedConnectionID else { return }
+        if let task = beginLoadScopes(append: append) { await task.value }
+    }
+
+    private func beginLoadScopes(append: Bool) -> Task<Void, Never>? {
+        guard !isEditing, let connectionID = selectedConnectionID else { return nil }
         scopesTask?.cancel(); scopesToken &+= 1; let token = scopesToken
         var req = ScopesListRequest(
             connectionID: connectionID, projectID: selectedProjectID,
             query: scopeSearchQuery.isEmpty ? nil : scopeSearchQuery, cursor: append ? nextScopeCursor : nil, limit: 25
         )
-        req.gitRemotes = selectedProject?.resolvedGitRemotes ?? []
+        req.gitRemotes = selectedProject?.gitRemotes ?? []
         loadingScopes = true; scopesError = nil
         let task = Task<Void, Never> { [weak self] in await self?.runLoadScopes(req, append: append, token: token) }
-        scopesTask = task; await task.value
+        scopesTask = task; return task
     }
 
     public func selectConnection(_ connectionID: String) {
@@ -110,7 +118,7 @@ public final class LinkProjectViewModel {
         selectedProjectID = projectID
         if epicMode == .existing, !availableEpics.contains(where: { $0.id == selectedEpicID }) { selectedEpicID = availableEpics.first?.id }
         loadEpicsForSelectedProject()
-        if selectedConnectionID != nil { Task { [weak self] in await self?.loadScopes() } }
+        if selectedConnectionID != nil { _ = beginLoadScopes(append: false) }
         if selectedScope != nil { requestPreview() }
     }
 
@@ -146,7 +154,7 @@ public final class LinkProjectViewModel {
         )
         entry.host = targetHost ?? ""; selectedScope = entry
         applyProviderActionDefaults()
-        if switched { scopes = []; suggestions = []; nextScopeCursor = nil; Task { [weak self] in await self?.loadScopes() } }
+        if switched { scopes = []; suggestions = []; nextScopeCursor = nil; _ = beginLoadScopes(append: false) }
         requestPreview()
     }
 
@@ -231,7 +239,8 @@ public final class LinkProjectViewModel {
     private func runLoadScopes(_ request: ScopesListRequest, append: Bool, token: UInt64) async {
         defer { if scopesToken == token { loadingScopes = false } }
         do {
-            let page = try await client.fetchScopes(request)
+            guard let resolved = await resolveRemotes(for: request, token: token) else { return }
+            let page = try await client.fetchScopes(resolved)
             guard !Task.isCancelled, scopesToken == token else { return }
             let providerID = page.providerID ?? selectedConnection?.providerID
             let annotated = annotateLinkedScopes(page.scopes, providerID: providerID)
@@ -241,6 +250,16 @@ public final class LinkProjectViewModel {
             }
             nextScopeCursor = page.nextCursor
         } catch { guard !Task.isCancelled, scopesToken == token else { return }; scopesError = IntegrationCopy.clientErrorMessage(error) }
+    }
+
+    private func resolveRemotes(for request: ScopesListRequest, token: UInt64) async -> ScopesListRequest? {
+        var resolved = request
+        guard resolved.gitRemotes.isEmpty, let pid = resolved.projectID, let loader = loadProjectGitRemotes else { return resolved }
+        if let cached = loadedRemotesByProject[pid] { resolved.gitRemotes = cached; return resolved }
+        let loaded = await loader(pid)
+        guard !Task.isCancelled, scopesToken == token else { return nil }
+        loadedRemotesByProject[pid] = loaded; resolved.gitRemotes = loaded
+        return resolved
     }
 
     private func runPreview(_ request: LinkPreviewRequest, token: UInt64) async {

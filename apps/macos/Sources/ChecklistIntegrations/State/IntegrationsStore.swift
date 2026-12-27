@@ -33,6 +33,7 @@ public final class IntegrationsStore {
 
     @ObservationIgnored let client: any IntegrationsClientProtocol; @ObservationIgnored let announce: @MainActor (String) -> Void
     @ObservationIgnored let loadProjectEpics: (@Sendable (String) async -> [IntegrationEpicSummary])?
+    @ObservationIgnored public var loadProjectGitRemotes: (@Sendable (String) async -> [String])?
     @ObservationIgnored var loadedEpicProjectIDs: Set<String> = []; @ObservationIgnored var trackedCheckProjectIDs: Set<String> = []
     @ObservationIgnored var wasCheckActive = false
 

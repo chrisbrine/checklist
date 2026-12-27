@@ -38,8 +38,7 @@ struct WorkspaceSettings: View {
     private func context(_ watcher: WatchModel) -> SettingsContext {
         let connection = runtime.connection
         let projects = (watcher.projects.value ?? []).map {
-            let path = $0.value["workspace_path"].string ?? $0.value["local_workspace_path"].string ?? $0.value["workspace_binding"]["local_path"].string
-            return StorageProject(id: $0.id.project, name: $0.title, archived: $0.value["archived"].bool == true, workspacePath: path)
+            StorageProject(id: $0.id.project, name: $0.title, archived: $0.value["archived"].bool == true)
         }
         return SettingsContext(connection: connection.settingsStatus, projects: projects,
                                alerts: runtime.alertPreferences, actions: .init(open: runtime.open,

@@ -150,43 +150,29 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
     private func waitForListenerPort(_ listener: NWListener) async throws -> UInt16 {
         try await withCheckedThrowingContinuation { cont in
             let flag = LockedFlag()
-            listener.stateUpdateHandler = { state in
-                Self.handleListenerState(state, listener: listener, flag: flag, continuation: cont)
-            }
+            listener.stateUpdateHandler = { state in Self.handleListenerState(state, listener: listener, flag: flag, continuation: cont) }
             listener.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
             listener.start(queue: queue)
         }
     }
-
-    private static func handleListenerState(
-        _ state: NWListener.State,
-        listener: NWListener,
-        flag: LockedFlag,
-        continuation: CheckedContinuation<UInt16, Error>
-    ) {
+    private static func handleListenerState(_ state: NWListener.State, listener: NWListener, flag: LockedFlag, continuation: CheckedContinuation<UInt16, Error>) {
         switch state {
-        case .ready:
-            if let port = listener.port?.rawValue, flag.claim() { continuation.resume(returning: port) }
-        case .failed:
-            if flag.claim() { continuation.resume(throwing: LoopbackOAuthError.listenerFailed) }
-        case .cancelled:
-            if flag.claim() { continuation.resume(throwing: LoopbackOAuthError.canceled) }
+        case .ready: if let port = listener.port?.rawValue, flag.claim() { continuation.resume(returning: port) }
+        case .failed: if flag.claim() { continuation.resume(throwing: LoopbackOAuthError.listenerFailed) }
+        case .cancelled: if flag.claim() { continuation.resume(throwing: LoopbackOAuthError.canceled) }
         default: break
         }
     }
-
     private func handle(_ connection: NWConnection) {
         connection.start(queue: queue)
         connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, _, _ in
             guard let self, let data, let text = String(data: data, encoding: .utf8),
                   let parsed = LoopbackOAuthValidator.parseRequestLine(text), parsed.method == "GET" else {
-                self?.sendHTTP(connection, status: "400 Bad Request", body: "Invalid request.")
-                return
+                self?.sendHTTP(connection, status: "400 Bad Request", body: "Invalid request."); return
             }
             self.route(parsed.target, on: connection)
         }
     }
-
     private func route(_ target: String, on connection: NWConnection) {
         if target == startPath, let html = lock.withLock({ manifestHTML }) {
             sendHTTP(connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: html); return
@@ -195,12 +181,9 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
             sendHTTP(connection, status: "404 Not Found", body: "Not found."); return
         }
         switch result {
-        case .success(let cb):
-            sendHTTP(connection, status: "200 OK", body: "Setup received. You can return to Checklist.")
-            finish(with: .success(cb))
+        case .success(let cb): sendHTTP(connection, status: "200 OK", body: "Setup received. You can return to Checklist."); finish(with: .success(cb))
         case .failure(let err):
-            let status = err == .stateMismatch ? "400 Bad Request" : "200 OK"
-            sendHTTP(connection, status: status, body: "You can close this window and return to Checklist.")
+            sendHTTP(connection, status: err == .stateMismatch ? "400 Bad Request" : "200 OK", body: "You can close this window and return to Checklist.")
             finish(with: .failure(err))
         }
     }

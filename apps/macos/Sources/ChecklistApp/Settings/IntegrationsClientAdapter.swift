@@ -184,3 +184,24 @@ enum IntegrationsProjectEpicLoader {
         }
     }
 }
+
+/// Resolves sanitized Git remotes only from a cryptographically verified local workspace binding.
+enum IntegrationsWorkspaceRemotesLoader {
+    static func loadRemotes(
+        client: ChecklistClient, projectID: String, namespace: UUID, searchRoots: [URL]? = nil
+    ) async -> [String] {
+        let query = ProjectionQuery(
+            ["v1", "projects", projectID, "settings"],
+            projectID: projectID, scopeGeneration: namespace.uuidString, reusable: false
+        )
+        guard let value = try? await client.read(query).decode(WatchValue.self) else { return [] }
+        let binding = value["workspace_binding"]
+        guard let rootRef = binding["root_ref"].string,
+              let rootFingerprint = binding["root_fingerprint"].string else { return [] }
+        return await Task.detached(priority: .utility) {
+            IntegrationGitConfig.readVerifiedWorkspaceRemotes(
+                rootRef: rootRef, rootFingerprint: rootFingerprint, searchRoots: searchRoots
+            )
+        }.value
+    }
+}

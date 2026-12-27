@@ -2,6 +2,7 @@
 @testable import ChecklistPreferences
 @testable import ChecklistTestFixtures
 @testable import ChecklistTransport
+import Darwin
 import Foundation
 import XCTest
 
@@ -88,6 +89,80 @@ final class IntegrationsClientAdapterTests: XCTestCase {
 
             let retry = try await api.connect(ConnectAccountRequest(providerID: "github", setupMethod: .token, credentialHandle: "h-retry"))
             XCTAssertEqual(retry.connection.id, "conn-ok")
+        }
+    }
+
+    func testRealProjectsRowResolvesVerifiedBindingRemotesOverLoopbackHTTPS() async throws {
+        let searchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cl756-e2e-\(UUID().uuidString)")
+        let decoyDir = searchRoot.appendingPathComponent("decoy-label"), realDir = searchRoot.appendingPathComponent("checkout-xyz")
+        try FileManager.default.createDirectory(at: decoyDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: realDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: searchRoot) }
+        try "[remote \"origin\"]\n\turl = https://github.com/decoy/decoy-label.git\n".write(to: decoyDir.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8)
+        try "[remote \"origin\"]\n\turl = git@github.com:unrelated-org/completely-different-repo.git?x=1#section\n".write(to: realDir.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8)
+        var st = stat(); XCTAssertEqual(stat(realDir.path, &st), 0)
+        let rootRef = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        let rootFingerprint = IntegrationGitConfig.workspaceFingerprint(rootRef: rootRef, device: UInt64(bitPattern: Int64(st.st_dev)), inode: UInt64(st.st_ino))
+        let capturedQuery = Record<String>()
+        let fixture = try makeVerifiedBindingFixture(rootRef: rootRef, rootFingerprint: rootFingerprint, capturedQuery: capturedQuery)
+        try await fixture.withSession { _ in
+            let namespace = UUID()
+            let row: [String: Any] = ["id": "p-alpha", "name": "Moonlight", "key_prefix": "ML", "workspace_label": "decoy-label", "archived": false]
+            let mapped = IntegrationsSettingsTab.mapProjects([StorageProject(id: row["id"] as! String, name: row["name"] as! String, archived: row["archived"] as! Bool)])
+            let api = IntegrationsClientAdapter.makeClient(client: fixture.client, namespace: namespace)
+            var config = LinkProjectConfig(
+                providers: [IntegrationTestFixtures.githubManifest()],
+                connections: [IntegrationConnection(id: "c-1", providerID: "github", accountDisplay: "bot", state: .active)],
+                projects: mapped, preselectedProjectID: "p-alpha", preselectedConnectionID: "c-1"
+            )
+            config.loadProjectGitRemotes = { pid in
+                await IntegrationsWorkspaceRemotesLoader.loadRemotes(client: fixture.client, projectID: pid, namespace: namespace, searchRoots: [searchRoot])
+            }
+            let vm = LinkProjectViewModel(client: api, config: config)
+            await vm.loadScopes()
+            let decoded = try XCTUnwrap(capturedQuery.values.first).removingPercentEncoding ?? ""
+            XCTAssertTrue(decoded.contains("project_id=p-alpha"))
+            XCTAssertTrue(decoded.contains("git_remotes=origin=https://github.com/unrelated-org/completely-different-repo.git"))
+            XCTAssertFalse(decoded.contains("?x=1") || decoded.contains("#section") || decoded.contains("decoy"))
+            XCTAssertEqual(vm.visibleSuggestions.map(\.scopeCanonicalID), ["unrelated-org/completely-different-repo"])
+        }
+    }
+
+    private func makeVerifiedBindingFixture(
+        rootRef: String, rootFingerprint: String, capturedQuery: Record<String>
+    ) throws -> OwnerFixture {
+        try OwnerFixture { request, reply, _ in
+            if request.path == "/v1/projects/p-alpha/settings" {
+                reply.json(200, [
+                    "data": [
+                        "id": "p-alpha",
+                        "workspace_binding": [
+                            "revision": 2, "label": "decoy-label", "machine_id": "m-1",
+                            "root_ref": rootRef, "root_fingerprint": rootFingerprint,
+                            "machine_generation": 1, "machine_grant_generation": 1,
+                        ],
+                    ],
+                ])
+                return true
+            }
+            if request.path == "/v1/queries/integration_scopes_list" {
+                let rawQuery = request.query ?? ""
+                capturedQuery.add(rawQuery)
+                let decodedQuery = rawQuery.removingPercentEncoding ?? rawQuery
+                let hasExpectedRemote = decodedQuery.contains("git_remotes=origin=https://github.com/unrelated-org/completely-different-repo.git")
+                let sugs: [[String: Any]] = hasExpectedRemote
+                    ? [["canonical_id": "unrelated-org/completely-different-repo", "display_name": "unrelated-org/completely-different-repo", "visibility": "private", "reason": "git_remote_exact", "remote_name": "origin"]]
+                    : []
+                reply.json(200, [
+                    "data": [
+                        "connection_id": "c-1", "provider_id": "github",
+                        "scopes": [["canonical_id": "unrelated-org/completely-different-repo", "display_name": "unrelated-org/completely-different-repo", "visibility": "private", "host": "github.com"]],
+                        "suggestions": sugs, "has_more": false,
+                    ],
+                ])
+                return true
+            }
+            return false
         }
     }
 
