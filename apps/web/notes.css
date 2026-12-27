@@ -1,1 +1,106 @@
-/* CL-864 T4 shell: shared notes, delivery receipts and files panel styles. */
+/* CL-864 T4: shared notes, delivery receipts, and files panel styles.
+ * Uses only design tokens from tokens.css. Keeps >= 4.5:1 contrast in light and dark modes
+ * and zero horizontal overflow at 320 px width, 180% text scale and 200% zoom. */
+
+.detail-notes-panel, .detail-files-panel { container: notes / inline-size; min-width: 0; }
+
+.notes-filter-bar, .files-toolbar, .notes-desktop-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s3);
+}
+.notes-filter-btn {
+  min-height: var(--hit); padding: var(--s1) var(--s4);
+  border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: var(--sheet); color: var(--ink-2); font-size: .8667rem; font-weight: 520;
+}
+.notes-filter-btn[aria-pressed="true"] {
+  --ink-3: var(--ink-2);
+  border-color: var(--accent); background: var(--accent-soft); color: var(--ink);
+}
+
+.notes-list, .files-list, .earlier-files-list, .delivery-list {
+  display: grid; gap: var(--s3); min-width: 0;
+}
+
+.note-card, .event-card, .file-card, .earlier-file-row {
+  padding: var(--s3) var(--s4); min-width: 0;
+  border: 1px solid var(--line); border-radius: var(--r-sheet); background: var(--sheet);
+}
+.event-card { background: var(--bench); }
+
+.note-card-head, .event-card-head, .file-card-head, .delivery-row-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3);
+}
+.note-author, .file-name, .delivery-recipient { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.note-meta-word { font-weight: 520; }
+.note-provenance {
+  margin: var(--s2) 0 0; padding: var(--s1) var(--s3);
+  border-left: 2px solid var(--edge); background: var(--well); color: var(--ink-2);
+}
+.note-action-req { margin: var(--s2) 0 0; color: var(--ink-2); font-weight: 520; }
+.note-body { margin-top: var(--s2); color: var(--ink); overflow-wrap: anywhere; }
+.note-body p { margin: var(--s2) 0 0; }
+.note-body p:first-child { margin-top: 0; }
+
+.note-delivery-btn {
+  min-height: var(--hit); padding: 0 var(--s2); border: 1px solid transparent;
+  border-radius: var(--r-control); background: transparent; font-weight: 540;
+}
+.note-delivery-btn:hover { background: var(--well); border-color: var(--line); }
+
+.note-delivery-panel {
+  margin-top: var(--s3); padding: var(--s3);
+  border: 1px solid var(--line); border-radius: var(--r-control); background: var(--bench);
+}
+.delivery-row { padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+.delivery-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.delivery-timing { margin: var(--s1) 0 0; }
+.delivery-steps { margin-top: var(--s2); padding-left: var(--s4); list-style: disc; }
+.delivery-step { margin: var(--s1) 0; }
+.delivery-controls { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s2); }
+
+.note-related { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s2); }
+.note-related-list { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.note-files { display: grid; gap: var(--s1); margin-top: var(--s2); }
+.note-file-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+
+.note-revisions-list { display: grid; gap: var(--s2); margin-top: var(--s2); }
+.note-revision-item {
+  padding: var(--s2) var(--s3); border-left: 2px solid var(--stale);
+  background: var(--bench); border-radius: 0 var(--r-control) var(--r-control) 0;
+}
+.note-revision-head { display: flex; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s1); }
+.note-revision-kind { font-weight: 600; color: var(--ink-2); }
+
+.note-card-actions, .file-row-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-top: var(--s2);
+}
+.files-tool-btn, .files-action-btn, .notes-strip-trigger {
+  min-height: var(--hit); padding: var(--s1) var(--s3);
+  border: 1px solid var(--line); border-radius: var(--r-control);
+  background: var(--sheet); color: var(--ink); font-size: .8667rem;
+}
+.files-tool-btn.primary {
+  border-color: var(--accent); background: var(--accent); color: var(--on-ink); font-weight: 560;
+}
+.files-tool-btn:hover, .files-action-btn:hover, .notes-strip-trigger:hover { background: var(--well); }
+.files-tool-btn.primary:hover { filter: brightness(1.06); background: var(--accent); }
+
+.file-desc, .event-summary { margin: var(--s2) 0 0; overflow-wrap: anywhere; }
+.file-issue {
+  margin: var(--s2) 0 0; padding: var(--s2) var(--s3);
+  border: 1px solid var(--line); border-radius: var(--r-control);
+  background: var(--well); color: var(--ink-2);
+}
+.notes-browser-hint { margin: var(--s2) 0 0; color: var(--ink-2); }
+
+@container notes (max-width: 24rem) {
+  .note-card, .event-card, .file-card, .earlier-file-row { padding: var(--s3); }
+  .files-toolbar, .note-card-actions, .file-row-actions { gap: var(--s2); }
+}
+
+@media (forced-colors: active) {
+  .note-card, .event-card, .file-card, .earlier-file-row, .note-delivery-panel, .notes-filter-btn {
+    border: 1px solid CanvasText;
+  }
+  .notes-filter-btn[aria-pressed="true"] { background: Highlight; color: HighlightText; }
+}

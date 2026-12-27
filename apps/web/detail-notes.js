@@ -1,2 +1,203 @@
-/* CL-864 T4 shell: Notes detail panel (Notes, Events, All) and browser plain note form. */
-export const detailNotesModule = {ticket: "T4", ready: false};
+/* CL-864 T4: Notes detail panel (Notes, Events, All views; browser plain note only; desktop strip handoff).
+ * Registers with `detailSegments` for Ticket and Triage Notes tabs. Covers Rows 92, 94, 95, 96, 106. */
+import {detailSegments} from "./detail-segments.js";
+import {button, el, note} from "./dom.js";
+import {renderNoteCard} from "./note-card.js";
+import {formatStamp, loadNoteDeliveries, plainText} from "./note-delivery.js";
+import {ticketReads} from "./ticket-routes.js";
+
+export const notesFilterModes = Object.freeze([
+  Object.freeze({id: "notes", label: "Notes", kind: "message"}),
+  Object.freeze({id: "events", label: "Events", kind: "event"}),
+  Object.freeze({id: "all", label: "All", kind: null}),
+]);
+
+/** Filter history rows according to the active Notes / Events / All mode. */
+export function filterHistoryRows(rows, mode = "all") {
+  const list = Array.isArray(rows) ? rows : [];
+  if (mode === "notes") return list.filter(row => row.kind === "message");
+  if (mode === "events") return list.filter(row => row.kind !== "message");
+  return list;
+}
+
+/** Build the `/v1/projects/{p}/history` path for a ticket or Triage with optional `kind=event|message`. */
+export function historyRouteFor({project, parentId, parentKind = "ticket", mode = "all", cursor = null, limit = null}) {
+  const kind = mode === "notes" ? "message" : mode === "events" ? "event" : null;
+  const scope = parentKind === "triage" ? {triageId: parentId, kind, limit} : {taskId: parentId, kind, limit};
+  return ticketReads.history(project, scope, cursor);
+}
+
+/** Per-view state for the Notes panel: active filter, loaded full notes, delivery receipts and disclosures. */
+export class NotesPanelState {
+  mode = "all";
+  details = new Map();
+  detailLoading = new Set();
+  deliveries = new Map();
+  deliveryOpen = new Set();
+  revisionsOpen = new Set();
+
+  reset() {
+    this.details.clear();
+    this.detailLoading.clear();
+    this.deliveries.clear();
+    this.deliveryOpen.clear();
+    this.revisionsOpen.clear();
+  }
+
+  setMode(mode) {
+    if (!notesFilterModes.some(item => item.id === mode)) return false;
+    this.mode = mode;
+    return true;
+  }
+
+  /** Fetch one full `NoteDetail` without ETag validators (`no-store`). */
+  async loadNoteDetail({reader, project, messageId, signal}) {
+    if (this.detailLoading.has(messageId)) return this.details.get(messageId) ?? null;
+    this.detailLoading.add(messageId);
+    try {
+      const reply = await reader.json(ticketReads.note(project, messageId), "decodeNoteDetail",
+        {project_id: project, parent_id: messageId}, signal);
+      const item = reply?.data?.item ?? reply?.item ?? null;
+      if (item) this.details.set(messageId, item);
+      return item;
+    } finally {
+      this.detailLoading.delete(messageId);
+    }
+  }
+
+  /** Fetch one page of `NoteDeliveries` without ETag validators (`no-store`). */
+  async loadDeliveries({reader, project, messageId, more = false, signal}) {
+    const prev = this.deliveries.get(messageId) ?? {rows: [], next: null, status: "idle", error: null};
+    this.deliveries.set(messageId, {...prev, status: "loading", error: null});
+    try {
+      const data = await loadNoteDeliveries({reader, project, messageId, cursor: more ? prev.next : null, signal});
+      const rows = more ? [...prev.rows, ...(data.rows ?? [])] : (data.rows ?? []);
+      const state = {rows, next: data.has_more ? data.next_cursor : null, status: "ready", error: null};
+      this.deliveries.set(messageId, state);
+      return state;
+    } catch (error) {
+      const state = {...prev, status: "error", error: error?.message ?? "Could not load delivery receipts."};
+      this.deliveries.set(messageId, state);
+      return state;
+    }
+  }
+}
+
+function eventLabel(raw) {
+  return plainText(raw || "event").replace(/_/g, " ").replace(/^\w/, ch => ch.toUpperCase());
+}
+
+/** Render one non-note history event row with zero raw IDs or hashes. */
+export function renderEventCard(row) {
+  const stamp = formatStamp(row.occurred_at);
+  return el("li", {className: "event-card", data: {key: `event:${row.id}`}},
+    el("div", {className: "event-card-head"},
+      el("span", {className: "event-kind small", text: eventLabel(row.event)}),
+      row.actor ? el("span", {className: "micro quiet", text: plainText(row.actor)}) : null,
+      stamp ? el("time", {className: "micro quiet", text: stamp, attrs: {datetime: row.occurred_at ?? ""}}) : null),
+    row.text_preview ? el("p", {className: "event-summary small", text: plainText(row.text_preview)}) : null);
+}
+
+function modeSwitcher(activeMode, rows, onMode) {
+  const noteCount = rows.filter(r => r.kind === "message").length;
+  const eventCount = rows.filter(r => r.kind !== "message").length;
+  const counts = {notes: noteCount, events: eventCount, all: rows.length};
+  return el("div", {className: "notes-filter-bar", attrs: {role: "group", "aria-label": "History filter"}},
+    ...notesFilterModes.map(item => button(
+      rows.length ? `${item.label} ${counts[item.id]}` : item.label,
+      () => onMode?.(item.id),
+      {
+        className: "notes-filter-btn",
+        attrs: {"aria-pressed": activeMode === item.id ? "true" : "false"},
+        data: {key: `notes-mode:${item.id}`},
+      },
+    )));
+}
+
+function composerBlock(ctx) {
+  const parentKind = ctx.parentKind ?? "ticket";
+  if (ctx.archived) return note("This project is archived. Notes are read-only.", "small quiet");
+  if (ctx.host?.available) {
+    if (!ctx.host.can("note")) return null;
+    const payload = parentKind === "triage"
+      ? {project_id: ctx.projectId, triage_id: ctx.parentId}
+      : {project_id: ctx.projectId, task_id: ctx.parentId};
+    return el("div", {className: "notes-desktop-bar"},
+      button("Write note in strip", () => void ctx.host.ask("note", payload).catch(() => {}),
+        {className: "notes-strip-trigger", data: {key: "notes:focus-strip"}}));
+  }
+  if (parentKind === "triage") {
+    return note("Notes on a Triage are written in the Checklist desktop app.", "small quiet notes-browser-hint");
+  }
+  return ctx.composer ? ctx.composer() : null;
+}
+
+function emptyMessage(mode, loading) {
+  if (loading) return "Loading history…";
+  if (mode === "notes") return "No notes yet.";
+  if (mode === "events") return "No events recorded.";
+  return "No history recorded.";
+}
+
+function noteCardContext(row, ctx, panelState) {
+  const id = row.id;
+  return {
+    host: ctx.host,
+    detail: panelState?.details.get(id) ?? ctx.noteDetails?.get?.(id) ?? null,
+    detailLoading: panelState?.detailLoading.has(id) ?? false,
+    deliveryOpen: panelState?.deliveryOpen.has(id) ?? false,
+    deliveryState: panelState?.deliveries.get(id) ?? null,
+    revisionsOpen: panelState?.revisionsOpen.has(id) ?? false,
+    fileHandles: ctx.fileHandles ?? null,
+    onLoadDetail: ctx.onLoadNoteDetail,
+    onToggleDelivery: ctx.onToggleDelivery,
+    onMoreDeliveries: ctx.onMoreDeliveries,
+    onRefreshDeliveries: ctx.onRefreshDeliveries,
+    onToggleRevisions: ctx.onToggleRevisions,
+    onOpenTicket: ctx.onOpenTicket,
+    onHandOut: ctx.onHandOut,
+    onCorrect: messageId => ctx.onCorrectNote
+      ? ctx.onCorrectNote(messageId)
+      : void ctx.host?.ask("note_correct", {project_id: ctx.projectId, message_id: messageId}).catch(() => {}),
+    onCopySource: messageId => ctx.onCopyNoteSource
+      ? ctx.onCopyNoteSource(messageId)
+      : void ctx.host?.ask("copy_text", {project_id: ctx.projectId, message_id: messageId, part: "source"}).catch(() => {}),
+  };
+}
+
+function notesListNode({visible, mode, loading, ctx, panelState}) {
+  if (!visible.length) return note(emptyMessage(mode, loading), "hint");
+  const label = mode === "events" ? "Events" : "Notes and history";
+  const render = row => (row.kind === "message"
+    ? renderNoteCard(row, noteCardContext(row, ctx, panelState))
+    : renderEventCard(row));
+  return el("ul", {className: "notes-list", attrs: {"aria-label": label}}, ...visible.map(render));
+}
+
+function notesMoreButton(historyState, ctx) {
+  if (!historyState.next || !(ctx.onMoreHistory || ctx.onMore)) return null;
+  const load = () => (ctx.onMoreHistory ? ctx.onMoreHistory() : ctx.onMore("history"));
+  return button(historyState.status === "loading" ? "Loading…" : "Load more", load,
+    {className: "link", data: {key: "more:history"}, attrs: {disabled: historyState.status === "loading"}});
+}
+
+/** Render the shared Notes / Events / All panel for a Ticket or Triage detail. */
+export function renderNotesPanel(ctx = {}) {
+  const historyState = ctx.history ?? ctx.state?.get?.("history") ?? {rows: [], next: null, status: "ready", error: null};
+  const panelState = ctx.notesState ?? null;
+  const mode = ctx.notesMode ?? panelState?.mode ?? "all";
+  const allRows = historyState.rows ?? [];
+  const visible = filterHistoryRows(allRows, mode);
+  const loading = historyState.status === "loading" && !allRows.length;
+  return el("section", {className: "detail-section detail-notes-panel", attrs: {"aria-label": "Notes and history"}},
+    modeSwitcher(mode, allRows, ctx.onNotesMode),
+    composerBlock(ctx),
+    historyState.error ? note(plainText(historyState.error), "warning small") : null,
+    notesListNode({visible, mode, loading, ctx, panelState}),
+    notesMoreButton(historyState, ctx));
+}
+
+detailSegments.register("ticket", "notes", renderNotesPanel);
+detailSegments.register("triage", "notes", ctx => renderNotesPanel({...ctx, parentKind: "triage"}));
+
+export const detailNotesModule = {ticket: "T4", ready: true};

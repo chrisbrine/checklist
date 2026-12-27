@@ -9,6 +9,7 @@ import {Lane} from "./loader.js";
 import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, writeText} from "./read.js";
 
 const uuidFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const browserDesktopNotice = "Everything else is changed in the Checklist desktop app.";
 
 const codeText = {
   REVISION_CONFLICT: "This item changed since you opened it. Review the latest version, then try again.",
@@ -55,6 +56,11 @@ export function receiptText(method, result, args) {
   if (method === "human_request_cancel") return "Request canceled.";
   if (method === "human_request_snooze") return result.owner_snoozed ? "Request snoozed." : "Request is back in Needs You.";
   return result.state === "answered" ? "Answer sent." : "Response recorded. The request is still pending.";
+}
+
+/** Plain browser ticket-note arguments only: never includes audience, mentions, files, correction or triage. */
+export function plainTicketNoteArgs(taskId, body) {
+  return {task_id: taskId, body};
 }
 
 /** Native request arguments bound to the request revision and form revision the owner saw. */
@@ -172,13 +178,15 @@ export function formStatus(state, key) {
 }
 
 /** A labeled textarea whose value lives in the form draft, so re-renders keep it. */
-export function textArea(state, field, label, {key, rows = 3, hint, onInput, ref} = {}) {
+export function textArea(state, field, label, {key, rows = 3, hint, onInput, onKeydown, ref} = {}) {
   const id = `${key}-${field}`;
+  const listeners = {input: event => {
+    state.draft[field] = event.currentTarget.value;
+    onInput?.(event.currentTarget.value, event.currentTarget);
+  }};
+  if (onKeydown) listeners.keydown = onKeydown;
   const input = el("textarea", {className: "field-input", attrs: {id, rows, disabled: state.busy}, data: {key: id},
-    on: {input: event => {
-      state.draft[field] = event.currentTarget.value;
-      onInput?.(event.currentTarget.value, event.currentTarget);
-    }}});
+    on: listeners});
   input.value = state.draft[field] ?? "";
   ref?.(input);
   return el("div", {className: "field"},
@@ -192,6 +200,10 @@ export function textArea(state, field, label, {key, rows = 3, hint, onInput, ref
  * `ctx` is {key, label, action, writes, send(body) -> Promise<receipt|null>}.
  */
 export function composer(ctx) {
+  if (ctx.retry) {
+    const unresolved = unresolvedNotice(ctx.key, ctx);
+    if (unresolved) return unresolved;
+  }
   const state = ctx.writes.form(ctx.key);
   const submit = async event => {
     event.preventDefault();
@@ -203,17 +215,22 @@ export function composer(ctx) {
     await ctx.send(body);
     return ctx.render();
   };
+  const onKeydown = event => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !state.busy) void submit(event);
+  };
   return el("form", {className: "owner-form", attrs: {"aria-label": ctx.label, novalidate: true}, on: {submit}},
-    textArea(state, "body", ctx.label, {key: ctx.key, rows: 4}),
+    textArea(state, "body", ctx.label, {key: ctx.key, rows: 4, onKeydown}),
     el("div", {className: "form-actions"},
       el("button", {className: "primary", text: state.busy ? "Sending…" : ctx.action,
         attrs: {type: "submit", disabled: state.busy}, data: {key: `${ctx.key}:submit`}})),
-    formStatus(state, ctx.key));
+    formStatus(state, ctx.key),
+    ctx.desktopNote ? el("p", {className: "small quiet notes-browser-hint", text: ctx.desktopNote}) : null);
 }
 
 function actionName({method, args}) {
   if (method === "human_request_snooze") return args.snoozed ? "snooze" : "unsnooze";
-  return {human_request_answer: "answer", human_request_cancel: "cancel"}[method] ?? "change";
+  return {human_request_answer: "answer", human_request_cancel: "cancel",
+    message_send: args.task_id ? "note" : "message"}[method] ?? "change";
 }
 
 /**

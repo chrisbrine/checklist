@@ -1,0 +1,214 @@
+import ChecklistNotePanels
+import ChecklistTicketIntents
+import Foundation
+import XCTest
+@testable import ChecklistOwner
+@testable import ChecklistTestFixtures
+@testable import ChecklistTransport
+
+@MainActor
+final class NoteStripBehaviorTests: XCTestCase {
+    private let project = TicketID("p")
+    private let task = TicketID("t1")
+
+    /// Proof 1 (CL-917): A changed receiver stops the send with zero signed commands and updates displayed recipients.
+    func testChangedReceiverStopsSendAndUpdatesDisplayedRecipients() async throws {
+        let tokenState = Record<String>()
+        tokenState.add("dest-1")
+        let signatures = Record<Int>()
+        let fixture = try makeStripFixture(tokenState: tokenState, signatures: signatures, dropFirstSend: false)
+
+        try await fixture.withSession { _ in
+            let controller = NoteStripController(client: fixture.client)
+            let subject = NoteSubject.ticket(WatchID("p", "t1"))
+            await controller.restoreAndLoad(subject: subject)
+            controller.select(TicketSelectionIntent(project: project, target: .ticket(task), revision: TicketID("5")))
+            await controller.restoreAndLoad(subject: subject)
+            controller.updateBody("Hold release until review finishes")
+            XCTAssertEqual(controller.destination?.recipients.map(\.display), ["Painter"])
+
+            // Receiver changes on the server before the owner presses Send.
+            tokenState.add("dest-2")
+            fixture.device.permit(2)
+            let blocked = await controller.send()
+            XCTAssertNil(blocked, "Changed receiver MUST stop the send")
+            XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, 0, "Zero message_send commands allowed")
+            XCTAssertEqual(signatures.values.count, 0, "Zero signatures allowed when receiver changed")
+            XCTAssertTrue(controller.recipientsChanged)
+            XCTAssertEqual(controller.destination?.recipients.map(\.display), ["Robin"])
+            XCTAssertEqual(controller.draft.body, "Hold release until review finishes", "Draft kept intact")
+
+            // After owner explicitly confirms the new recipients, sending succeeds once.
+            controller.confirmCurrentRecipients()
+            let sent = await controller.send()
+            guard case .committed = sent else { return XCTFail("Expected committed note after recipient confirmation") }
+            XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, 1)
+            XCTAssertEqual(fixture.requests("/v1/commands/message_send").first?.fields["expected_destination"] as? String, "dest-2")
+        }
+    }
+
+    /// Proof 2 (CL-917): A lost reply keeps the exact command ID so Check receipt produces exactly ONE note.
+    func testLostReplyProducesExactlyOneNoteOnCheckReceipt() async throws {
+        let tokenState = Record<String>()
+        tokenState.add("dest-1")
+        let fixture = try makeStripFixture(tokenState: tokenState, signatures: Record<Int>(), dropFirstSend: true)
+
+        try await fixture.withSession { _ in
+            let subject = NoteSubject.ticket(WatchID("p", "t1"))
+            let controller = NoteStripController(client: fixture.client)
+            controller.select(TicketSelectionIntent(project: project, target: .ticket(task), revision: TicketID("5")))
+            await controller.restoreAndLoad(subject: subject)
+            controller.updateBody("Only one note may be recorded")
+
+            fixture.device.permit(3)
+            let first = await controller.send()
+            guard case .pending(let pendingID) = first else { return XCTFail("Expected uncertain pending outcome") }
+            XCTAssertEqual(controller.pendingCommandID, pendingID)
+            XCTAssertEqual(controller.outcome, .uncertain(commandID: pendingID))
+
+            // Reloading the strip restores the pending command without auto-retrying.
+            let reloaded = NoteStripController(client: fixture.client)
+            reloaded.select(TicketSelectionIntent(project: project, target: .ticket(task), revision: TicketID("5")))
+            await reloaded.restoreAndLoad(subject: subject)
+            XCTAssertEqual(reloaded.pendingCommandID, pendingID)
+            XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, 1, "Reload must not auto-check")
+
+            // Explicit Check receipt resends the exact same command ID and settles once.
+            let recovered = await reloaded.checkReceipt()
+            guard case .committed(let committedID, _) = recovered else { return XCTFail("Expected recovery commit") }
+            XCTAssertEqual(committedID, pendingID)
+            let sentIDs = Set(fixture.requests("/v1/commands/message_send").compactMap { $0.headers["checklist-command-id"] })
+            XCTAssertEqual(sentIDs, [pendingID], "Lost reply + Check receipt must produce ONE command ID (one note)")
+            XCTAssertNil(reloaded.pendingCommandID)
+            XCTAssertEqual(reloaded.draft.body, "")
+        }
+    }
+
+    /// Proof 3 (CL-917): An unsent draft survives reload, connection drop, and app restart (`fixture.reopen`).
+    func testDraftSurvivesReloadDropAndRestart() async throws {
+        let tokenState = Record<String>()
+        tokenState.add("dest-1")
+        let fixture = try makeStripFixture(tokenState: tokenState, signatures: Record<Int>(), dropFirstSend: false)
+
+        try await fixture.withSession { _ in
+            let subject = NoteSubject.ticket(WatchID("p", "t1"))
+            let item = NoteAttachmentItem(attachmentID: "att-1", name: "shot.png", digest: fixtureDigest, kind: "image")
+            let first = NoteStripController(client: fixture.client)
+            first.select(TicketSelectionIntent(project: project, target: .ticket(task), revision: TicketID("5")))
+            await first.restoreAndLoad(subject: subject)
+            first.updateBody("Unsent note survives reload and restart")
+            first.updateRouting(NoteStripRouting(audience: "holder"))
+            first.updateAttachments([item])
+            try await first.persistDraft()
+            first.deselect()
+
+            // Reload within same session.
+            let afterReload = NoteStripController(client: fixture.client)
+            await afterReload.restoreAndLoad(subject: subject)
+            XCTAssertEqual(afterReload.draft.body, "Unsent note survives reload and restart")
+            XCTAssertEqual(afterReload.draft.routing.audience, "holder")
+            XCTAssertEqual(afterReload.draft.attachments, [item])
+
+            // App restart: brand-new ChecklistClient over the same durable vault.
+            let restartedClient = try await fixture.reopen()
+            let stream = try await fixture.startStream(restartedClient)
+            defer { stream.cancel() }
+            let afterRestart = NoteStripController(client: restartedClient)
+            await afterRestart.restoreAndLoad(subject: subject)
+            XCTAssertEqual(afterRestart.draft.body, "Unsent note survives reload and restart")
+            XCTAssertEqual(afterRestart.draft.routing.audience, "holder")
+            XCTAssertEqual(afterRestart.draft.attachments, [item])
+            await restartedClient.close()
+        }
+    }
+
+    /// Proof 4 (CL-917): Shared and Native build exact matching arguments for every case in `Tests/Shared/note-cases.json`.
+    func testSharedNoteCasesMatchExactSignedArguments() throws {
+        let file = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Shared/note-cases.json")
+        let data = try Data(contentsOf: file)
+        let root = try JSONDecoder().decode(WatchValue.self, from: data)
+        let dest = root["destination"]
+        let recipients = try dest.requireArray("recipients").map(NoteRecipient.init)
+        let ticketDest = NoteDestination(subject: .ticket(WatchID("proj-demo", "task-1")),
+                                         token: try dest.requiredText("token"), recipients: recipients)
+        let triageDest = NoteDestination(subject: .triage(WatchID("proj-demo", "triage-1")),
+                                         token: try dest.requiredText("token"), recipients: recipients)
+        let cases = try root.requireArray("cases")
+        XCTAssertEqual(cases.count, 15)
+        for entry in cases {
+            let name = try entry.requiredText("name")
+            let expected = entry["expected"].fields
+            let input = entry["input"]
+            let actual = try buildCaseFields(subject: try entry.requiredText("subject"), input: input,
+                                             ticketDest: ticketDest, triageDest: triageDest)
+            XCTAssertEqual(actual, expected, "Mismatch in note-cases.json case \(name)")
+        }
+    }
+
+    private func buildCaseFields(
+        subject: String,
+        input: WatchValue,
+        ticketDest: NoteDestination,
+        triageDest: NoteDestination
+    ) throws -> [String: WatchValue] {
+        if subject == "attachment" {
+            return try NoteFormProvider.attachmentUpdateFields(
+                attachmentID: try input.requiredText("attachment_id"),
+                expectedRevision: try input.requiredRevision("expected_revision"),
+                action: try input.requiredText("action"),
+                description: input["description"].string
+            )
+        }
+        let attachments = input["attachments"].array.compactMap { row -> NoteAttachmentItem? in
+            guard let id = row["attachment_id"].string, let name = row["name"].string,
+                  let digest = row["digest"].string, let kind = row["kind"].string else { return nil }
+            return NoteAttachmentItem(attachmentID: id, name: name, digest: digest, kind: kind)
+        }
+        let routing = NoteStripRouting(
+            audience: input["audience"].string,
+            exactSessionID: input["exact_session_id"].string,
+            direction: input["direction"].bool ?? false,
+            correctionOf: input["correction_of"].string,
+            retraction: input["retraction"].bool ?? false
+        )
+        let spec = NoteCommandSpec(body: try input.requiredText("body"), routing: routing,
+                                   mentionTarget: input["mention_target"].string, attachments: attachments)
+        return try NoteCommandBuilder.buildFields(destination: subject == "triage" ? triageDest : ticketDest, spec: spec)
+    }
+
+    private func makeStripFixture(
+        tokenState: Record<String>,
+        signatures: Record<Int>,
+        dropFirstSend: Bool
+    ) throws -> OwnerFixture {
+        let attempts = Record<Int>()
+        return try OwnerFixture(onPresence: { signatures.add(1) }) { request, reply, service in
+            let currentToken = tokenState.values.last ?? "dest-1"
+            let display = currentToken == "dest-1" ? "Painter" : "Robin"
+            let sessionID = currentToken == "dest-1" ? "sess-1" : "sess-2"
+            if request.path == "/v1/projects/p/tickets/t1" {
+                OwnerFixture.respond(reply, data: ["task": ["id": "t1", "project_id": "p", "key": "CL-1", "title": "Note test"]])
+                return true
+            }
+            if request.path == "/v1/projects/p/tickets/t1/context" {
+                OwnerFixture.respond(reply, data: ["owner_note_destination": [
+                    "project_id": "p", "task_id": "t1", "writable": true, "token": currentToken,
+                    "recipients": [["session_id": sessionID, "authorization_generation": "2", "display": display, "role": "holder"]],
+                ]])
+                return true
+            }
+            if request.path == "/v1/commands/message_send" {
+                attempts.add(1)
+                if dropFirstSend && attempts.values.count == 1 {
+                    reply.json(503, ["error": ["code": "TEMPORARY_UNAVAILABLE"]])
+                    return true
+                }
+                OwnerFixture.accept(request, using: service, reply, data: ["id": "msg-new", "delivery_status": "queued"])
+                return true
+            }
+            return false
+        }
+    }
+}

@@ -58,18 +58,23 @@ public struct DetailSourceEvidence: View {
     }
 }
 
-struct DetailSourceExecution: Sendable {
-    let ticket: WatchID
-    let execution: String
+package struct DetailSourceExecution: Sendable {
+    package let ticket: WatchID
+    package let execution: String
 
-    func scoped(_ record: WatchValue) throws -> WatchValue {
+    package init(ticket: WatchID, execution: String) {
+        self.ticket = ticket
+        self.execution = execution
+    }
+
+    package func scoped(_ record: WatchValue) throws -> WatchValue {
         guard record["id"].string.opaqueID == execution.opaqueID,
               record["project_id"].string.opaqueID == ticket.project.opaqueID,
               record["task_id"].string.opaqueID == ticket.id.opaqueID else { throw WatchIssue.changed }
         return record
     }
 
-    func read(using client: ChecklistClient) async throws -> WatchValue? {
+    package func read(using client: ChecklistClient) async throws -> WatchValue? {
         guard !execution.isEmpty else { throw ClientError.invalidRequest }
         do {
             let record = try await client.ownerQuery("source_execution_get", project: ticket.project,
@@ -81,7 +86,7 @@ struct DetailSourceExecution: Sendable {
     }
 }
 
-private struct DetailSourceInspector: View {
+package struct DetailSourceInspector: View {
     let ticket: WatchID
     let client: ChecklistClient
     @Environment(\.dismiss) private var dismiss
@@ -90,13 +95,13 @@ private struct DetailSourceInspector: View {
     @State private var record: WatchValue?
     @State private var issue: String?
 
-    init(ticket: WatchID, execution: String, client: ChecklistClient) {
+    package init(ticket: WatchID, execution: String = "", client: ChecklistClient) {
         self.ticket = ticket
         self.client = client
         _execution = State(initialValue: execution)
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             heading("Source execution")
             HStack {

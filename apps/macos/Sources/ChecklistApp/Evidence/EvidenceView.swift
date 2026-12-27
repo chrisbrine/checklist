@@ -90,12 +90,8 @@ public struct EvidenceView: View {
     }
 
     private func chooseApp(for file: EvidenceFile) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.application]
-        panel.directoryURL = URL(filePath: "/Applications")
-        panel.prompt = "Open"
-        panel.begin { response in
-            guard response == .OK, let app = panel.url, connected, self.file?.url == file.url else { return }
+        EvidenceAppChooser.pick { app in
+            guard connected, self.file?.url == file.url else { return }
             NSWorkspace.shared.open([file.url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
         }
     }
@@ -112,5 +108,41 @@ public struct EvidenceView: View {
         file?.discard()
         file = nil
         issue = nil
+    }
+}
+
+
+package enum EvidenceAppChooser {
+    @MainActor
+    package static func pick(_ chosen: @escaping @MainActor (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(filePath: "/Applications")
+        panel.prompt = "Open"
+        panel.begin { response in
+            guard response == .OK, let app = panel.url else { return }
+            Task { @MainActor in chosen(app) }
+        }
+    }
+}
+
+package extension EvidenceTarget {
+    /// Builds a strict verified target from a host-resolved displayed file handle (version + SHA-256).
+    static func displayedFile(
+        ticket: WatchID,
+        attachment: String,
+        object: (version: Int64, digest: String),
+        name: String
+    ) -> EvidenceTarget? {
+        guard object.version > 0, EvidenceTarget.isDigest(object.digest) else { return nil }
+        let row: WatchValue = .object([
+            "attachment_id": .string(attachment),
+            "project_id": .string(ticket.project),
+            "task_id": .string(ticket.id),
+            "object_version": .integer(object.version),
+            "sha256": .string(object.digest),
+            "name": .string(name),
+        ])
+        return EvidenceTarget(row, ticket: ticket, reference: true)
     }
 }

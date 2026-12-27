@@ -1,11 +1,13 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct DetailAttachmentLinkEditor: View {
+package struct DetailAttachmentLinkEditor: View {
     let link: DetailAttachmentLink
     let client: ChecklistClient
+    let entry: CommitEntry
     let didChange: () -> Void
 
     @State private var update: DetailAttachmentUpdate
@@ -16,14 +18,24 @@ struct DetailAttachmentLinkEditor: View {
     @State private var issue: String?
     @State private var receipt: String?
 
-    init(link: DetailAttachmentLink, client: ChecklistClient, didChange: @escaping () -> Void) {
+    package init(
+        link: DetailAttachmentLink,
+        client: ChecklistClient,
+        entry: CommitEntry = .native,
+        initialAction: DetailAttachmentUpdate.Action? = nil,
+        didChange: @escaping () -> Void
+    ) {
         self.link = link
         self.client = client
+        self.entry = entry
         self.didChange = didChange
-        _update = State(initialValue: .init(description: link.record["description"].string ?? "", revision: link.revision))
+        let chosen = initialAction.flatMap { link.actions.contains($0) ? $0 : nil } ?? .describe
+        _update = State(initialValue: .init(
+            action: chosen, description: link.record["description"].string ?? "", revision: link.revision
+        ))
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             heading(link.title)
             facts(link.record, fields: ["description", "mode", "availability", "revision", "size", "sha256", "keep_original", "unlinked"])
@@ -53,7 +65,12 @@ struct DetailAttachmentLinkEditor: View {
 
     @ViewBuilder private var controls: some View {
         if pending != nil {
-            Button("Check or retry saved update", action: applyPressed).disabled(busy)
+            CommitButton("Check or retry saved update", key: "attachment-retry", entry: entry,
+                         style: (false, false, !busy), action: applyPressed)
+        } else if entry == .page {
+            let canApply = !busy && scope != nil && update.valid
+            CommitButton(update.action.label, key: "attachment-apply", entry: .page,
+                         style: (true, update.action == .unlink, canApply), action: applyPressed)
         } else {
             Button("Review change") { confirm = true }
                 .buttonStyle(.borderedProminent).disabled(busy || scope == nil || !update.valid)

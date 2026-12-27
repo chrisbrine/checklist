@@ -2,11 +2,11 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct DetailAttachmentLink: Identifiable, Sendable {
-    let id: OpaqueID
-    let ticket: WatchID
-    let revision: Int64
-    let record: WatchValue
+package struct DetailAttachmentLink: Identifiable, Sendable {
+    package let id: OpaqueID
+    package let ticket: WatchID
+    package let revision: Int64
+    package let record: WatchValue
 
     init?(_ row: WatchValue, ticket: WatchID) {
         guard let id = row["id"].string ?? row["attachment_id"].string, !id.isEmpty,
@@ -19,13 +19,13 @@ struct DetailAttachmentLink: Identifiable, Sendable {
         record = row
     }
 
-    var title: String { record.text("name", "filename") ?? id.rawValue }
+    package var title: String { record.text("name", "filename") ?? id.rawValue }
 
-    var journal: DraftScope {
+    package var journal: DraftScope {
         .init(projectID: ticket.project, form: "detail-attachment:" + Data(id.rawValue.utf8).ownerDigest)
     }
 
-    var actions: [DetailAttachmentUpdate.Action] {
+    package var actions: [DetailAttachmentUpdate.Action] {
         var list: [DetailAttachmentUpdate.Action] = [.describe, record["unlinked"].bool == true ? .restoreLink : .unlink]
         if record["mode"].string == "managed" {
             list.append(record["keep_original"].bool == true ? .releaseOwnHold : .keepOriginal)
@@ -33,31 +33,37 @@ struct DetailAttachmentLink: Identifiable, Sendable {
         return list
     }
 
-    func read(using client: ChecklistClient) async throws -> Self {
+    package func read(using client: ChecklistClient) async throws -> Self {
         try await Self.read(id: id, ticket: ticket, using: client)
     }
 
-    static func read(id: OpaqueID, ticket: WatchID, using client: ChecklistClient) async throws -> Self {
+    package static func read(id: OpaqueID, ticket: WatchID, using client: ChecklistClient) async throws -> Self {
         let args = [URLQueryItem(name: "project_id", value: ticket.project), .init(name: "attachment_id", value: id.rawValue)]
         let row = try await client.ownerRead(["v1", "queries", "attachment_read"], project: ticket.project, arguments: args)
         return try exact(row, id: id, ticket: ticket)
     }
 
-    static func exact(_ row: WatchValue, id: OpaqueID, ticket: WatchID) throws -> Self {
+    package static func exact(_ row: WatchValue, id: OpaqueID, ticket: WatchID) throws -> Self {
         guard let link = Self(row, ticket: ticket), link.id == id else { throw WatchIssue.changed }
         return link
     }
 }
 
-struct DetailAttachmentUpdate: Codable, Equatable, Sendable {
-    var action = Action.describe
-    var description = ""
-    let revision: Int64
+package struct DetailAttachmentUpdate: Codable, Equatable, Sendable {
+    package var action = Action.describe
+    package var description = ""
+    package let revision: Int64
 
-    enum Action: String, Codable, Sendable {
+    package init(action: Action = .describe, description: String = "", revision: Int64) {
+        self.action = action
+        self.description = description
+        self.revision = revision
+    }
+
+    package enum Action: String, Codable, Sendable {
         case describe, unlink, restoreLink = "restore_link", keepOriginal = "keep_original", releaseOwnHold = "release_own_hold"
 
-        var label: String {
+        package var label: String {
             switch self {
             case .describe: "Update description"
             case .unlink: "Unlink attachment"
@@ -68,9 +74,9 @@ struct DetailAttachmentUpdate: Codable, Equatable, Sendable {
         }
     }
 
-    var valid: Bool { description.utf8.count <= 4_000 }
+    package var valid: Bool { description.utf8.count <= 4_000 }
 
-    func ownerAction(on link: DetailAttachmentLink, using client: ChecklistClient) throws -> OwnerAction {
+    package func ownerAction(on link: DetailAttachmentLink, using client: ChecklistClient) throws -> OwnerAction {
         guard valid else { throw ClientError.invalidRequest }
         var fields: [String: WatchValue] = [
             "attachment_id": .string(link.id.rawValue), "expected_revision": .integer(revision),

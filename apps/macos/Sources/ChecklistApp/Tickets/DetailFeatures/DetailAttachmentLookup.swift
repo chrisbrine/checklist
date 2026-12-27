@@ -1,25 +1,34 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct DetailAttachmentLookup: View {
+package struct DetailAttachmentLookup: View {
     let ticket: WatchID
     let client: ChecklistClient
+    let entry: CommitEntry
     let didChange: () -> Void
+
+    package init(ticket: WatchID, client: ChecklistClient, entry: CommitEntry = .native, didChange: @escaping () -> Void) {
+        self.ticket = ticket
+        self.client = client
+        self.entry = entry
+        self.didChange = didChange
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var attachment = ""
     @State private var pending = false
     @State private var issue: String?
     @State private var result: DetailAttachmentLink?
 
-    var body: some View {
+    package var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.group) {
                 heading("Find attachment link")
                 query
                 if let result {
-                    DetailAttachmentLinkEditor(link: result, client: client, didChange: didChange).id(result.id)
+                    DetailAttachmentLinkEditor(link: result, client: client, entry: entry, didChange: didChange).id(result.id)
                 }
                 if let issue { Text(issue).foregroundStyle(Color.checklistSecondaryText) }
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)

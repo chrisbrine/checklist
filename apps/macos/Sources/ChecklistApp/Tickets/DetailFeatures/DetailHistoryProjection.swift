@@ -2,12 +2,12 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct DetailHistoryRecord: Identifiable {
-    let id: OpaqueID
-    let value: WatchValue
-    let target: NoteSubject
+package struct DetailHistoryRecord: Identifiable {
+    package let id: OpaqueID
+    package let value: WatchValue
+    package let target: NoteSubject
 
-    init?(_ value: WatchValue, within subject: NoteSubject) {
+    package init?(_ value: WatchValue, within subject: NoteSubject) {
         guard let id = value["id"].string, !id.isEmpty,
               value["project_id"].string.opaqueID == subject.id.project.opaqueID else { return nil }
         self.id = id.opaqueID
@@ -22,13 +22,13 @@ struct DetailHistoryRecord: Identifiable {
         }
     }
 
-    var canRequestCorrection: Bool {
+    package var canRequestCorrection: Bool {
         value["origin"].string == "human_ui" && value["author_session_id"].string == "human" &&
             value["kind"].string == "note" && value["correction_of"] == .null &&
             value["note_revision_state"].string != "retracted" && value["protected_notice"].bool != true
     }
 
-    static func scoped(_ rows: [WatchValue], to subject: NoteSubject) -> [Self] {
+    package static func scoped(_ rows: [WatchValue], to subject: NoteSubject) -> [Self] {
         var seen = Set<OpaqueID>()
         return rows.compactMap { row in
             guard let record = Self(row, within: subject), seen.insert(record.id).inserted else { return nil }

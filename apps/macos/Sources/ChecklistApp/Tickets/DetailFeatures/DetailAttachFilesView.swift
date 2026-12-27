@@ -2,13 +2,30 @@ import ChecklistCapture
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct DetailAttachFilesView: View {
+package struct DetailAttachFilesView: View {
     let ticket: WatchID
     let client: ChecklistClient
+    let entry: CommitEntry
+    let initialDroppedURLs: [URL]
     let didChange: () -> Void
+
+    package init(
+        ticket: WatchID,
+        client: ChecklistClient,
+        entry: CommitEntry = .native,
+        initialDroppedURLs: [URL] = [],
+        didChange: @escaping () -> Void
+    ) {
+        self.ticket = ticket
+        self.client = client
+        self.entry = entry
+        self.initialDroppedURLs = initialDroppedURLs
+        self.didChange = didChange
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var draft = DetailFilesDraft()
     @State private var choseFiles = false
@@ -18,7 +35,7 @@ struct DetailAttachFilesView: View {
     @State private var active = false
     @State private var lease: DetailDraftLease?
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             heading("Attach files")
             if ready { files }
@@ -69,9 +86,9 @@ struct DetailAttachFilesView: View {
             Button("Paste image or files", action: paste).disabled(!ready || busy)
             Spacer()
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
-            Button(draft.locked == nil ? "Upload and attach" : "Resume upload", action: sendPressed)
-                .buttonStyle(.borderedProminent)
-                .disabled(!ready || busy || (draft.files.isEmpty && draft.settled.isEmpty))
+            let canSend = ready && !busy && (!draft.files.isEmpty || !draft.settled.isEmpty)
+            CommitButton(draft.locked == nil ? "Upload and attach" : "Resume upload", key: "attach-upload",
+                         entry: entry, style: (true, false, canSend), action: sendPressed)
         }
     }
 
@@ -116,6 +133,7 @@ struct DetailAttachFilesView: View {
             guard try await client.currentScope() == scope else { throw ClientError.stale }
             draft = saved
             ready = true
+            if !initialDroppedURLs.isEmpty { accept(initialDroppedURLs) }
         } catch {
             release()
             if !(error is CancellationError) { issue = ownerIssue(error) }

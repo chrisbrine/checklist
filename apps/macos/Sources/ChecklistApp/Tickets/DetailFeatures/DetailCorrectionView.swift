@@ -1,11 +1,13 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct DetailCorrectionView: View {
+package struct DetailCorrectionView: View {
     let note: DetailHistoryRecord
     let client: ChecklistClient
+    let entry: CommitEntry
     let didChange: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -18,14 +20,20 @@ struct DetailCorrectionView: View {
     @State private var issue: String?
     @State private var receipt: String?
 
-    init(note: DetailHistoryRecord, client: ChecklistClient, didChange: @escaping () -> Void) {
+    package init(
+        note: DetailHistoryRecord,
+        client: ChecklistClient,
+        entry: CommitEntry = .native,
+        didChange: @escaping () -> Void
+    ) {
         self.note = note
         self.client = client
+        self.entry = entry
         self.didChange = didChange
         _draft = State(initialValue: .init(body: note.value["body"].string ?? ""))
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             heading("Correct or retract note")
             Text("The original and its delivery receipts stay in history.").foregroundStyle(Color.checklistSecondaryText)
@@ -64,13 +72,24 @@ struct DetailCorrectionView: View {
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             Spacer()
             if pending != nil {
-                Button("Check or retry saved note", action: submitPressed).disabled(busy)
+                CommitButton("Check or retry saved note", key: "correction-retry", entry: entry,
+                             style: (false, false, !busy), action: submitPressed)
             } else if receipt == nil {
                 Button("Refresh recipients", action: restorePressed).disabled(busy)
-                Button("Review change") { confirm = true }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!draft.valid || destination == nil || busy)
+                submitControl
             }
+        }
+    }
+
+    @ViewBuilder private var submitControl: some View {
+        if entry == .page {
+            let canSend = draft.valid && destination != nil && !busy
+            CommitButton(draft.kind.title + " note", key: "correction-send", entry: .page,
+                         style: (true, draft.kind == .retraction, canSend), action: submitPressed)
+        } else {
+            Button("Review change") { confirm = true }
+                .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+                .disabled(!draft.valid || destination == nil || busy)
         }
     }
 

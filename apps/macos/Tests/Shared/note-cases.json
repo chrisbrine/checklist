@@ -1,0 +1,141 @@
+{
+  "about": "Shared and Native signed command parity cases for CL-864 T4 (notes, corrections, retractions, Triage notes, and attachment link updates).",
+  "destination": {
+    "project_id": "proj-demo",
+    "task_id": "task-1",
+    "triage_id": "triage-1",
+    "token": "dest-token-1",
+    "recipients": [
+      {"session_id": "sess-holder", "authorization_generation": "3", "display": "Painter", "role": "holder"},
+      {"session_id": "sess-orch", "authorization_generation": "5", "display": "Coordinator", "role": "triage_orchestrator"}
+    ]
+  },
+  "cases": [
+    {
+      "name": "ticket_note_default",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Keep row heights stable."},
+      "expected": {"task_id": "task-1", "body": "Keep row heights stable.", "kind": "note", "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "ticket_note_audience_holder",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Please re-check 320 px.", "audience": "holder"},
+      "expected": {"task_id": "task-1", "body": "Please re-check 320 px.", "kind": "note", "audience": "holder", "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "ticket_note_audience_orchestrator",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Ready for combined round.", "audience": "orchestrator"},
+      "expected": {"task_id": "task-1", "body": "Ready for combined round.", "kind": "note", "audience": "orchestrator", "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "ticket_note_exact_session",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Direct question for Painter.", "exact_session_id": "sess-holder"},
+      "expected": {"task_id": "task-1", "body": "Direct question for Painter.", "kind": "note", "recipient": {"kind": "session", "session_id": "sess-holder"}, "expected_recipient_generation": "3"}
+    },
+    {
+      "name": "ticket_note_owner_direction",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Do not add any new browser command.", "direction": true},
+      "expected": {"task_id": "task-1", "body": "Do not add any new browser command.", "kind": "note", "requires_action": true, "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "ticket_note_with_mentions",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Looping in @Painter", "mention_target": "mention-tok-1"},
+      "expected": {"task_id": "task-1", "body": "Looping in @Painter", "kind": "note", "mention_target": "mention-tok-1", "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "ticket_note_with_attachments",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {
+        "body": "See attached capture.",
+        "attachments": [{"attachment_id": "att-1", "name": "shot@2x.png", "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "kind": "image"}]
+      },
+      "expected": {
+        "task_id": "task-1",
+        "body": "See attached capture.\n\nAttachment: shot＠2x.png",
+        "kind": "note",
+        "expected_destination": "dest-token-1",
+        "content": {
+          "schema_version": 1,
+          "blocks": [
+            {"block_id": "text", "type": "markdown", "fallback": "See attached capture."},
+            {
+              "block_id": "attachment-1",
+              "type": "media",
+              "fallback": "Attachment: shot＠2x.png",
+              "media_kind": "image",
+              "attachment_ref": {"attachment_id": "att-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "representation": "original"}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "ticket_note_correction",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Corrected spacing value: 12 px.", "correction_of": "msg-1", "retraction": false},
+      "expected": {"task_id": "task-1", "body": "Corrected spacing value: 12 px.", "kind": "correction", "correction_of": "msg-1", "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "ticket_note_retraction",
+      "subject": "ticket",
+      "method": "message_send",
+      "input": {"body": "Superseded by latest test run.", "correction_of": "msg-1", "retraction": true},
+      "expected": {"task_id": "task-1", "body": "Superseded by latest test run.", "kind": "retraction", "correction_of": "msg-1", "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "triage_note",
+      "subject": "triage",
+      "method": "message_send",
+      "input": {"body": "Land T0 before T4."},
+      "expected": {"triage_id": "triage-1", "body": "Land T0 before T4.", "kind": "note", "expected_destination": "dest-token-1"}
+    },
+    {
+      "name": "attachment_describe",
+      "subject": "attachment",
+      "method": "attachment_update",
+      "input": {"attachment_id": "att-1", "expected_revision": 2, "action": "describe", "description": "Updated capture"},
+      "expected": {"attachment_id": "att-1", "expected_revision": 2, "action": "describe", "description": "Updated capture"}
+    },
+    {
+      "name": "attachment_unlink",
+      "subject": "attachment",
+      "method": "attachment_update",
+      "input": {"attachment_id": "att-1", "expected_revision": 2, "action": "unlink"},
+      "expected": {"attachment_id": "att-1", "expected_revision": 2, "action": "unlink"}
+    },
+    {
+      "name": "attachment_restore_link",
+      "subject": "attachment",
+      "method": "attachment_update",
+      "input": {"attachment_id": "att-old-1", "expected_revision": 4, "action": "restore_link"},
+      "expected": {"attachment_id": "att-old-1", "expected_revision": 4, "action": "restore_link"}
+    },
+    {
+      "name": "attachment_keep_original",
+      "subject": "attachment",
+      "method": "attachment_update",
+      "input": {"attachment_id": "att-1", "expected_revision": 2, "action": "keep_original"},
+      "expected": {"attachment_id": "att-1", "expected_revision": 2, "action": "keep_original"}
+    },
+    {
+      "name": "attachment_release_hold",
+      "subject": "attachment",
+      "method": "attachment_update",
+      "input": {"attachment_id": "att-1", "expected_revision": 2, "action": "release_own_hold"},
+      "expected": {"attachment_id": "att-1", "expected_revision": 2, "action": "release_own_hold"}
+    }
+  ]
+}

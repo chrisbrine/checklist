@@ -1,12 +1,25 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct DetailTriageComposer: View {
+package struct DetailTriageComposer: View {
     let id: WatchID
     let client: ChecklistClient
+    let entry: CommitEntry
     let didSend: () -> Void
+
+    package init(id: WatchID, client: ChecklistClient, entry: CommitEntry = .native, didChange: @escaping () -> Void) {
+        self.id = id
+        self.client = client
+        self.entry = entry
+        self.didSend = didChange
+    }
+
+    init(id: WatchID, client: ChecklistClient, didSend: @escaping () -> Void) {
+        self.init(id: id, client: client, entry: .native, didChange: didSend)
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var draft = DetailTriageDraft()
@@ -19,7 +32,7 @@ struct DetailTriageComposer: View {
     @State private var issue: String?
     @State private var lease: DetailDraftLease?
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             heading("Add Triage note")
             content
@@ -62,13 +75,13 @@ struct DetailTriageComposer: View {
             Button("Close", action: closePressed).keyboardShortcut(.cancelAction).disabled(busy)
             Spacer()
             if pending != nil {
-                Button("Check or retry saved note", action: submitPressed).disabled(busy)
+                CommitButton("Check or retry saved note", key: "triage-note-retry", entry: entry,
+                             style: (false, false, !busy), action: submitPressed)
             } else if settled == nil {
                 Button("Refresh recipients", action: refreshPressed).disabled(!ready || busy)
-                Button("Send Triage note", action: submitPressed)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!ready || !draft.valid || destination == nil || changed || busy)
+                let canSend = ready && draft.valid && destination != nil && !changed && !busy
+                CommitButton("Send Triage note", key: "triage-note-send", entry: entry,
+                             style: (true, false, canSend), action: submitPressed)
             }
         }
     }
