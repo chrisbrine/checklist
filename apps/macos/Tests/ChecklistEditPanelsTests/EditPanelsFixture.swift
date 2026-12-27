@@ -1,3 +1,4 @@
+import AppKit
 import ChecklistEditPanels
 import ChecklistTicketIntents
 import ChecklistTransport
@@ -15,6 +16,22 @@ func assertTrue(_ value: Bool, _ message: String = "", file: StaticString = #fil
 @MainActor
 func assertFalse(_ value: Bool, _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertFalse(value, message, file: file, line: line)
+}
+
+@MainActor
+func typeIntoField(_ text: String, field: NSTextField) {
+    field.stringValue = text
+    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+}
+
+func makeSavedAssignmentDraftData(revision: Int = 5, reason: String = "Saved assignment draft") throws -> Data {
+    let payload: [String: Any] = [
+        "revision": ["project": "p", "task": "t1", "version": revision],
+        "existing": ["kind": "unassigned"],
+        "choice": ["owner": [String: Any]()],
+        "reason": reason,
+    ]
+    return try JSONSerialization.data(withJSONObject: payload)
 }
 
 struct EditTestServerState {
@@ -129,6 +146,17 @@ final class EditTestServer: @unchecked Sendable {
     func makeFixture() throws -> OwnerFixture {
         try OwnerFixture(onPresence: { [signatures] in signatures.add(1) }) { [self] request, reply, service in
             route(request, reply: reply, service: service)
+        }
+    }
+
+    @MainActor
+    func withPermittedSession(
+        _ body: (OwnerFixture, TicketEditReceiptStore) async throws -> Void
+    ) async throws {
+        let fixture = try makeFixture()
+        try await fixture.withSession { _ in
+            fixture.device.permit()
+            try await body(fixture, TicketEditReceiptStore())
         }
     }
 

@@ -68,14 +68,14 @@ export function askNewTicket(host, {projectId, epicId = null} = {}) {
   return askValidated(host, "new_ticket", payload);
 }
 
-/** Route next-step bar actions owned by T5 (Mark Ready, Edit, Reopen, Unarchive) to desktop intents. */
+/** Route next-step bar actions owned by T5 (`ticket_change:status`, `ticket_form:brief`, `ticket_form:archive`) to desktop intents. */
 export function dispatchEditNextStep(host, summary, step, triggerEl = null) {
-  const action = step?.button;
-  if (action === "mark_ready" || action === "reopen") {
+  const action = step?.action;
+  if (action === "ticket_change:status") {
     return {handled: true, promise: askFactChange(host, summary, "status", triggerEl)};
   }
-  if (action === "edit") return {handled: true, promise: askTicketForm(host, summary, "brief")};
-  if (action === "unarchive") return {handled: true, promise: askTicketForm(host, summary, "archive")};
+  if (action === "ticket_form:brief") return {handled: true, promise: askTicketForm(host, summary, "brief")};
+  if (action === "ticket_form:archive") return {handled: true, promise: askTicketForm(host, summary, "archive")};
   return {handled: false, promise: null};
 }
 

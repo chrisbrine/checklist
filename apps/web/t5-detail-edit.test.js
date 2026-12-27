@@ -151,22 +151,39 @@ test("Row 88 limitation: trashed tickets are strictly read-only with zero edit/m
   assert.equal(sent.length, 0);
 });
 
-test("dispatchEditNextStep and createDetailEditHandlers route T5 actions and reject forged fields", async () => {
+test("dispatchEditNextStep matches frozen next-step.json canonical actions and rejects forged fields", async () => {
+  const nextStepFixture = JSON.parse(
+    readFileSync(fileURLToPath(new URL("../macos/Tests/Shared/next-step.json", import.meta.url)), "utf8"),
+  );
   const {host, sent} = makeDesktopHost();
   const handlers = createDetailEditHandlers(host, () => draftSummary);
-  assert.equal(handlers.onNextStepAction({button: "mark_ready"}), true);
-  assert.equal(handlers.onNextStepAction({button: "edit"}), true);
-  assert.equal(handlers.onNextStepAction({button: "reopen"}), true);
-  assert.equal(handlers.onNextStepAction({button: "unarchive"}), true);
-  assert.equal(handlers.onNextStepAction({button: "complete"}), false);
-  assert.equal(dispatchEditNextStep(host, draftSummary, {button: "open_request"}).handled, false);
-  await Promise.resolve();
-  assert.deepEqual(sent.map(s => [s.kind, s.payload.what ?? s.payload.form]), [
-    ["ticket_change", "status"],
-    ["ticket_form", "brief"],
-    ["ticket_change", "status"],
-    ["ticket_form", "archive"],
-  ]);
+  const expectedByAction = {
+    "ticket_change:status": ["ticket_change", "status"],
+    "ticket_form:brief": ["ticket_form", "brief"],
+    "ticket_form:archive": ["ticket_form", "archive"],
+  };
+
+  const handledCases = [];
+  for (const row of nextStepFixture.cases) {
+    const step = row.expected;
+    const before = sent.length;
+    const isT5 = Object.hasOwn(expectedByAction, step.action);
+    assert.equal(handlers.onNextStepAction(step), isT5, `${row.name}: action=${step.action}`);
+    await Promise.resolve();
+    if (isT5) {
+      handledCases.push(step.action);
+      assert.equal(sent.length, before + 1, `${row.name} must emit one desktop intent`);
+      const last = sent.at(-1);
+      assert.deepEqual([last.kind, last.payload.what ?? last.payload.form], expectedByAction[step.action], row.name);
+    } else {
+      assert.equal(sent.length, before, `${row.name} must not emit a T5 intent`);
+    }
+  }
+  assert.ok(handledCases.includes("ticket_change:status"), "covers Mark Ready & Reopen");
+  assert.ok(handledCases.includes("ticket_form:brief"), "covers Edit brief");
+  assert.ok(handledCases.includes("ticket_form:archive"), "covers Unarchive");
+  assert.equal(dispatchEditNextStep(host, draftSummary, {button: "Mark Ready", action: "open_request"}).handled, false);
+  assert.equal(dispatchEditNextStep(host, draftSummary, {button: "mark_ready"}).handled, false);
 
   await assert.rejects(askFactChange(host, draftSummary, "trash"));
   await assert.rejects(askTicketForm(host, draftSummary, "delete"));

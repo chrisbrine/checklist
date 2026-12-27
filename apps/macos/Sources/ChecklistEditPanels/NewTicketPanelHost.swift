@@ -20,6 +20,7 @@ package final class NewTicketPanelModel {
     package let draftID: String?
 
     private(set) var projects: [CaptureProject] = []
+    package private(set) var hasLoaded = false
     package private(set) var loading = false
     package private(set) var issue: String?
 
@@ -53,7 +54,10 @@ package final class NewTicketPanelModel {
         guard !loading else { return }
         loading = true
         issue = nil
-        defer { loading = false }
+        defer {
+            loading = false
+            hasLoaded = true
+        }
         do {
             let value = try await client.ownerRead(["v1", "projects"])
             let rows = try value.requireArray("projects")
@@ -102,7 +106,7 @@ package struct NewTicketPanelHost: View {
 
     @ViewBuilder
     private var hostContent: some View {
-        if model.loading && model.projects.isEmpty {
+        if !model.hasLoaded || (model.loading && model.projects.isEmpty) {
             loadingPlaceholder
         } else if let issue = model.issue, model.projects.isEmpty {
             errorPlaceholder(issue)

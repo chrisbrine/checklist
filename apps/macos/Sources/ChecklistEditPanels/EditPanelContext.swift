@@ -84,7 +84,7 @@ package final class EditPanelSession {
             }
             let fresh = try await TicketRevision.fetch(watchID, using: client)
             target = fresh
-            if let expected = displayedVersion, fresh.revision?.version != expected {
+            if displayedVersion == nil || fresh.revision?.version != displayedVersion {
                 staleMessage = TicketActionIssue.stale.localizedDescription
             }
         } catch {

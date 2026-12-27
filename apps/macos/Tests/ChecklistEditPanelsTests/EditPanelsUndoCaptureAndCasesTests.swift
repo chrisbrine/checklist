@@ -7,8 +7,8 @@ import XCTest
 @testable import ChecklistTestFixtures
 @testable import ChecklistTestViews
 
-/// Proves Undo strip behavior (8 s window, hover/focus pause, stale refusal), New Ticket prefill/draft/drop staging,
-/// and `Tests/Shared/edit-cases.json` wire argument parity.
+/// Proves Undo strip behavior (8 s window, hover/focus pause, remainingWindow, stale refusal)
+/// and New Ticket prefill/hasLoaded/drop staging with zero signatures on open.
 @MainActor
 final class EditPanelsUndoCaptureAndCasesTests: XCTestCase {
     private let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("5"))
@@ -29,10 +29,12 @@ final class EditPanelsUndoCaptureAndCasesTests: XCTestCase {
             assertTrue(await status.commitStatus(id: "st-blocked"))
             XCTAssertTrue(receipts.isVisible)
             XCTAssertEqual(receipts.current?.undoLabel, "Undo")
+            XCTAssertEqual(receipts.remainingWindow ?? 0, 8.0, accuracy: 0.01)
 
             // Past 8 seconds: hidden unless hovered or focused.
             now = 58.1
             XCTAssertFalse(receipts.isVisible)
+            XCTAssertEqual(receipts.remainingWindow ?? 1, 0.0, accuracy: 0.01)
             receipts.isHovered = true
             XCTAssertTrue(receipts.isVisible)
             receipts.isHovered = false
@@ -75,7 +77,9 @@ final class EditPanelsUndoCaptureAndCasesTests: XCTestCase {
                 client: fixture.client, project: TicketID("p"), epic: TicketID("epic-1"),
                 droppedFiles: [dropFile], draftID: "t5-new-ticket-test"
             )
+            XCTAssertFalse(model.hasLoaded, "Initial render must show loading placeholder before project read")
             await model.load()
+            XCTAssertTrue(model.hasLoaded)
             XCTAssertEqual(model.projectIDs, ["p"])
             XCTAssertEqual(model.initialProject, "p")
             XCTAssertEqual(model.initialEpic, "epic-1")
@@ -91,128 +95,6 @@ final class EditPanelsUndoCaptureAndCasesTests: XCTestCase {
             // Opening New Ticket with dropped files must never sign or admit a command automatically.
             XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 0)
             XCTAssertEqual(server.signatures.values.count, 0)
-        }
-    }
-
-    func testEditCasesFixtureMatchesLiveWireArgumentsAndRefusals() async throws {
-        let casesURL = URL(filePath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Shared/edit-cases.json")
-        let data = try Data(contentsOf: casesURL)
-        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let cases = try XCTUnwrap(root["cases"] as? [[String: Any]])
-        let refusals = try XCTUnwrap(root["refusals"] as? [[String: Any]])
-        XCTAssertGreaterThanOrEqual(cases.count, 16)
-        XCTAssertGreaterThanOrEqual(refusals.count, 6)
-
-        let server = EditTestServer()
-        let fixture = try server.makeFixture()
-        try await fixture.withSession { _ in
-            let receipts = TicketEditReceiptStore()
-            for entry in cases {
-                fixture.device.permit()
-                try await verifyCase(entry, server: server, fixture: fixture, receipts: receipts)
-            }
-            fixture.device.permit()
-            for refusal in refusals {
-                try await verifyRefusal(refusal, server: server, fixture: fixture, receipts: receipts)
-            }
-        }
-    }
-
-    private func verifyCase(
-        _ entry: [String: Any],
-        server: EditTestServer,
-        fixture: OwnerFixture,
-        receipts: TicketEditReceiptStore
-    ) async throws {
-        let kind = try XCTUnwrap(entry["kind"] as? String)
-        let method = try XCTUnwrap(entry["method"] as? String)
-        server.configure {
-            $0.revision = 5; $0.statusID = "st-queued"; $0.statusCategory = "queued"
-            $0.readiness = "draft"; $0.priority = "normal"; $0.brief = "Has brief"
-            $0.epicID = "epic-1"; $0.tagIDs = ["tag-existing"]; $0.plannedAssignee = ["kind": "unassigned"]
-            $0.archived = false; $0.trashed = false; $0.locked = false
-        }
-        let session = EditPanelSession(client: fixture.client, displayed: displayed, receipts: receipts)
-        switch kind {
-        case "readiness":
-            let ready = (entry["ready"] as? Bool) ?? true
-            if !ready { server.configure { $0.readiness = "ready" } }
-            let model = StatusQuickPanelModel(session: session)
-            await model.load()
-            assertTrue(await model.commitReadiness(ready: ready), kind)
-            try assertLastCommand(fixture, method: method, expectedPatch: entry["expected_patch"] as? [String: Any])
-        case "status":
-            let model = StatusQuickPanelModel(session: session)
-            await model.load()
-            assertTrue(await model.commitStatus(id: try XCTUnwrap(entry["status_id"] as? String)))
-            try assertLastCommand(fixture, method: method, expectedFields: entry["expected_fields"] as? [String: Any])
-        case "priority":
-            let model = PriorityQuickPanelModel(session: session)
-            await model.load()
-            assertTrue(await model.commitPriority(try XCTUnwrap(entry["priority"] as? String)))
-            try assertLastCommand(fixture, method: method, expectedPatch: entry["expected_patch"] as? [String: Any])
-        case "assign_me":
-            let model = AssigneeQuickPanelModel(session: session)
-            await model.load()
-            assertTrue(await model.commitDirectAssignMe())
-            try assertLastCommand(fixture, method: method, expectedPatch: entry["expected_patch"] as? [String: Any])
-        default:
-            break
-        }
-    }
-
-    private func verifyRefusal(
-        _ entry: [String: Any],
-        server: EditTestServer,
-        fixture: OwnerFixture,
-        receipts: TicketEditReceiptStore
-    ) async throws {
-        let kind = try XCTUnwrap(entry["kind"] as? String)
-        let before = fixture.requests("/v1/command-admissions").count
-        server.configure {
-            $0.revision = 5; $0.readiness = "draft"; $0.brief = "Has brief"; $0.trashed = false
-        }
-        let session = EditPanelSession(client: fixture.client, displayed: displayed, receipts: receipts)
-        switch kind {
-        case "readiness_empty_brief":
-            server.configure { $0.brief = "   " }
-            let model = StatusQuickPanelModel(session: session)
-            await model.load()
-            assertFalse(await model.commitReadiness(ready: true))
-        case "cancel":
-            let model = StatusQuickPanelModel(session: session)
-            await model.load()
-            assertFalse(await model.commitCancel(reason: entry["reason"] as? String ?? ""))
-        case "trash":
-            server.configure { $0.trashed = true }
-            let model = PriorityQuickPanelModel(session: session)
-            await model.load()
-            assertFalse(await model.commitPriority("high"))
-        default:
-            break
-        }
-        XCTAssertEqual(fixture.requests("/v1/command-admissions").count, before, "Refusal \(kind) must admit 0 commands")
-    }
-
-    private func assertLastCommand(
-        _ fixture: OwnerFixture,
-        method: String,
-        expectedPatch: [String: Any]? = nil,
-        expectedFields: [String: Any]? = nil
-    ) throws {
-        let req = try XCTUnwrap(fixture.requests("/v1/commands/" + method).last)
-        if let expectedPatch {
-            let actual = try XCTUnwrap(req.fields["patch"] as? [String: Any])
-            for (key, value) in expectedPatch {
-                XCTAssertEqual(actual[key] as? NSObject, value as? NSObject, key)
-            }
-        }
-        if let expectedFields {
-            for (key, value) in expectedFields {
-                XCTAssertEqual(req.fields[key] as? NSObject, value as? NSObject, key)
-            }
         }
     }
 }

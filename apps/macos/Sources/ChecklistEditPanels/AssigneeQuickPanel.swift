@@ -43,6 +43,10 @@ package final class AssigneeQuickPanelModel {
         session.target?.record["planned_assignee"] ?? .null
     }
 
+    package var shouldUpgradeToKeptDraftSheet: Bool {
+        hasKeptDraft && session.staleMessage == nil && !session.isTrashed && session.target != nil
+    }
+
     package var selectedChoiceName: String? { selectedChoice?.name }
 
     package var canDirectAssignMe: Bool {
@@ -122,7 +126,7 @@ package struct AssigneeQuickPanelView: View {
     }
 
     package var body: some View {
-        if model.hasKeptDraft, let target = model.session.target {
+        if model.shouldUpgradeToKeptDraftSheet, let target = model.session.target {
             keptDraftSheet(target)
         } else {
             quickPanel
@@ -131,10 +135,22 @@ package struct AssigneeQuickPanelView: View {
 
     private func keptDraftSheet(_ target: TicketActionTarget) -> some View {
         let context = TicketFormContext(client: model.session.client, target: target, connected: true,
-                                        session: actionSession, refresh: model.session.close)
+                                        session: actionSession, refresh: handleKeptDraftRefresh)
         return TicketAssignmentSheet(context: context, entry: entry)
+            .pageStripGuard(entry: entry, scrolls: true)
             .task { await actionSession.observe(target.id, client: model.session.client, connected: true) }
             .onDisappear { actionSession.close() }
+            .onChange(of: actionSession.notice) { _, latest in
+                model.session.receipts.mirrorSheetNotice(latest, target: target.id, undo: actionSession.undo)
+            }
+            .onChange(of: actionSession.pending?.id) { _, pendingID in
+                model.session.receipts.mirrorSheetPending(pendingID, target: target.id)
+            }
+    }
+
+    private func handleKeptDraftRefresh() {
+        model.session.onRefresh()
+        model.session.close()
     }
 
     private var quickPanel: some View {

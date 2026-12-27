@@ -1,3 +1,4 @@
+import ChecklistGroups
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTicketActions
@@ -8,6 +9,12 @@ import ChecklistTrustedControls
 import Foundation
 import Observation
 import SwiftUI
+
+/// Which command journal namespace owns an uncertain receipt shown in the Undo strip.
+package enum TicketReceiptOrigin: Equatable, Sendable {
+    case ticketAction
+    case primaryEpic
+}
 
 /// Outcome shown in the bottom native Undo/receipt strip after a T5 ticket change.
 package enum TicketEditReceipt: Equatable, Sendable {
@@ -37,6 +44,7 @@ package final class TicketEditReceiptStore {
     private let clock: () -> TimeInterval
     package private(set) var current: TicketEditReceipt?
     @ObservationIgnored private var activeUndo: TicketMutation?
+    @ObservationIgnored private var uncertainOrigin: TicketReceiptOrigin = .ticketAction
     package var isHovered = false
     package var isFocused = false
 
@@ -52,28 +60,51 @@ package final class TicketEditReceiptStore {
         return true
     }
 
+    package var remainingWindow: TimeInterval? {
+        guard case .committed(_, _, _, let expiresAt) = current else { return nil }
+        return max(0, expiresAt - clock())
+    }
+
     func recordCommitted(target: WatchID, message: String, undo: TicketMutation?) {
         let verifiedUndo = Self.permittedUndo(undo)
         activeUndo = verifiedUndo
+        uncertainOrigin = .ticketAction
         let label = verifiedUndo.map { $0.method == .archive ? "Undo archive" : "Undo" }
         current = .committed(target: target, message: TicketPanelText.plain(message),
                              undoLabel: label, expiresAt: clock() + Self.undoWindowSeconds)
     }
 
-    package func recordUncertain(target: WatchID, commandID: String) {
+    package func recordUncertain(
+        target: WatchID,
+        commandID: String,
+        origin: TicketReceiptOrigin = .ticketAction
+    ) {
         activeUndo = nil
+        uncertainOrigin = origin
         current = .uncertain(target: target, commandID: commandID,
                              message: "It is not certain that this change arrived.")
     }
 
+    func mirrorSheetNotice(_ text: String?, target: WatchID, undo: TicketMutation?) {
+        guard let text else { return }
+        recordCommitted(target: target, message: text, undo: undo)
+    }
+
+    func mirrorSheetPending(_ pendingID: String?, target: WatchID) {
+        guard let pendingID else { return }
+        recordUncertain(target: target, commandID: pendingID)
+    }
+
     package func recordRefused(target: WatchID, intent: TicketIntent?, message: String) {
         activeUndo = nil
+        uncertainOrigin = .ticketAction
         current = .refused(target: target, intent: intent, message: TicketPanelText.plain(message))
     }
 
     package func dismiss() {
         current = nil
         activeUndo = nil
+        uncertainOrigin = .ticketAction
     }
 
     package func expireIfElapsed() {
@@ -100,22 +131,65 @@ package final class TicketEditReceiptStore {
     }
 
     /// Retries an uncertain pending command using its original `command_id` (single admission).
+    /// Handles both `TicketActionChannel` scopes and Primary Epic `GroupMutationState` (`group:<digest>`) scopes.
     @discardableResult
     package func checkReceipt(using client: ChecklistClient, onRefresh: @escaping () -> Void = {}) async -> Bool {
         guard case .uncertain(let target, _, _) = current else { return false }
+        if uncertainOrigin == .primaryEpic {
+            return await checkPrimaryEpicReceipt(target: target, using: client, onRefresh: onRefresh)
+        }
         let channel = TicketActionChannel(client: client, screen: target, active: { true })
         do {
-            guard let pending = try await channel.pending() else {
-                dismiss()
-                onRefresh()
-                return true
+            if let pending = try await channel.pending() {
+                let result = try await channel.send(pending.command, retryID: pending.id)
+                return try await settleUndo(result, undo: pending.command, target: target, channel: channel, onRefresh: onRefresh)
             }
-            let result = try await channel.send(pending.command, retryID: pending.id)
-            return try await settleUndo(result, undo: pending.command, target: target, channel: channel, onRefresh: onRefresh)
+            if await hasPendingPrimaryEpic(target: target, using: client) {
+                return await checkPrimaryEpicReceipt(target: target, using: client, onRefresh: onRefresh)
+            }
+            dismiss()
+            onRefresh()
+            return true
         } catch {
             recordRefused(target: target, intent: nil, message: TicketActionIssue.message(error))
             return false
         }
+    }
+
+    private func hasPendingPrimaryEpic(target: WatchID, using client: ChecklistClient) async -> Bool {
+        let mutation = GroupMutationState(
+            using: GroupGateway(client: client, project: target.project),
+            feature: "move-ticket:" + target.id
+        )
+        return (try? await client.featureCommand(for: mutation.draftScope)) != nil
+    }
+
+    private func checkPrimaryEpicReceipt(
+        target: WatchID,
+        using client: ChecklistClient,
+        onRefresh: @escaping () -> Void
+    ) async -> Bool {
+        let mutation = GroupMutationState(
+            using: GroupGateway(client: client, project: target.project),
+            feature: "move-ticket:" + target.id
+        )
+        await mutation.restore()
+        guard (try? await client.featureCommand(for: mutation.draftScope)) != nil else {
+            dismiss()
+            onRefresh()
+            return true
+        }
+        if await mutation.recover(retry: true, clearDraft: false) != nil {
+            recordCommitted(target: target, message: "Primary Epic updated.", undo: nil)
+            onRefresh()
+            return true
+        }
+        if let remaining = try? await client.featureCommand(for: mutation.draftScope) {
+            recordUncertain(target: target, commandID: remaining.id, origin: .primaryEpic)
+        } else {
+            recordRefused(target: target, intent: nil, message: "Could not confirm the Primary Epic move.")
+        }
+        return false
     }
 
     private func settleUndo(
@@ -155,6 +229,7 @@ package struct TicketUndoStripView: View {
     let onRefresh: () -> Void
 
     @State private var busy = false
+    @FocusState private var stripFocused: Bool
 
     package init(
         store: TicketEditReceiptStore,
@@ -168,6 +243,11 @@ package struct TicketUndoStripView: View {
         self.entry = entry
         self.onShowAgain = onShowAgain
         self.onRefresh = onRefresh
+    }
+
+    private var expiryKey: String {
+        guard case .committed(let target, let msg, _, let exp) = store.current else { return "none" }
+        return "\(target.id):\(msg):\(exp):\(store.isHovered):\(store.isFocused)"
     }
 
     package var body: some View {
@@ -186,7 +266,17 @@ package struct TicketUndoStripView: View {
         .padding(.vertical, Spacing.small)
         .background(Card.background)
         .pageStripGuard(entry: entry, scrolls: false)
+        .focused($stripFocused)
         .onHover { store.isHovered = $0 }
+        .onChange(of: stripFocused) { _, focused in store.isFocused = focused }
+        .task(id: expiryKey) { await waitForExpiry() }
+    }
+
+    private func waitForExpiry() async {
+        guard !store.isHovered, !store.isFocused, let remaining = store.remainingWindow else { return }
+        if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+        guard !Task.isCancelled else { return }
+        store.expireIfElapsed()
     }
 
     @ViewBuilder

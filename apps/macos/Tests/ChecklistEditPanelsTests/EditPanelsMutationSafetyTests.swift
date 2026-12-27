@@ -124,14 +124,9 @@ final class EditPanelsMutationSafetyTests: XCTestCase {
 
     func testPrimaryEpicPagedPickerConfirmedMoveAndBehindPanelStaleRefusal() async throws {
         let server = EditTestServer()
-        let fixture = try server.makeFixture()
 
-        try await fixture.withSession { _ in
-            fixture.device.permit()
-            let receipts = TicketEditReceiptStore()
-            let epicSession = EditPanelSession(client: fixture.client, displayed: displayed, receipts: receipts)
-            let model = PrimaryEpicQuickPanelModel(session: epicSession)
-            await model.load()
+        try await server.withPermittedSession { fixture, receipts in
+            let model = await loadEpicModel(fixture: fixture, displayed: displayed, receipts: receipts)
             XCTAssertEqual(model.epics.map(\.id), ["epic-2"])
             XCTAssertEqual(model.nextCursor, "page-2")
 
@@ -148,9 +143,7 @@ final class EditPanelsMutationSafetyTests: XCTestCase {
 
             // Fresh open at rev 6 commits exact group_membership move.
             let rev6 = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("6"))
-            let freshSession = EditPanelSession(client: fixture.client, displayed: rev6, receipts: receipts)
-            let freshModel = PrimaryEpicQuickPanelModel(session: freshSession)
-            await freshModel.load()
+            let freshModel = await loadEpicModel(fixture: fixture, displayed: rev6, receipts: receipts)
             await freshModel.prepareMove(to: "epic-2")
             assertTrue(await freshModel.confirmMove())
             let moveReq = try XCTUnwrap(fixture.requests("/v1/commands/group_membership").last)
@@ -194,6 +187,76 @@ final class EditPanelsMutationSafetyTests: XCTestCase {
             XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 1)
             XCTAssertEqual(fixture.requests("/v1/commands/task_edit").count, 1)
         }
+    }
+
+    func testPrimaryEpicHeld503MoveRecoversAndRetiresViaUndoStripCheckReceipt() async throws {
+        let server = EditTestServer()
+
+        try await server.withPermittedSession { fixture, receipts in
+            let model = await loadEpicModel(fixture: fixture, displayed: displayed, receipts: receipts)
+            await model.prepareMove(to: "epic-2")
+
+            // Drop the group_membership reply with 503 after recording on server.
+            server.configure { $0.failNextCommandWith503 = true }
+            assertFalse(await model.confirmMove())
+            XCTAssertTrue(model.hasPending)
+            guard case .uncertain(_, let pendingID, _) = receipts.current else {
+                return XCTFail("Expected uncertain receipt after 503 Primary Epic move")
+            }
+            let pendingBefore = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(pendingBefore.count, 1)
+
+            // Pressing "Check receipt" on the bottom Undo strip must poll, settle, and retire the group command.
+            var refreshed = false
+            assertTrue(await receipts.checkReceipt(using: fixture.client, onRefresh: { refreshed = true }))
+            XCTAssertTrue(refreshed)
+            XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 1)
+            XCTAssertEqual(fixture.requests("/v1/commands/group_membership").count, 1)
+            XCTAssertGreaterThanOrEqual(fixture.requests("/v1/commands/" + pendingID).count, 1)
+            let pendingAfter = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(pendingAfter.count, 0, "Pending group_membership command must be retired")
+            if case .committed(_, let message, _, _) = receipts.current {
+                XCTAssertEqual(message, "Primary Epic updated.")
+            } else {
+                XCTFail("Expected committed receipt after Primary Epic receipt check")
+            }
+        }
+    }
+
+    func testNonNumericDisplayedRevisionFailsClosedWithZeroAdmissions() async throws {
+        let server = EditTestServer()
+        let fixture = try server.makeFixture()
+        let malformed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("not-a-number"))
+
+        try await fixture.withSession { _ in
+            fixture.device.permit()
+            let receipts = TicketEditReceiptStore()
+            let session = EditPanelSession(client: fixture.client, displayed: malformed, receipts: receipts)
+            let priority = PriorityQuickPanelModel(session: session)
+            await priority.load()
+            XCTAssertNotNil(session.staleMessage)
+            XCTAssertFalse(session.canMutate)
+            assertFalse(await priority.commitPriority("high"))
+
+            let epicModel = PrimaryEpicQuickPanelModel(session: EditPanelSession(
+                client: fixture.client, displayed: malformed, receipts: receipts
+            ))
+            await epicModel.load()
+            XCTAssertNotNil(epicModel.staleMessage)
+            assertFalse(await epicModel.confirmMove())
+            XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 0)
+        }
+    }
+
+    private func loadEpicModel(
+        fixture: OwnerFixture,
+        displayed: DisplayedRevision,
+        receipts: TicketEditReceiptStore
+    ) async -> PrimaryEpicQuickPanelModel {
+        let session = EditPanelSession(client: fixture.client, displayed: displayed, receipts: receipts)
+        let model = PrimaryEpicQuickPanelModel(session: session)
+        await model.load()
+        return model
     }
 
     private func waitUntil(timeout: Duration = .seconds(5), _ check: () -> Bool) async throws {

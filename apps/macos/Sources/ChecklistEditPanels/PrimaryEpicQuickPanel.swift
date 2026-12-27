@@ -79,7 +79,7 @@ package final class PrimaryEpicQuickPanelModel {
             ticketKey = TicketPanelText.plain(fresh.record["key"].string ?? displayed.id.rawValue)
             ticketTitle = TicketPanelText.plain(fresh.record["title"].string ?? "Ticket")
             isTrashed = fresh.trashed
-            if let expected = displayedVersion, fresh.revision?.version != expected {
+            if displayedVersion == nil || fresh.revision?.version != displayedVersion {
                 staleMessage = TicketActionIssue.stale.localizedDescription
             }
             if fresh.unavailable == nil {
@@ -132,7 +132,7 @@ package final class PrimaryEpicQuickPanelModel {
         defer { busy = false }
         do {
             let fresh = try await TicketRevision.fetch(watchID, using: client)
-            if let expected = displayedVersion, fresh.revision?.version != expected || fresh.unavailable != nil {
+            guard let expected = displayedVersion, fresh.revision?.version == expected, fresh.unavailable == nil else {
                 staleMessage = TicketActionIssue.stale.localizedDescription
                 receipts.recordRefused(target: watchID, intent: session.intent, message: TicketActionIssue.stale.localizedDescription)
                 return false
@@ -164,7 +164,7 @@ package final class PrimaryEpicQuickPanelModel {
             return true
         }
         if hasPending, let pending = try? await client.featureCommand(for: mutation.draftScope) {
-            receipts.recordUncertain(target: watchID, commandID: pending.id)
+            receipts.recordUncertain(target: watchID, commandID: pending.id, origin: .primaryEpic)
         } else {
             let msg = "Could not move ticket to the selected Epic."
             issue = msg

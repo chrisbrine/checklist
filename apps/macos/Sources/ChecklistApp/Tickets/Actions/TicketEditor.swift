@@ -66,19 +66,39 @@ package struct TicketEditor: View {
     }
 
     private func acceptance(_ items: Binding<[TicketCriterion]>) -> some View {
-        section("Acceptance") {
-            ForEach(items) { criterion($0, from: items) }
-            Button("Add acceptance item", systemImage: "plus") {
-                items.wrappedValue.append(TicketCriterion())
-            }.disabled(items.wrappedValue.count >= 100)
+        let firstID = items.wrappedValue.first?.id
+        return section("Acceptance") {
+            ForEach(items) { item in criterion(item, isFirst: item.wrappedValue.id == firstID, from: items) }
+            addAcceptanceButton(items)
         }
     }
 
-    private func criterion(_ value: Binding<TicketCriterion>, from items: Binding<[TicketCriterion]>) -> some View {
+    @ViewBuilder
+    private func addAcceptanceButton(_ items: Binding<[TicketCriterion]>) -> some View {
+        let button = Button("Add acceptance item", systemImage: "plus") {
+            items.wrappedValue.append(TicketCriterion())
+        }.disabled(items.wrappedValue.count >= 100)
+        if items.wrappedValue.isEmpty {
+            button.focused($activeField, equals: .acceptance)
+        } else {
+            button
+        }
+    }
+
+    private func criterion(_ value: Binding<TicketCriterion>, isFirst: Bool, from items: Binding<[TicketCriterion]>) -> some View {
         HStack {
-            TextField("Acceptance item", text: value.text, axis: .vertical)
+            criterionField(value.text, isFirst: isFirst)
             Button("Remove item", systemImage: "minus.circle") { remove(value.wrappedValue.id, from: items) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder
+    private func criterionField(_ text: Binding<String>, isFirst: Bool) -> some View {
+        if isFirst {
+            TextField("Acceptance item", text: text, axis: .vertical).focused($activeField, equals: .acceptance)
+        } else {
+            TextField("Acceptance item", text: text, axis: .vertical)
         }
     }
 

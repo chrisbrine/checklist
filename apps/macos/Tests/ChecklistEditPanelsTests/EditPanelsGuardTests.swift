@@ -1,6 +1,7 @@
 import AppKit
 import ChecklistEditPanels
 import ChecklistTicketIntents
+import ChecklistTransport
 import SwiftUI
 import XCTest
 @testable import ChecklistTestFixtures
@@ -53,23 +54,14 @@ final class EditPanelsGuardTests: XCTestCase {
 
     func testPriorityQuickPanelRendersGuardedDecisionButtonsAndRejectsPrematureSyntheticPress() async throws {
         let server = EditTestServer()
-        let fixture = try server.makeFixture()
         let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("5"))
 
-        try await fixture.withSession { _ in
-            fixture.device.permit()
+        try await server.withPermittedSession { fixture, _ in
             let provider = EditFormProvider(client: fixture.client)
             let intent = TicketIntent.ticketChange(.init(
                 target: displayed, what: .priority, anchor: TicketAnchor(x: 10, y: 20, width: 80, height: 28)
             ))
-            let form = try XCTUnwrap(provider.form(for: intent, entry: .page, close: {}))
-            let gate = StripGuard(visible: { _ in true })
-            gate.scrolls = true
-            gate.current = { true }
-            let view = HostedView(
-                form.environment(\.commitGuard, gate).background(StripSurface(gate: gate)),
-                size: CGSize(width: 440, height: 360)
-            )
+            let (view, gate) = try hostGuardedForm(provider: provider, intent: intent, size: CGSize(width: 440, height: 360))
             defer { view.close() }
 
             try await view.wait("priority buttons loaded") { !view.views(DecisionButton.self).isEmpty }
@@ -91,6 +83,87 @@ final class EditPanelsGuardTests: XCTestCase {
             }
             XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 1)
         }
+    }
+
+    func testKeptDraftAssigneeUpgradeUsesGuardedDecisionButtons() async throws {
+        let server = EditTestServer()
+        let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("5"))
+
+        try await server.withPermittedSession { fixture, receipts in
+            try await fixture.client.saveDraft(
+                try makeSavedAssignmentDraftData(),
+                target: DraftScope(projectID: "p", form: "ticket-assignment:t1")
+            )
+            server.configure { $0.failNextCommandWith503 = true }
+            let seed = PriorityQuickPanelModel(session: EditPanelSession(
+                client: fixture.client, displayed: displayed, receipts: TicketEditReceiptStore()
+            ))
+            await seed.load()
+            assertFalse(await seed.commitPriority("high"))
+            server.configure { $0.revision = 5 }
+
+            let admissionsBefore = fixture.requests("/v1/command-admissions").count
+            let provider = EditFormProvider(client: fixture.client, receipts: receipts)
+            let intent = TicketIntent.ticketChange(.init(
+                target: displayed, what: .assignee, anchor: TicketAnchor(x: 10, y: 20, width: 80, height: 28)
+            ))
+            let (view, _) = try hostGuardedForm(provider: provider, intent: intent, size: CGSize(width: 540, height: 520))
+            defer { view.close() }
+
+            try await view.wait("kept-draft sheet guarded buttons") {
+                let keys = Set(view.views(DecisionButton.self).map(\.key))
+                return keys.contains("save-assignment") && keys.contains("check-pending")
+            }
+            let checkButton = try XCTUnwrap(view.views(DecisionButton.self).first { $0.key == "check-pending" })
+            checkButton.performClick(nil)
+            XCTAssertFalse(checkButton.accessibilityPerformPress())
+            XCTAssertEqual(fixture.requests("/v1/command-admissions").count, admissionsBefore)
+        }
+    }
+
+    func testKeptDraftAssigneeUpgradeRefusesStaleAndTrashedTickets() async throws {
+        let server = EditTestServer()
+        let fixture = try server.makeFixture()
+        let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("5"))
+
+        try await fixture.withSession { _ in
+            try await fixture.client.saveDraft(
+                try makeSavedAssignmentDraftData(),
+                target: DraftScope(projectID: "p", form: "ticket-assignment:t1")
+            )
+            let receipts = TicketEditReceiptStore()
+
+            // Stale displayed revision (rev 6 vs displayed rev 5) MUST refuse the kept-draft sheet upgrade.
+            server.configure { $0.revision = 6 }
+            let staleModel = AssigneeQuickPanelModel(session: EditPanelSession(
+                client: fixture.client, displayed: displayed, receipts: receipts
+            ))
+            await staleModel.load()
+            XCTAssertTrue(staleModel.hasKeptDraft)
+            XCTAssertNotNil(staleModel.session.staleMessage)
+            XCTAssertFalse(staleModel.shouldUpgradeToKeptDraftSheet)
+
+            // Trashed ticket MUST also refuse the kept-draft sheet upgrade (Row 88).
+            server.configure { $0.revision = 5; $0.trashed = true }
+            let trashModel = AssigneeQuickPanelModel(session: EditPanelSession(
+                client: fixture.client, displayed: displayed, receipts: receipts
+            ))
+            await trashModel.load()
+            XCTAssertFalse(trashModel.shouldUpgradeToKeptDraftSheet)
+        }
+    }
+
+    private func hostGuardedForm(
+        provider: EditFormProvider,
+        intent: TicketIntent,
+        size: CGSize
+    ) throws -> (HostedView, StripGuard) {
+        let form = try XCTUnwrap(provider.form(for: intent, entry: .page, close: {}))
+        let gate = StripGuard(visible: { _ in true })
+        gate.scrolls = true
+        gate.current = { true }
+        let view = HostedView(form.environment(\.commitGuard, gate).background(StripSurface(gate: gate)), size: size)
+        return (view, gate)
     }
 
     func testChecklistEditPanelsImportsZeroWebKitOrSharedWebModules() throws {

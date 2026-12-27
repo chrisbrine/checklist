@@ -44,9 +44,11 @@ package struct TicketActionFormHost: View {
         .pageStripGuard(entry: entry, scrolls: true)
         .task(id: watchID) { await loadTicket() }
         .onDisappear { actionSession.close() }
-        .onChange(of: actionSession.notice) { _, latest in mirrorNotice(latest) }
+        .onChange(of: actionSession.notice) { _, latest in
+            receipts.mirrorSheetNotice(latest, target: watchID, undo: actionSession.undo)
+        }
         .onChange(of: actionSession.pending?.id) { _, pendingID in
-            if let pendingID { receipts.recordUncertain(target: watchID, commandID: pendingID) }
+            receipts.mirrorSheetPending(pendingID, target: watchID)
         }
     }
 
@@ -103,7 +105,7 @@ package struct TicketActionFormHost: View {
         await actionSession.observe(watchID, client: client, connected: true)
         do {
             let fresh = try await TicketRevision.fetch(watchID, using: client)
-            if let expected = displayedVersion, fresh.revision?.version != expected {
+            guard let expected = displayedVersion, fresh.revision?.version == expected else {
                 staleMessage = TicketActionIssue.stale.localizedDescription
                 return
             }
@@ -120,10 +122,5 @@ package struct TicketActionFormHost: View {
                 target = refreshed
             }
         }
-    }
-
-    private func mirrorNotice(_ text: String?) {
-        guard let text else { return }
-        receipts.recordCommitted(target: watchID, message: text, undo: actionSession.undo)
     }
 }
