@@ -13,13 +13,14 @@ use serde_json::{Value, json};
 async fn archived_projects_readonly_and_bulk_readiness_with_undo() {
     let env = start_env(setup_seeded().await).await;
 
-    verify_archived_projects_readonly(&env.f, &env.http, &env.reader).await;
+    verify_archived_project_lists(&env.f, &env.http, &env.reader).await;
+    verify_archived_project_access(&env.f, &env.http, &env.reader).await;
     seed_bulk_readiness_tickets(&env.f).await;
     let orig_cmd = verify_bulk_readiness_preview_and_apply(&env.f, &env.http, &env.reader).await;
     verify_bulk_readiness_undo(&env.f, &env.http, &env.reader, &orig_cmd).await;
 }
 
-async fn verify_archived_projects_readonly(f: &Fixture, http: &Http, reader: &reader::Reader) {
+async fn verify_archived_project_lists(f: &Fixture, http: &Http, reader: &reader::Reader) {
     sqlx::query("UPDATE checklist.projects SET archived=true, revision=revision+1 WHERE id=$1")
         .bind(OTHER_PROJECT)
         .execute(&f.pool)
@@ -44,7 +45,9 @@ async fn verify_archived_projects_readonly(f: &Fixture, http: &Http, reader: &re
     assert_eq!(arch_rows.len(), 1);
     assert_eq!(arch_rows[0]["id"], OTHER_PROJECT);
     assert_eq!(arch_rows[0]["writable_actions"], json!([]));
+}
 
+async fn verify_archived_project_access(f: &Fixture, http: &Http, reader: &reader::Reader) {
     let arch_sel = browser_selector::encode(OTHER_PROJECT).unwrap();
     for path in [
         format!("/v1/projects/{arch_sel}"),

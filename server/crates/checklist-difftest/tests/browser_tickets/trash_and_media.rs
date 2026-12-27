@@ -156,6 +156,13 @@ async fn verify_media_more_compat(
     assert_eq!(more_row["is_reference"], false);
 }
 
+fn assert_requests_hidden(item: &Value) {
+    let known = item["step"]["known"].as_array().unwrap();
+    assert!(!known.iter().any(|k| k == "owner_requests"));
+    assert!(item["step"]["owner_requests"].is_null());
+    assert!(item["summary"].get("request_count").is_none());
+}
+
 async fn verify_missing_rights_foreign_and_revoked(f: &Fixture, http: &Http, sel: &str) {
     let narrow = enroll_scope(
         f,
@@ -165,11 +172,7 @@ async fn verify_missing_rights_foreign_and_revoked(f: &Fixture, http: &Http, sel
     let detail_path = format!("/v1/projects/{sel}/tickets/ticket-one");
     let (status, etag, body) = get_with_etag(http, &narrow, &detail_path, None).await;
     assert_eq!(status, StatusCode::OK);
-    let item = &body.unwrap()["data"]["item"];
-    let known = item["step"]["known"].as_array().unwrap();
-    assert!(!known.iter().any(|k| k == "owner_requests"));
-    assert!(item["step"]["owner_requests"].is_null());
-    assert!(item["summary"].get("request_count").is_none());
+    assert_requests_hidden(&body.unwrap()["data"]["item"]);
 
     let review = get_browser(
         http,

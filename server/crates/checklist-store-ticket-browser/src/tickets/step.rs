@@ -176,10 +176,11 @@ fn claim_flags(facts: &StepFacts) -> (bool, bool) {
 }
 
 fn evaluate_gates(facts: &StepFacts) -> (GateCounts, bool) {
+    // A matching manifest freezes the gate list, including an explicit empty list.
     let required = facts
         .manifest_gates
         .clone()
-        .filter(|gates| !facts.trashed && facts.manifest_matches && !gates.is_empty())
+        .filter(|_| !facts.trashed && facts.manifest_matches)
         .unwrap_or_else(|| effective_required_gates(&facts.project_policy, &facts.ticket_kind));
     if facts.trashed || !facts.manifest_matches {
         return (

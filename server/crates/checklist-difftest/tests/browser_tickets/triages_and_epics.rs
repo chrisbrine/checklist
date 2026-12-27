@@ -18,7 +18,8 @@ async fn triage_60_member_counts_overflow_epics_and_triage_history() {
 
     verify_60_member_triage_matches_native(&env.f, &env.http, &env.reader, &env.sel).await;
     verify_status_counts_64_overflow(&env.f, &env.http, &env.reader, &env.sel).await;
-    verify_triage_filters_and_epics(&env.f, &env.http, &env.reader, &env.sel).await;
+    verify_triage_filters(&env.f, &env.http, &env.reader, &env.sel).await;
+    verify_epics(&env.f, &env.http, &env.reader, &env.sel).await;
     verify_triage_history_and_message_meta(&env.f, &env.http, &env.reader, &env.sel).await;
 }
 
@@ -131,12 +132,7 @@ async fn verify_status_counts_64_overflow(
     assert_eq!(counts[63], json!({"category": "other", "name": "Other", "count": "3"}));
 }
 
-async fn verify_triage_filters_and_epics(
-    f: &Fixture,
-    http: &Http,
-    reader: &reader::Reader,
-    sel: &str,
-) {
+async fn verify_triage_filters(f: &Fixture, http: &Http, reader: &reader::Reader, sel: &str) {
     let current = assert_parity(http, f, reader, &format!("/v1/projects/{sel}/triages?state=current")).await;
     let cur_ids: Vec<&str> = current["data"]["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
     assert!(cur_ids.contains(&"tr-60") && !cur_ids.contains(&"tr-empty") && !cur_ids.contains(&"tr-arch"));
@@ -148,7 +144,9 @@ async fn verify_triage_filters_and_epics(
 
     let past = assert_parity(http, f, reader, &format!("/v1/projects/{sel}/triages?state=past&text=Old")).await;
     assert_eq!(past["data"]["rows"][0]["id"], "tr-arch");
+}
 
+async fn verify_epics(f: &Fixture, http: &Http, reader: &reader::Reader, sel: &str) {
     let epics_active = assert_parity(http, f, reader, &format!("/v1/projects/{sel}/epics?archived=false&text=Progress")).await;
     let erow = &epics_active["data"]["rows"][0];
     assert_eq!((&erow["id"], &erow["ticket_count"], &erow["completed_count"]), (&json!("ep-prog"), &json!("60"), &json!("15")));
