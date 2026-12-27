@@ -39,6 +39,8 @@ const result = await port.propose(saved.version, "save_identity");
 
 A snapshot is `{version, display, drafts, proposals, status, message}`. The version is an opaque, single-use string. Display is the pair's JSON object. Drafts is an object mapping each offered draft name to an object of exact required field names and their UTF-8 byte limits, for example `{edit_identity:{name:200}}`. All draft values are strings. Proposals is an array of offered names. Only propose a name visible in this snapshot. A proposal has **no arguments**. Status is one of `ready`, `saved`, `pending`, `recorded`, `cancelled`, `stale`, `refused`. Message is plain display text, empty by default. Keep Native available through the shell switch. Never persist snapshots or ask for credentials, commands, paths, file bytes or transfer links.
 
+Validate both the field and the encoded object size before saving. Four full-width digits use 12 UTF-8 bytes. When the limit is ten bytes, keep the entry editable and explain the limit. The bridge rejects this locally without consuming the version. A stale or refused reply is a new snapshot. Explain it even if its message is empty, cancel any waiting press and let the owner recover unsent text within the same authorized scope. If a saved edit changes the target, preview, facts or offered controls, render the new snapshot and require a fresh press. A matching title or section alone cannot establish that the owner saw the new target. Discard transient input on loss of scope.
+
 ### Swift
 
 Import ChecklistWorkspaceAdminHost. Conform a feature-owned class to this package protocol. One instance serves one area and one fixed scope. Its owner keeps drafts and the journal outside the transient view.
@@ -72,7 +74,7 @@ The app owns one AdminPreferences per window. The four preference suffixes are `
 - `ProjectAdminDesk(client:projectID:authorized:refresh:)` with a String project ID.
 - `StorageAdminDesk(client:projects:projectID:authorized:open:)` with authorized [StorageProject], including archived projects, optional fixed project ID and a native (StorageLink) -> Void callback.
 - `IntakeDesk(client:project:authorized:changed:destination:)` with a String project ID. The optional last argument defaults to `IntakeDestination.reviewTypes`. Direct destinations include `.newRound(type:)`, `.newItem(round:)`, `.linkTicket(round:item:)`, `.linkItemTicket(round:item:)`, `.intake(round:)` and `.publish(round:)`.
-- `MediaLifecycleDesk(client:project:round:place:authorized:changed:)` with String project and round IDs. The optional `MediaLifecyclePlace` defaults to nil. Opening a destination must never apply an action.
+- `MediaLifecycleDesk(client:project:round:authorized:changed:)` with String project and round IDs. Set `desk.place` to the desired `MediaLifecyclePlace` before the first read, or leave it nil. Opening a destination must never apply an action.
 
 The authorized closure must check the current window and selection. The refresh and changed closures request a native reread. Keep each closure on the main actor. CL-865 "Bring Overview, Activity, Agents, project settings, storage and the rare media sheets to the shared version" integrates these factories after the feature modules land.
 

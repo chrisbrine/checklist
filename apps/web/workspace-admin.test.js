@@ -91,6 +91,45 @@ test("repeated versions, concurrent requests and late results never restore old 
   await assert.rejects(bridge.port.propose(version, fixture.proposal));
 });
 
+test("activation without a native press offers Native and cannot confirm a proposal", async () => {
+  const calls = [];
+  const {port} = adminBridge("settings", {async request(kind) {
+    calls.push(kind);
+    return kind === "admin_read" ? receipt(fixture) : {offered: "native"};
+  }}, reason => calls.push(reason));
+  const current = await port.read();
+  await assert.rejects(port.propose(current.version, fixture.proposal));
+  await assert.rejects(port.propose(current.version, fixture.proposal));
+  assert.deepEqual(calls, ["admin_read", "admin_propose", "native"]);
+});
+
+test("invalid UTF-8 lengths leave the same version editable, stale and refused replies are data", async () => {
+  const sent = [];
+  const bridge = adminBridge("storage", {async request(kind, fields) {
+    sent.push([kind, fields.values]);
+    const status = ["ready", "stale", "refused", "saved"][sent.length - 1];
+    const reply = receipt(cases[1], crypto.randomUUID(), status);
+    const drafts = {edit_retention: {keep: 10}, edit_text: {first: 32768, second: 32768}};
+    reply.payload = JSON.stringify({...JSON.parse(reply.payload), drafts});
+    return reply;
+  }}, assert.fail);
+  const {port} = bridge;
+  const shown = await port.read();
+  await assert.rejects(port.draft(shown.version, "edit_retention", {keep: "１２３４"}));
+  const long = "a".repeat(32768);
+  await assert.rejects(port.draft(shown.version, "edit_text", {first: long, second: long}));
+  assert.equal(sent.length, 1);
+  const stale = await port.draft(shown.version, "edit_retention", {keep: "35"});
+  assert.equal(stale.status, "stale");
+  await assert.rejects(port.propose(shown.version, "preview_prune"));
+  const refused = await port.draft(stale.version, "edit_retention", {keep: "3"});
+  assert.equal(refused.status, "refused");
+  const recovered = await port.draft(refused.version, "edit_retention", {keep: "4"});
+  assert.equal(recovered.status, "saved");
+  assert.deepEqual(sent.map(([kind]) => kind), ["admin_read", "admin_draft", "admin_draft", "admin_draft"]);
+  bridge.close();
+});
+
 function install(t, kind, area) {
   installDom();
   const events = new EventTarget();

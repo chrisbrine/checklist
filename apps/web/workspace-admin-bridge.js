@@ -61,15 +61,18 @@ export function adminBridge(area, desktop, failure) {
   async function send(kind, fields) {
     check(!closed && !pending);
     const previous = current?.version;
+    let nativeOffer = false;
     current = null;
     try {
       pending = desktop.request(kind, {area, schema: "1", ...fields});
       const reply = await pending;
       check(!closed);
+      nativeOffer = kind === "admin_propose" && reply?.offered === "native";
+      check(!nativeOffer);
       current = decode(reply, area, previous);
       return current;
     } catch {
-      if (!closed) failure();
+      if (!closed) failure(nativeOffer ? "native" : "failed");
       throw new Error("The app could not confirm the result. Check Native before trying again.");
     } finally {
       pending = null;

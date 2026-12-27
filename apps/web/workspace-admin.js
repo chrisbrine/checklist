@@ -45,11 +45,13 @@ function session(area, transport, desktop) {
     detach();
     delete window.__checklistPage;
   }
-  function fail() {
+  function fail(reason) {
     if (signal.aborted) return;
     close();
     document.body.textContent = "Use Native to continue.";
-    void transport.request("failed").catch(() => {});
+    // An accessibility activation without a device press offers Native, without a startup error.
+    const action = reason === "native" ? "native" : "failed";
+    void Promise.resolve().then(() => transport.request(action)).catch(() => {});
   }
   window.addEventListener("pagehide", close, {once: true, signal});
 
@@ -89,7 +91,7 @@ export async function startAdmin() {
   if (transport.kind !== "desktop" || opening?.start?.surface !== "administration") return false;
   const area = opening.start.area, desktop = window.__checklistHost;
   const screen = session(area, transport, desktop);
-  if (!Object.hasOwn(pages, area) || !supported(opening, desktop)) {
+  if (typeof area !== "string" || !Object.hasOwn(pages, area) || !supported(opening, desktop)) {
     screen.fail();
     return true;
   }
