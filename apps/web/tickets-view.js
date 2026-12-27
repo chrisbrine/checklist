@@ -7,7 +7,7 @@ import {activeFilterCount} from "./ticket-filter.js";
 import {aliases, arrange, arrangePage, categoryLabels, categoryOrder, defaultRowHeight, displayCategory, findTicketIndex, mergeInPlacePage, summaryText, triageMatchSummary, triageStateCounts, virtualRange, visibleOrder} from "./ticket-groups.js";
 import {activeAttempt, createTicketRow, hasSecondLine, patchTicketRow, stripBidi} from "./ticket-row.js";
 import {paneApplyFilter, paneOpenNewTicket, paneToggleSelected, routeRowClick} from "./ticket-select.js";
-import {deferHeightChangingRows, ensureGridTabStop, estimateTriageHeight as calcTriageHeight, reconcilePendingPage, triageRanges, triageShell} from "./ticket-stability.js";
+import {deferHeightChangingRows, patchScrolledGrid, rememberGrid, rememberRows, estimateTriageHeight as calcTriageHeight, reconcilePendingPage, triageRanges, triageShell} from "./ticket-stability.js";
 import {saveTicketsPlace} from "./ticket-views.js";
 
 export {activeAttempt, arrange, categoryLabels, defaultRowHeight, displayCategory, virtualRange};
@@ -42,10 +42,10 @@ function rowListNode(items, range, ctx, rowStart, listClass = "rows", ariaLabel 
   for (let idx = range.start; idx < range.end; idx += 1) nodes.push(createTicketRow(items[idx], ctx, rowStart + idx));
   if (range.bottomPx > 0) nodes.push(virtualSpacer("bottom", range.bottomPx));
   if (range.pinnedIndex >= range.end) nodes.push(pinAt(range.pinnedIndex));
-  return el("ul", {
+  return rememberRows(el("ul", {
     className: listClass, attrs: ariaLabel ? {"aria-label": ariaLabel} : {},
     data: {total: String(items.length), windowStart: String(range.start), windowEnd: String(range.end)},
-  }, ...nodes);
+  }, ...nodes), items, range);
 }
 
 function orchestratorBadge(triage, shared) {
@@ -277,13 +277,14 @@ function buildSectionBlocks(triages, sections, window, scoped, vp, virtualize) {
 }
 
 /** Render accumulated ticket units as top-level Triages plus ungrouped status/Epic sections inside a `role="grid"`. */
-export function ticketSections(page, ctx) {
+export function ticketSections(page, ctx, scrollList = null) {
   const window = page.tickets_page, scoped = {...ctx, facets: window.facets};
   const {triages, sections, loadedTickets} = scoped.arranged ?? arrange(window, scoped.group, scoped.triageLoads);
   const vp = scoped.viewport ? {rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold, ...scoped.viewport} : null;
   const totalVisible = triages.reduce((s, e) => s + (scoped.expanded?.has(triageDisclosureKey(e.triage)) ? e.members.length : 0), 0)
     + sections.reduce((s, sec) => s + sec.entries.length, 0);
   const virtualize = Boolean(vp && vp.height > 0 && totalVisible > vp.threshold);
+  if (virtualize && patchScrolledGrid(scrollList, scoped, vp, sliceFor, rowListNode)) return null;
   const blocks = buildSectionBlocks(triages, sections, window, scoped, vp, virtualize);
   if (!blocks.length) blocks.push(emptyState(window, scoped));
   const summary = summaryBar(window, loadedTickets, scoped);
@@ -293,6 +294,6 @@ export function ticketSections(page, ctx) {
   }) : null;
   const root = el("div", {className: "ticket-list-root", attrs: {role: "grid", "aria-label": "Tickets", "aria-rowcount": String(totalVisible)}},
     summary, ...blocks, past);
-  ensureGridTabStop(root);
+  rememberGrid(root, scoped);
   return [root];
 }

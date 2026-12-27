@@ -196,7 +196,12 @@ test("row menu, Filter/View popovers, Trash scope and 1,500 tickets + 30 open Tr
   const mounted = await tab.run(() => document.querySelectorAll(".ticket-item:not(.ticket-row-sample)").length);
   assert.ok(mounted > 0 && mounted < 140, `expected virtualized DOM rows for 1500 tickets + 30 open Triages, got ${mounted}`);
   // Scroll mid-board: assert settled scrollTop, 1 reachable tab stop, exact pinned focused button identity, and 400% zoom / 180% text anchor preservation.
-  await tab.run(() => { document.getElementById("main").scrollTop = 51070; });
+  await tab.run(() => {
+    document.activeElement?.blur();
+    window.__board = document.querySelector(".ticket-list-root");
+    window.__header = document.querySelector(".triage .disclosure");
+    document.getElementById("main").scrollTop = 51070;
+  });
   await wait(250);
   const mid = await tab.run(() => {
     const m = document.getElementById("main"), mTop = m.getBoundingClientRect().top;
@@ -205,6 +210,8 @@ test("row menu, Filter/View popovers, Trash scope and 1,500 tickets + 30 open Tr
     return {top: Math.round(m.scrollTop), first: Number(vis?.getAttribute("aria-rowindex") ?? 0), stops};
   });
   assert.ok(mid.top > 40000 && mid.first > 500 && mid.stops === 1, `expected settled mid scroll & 1 tab stop, got ${JSON.stringify(mid)}`);
+  assert.equal(await tab.run(() => window.__board === document.querySelector(".ticket-list-root")
+    && window.__header === document.querySelector(".triage .disclosure")), true, "scroll preserves the existing board and Triage controls");
   await tab.send("Emulation.setDeviceMetricsOverride", {width: 360, height: 225, deviceScaleFactor: 4, mobile: false});
   await wait(200);
   const z400 = await tab.run(() => Number([...document.querySelectorAll(".ticket-item:not(.pinned-offscreen)")].find(n => n.getBoundingClientRect().top >= 0)?.getAttribute("aria-rowindex") ?? 0));

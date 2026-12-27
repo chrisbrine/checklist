@@ -199,7 +199,8 @@
 }
 .pane-separator::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background var(--quick) var(--ease); }
 .pane-separator:hover::after, .pane-separator:focus-visible::after { background: var(--accent); }
-.rail-separator { right: -4px; }
+.rail-separator { right: 0; }
+.rail-separator::after { left: auto; right: 0; }
 .detail-separator { left: -4px; }
 
 /* Spacious layout (>= 73.3rem): no empty detail column when nothing is open; resizable rail & detail pane. */

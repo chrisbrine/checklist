@@ -2,7 +2,7 @@
  * deep place/anchor restoration across virtualized pages and scroller switches, and revision reconciliation (CL-864 T2). */
 import {el} from "./dom.js";
 import {scopedKey} from "./routes.js";
-import {activeScrollBox, isDocBox} from "./row-heights.js";
+import {activeScrollBox, isDocBox, keepScroll} from "./row-heights.js";
 import {findTicketIndex} from "./ticket-groups.js";
 
 /** Scroll either `#main` or the document scroller to an absolute vertical offset. */
@@ -252,10 +252,70 @@ export function triageShell(entry, ctx, label, expanded, ranges, build) {
   const matches = cached && cached.app === ctx.app && cached.label === label && cached.filtered === ctx.filtered
     && cached.expanded === expanded && cached.geometry === geometry;
   const spare = matches && cached.previous?.deref();
-  const node = spare && spare.isConnected === false ? spare : build();
+  const node = spare && spare.isConnected === false && !shiftedTriages.has(spare) ? spare : build();
   spareTriages.set(entry, {
     app: ctx.app, label, filtered: ctx.filtered, expanded, geometry,
     previous: matches ? cached.current : null, current: new WeakRef(node),
   });
   return node;
+}
+
+const mountedGrids = new WeakMap(), mountedRows = new WeakMap(), shiftedTriages = new WeakSet();
+
+export function rememberRows(list, items, range) {
+  mountedRows.set(list, {items, range});
+  return list;
+}
+
+function gridState(ctx) {
+  const {project, surface, tab} = ctx.app.state;
+  return [ctx.app, ctx.arranged, project, surface, tab, ctx.filters, ctx.selected, ctx.selecting, ctx.activeRowKey,
+    ctx.heights.signature, JSON.stringify(ctx.rowFields), JSON.stringify([...ctx.expanded])];
+}
+
+export function rememberGrid(root, ctx) {
+  if (ctx.app && ctx.arranged && ctx.heights) mountedGrids.set(root, gridState(ctx));
+  ensureGridTabStop(root);
+}
+
+function sameSlice(old, next) {
+  return old.start === next.start && old.end === next.end && old.pinnedIndex === next.pinnedIndex
+    && old.topPx === next.topPx && old.bottomPx === next.bottomPx;
+}
+
+function patchRowList({list, items, range, row}, ctx, makeList) {
+  const parent = list.closest(".triage");
+  if (parent) shiftedTriages.add(parent);
+  list.replaceWith(makeList(items, range, ctx, row, list.className, list.getAttribute("aria-label")));
+}
+
+function canPatchGrid(root, ctx) {
+  const previous = mountedGrids.get(root);
+  return previous && !root.contains(document.activeElement) && !ctx.keepKey && !ctx.selecting
+    && gridState(ctx).every((value, index) => value === previous[index]);
+}
+
+/** A scroll of the same grid may change a handful of windows. Read all offsets before moving any list. */
+export function patchScrolledGrid(scroll, ctx, vp, slice, makeList) {
+  const root = scroll?.list.querySelector(".ticket-list-root");
+  if (!canPatchGrid(root, ctx)) return false;
+  const top = scroll.list.getBoundingClientRect().top, changes = [];
+  let row = 1;
+  for (const list of root.querySelectorAll("ul[data-window-start]")) {
+    const old = mountedRows.get(list);
+    if (!old) return false;
+    const range = slice(old.items, list.getBoundingClientRect().top - top, vp, true, ctx);
+    if (!sameSlice(old.range, range)) changes.push({list, items: old.items, range, row});
+    row += old.items.length;
+  }
+  if (row - 1 !== Number(root.getAttribute("aria-rowcount"))) return false;
+  if (!changes.length) return true;
+  keepScroll(scroll.list, scroll.box, () => {
+    for (const change of changes) patchRowList(change, ctx, makeList);
+  }, {scroll: true});
+  for (const btn of root.querySelectorAll('.row.ticket[tabindex="0"]')) {
+    if (btn.dataset.key !== ctx.activeRowKey) btn.setAttribute("tabindex", "-1");
+  }
+  ensureGridTabStop(root);
+  return true;
 }

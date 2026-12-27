@@ -270,11 +270,11 @@ export class MainPane {
 
   #keepToolbar(mode) { return mode === "scroll" || (mode === "passive" && document.activeElement?.dataset?.key === "filter:text"); }
 
-  #view(viewport, withToolbar = true) {
+  #view(viewport, withToolbar = true, scrollList = null) {
     if (this.page.kind !== "tickets") return views[this.page.kind](this.page.data, this.app, viewport);
     const {ctx, ordered} = buildSharedRowContext(this, this.page.data, viewport, announce);
     this.orderedTickets = ordered;
-    return {toolbar: withToolbar ? buildSharedToolbar(this, this.page.data, ordered, announce) : null, nodes: ticketSections(this.page.data, ctx), next: this.page.data.tickets_page.has_more ? this.page.data.tickets_page.next_cursor : null};
+    return {toolbar: withToolbar ? buildSharedToolbar(this, this.page.data, ordered, announce) : null, nodes: ticketSections(this.page.data, ctx, scrollList), next: this.page.data.tickets_page.has_more ? this.page.data.tickets_page.next_cursor : null};
   }
 
   #placeRows(seen, drawn) {
@@ -302,9 +302,10 @@ export class MainPane {
     const seen = this.viewport(), box = activeScrollBox(ui.main), isTickets = this.page.kind === "tickets";
     this.#prepareCatalog();
     const anchor = isTickets ? prepareTicketsRender(this, mode, seen, ui.list, box, offerHostCommands) : null;
-    const view = this.#view(seen, !this.#keepToolbar(mode)), drawn = {announce, placed: () => this.app.deck.place()};
+    const view = this.#view(seen, !this.#keepToolbar(mode), scroll ? {list: ui.list, box} : null), drawn = {announce, placed: () => this.app.deck.place()};
     this.#paintToolbar(view.toolbar, mode, passive);
-    keepScroll(ui.list, box, () => { replace(ui.list, view.nodes, {passive, scroll, ...drawn}); this.#placeRows(seen, drawn); }, {scroll});
+    if (view.nodes) keepScroll(ui.list, box, () => { replace(ui.list, view.nodes, {passive, scroll, ...drawn}); this.#placeRows(seen, drawn); }, {scroll});
+    else drawn.placed();
     if (isTickets) finishTicketsRender(this, anchor, ui.list, box);
     else if (this.page.kind === "rounds") this.app.reviewPage.placed();
     this.next = view.next;
