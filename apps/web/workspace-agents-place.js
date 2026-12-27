@@ -11,6 +11,7 @@ function settle(old, fresh) {
   if (!old.isEqualNode(fresh)) {
     if (old.nodeType !== Node.ELEMENT_NODE || old.tagName !== fresh.tagName || old.tagName === "SELECT" || !old.cloneNode(false).isEqualNode(fresh.cloneNode(false))) return false;
     patch(old, fresh);
+    return true;
   }
   const wanted = fieldsOf(fresh);
   fieldsOf(old).forEach((field, at) => { if (wanted[at] && field.value !== wanted[at].value) field.value = wanted[at].value; });
