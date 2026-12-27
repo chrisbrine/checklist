@@ -45,8 +45,9 @@ def inventory(folder):
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("invalid release directory")
     names = {path.name for path in folder.iterdir()} - {MANIFEST}
-    if not REQUIRED <= names or len(names) > 256:
-        raise ValueError(f"invalid release inventory ({len(names)} files), missing {sorted(REQUIRED - names)}")
+    required = REQUIRED | ({"webcodecs-player.js"} if "take-canvas.js" in names else set())
+    if not required <= names or len(names) > 256:
+        raise ValueError(f"invalid release inventory ({len(names)} files), missing {sorted(required - names)}")
     files = []
     for name in sorted(names):
         mime = media_type(name)

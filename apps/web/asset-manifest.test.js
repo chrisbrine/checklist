@@ -15,8 +15,8 @@ const name = "asset-manifest.json";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "web-release-"));
-  const [source, staging] = ["source", "staging"].map(dir => join(root, dir));
-  mkdirSync(source);
+  const source = join(root, "apps", "web"), staging = join(root, "staging");
+  mkdirSync(source, {recursive: true});
   mkdirSync(staging);
   for (const file of ["index.html", "main.js", "manifest.webmanifest", "style.css", "future.js", "other.test.js"]) {
     writeFileSync(join(source, file), file);
@@ -33,6 +33,25 @@ function release() {
   const path = join(folder, name);
   return {folder, path, source, manifest: JSON.parse(readFileSync(path))};
 }
+
+test("a release with the take canvas must include its shared player", () => {
+  const incomplete = fixture();
+  writeFileSync(join(incomplete.source, "take-canvas.js"), "canvas");
+  const refused = incomplete.publish();
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /missing .*webcodecs-player\.js/);
+
+  const complete = fixture();
+  const shared = join(complete.source, "../../server/crates/checklist-web-core/js");
+  mkdirSync(shared, {recursive: true});
+  writeFileSync(join(shared, "webcodecs-player.js"), "player");
+  writeFileSync(join(complete.source, "take-canvas.js"), "canvas");
+  const run = complete.publish();
+  assert.equal(run.status, 0, run.stderr);
+  const folder = run.stdout.trim();
+  assert.equal(readFileSync(join(folder, "webcodecs-player.js"), "utf8"), "player");
+  assert.equal(build("--verify", folder, "--source", complete.source).status, 0);
+});
 
 test("a new module joins the closed release without changing any inventory", () => {
   const {folder, manifest} = release();
