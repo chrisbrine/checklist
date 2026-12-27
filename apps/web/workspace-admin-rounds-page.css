@@ -1,0 +1,42 @@
+.admin-rounds {
+  container: round / inline-size;
+  color: var(--ink);
+  background: var(--sheet);
+  padding: var(--s5);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-rounds :is(.round-body, .round-notice) { max-width: 46rem; margin: auto; }
+.admin-rounds .round-body { display: grid; gap: var(--s5); grid-template-columns: minmax(0, 1fr); }
+.admin-rounds :is(header, nav, .round-actions, .round-items li) {
+  display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center;
+}
+.admin-rounds :is(h1, .round-check:first-child) { flex: 1 1 12rem; }
+.admin-rounds .round-state { color: var(--accent); font-weight: 580; }
+.admin-rounds nav { border-bottom: 1px solid var(--line); gap: var(--s2); padding-bottom: var(--s3); }
+.admin-rounds button { max-width: 100%; white-space: normal; }
+.admin-rounds nav button { border: 0; color: var(--ink-2); padding: var(--s2) var(--s3); }
+.admin-rounds nav [aria-pressed=true] { color: var(--accent); background: var(--accent-soft); font-weight: 620; }
+.admin-rounds .round-actions { align-items: flex-end; }
+.admin-rounds :is(.round-field, .round-check) { display: flex; gap: var(--s2); min-width: 0; }
+.admin-rounds .round-field { flex-direction: column; font-size: .9rem; font-weight: 540; color: var(--ink-2); flex: 1 1 12rem; }
+.admin-rounds :is(select, input, textarea) { color: var(--ink); font-size: 1rem; font-weight: 400; accent-color: var(--accent); }
+.admin-rounds .round-items { max-height: min(18rem, 42vh); overflow-y: auto; margin-block: var(--s3); border-block: 1px solid var(--line); }
+.admin-rounds .round-items li { padding: var(--s3); }
+.admin-rounds .round-items li + li { border-top: 1px solid var(--line); }
+.admin-rounds .round-items li:has(:checked) { background: var(--accent-soft); }
+.admin-rounds .round-check { gap: var(--s3); align-items: center; cursor: pointer; min-height: var(--hit); }
+.admin-rounds .round-check input { inline-size: 1.1rem; block-size: 1.1rem; flex: none; }
+.admin-rounds small { display: block; color: var(--ink-2); }
+.admin-rounds .round-line { white-space: pre-wrap; margin: 0; }
+.admin-rounds .round-notice:not(:empty) { color: var(--ink-2); margin-bottom: var(--s3); }
+.admin-rounds :is(.round-primary, .round-secondary, .round-danger) { justify-self: start; font-weight: 550; }
+.admin-rounds .round-primary { background: var(--accent); color: var(--sheet); border-color: var(--accent); }
+.admin-rounds .round-danger { color: var(--danger); }
+.admin-rounds summary { cursor: pointer; color: var(--accent); }
+.admin-rounds details > * + * { margin-top: var(--s3); }
+.admin-rounds .round-body[aria-busy] { opacity: .7; }
+@container round (max-width: 26rem) {
+  .admin-rounds :is(.round-actions, header) > .round-field { flex-basis: 100%; }
+  .admin-rounds nav button { padding-inline: var(--s2); }
+}
