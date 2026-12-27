@@ -1,6 +1,6 @@
 //! Row projection, decoding and validation helpers for `checklist.integration_links`.
 
-use checklist_integration_core::{IntegrationRefusalCode, LinkCursorState, LinkFilterConfig};
+use checklist_integration_core::{IntegrationRefusalCode, StartMode};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
@@ -65,10 +65,13 @@ pub(crate) fn decode_link_row(
         .as_deref()
         .map(|code| enum_from_wire(code, "last_error_code"))
         .transpose()?;
-    let filters: LinkFilterConfig = serde_json::from_value(row.filters)
+    let filters = serde_json::from_value(row.filters)
         .map_err(|_| IntegrationStoreError::conflict("invalid filters jsonb"))?;
-    let cursor_state: LinkCursorState = serde_json::from_value(row.cursor_state)
+    let cursor_state = serde_json::from_value(row.cursor_state)
         .map_err(|_| IntegrationStoreError::conflict("invalid cursor_state jsonb"))?;
+    let start_mode = enum_from_wire(&row.start_mode, "start_mode")?;
+    // Older edits changed the mode without setting or clearing its cutoff.
+    let cutoff = row.initial_cutoff_at.unwrap_or(row.created_at);
     Ok(IntegrationLinkRecord {
         id: row.id,
         connection_id: row.connection_id,
@@ -83,9 +86,9 @@ pub(crate) fn decode_link_row(
         epic_name_template: row.epic_name_template,
         triage_id: row.triage_id,
         filters,
-        start_mode: enum_from_wire(&row.start_mode, "start_mode")?,
+        start_mode,
         start_mode_locked: row.start_mode_locked,
-        initial_cutoff_at: row.initial_cutoff_at,
+        initial_cutoff_at: (start_mode == StartMode::OnlyNew).then_some(cutoff),
         write_back_config: row.write_back_config,
         activity_notes_enabled: row.activity_notes_enabled,
         per_run_cap: row.per_run_cap,
