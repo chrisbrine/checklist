@@ -2,7 +2,7 @@ import ChecklistOwner
 import ChecklistStyle
 import SwiftUI
 
-struct GroupTextSheet: View {
+package struct GroupTextSheet: View {
     let kind: ChecklistGroupKind
     let group: GroupRecord?
     let location: GroupEditorLocation?
@@ -12,8 +12,8 @@ struct GroupTextSheet: View {
     @State private var form: GroupTextDraft
     @State private var loaded = false
 
-    init(kind: ChecklistGroupKind, gateway: GroupGateway, group: GroupRecord?,
-         location: GroupEditorLocation? = nil, onCommitted: @escaping (WatchID) -> Void) {
+    package init(kind: ChecklistGroupKind, gateway: GroupGateway, group: GroupRecord?,
+                 location: GroupEditorLocation? = nil, onCommitted: @escaping (WatchID) -> Void) {
         self.kind = kind
         self.group = group
         self.location = location
@@ -27,7 +27,7 @@ struct GroupTextSheet: View {
     private var creating: Bool { group == nil }
     private var staleDraft: Bool { group?.revision != form.basedOnRevision }
 
-    var body: some View {
+    package var body: some View {
         GroupDialog(title: (creating ? "New " : "Edit ") + kind.title, running: state.running) {
             fields
             footer
@@ -104,7 +104,11 @@ struct GroupTextSheet: View {
     }
 }
 
-struct GroupEditorLocation {
-    let title: String
-    var change: (() -> Void)?
+package struct GroupEditorLocation {
+    package let title: String
+    package var change: (() -> Void)?
+
+    package init(title: String, change: (() -> Void)? = nil) {
+        (self.title, self.change) = (title, change)
+    }
 }

@@ -6,19 +6,19 @@ import Foundation
 package enum ChecklistGroupKind: String, Codable, Sendable {
     case epic, triage
 
-    var title: String { self == .epic ? "Epic" : "Triage" }
-    var endpoint: String { self == .epic ? "epics" : "triages" }
-    var selector: String { rawValue + "_id" }
-    var briefField: String { self == .epic ? "description" : "purpose" }
+    package var title: String { self == .epic ? "Epic" : "Triage" }
+    package var endpoint: String { self == .epic ? "epics" : "triages" }
+    package var selector: String { rawValue + "_id" }
+    package var briefField: String { self == .epic ? "description" : "purpose" }
 }
 
 package struct GroupRecord: Sendable {
-    let kind: ChecklistGroupKind
-    let id: WatchID
-    let revision: Int64
-    let value: WatchValue
+    package let kind: ChecklistGroupKind
+    package let id: WatchID
+    package let revision: Int64
+    package let value: WatchValue
 
-    init(kind: ChecklistGroupKind, id: WatchID, value: WatchValue) throws {
+    package init(kind: ChecklistGroupKind, id: WatchID, value: WatchValue) throws {
         guard !id.project.isEmpty, !id.id.isEmpty, value["id"].string.opaqueID == id.id.opaqueID,
               value["project_id"].string.opaqueID == id.project.opaqueID,
               value["kind"].string == kind.rawValue else { throw ClientError.invalidResponse }
@@ -28,13 +28,13 @@ package struct GroupRecord: Sendable {
         self.value = value
     }
 
-    var revisionBasis: GroupRevision { .init(kind: kind, resourceID: id.id, revision: revision) }
-    var title: String { value.text("name", "key") ?? kind.title }
-    var brief: String { value.text("brief", "description", "purpose") ?? "" }
-    var archived: Bool { value["archived"].bool == true }
-    var orchestrated: Bool { value["orchestration"]["state"].string == "active" }
+    package var revisionBasis: GroupRevision { .init(kind: kind, resourceID: id.id, revision: revision) }
+    package var title: String { value.text("name", "key") ?? kind.title }
+    package var brief: String { value.text("brief", "description", "purpose") ?? "" }
+    package var archived: Bool { value["archived"].bool == true }
+    package var orchestrated: Bool { value["orchestration"]["state"].string == "active" }
 
-    func orderedMemberIDs() throws -> [OpaqueID] {
+    package func orderedMemberIDs() throws -> [OpaqueID] {
         let rows = try value.requireArray("task_ids")
         let ids = rows.compactMap { item in
             item.string.flatMap { $0.isEmpty ? nil : $0.opaqueID }
@@ -43,13 +43,17 @@ package struct GroupRecord: Sendable {
         return ids
     }
 
-    func memberIDs() throws -> Set<OpaqueID> { try Set(orderedMemberIDs()) }
+    package func memberIDs() throws -> Set<OpaqueID> { try Set(orderedMemberIDs()) }
 }
 
 package struct GroupRevision: Codable, Equatable, Sendable {
-    let kind: ChecklistGroupKind
-    let resourceID: String
-    let revision: Int64
+    package let kind: ChecklistGroupKind
+    package let resourceID: String
+    package let revision: Int64
+
+    package init(kind: ChecklistGroupKind, resourceID: String, revision: Int64) {
+        (self.kind, self.resourceID, self.revision) = (kind, resourceID, revision)
+    }
 }
 
 struct GroupDetailRefresh: Equatable {

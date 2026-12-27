@@ -2,7 +2,7 @@ import ChecklistOwner
 import ChecklistStyle
 import SwiftUI
 
-struct GroupLifecycleDialog: View {
+package struct GroupLifecycleDialog: View {
     let group: GroupRecord
     let gateway: GroupGateway
     let finish: Bool
@@ -11,7 +11,7 @@ struct GroupLifecycleDialog: View {
     @State private var state: GroupMutationState
     @State private var reason = ""
 
-    init(group: GroupRecord, gateway: GroupGateway, finish: Bool, refresh: @escaping () -> Void) {
+    package init(group: GroupRecord, gateway: GroupGateway, finish: Bool, refresh: @escaping () -> Void) {
         self.group = group
         self.gateway = gateway
         self.finish = finish
@@ -25,7 +25,7 @@ struct GroupLifecycleDialog: View {
         return (group.archived ? "Restore " : "Archive ") + group.kind.title
     }
 
-    var body: some View {
+    package var body: some View {
         GroupDialog(title: title, running: state.running) {
             Text(group.title).checklistFont(.bodyStrong)
             fields

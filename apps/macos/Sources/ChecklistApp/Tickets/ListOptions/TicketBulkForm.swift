@@ -3,7 +3,7 @@ import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
 
-enum TicketBulkKind: String, CaseIterable, Identifiable {
+package enum TicketBulkKind: String, CaseIterable, Identifiable, Sendable {
     case status = "Status"
     case tags = "Tags"
     case assignee = "Planned assignee"
@@ -11,35 +11,43 @@ enum TicketBulkKind: String, CaseIterable, Identifiable {
     case triage = "Triage"
     case archive = "Archive"
 
-    var id: Self { self }
+    package var id: Self { self }
 }
 
-struct TicketBulkForm: Equatable {
-    var kind = TicketBulkKind.status
-    var status = "queue"
-    var removingTags = false
-    var tags: Set<OpaqueID> = []
-    var assignee = "unassigned"
-    var group = ""
-    var triageAction = "add"
-    var archiveAction = "archive"
-    var reason = ""
+package struct TicketBulkForm: Equatable {
+    package var kind = TicketBulkKind.status
+    package var status = "queue"
+    package var removingTags = false
+    package var tags: Set<OpaqueID> = []
+    package var assignee = "unassigned"
+    package var group = ""
+    package var triageAction = "add"
+    package var archiveAction = "archive"
+    package var reason = ""
+
+    package init(kind: TicketBulkKind = .status) {
+        self.kind = kind
+    }
 
     private var trimmedReason: String { reason.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var reasonRequired: Bool { ["cancel", "reopen"].contains(status) }
+    package var isReadinessStatus: Bool { status == "ready" || status == "draft" }
+    package var reasonRequired: Bool { ["cancel", "reopen"].contains(status) }
 
-    var confirmationVerb: String {
+    package var confirmationVerb: String {
         switch kind {
-        case .status: status.capitalized
-        case .archive: archiveAction.capitalized
-        case .tags: removingTags ? "Remove tags from" : "Add tags to"
-        case .assignee: "Change assignee for"
-        case .epic: "Move"
-        case .triage: triageAction == "add" ? "Add" : "Remove"
+        case .status:
+            if status == "ready" { return "Mark Ready for" }
+            if status == "draft" { return "Move to Draft for" }
+            return status.capitalized
+        case .archive: return archiveAction.capitalized
+        case .tags: return removingTags ? "Remove tags from" : "Add tags to"
+        case .assignee: return "Change assignee for"
+        case .epic: return "Move"
+        case .triage: return triageAction == "add" ? "Add" : "Remove"
         }
     }
 
-    func change(sessions: [TicketSessionChoice]) -> TicketBulkChange? {
+    package func change(sessions: [TicketSessionChoice]) -> TicketBulkChange? {
         let fields: [String: WatchValue]?
         switch kind {
         case .status: fields = statusFields
@@ -54,6 +62,7 @@ struct TicketBulkForm: Equatable {
     }
 
     private var statusFields: [String: WatchValue]? {
+        if isReadinessStatus { return ["kind": .string("readiness"), "to": .string(status)] }
         guard (!reasonRequired || !trimmedReason.isEmpty), trimmedReason.utf8.count <= 4000 else { return nil }
         var fields: [String: WatchValue] = ["kind": .string("status"), "action": .string(status)]
         if !trimmedReason.isEmpty { fields["reason"] = .string(trimmedReason) }
@@ -82,11 +91,11 @@ struct TicketBulkForm: Equatable {
     }
 }
 
-struct TicketBulkOptionPage {
-    let rows: [WatchRow]
-    let next: String?
+package struct TicketBulkOptionPage {
+    package let rows: [WatchRow]
+    package let next: String?
 
-    static func read(_ client: ChecklistClient, project: String, kind: TicketBulkKind,
+    package static func read(_ client: ChecklistClient, project: String, kind: TicketBulkKind,
                      cursor: String? = nil) async throws -> Self {
         let endpoint = switch kind {
         case .tags: "taxonomy"

@@ -15,11 +15,11 @@ package struct GroupGateway: Sendable {
 
     private var base: [String] { ["v1", "projects", project] }
 
-    func read(_ endpoint: String, arguments: [URLQueryItem] = []) async throws -> WatchValue {
+    package func read(_ endpoint: String, arguments: [URLQueryItem] = []) async throws -> WatchValue {
         try await read(.init(base + [endpoint], arguments: arguments, projectID: project, reusable: false))
     }
 
-    func read(_ query: ProjectionQuery) async throws -> WatchValue {
+    package func read(_ query: ProjectionQuery) async throws -> WatchValue {
         try await client.read(query.forWorkspaceReader(readerID)).decode(WatchValue.self)
     }
 
@@ -44,7 +44,7 @@ package struct GroupGateway: Sendable {
         }
     }
 
-    func directionCursors(for tickets: [GroupTicket]) async throws -> [String: WatchValue] {
+    package func directionCursors(for tickets: [GroupTicket]) async throws -> [String: WatchValue] {
         let concurrency = 8
         var cursors: [String: WatchValue] = [:]
         for start in stride(from: 0, to: tickets.count, by: concurrency) {

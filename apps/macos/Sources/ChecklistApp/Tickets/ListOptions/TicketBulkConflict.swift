@@ -1,5 +1,6 @@
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import Foundation
 import SwiftUI
 
@@ -25,7 +26,10 @@ package struct TicketBulkMembershipConflict: Error, Equatable, Sendable {
 }
 
 /// The sheet's message for a failed bulk apply, Undo or recovery.
-func bulkFailureMessage(_ error: Error) -> String {
+package func bulkFailureMessage(_ error: Error, isReadiness: Bool = false) -> String {
+    if isReadiness, case ClientError.refused(_, "INVALID_INPUT") = error {
+        return "This server cannot do that for several tickets yet."
+    }
     if case ClientError.refused(_, "BULK_CONFLICT") = error {
         return "The tickets changed after preview. Preview again to see which changes are still eligible."
     }
@@ -49,7 +53,7 @@ struct TicketBulkConflictNotice: View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             Text("The selection changed after the preview").checklistFont(.bodyStrong).foregroundStyle(.orange)
             Text(conflict.detail).foregroundStyle(.secondary)
-            Button("Preview again", action: previewAgain)
+            CommitButton("Preview again", key: "bulk-preview-again", style: (false, false, true), action: previewAgain)
         }
     }
 }

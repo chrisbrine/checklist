@@ -1,13 +1,13 @@
 import Foundation
 
-enum TicketBulkMode: Identifiable {
+package enum TicketBulkMode: Identifiable, Sendable {
     case edit([TicketBulkTarget])
     case undo(TicketBulkReceipt)
     case recover
 
-    var id: String { title }
+    package var id: String { title }
 
-    var title: String {
+    package var title: String {
         switch self {
         case .edit: "Change tickets"
         case .undo: "Undo ticket changes"
@@ -15,7 +15,7 @@ enum TicketBulkMode: Identifiable {
         }
     }
 
-    var targets: [TicketBulkTarget] {
+    package var targets: [TicketBulkTarget] {
         switch self {
         case .edit(let targets): targets
         case .undo(let receipt): receipt.targets
@@ -23,6 +23,6 @@ enum TicketBulkMode: Identifiable {
         }
     }
 
-    var isEdit: Bool { if case .edit = self { true } else { false } }
-    var isRecovery: Bool { if case .recover = self { true } else { false } }
+    package var isEdit: Bool { if case .edit = self { true } else { false } }
+    package var isRecovery: Bool { if case .recover = self { true } else { false } }
 }

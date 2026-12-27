@@ -1,13 +1,18 @@
 import ChecklistOwner
 import ChecklistStyle
+import ChecklistTrustedControls
 import SwiftUI
 
-struct GroupDialog<Fields: View>: View {
+package struct GroupDialog<Fields: View>: View {
     let title: String
     let running: Bool
     @ViewBuilder let fields: () -> Fields
 
-    var body: some View {
+    package init(title: String, running: Bool, @ViewBuilder fields: @escaping () -> Fields) {
+        (self.title, self.running, self.fields) = (title, running, fields)
+    }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.section) {
             heading(title)
             fields()
@@ -20,6 +25,7 @@ struct GroupDialog<Fields: View>: View {
 
 struct GroupMutationFooter: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.commitEntry) private var commitEntry
     let state: GroupMutationState
     let action: String
     let valid: Bool
@@ -49,13 +55,25 @@ struct GroupMutationFooter: View {
         if !state.isReady, state.issue != nil {
             Button("Retry") { Task { await state.restore() } }
         } else if state.pendingID != nil {
-            Button("Check result") { recover(retry: false) }
-            Button("Retry same request") { recover(retry: true) }
+            CommitButton("Check result", key: "group-check", style: (false, false, !state.running)) {
+                recover(retry: false)
+            }
+            CommitButton("Retry same request", key: "group-retry", style: (false, false, !state.running)) {
+                recover(retry: true)
+            }
         } else {
-            Button(action) { perform(submit) }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!state.canSubmit || !valid)
+            primaryCommitButton
+        }
+    }
+
+    @ViewBuilder private var primaryCommitButton: some View {
+        let button = CommitButton(action, key: "group-commit", style: (true, false, state.canSubmit && valid)) {
+            perform(submit)
+        }
+        if commitEntry == .native {
+            button.keyboardShortcut(.defaultAction)
+        } else {
+            button
         }
     }
 

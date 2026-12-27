@@ -3,11 +3,11 @@ import ChecklistTransport
 import Foundation
 import Observation
 
-enum GroupOperationError: Error {
+package enum GroupOperationError: Error {
     case directionCursorsUnavailable
     case tooManyMembers
 
-    static func message(_ error: Error) -> String {
+    package static func message(_ error: Error) -> String {
         if let issue = error as? Self { return issue.description }
         if case ClientError.refused(_, let code?) = error, let refusal = refusals[code] { return refusal }
         if case ClientError.stale = error { return stale }

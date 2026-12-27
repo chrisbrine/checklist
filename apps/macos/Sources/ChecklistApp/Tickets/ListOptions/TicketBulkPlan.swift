@@ -44,7 +44,7 @@ package enum TicketBulkChange: Codable, Equatable, Sendable {
     case edit(WatchValue)
     case undo(String)
 
-    var method: String {
+    package var method: String {
         switch self {
         case .edit: "task_bulk_edit"
         case .undo: "task_bulk_undo"
@@ -52,26 +52,42 @@ package enum TicketBulkChange: Codable, Equatable, Sendable {
     }
 
     /// A Triage apply must return each previewed row's membership snapshot.
-    var needsMembership: Bool {
+    package var needsMembership: Bool {
         guard case .edit(let fields) = self else { return false }
         return fields["kind"].string == "triage"
     }
 
-    var summary: String {
+    package var isReadiness: Bool {
+        guard case .edit(let fields) = self else { return false }
+        return fields["kind"].string == "readiness"
+    }
+
+    package var summary: String {
         guard case .edit(let fields) = self else { return "Undo ticket changes" }
+        return Self.editSummary(fields)
+    }
+
+    private static func editSummary(_ fields: WatchValue) -> String {
         switch fields["kind"].string {
-        case "status": return fields["action"].string?.capitalized ?? "Change ticket status"
-        case "archive": return fields["action"].string?.capitalized ?? "Change archive visibility"
-        case "tags": return fields["remove"].array.isEmpty ? "Add tags" : "Remove tags"
-        case "assignee": return "Change planned assignee"
-        case "epic": return "Move to Epic"
-        case "triage": return fields["action"].string == "add" ? "Add to Triage" : "Remove from Triage"
-        default: return "Change tickets"
+        case "status": fields["action"].string?.capitalized ?? "Change ticket status"
+        case "readiness": fields["to"].string == "draft" ? "Back to Draft" : "Mark Ready"
+        case "archive": fields["action"].string?.capitalized ?? "Change archive visibility"
+        case "tags": fields["remove"].array.isEmpty ? "Add tags" : "Remove tags"
+        default: Self.groupOrAssigneeSummary(fields)
+        }
+    }
+
+    private static func groupOrAssigneeSummary(_ fields: WatchValue) -> String {
+        switch fields["kind"].string {
+        case "assignee": "Change planned assignee"
+        case "epic": "Move to Epic"
+        case "triage": fields["action"].string == "add" ? "Add to Triage" : "Remove from Triage"
+        default: "Change tickets"
         }
     }
 
     /// The apply button's verb when the change is not read from the edit form.
-    var confirmationVerb: String {
+    package var confirmationVerb: String {
         guard case .edit = self else { return "Undo for" }
         return "Apply to"
     }

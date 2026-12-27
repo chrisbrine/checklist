@@ -3,12 +3,12 @@ import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
 
-struct TriageStatusChoice: Identifiable, Sendable {
-    let id: OpaqueID
-    let name: String
-    let category: String
+package struct TriageStatusChoice: Identifiable, Sendable {
+    package let id: OpaqueID
+    package let name: String
+    package let category: String
 
-    init?(_ row: WatchValue) {
+    package init?(_ row: WatchValue) {
         guard let id = row.text("id"), let name = row.text("name"), let category = row.text("category"),
               !["active", "review"].contains(category), row["retired"].bool != true else { return nil }
         self.id = id.opaqueID
@@ -16,16 +16,16 @@ struct TriageStatusChoice: Identifiable, Sendable {
         self.category = category
     }
 
-    var requiresDirection: Bool { category == "done" }
+    package var requiresDirection: Bool { category == "done" }
 }
 
-struct TriageStatusSnapshot: Sendable {
-    static let commandMemberLimit = 1000
+package struct TriageStatusSnapshot: Sendable {
+    package static let commandMemberLimit = 1000
 
-    let triage: GroupRecord
-    let tickets: [GroupTicket]
+    package let triage: GroupRecord
+    package let tickets: [GroupTicket]
 
-    init(triage: GroupRecord, tickets: [GroupTicket]) throws {
+    package init(triage: GroupRecord, tickets: [GroupTicket]) throws {
         let ids = try triage.memberIDs()
         let suppliedIDs = Set(tickets.map { $0.id.id.opaqueID })
         guard triage.kind == .triage, !triage.archived, ids == suppliedIDs, ids.count == tickets.count,
@@ -35,7 +35,7 @@ struct TriageStatusSnapshot: Sendable {
         self.tickets = tickets
     }
 
-    func command(
+    package func command(
         to status: TriageStatusChoice, reason: String, directions: [String: WatchValue] = [:]
     ) throws -> GroupCommand {
         let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -67,12 +67,12 @@ struct TriageStatusSnapshot: Sendable {
 }
 
 extension GroupGateway {
-    func statusChoices() async throws -> [TriageStatusChoice] {
+    package func statusChoices() async throws -> [TriageStatusChoice] {
         let result = try await read("taxonomy")
         return try result.requireArray("statuses").compactMap(TriageStatusChoice.init)
     }
 
-    func memberSummaries(of triage: GroupRecord) async throws -> [GroupTicket] {
+    package func memberSummaries(of triage: GroupRecord) async throws -> [GroupTicket] {
         let ordered = try triage.orderedMemberIDs()
         var needed = Set(ordered)
         var tickets: [GroupTicket] = []

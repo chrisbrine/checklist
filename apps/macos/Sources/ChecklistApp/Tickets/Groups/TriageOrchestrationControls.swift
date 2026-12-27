@@ -1,6 +1,7 @@
 import AppKit
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
 struct TriageOrchestrationControls: View {
@@ -40,7 +41,7 @@ struct TriageOrchestrationControls: View {
     }
 }
 
-private struct TriageOrchestrationSheet: View {
+package struct TriageOrchestrationSheet: View {
     let request: TriageNativeRequest
     let gateway: GroupGateway
     let title: String
@@ -53,7 +54,11 @@ private struct TriageOrchestrationSheet: View {
     @State private var copied = false
     @State private var unavailable = false
 
-    var body: some View {
+    package init(request: TriageNativeRequest, gateway: GroupGateway, title: String) {
+        (self.request, self.gateway, self.title) = (request, gateway, title)
+    }
+
+    package var body: some View {
         GroupDialog(title: request.action.title, running: running) {
             Text(title).checklistFont(.bodyStrong)
             Text("Copy this instruction into the eligible enrolled conversation. Copying starts no session or claim; that conversation performs the action in Checklist.")
@@ -86,8 +91,11 @@ private struct TriageOrchestrationSheet: View {
     }
 
     private var copyButton: some View {
-        Button(copied ? "Copied" : "Copy instruction") { Task { await copy() } }
-            .disabled(scope == nil || copied || (try? request.arguments(text)) == nil)
+        CommitButton(
+            copied ? "Copied" : "Copy instruction",
+            key: "triage-copy-instruction",
+            style: (true, false, scope != nil && !copied && (try? request.arguments(text)) != nil)
+        ) { Task { await copy() } }
     }
 
     private func copy() async {

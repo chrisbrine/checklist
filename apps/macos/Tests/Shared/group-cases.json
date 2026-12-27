@@ -1,0 +1,217 @@
+{
+  "about": "Shared-vs-Native signed command parity cases for CL-864 T6 (Epics, Triages, and bulk edits/readiness/undo).",
+  "group_cases": [
+    {
+      "name": "epic_create",
+      "kind": "epic",
+      "operation": "create",
+      "draft": {"name": "Shared web UI", "brief": "Unify Tickets, Epics and Triages."},
+      "method": "epic_create",
+      "fields": {"name": "Shared web UI", "description": "Unify Tickets, Epics and Triages."}
+    },
+    {
+      "name": "epic_edit",
+      "kind": "epic",
+      "operation": "edit",
+      "group_id": "epic-1",
+      "revision": 8,
+      "draft": {"name": "Shared UI v2", "brief": "Updated scope."},
+      "method": "epic_edit",
+      "fields": {"epic_id": "epic-1", "expected_revision": 8, "name": "Shared UI v2", "description": "Updated scope."}
+    },
+    {
+      "name": "epic_archive",
+      "kind": "epic",
+      "operation": "archive",
+      "group_id": "epic-1",
+      "revision": 8,
+      "archived": false,
+      "method": "epic_edit",
+      "fields": {"epic_id": "epic-1", "expected_revision": 8, "archived": true}
+    },
+    {
+      "name": "epic_move_between",
+      "kind": "epic",
+      "operation": "move",
+      "from_epic_id": "epic-1",
+      "from_epic_revision": 8,
+      "to_epic_id": "epic-2",
+      "to_epic_revision": 3,
+      "task_id": "task-1",
+      "task_revision": 5,
+      "method": "group_membership",
+      "fields": {
+        "action": "move",
+        "epic_id": "epic-2",
+        "expected_revision": 3,
+        "from_epic_id": "epic-1",
+        "from_epic_revision": 8,
+        "task_id": "task-1",
+        "expected_task_revision": 5
+      }
+    },
+    {
+      "name": "triage_create",
+      "kind": "triage",
+      "operation": "create",
+      "draft": {"name": "Pass 42", "brief": "Coordinate T0 to T8."},
+      "method": "triage_create",
+      "fields": {"name": "Pass 42", "purpose": "Coordinate T0 to T8."}
+    },
+    {
+      "name": "triage_edit",
+      "kind": "triage",
+      "operation": "edit",
+      "group_id": "triage-1",
+      "revision": 4,
+      "draft": {"name": "Pass 42 · Groups", "brief": "Run T6 checks."},
+      "method": "triage_edit",
+      "fields": {"triage_id": "triage-1", "expected_revision": 4, "name": "Pass 42 · Groups", "purpose": "Run T6 checks."}
+    },
+    {
+      "name": "triage_archive",
+      "kind": "triage",
+      "operation": "archive",
+      "group_id": "triage-1",
+      "revision": 4,
+      "archived": false,
+      "method": "triage_edit",
+      "fields": {"triage_id": "triage-1", "expected_revision": 4, "archived": true}
+    },
+    {
+      "name": "triage_members_add",
+      "kind": "triage",
+      "operation": "membership_add",
+      "group_id": "triage-1",
+      "revision": 4,
+      "task_id": "task-9",
+      "task_revision": 2,
+      "method": "group_membership",
+      "fields": {
+        "action": "add",
+        "triage_id": "triage-1",
+        "expected_revision": 4,
+        "task_id": "task-9",
+        "expected_task_revision": 2
+      }
+    },
+    {
+      "name": "triage_members_remove",
+      "kind": "triage",
+      "operation": "membership_remove",
+      "group_id": "triage-1",
+      "revision": 4,
+      "task_id": "task-1",
+      "task_revision": 5,
+      "method": "group_membership",
+      "fields": {
+        "action": "remove",
+        "triage_id": "triage-1",
+        "expected_revision": 4,
+        "task_id": "task-1",
+        "expected_task_revision": 5
+      }
+    },
+    {
+      "name": "triage_status_all",
+      "kind": "triage",
+      "operation": "status_all",
+      "group_id": "triage-1",
+      "revision": 4,
+      "target_status_id": "status-queued",
+      "reason": "Ready for next wave",
+      "expected_member_revisions": {"task-1": 5, "task-2": 6},
+      "method": "triage_transition",
+      "fields": {
+        "triage_id": "triage-1",
+        "expected_revision": 4,
+        "target_status_id": "status-queued",
+        "reason": "Ready for next wave",
+        "expected_member_revisions": {"task-1": 5, "task-2": 6}
+      }
+    },
+    {
+      "name": "triage_finish",
+      "kind": "triage",
+      "operation": "finish",
+      "group_id": "triage-1",
+      "revision": 4,
+      "reason": "All checks landed",
+      "method": "triage_orchestrate",
+      "fields": {
+        "triage_id": "triage-1",
+        "expected_revision": 4,
+        "action": "finish",
+        "reason": "All checks landed"
+      }
+    }
+  ],
+  "bulk_cases": [
+    {
+      "name": "bulk_status_queue_default",
+      "form_kind": "status",
+      "status": "queue",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "status", "action": "queue"}
+    },
+    {
+      "name": "bulk_readiness_ready",
+      "form_kind": "status",
+      "status": "ready",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "readiness", "to": "ready"}
+    },
+    {
+      "name": "bulk_readiness_draft",
+      "form_kind": "status",
+      "status": "draft",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "readiness", "to": "draft"}
+    },
+    {
+      "name": "bulk_status_cancel_with_reason",
+      "form_kind": "status",
+      "status": "cancel",
+      "reason": "Duplicate pass",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "status", "action": "cancel", "reason": "Duplicate pass"}
+    },
+    {
+      "name": "bulk_tags_add",
+      "form_kind": "tags",
+      "tags": ["tag-b", "tag-a"],
+      "removing_tags": false,
+      "method": "task_bulk_edit",
+      "changes": {"kind": "tags", "add": ["tag-a", "tag-b"]}
+    },
+    {
+      "name": "bulk_assignee_human",
+      "form_kind": "assignee",
+      "assignee": "human",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "assignee", "planned_assignee": "human"}
+    },
+    {
+      "name": "bulk_epic",
+      "form_kind": "epic",
+      "group": "epic-1",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "epic", "epic_id": "epic-1"}
+    },
+    {
+      "name": "bulk_triage_add",
+      "form_kind": "triage",
+      "group": "triage-1",
+      "triage_action": "add",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "triage", "triage_id": "triage-1", "action": "add"}
+    },
+    {
+      "name": "bulk_archive_default",
+      "form_kind": "archive",
+      "archive_action": "archive",
+      "method": "task_bulk_edit",
+      "changes": {"kind": "archive", "action": "archive"}
+    }
+  ]
+}

@@ -3,14 +3,18 @@ import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
 
-struct TicketBulkClient: Sendable {
-    let client: ChecklistClient
-    let project: String
+package struct TicketBulkClient: Sendable {
+    package let client: ChecklistClient
+    package let project: String
+
+    package init(client: ChecklistClient, project: String) {
+        (self.client, self.project) = (client, project)
+    }
 
     private var feature: DraftScope { .init(projectID: project, form: "ticket-bulk") }
     private var receiptDraft: DraftScope { .init(projectID: project, form: "ticket-bulk-receipt") }
 
-    func preview(_ plan: TicketBulkPlan) async throws -> TicketBulkPreview {
+    package func preview(_ plan: TicketBulkPlan) async throws -> TicketBulkPreview {
         try checkProject(plan)
         let action = try plan.action(preview: true)
         let result = try await action.send(using: client, scope: client.currentScope())
@@ -18,7 +22,7 @@ struct TicketBulkClient: Sendable {
         return try TicketBulkPreview(data, command: command, plan: plan)
     }
 
-    func apply(_ plan: TicketBulkPlan) async throws -> TicketBulkReceipt {
+    package func apply(_ plan: TicketBulkPlan) async throws -> TicketBulkReceipt {
         try checkProject(plan)
         let action = try plan.action(preview: false)
         let content = try JSONEncoder().encode(plan)
@@ -42,7 +46,7 @@ struct TicketBulkClient: Sendable {
         }
     }
 
-    func pending() async throws -> PendingTicketBulk? {
+    package func pending() async throws -> PendingTicketBulk? {
         guard let pending = try await client.featureCommand(for: feature) else { return nil }
         guard let content = pending.content else { throw ClientError.invalidResponse }
         let plan = try JSONDecoder().decode(TicketBulkPlan.self, from: content)
@@ -50,7 +54,7 @@ struct TicketBulkClient: Sendable {
         return .init(id: pending.id, plan: plan)
     }
 
-    func recover(expected: String? = nil) async throws -> TicketBulkReceipt? {
+    package func recover(expected: String? = nil) async throws -> TicketBulkReceipt? {
         guard let pending = try await pending() else { return nil }
         guard expected == nil || pending.id.opaqueID == expected.opaqueID else { throw ClientError.stale }
         let action = try pending.plan.action(preview: false)
@@ -58,18 +62,18 @@ struct TicketBulkClient: Sendable {
         return try await settle(result, plan: pending.plan)
     }
 
-    func hasPending() async throws -> Bool {
+    package func hasPending() async throws -> Bool {
         try await client.featureCommand(for: feature) != nil
     }
 
-    func previousReceipt() async throws -> TicketBulkReceipt? {
+    package func previousReceipt() async throws -> TicketBulkReceipt? {
         guard let bytes = try await client.draft(for: receiptDraft) else { return nil }
         let receipt = try JSONDecoder().decode(TicketBulkReceipt.self, from: bytes)
         guard receipt.project.opaqueID == project.opaqueID else { throw ClientError.invalidResponse }
         return receipt.isUndo ? nil : receipt
     }
 
-    func undoPlan(_ receipt: TicketBulkReceipt) async throws -> TicketBulkPlan {
+    package func undoPlan(_ receipt: TicketBulkReceipt) async throws -> TicketBulkPlan {
         guard !receipt.isUndo, receipt.project.opaqueID == project.opaqueID else { throw ClientError.invalidRequest }
         let latest = try await currentTargets(receipt.targets)
         return try TicketBulkPlan(project: project, targets: latest, change: .undo(receipt.command))
@@ -114,7 +118,7 @@ struct TicketBulkClient: Sendable {
     }
 }
 
-struct PendingTicketBulk: Sendable {
-    let id: String
-    let plan: TicketBulkPlan
+package struct PendingTicketBulk: Sendable {
+    package let id: String
+    package let plan: TicketBulkPlan
 }

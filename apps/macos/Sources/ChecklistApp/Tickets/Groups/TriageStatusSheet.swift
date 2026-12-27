@@ -3,7 +3,7 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-struct TriageStatusSheet: View {
+package struct TriageStatusSheet: View {
     let group: GroupRecord
     let gateway: GroupGateway
     let refresh: () -> Void
@@ -19,14 +19,14 @@ struct TriageStatusSheet: View {
     @State private var directionIssue: String?
     @State private var directionRetry = UUID()
 
-    init(group: GroupRecord, gateway: GroupGateway, refresh: @escaping () -> Void) {
+    package init(group: GroupRecord, gateway: GroupGateway, refresh: @escaping () -> Void) {
         self.group = group
         self.gateway = gateway
         self.refresh = refresh
         _state = State(initialValue: GroupMutationState(using: gateway, feature: "triage-status:" + group.id.id))
     }
 
-    var body: some View {
+    package var body: some View {
         GroupDialog(title: "Apply status to all members", running: state.running) {
             Text(group.title).checklistFont(.bodyStrong)
             details

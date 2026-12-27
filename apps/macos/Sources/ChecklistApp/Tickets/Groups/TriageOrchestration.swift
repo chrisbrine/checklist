@@ -1,11 +1,11 @@
 import ChecklistTransport
 import Foundation
 
-enum TriageNativeAction: String, Identifiable, Sendable {
+package enum TriageNativeAction: String, Identifiable, Sendable {
     case start, checkpoint, resume, takeover
 
-    var id: Self { self }
-    var title: String {
+    package var id: Self { self }
+    package var title: String {
         switch self {
         case .start: "Start orchestration"
         case .checkpoint: "Save orchestration checkpoint"
@@ -14,16 +14,16 @@ enum TriageNativeAction: String, Identifiable, Sendable {
         }
     }
 
-    var requiresReason: Bool { self == .resume || self == .takeover }
+    package var requiresReason: Bool { self == .resume || self == .takeover }
 }
 
-enum TriageOrchestration: Equatable, Sendable {
+package enum TriageOrchestration: Equatable, Sendable {
     case plan
     case current(TriageOrchestratorBinding)
     case recoveryRequired(TriageOrchestratorBinding)
     case finished
 
-    init?(_ group: GroupRecord) {
+    package init?(_ group: GroupRecord) {
         guard group.kind == .triage else { return nil }
         let row = group.value
         if row["plan"].bool == true, row["orchestrator"] == .null, !group.orchestrated {
@@ -39,7 +39,7 @@ enum TriageOrchestration: Equatable, Sendable {
         }
     }
 
-    var actions: [TriageNativeAction] {
+    package var actions: [TriageNativeAction] {
         switch self {
         case .plan: [.start]
         case .current: [.checkpoint, .takeover]
@@ -48,7 +48,7 @@ enum TriageOrchestration: Equatable, Sendable {
         }
     }
 
-    var stateLabel: String {
+    package var stateLabel: String {
         switch self {
         case .plan: "Plan"
         case .current: "Orchestrating"
@@ -57,7 +57,7 @@ enum TriageOrchestration: Equatable, Sendable {
         }
     }
 
-    var binding: TriageOrchestratorBinding? {
+    package var binding: TriageOrchestratorBinding? {
         switch self {
         case .plan, .finished: nil
         case .current(let binding), .recoveryRequired(let binding): binding
@@ -65,13 +65,13 @@ enum TriageOrchestration: Equatable, Sendable {
     }
 }
 
-struct TriageOrchestratorBinding: Equatable, Sendable {
-    let orchestration: OpaqueID
-    let session: OpaqueID
-    let provider: String
-    let generation: String
+package struct TriageOrchestratorBinding: Equatable, Sendable {
+    package let orchestration: OpaqueID
+    package let session: OpaqueID
+    package let provider: String
+    package let generation: String
 
-    init?(_ row: WatchValue) {
+    package init?(_ row: WatchValue) {
         let active = row["orchestration"]
         let actor = row["orchestrator"]
         guard let session = active["session_id"].string, !session.isEmpty,
@@ -89,13 +89,13 @@ struct TriageOrchestratorBinding: Equatable, Sendable {
     }
 }
 
-struct TriageNativeRequest: Identifiable, Sendable {
-    let id: WatchID
-    let revision: Int64
-    let orchestration: TriageOrchestration
-    let action: TriageNativeAction
+package struct TriageNativeRequest: Identifiable, Sendable {
+    package let id: WatchID
+    package let revision: Int64
+    package let orchestration: TriageOrchestration
+    package let action: TriageNativeAction
 
-    init(_ group: GroupRecord, action: TriageNativeAction) throws {
+    package init(_ group: GroupRecord, action: TriageNativeAction) throws {
         guard !group.archived, let orchestration = TriageOrchestration(group), orchestration.actions.contains(action) else {
             throw ClientError.invalidRequest
         }
@@ -105,7 +105,7 @@ struct TriageNativeRequest: Identifiable, Sendable {
         self.action = action
     }
 
-    func prepare(using gateway: GroupGateway, scope: InstallationScope, text: String) async throws -> String? {
+    package func prepare(using gateway: GroupGateway, scope: InstallationScope, text: String) async throws -> String? {
         let arguments = try arguments(text)
         guard gateway.project.opaqueID == id.project.opaqueID,
               try await gateway.client.currentProjectScope(id.project) == scope else { throw ClientError.stale }
@@ -119,7 +119,7 @@ struct TriageNativeRequest: Identifiable, Sendable {
         }
     }
 
-    func arguments(_ text: String) throws -> [String: WatchValue] {
+    package func arguments(_ text: String) throws -> [String: WatchValue] {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 4000, !action.requiresReason || !text.isEmpty else { throw ClientError.invalidRequest }
         var fields: [String: WatchValue] = ["project_id": .string(id.project), "triage_id": .string(id.id),

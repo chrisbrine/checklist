@@ -3,7 +3,7 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-struct GroupMembershipSheet: View {
+package struct GroupMembershipSheet: View {
     let group: GroupRecord
     let gateway: GroupGateway
     let movingOut: Bool
@@ -16,7 +16,7 @@ struct GroupMembershipSheet: View {
     @State private var prepared: PreparedMembership?
     @State private var preparing = false
 
-    init(group: GroupRecord, gateway: GroupGateway, movingOut: Bool, refresh: @escaping () -> Void) {
+    package init(group: GroupRecord, gateway: GroupGateway, movingOut: Bool, refresh: @escaping () -> Void) {
         self.group = group
         self.gateway = gateway
         self.movingOut = movingOut
@@ -25,7 +25,7 @@ struct GroupMembershipSheet: View {
         _state = State(initialValue: GroupMutationState(using: gateway, feature: action + ":" + group.id.id))
     }
 
-    var body: some View {
+    package var body: some View {
         if let movingTicket {
             TicketPrimaryEpicSheet(ticket: movingTicket, gateway: gateway, refresh: refresh)
         } else {

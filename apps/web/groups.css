@@ -1,1 +1,114 @@
-/* CL-864 T6 shell: shared Epics, Triages, batch and bulk-bar styles. */
+/* Shared Epics, Triages, batch detail and bulk action bar styles (CL-864 T6: rows 64-66, 104-116).
+ * Uses design tokens from tokens.css exclusively; >= 4.5:1 light/dark contrast; zero horizontal overflow at 320 px and 180% text. */
+
+.epics-view, .group-detail { container-type: inline-size; min-width: 0; max-width: 100%; }
+
+.group-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-bottom: var(--s4); min-width: 0;
+}
+.group-search-box {
+  display: flex; align-items: center; gap: var(--s2); flex: 1 1 12rem; min-width: 0;
+  background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-control);
+  padding: 0 var(--s2) 0 var(--s3); min-height: var(--hit);
+}
+.group-search-box:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.group-search-input {
+  flex: 1 1 auto; min-width: 0; border: 0; background: transparent; padding: var(--s2) 0; min-height: calc(var(--hit) - 2px);
+}
+.group-search-input:focus-visible { outline: none; }
+.group-search-clear { min-width: var(--hit); width: var(--hit); }
+
+.group-toggle, .group-primary, .quiet-button, .bulk-action {
+  min-height: var(--hit); padding: var(--s2) var(--s4); white-space: normal; overflow-wrap: anywhere;
+}
+.group-toggle[aria-pressed="true"] {
+  --ink-3: var(--ink-2);
+  background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 600;
+}
+.group-primary { background: var(--accent); border-color: var(--accent); color: var(--on-ink); font-weight: 600; }
+.group-primary:hover { background: var(--focus); border-color: var(--focus); }
+.quiet-button { background: transparent; border-color: var(--line); color: var(--ink-2); }
+.quiet-button:hover { background: var(--well); color: var(--ink); }
+
+.epic-rows { display: grid; gap: var(--s2); }
+.epic-row {
+  display: grid; gap: var(--s2); width: 100%; text-align: left;
+  background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-control);
+  padding: var(--s3) var(--s4); min-height: var(--hit); min-width: 0;
+}
+.epic-row[aria-current="true"] {
+  --ink-3: var(--ink-2); --out: var(--wait);
+  border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft);
+}
+.epic-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s3); min-width: 0; }
+.epic-title { font-weight: 600; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.epic-progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); min-width: 0; }
+.epic-progress-track {
+  position: relative; display: inline-block; flex: 1 1 6rem; max-width: 12rem; min-width: 4rem;
+  height: .35rem; border-radius: var(--r-pill); background: var(--well); overflow: hidden;
+  border: 1px solid var(--line);
+}
+.epic-progress-fill {
+  display: block; height: 100%; width: var(--progress, 0%); background: var(--accent);
+  border-radius: var(--r-pill); transition: width var(--calm) var(--ease);
+}
+.epic-progress-text { white-space: nowrap; }
+.epic-brief {
+  display: none; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+@container (min-width: 40rem) {
+  .epic-brief { display: -webkit-box; }
+}
+
+.group-detail { display: grid; gap: var(--s4); }
+.group-detail-head { display: grid; gap: var(--s2); min-width: 0; }
+.group-head-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
+.group-head-tools { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s1); margin-left: auto; }
+.group-detail-title { font-size: 1.15rem; overflow-wrap: anywhere; min-width: 0; }
+.key-copy { border-color: transparent; background: transparent; padding: var(--s1) var(--s2); min-height: var(--hit); }
+.key-copy:hover { background: var(--well); }
+
+.group-section { display: grid; gap: var(--s2); min-width: 0; }
+.group-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
+.group-section h3 { margin: 0; }
+.group-empty { display: grid; gap: var(--s3); justify-items: start; padding: var(--s4) 0; }
+.group-inline-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.group-action.danger { color: var(--danger); }
+
+.group-ticket-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-height: var(--hit); min-width: 0; }
+.group-ticket-title { flex: 1 1 10rem; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.group-ticket-assignee { margin-left: auto; }
+
+.triage-orch-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
+.triage-orch-progress { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.triage-counts { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); min-width: 0; }
+.triage-count-chip { display: inline-flex; align-items: center; }
+.triage-detail .detail-segment[aria-selected="true"] { --ink-3: var(--ink-2); }
+.triage-detail .detail-segment[aria-selected="true"] .segment-count { color: var(--ink-2); }
+.triage-panel { display: grid; gap: var(--s3); min-width: 0; }
+.triage-member-group { display: grid; gap: var(--s2); }
+.triage-member-group h4 { margin: var(--s2) 0 0; }
+.triage-note-bar { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+
+.batch-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-height: var(--hit); }
+.batch-row-title { font-weight: 600; color: var(--ink); flex: 1 1 10rem; min-width: 0; }
+.batch-row-meta { flex: 1 0 100%; }
+.batch-member-link { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1); text-align: left; }
+.stay-ticket { text-align: left; }
+
+.bulk-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3);
+  padding: var(--s2) var(--s3); border: 1px solid var(--accent); border-radius: var(--r-control);
+  background: var(--accent-soft); --ink-3: var(--ink-2); --out: var(--wait); min-width: 0;
+}
+.bulk-selection-controls, .bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
+.bulk-count { font-weight: 620; color: var(--ink); white-space: nowrap; }
+.bulk-action { background: var(--sheet); border-color: var(--line); color: var(--ink); }
+.bulk-action:hover:not(:disabled) { background: var(--well); }
+.bulk-close { margin-left: auto; }
+
+@media (forced-colors: active) {
+  .epic-progress-track { border-color: CanvasText; background: Canvas; }
+  .epic-progress-fill { background: Highlight; }
+  .epic-row[aria-current="true"], .bulk-bar { border-color: Highlight; }
+}
