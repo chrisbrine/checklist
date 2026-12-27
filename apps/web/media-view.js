@@ -12,6 +12,7 @@ const extensionTypes = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", mp4: "video/mp4", webm: "video/webm",
   mp3: "audio/mpeg", ogg: "audio/ogg", oga: "audio/ogg", wav: "audio/wav",
 };
+const textExtensions = {md: "markdown", markdown: "markdown", xml: "test", trx: "test", txt: "text", log: "text", json: "text", csv: "text"};
 const kindLabels = {image: "Image", video: "Video", audio: "Audio"};
 
 export const unavailableText = "Media preview unavailable or not granted for this project.";
@@ -27,16 +28,17 @@ export function typeFromName(name) {
   return Object.hasOwn(extensionTypes, extension ?? "") ? extensionTypes[extension] : null;
 }
 
-function attempt(build) {
-  try {
-    return build();
-  } catch {
-    return null;
-  }
+/** Whether a file name is a verified text, Markdown or test-result file readable in the text inspector (rows 99, 155). */
+export function textFileKind(name) {
+  const extension = /\.([A-Za-z0-9]{2,8})$/.exec(typeof name === "string" ? name : "")?.[1].toLowerCase();
+  return Object.hasOwn(textExtensions, extension ?? "") ? textExtensions[extension] : null;
 }
 
-/** One display item. `build(download)` makes the exact original path; `thumb()` an optional preview path. `src` is there only for what a browser may show,
- * and `path` is the same address for a desktop app, which shows more. */
+function attempt(build) {
+  try { return build(); } catch { return null; }
+}
+
+/** One display item. `build(download)` makes the exact original path; `thumb()` an optional preview path. */
 function mediaItem(meta, build, thumb) {
   const src = attempt(() => build(false));
   const kind = src ? inlineKind(meta.mime) : null;
@@ -44,15 +46,17 @@ function mediaItem(meta, build, thumb) {
   return {...meta, kind, src: kind ? src : null, path: src, thumb: image, download: src ? attempt(() => build(true)) : null};
 }
 
-/** A ticket attachment; the thumbnail uses its exact preview when one is available. */
+/** A ticket attachment; the thumbnail uses its exact preview when one is available, and retains `more=1` metadata. */
 export function attachmentItem(row, selector) {
   const target = {selector, ticket: row.task_id, attachment: row.id};
   const preview = row.preview_available && row.preview
     ? () => mediaPaths.attachment({...target, representation: "preview", version: row.preview.version, sha256: row.preview.sha256})
     : null;
   return mediaItem(
-    {key: `attachment:${row.project_id}:${row.id}`, label: row.display_name, mime: row.media_type, size: null,
-      version: row.version, sha256: row.sha256},
+    {key: `attachment:${row.project_id}:${row.id}`, label: row.display_name, mime: row.media_type, size: row.size ?? null,
+      version: row.version, sha256: row.sha256, description: row.description ?? null, availability: row.availability ?? "available",
+      cleaned_at: row.cleaned_at ?? null, kept: row.kept ?? true, revision: row.revision ?? null, added_at: row.added_at ?? null,
+      is_reference: row.is_reference ?? false, textKind: textFileKind(row.display_name)},
     download => mediaPaths.attachment({...target, representation: "original", version: row.version, sha256: row.sha256}, download),
     preview);
 }
@@ -84,30 +88,18 @@ function reason(file) {
 /** Whether an item has only still pictures. */
 export const isStill = row => Boolean(row.originals?.length) && row.originals.every(file => pictureKind({kind: inlineKind(typeFromName(file.filename)), label: file.filename}) === "image");
 
-/** A file name of two or more plain words, such as "Painted theater.png", without its ending. */
 function plainName(file) {
   const name = (file.label ?? "").replace(/\.[^.]*$/, "").normalize("NFC");
   return pictureKind(file) === "image" && name.includes(" ") && /^[\p{L} ]{1,40}$/u.test(name) ? name : null;
 }
 
-/** The files with the names of their candidates, by the rule of the Mac app (TakeKind.names): the file name when plain words tell all of them apart, else a number. */
 function withNames(files, count) {
   const takes = files.filter(file => !file.reference).sort((a, b) => (a.candidate ?? 0) - (b.candidate ?? 0)), names = takes.map(plainName);
   const isClear = takes.length === count && takes.every((file, at) => file.candidate === at + 1 && names[at]) && new Set(names.map(name => name.toLowerCase())).size === count;
   return files.map(file => ({...file, name: !file.candidate || count < 2 ? "" : isClear ? names[file.candidate - 1] : `Candidate ${file.candidate}`}));
 }
 
-/**
- * The pictures of a waiting take, by the rule of the Mac card (TakeArrangement): its takes, then one comparison piece beside them.
- * That is the first video reference, else the first picture, in the order of the layout. Otherwise the server's order
- * counts, which is the same for both. Both clients run the cases of apps/macos/Tests/Shared/take-pieces.json.
- * What the page cannot draw gives its `reason` in its place: the take itself, so that nobody takes the earlier take for the new one,
- * and an earlier take in another format, so that the new one does not look as if there was nothing to compare.
- * Any other file without a picture, such as the sound of a clip, takes no place. When the layout does not name the slot of the take,
- * a file has a place without a picture only when nothing else of its candidate can be drawn.
- * The server lists candidates by their ID. By name, the same choices of still pictures stand in the same order on every card.
- * An older server names no references. Then the files stand there under their own names.
- */
+/** The pictures of a waiting take, matching Mac TakeArrangement and `apps/macos/Tests/Shared/take-pieces.json`. */
 export function takePieces(row, selector) {
   let files = (row.originals ?? []).map(original => {
     const file = originalItem(row, original, selector);
@@ -119,7 +111,6 @@ export function takePieces(row, selector) {
     return {main, others: named.slice(2), rest: []};
   }
   files = withNames(files, row.review.candidates ?? Math.max(0, ...files.map(file => file.candidate ?? 0))).sort((a, b) => (isStill(row) && a.name !== b.name ? (a.name < b.name ? -1 : 1) : 0));
-  // One file can stand in the slot of the take and in that of a reference. It is the take when no other file is.
   if (!files.some(file => file.own && !file.reference)) files = files.map(file => (file.own ? {...file, reference: null} : file));
   const references = files.filter(file => file.reference && pictureKind(file)).sort((a, b) => a.reference.place - b.reference.place);
   const compared = references.find(file => pictureKind(file) === "video") ?? references[0], shown = files.filter(file => !file.reference && !file.reason);
@@ -130,7 +121,7 @@ export function takePieces(row, selector) {
   return {main, others: references.filter(file => file !== compared), rest: files.filter(file => !takes.includes(file) && !references.includes(file))};
 }
 
-/** Plain metadata for one item; the digest is shown in full. */
+/** Plain metadata for one item; verification digest stands inside inspector details. */
 export function mediaFacts(item) {
   return facts([["Name", item.label], ["Type", item.mime ?? "Unknown type"], ["Size", item.size ? `${item.size} bytes` : null],
     ["Version", item.version], ["SHA-256", item.sha256]]);
@@ -156,8 +147,7 @@ function initial(name) {
 /** A project icon from exact project metadata, falling back to a text badge when the bytes are refused. */
 export function projectIcon(shelf, place, project, icon) {
   if (!icon?.object_id) return null;
-  const src = attempt(() => mediaPaths.icon({selector: project.selector, object: icon.object_id, version: icon.version,
-    sha256: icon.sha256}));
+  const src = attempt(() => mediaPaths.icon({selector: project.selector, object: icon.object_id, version: icon.version, sha256: icon.sha256}));
   if (!src) return null;
   const key = `icon:${place}:${project.id}:${icon.version}:${icon.sha256}`;
   return shelf.image(key, src, {className: "project-icon", alt: "", width: 20, height: 20}, () => initial(project.name));
@@ -166,11 +156,10 @@ export function projectIcon(shelf, place, project, icon) {
 function thumbnail(item, shelf) {
   if (!item.download) return el("p", {className: "hint", text: "The exact bytes for this item are not available."});
   if (item.thumb) {
-    return shelf.image(`thumb:${item.key}:${item.sha256}`, item.thumb, {className: "media-thumb", alt: `Preview of ${item.label}`},
-      () => unavailable(item));
+    return shelf.image(`thumb:${item.key}:${item.sha256}`, item.thumb, {className: "media-thumb", alt: `Preview of ${item.label}`}, () => unavailable(item));
   }
   if (item.kind) return el("span", {className: "badge media-kind", text: `${kindLabels[item.kind]} · open in the inspector`});
-  return el("p", {className: "hint", text: "Download only. This format does not open in the browser."});
+  return el("p", {className: "hint", text: item.textKind ? "Text file · open in the inspector or download." : "Download only. This format does not open in the browser."});
 }
 
 /** Thumbnail, Inspect/Compare and Download for one item; `viewable` is the inline subset it opens with. */
@@ -181,9 +170,7 @@ export function mediaCard(item, viewable, media) {
     thumbnail(item, media.shelf),
     el("div", {className: "media-actions"},
       index >= 0 ? button("Inspect", open("single"), {data: {key: `inspect:${item.key}`}, attrs: {"aria-label": `Inspect ${item.label}`}}) : null,
-      index >= 0 && viewable.length > 1
-        ? button("Compare", open("compare"), {data: {key: `compare:${item.key}`}, attrs: {"aria-label": `Compare ${item.label}`}})
-        : null,
+      index >= 0 && viewable.length > 1 ? button("Compare", open("compare"), {data: {key: `compare:${item.key}`}, attrs: {"aria-label": `Compare ${item.label}`}}) : null,
       downloadLink(item)));
 }
 
@@ -195,8 +182,7 @@ export function mediaCards(items, media) {
 
 function fitToggle(stage) {
   const toggle = button("Actual size", () => {
-    const actual = stage.classList.toggle("actual");
-    toggle.setAttribute("aria-pressed", actual ? "true" : "false");
+    toggle.setAttribute("aria-pressed", String(stage.classList.toggle("actual")));
   }, {className: "fit-toggle", attrs: {"aria-pressed": "false"}});
   return toggle;
 }
@@ -208,8 +194,7 @@ function mediaElement(item, onError) {
   node.addEventListener("error", () => {
     if (released(node) || !node.isConnected) return;
     onError();
-    const focused = node.contains(document.activeElement);
-    const message = unavailable(item);
+    const focused = node.contains(document.activeElement), message = unavailable(item);
     node.closest(".stage")?.querySelector(".fit-toggle")?.remove();
     blankMedia(node);
     node.replaceWith(message);
@@ -226,9 +211,7 @@ function stage(item, slot, onError) {
   return figure;
 }
 
-function position(model) {
-  return `${model.left + 1} of ${model.items.length}: ${model.current.label}`;
-}
+const position = model => `${model.left + 1} of ${model.items.length}: ${model.current.label}`;
 
 /** The accessible media dialog. Escape and Close return focus to the control that opened it. */
 export class MediaInspector {
@@ -237,11 +220,7 @@ export class MediaInspector {
   #trigger = null;
   #onError;
 
-  /** `onError()` runs when inspected media fails to load, so the page can recheck its session. */
-  constructor(onError = () => {}) {
-    this.#onError = onError;
-  }
-
+  constructor(onError = () => {}) { this.#onError = onError; }
   get open() { return this.#dialog !== null; }
 
   show(items, index, trigger, mode = "single") {
@@ -249,10 +228,7 @@ export class MediaInspector {
     this.model.open(items, index, mode);
     this.#trigger = {node: trigger ?? null, key: trigger?.dataset?.key ?? null};
     this.#dialog = el("dialog", {className: "inspector", attrs: {role: "dialog", "aria-modal": "true", "aria-labelledby": "inspector-title"},
-      on: {cancel: event => {
-        event.preventDefault();
-        this.close();
-      }}});
+      on: {cancel: event => { event.preventDefault(); this.close(); }}});
     document.body.append(this.#dialog);
     this.#dialog.showModal();
     this.#render("inspector:close");
@@ -287,14 +263,11 @@ export class MediaInspector {
   }
 
   #column(side) {
-    const {model} = this;
-    const id = `inspector-${side}`;
-    const label = side === "left" ? "Left item" : "Right item";
+    const {model} = this, id = `inspector-${side}`, label = side === "left" ? "Left item" : "Right item";
     const select = el("select", {attrs: {id}, data: {key: `inspector:${side}`}, on: {change: event => {
       model.pick(side, Number(event.currentTarget.value));
       this.#replace(side, model.items[model[side]]);
-    }}}, ...model.items.map((item, index) => el("option", {text: `${index + 1}. ${item.label}`,
-      attrs: {value: index, selected: index === model[side]}})));
+    }}}, ...model.items.map((item, index) => el("option", {text: `${index + 1}. ${item.label}`, attrs: {value: index, selected: index === model[side]}})));
     return el("section", {className: "compare-column", attrs: {"aria-label": label}},
       el("label", {className: "field", text: label, attrs: {for: id}}), select, stage(model.items[model[side]], side, this.#onError));
   }
@@ -318,7 +291,6 @@ export class MediaInspector {
     target?.focus();
   }
 
-  /** Remove the dialog and blank its media without moving focus, for auth refusal and pagehide. */
   teardown() {
     const dialog = this.#dialog;
     this.#dialog = null;

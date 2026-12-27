@@ -1,9 +1,18 @@
+import {dispatchFactChange, dispatchNextStep, indexHostHandles} from "./detail-links.js";
+import {renderTicketDetail} from "./detail-ticket.js";
 import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
-import {externalItemsCard} from "./integrations-card.js";
-import {hideSourceTags} from "./integrations-filter.js";
-import {attachmentItem, mediaCards} from "./media-view.js";
+import {applicationFetch, host} from "./host.js";
+import {InspectorModel} from "./inspector-model.js";
+import {interrupted} from "./loader.js";
+import {attachmentItem, downloadLink, mediaCards} from "./media-view.js";
+import {renderRichText} from "./rich-draw.js";
+import {stripBidi} from "./rich-text.js";
 import {scopedKey} from "./routes.js";
-import {displayCategory} from "./tickets-view.js";
+import {isTestResultFileName, maxResultBytes, parseTestResults, renderTestResults} from "./test-results.js";
+import {ticketReads} from "./ticket-routes.js";
+
+const maxPreviewTextBytes = 128 * 1024;
+const utf8Decoder = new TextDecoder("utf-8", {fatal: true});
 
 export function when(value) {
   if (!value) return null;
@@ -11,9 +20,7 @@ export function when(value) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-function digest(value) {
-  return value ? `${value.slice(0, 12)}…${value.slice(-8)}` : null;
-}
+const digest = value => (value ? `${value.slice(0, 12)}…${value.slice(-8)}` : null);
 
 /** One read-only record: title, badges, facts and optional plain text. */
 export function record({title, badges = [], pairs = [], text, truncated, children = []}) {
@@ -28,44 +35,34 @@ export function record({title, badges = [], pairs = [], text, truncated, childre
 const attempt = row => record({
   title: `${row.phase} · ${row.state}`,
   badges: [row.outcome && badge(row.outcome, "neutral")],
-  pairs: [["Holder", row.holder], ["Revision", row.revision], ["Started", when(row.started_at)], ["Ended", when(row.ended_at)],
-    ["Last checkpoint", when(row.last_checkpoint_at)], ["Parent attempt", row.parent_attempt_id]],
+  pairs: [["Holder", row.holder], ["Started", when(row.started_at)], ["Ended", when(row.ended_at)], ["Last checkpoint", when(row.last_checkpoint_at)]],
   text: row.checkpoint,
 });
 
 const relation = row => record({
   title: `${row.relation} · ${row.target_key}`,
   badges: [badge(row.state, "neutral"), row.required === null ? null : badge(row.required ? "Required" : "Ordering only", "neutral")],
-  pairs: [["Direction", row.source_id === row.task_id ? "This ticket → target" : "Source → this ticket"], ["Revision", row.revision]],
+  pairs: [["Direction", row.source_id === row.task_id ? "This ticket → target" : "Source → this ticket"]],
 });
 
 const attachment = (row, card) => record({
   title: row.display_name,
   badges: [badge(row.preview_available ? "Preview available" : "No preview", "neutral"), badge(row.availability, "neutral")],
-  pairs: [["Type", row.media_type], ["Version", row.version], ["SHA-256", row.sha256]],
+  pairs: [["Type", row.media_type]],
   children: [card],
 });
 
-/** Attachment records with verified thumbnails, Inspect/Compare and Download for the exact bytes. */
 function attachmentRows(rows, ctx) {
   const cards = mediaCards(rows.map(row => attachmentItem(row, ctx.media.selector)), ctx.media);
   return rows.map((row, index) => attachment(row, cards[index]));
 }
 
 const PURPOSE_LABELS = {
-  status_update: "Status update",
-  question: "Question",
-  blocker: "Blocker",
-  handoff: "Handoff",
-  dependency_ready: "Dependency ready",
-  review_ready: "Review ready",
-  decision: "Decision",
-  action_required: "Action required",
+  status_update: "Status update", question: "Question", blocker: "Blocker", handoff: "Handoff",
+  dependency_ready: "Dependency ready", review_ready: "Review ready", decision: "Decision", action_required: "Action required",
 };
 
-export function purposeLabel(purpose) {
-  return PURPOSE_LABELS[purpose] ?? purpose;
-}
+export const purposeLabel = purpose => PURPOSE_LABELS[purpose] ?? purpose;
 
 const history = row => record({
   title: `${row.kind === "message" ? "Message" : "Event"} · ${row.event}`,
@@ -75,53 +72,38 @@ const history = row => record({
     row.delivery_state && badge(`Delivery: ${row.delivery_state}`, "neutral"),
   ],
   pairs: [
-    ["Actor", row.actor],
-    ["Origin", row.origin],
-    ["Action requested", row.action_requested],
-    ["Provenance", row.origin === "agent" && ["decision", "action_required", "handoff"].includes(row.purpose)
-      ? "Agent note (non-authoritative)" : null],
+    ["Actor", row.actor], ["Origin", row.origin], ["Action requested", row.action_requested],
+    ["Provenance", row.origin === "agent" && ["decision", "action_required", "handoff"].includes(row.purpose) ? "Agent note (non-authoritative)" : null],
     ["When", when(row.occurred_at)],
   ],
   text: row.text_preview,
   truncated: row.truncated,
 });
 
-function finding(row) {
-  return record({
-    title: `Finding · ${row.severity}`,
-    badges: [badge(`Disposition: ${row.disposition}`, "neutral")],
-    pairs: [["Revision", row.revision]],
-    text: row.text,
-  });
-}
+const finding = row => record({
+  title: `Finding · ${row.severity}`,
+  badges: [badge(`Disposition: ${row.disposition}`, "neutral")],
+  pairs: [["Revision", row.revision]],
+  text: row.text,
+});
 
-function findingList(findings) {
-  return findings.length ? [el("ul", {className: "records nested", attrs: {"aria-label": "Findings"}}, ...findings.map(finding))] : [];
-}
+const findingList = findings => (findings.length ? [el("ul", {className: "records nested", attrs: {"aria-label": "Findings"}}, ...findings.map(finding))] : []);
 
-function gate(row, findings) {
-  return record({
-    title: `Gate ${row.gate} · ${row.state}`,
-    badges: [badge(row.verdict ? `Verdict: ${row.verdict}` : "No verdict", row.verdict === "pass" ? "done" : "neutral")],
-    pairs: [["Target manifest", row.manifest_id], ["Target digest", digest(row.sha256)], ["Revision", row.revision]],
-    children: findingList(findings),
-  });
-}
+const gate = (row, findings) => record({
+  title: `Gate ${row.gate} · ${row.state}`,
+  badges: [badge(row.verdict ? `Verdict: ${row.verdict}` : "No verdict", row.verdict === "pass" ? "done" : "neutral")],
+  pairs: [["Target manifest", row.manifest_id], ["Target digest", digest(row.sha256)], ["Revision", row.revision]],
+  children: findingList(findings),
+});
 
-/** A gate known only from its findings' `parent_gate` context, because its own row is not loaded. */
-function parentGate(parent, findings) {
-  return record({
-    title: `Gate ${parent.gate}`,
-    badges: [badge("Gate details not loaded", "neutral")],
-    pairs: [["Target manifest", parent.manifest_id], ["Target digest", digest(parent.sha256)]],
-    children: findingList(findings),
-  });
-}
+const parentGate = (parent, findings) => record({
+  title: `Gate ${parent.gate}`,
+  badges: [badge("Gate details not loaded", "neutral")],
+  pairs: [["Target manifest", parent.manifest_id], ["Target digest", digest(parent.sha256)]],
+  children: findingList(findings),
+});
 
-/**
- * Gates with their findings, in first-seen order across loaded pages. Every finding carries its
- * `parent_gate`, so a continuation-page finding joins its gate from an earlier page by (project, ID).
- */
+/** Gates with their findings in first-seen order across loaded pages. */
 export function reviewRows(rows) {
   const groups = new Map();
   for (const row of rows) {
@@ -132,7 +114,7 @@ export function reviewRows(rows) {
     if (row.kind === "gate") group.gate = row;
     else group.findings.push(row);
   }
-  return [...groups.values()].map(group => group.gate ? gate(group.gate, group.findings) : parentGate(group.parent, group.findings));
+  return [...groups.values()].map(group => (group.gate ? gate(group.gate, group.findings) : parentGate(group.parent, group.findings)));
 }
 
 export const sections = [
@@ -140,68 +122,191 @@ export const sections = [
   {id: "review", label: "Review", decoder: "decodeTicketReview", rows: reviewRows},
   {id: "relations", label: "Relations", decoder: "decodeTicketRelations", rows: rows => rows.map(relation)},
   {id: "attachments", label: "Attachments", decoder: "decodeTicketAttachments", rows: attachmentRows,
-    hint: "PNG, JPEG, WebP, MP4, WebM, MP3, Ogg and WAV open in the inspector. Other formats only download."},
+    hint: "PNG, JPEG, WebP, MP4, WebM, MP3, Ogg, WAV, Markdown, text and test results open in the inspector."},
   {id: "history", label: "History", decoder: "decodeTicketHistory", rows: rows => rows.map(history)},
 ];
 
-function sectionContent(section, state, ctx) {
-  if (!state || state.status === "loading" && !state.rows.length) return [note("Loading…", "hint")];
-  const nodes = [section.hint ? note(section.hint, "hint") : null, section.id === "history" ? ctx.composer?.() : null];
-  if (state.error) nodes.push(note(state.error, "warning"));
-  if (state.rows.length) nodes.push(el("ul", {className: "records"}, ...section.rows(state.rows, ctx)));
+function legacySectionBody(pane, section) {
+  const state = pane.sections.get(section.id);
+  if (!state || (state.status === "loading" && !state.rows.length)) return [note("Loading…", "hint")];
+  const nodes = [section.id === "history" ? pane.actions.noteComposer() : null, state.error ? note(state.error, "warning") : null];
+  if (state.rows.length) nodes.push(el("ul", {className: "records"}, ...section.rows(state.rows, {media: pane.app.media(pane.view.project)})));
   else if (!state.error) nodes.push(note(`No ${section.label.toLowerCase()} recorded.`, "hint"));
-  if (state.next) {
-    nodes.push(button(state.status === "loading" ? "Loading…" : "Load more", () => ctx.onMore(section.id),
-      {data: {key: `more:${section.id}`}, attrs: {disabled: state.status === "loading"}}));
-  }
+  if (state.next) nodes.push(button(state.status === "loading" ? "Loading…" : "Load more", () => pane.loadSection(section.id, true), {data: {key: `more:${section.id}`}}));
   return nodes;
 }
 
-function ticketFacts(summary, ctx, hasExternal = false) {
-  const visibleTags = hideSourceTags(summary.tags, hasExternal);
-  return facts([
-    ["Status", `${summary.status_name} (${displayCategory(summary)})`],
-    ["Readiness", summary.readiness],
-    ["Revision", summary.revision],
-    ["Assigned (actual)", summary.actual_assignee ?? "Nobody"],
-    ["Planned assignee", summary.planned_assignee],
-    ["Priority", summary.priority],
-    ["Kind", summary.kind],
-    ["Epic", summary.epic_id ? ctx.facetName("epics", summary.epic_id) : null],
-    ["Triage", summary.triage_id ? ctx.facetName("triages", summary.triage_id) : null],
-    ["Tags", visibleTags.map(tag => tag.name).join(", ")],
-    ["Updated", when(summary.updated_at)],
-    ["Archived", summary.archived ? "Yes" : null],
-  ]);
+/** Legacy section disclosures for Notes/Work until T4/T7 register custom panel renderers. */
+export function legacySectionDisclosures(pane, ids) {
+  return sections.filter(s => ids.includes(s.id)).map(section => disclosure({
+    label: section.label, key: `detail:${section.id}`, expanded: pane.open.has(section.id),
+    onToggle: () => pane.toggleSection(section.id), content: () => legacySectionBody(pane, section),
+  }));
 }
 
-/** Ticket detail: core header, external items, brief, acceptance and lazily loaded section disclosures. */
+/** Ticket detail entry point delegating to CL-864 T3 `renderTicketDetail` while keeping `.ext-card` top-level. */
 export function ticketDetail(detail, ctx) {
-  const {summary} = detail;
-  const evidence = detail.evidence;
-  const refs = detail.external_refs ?? summary.external_refs ?? [];
-  const isOpen = !summary.archived && !["done", "canceled"].includes(displayCategory(summary));
-  const externalCard = externalItemsCard(refs, {
-    providers: detail.providers ?? ctx?.providers,
-    isOpen,
-    cardKey: scopedKey(summary.project_id, summary.id),
-  });
-  return [
-    el("p", {className: "eyebrow"}, el("span", {className: "key", text: summary.key}), badge(summary.status_name, displayCategory(summary))),
-    ticketFacts(summary, ctx, Boolean(externalCard)),
-    externalCard,
-    el("h3", {text: "Brief"}),
-    detail.brief ? paragraphs(detail.brief) : note("No brief.", "hint"),
-    el("h3", {text: "Acceptance"}),
-    detail.acceptance.length
-      ? el("ol", {className: "acceptance"}, ...detail.acceptance.map(item => el("li", {text: item.text})))
-      : note("No acceptance criteria.", "hint"),
-    evidence ? facts([["Evidence manifest", evidence.manifest_id], ["Evidence digest", digest(evidence.sha256)],
-      ["Acceptance revision", evidence.acceptance_revision]]) : null,
-    ...sections.map(section => disclosure({
-      label: section.label, key: `detail:${section.id}`, expanded: ctx.open.has(section.id),
-      onToggle: () => ctx.onSection(section.id),
-      content: () => sectionContent(section, ctx.state.get(section.id), ctx),
-    })),
-  ];
+  return renderTicketDetail(detail, ctx);
+}
+
+function copyFeedback(text, label, notify) {
+  void globalThis.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
+  notify?.(`Copied ${label}`);
+}
+
+function copyOrIntent(pane, part, value, label, notify) {
+  if (pane.host.can("copy_text")) return void pane.host.ask("copy_text", {project_id: pane.view.project, task_id: pane.view.id, part}).catch(() => {});
+  copyFeedback(value, label, notify);
+}
+
+/** Build the `renderTicketDetail` context wired to `DetailPane` state, host intents and browser fallbacks. */
+export function buildTicketPaneContext(pane, repaint, notify = null) {
+  const flip = name => value => { pane.flags[name] = value; repaint(); };
+  return {
+    open: pane.open, state: pane.sections, host: pane.host, handles: pane.extras.handles,
+    segment: pane.segmentState.activeFor("ticket"), canBack: pane.canBack, menuOpen: pane.flags.menu,
+    requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submission: pane.extras.submission,
+    metaOpen: pane.flags.meta, briefSourceOpen: pane.flags.briefSource, earlierOpen: pane.flags.earlier,
+    facetName: (kind, id) => pane.app.facetName(kind, pane.view.project, id), media: pane.app.media(pane.view.project),
+    onSegment: id => pane.selectSegment(id), onBack: () => void pane.back(), onClose: () => pane.close(),
+    onMenu: () => flip("menu")(!pane.flags.menu), onToggleMenu: flip("menu"),
+    onOpenTicket: ref => void pane.openRelated(ref),
+    onFactChange: (what, node) => dispatchFactChange(pane, what, node),
+    onNextStepAction: (step, node) => dispatchNextStep(pane, step, node),
+    onCopyKey: key => copyFeedback(key, key, notify), onCopyUrl: url => copyFeedback(url, "link", notify),
+    onCopySource: raw => copyOrIntent(pane, "source", raw, "source", notify), onCopyId: (v, label) => copyOrIntent(pane, "id", v, label, notify),
+    onOpenLink: handle => void pane.host.ask("hand_out", {project_id: pane.view.project, handle}).catch(() => {}),
+    onInspectText: (item, trigger) => pane.textInspector.show(item, trigger),
+    onOpenRequest: req => (pane.host.can("open_request") ? void pane.host.ask("open_request", {project_id: pane.view.project, request_id: req.id}).catch(() => {}) : void pane.app.go({surface: "inbox"})),
+    onToggleMeta: flip("meta"), onToggleBriefSource: flip("briefSource"), onToggleEarlier: flip("earlier"),
+    onSection: id => pane.toggleSection(id), onMore: id => pane.loadSection(id, true),
+    legacyNotesSections: () => legacySectionDisclosures(pane, ["history"]),
+    legacyWorkSections: () => legacySectionDisclosures(pane, ["attempts", "review"]),
+  };
+}
+
+/** Lazily load optional CL-864 T0/T8 reads (submissions, earlier files, desktop link handles); tolerates 400/404. */
+export async function loadOptionalTicketReads(pane, kind, signal) {
+  const {project, id} = pane.view, scope = {project_id: project, parent_id: id};
+  const tryRead = async (path, decoder, sc = scope) => {
+    try { return (await pane.app.reader.json(path, decoder, sc, signal)).data; }
+    catch (error) { if (interrupted(error)) throw error; return null; }
+  };
+  if (kind === "ticket") {
+    pane.extras.requests = await tryRead(ticketReads.ticketRequests(project, id), "decodeTicketRequests");
+    if (pane.host.can("handles")) pane.extras.handles = indexHostHandles(await pane.host.ask("handles", {project_id: project, task_id: id}).catch(() => null));
+  } else if (kind === "files") {
+    pane.extras.earlierFiles = await tryRead(ticketReads.earlierFiles(project, id), "decodeEarlierFiles");
+  } else if (kind === "work") {
+    const list = await tryRead(ticketReads.submissions(project, id), "decodeSubmissions");
+    const cur = list?.rows?.find(r => r.is_current) ?? list?.rows?.[0];
+    if (cur) pane.extras.submission = (await tryRead(ticketReads.submissionDetail(project, id, cur.id), "decodeSubmissionDetail", {...scope, object_id: cur.id}))?.item ?? null;
+  }
+}
+
+const toHex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, "0")).join("");
+
+/** Fetch an exact attachment URL, enforce byte bounds, and verify listed size and SHA-256 before returning bytes. */
+export async function verifyFileBytes(item, {fetcher = (p, init) => host().fetch(p, init), signal} = {}) {
+  if (!item?.path || !item.sha256) throw new Error("Exact file address or digest is missing.");
+  const response = await fetcher(item.path, {...applicationFetch, signal});
+  if (!response.ok) throw new Error(`Could not load file (${response.status}).`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > maxResultBytes) throw new Error("File exceeds the 4 MiB inspection limit.");
+  if (item.size !== null && item.size !== undefined && Number(item.size) !== bytes.byteLength) {
+    throw new Error("File size does not match verified metadata.");
+  }
+  const actualHash = toHex(await globalThis.crypto.subtle.digest("SHA-256", bytes));
+  if (actualHash !== item.sha256.toLowerCase()) throw new Error("File digest does not match verified SHA-256.");
+  return bytes;
+}
+
+/** Accessible text, Markdown and test-result inspector (rows 99 & 155) with Styled/Raw toggle and SHA-256 check. */
+export class TextFileInspector {
+  model = new InspectorModel();
+  #dialog = null;
+  #trigger = null;
+  #abort = null;
+  #state = {loading: false, error: null, bytes: null, text: "", truncated: false, results: null, resultError: null, showFailures: false};
+
+  get open() { return this.#dialog !== null; }
+
+  show(item, trigger, {fetcher} = {}) {
+    this.teardown();
+    this.model.open([{...item, kind: "text", src: item.path}], 0, "single");
+    this.#trigger = {node: trigger ?? null, key: trigger?.dataset?.key ?? null};
+    this.#abort = new AbortController();
+    this.#state = {loading: true, error: null, bytes: null, text: "", truncated: false, results: null, resultError: null, showFailures: false};
+    this.#dialog = el("dialog", {className: "inspector", attrs: {role: "dialog", "aria-modal": "true", "aria-labelledby": "text-inspector-title"},
+      on: {cancel: e => { e.preventDefault(); this.close(); }}});
+    document.body.append(this.#dialog);
+    this.#dialog.showModal();
+    this.#render();
+    void this.#load(item, fetcher);
+  }
+
+  async #load(item, fetcher) {
+    try {
+      const bytes = await verifyFileBytes(item, {fetcher, signal: this.#abort.signal});
+      const slice = bytes.byteLength > maxPreviewTextBytes ? bytes.subarray(0, maxPreviewTextBytes) : bytes;
+      this.#state = {...this.#state, loading: false, bytes, text: utf8Decoder.decode(slice), truncated: bytes.byteLength > maxPreviewTextBytes};
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+      this.#state = {...this.#state, loading: false, error: error?.message ?? "Could not read file."};
+    }
+    if (this.#dialog) this.#render();
+  }
+
+  #readResults() {
+    if (!this.#state.bytes) return;
+    try { this.#state = {...this.#state, results: parseTestResults(this.#state.bytes), resultError: null}; }
+    catch (error) { this.#state = {...this.#state, results: null, resultError: error?.message ?? "Could not parse test results."}; }
+    this.#render();
+  }
+
+  #controls(item) {
+    const modeBtn = (mode, label) => button(label, () => { this.model.setTextMode(mode); this.#render(); },
+      {data: {key: `text-mode:${mode}`}, attrs: {"aria-pressed": String(this.model.textMode === mode)}});
+    return el("div", {className: "inspector-text-controls"}, modeBtn("styled", "Styled"), modeBtn("raw", "Raw"),
+      isTestResultFileName(item.label) && this.#state.bytes ? button("Read test results", () => this.#readResults(), {data: {key: "text:read-results"}}) : null,
+      downloadLink(item));
+  }
+
+  #body(item) {
+    if (this.#state.loading) return note("Verifying file…", "hint");
+    if (this.#state.error) return note(this.#state.error, "warning");
+    const content = this.model.textMode === "raw"
+      ? el("pre", {className: "plain"}, el("code", {text: this.#state.text}))
+      : renderRichText(this.#state.text, {baseHeadingLevel: 3});
+    return el("div", {className: "inspector-text-stage"}, this.#controls(item),
+      this.#state.results ? renderTestResults(this.#state.results, {showFailures: this.#state.showFailures, onToggleFailures: v => { this.#state.showFailures = v; this.#render(); }}) : null,
+      this.#state.resultError ? note(this.#state.resultError, "warning") : null,
+      this.#state.truncated ? note("Showing first 128 KiB. Download to inspect the full file.", "small quiet") : null, content);
+  }
+
+  #render() {
+    const item = this.model.current;
+    this.#dialog.replaceChildren(
+      el("div", {className: "inspector-head"}, el("h2", {text: stripBidi(item.label), attrs: {id: "text-inspector-title", tabindex: -1}}),
+        button("Close", () => this.close(), {data: {key: "text-inspector:close"}})),
+      this.#body(item));
+    this.#dialog.querySelector("[data-key='text-inspector:close']")?.focus();
+  }
+
+  close() {
+    const {node, key} = this.#trigger ?? {};
+    this.teardown();
+    (node?.isConnected ? node : key && document.querySelector(`[data-key="${CSS.escape(key)}"]`))?.focus();
+  }
+
+  teardown() {
+    this.#abort?.abort();
+    this.#abort = null;
+    const dialog = this.#dialog;
+    this.#dialog = null;
+    this.#trigger = null;
+    this.model.close();
+    if (dialog?.open) dialog.close();
+    dialog?.remove();
+  }
 }

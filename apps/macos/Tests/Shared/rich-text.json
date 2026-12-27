@@ -1,0 +1,268 @@
+{
+  "about": "Shared rich-text, Markdown, table, chart, link and safe-HTML parity fixtures for web (rich-text.js/rich-draw.js) and macOS (ChecklistRichTextTests) under CL-864 T3.",
+  "markdown_blocks": [
+    {
+      "name": "headings_quotes_lists_and_fenced_code",
+      "text": "# Result\n\n> Verified\n- first\n* second\n+ third\n1. step one\n```swift\nlet n = 2\n```",
+      "expected": [
+        {"type": "heading", "text": "Result"},
+        {"type": "quote", "text": "Verified"},
+        {"type": "list", "text": "• first"},
+        {"type": "list", "text": "• second"},
+        {"type": "list", "text": "• third"},
+        {"type": "list", "text": "1. step one"},
+        {"type": "code", "language": "swift", "source": "let n = 2"}
+      ]
+    },
+    {
+      "name": "tilde_fence_and_unclosed_fence_and_paragraphs",
+      "text": "Line one\nLine two\n\n~~~json\n{\"ok\":true}\n~~~\n\n```txt\nunclosed code",
+      "expected": [
+        {"type": "paragraph", "text": "Line one\nLine two"},
+        {"type": "code", "language": "json", "source": "{\"ok\":true}"},
+        {"type": "code", "language": "txt", "source": "unclosed code"}
+      ]
+    },
+    {
+      "name": "seven_hashes_stays_paragraph",
+      "text": "####### Not a heading\n### Real heading",
+      "expected": [
+        {"type": "paragraph", "text": "####### Not a heading"},
+        {"type": "heading", "text": "Real heading"}
+      ]
+    }
+  ],
+  "inline_links": [
+    {"name": "clean_https_allowed", "url": "https://example.invalid/check?a=1#top", "allowed": true},
+    {"name": "http_rejected", "url": "http://example.invalid/check", "allowed": false},
+    {"name": "file_rejected", "url": "file:///private/report", "allowed": false},
+    {"name": "javascript_rejected", "url": "javascript:alert(1)", "allowed": false},
+    {"name": "data_rejected", "url": "data:text/html,<script>alert(1)</script>", "allowed": false},
+    {"name": "userinfo_rejected", "url": "https://someone@example.invalid/check", "allowed": false},
+    {"name": "password_userinfo_rejected", "url": "https://user:pass@example.invalid/check", "allowed": false}
+  ],
+  "inert_inline": [
+    {
+      "name": "html_img_and_markdown_image_stay_plain",
+      "text": "<img src=\"https://example.invalid/image\" onerror=\"alert(1)\"> ![external](https://example.invalid/image)"
+    },
+    {
+      "name": "script_tag_stays_plain",
+      "text": "<script>window.__xss = 1</script> safe text"
+    }
+  ],
+  "rich_envelopes": [
+    {
+      "name": "exact_nfc_bytes_accepted",
+      "text": "Café",
+      "envelope": {
+        "schema_version": 1,
+        "blocks": [
+          {
+            "block_id": "a",
+            "type": "table",
+            "fallback": "Café",
+            "columns": [{"id": "count", "label": "N"}],
+            "rows": [["2"]]
+          }
+        ]
+      },
+      "expected_block_count": 1
+    },
+    {
+      "name": "nfd_byte_mismatch_rejected",
+      "text": "Cafe\u0301",
+      "envelope": {
+        "schema_version": 1,
+        "blocks": [
+          {
+            "block_id": "a",
+            "type": "table",
+            "fallback": "Café",
+            "columns": [{"id": "count", "label": "N"}],
+            "rows": [["2"]]
+          }
+        ]
+      },
+      "expected_block_count": 0
+    },
+    {
+      "name": "duplicate_block_id_rejected",
+      "text": "One\n\nTwo",
+      "envelope": {
+        "schema_version": 1,
+        "blocks": [
+          {"block_id": "dup", "type": "markdown", "fallback": "One"},
+          {"block_id": "dup", "type": "markdown", "fallback": "Two"}
+        ]
+      },
+      "expected_block_count": 0
+    },
+    {
+      "name": "wrong_schema_version_rejected",
+      "text": "One",
+      "envelope": {
+        "schema_version": 2,
+        "blocks": [{"block_id": "a", "type": "markdown", "fallback": "One"}]
+      },
+      "expected_block_count": 0
+    }
+  ],
+  "tables": [
+    {
+      "name": "valid_table_with_caption",
+      "block": {
+        "caption": "Frame timings",
+        "columns": [{"id": "metric", "label": "Metric"}, {"id": "ms", "label": "ms"}],
+        "rows": [["first_page", "2.9"], ["frame_p95", "8.4"]]
+      },
+      "valid": true,
+      "headers": ["Metric", "ms"],
+      "row_count": 2
+    },
+    {
+      "name": "integer_cell_rejected",
+      "block": {
+        "columns": [{"id": "count", "label": "N"}],
+        "rows": [[2]]
+      },
+      "valid": false
+    },
+    {
+      "name": "row_width_mismatch_rejected",
+      "block": {
+        "columns": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+        "rows": [["only-one"]]
+      },
+      "valid": false
+    },
+    {
+      "name": "zero_columns_rejected",
+      "block": {
+        "columns": [],
+        "rows": []
+      },
+      "valid": false
+    }
+  ],
+  "charts": [
+    {
+      "name": "valid_bar_chart",
+      "block": {
+        "chart_kind": "bar",
+        "caption": "Contrast ratios",
+        "x_label": "Surface",
+        "y_label": "Ratio",
+        "y_unit": ":1",
+        "series": [
+          {"label": "Light", "points": [{"x": "Sheet", "y": 6.9}, {"x": "Selected", "y": 5.3}]},
+          {"label": "Dark", "points": [{"x": "Sheet", "y": 6.7}, {"x": "Selected", "y": 5.9}]}
+        ]
+      },
+      "valid": true,
+      "kind": "bar",
+      "point_count": 4,
+      "x": "Surface",
+      "y": "Ratio (:1)"
+    },
+    {
+      "name": "valid_line_chart",
+      "block": {
+        "chart_kind": "line",
+        "x_label": "Step",
+        "x_unit": "n",
+        "y_label": "Frame time",
+        "y_unit": "ms",
+        "series": [{"label": "Shared", "points": [{"x": 1, "y": 8.2}, {"x": 2, "y": 7.9}]}]
+      },
+      "valid": true,
+      "kind": "line",
+      "point_count": 2,
+      "x": "Step (n)",
+      "y": "Frame time (ms)"
+    },
+    {
+      "name": "bar_numeric_x_rejected",
+      "block": {
+        "chart_kind": "bar",
+        "x_label": "Surface",
+        "y_label": "Ratio",
+        "series": [{"label": "Light", "points": [{"x": 1, "y": 6.9}]}]
+      },
+      "valid": false
+    },
+    {
+      "name": "line_string_x_rejected",
+      "block": {
+        "chart_kind": "line",
+        "x_label": "Step",
+        "y_label": "ms",
+        "series": [{"label": "Shared", "points": [{"x": "one", "y": 8.2}]}]
+      },
+      "valid": false
+    },
+    {
+      "name": "empty_series_label_rejected",
+      "block": {
+        "chart_kind": "scatter",
+        "x_label": "X",
+        "y_label": "Y",
+        "series": [{"label": "", "points": [{"x": 1, "y": 2}]}]
+      },
+      "valid": false
+    }
+  ],
+  "html_blocks": [
+    {
+      "name": "styled_heading_paragraph_and_br",
+      "markup": "<h3>A &amp; B</h3><p class=\"verified\"><strong>Good</strong><br>More</p>",
+      "css": ".verified { color: #06c; font-style: italic }",
+      "valid": true,
+      "block_kinds": ["heading", "text"]
+    },
+    {
+      "name": "ordered_list_and_inert_padding",
+      "markup": "<ol class=\"list\"><li>A</li><li>B</li></ol>",
+      "css": ".list li { font-weight: 700; color: #102030ff; padding: 1rem }",
+      "valid": true,
+      "block_kinds": ["bullet", "bullet"],
+      "first_run_texts": ["1. ", "2. "]
+    },
+    {
+      "name": "rejects_script_tag",
+      "markup": "<script>state()</script>",
+      "css": "",
+      "valid": false
+    },
+    {
+      "name": "rejects_doctype",
+      "markup": "<!DOCTYPE p SYSTEM 'file:///private/file'><p>Test</p>",
+      "css": "",
+      "valid": false
+    },
+    {
+      "name": "rejects_css_url",
+      "markup": "<p>Test</p>",
+      "css": "p { background-image: url(file:///private/file) }",
+      "valid": false
+    },
+    {
+      "name": "rejects_css_var_and_at_rule",
+      "markup": "<p>Test</p>",
+      "css": "p { padding: var(--x) }",
+      "valid": false
+    },
+    {
+      "name": "rejects_event_handler_attr",
+      "markup": "<p onclick=\"alert(1)\">Click</p>",
+      "css": "",
+      "valid": false
+    },
+    {
+      "name": "rejects_inline_style_attr",
+      "markup": "<p style=\"color:red\">Red</p>",
+      "css": "",
+      "valid": false
+    }
+  ]
+}

@@ -1,1 +1,56 @@
-/* CL-864 T3 shell: shared ticket detail layout, fact line and next-step styles. */
+/* Shared ticket detail layout, fact line, next-step bar, links and folded Details (CL-864 T3).
+ * Uses only design tokens from tokens.css. Zero overflow at 320 px, 180% text and 200% zoom. */
+
+.detail-pane { container: detail / inline-size; }
+.detail-head-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-bottom: var(--s3); }
+.detail-head-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s1); margin-left: auto; }
+.detail-key-btn { min-height: var(--hit); padding: var(--s1) var(--s3); border: 1px solid transparent; background: transparent; color: var(--ink-2); font-family: var(--font-mono); }
+.detail-key-btn:hover { background: var(--well); color: var(--ink); border-color: var(--line); }
+.detail-nav-btn { min-height: var(--hit); min-width: var(--hit); padding: var(--s1) var(--s3); background: var(--sheet); color: var(--ink-2); }
+.detail-nav-btn:hover { color: var(--ink); }
+
+.detail-facts-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-bottom: var(--s3); }
+.detail-fact-btn { display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--hit); padding: var(--s1) var(--s3); font-size: .8667rem; background: var(--sheet); color: var(--ink); }
+.detail-fact-text { font-size: .8667rem; color: var(--ink-2); }
+.detail-fact-text.change { color: var(--change); font-weight: 560; }
+.detail-tag { display: inline-flex; align-items: center; padding: var(--s1) var(--s3); border-radius: var(--r-pill); background: var(--well); color: var(--ink-2); }
+
+.detail-next-step {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3);
+  padding: var(--s3) var(--s4); margin-bottom: var(--s4);
+  border: 1px solid var(--line); border-radius: var(--r-sheet); background: var(--sheet);
+}
+.next-step-text { flex: 1 1 12rem; margin: 0; font-size: .9rem; color: var(--ink); }
+
+.detail-section { margin-bottom: var(--s5); min-width: 0; }
+.detail-section > h3 { margin: 0 0 var(--s3); }
+.detail-subsection { margin-bottom: var(--s4); min-width: 0; }
+
+.detail-links-list, .detail-requests-list { display: grid; gap: var(--s2); }
+.detail-link-row, .detail-request-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3);
+  padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet);
+}
+.detail-link-role { min-width: 5.5rem; }
+.detail-link-target { text-align: left; min-height: var(--hit); }
+.detail-link-plain { font-size: .8667rem; color: var(--ink); }
+.detail-link-reason { flex: 1 0 100%; margin: 0; }
+
+.detail-meta-facts { margin-top: var(--s3); }
+.detail-id-dd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-family: var(--font-mono); font-size: .8rem; word-break: break-all; }
+.detail-overflow-menu {
+  position: relative; display: grid; gap: var(--s1); padding: var(--s2); margin-bottom: var(--s3);
+  border: 1px solid var(--line); border-radius: var(--r-sheet); background: var(--raised); box-shadow: var(--shadow-float);
+}
+.detail-overflow-menu button { width: 100%; text-align: left; justify-content: flex-start; border-color: transparent; background: transparent; min-height: var(--hit); }
+.detail-overflow-menu button:hover { background: var(--well); }
+
+@container detail (max-width: 28rem) {
+  .detail-head-actions { margin-left: 0; }
+  .detail-next-step { flex-direction: column; align-items: stretch; }
+  .detail-link-role { min-width: 0; }
+}
+
+@media (forced-colors: active) {
+  .detail-next-step, .detail-link-row, .detail-request-row, .detail-tag { border: 1px solid CanvasText; }
+}

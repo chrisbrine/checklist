@@ -1,0 +1,148 @@
+{
+  "about": "Shared NUnit XML, TRX and Swift XCTest parser parity fixtures for web (test-results.js) and macOS (ChecklistRichTextTests) under CL-864 T3.",
+  "valid_cases": [
+    {
+      "name": "nunit_names_entities_and_counter_discrepancy",
+      "input": "<test-run total=\"9\" failed=\"1\">\n  <test-suite><test-case fullname=\"Assets &amp; audio\" result=\"Passed\"/>\n  <test-case fullname=\"Dark palette\" result=\"Failed\"/>\n  <test-case fullname=\"Imported art\" result=\"Skipped\"/></test-suite>\n</test-run>",
+      "expected": {
+        "format": "NUnit XML",
+        "total": 3,
+        "passed": 1,
+        "failed": 1,
+        "skipped": 1,
+        "other": 0,
+        "failing_names": ["Dark palette"],
+        "warnings": ["Declared total differs from the parsed cases."]
+      }
+    },
+    {
+      "name": "nunit_v2_test_results_with_inconclusive_other",
+      "input": "<test-results total=\"2\" passed=\"1\"><test-case name=\"One\" result=\"Success\"/><test-case name=\"Two\" result=\"Inconclusive\"/></test-results>",
+      "expected": {
+        "format": "NUnit XML",
+        "total": 2,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "other": 1,
+        "failing_names": [],
+        "warnings": ["Other outcomes include pending, inconclusive or unrecognized results."]
+      }
+    },
+    {
+      "name": "nunit_empty_zero_total_allowed",
+      "input": "<test-run total=\"0\" passed=\"0\" failed=\"0\"/>",
+      "expected": {
+        "format": "NUnit XML",
+        "total": 0,
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0,
+        "other": 0,
+        "failing_names": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "trx_leaf_results_only",
+      "input": "<TestRun xmlns=\"urn:synthetic-tests\">\n  <Results>\n    <UnitTestResult testName=\"suite\" outcome=\"Failed\"><InnerResults>\n      <UnitTestResult testName=\"one\" outcome=\"Passed\"/>\n      <UnitTestResult testName=\"two\" outcome=\"Failed\"/>\n    </InnerResults></UnitTestResult>\n  </Results>\n  <ResultSummary outcome=\"Failed\"><Counters total=\"2\" passed=\"1\" failed=\"1\"/></ResultSummary>\n</TestRun>",
+      "expected": {
+        "format": "TRX",
+        "total": 2,
+        "passed": 1,
+        "failed": 1,
+        "skipped": 0,
+        "other": 0,
+        "failing_names": ["two"],
+        "warnings": []
+      }
+    },
+    {
+      "name": "trx_not_executed_maps_to_skipped",
+      "input": "<TestRun><Results><UnitTestResult testName=\"a\" outcome=\"Passed\"/><UnitTestResult testName=\"b\" outcome=\"NotExecuted\"/></Results><ResultSummary outcome=\"Completed\"><Counters total=\"2\" passed=\"1\" notExecuted=\"1\"/></ResultSummary></TestRun>",
+      "expected": {
+        "format": "TRX",
+        "total": 2,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 1,
+        "other": 0,
+        "failing_names": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "xctest_failed_suite_when_all_cases_passed",
+      "input": "Test Suite 'All tests' started at 00:00.\nTest Case '-[RenderTests testSidebar]' passed (0.02 seconds).\nTest Suite 'All tests' failed at 00:00.\nExecuted 1 test, with 1 failure (1 unexpected) in 0.02 seconds",
+      "expected": {
+        "format": "Swift XCTest output",
+        "total": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "other": 0,
+        "failing_names": [],
+        "warnings": [
+          "Declared failed differs from the parsed cases.",
+          "The report gives an overall outcome of failed."
+        ]
+      }
+    },
+    {
+      "name": "xctest_selected_tests_with_skipped_and_failed",
+      "input": "Test Suite 'Selected tests' started at 00:00.\nTest Suite 'SuiteA' started at 00:00.\nTest Case '-[SuiteA testPass]' passed (0.01 seconds).\nTest Case '-[SuiteA testSkip]' skipped (0.01 seconds).\nTest Case '-[SuiteA testFail]' failed (0.01 seconds).\nTest Suite 'SuiteA' failed at 00:00.\nTest Suite 'Selected tests' failed at 00:00.\nExecuted 3 tests, with 1 test skipped and 1 failure (0 unexpected) in 0.03 seconds",
+      "expected": {
+        "format": "Swift XCTest output",
+        "total": 3,
+        "passed": 1,
+        "failed": 1,
+        "skipped": 1,
+        "other": 0,
+        "failing_names": ["-[SuiteA testFail]"],
+        "warnings": []
+      }
+    }
+  ],
+  "refused_cases": [
+    {
+      "name": "xml_doctype_entity_external_refused",
+      "input": "<!DOCTYPE test-run [<!ENTITY external SYSTEM 'file:///fixture'>]><test-run total='0'/>"
+    },
+    {
+      "name": "xml_lowercase_doctype_refused",
+      "input": "<!doctype test-run><test-run total='0'/>"
+    },
+    {
+      "name": "xml_entity_alone_refused",
+      "input": "<test-run total='0'><!-- <!ENTITY x 'boom'> --></test-run>"
+    },
+    {
+      "name": "xml_unknown_root_refused",
+      "input": "<junit><testcase name='a'/></junit>"
+    },
+    {
+      "name": "nunit_empty_without_zero_total_refused",
+      "input": "<test-run/>"
+    },
+    {
+      "name": "nunit_negative_counter_refused",
+      "input": "<test-run total='-1'/>"
+    },
+    {
+      "name": "xctest_unclosed_suite_refused",
+      "input": "Test Suite 'Selected tests' started at 00:00.\nTest Case '-[RenderTests testSidebar]' passed (0.02 seconds)."
+    },
+    {
+      "name": "xctest_unknown_root_suite_refused",
+      "input": "Test Suite 'CustomSuite' started at 00:00.\nTest Case '-[A testB]' passed (0.01 seconds).\nTest Suite 'CustomSuite' passed at 00:00.\nExecuted 1 test, with 0 failures (0 unexpected) in 0.01 seconds"
+    },
+    {
+      "name": "xctest_count_mismatch_refused",
+      "input": "Test Suite 'All tests' started at 00:00.\nTest Case '-[A testB]' passed (0.01 seconds).\nTest Suite 'All tests' passed at 00:00.\nExecuted 2 tests, with 0 failures (0 unexpected) in 0.01 seconds"
+    },
+    {
+      "name": "plain_non_test_text_refused",
+      "input": "Just an ordinary log file without any test suite."
+    }
+  ]
+}

@@ -1,1 +1,60 @@
-/* CL-864 T3 shell: shared rich-text, table, chart and test-result styles. */
+/* Shared rich-text, GFM table, SVG chart, Mermaid diagram and test-result styles (CL-864 T3).
+ * Wide tables and code scroll inside their own frames so the page never scrolls sideways at 320 px / 180% text. */
+
+.rich-container, .rich-body { display: grid; gap: var(--s3); min-width: 0; }
+.rich-p, .rich-list-item { margin: 0; line-height: 1.5; }
+.rich-list-item { padding-left: var(--s4); }
+.rich-heading { margin: var(--s2) 0 0; font-size: .92rem; color: var(--ink); }
+.rich-quote { margin: 0; padding: var(--s2) var(--s4); border-left: 3px solid var(--edge); color: var(--ink-2); font-style: italic; background: var(--well); border-radius: 0 var(--r-control) var(--r-control) 0; }
+.rich-inline-code { font-family: var(--font-mono); font-size: .85em; padding: 0 var(--s1); border-radius: var(--s1); background: var(--well); color: var(--ink); }
+.rich-b { font-weight: 640; }
+.rich-i { font-style: italic; }
+.rich-s { text-decoration: line-through; }
+.rich-align-center { text-align: center; }
+.rich-align-right { text-align: right; }
+.rich-rule { border: 0; border-top: 1px solid var(--line); margin: var(--s2) 0; }
+
+.rich-code-wrap {
+  max-width: 100%; overflow-x: auto; padding: var(--s3); border: 1px solid var(--line);
+  border-radius: var(--r-control); background: var(--well);
+}
+.rich-code-wrap pre { margin: 0; font-family: var(--font-mono); font-size: .84rem; line-height: 1.45; white-space: pre; }
+.rich-code-lang { display: block; margin-bottom: var(--s1); text-transform: uppercase; letter-spacing: .04em; }
+
+.rich-table-figure, .rich-chart { margin: 0; display: grid; gap: var(--s2); min-width: 0; }
+.rich-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); }
+.rich-table { width: 100%; border-collapse: collapse; font-size: .8667rem; }
+.rich-table th, .rich-table td { padding: var(--s2) var(--s3); text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.rich-table th { font-weight: 620; color: var(--ink); background: var(--well); }
+.rich-table tr:last-child td { border-bottom: 0; }
+
+.rich-chart { padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-sheet); background: var(--sheet); }
+.rich-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
+.rich-chart-body { min-width: 0; max-width: 100%; overflow-x: auto; }
+.rich-svg { display: block; width: 100%; max-width: 100%; height: auto; }
+.chart-axis, .chart-tick { font-family: var(--font-ui); font-size: 11px; fill: var(--ink-2); }
+.chart-direct-label, .chart-node-label { font-family: var(--font-ui); font-size: 11px; font-weight: 600; fill: var(--ink); }
+
+.rich-url-copy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s2); max-width: 100%; }
+.rich-url { font-family: var(--font-mono); font-size: .84rem; color: var(--ink-2); word-break: break-all; }
+.rich-copy-url, .rich-link, .rich-toggle { min-height: var(--hit); padding: var(--s1) var(--s2); }
+
+.rich-source-box { display: grid; gap: var(--s2); margin-top: var(--s2); }
+.rich-source-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+
+.test-results-summary, .submission-results { display: grid; gap: var(--s3); min-width: 0; }
+.test-results-counts { margin: 0; font-weight: 560; font-variant-numeric: tabular-nums; color: var(--ink); }
+.rich-fail-list { display: grid; gap: var(--s1); padding-left: var(--s4); list-style: disc; font-family: var(--font-mono); font-size: .82rem; }
+.playtest-files, .check-list { display: grid; gap: var(--s2); }
+.playtest-file, .check-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3);
+  padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet);
+}
+.check-name { font-weight: 560; color: var(--ink); }
+
+.inspector-text-stage { display: grid; gap: var(--s3); padding: var(--s4); min-width: 0; }
+.inspector-text-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+
+@media (forced-colors: active) {
+  .rich-code-wrap, .rich-table-wrap, .rich-chart, .playtest-file, .check-row { border: 1px solid CanvasText; }
+}

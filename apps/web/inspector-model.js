@@ -4,6 +4,7 @@ export class InspectorModel {
   mode = "closed";
   left = 0;
   right = 0;
+  textMode = "styled";
 
   get comparable() { return this.items.length > 1; }
   get current() { return this.items[this.left] ?? null; }
@@ -16,6 +17,7 @@ export class InspectorModel {
     this.left = Number.isInteger(index) && index >= 0 && index < items.length ? index : 0;
     this.right = (this.left + 1) % items.length;
     this.mode = "single";
+    this.textMode = "styled";
     if (mode === "compare") this.compare();
   }
 
@@ -25,6 +27,10 @@ export class InspectorModel {
 
   single() {
     if (this.mode !== "closed") this.mode = "single";
+  }
+
+  setTextMode(next) {
+    if (this.mode !== "closed" && (next === "styled" || next === "raw")) this.textMode = next;
   }
 
   step(delta) {
@@ -43,5 +49,6 @@ export class InspectorModel {
     this.mode = "closed";
     this.left = 0;
     this.right = 0;
+    this.textMode = "styled";
   }
 }
