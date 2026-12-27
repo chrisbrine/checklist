@@ -11,6 +11,8 @@ pub enum EdgeRouteLabel {
     StageCredential,
     ConsumeHandle,
     Execute,
+    WebhookSecretProvision,
+    WebhookVerify,
     Unknown,
 }
 
@@ -23,6 +25,8 @@ impl EdgeRouteLabel {
             Self::StageCredential => "stage_credential",
             Self::ConsumeHandle => "consume_handle",
             Self::Execute => "execute",
+            Self::WebhookSecretProvision => "webhook_secret_provision",
+            Self::WebhookVerify => "webhook_verify",
             Self::Unknown => "unknown_route",
         }
     }
@@ -41,26 +45,31 @@ pub enum EdgeOperationLabel {
     FetchItemFull,
     DownloadAttachment,
     ApplyAction,
+    ProvisionWebhookSecret,
+    VerifyWebhookNudge,
     OutboundHttp,
     VaultResolve,
 }
 
 impl EdgeOperationLabel {
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::StageToken => "stage_token",
-            Self::StageAppFlowCode => "stage_app_flow_code",
-            Self::ConsumeHandle => "consume_handle",
-            Self::ValidateCredential => "validate_credential",
-            Self::ListScopes => "list_scopes",
-            Self::ListChangedItems => "list_changed_items",
-            Self::FetchItemFull => "fetch_item_full",
-            Self::DownloadAttachment => "download_attachment",
-            Self::ApplyAction => "apply_action",
-            Self::OutboundHttp => "outbound_http",
-            Self::VaultResolve => "vault_resolve",
-        }
+        const LABELS: [&str; 14] = [
+            "none",
+            "stage_token",
+            "stage_app_flow_code",
+            "consume_handle",
+            "validate_credential",
+            "list_scopes",
+            "list_changed_items",
+            "fetch_item_full",
+            "download_attachment",
+            "apply_action",
+            "provision_webhook_secret",
+            "verify_webhook_nudge",
+            "outbound_http",
+            "vault_resolve",
+        ];
+        LABELS[self as usize]
     }
 }
 
@@ -115,34 +124,7 @@ fn emit_info(r: &EdgeAuditRecord, pid: &str, cid: &str) {
     log_audit_event!(info, r, pid, cid);
 }
 
-/// Sanitize a provider ID so untrusted/secret-bearing strings never reach logs.
-pub fn sanitize_provider_id(raw: &str) -> &str {
-    if raw.is_empty() || raw == "none" {
-        return "none";
-    }
-    let ok = raw.len() <= 64
-        && raw
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
-    if ok { raw } else { "invalid" }
-}
-
-/// Sanitize a correlation ID to a bounded safe ASCII token (never secrets or URLs).
-pub fn sanitize_correlation_id(raw: &str) -> &str {
-    if raw.is_empty() {
-        return "none";
-    }
-    let ok = raw.len() <= 64
-        && !checklist_integration_core::contains_raw_credential(raw)
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-    if ok { raw } else { "invalid" }
-}
+pub use checklist_integration_core::edge_helpers::{sanitize_correlation_id, sanitize_provider_id};
 
 pub fn build_subscriber<W>(writer: W, filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync
 where

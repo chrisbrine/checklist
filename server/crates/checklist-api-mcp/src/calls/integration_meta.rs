@@ -1,5 +1,47 @@
 use super::super::*;
-use checklist_api_integrations::commands::CheckRunScopeKind as Sk;
+use checklist_api_integrations::commands::{
+    CheckRunScopeKind as Sk, CommandInput, EphemeralWebhookSecret, attach_ephemeral_webhook,
+    dispatch_command_with_ephemeral,
+};
+use checklist_api_integrations::error::ApiError;
+use checklist_api_integrations::registry::service_from_runtime;
+use checklist_store_admission::Receipt;
+
+pub(super) async fn dispatch_mutation(
+    mcp: &McpService,
+    access: &str,
+    method: &str,
+    input: &Input,
+    mutation: Mutation<'_>,
+) -> Result<(Receipt, Option<EphemeralWebhookSecret>), ReadError> {
+    if !matches!(method, "integration_link_create" | "integration_link_edit") {
+        let receipt = mcp
+            .dispatch
+            .dispatch_command(access, method, input, mutation)
+            .await?;
+        return Ok((receipt, None));
+    }
+    let cfg = mcp.core.config();
+    let svc = service_from_runtime(cfg.store.clone(), cfg.identity.clone());
+    let cmd = CommandInput {
+        access,
+        method,
+        project_id: input.project.as_deref(),
+        args: &input.args,
+        mutation,
+    };
+    dispatch_command_with_ephemeral(&svc, cmd)
+        .await
+        .map_err(ApiError::into_read_error)
+}
+
+pub(super) fn attach_webhook_secret(
+    wire: &mut Value,
+    status: StatusCode,
+    secret: Option<EphemeralWebhookSecret>,
+) {
+    attach_ephemeral_webhook(wire, status, secret);
+}
 
 pub(super) async fn attach_check_start_meta(mcp: &McpService, value: &mut Value, input: &Input) {
     let Some(op_id) = value["operation_id"]

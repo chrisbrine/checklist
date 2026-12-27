@@ -155,13 +155,24 @@ impl Sessions<'_> {
         let verify = async |reenroll| self.current(conversation, reenroll).await;
         let make_source = || stager(self.channel, location.workspace, self.store, conversation);
         let target = ReuseTarget {
-            sessions: Arc::clone(&self.store.sessions), catalogs: &self.store.catalogs, key,
-            catalog_mode: catalog_mode(self.channel.read_only, location.workspace.git_capture_allowed()),
+            sessions: Arc::clone(&self.store.sessions),
+            catalogs: &self.store.catalogs,
+            key,
+            catalog_mode: catalog_mode(
+                self.channel.read_only,
+                location.workspace.git_capture_allowed(),
+            ),
         };
-        let (mut active, schemas) = resume_or_enroll(target, machine, &binding, verify, make_source, |s| {
-            register_live(self.channel, self.registry, s)
-        }).await.map_err(EnrollError::from_enrollment)?;
-        let Some(recipient) = active.parts().and_then(|(_, _, s)| NativeRecipient::enrolled(&s.enrolled)) else {
+        let (mut active, schemas) =
+            resume_or_enroll(target, machine, &binding, verify, make_source, |s| {
+                register_live(self.channel, self.registry, &location.workspace.path, s)
+            })
+            .await
+            .map_err(EnrollError::from_enrollment)?;
+        let Some(recipient) = active
+            .parts()
+            .and_then(|(_, _, s)| NativeRecipient::enrolled(&s.enrolled))
+        else {
             active.revoke();
             return Err(EnrollError::other("unverified enrollment identity"));
         };
@@ -171,7 +182,11 @@ impl Sessions<'_> {
 }
 
 pub(super) fn catalog_mode(read_only: bool, git_capture_allowed: bool) -> CatalogMode {
-    if !read_only && git_capture_allowed { CatalogMode::Full } else { CatalogMode::PreserveCapture }
+    if !read_only && git_capture_allowed {
+        CatalogMode::Full
+    } else {
+        CatalogMode::PreserveCapture
+    }
 }
 
 fn stager(

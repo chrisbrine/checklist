@@ -94,6 +94,16 @@ impl FakeProc {
         };
         admit(&self.root, &policy, &self.live, pid)
     }
+
+    fn admit_ancestor(&self, pid: i32) -> Result<Admission<'_>, Refusal> {
+        let policy = Policy {
+            uid: 1000,
+            gid: 1000,
+            shims: &self.shims,
+            providers: PROVIDERS,
+        };
+        policy.admit_ancestor(&self.root, &self.live, pid)
+    }
 }
 
 impl Drop for FakeProc {
@@ -298,4 +308,39 @@ fn one_pass_reads_only_the_scope_and_finds_every_link() {
         pipe(&admission, &fake.root, &[1, 41]),
         Err(Refusal::ExtraHolder)
     );
+}
+
+#[test]
+fn admit_ancestor_admits_shell_child_of_provider_and_refuses_orphan_wrong_uid_or_deep_chain() {
+    let fake = FakeProc::new();
+    let shim = fake.root.join("checklist");
+    let shim_str = shim.to_str().unwrap();
+
+    // shim (52) -> bash (51) -> claude (40) in the same container and uid/gid succeeds.
+    fake.process(51, 40, "/usr/bin/bash", 1000);
+    fake.process(52, 51, shim_str, 1000);
+    let admitted = fake.admit_ancestor(52).unwrap();
+    assert_eq!(admitted.provider, ProviderKind::Claude);
+    assert_eq!(admitted.shim.0, 52);
+    assert_eq!(admitted.parent.0, 40);
+
+    // shim (62) -> bash (61) -> init (1) without a provider ancestor is refused.
+    fake.process(61, 1, "/usr/bin/bash", 1000);
+    fake.process(62, 61, shim_str, 1000);
+    assert_eq!(fake.admit_ancestor(62), Err(Refusal::UnknownProcess));
+
+    // An intermediate ancestor running under another uid is refused.
+    fake.process(71, 40, "/usr/bin/bash", 1001);
+    fake.process(72, 71, shim_str, 1000);
+    assert_eq!(fake.admit_ancestor(72), Err(Refusal::UnknownProcess));
+
+    // Exceeding the 16-hop ancestor bound is refused.
+    let mut parent = 40;
+    for hop in 0..17 {
+        let pid = 200 + hop;
+        fake.process(pid, parent, "/usr/bin/bash", 1000);
+        parent = pid;
+    }
+    fake.process(250, parent, shim_str, 1000);
+    assert_eq!(fake.admit_ancestor(250), Err(Refusal::UnknownProcess));
 }

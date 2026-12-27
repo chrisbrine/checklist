@@ -114,8 +114,11 @@ impl ApiError {
             "rejected"
         };
         let err = json!({ "code": self.code, "message": self.message, "details": self.details });
-        let body = json!({ "command_id": cid, "command_outcome": outcome, "error": err });
-        self.finish_response(body, r, e)
+        self.finish_response(
+            json!({ "command_id": cid, "command_outcome": outcome, "error": err }),
+            r,
+            e,
+        )
     }
     fn finish_response(
         self,
@@ -276,8 +279,12 @@ impl From<Ece> for ApiError {
             d["missing_permissions"] = json!(missing_permissions);
         }
         let retry = retry_after_at.and_then(|ts| retry_after_secs(ts, &mut d));
-        let st = S::from_u16(status).unwrap_or(S::BAD_GATEWAY);
-        let mut out = Self::new(st, code, message, d);
+        let mut out = Self::new(
+            S::from_u16(status).unwrap_or(S::BAD_GATEWAY),
+            code,
+            message,
+            d,
+        );
         out.retry_after_secs = retry;
         out
     }

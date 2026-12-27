@@ -1,18 +1,20 @@
 //! Project-scoped `integration_link_create` and write-back config validation (§1.7, §6.1, §7.2–§7.3).
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use checklist_domain::identity::identifier_valid;
 use checklist_integration_core::{
     ExternalVisibility, IntegrationProviderManifest as Manifest,
-    IntegrationProviderRegistry as Reg, IntegrationRefusalCode as R, LinkFilterConfig,
-    ProviderCapabilities, StartMode,
+    IntegrationProviderRegistry as Reg, IntegrationRefusalCode as R, LinkFilterConfig, StartMode,
 };
 use checklist_store_admission::Receipt;
 use checklist_store_integrations::{
     ConnectionState as Cs, CreateLinkInput, EpicMode, connections, links,
 };
-use checklist_store_projects::{epics, project as load_project};
+use checklist_store_projects::{epics, new_id, project as load_project};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -20,7 +22,9 @@ use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
 use crate::auth::{authorized_read_projects, require_project_rule_changes};
-use crate::commands::{CommandInput, mk_event, submit_event, validate_scope_and_cap};
+use crate::commands::edge_validate::{EphemeralWebhookSecret, provision_link_webhook};
+use crate::commands::helpers::{default_write_back_config, validate_write_back_config};
+use crate::commands::{CommandInput, mk_event, submit_ephemeral_event, validate_scope_and_cap};
 use crate::error::{ApiError, ApiRes, bad, conflict};
 use crate::queries::parse_args;
 use crate::types::link_json;
@@ -42,9 +46,14 @@ struct LinkCreateArgs {
     write_back_config: Option<Value>,
     activity_notes_enabled: Option<bool>,
     per_run_cap: Option<i32>,
+    #[serde(default)]
+    enable_webhook: bool,
 }
 
-pub(crate) async fn integration_link_create(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
+pub(crate) async fn integration_link_create(
+    svc: &Svc,
+    input: CommandInput<'_>,
+) -> ApiRes<(Receipt, Option<EphemeralWebhookSecret>)> {
     let pid = require_project_id(input.project_id)?;
     let args: LinkCreateArgs = parse_args(input.args)?;
     let cap = args.per_run_cap.unwrap_or(25);
@@ -52,38 +61,73 @@ pub(crate) async fn integration_link_create(svc: &Svc, input: CommandInput<'_>) 
     if args.epic_mode == Some(EpicMode::Existing) && args.epic_id.is_none() {
         return Err(bad("epic_id", "epic_id required for epic_mode=existing"));
     }
+    let link_id = new_id();
+    let (webhook_ct, ephemeral) = maybe_provision_webhook(svc, &args, &link_id).await?;
     let (all_vis, readable) =
         authorized_read_projects(&svc.identity, input.access, None, "integration_list")
             .await
-            .map(|(c, p)| (c.is_owner() || c.is_orchestrator, p))
+            .map(|(c, p)| (c.is_privileged(), p))
             .unwrap_or_else(|_| (false, vec![pid.to_owned()]));
-    let visible = (!all_vis).then_some(readable);
-    let (reg, pid_owned) = (svc.registry.clone(), pid.to_owned());
-    submit_event(
+    let (visible, reg, pid_owned) = (
+        (!all_vis).then_some(readable),
+        svc.registry.clone(),
+        pid.to_owned(),
+    );
+    submit_ephemeral_event(
         svc,
         input,
         "integration_link_create",
         Some(pid),
-        move |db, a, p| {
-            let (pid, args, reg, vis) = (
+        ephemeral,
+        move |db, a, p, flag| {
+            let (pid, args, reg, vis, lid, ct) = (
                 pid_owned.clone(),
                 args.clone(),
                 reg.clone(),
                 visible.clone(),
+                link_id.clone(),
+                webhook_ct.clone(),
             );
-            Box::pin(
-                async move { apply_create(db, (&reg, &pid, vis.as_deref()), &args, (&a, p)).await },
-            )
+            Box::pin(async move {
+                apply_create(
+                    db,
+                    (&reg, &pid, vis.as_deref()),
+                    &args,
+                    (&lid, ct),
+                    (&a, p),
+                    &flag,
+                )
+                .await
+            })
         },
     )
     .await
+}
+
+async fn maybe_provision_webhook(
+    svc: &Svc,
+    args: &LinkCreateArgs,
+    link_id: &str,
+) -> ApiRes<(Option<Vec<u8>>, Option<EphemeralWebhookSecret>)> {
+    if !args.enable_webhook {
+        return Ok((None, None));
+    }
+    let conn = svc
+        .store
+        .integrations()
+        .get_connection(&args.connection_id)
+        .await?;
+    let (ct, sec) = provision_link_webhook(svc, &conn.provider_id, link_id).await?;
+    Ok((Some(ct), Some(sec)))
 }
 
 async fn apply_create(
     db: &mut PgConnection,
     (reg, pid, visible): (&Arc<Reg>, &str, Option<&[String]>),
     a: &LinkCreateArgs,
+    (link_id, webhook_ct): (&str, Option<Vec<u8>>),
     (actor, proof): (&str, Option<Uuid>),
+    applied: &AtomicBool,
 ) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
     let _ = require_project_rule_changes(db, pid, proof.is_some()).await?;
     let conn = connections::get_connection(db, &a.connection_id).await?;
@@ -91,19 +135,15 @@ async fn apply_create(
         return Err(conflict("revoked", json!({ "connection_id": conn.id })));
     }
     let m = reg.require_enabled(&conn.provider_id)?;
-    let wb = match &a.write_back_config {
-        Some(cfg) => {
-            validate_write_back_config(m, cfg)?;
-            cfg.clone()
-        }
-        None => default_write_back_config(m),
-    };
+    let wb = resolve_create_write_back(m, a)?;
     if let Some(eid) = a.epic_id.as_deref() {
         let _ = epics::get(db, pid, eid).await?;
     }
-    let inp = build_input(pid, a, (conn.provider_id, conn.host, m), wb, actor);
+    let mut inp = build_input(pid, a, (conn.provider_id, conn.host, m), wb, actor);
+    inp.webhook_secret_ciphertext = webhook_ct;
     check_scope_available(db, &inp, visible).await?;
-    let c = links::create_link(db, &inp).await?;
+    let c = links::create_link_with_id(db, link_id, &inp).await?;
+    applied.store(true, Ordering::SeqCst);
     let p = json!({ "link_id": c.id, "connection_id": c.connection_id, "provider_id": c.provider_id, "external_scope": c.external_scope });
     let ev = mk_event(
         (Some(&c.project_id), Some(&c.id)),
@@ -113,6 +153,23 @@ async fn apply_create(
         p,
     );
     Ok((json!({ "link": link_json(c) }), vec![ev]))
+}
+
+fn resolve_create_write_back(m: &Manifest, a: &LinkCreateArgs) -> ApiRes {
+    if a.enable_webhook && !m.capabilities.webhook_nudge {
+        return Err(ApiError::refusal(
+            R::IntegrationActionUnsupported,
+            "provider does not support webhook_nudge",
+            json!({ "provider_id": m.id }),
+        ));
+    }
+    match &a.write_back_config {
+        Some(cfg) => {
+            validate_write_back_config(m, cfg)?;
+            Ok(cfg.clone())
+        }
+        None => Ok(default_write_back_config(m)),
+    }
 }
 
 async fn check_scope_available(
@@ -190,84 +247,4 @@ fn build_input(
 pub(crate) fn require_project_id(pid: Option<&str>) -> ApiRes<&str> {
     pid.filter(|p| identifier_valid(p))
         .ok_or_else(|| bad("project_id", "valid project_id required"))
-}
-
-pub(crate) fn validate_write_back_config(m: &Manifest, cfg: &Value) -> Result<(), ApiError> {
-    let obj = cfg
-        .as_object()
-        .ok_or_else(|| bad("write_back_config", "must be object"))?;
-    for (k, v) in obj {
-        validate_wb_entry(m, k, v)?;
-    }
-    Ok(())
-}
-
-fn validate_wb_entry(m: &Manifest, k: &str, v: &Value) -> Result<(), ApiError> {
-    if let Some(ok) = bool_option_allowed(m.capabilities, k) {
-        let on = v
-            .as_bool()
-            .ok_or_else(|| bad("write_back_config", format!("{k} must be bool")))?;
-        if on && !ok {
-            return Err(ApiError::refusal(
-                R::IntegrationActionUnsupported,
-                format!("unsupported '{k}'"),
-                json!({ "option": k }),
-            ));
-        }
-        return Ok(());
-    }
-    if k == "comment_style" {
-        if v.as_str()
-            .is_some_and(|s| matches!(s, "agent_note_or_fixed" | "fixed_only"))
-        {
-            return Ok(());
-        }
-        return Err(bad("write_back_config.comment_style", "invalid"));
-    }
-    if k == "resolve_preference" {
-        return check_resolve_pref(m, v);
-    }
-    Err(bad("write_back_config", format!("unknown option '{k}'")))
-}
-
-fn bool_option_allowed(c: ProviderCapabilities, k: &str) -> Option<bool> {
-    Some(match k {
-        "close_on_done" => c.close || c.resolve,
-        "resolve_on_done" => c.resolve,
-        "comment_on_cancel" => c.comment,
-        "close_on_cancel" => c.close_not_planned || c.close,
-        "reopen_on_reopen" => c.reopen || c.unresolve,
-        "unresolve_on_reopen" => c.unresolve,
-        _ => return None,
-    })
-}
-
-fn default_write_back_config(m: &Manifest) -> Value {
-    let mut map: serde_json::Map<String, Value> = m
-        .actions
-        .iter()
-        .map(|a| (a.id.clone(), Value::Bool(a.default_enabled)))
-        .collect();
-    map.insert("comment_style".to_owned(), json!("agent_note_or_fixed"));
-    Value::Object(map)
-}
-
-fn check_resolve_pref(m: &Manifest, v: &Value) -> Result<(), ApiError> {
-    let p = v
-        .as_str()
-        .ok_or_else(|| bad("write_back_config.resolve_preference", "must be str"))?;
-    let ok = match p {
-        "in_commit" => m.capabilities.resolve_in_commit,
-        "in_next_release" => m.capabilities.resolve_in_next_release,
-        "plain" => m.capabilities.resolve,
-        _ => return Err(bad("write_back_config.resolve_preference", "invalid")),
-    };
-    if !ok {
-        return Err(ApiError::refusal(
-            R::IntegrationActionUnsupported,
-            "unsupported resolve_preference",
-            json!({ "option": "resolve_preference", "value": p }),
-        ));
-    }
-    Ok(())
 }

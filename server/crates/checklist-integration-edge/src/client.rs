@@ -15,8 +15,11 @@ use crate::egress::read_bounded_bytes;
 use crate::error::{EdgeClientError, EgressError};
 use crate::protocol::{
     ConsumeHandleRequest, ConsumeHandleResponse, EdgeErrorEnvelope, EdgeExecuteRequest,
-    EdgeExecuteResponse, EdgeHealthResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
-    ROUTE_STAGE_CREDENTIAL, StageCredentialRequest, StageCredentialResponse,
+    EdgeExecuteResponse, EdgeHealthResponse, ProvisionWebhookSecretRequest,
+    ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
+    ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY,
+    StageCredentialRequest, StageCredentialResponse, VerifyWebhookNudgeRequest,
+    VerifyWebhookNudgeResponse,
 };
 
 const MAX_BRIDGE_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
@@ -105,6 +108,22 @@ impl IntegrationEdgeClient {
         req: &EdgeExecuteRequest,
     ) -> Result<EdgeExecuteResponse, EdgeClientError> {
         self.send_signed(Method::POST, ROUTE_EXECUTE, Some(req))
+            .await
+    }
+
+    pub async fn provision_webhook_secret(
+        &self,
+        req: &ProvisionWebhookSecretRequest,
+    ) -> Result<ProvisionWebhookSecretResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_WEBHOOK_SECRET_PROVISION, Some(req))
+            .await
+    }
+
+    pub async fn verify_webhook_nudge(
+        &self,
+        req: &VerifyWebhookNudgeRequest,
+    ) -> Result<VerifyWebhookNudgeResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_WEBHOOK_VERIFY, Some(req))
             .await
     }
 

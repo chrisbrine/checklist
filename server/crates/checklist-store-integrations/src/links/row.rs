@@ -220,3 +220,39 @@ pub async fn list_all_non_removed_links(
     .await?;
     rows.into_iter().map(decode_link_row).collect()
 }
+
+/// Set or clear a link's opaque AEAD webhook secret ciphertext (never plaintext).
+pub async fn set_link_webhook_secret(
+    db: &mut PgConnection,
+    id: &str,
+    ciphertext: Option<&[u8]>,
+) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
+    let row = sqlx::query_as::<_, LinkRow>(concat!(
+        "UPDATE checklist.integration_links
+         SET webhook_secret_ciphertext = $2, updated_at = clock_timestamp()
+         WHERE id = $1 AND removed_at IS NULL
+         RETURNING ",
+        link_columns!()
+    ))
+    .bind(id)
+    .bind(ciphertext)
+    .fetch_optional(db)
+    .await?
+    .ok_or(IntegrationStoreError::NotFound)?;
+    decode_link_row(row)
+}
+
+/// Load a link's opaque AEAD webhook secret ciphertext for edge HMAC verification.
+pub async fn load_link_webhook_secret(
+    db: &mut PgConnection,
+    id: &str,
+) -> Result<Option<Vec<u8>>, IntegrationStoreError> {
+    let row: Option<(Option<Vec<u8>>,)> = sqlx::query_as(
+        "SELECT webhook_secret_ciphertext FROM checklist.integration_links
+         WHERE id = $1 AND removed_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|(ct,)| ct).filter(|b| !b.is_empty()))
+}

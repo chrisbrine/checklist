@@ -19,7 +19,7 @@ use crate::IntegrationApiService as Svc;
 use crate::app_flow::start_app_flow;
 use crate::auth::reject_browser_token;
 use crate::commands::checks::{check_start_wire_json, start_check_with_observer};
-use crate::commands::{CommandInput, dispatch_command};
+use crate::commands::{CommandInput, attach_ephemeral_webhook, dispatch_command_with_ephemeral};
 use crate::error::{ApiError, ApiRes, bad, bad_req, encode_json_response};
 use crate::queries::dispatch_query;
 use crate::sanitize::zeroize_bytes;
@@ -132,7 +132,11 @@ async fn run_command(
     cmd_id_out: &mut Option<String>,
 ) -> ApiRes<(S, Value)> {
     let _ = client_bearer(&parts.headers)?;
-    *cmd_id_out = header_command_id(&parts.headers);
+    *cmd_id_out = field(&parts.headers, "checklist-command-id")
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.parse::<CommandId>().ok())
+        .map(|id| id.to_string());
     let (access, val) = read_json_post(parts, body, CMD_LIMIT, false).await?;
     let Value::Object(mut map) = val else {
         return Err(bad_req("body must be JSON object"));
@@ -153,24 +157,11 @@ async fn run_command(
             signature: sig.as_ref(),
         },
     };
-    dispatch_or_start_check(svc, method, input).await
-}
-
-fn header_command_id(headers: &HeaderMap) -> Option<String> {
-    field(headers, "checklist-command-id")
-        .ok()
-        .flatten()
-        .and_then(|raw| raw.parse::<CommandId>().ok())
-        .map(|id| id.to_string())
-}
-
-async fn dispatch_or_start_check(
-    svc: &Svc,
-    method: &'static str,
-    input: CommandInput<'_>,
-) -> ApiRes<(S, Value)> {
     if method != "integration_check_start" {
-        return Ok(receipt_to_wire(&dispatch_command(svc, input).await?));
+        let (receipt, ephemeral) = dispatch_command_with_ephemeral(svc, input).await?;
+        let (st, mut wire) = receipt_to_wire(&receipt);
+        attach_ephemeral_webhook(&mut wire, st, ephemeral);
+        return Ok((st, wire));
     }
     let outcome = start_check_with_observer(svc, input).await?;
     if let (Some(hook), Some(run_id)) = (&svc.on_check_started, outcome.run_id.as_ref()) {

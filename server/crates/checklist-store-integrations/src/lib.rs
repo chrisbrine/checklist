@@ -26,8 +26,8 @@ pub use checklist_integration_core::{
 pub use codec::deterministic_intake_command_id;
 pub use connections::{
     CreateConnectionInput, EditConnectionInput, RevokeConnectionOutcome, create_connection,
-    edit_connection, get_connection, list_connections, load_connection_credential,
-    revoke_connection, set_connection_health,
+    create_connection_with_id, edit_connection, get_connection, list_connections,
+    load_connection_credential, revoke_connection, set_connection_health,
 };
 pub use error::IntegrationStoreError;
 pub use intake::{
@@ -40,9 +40,10 @@ pub use items::{
     record_skipped_item, unlink_external_item, update_item_observation,
 };
 pub use links::{
-    CreateLinkInput, EditLinkInput, RemoveLinkOutcome, create_link, edit_link, get_link,
-    list_active_links, list_all_non_removed_links, list_links_for_project, remove_link,
-    set_link_health, update_link_cursor,
+    CreateLinkInput, EditLinkInput, RemoveLinkOutcome, create_link, create_link_with_id, edit_link,
+    get_link, list_active_links, list_all_non_removed_links, list_links_for_project,
+    load_link_webhook_secret, remove_link, set_link_health, set_link_webhook_secret,
+    update_link_cursor,
 };
 pub use restore::{
     IncarnationReconcileOutcome, RestorePauseOutcome, pause_all_links_after_restore,

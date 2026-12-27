@@ -18,7 +18,9 @@ use time::{OffsetDateTime, serde::rfc3339::option as opt_rfc3339};
 use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
-use crate::auth::{credential_identity, parse_client_audience, require_owner_or_orchestrator};
+use crate::auth::{
+    credential_identity, parse_client_audience, require_integration_setup_authority,
+};
 use crate::error::{ApiError, ApiRes, bad, bad_req};
 use crate::sanitize::{reject_raw_credential_str, zeroize_string};
 
@@ -53,11 +55,15 @@ pub(crate) async fn stage_credential(
         A::Owner => {
             verify_owner_ephemeral_proof(svc, access, h, STAGE_CREDENTIAL_METHOD, &raw).await?
         }
-        A::Agent => require_owner_or_orchestrator(&svc.identity, access)
-            .await?
-            .subject
-            .principal()
-            .to_owned(),
+        A::Agent => {
+            let ms = &["integration_connect", "integration_connection_edit"];
+            require_integration_setup_authority(&svc.identity, access, ms)
+                .await?
+                .caller
+                .subject
+                .principal()
+                .to_owned()
+        }
         A::Machine | A::Browser => return Err(ApiError::browser_forbidden()),
     };
     let mut i: StageInput =
@@ -124,8 +130,8 @@ fn parse_owner_headers(
 ) -> ApiRes<(OwnerHeaders, CommandId, Digest)> {
     let refused = || ApiError::from(StoreError::OwnerProofRefused);
     let sig = owner_headers(h)?.ok_or_else(refused)?;
-    let raw = field(h, "checklist-command-id")?.ok_or_else(refused)?;
-    let id: CommandId = raw
+    let id: CommandId = field(h, "checklist-command-id")?
+        .ok_or_else(refused)?
         .parse()
         .map_err(|_| bad("checklist-command-id", "invalid UUID"))?;
     let cd = CommandDigest::from_normalized(method, None, body)?;
@@ -172,8 +178,8 @@ fn resolve_kind(m: &IntegrationProviderManifest, mk: Smk, explicit: Option<Ck>) 
             .find(|k| !matches!(k, Ck::VaultReference | Ck::GithubAppInstallation))
             .ok_or_else(|| unsup("no token kind"))?,
     };
-    if !m.credential_kinds.contains(&chosen) {
-        return Err(unsup("unsupported kind"));
-    }
-    Ok(chosen)
+    m.credential_kinds
+        .contains(&chosen)
+        .then_some(chosen)
+        .ok_or_else(|| unsup("unsupported kind"))
 }

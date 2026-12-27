@@ -243,6 +243,7 @@ fn request_thread(request: &Value, refusal: Refusal) -> Result<Option<Uuid>, Ref
 pub(super) fn register_live(
     ch: &super::Channel,
     registry: &checklist_cli_container_relay::Registry,
+    workspace_path: &str,
     session: &checklist_client::commands::mcp::channel::SharedEnrollment,
 ) -> Option<checklist_cli_container_relay::Registration> {
     use checklist_cli_container_relay::{Provider, Serving};
@@ -256,7 +257,7 @@ pub(super) fn register_live(
             ProviderKind::Codex => Provider::Codex,
             ProviderKind::Gemini => Provider::Gemini,
         };
-        registry.register(
+        registry.register_with_live(
             r.session,
             Serving {
                 shim_pid: ch.shim.0,
@@ -267,6 +268,7 @@ pub(super) fn register_live(
                 provider,
                 generation: r.generation,
             },
+            Some((workspace_path.to_owned(), session.live_session())),
         )
     })
 }

@@ -3,13 +3,13 @@
 use axum::http::StatusCode;
 use checklist_api_integrations::IntegrationApiService;
 use checklist_api_integrations::auth::{parse_client_audience, reject_browser_token};
-use checklist_api_integrations::catalog::{IntegrationMcpTool, integration_mcp_tools};
 use checklist_api_integrations::commands::{
-    CommandInput, check_start_wire_json, dispatch_command, start_check_with_observer,
+    CommandInput, INTEGRATION_COMMAND_NAMES, attach_ephemeral_webhook, check_start_wire_json,
+    dispatch_command_with_ephemeral, start_check_with_observer,
 };
 use checklist_api_integrations::error::ApiError;
 use checklist_api_integrations::http::receipt_to_wire;
-use checklist_api_integrations::queries::dispatch_query;
+use checklist_api_integrations::queries::{INTEGRATION_QUERY_NAMES, dispatch_query};
 use checklist_api_integrations::sanitize::reject_raw_credentials_in_json;
 use checklist_integration_core::{
     BugStarterFields, ExternalActionKind, ExternalVisibility, NormalizedExternalState, TicketKind,
@@ -29,10 +29,6 @@ use super::fixture::TestHarness;
 
 const BASE_URL_ENV: &str = "CHECKLIST_STORE_TEST_DATABASE_URL";
 
-pub(crate) fn find_integration_tool(name: &str) -> Option<IntegrationMcpTool> {
-    integration_mcp_tools().into_iter().find(|t| t.name == name)
-}
-
 pub(crate) async fn call_mcp_tool(
     service: &IntegrationApiService,
     access: &str,
@@ -43,15 +39,19 @@ pub(crate) async fn call_mcp_tool(
 ) -> Result<(StatusCode, Value), ApiError> {
     reject_browser_token(access)?;
     reject_raw_credentials_in_json(&arguments)?;
-    let tool = find_integration_tool(tool_name).ok_or_else(|| ApiError::not_found("tool"))?;
+    let is_query = INTEGRATION_QUERY_NAMES.contains(&tool_name);
+    let is_cmd =
+        tool_name != "integration_links_resume" && INTEGRATION_COMMAND_NAMES.contains(&tool_name);
+    if !is_query && !is_cmd {
+        return Err(ApiError::not_found("tool"));
+    }
     let mut obj = match arguments {
         Value::Object(m) => m,
         Value::Null => Map::new(),
         _ => return Err(ApiError::invalid_input(Some("arguments"), "must be object")),
     };
     let body_cid = take_opt_str(&mut obj, "command_id")?;
-    validate_keys(&tool.input_schema, &obj)?;
-    if tool.read_only {
+    if is_query {
         let data = dispatch_query(service, access, tool_name, &Value::Object(obj)).await?;
         return Ok((StatusCode::OK, json!({ "data": data })));
     }
@@ -91,7 +91,10 @@ async fn dispatch_mcp_cmd(
             &start_check_with_observer(service, input).await?,
         ));
     }
-    Ok(receipt_to_wire(&dispatch_command(service, input).await?))
+    let (receipt, ephemeral) = dispatch_command_with_ephemeral(service, input).await?;
+    let (st, mut wire) = receipt_to_wire(&receipt);
+    attach_ephemeral_webhook(&mut wire, st, ephemeral);
+    Ok((st, wire))
 }
 
 async fn resolve_admission(
@@ -130,16 +133,6 @@ fn take_opt_str(map: &mut Map<String, Value>, k: &str) -> Result<Option<String>,
         Some(Value::Null) | None => Ok(None),
         Some(_) => Err(ApiError::invalid_input(Some(k), "must be string")),
     }
-}
-
-fn validate_keys(schema: &Value, obj: &Map<String, Value>) -> Result<(), ApiError> {
-    let props = schema["properties"].as_object();
-    for k in obj.keys() {
-        if props.is_none_or(|p| !p.contains_key(k)) {
-            return Err(ApiError::invalid_input(Some(k), "undeclared parameter"));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) async fn open_disposable_db() -> (PgPool, String, String, Identity) {

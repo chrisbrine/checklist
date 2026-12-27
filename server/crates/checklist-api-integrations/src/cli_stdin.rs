@@ -263,7 +263,6 @@ async fn post_json(
     (cid, adm): (Option<&str>, Option<&str>),
     body: Vec<u8>,
 ) -> Result<Value, E> {
-    let tr = |e: reqwest::Error| E::Transport(e.to_string());
     let mut req = c
         .post(url)
         .header("content-type", "application/json")
@@ -275,9 +274,12 @@ async fn post_json(
     if let Some(a) = adm {
         req = req.header("checklist-command-admission", a);
     }
-    let resp = req.send().await.map_err(tr)?;
+    let resp = req.send().await.map_err(|e| E::Transport(e.to_string()))?;
     let status = resp.status().as_u16();
-    let raw = resp.bytes().await.map_err(tr)?;
+    let raw = resp
+        .bytes()
+        .await
+        .map_err(|e| E::Transport(e.to_string()))?;
     let body: Value = serde_json::from_slice(&raw)
         .unwrap_or_else(|_| json!({ "error": { "code": "INVALID_RESPONSE" } }));
     if !(200..300).contains(&status) {

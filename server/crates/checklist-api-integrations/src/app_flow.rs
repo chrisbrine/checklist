@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::IntegrationApiService;
 use crate::auth::require_owner_audience;
-use crate::error::{ApiError, ApiRes, bad, bad_req};
+use crate::error::{ApiRes, bad, bad_req};
 use crate::sanitize::reject_raw_credentials_in_json;
 use crate::staging::verify_owner_ephemeral_proof;
 
@@ -39,8 +39,18 @@ pub(crate) async fn start_app_flow(
     let input: AppFlowStartInput =
         serde_json::from_value(raw_body).map_err(|_| bad_req("invalid app-flow payload"))?;
     require_github_app_flow(svc, &input.provider_id)?;
-    let app_name = trimmed_or(input.app_name.as_deref(), "Checklist Issues");
-    let homepage_url = trimmed_or(input.homepage_url.as_deref(), "https://github.com/apps");
+    let trim = |raw: Option<&str>, fb: &str| {
+        raw.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fb)
+            .to_owned()
+    };
+    let map_err = |err: SourceError| match err {
+        SourceError::InvalidInput { field, message } => bad(field, message),
+        other => bad_req(other.to_string()),
+    };
+    let app_name = trim(input.app_name.as_deref(), "Checklist Issues");
+    let homepage_url = trim(input.homepage_url.as_deref(), "https://github.com/apps");
     let manifest_url = manifest_registration_url(input.organization.as_deref()).map_err(map_err)?;
     let built = build_app_manifest(&GitHubAppManifestRequest {
         app_name: app_name.clone(),
@@ -63,29 +73,10 @@ pub(crate) async fn start_app_flow(
 
 fn require_github_app_flow(svc: &IntegrationApiService, provider_id: &str) -> ApiRes<()> {
     let m = svc.registry.require_enabled(provider_id)?;
-    let supported = m.id == GITHUB_PROVIDER_ID
+    let ok = m.id == GITHUB_PROVIDER_ID
         && m.setup_methods
             .iter()
             .any(|s| s.kind == SetupMethodKind::AppFlow);
-    if !supported {
-        return Err(bad(
-            "provider_id",
-            "provider does not support app-flow setup",
-        ));
-    }
-    Ok(())
-}
-
-fn trimmed_or(raw: Option<&str>, fallback: &str) -> String {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback)
-        .to_owned()
-}
-
-fn map_err(err: SourceError) -> ApiError {
-    match err {
-        SourceError::InvalidInput { field, message } => bad(field, message),
-        other => bad_req(other.to_string()),
-    }
+    ok.then_some(())
+        .ok_or_else(|| bad("provider_id", "app-flow unsupported"))
 }

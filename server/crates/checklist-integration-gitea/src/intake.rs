@@ -36,9 +36,11 @@ pub(crate) async fn validate_gitea_credential(
             GiteaRequest::get("/user".to_owned(), MissingPolicy::Scope("user".to_owned())),
         )
         .await?;
-    let granted_scopes = check_oauth_scope_header(&user_resp.headers)?;
+    let user_scopes = read_header(&user_resp.headers, "x-oauth-scopes")
+        .map(validate_oauth_scope_list)
+        .transpose()?;
     let user: GiteaUser = GiteaTransport::decode_json(&user_resp.body)?;
-    let _repo_probe = transport
+    let repo_probe = transport
         .send(
             ctx,
             credential,
@@ -48,25 +50,67 @@ pub(crate) async fn validate_gitea_credential(
             ),
         )
         .await?;
+    let (granted_scopes, permission_summary) = match user_scopes {
+        Some(granted) => (
+            granted,
+            "Gitea token verified (read:repository, write:issue). Comments appear as this user."
+                .to_owned(),
+        ),
+        None => resolve_gitea_scopes(transport, ctx, credential, &repo_probe.headers).await?,
+    };
     Ok(core::ValidatedAccount {
         account_display: format!("@{}", user.login),
         host: host.clone(),
         resolved_api_host: Some(host),
         granted_scopes,
         missing_permissions: Vec::new(),
-        permission_summary:
-            "Gitea token verified (read:repository, write:issue). Comments appear as this user."
-                .to_owned(),
+        permission_summary,
         expires_at: credential.expires_at,
     })
 }
 
-fn check_oauth_scope_header(
-    headers: &reqwest::header::HeaderMap,
-) -> Result<Vec<String>, core::SourceError> {
-    let Some(raw) = read_header(headers, "x-oauth-scopes") else {
-        return Ok(vec!["read:repository".to_owned(), "write:issue".to_owned()]);
-    };
+async fn resolve_gitea_scopes(
+    transport: &GiteaTransport,
+    ctx: &core::EdgeRequestContext,
+    credential: &core::ResolvedCredential,
+    repo_headers: &reqwest::header::HeaderMap,
+) -> Result<(Vec<String>, String), core::SourceError> {
+    if let Some(raw) = read_header(repo_headers, "x-oauth-scopes") {
+        let granted = validate_oauth_scope_list(raw)?;
+        return Ok((
+            granted,
+            "Gitea token verified (read:repository, write:issue). Comments appear as this user."
+                .to_owned(),
+        ));
+    }
+    // Gitea 28.4.0 omits `x-oauth-scopes` on token responses: probe issue-read access so
+    // tokens missing issue scope fail early, while never fabricating `write:issue`.
+    let probe = transport
+        .send(
+            ctx,
+            credential,
+            GiteaRequest::get(
+                "/repos/issues/search?limit=1".to_owned(),
+                MissingPolicy::Optional,
+            ),
+        )
+        .await;
+    match probe {
+        Ok(_) => Ok((
+            vec!["read:repository".to_owned(), "read:issue".to_owned()],
+            "Gitea token verified for repository and issue reads (server omitted x-oauth-scopes; write:issue verified on write-back). Comments appear as this user."
+                .to_owned(),
+        )),
+        Err(core::SourceError::ProviderUnreachable { status: Some(404), .. }) => Ok((
+            vec!["read:repository".to_owned()],
+            "Gitea token verified for repository reads (server omitted x-oauth-scopes; write:issue verified on write-back). Comments appear as this user."
+                .to_owned(),
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+fn validate_oauth_scope_list(raw: &str) -> Result<Vec<String>, core::SourceError> {
     let granted: Vec<String> = raw
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())

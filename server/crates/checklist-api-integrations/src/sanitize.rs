@@ -1,22 +1,17 @@
 //! Recursive raw-credential scanner rejecting secret values before admission or logging (§7.1).
 
 use checklist_integration_core::{IntegrationRefusalCode, contains_raw_credential};
-use checklist_integration_edge::auth::zeroize_bytes as edge_zeroize_bytes;
+pub use checklist_integration_edge::auth::zeroize_bytes;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
 
 const MAX_SCAN_DEPTH: usize = 64;
 
-/// Overwrite sensitive byte buffers in memory before releasing them.
-pub fn zeroize_bytes(bytes: &mut [u8]) {
-    edge_zeroize_bytes(bytes);
-}
-
 /// Overwrite and clear a sensitive `String` in place without unsafe code.
 pub fn zeroize_string(secret: &mut String) {
     let mut owned = std::mem::take(secret).into_bytes();
-    edge_zeroize_bytes(&mut owned);
+    zeroize_bytes(&mut owned);
 }
 
 /// Recursively scan all strings and keys in `value`, refusing with `400 INTEGRATION_CREDENTIAL_IN_MCP_ARG`.
@@ -42,28 +37,19 @@ fn scan_value(value: &Value, path: &str, depth: usize) -> Result<(), ApiError> {
             .iter()
             .enumerate()
             .try_for_each(|(i, v)| scan_value(v, &format!("{path}[{i}]"), depth + 1)),
-        Value::Object(map) => scan_object(map, path, depth),
+        Value::Object(map) => map.iter().try_for_each(|(k, v)| {
+            if contains_raw_credential(k) {
+                return Err(credential_arg_error("arguments"));
+            }
+            let child = if path.is_empty() {
+                k.clone()
+            } else {
+                format!("{path}.{k}")
+            };
+            scan_value(v, &child, depth + 1)
+        }),
         _ => Ok(()),
     }
-}
-
-fn scan_object(
-    map: &serde_json::Map<String, Value>,
-    path: &str,
-    depth: usize,
-) -> Result<(), ApiError> {
-    for (k, v) in map {
-        if contains_raw_credential(k) {
-            return Err(credential_arg_error("arguments"));
-        }
-        let child = if path.is_empty() {
-            k.clone()
-        } else {
-            format!("{path}.{k}")
-        };
-        scan_value(v, &child, depth + 1)?;
-    }
-    Ok(())
 }
 
 fn credential_arg_error(field: &str) -> ApiError {

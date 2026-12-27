@@ -141,6 +141,15 @@ pub(crate) async fn handle_post_comment(
     Json(payload): Json<CommentPayload>,
 ) -> Response {
     with_authed_mut_state(&state, &headers, |guard| {
+        if guard.reject_comment_write_scope {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "message": "token does not have at least one of required scope(s): required=[write:issue], token scope=read:organization,write:package,read:repository,read:issue,read:user"
+                })),
+            )
+                .into_response();
+        }
         guard.next_comment_id += 1;
         let id = guard.next_comment_id;
         guard.comment_post_count += 1;

@@ -6,6 +6,7 @@
 //! stream sockets), checks their holders and the provider workspace, and then gives
 //! the channel to `serve`.
 
+mod integration_stdin;
 mod peer;
 mod read_only;
 pub mod serving;
@@ -18,8 +19,9 @@ use crate::{
 };
 use crate::shim::{answer, answer_with_pin};
 use checklist_cli_container_relay::{
-    accept_loop, read_only_socket_path, retry_transient_holder, spawn_accept,
+    Registry, accept_loop, read_only_socket_path, retry_transient_holder, spawn_accept,
 };
+use checklist_cli_native_proof::integration_stdin::integration_socket_path;
 use std::{
     io,
     os::{
@@ -130,8 +132,22 @@ pub fn run(
     config: Config,
     serve: impl Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static,
 ) -> io::Result<()> {
+    run_with_registry(config, Registry::default(), serve)
+}
+
+/// Run the host with a shared `Registry` so sibling `checklist-host-integration.sock`
+/// requests can dispatch `--token-stdin` using an enrolled provider's live session.
+pub fn run_with_registry(
+    config: Config,
+    registry: Registry,
+    serve: impl Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static,
+) -> io::Result<()> {
     let shims = peer::pinned_shims(&config)?;
-    let (listener, ro_listener) = (bind(&config.socket)?, bind(&read_only_socket_path(&config.socket)?)?);
+    let (listener, ro_listener, int_listener) = (
+        bind(&config.socket)?,
+        bind(&read_only_socket_path(&config.socket)?)?,
+        bind(&integration_socket_path(&config.socket)?)?,
+    );
     let host = Arc::new(Host {
         config, proc: PathBuf::from("/proc"), shims,
         live: Gate::new(TOTAL_LIMIT, CONTAINER_LIMIT),
@@ -141,12 +157,14 @@ pub fn run(
         Ok(live) => eprintln!("checklist-container-host: {} configured containers live with a private PID namespace", live.len()),
         Err(refusal) => eprintln!("checklist-container-host: containers {}", refusal.code()),
     }
-    let (serve, gate, ro_gate) = (
+    let (serve, gate, ro_gate, int_gate) = (
         Arc::new(serve), Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT),
         Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT),
+        Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT),
     );
-    let (rh, rs) = (Arc::clone(&host), Arc::clone(&serve));
+    let (rh, rs, ih) = (Arc::clone(&host), Arc::clone(&serve), Arc::clone(&host));
     spawn_accept("checklist-ro-accept", ro_listener, ACCEPT_PAUSE, move |s| start(&rh, &rs, &ro_gate, s, true))?;
+    spawn_accept("checklist-int-accept", int_listener, ACCEPT_PAUSE, move |s| integration_stdin::start(&ih, &registry, &int_gate, s))?;
     accept_loop(&listener, ACCEPT_PAUSE, &|s| start(&host, &serve, &gate, s, false));
     Ok(())
 }

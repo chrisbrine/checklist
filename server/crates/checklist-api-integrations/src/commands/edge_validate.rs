@@ -1,9 +1,14 @@
 //! Shared edge credential handle consumption, loading, and validation helpers.
 
-use checklist_integration_core::{CredentialKind, IntegrationReasonCode as Rc, ValidatedAccount};
+use std::fmt;
+
+use checklist_integration_core::{
+    CredentialKind, IntegrationReasonCode as Rc, IntegrationRefusalCode as R, ValidatedAccount,
+};
 use checklist_integration_edge::{
     ConsumeHandleRequest, EdgeClientError as Ece, EdgeCredentialInput as Eci, EdgeExecuteRequest,
-    EdgeOperation, EdgeOperationResult, decode_ciphertext_b64, encode_ciphertext_b64,
+    EdgeOperation, EdgeOperationResult, ProvisionWebhookSecretRequest, decode_ciphertext_b64,
+    encode_ciphertext_b64,
 };
 use checklist_store_integrations::{ConnectionRecord, ConnectionState as Cs, CredentialStorage};
 use serde_json::json;
@@ -12,6 +17,64 @@ use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
 use crate::error::{ApiError, ApiRes, bad_edge_reply, bad_req, conflict};
+use crate::sanitize::zeroize_string;
+
+/// One-time webhook secret returned ephemerally on live `no-store` responses (never persisted).
+pub struct EphemeralWebhookSecret {
+    secret: String,
+    link_id: String,
+}
+impl EphemeralWebhookSecret {
+    pub fn expose_secret(&self) -> &str {
+        &self.secret
+    }
+    pub fn webhook_path(&self) -> String {
+        format!("/v1/integrations/webhooks/gitea/{}", self.link_id)
+    }
+}
+impl Drop for EphemeralWebhookSecret {
+    fn drop(&mut self) {
+        zeroize_string(&mut self.secret);
+    }
+}
+impl fmt::Debug for EphemeralWebhookSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EphemeralWebhookSecret([REDACTED])")
+    }
+}
+
+pub(crate) async fn provision_link_webhook(
+    svc: &Svc,
+    provider_id: &str,
+    link_id: &str,
+) -> ApiRes<(Vec<u8>, EphemeralWebhookSecret)> {
+    if !svc
+        .registry
+        .require_enabled(provider_id)?
+        .capabilities
+        .webhook_nudge
+    {
+        let d = json!({ "provider_id": provider_id });
+        return Err(ApiError::refusal(
+            R::IntegrationActionUnsupported,
+            "webhook_nudge unsupported",
+            d,
+        ));
+    }
+    let req = ProvisionWebhookSecretRequest {
+        correlation_id: Uuid::new_v4().to_string(),
+        provider_id: provider_id.to_owned(),
+        link_id: link_id.to_owned(),
+    };
+    let resp = svc.edge.provision_webhook_secret(&req).await?;
+    let ct = decode_ciphertext_b64(&resp.webhook_secret_ciphertext_b64)
+        .map_err(|_| bad_req("bad webhook ciphertext"))?;
+    let sec = EphemeralWebhookSecret {
+        secret: resp.webhook_secret.clone(),
+        link_id: link_id.to_owned(),
+    };
+    Ok((ct, sec))
+}
 
 pub(crate) enum EdgeValidationOutcome {
     InstallationMissing,

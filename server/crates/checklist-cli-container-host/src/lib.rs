@@ -14,7 +14,7 @@ pub use checklist_cli_capture::file_scopes::contained;
 pub mod container;
 pub mod conversation;
 #[cfg(target_os = "linux")]
-mod gate;
+pub(crate) use checklist_cli_native_proof::gate;
 #[cfg(target_os = "linux")]
 mod journal;
 #[cfg(target_os = "linux")]
@@ -31,3 +31,17 @@ pub mod staging;
 
 pub use checklist_cli_container_relay::Refusal;
 pub(crate) use checklist_cli_container_relay::unavailable;
+
+/// Load container-host config, open persisted enrollment stores, and serve both
+/// the primary container-host socket and sibling integration stdin socket.
+#[cfg(target_os = "linux")]
+pub fn run_from_config(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let config = config::Config::load(path)?;
+    let issuers = config.issuers.iter().map(|issuer| issuer.name.as_str());
+    let stores =
+        service::serving::Stores::open(std::path::Path::new(service::serving::STATE_ROOT), issuers);
+    service::run_with_registry(config, stores.registry(), move |channel| {
+        stores.serve(channel)
+    })?;
+    Ok(())
+}

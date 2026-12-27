@@ -5080,7 +5080,7 @@
         {
           "crate": "checklist-store-integrations",
           "file": "server/crates/checklist-store-integrations/src/connections.rs",
-          "function": "create_connection",
+          "function": "create_connection_with_id",
           "kind": "query_as"
         }
       ]
@@ -7572,18 +7572,6 @@
       ]
     },
     {
-      "id": "4352408ec211",
-      "sql": "INSERT INTO checklist.integration_connections (created_by, expires_at, reason_code, state, permission_summary, missing_permissions, granted_scopes, vault_secret_name, credential_key_version, credential_ciphertext, credential_kind, setup_method, account_display, host, provider_id, id, last_checked_at, revision, created_at, updated_at, revoked_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,clock_timestamp(),1,clock_timestamp(),clock_timestamp(),NULL)",
-      "sites": [
-        {
-          "crate": "checklist-api-integrations",
-          "file": "server/crates/checklist-api-integrations/src/commands/helpers.rs",
-          "function": "create_connection_with_id",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "4377be792e00",
       "sql": "UPDATE checklist.promotion_boundary SET external_effect_admitted=true WHERE promoted_at IS NOT NULL AND NOT external_effect_admitted",
       "sites": [
@@ -8007,6 +7995,18 @@
           "file": "server/crates/checklist-store-project-service/src/projects/ticket_page/summary.rs",
           "function": "read_many",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "47d6055ba8a1",
+      "sql": "UPDATE checklist.integration_links SET webhook_secret_ciphertext = $2, updated_at = clock_timestamp() WHERE id = $1 AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links/row.rs",
+          "function": "set_link_webhook_secret",
+          "kind": "query_as"
         }
       ]
     },
@@ -13680,6 +13680,18 @@
           "file": "server/crates/checklist-store-production-service/src/production/service_backup.rs",
           "function": "backup_active",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "7c8076ad8304",
+      "sql": "SELECT webhook_secret_ciphertext FROM checklist.integration_links WHERE id = $1 AND removed_at IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links/row.rs",
+          "function": "load_link_webhook_secret",
+          "kind": "query_as"
         }
       ]
     },
@@ -23017,7 +23029,7 @@
         {
           "crate": "checklist-store-integrations",
           "file": "server/crates/checklist-store-integrations/src/links.rs",
-          "function": "create_link",
+          "function": "create_link_with_id",
           "kind": "query_as"
         }
       ]

@@ -287,3 +287,95 @@ async fn rate_limiter_rechecks_backoff_after_waking_from_semaphore() {
         "waiter should observe backoff recorded before permit release (waited {waited:?})"
     );
 }
+
+fn build_webhook_edge_service() -> EdgeService {
+    let mut gh = github_manifest();
+    gh.capabilities.conditional_etag = true;
+    gh.capabilities.webhook_nudge = false;
+    let mut gt = github_manifest();
+    gt.id = "gitea".into();
+    gt.capabilities.conditional_etag = true;
+    gt.capabilities.webhook_nudge = true;
+    let reg = IntegrationProviderRegistry::builder()
+        .register_source(Arc::new(FakeIssueSource::new(
+            gh,
+            FakeSourceConfig::default(),
+        )))
+        .unwrap()
+        .register_source(Arc::new(FakeIssueSource::new(
+            gt,
+            FakeSourceConfig::default(),
+        )))
+        .unwrap()
+        .build();
+    EdgeService::new(super::EdgeServiceParts {
+        server_id: Uuid::new_v4(),
+        store_incarnation: Uuid::new_v4(),
+        key_ring: IntegrationKeyRing::from_single_key(1, [42u8; 32]).unwrap(),
+        bridge_secret: BridgeSecret::from_bytes(vec![9u8; 32]).unwrap(),
+        registry: Arc::new(reg),
+        egress: Arc::new(
+            crate::egress::EgressHttpClient::new(crate::egress::EgressConfig::default()).unwrap(),
+        ),
+        rate_limiter: Arc::new(RateLimitScheduler::default()),
+        vault: None,
+        app_flow_exchangers: BTreeMap::new(),
+        internal_ca_pem: None,
+    })
+    .unwrap()
+}
+
+#[test]
+fn webhook_secret_provision_and_verify_enforces_capability_aad_and_redaction() {
+    use crate::protocol::{
+        ProvisionWebhookSecretRequest, VerifyWebhookNudgeRequest, encode_ciphertext_b64,
+    };
+    use checklist_integration_core::{IntegrationRefusalCode, SourceError, WebhookHeaders};
+
+    let svc = build_webhook_edge_service();
+    let unsup = svc.provision_webhook_secret(ProvisionWebhookSecretRequest {
+        correlation_id: "c1".into(),
+        provider_id: "github".into(),
+        link_id: "link-1".into(),
+    });
+    assert_eq!(
+        unsup.unwrap_err(),
+        EdgeError::Refusal(IntegrationRefusalCode::IntegrationActionUnsupported)
+    );
+
+    let prov = svc
+        .provision_webhook_secret(ProvisionWebhookSecretRequest {
+            correlation_id: "c2".into(),
+            provider_id: "gitea".into(),
+            link_id: "link-gt-1".into(),
+        })
+        .unwrap();
+    assert!(prov.webhook_secret.starts_with("whsec_"));
+    assert!(!format!("{prov:?}").contains(&prov.webhook_secret));
+
+    let body = encode_ciphertext_b64(br#"{"action":"opened"}"#);
+    let mut headers = WebhookHeaders::default();
+    headers.insert("x-webhook-signature", prov.webhook_secret.clone());
+    headers.insert("x-webhook-event", "issues");
+    let verify = |cid: &str, link_id: &str, hdrs: WebhookHeaders| {
+        svc.verify_webhook_nudge(VerifyWebhookNudgeRequest {
+            correlation_id: cid.into(),
+            provider_id: "gitea".into(),
+            link_id: link_id.into(),
+            webhook_secret_ciphertext_b64: prov.webhook_secret_ciphertext_b64.clone(),
+            headers: hdrs,
+            raw_body_b64: body.clone(),
+        })
+    };
+    assert!(verify("c3", "link-gt-1", headers.clone()).unwrap().verified);
+    assert!(matches!(
+        verify("c4", "link-other", headers),
+        Err(EdgeError::Source(SourceError::WebhookSignatureInvalid))
+    ));
+    let mut bad_headers = WebhookHeaders::default();
+    bad_headers.insert("x-webhook-signature", "whsec_wrong");
+    assert!(matches!(
+        verify("c5", "link-gt-1", bad_headers),
+        Err(EdgeError::Source(SourceError::WebhookSignatureInvalid))
+    ));
+}

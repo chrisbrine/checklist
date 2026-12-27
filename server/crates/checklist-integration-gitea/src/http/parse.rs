@@ -111,13 +111,44 @@ fn detect_missing_gitea_scopes(headers: &HeaderMap, lower_detail: &str) -> Vec<S
     if let Some(accepted) = read_header(headers, "x-accepted-oauth-scopes") {
         collect_accepted_scopes(accepted, &mut missing);
     }
-    if lower_detail.contains("read:repository") && !missing.iter().any(|s| s == "read:repository") {
-        missing.push("read:repository".to_owned());
+    if let Some(required_list) = extract_required_bracket_scopes(lower_detail) {
+        for raw in required_list.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+            push_normalized_scope(raw.trim(), &mut missing);
+        }
+        return missing;
     }
-    if lower_detail.contains("write:issue") && !missing.iter().any(|s| s == "write:issue") {
-        missing.push("write:issue".to_owned());
+    // Never treat the caller's granted `token scope=...` suffix as missing permissions.
+    let head = lower_detail
+        .split("token scope")
+        .next()
+        .unwrap_or(lower_detail);
+    if head.contains("read:repository") || head.contains("write:repository") {
+        push_normalized_scope("read:repository", &mut missing);
+    }
+    if head.contains("write:issue") || head.contains("read:issue") {
+        push_normalized_scope("write:issue", &mut missing);
     }
     missing
+}
+
+fn extract_required_bracket_scopes(lower_detail: &str) -> Option<&str> {
+    let after = lower_detail.split_once("required=[")?.1;
+    let end = after.find(']')?;
+    Some(&after[..end])
+}
+
+fn push_normalized_scope(raw: &str, missing: &mut Vec<String>) {
+    if raw.is_empty() {
+        return;
+    }
+    let normalized = match raw {
+        "read:issue" | "write:issue" => "write:issue",
+        "read:repository" | "write:repository" => "read:repository",
+        other => other,
+    };
+    if !missing.iter().any(|s| s == normalized) {
+        missing.push(normalized.to_owned());
+    }
 }
 
 fn collect_accepted_scopes(accepted: &str, missing: &mut Vec<String>) {
