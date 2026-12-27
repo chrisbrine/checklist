@@ -30,6 +30,7 @@ function fieldView(field, draft, change) {
 function readFields(node, limits) {
   const fields = {};
   for (const input of node.querySelectorAll("[name]")) {
+    input.setCustomValidity("");
     const value = input.type === "checkbox" ? String(input.checked) : input.value;
     const limit = limits[input.name];
     if (!Number.isInteger(limit) || Object.hasOwn(fields, input.name)) throw Error();
@@ -42,6 +43,13 @@ function readFields(node, limits) {
     fields[input.name] = value;
   }
   if (Object.keys(fields).length !== Object.keys(limits).length) throw Error();
+  if (new TextEncoder().encode(JSON.stringify(fields)).length > 65536) {
+    const input = node.querySelector("[name]");
+    input.disabled = false;
+    input.setCustomValidity("Shorten the combined text in this section.");
+    input.reportValidity();
+    return null;
+  }
   return fields;
 }
 

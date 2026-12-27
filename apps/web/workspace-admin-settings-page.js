@@ -1,6 +1,8 @@
 import {button, el, note} from "./dom.js";
 import {settingsView} from "./workspace-admin-settings-form.js";
 
+import {matches, recovery} from "./workspace-admin-settings-drafts.js";
+
 const messages = {
   stale: "Settings changed. Review the latest version before continuing.",
   pending: "Waiting for the result. Check again before making another change.",
@@ -32,19 +34,25 @@ export function mountAdmin(root, port) {
   let active = true, inFlight = false, queued = null, timer, snapshot;
   const edits = new Map();
   const status = el("p", {className: "ps-status", attrs: {role: "status", "aria-atomic": "true"}});
+  const previous = el("div", {className: "ps-recovery"});
   const content = el("div", {className: "ps-content"});
-  root.replaceChildren(el("div", {className: "project-settings"}, status, content));
+  root.replaceChildren(el("div", {className: "project-settings"}, status, previous, content));
 
   function show() {
     const focus = focused(content);
     content.replaceChildren(settingsView(snapshot, change, press));
+    restore(content, focus);
+    announce();
+  }
+
+  function announce() {
     status.textContent = snapshot.message || messages[snapshot.status] || "";
     status.dataset.state = snapshot.status;
-    restore(content, focus);
   }
 
   function unavailable() {
     snapshot = null;
+    previous.replaceChildren();
     edits.clear();
     queued = null;
     status.textContent = "";
@@ -88,17 +96,29 @@ export function mountAdmin(root, port) {
       const values = reader();
       if (!values) return false;
       if (!Object.hasOwn(snapshot.drafts, name)) throw Error();
+      const before = snapshot;
       const next = await port.draft(snapshot.version, name, values);
       if (!active) return false;
       snapshot = next;
-      if (next.status !== "saved") {
-        edits.clear();
-        show();
+      if (next.status === "saved" && edits.get(name) === reader) edits.delete(name);
+      if (next.status !== "saved" || !matches(before, next, name, values)) {
+        clearTimeout(timer);
+        // A refusal on the same form leaves the live inputs intact. No automatic
+        // retry. A new edit or an explicit press is needed to try again.
+        if (["stale", "refused"].includes(next.status) && matches(before, next)) announce();
+        else redisplay(before);
         return false;
       }
-      if (edits.get(name) === reader) edits.delete(name);
     }
     return active;
+  }
+
+  function redisplay(before) {
+    const panel = recovery(content, before, edits);
+    if (panel) previous.append(panel);
+    edits.clear();
+    show();
+    if (!status.textContent) status.textContent = "Settings changed. Review them before continuing.";
   }
 
   async function flush() {
@@ -111,8 +131,8 @@ export function mountAdmin(root, port) {
         const next = await port.propose(snapshot.version, queued);
         if (!active) return;
         snapshot = next;
-      }
-      show();
+        show();
+      } else announce();
     } catch { if (active) unavailable(); }
     finally {
       inFlight = false;
@@ -127,6 +147,7 @@ export function mountAdmin(root, port) {
     active = false;
     clearTimeout(timer);
     edits.clear();
+    previous.replaceChildren();
     queued = snapshot = null;
     root.replaceChildren();
   }};

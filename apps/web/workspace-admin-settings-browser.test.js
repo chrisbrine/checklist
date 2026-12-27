@@ -9,7 +9,7 @@ import {Tab, findBrowser} from "./testing/browser.js";
 const browser = findBrowser();
 const source = process.env.CHECKLIST_WEB_PACKAGE ?? fileURLToPath(new URL(".", import.meta.url));
 const css = ["tokens.css", "style.css", "workspace-admin-settings-style.css"];
-const files = [...css, "workspace-admin-settings-page.js", "workspace-admin-settings-form.js", "dom.js"];
+const files = [...css, "workspace-admin-settings-page.js", "workspace-admin-settings-form.js", "workspace-admin-settings-drafts.js", "workspace-admin-bridge.js", "dom.js"];
 const html = '<!doctype html><meta charset="utf-8">' + css.map(file => `<link rel="stylesheet" href="/${file}">`).join("") +
   '<link rel="stylesheet" href="size.css"><main></main><script type="module" src="/fixture.js"></script>';
 
@@ -50,12 +50,13 @@ function fixture() {
 
 function host({screens, sections, action, group, choice, field}) {
   const root = document.querySelector("main");
+  window.screens = screens;
   let current = "show_identity", version = 0;
   const log = [];
   const snapshot = status => {
     const groups = screens[current];
     const drafts = Object.fromEntries(groups.filter(g => g.draft).map(g => [
-      g.draft, Object.fromEntries(g.fields.map(f => [f.name, 200])),
+      g.draft, Object.fromEntries(g.fields.map(f => [f.name, f.limit ?? 200])),
     ]));
     const proposals = [...sections, ...groups.flatMap(g => g.actions)].map(a => a.name);
     return {version: String(++version), status, drafts, proposals,
@@ -67,10 +68,11 @@ function host({screens, sections, action, group, choice, field}) {
     log.push([type, name, values ?? null, args.length]);
     if (window.pause) await new Promise(resolve => { window.resume = resolve; });
     if (window.rejectCall) throw Error("protected error");
-    if (window.refuse) return snapshot("stale");
+    if (window.refuse) return snapshot(window.refuse);
     if (values) {
       const group = screens[current].find(g => g.draft === name);
       for (const field of group.fields) field.value = values[field.name];
+      window.afterDraft?.(screens[current]);
       return snapshot("saved");
     }
     if (Object.hasOwn(screens, name)) current = name;
@@ -81,8 +83,13 @@ function host({screens, sections, action, group, choice, field}) {
       [action("retire_status", "Retire status…", "danger")], "SUM-1 · Repair the roof")];
     return snapshot(name === "change_rule" ? "cancelled" : "ready");
   };
-  const port = Object.freeze({area: "settings", read: () => snapshot("ready"),
-    draft: (...args) => step("draft", args), propose: (...args) => step("proposal", args)});
+  const {port} = adminBridge("settings", {request: async (kind, fields) => {
+    const args = [String(version), fields.control];
+    if (kind === "admin_draft") args.push(JSON.parse(fields.values));
+    const result = kind === "admin_read" ? snapshot("ready") : await step(kind === "admin_draft" ? "draft" : "proposal", args);
+    const {version: ignored, ...payload} = result;
+    return {area: "settings", schema: "1", snapshot: crypto.randomUUID(), payload: JSON.stringify({...payload, message: ""})};
+  }}, () => {});
   window.mount = host => mountAdmin(root, host);
   window.desk = window.mount(port);
   window.log = log;
@@ -102,7 +109,7 @@ function serve(request, response) {
   response.setHeader("Content-Type", type + "; charset=utf-8");
   if (!name) return response.end(html);
   if (name === "size.css") return response.end(".large{--text-scale:1.5}");
-  if (name === "fixture.js") return response.end(`import {mountAdmin} from "./workspace-admin-settings-page.js"; (${host})((${fixture})());`);
+  if (name === "fixture.js") return response.end(`import {mountAdmin} from "./workspace-admin-settings-page.js"; import {adminBridge} from "./workspace-admin-bridge.js"; (${host})((${fixture})());`);
   if (files.includes(name)) return response.end(readFileSync(join(source, name)));
   response.writeHead(404).end();
 }
@@ -142,7 +149,7 @@ test("Settings preserves new typing and submits once, with only the current vers
   await tab.until("keyboard navigation", () => !!document.querySelector("textarea"));
   assert.equal(await tab.run(() => document.activeElement.dataset.key), "show_context");
   assert.equal(await tab.run(() => document.querySelector("textarea").value), "Build <b>one</b> place.");
-  await tab.run(() => { window.refuse = true; edit("brief", "Draft"); click("save_context"); });
+  await tab.run(() => { window.refuse = "stale"; edit("brief", "Draft"); click("save_context"); });
   await tab.until("revision warning", () => document.body.innerText.includes("Settings changed"));
   assert.equal(await tab.run(() => log.some(row => row[1] === "save_context")), false);
 });
@@ -181,4 +188,119 @@ test("Settings discards protected data on rejection, reloads without replay and 
   assert.equal(await tab.run(() => document.body.innerText), "");
   await tab.run(() => { window.desk = mount(null); });
   assert.match(await tab.run(() => document.body.innerText), /Native/);
+});
+
+async function pendingEdit(tab, edit) {
+  await tab.run(() => { window.pause = true; window.resume = null; });
+  await tab.run(edit);
+  await tab.until("draft in progress", () => !!window.resume);
+}
+
+async function release(tab) {
+  await tab.run(() => { window.pause = false; resume(); });
+  await tab.until("settled", idle);
+}
+
+test("stale and refused drafts keep later typing and require a new press", {skip: !browser}, async t => {
+  const tab = await open(t, 620, "light");
+  for (const status of ["stale", "refused"]) {
+    await tab.run(status => { window.refuse = status; }, status);
+    await pendingEdit(tab, () => edit("name", "River"));
+    await tab.run(() => { edit("name", "River park"); click("save_identity"); });
+    await release(tab);
+    assert.equal(await tab.run(() => document.querySelector('[name="name"]').value), "River park");
+    assert.ok(await tab.run(() => document.querySelector(".ps-status").innerText.length));
+    assert.equal(await tab.run(() => log.some(row => row[0] === "proposal")), false);
+  }
+  await tab.run(() => { window.refuse = false; click("save_identity"); });
+  await tab.until("explicit retry", idle);
+  assert.equal(await tab.run(() => log.at(-2)[2].name), "River park");
+});
+
+test("changed affected tickets and replacement labels cancel a queued retirement", {skip: !browser}, async t => {
+  const tab = await open(t, 600, "light");
+  await tab.run(() => click("show_statuses"));
+  await tab.until("statuses", idle);
+  await tab.run(() => click("preview_retirement"));
+  await tab.until("remap", idle);
+  for (const change of ["list", "target", "same"]) {
+    await pendingEdit(tab, () => edit("target", "Testing"));
+    await tab.run(change => {
+      window.afterDraft = ([group]) => {
+        if (change === "list") group.detail += "\nSUM-2 · Added";
+        if (change === "target") group.fields[0].choices[1].label = "Done";
+      };
+      click("retire_status");
+    }, change);
+    await release(tab);
+    assert.equal(await tab.run(() => log.filter(row => row[1] === "retire_status").length), change === "same" ? 1 : 0);
+  }
+});
+
+test("a shifted brief boundary or changed ticket type never receives the previous field’s text", {skip: !browser}, async t => {
+  const tab = await open(t, 640, "dark");
+  await tab.run(() => {
+    const context = screens.show_context;
+    context[0].fields[0].limit = 32768;
+    context[0].fields[0].value = "A".repeat(32768);
+    context.push({title: "Brief continued", draft: "continued", fields: [
+      {name: "second", label: "Brief", kind: "long", value: "BCDEF"}], actions: []});
+    click("show_context");
+  });
+  await tab.until("brief", idle);
+  await pendingEdit(tab, () => edit("brief", "A".repeat(32767)));
+  await tab.run(() => {
+    window.afterDraft = groups => { groups[0].fields[0].value += "B"; groups[1].fields[0].value = "CDEF"; };
+    edit("second", "BCDEF!");
+    click("save_context");
+  });
+  await release(tab);
+  assert.equal(await tab.run(() => log.at(-1)[1]), "edit_context");
+  assert.equal(await tab.run(() => document.querySelector(".ps-recovery textarea").value), "BCDEF!");
+  await tab.run(() => {
+    screens.show_workflow[0] = {title: "Ticket type", draft: "select_kind", fields: [
+      {name: "kind", label: "Kind", kind: "text", value: "Bug"}], actions: []};
+    click("show_workflow");
+  });
+  await tab.until("workflow", idle);
+  await pendingEdit(tab, () => edit("kind", "Work"));
+  await tab.run(() => {
+    window.afterDraft = groups => { groups[1].title = "Work routing"; };
+    edit("preset", "Codex leads");
+    click("preview_workflow");
+  });
+  await release(tab);
+  assert.equal(await tab.run(() => log.at(-1)[1]), "select_kind");
+  assert.equal(await tab.run(() => document.querySelector('[name="preset"]').value), "Shared");
+  assert.equal(await tab.run(() => document.querySelectorAll(".ps-recovery textarea").length), 2);
+});
+
+test("successful drafts preserve keyboard undo and local UTF-8 validation keeps the version", {skip: !browser}, async t => {
+  const tab = await open(t, 700, "light");
+  await tab.run(() => { const field = document.querySelector("input"); field.select(); document.execCommand("insertText", false, "River"); });
+  await tab.until("draft saved", () => document.querySelector(".ps-status").dataset.state === "saved");
+  assert.equal(await tab.run(() => { document.execCommand("undo"); return document.querySelector("input").value; }), "Summit");
+  await tab.run(() => { edit("name", "界".repeat(70)); click("save_identity"); });
+  await tab.until("invalid", () => !!document.querySelector("input:invalid"));
+  assert.equal(await tab.run(() => log.some(entry => entry[0] === "proposal")), false);
+  await tab.run(() => { edit("name", "Valid"); click("save_identity"); });
+  await tab.until("corrected", idle);
+  assert.equal(await tab.run(() => log.at(-1)[1]), "save_identity");
+  await tab.run(() => {
+    const fields = screens.show_context[0].fields;
+    fields[0].limit = 32768;
+    fields.push({...fields[0], name: "other", label: "More"});
+    click("show_context");
+  });
+  await tab.until("context", idle);
+  await tab.run(() => {
+    edit("brief", "A".repeat(32768));
+    edit("other", "B".repeat(32768));
+    click("save_context");
+  });
+  await tab.until("combined limit", () => !!document.querySelector("textarea:invalid"));
+  assert.equal(await tab.run(() => log.at(-1)[1]), "show_context");
+  await tab.run(() => edit("other", "Shorter"));
+  await tab.until("combined correction saved", () => !!document.querySelector('[data-state="saved"]'));
+  assert.equal(await tab.run(() => document.querySelector("textarea:invalid") == null), true);
 });
