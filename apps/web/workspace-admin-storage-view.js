@@ -51,25 +51,43 @@ function field([name, title, options], group, limit) {
   return el("label", {className: "field"}, title, input);
 }
 
+function conflict([key, title, options], current, form, update) {
+  const input = form.elements.namedItem(key);
+  const label = options === "check" ? (current === "true" ? "On" : "Off") : options?.[current] ?? current;
+  const useCurrent = () => {
+    if (input.type === "checkbox") input.checked = current === "true";
+    else input.value = current;
+    update(input);
+    input.focus();
+  };
+  const message = title + " changed to “" + label + "”.";
+  return el("div", {className: "storage-conflict toolbar", data: {conflict: key}, attrs: {role: "group", "aria-label": message}},
+    el("span", {text: message}),
+    button("Use current", useCurrent, {data: {key: "current-" + key}}),
+    button("Keep my edit", () => { update(input); input.focus(); }, {data: {key: "keep-" + key}}));
+}
+
 function editor(group, {snapshot, local, change, propose}) {
-  if (local.has(group.editor)) group = {...group, values: local.get(group.editor)};
   const fields = editors.get(group.editor), limits = snapshot.drafts[group.editor];
   if (!fields || !limits || !fields.every(([name]) => limits[name])) return null;
+  const draft = local.get(group.editor);
+  const shown = {...group, values: {...group.values, ...draft?.edits}};
   const save = group.editor.replace("edit_", "save_");
+  function update(input) {
+    if (!fields.some(([key]) => key === input.name)) return;
+    form.querySelector('[data-conflict="' + input.name + '"]')?.remove();
+    change(group.editor, input.name, input.type === "checkbox" ? String(input.checked) : input.value);
+  }
   const form = el("form", {className: "storage-edit", on: {
     submit(event) {
       event.preventDefault();
       if (group.actions.includes(save)) propose(save);
     },
-    input() {
-      const values = {};
-      for (const [name] of fields) {
-        const node = form.elements.namedItem(name);
-        values[name] = node.type === "checkbox" ? String(node.checked) : node.value;
-      }
-      change(group.editor, values);
-    },
-  }}, ...fields.map(spec => field(spec, group, limits[spec[0]])));
+    input: event => update(event.target),
+  }}, ...fields.map(spec => field(spec, shown, limits[spec[0]])));
+  for (const spec of fields) {
+    if (draft?.conflicts.has(spec[0])) form.append(conflict(spec, group.values[spec[0]], form, update));
+  }
   if (group.actions.includes(save) && snapshot.proposals.includes(save)) {
     form.append(el("button", {text: labels.get(save), attrs: {type: "submit"}, data: {key: save}}));
   }

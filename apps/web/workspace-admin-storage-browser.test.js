@@ -6,6 +6,7 @@ import {join} from "node:path";
 import {test} from "node:test";
 import {fileURLToPath} from "node:url";
 import {Tab, findBrowser} from "./testing/browser.js";
+import {draftRecovery} from "./testing/workspace-admin-storage-drafts.js";
 import {packageDirectory} from "./testing/web-core.js";
 
 const app = fileURLToPath(new URL(".", import.meta.url));
@@ -57,7 +58,7 @@ async function install() {
   function snapshot(status = "ready") {
     const groups = state.groups ?? home();
     const proposals = groups.flatMap(g => g.actions).filter(name => name !== state.omit);
-    return Object.freeze({version: "v" + ++state.version, display: {title: state.title ?? "Storage and backups", groups},
+    return Object.freeze({version: "v" + ++state.version, display: {scope: "test", title: state.title ?? "Storage and backups", groups},
       drafts: {edit_retention: {keep: 10}, select_backup: {ref: 36}, edit_cleanup: {done: 5, purge: 5, days: 5},
         edit_archive: {preset: 40, threshold: 20, budget: 20, unit: 5}},
       proposals, message: state.message ?? "", status});
@@ -126,6 +127,9 @@ for (const [width, scale, theme] of [[900, 1, "light"], [350, 1.5, "dark"]]) {
     await policies(tab);
     await recovery(tab);
     await bridgeChecks(tab);
+    await draftRecovery(tab);
+    await proof(tab, theme + "-conflict");
+    await tab.run(() => finishDraftCheck());
     assert.deepEqual(tab.problems, []);
   });
 }

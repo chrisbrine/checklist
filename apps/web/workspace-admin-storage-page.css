@@ -54,6 +54,8 @@
 .storage-edit { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s3) var(--s4); }
 .storage-edit .field { flex: 1 1 12rem; gap: var(--s2); color: var(--ink-2); }
 .storage-edit .field.check { flex-basis: 100%; }
+.storage-conflict { flex-basis: 100%; align-items: center; }
+.storage-conflict span { color: var(--danger); }
 .storage-edit input[type="checkbox"] { flex: none; accent-color: var(--accent); }
 .storage-edit input, .storage-edit select { border-color: var(--edge); }
 @container storage (min-width: 32rem) {

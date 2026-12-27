@@ -24,6 +24,31 @@ function unchanged(before, after, name, values) {
     same({...before.display, groups}, after.display);
 }
 
+const editorValues = (display, name) => display.groups.find(group => group.editor === name)?.values;
+
+// Keep only fields the user actually edited. A form sent over the bridge also
+// contains untouched settings, which must always come from the latest reply.
+function reconcile(local, before, next, sent) {
+  if (!before?.scope || before.scope !== next.display.scope || before.title !== next.display.title) local.clear();
+  for (const [name, draft] of local) {
+    const current = editorValues(next.display, name), previous = editorValues(before, name);
+    const accepted = next.status === "saved" && sent?.name === name ? sent.values : null;
+    reconcileFields(draft, current, previous, next.drafts[name], accepted);
+    if (!Object.keys(draft.edits).length) local.delete(name);
+  }
+}
+
+function reconcileFields(draft, current, previous, limits, accepted) {
+  for (const [key, value] of Object.entries(draft.edits)) {
+    if (!limits?.[key] || !Object.hasOwn(current ?? {}, key) || value === current[key]) {
+      delete draft.edits[key];
+      draft.conflicts.delete(key);
+    } else if (current[key] !== accepted?.[key] && current[key] !== previous?.[key]) {
+      draft.conflicts.add(key);
+    }
+  }
+}
+
 function focusState(body) {
   const input = document.activeElement;
   if (!body.contains(input)) return null;
@@ -65,31 +90,27 @@ export function mountAdmin(root, port) {
     if (port?.area === "storage") body.append(button("Reload storage", read));
   }
 
-  function recoverFields(next, old, recover) {
-    if (!recover || old?.scope !== next.display.scope || old?.title !== next.display.title) local.clear();
-    for (const name of local.keys()) {
-      if (!next.drafts[name] || !next.display.groups.some(g => g.editor === name)) local.delete(name);
-    }
-  }
-
   function announce(next, recover) {
     status.textContent = next.message || notices[next.status] || "";
     if (recover && next.status === "saved") status.textContent = "Storage changed. Review before continuing.";
-    if (local.size) status.textContent += " Your edits are still here. Edit a field to save the draft again.";
+    if ([...local.values()].some(draft => draft.conflicts.size)) {
+      const reason = next.status === "refused" ? notices.refused : "Storage changed.";
+      status.textContent = (next.message || reason) + " Choose which edits to keep.";
+    } else if (local.size) status.textContent += " Your edits are still here.";
     status.dataset.state = next.status;
   }
 
-  function render(next, focus, recover = false) {
+  function render(next, focus, recover = false, sent) {
     if (!active) return;
     if (!next?.version || !next.display || !next.drafts || !Array.isArray(next.proposals)) return fail();
-    const old = snapshot?.display;
+    if (recover) reconcile(local, snapshot.display, next, sent);
+    else local.clear();
     snapshot = next;
     queued.clear();
-    recoverFields(next, old, recover);
     const revision = ++paint;
     const current = () => active && !busy && revision === paint;
-    body.replaceChildren(...storageView({snapshot, local, change: (name, values) => {
-      if (current()) change(name, values);
+    body.replaceChildren(...storageView({snapshot, local, change: (name, key, value) => {
+      if (current()) change(name, key, value);
     }, propose: name => {
       if (current() && snapshot.proposals.includes(name)) void request(name);
     }, select: (name, ref) => {
@@ -108,9 +129,21 @@ export function mountAdmin(root, port) {
     try { render(await port.read()); } catch { fail(); }
   }
 
-  function change(name, values) {
-    local.set(name, values);
+  function change(name, key, value) {
+    const draft = local.get(name) ?? {edits: {}, conflicts: new Set()};
+    draft.edits[key] = value;
+    draft.conflicts.delete(key);
+    local.set(name, draft);
+    queueDraft(name, draft);
+  }
+
+  function queueDraft(name, draft) {
     queued.delete(name);
+    if (draft.conflicts.size) {
+      status.textContent = "Review the conflicting edits before saving.";
+      return;
+    }
+    const values = {...editorValues(snapshot.display, name), ...draft.edits};
     const limits = snapshot.drafts[name];
     if (Object.keys(values).some(key => bytes(values[key]) > limits[key]) || bytes(JSON.stringify(values)) > 65536) {
       status.textContent = "This value is too long. Use fewer digits.";
@@ -131,12 +164,12 @@ export function mountAdmin(root, port) {
         status.textContent = "Saving draft…";
         const saved = await port.draft(snapshot.version, name, values);
         if (!active) return false;
-        const echoed = saved.display.groups.find(group => group.editor === name)?.values;
-        if (saved.status === "saved" && same(values, echoed) && local.get(name) === values) local.delete(name);
+        const sent = {name, values};
         if (!unchanged(snapshot, saved, name, values)) {
-          render(saved, focusState(body) ?? {key: name + "-" + Object.keys(values)[0]}, true);
+          render(saved, focusState(body) ?? {key: name + "-" + Object.keys(values)[0]}, true, sent);
           return false;
         }
+        reconcile(local, snapshot.display, saved, sent);
         snapshot = saved;
         status.dataset.state = saved.status;
         status.textContent = saved.message || notices.saved;
@@ -146,21 +179,28 @@ export function mountAdmin(root, port) {
     } catch { fail(); return false; }
   }
 
+  function prepareSave(name) {
+    const editor = name.replace(/^save_/, "edit_");
+    if (!writing && name.startsWith("save_") && local.has(editor)) queueDraft(editor, local.get(editor));
+    return editor;
+  }
+
   async function request(name, values) {
     lock(true);
     try {
+      const editor = prepareSave(name);
       if (writing && !await writing) return;
       if (!active) return;
-      if (local.size) {
+      if (local.size && name !== "refresh") {
         lock(false);
-        status.textContent = "Edit the unsaved fields before continuing.";
+        if (!local.has(editor)) status.textContent = "Review and save your edits before continuing.";
         return;
       }
       status.textContent = "Working…";
       const {version, proposals, drafts} = snapshot;
       if (values ? !drafts[name]?.ref : !proposals.includes(name)) return fail();
       const result = values ? await port.draft(version, name, values) : await port.propose(version, name);
-      render(result, {key: result.display.title === snapshot.display.title ? name : "storage-title"});
+      render(result, {key: result.display.title === snapshot.display.title ? name : "storage-title"}, name === "refresh");
     } catch { fail(); }
   }
 
