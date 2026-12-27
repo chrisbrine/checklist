@@ -131,8 +131,8 @@ private struct CleanupJobDetail: View {
     }
 }
 
-enum TicketStorageIntent {
-    static func job(project: String, ticket: String, observed: WatchValue, retry: Bool) throws -> StorageIntent {
+package enum TicketStorageIntent {
+    package static func job(project: String, ticket: String, observed: WatchValue, retry: Bool) throws -> StorageIntent {
         guard observed["project_id"].string.opaqueID == project.opaqueID,
               observed["task_id"].string.opaqueID == ticket.opaqueID,
               let id = observed["id"].string, let revision = observed["revision"].integer,
@@ -146,7 +146,7 @@ enum TicketStorageIntent {
                                  fields: ["cleanup_job_id": .string(id), "expected_revision": .integer(revision)], check: check)
     }
 
-    static func undo(project: String, ticket: String, observed: WatchValue) throws -> StorageIntent {
+    package static func undo(project: String, ticket: String, observed: WatchValue) throws -> StorageIntent {
         guard observed["id"].string.opaqueID == ticket.opaqueID, observed["archived"].bool == true,
               let revision = observed["revision"].integer else { throw ClientError.stale }
         let check = StorageIntent.Check(path: ["v1", "projects", project, "tickets", ticket],

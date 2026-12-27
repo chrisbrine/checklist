@@ -12,17 +12,17 @@ public struct StorageClient: Sendable {
         self.namespace = namespace.uuidString
     }
 
-    func read(_ method: String, project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue {
+    package func read(_ method: String, project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue {
         var query = fields
         query["project_id"] = project
         return try await read(["v1", "queries", method], project: project, fields: query)
     }
 
-    func read(_ path: [String], project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue {
+    package func read(_ path: [String], project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue {
         try await projection(path, project: project, fields: fields).decode(WatchValue.self)
     }
 
-    func optionalRead(_ method: String, project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue? {
+    package func optionalRead(_ method: String, project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue? {
         do { return try await read(method, project: project, fields: fields) }
         catch let error as ClientError where error.isUnavailableProjection { return nil }
     }
@@ -51,7 +51,7 @@ public struct StorageClient: Sendable {
         }
     }
 
-    func verifyBackupReceipt(_ receipt: StorageResult) async throws {
+    package func verifyBackupReceipt(_ receipt: StorageResult) async throws {
         guard let id = receipt.operation, receipt.data["backup_id"].string == id,
               let digest = receipt.data["manifest_sha256"].string, digest.isBackupDigest else {
             throw ClientError.invalidResponse
@@ -67,11 +67,11 @@ struct PriorStorageCommand: Error {
     let id: String
 }
 
-struct StorageIntent: Sendable {
-    let intent: OwnerIntent
+package struct StorageIntent: Sendable {
+    package let intent: OwnerIntent
     let check: Check?
 
-    struct Check: Sendable {
+    package struct Check: Sendable {
         var path: [String] = []
         var query: [String: String] = [:]
         var field: [String] = []
@@ -82,7 +82,7 @@ struct StorageIntent: Sendable {
         var receipt: StorageReceiptCheck? = nil
     }
 
-    init(_ method: String, project: String? = nil, key: String? = nil,
+    package init(_ method: String, project: String? = nil, key: String? = nil,
          fields: [String: WatchValue] = [:], check: Check? = nil) throws {
         var args = fields
         args["project_id"] = project.map(WatchValue.string)
@@ -91,7 +91,7 @@ struct StorageIntent: Sendable {
         self.check = check
     }
 
-    init(backup: String, project: String, fields: [String: WatchValue]) throws {
+    package init(backup: String, project: String, fields: [String: WatchValue]) throws {
         var args = fields
         args["backup_id"] = .string(backup)
         args["project_id"] = .string(project)
@@ -101,7 +101,18 @@ struct StorageIntent: Sendable {
         check = nil
     }
 
-    func feature() throws -> CommandFeature {
+    package static func retention(keep: Int32, previous: Int64) throws -> StorageIntent {
+        guard keep > 0, Int64(keep) != previous else { throw ClientError.invalidRequest }
+        return try StorageIntent("backup_retention_set", fields: ["backup_keep_count": .integer(Int64(keep))],
+                                 check: .init(path: ["v1", "queries", "backup_retention_get"],
+                                              field: ["backup_keep_count"], value: .integer(previous)))
+    }
+
+    package func matchesReceipt(_ value: WatchValue) -> Bool {
+        check?.receipt?.matches(value) ?? true
+    }
+
+    package func feature() throws -> CommandFeature {
         CommandFeature(scope: intent.target, content: Data(SHA256.hash(data: try Self.encode(intent))))
     }
 
@@ -111,7 +122,7 @@ struct StorageIntent: Sendable {
         return try encoder.encode(value)
     }
 
-    func verify(using client: StorageClient) async throws {
+    package func verify(using client: StorageClient) async throws {
         guard let check else { return }
         if let projectSettings = check.projectSettings, let project = intent.target.projectID {
             guard let current = try await client.projectSettings(project), current.matches(projectSettings) else {
@@ -131,28 +142,28 @@ struct StorageIntent: Sendable {
 }
 
 extension StorageClient {
-    func scope(project: String? = nil) async throws -> InstallationScope {
+    package func scope(project: String? = nil) async throws -> InstallationScope {
         if let project { return try await client.currentProjectScope(project) }
         return try await client.currentScope()
     }
 
-    func verifyScope(_ expected: InstallationScope?, project: String?) async throws {
+    package func verifyScope(_ expected: InstallationScope?, project: String?) async throws {
         guard let expected else { return }
         guard try await scope(project: project) == expected else { throw ClientError.stale }
     }
 }
 
-struct StorageResult: Equatable {
-    let command: String
-    let operation: String?
-    let outcome: String
-    let data: WatchValue
+package struct StorageResult: Equatable {
+    package let command: String
+    package let operation: String?
+    package let outcome: String
+    package let data: WatchValue
     let error: String?
 
-    var succeeded: Bool { ["succeeded", "committed"].contains(outcome) }
-    var pending: Bool { ["accepted", "unknown"].contains(outcome) }
+    package var succeeded: Bool { ["succeeded", "committed"].contains(outcome) }
+    package var pending: Bool { ["accepted", "unknown"].contains(outcome) }
 
-    var statusText: String {
+    package var statusText: String {
         switch outcome {
         case "accepted": data["state"].string == "running" ? "Running" : "Queued"
         case "succeeded", "committed": "Completed"
@@ -161,7 +172,7 @@ struct StorageResult: Equatable {
         }
     }
 
-    init(_ receipt: CommandReceipt) {
+    package init(_ receipt: CommandReceipt) {
         let envelope = (try? JSONDecoder().decode(WatchValue.self, from: receipt.body)) ?? .null
         command = receipt.id
         operation = receipt.operationID

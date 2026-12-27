@@ -1,10 +1,10 @@
 import ChecklistTransport
 import Foundation
 
-struct StorageStatus {
-    struct Verification {
-        let backup: String
-        let time: Date
+package struct StorageStatus {
+    package struct Verification {
+        package let backup: String
+        package let time: Date
 
         init?(_ record: WatchValue) {
             guard let backup = record["backup_id"].storageID,
@@ -14,14 +14,14 @@ struct StorageStatus {
         }
     }
 
-    let latest: WatchValue
-    let verifiedBackup: Verification?
-    let rehearsal: Verification?
-    let automaticStatus: String?
-    let nextRun: Date?
-    let managedBytes: Int64?
-    let retainedBytes: Int64?
-    let attention: BackupAttention?
+    package let latest: WatchValue
+    package let verifiedBackup: Verification?
+    package let rehearsal: Verification?
+    package let automaticStatus: String?
+    package let nextRun: Date?
+    package let managedBytes: Int64?
+    package let retainedBytes: Int64?
+    package let attention: BackupAttention?
 
     init(_ data: WatchValue, scope: InstallationScope) {
         latest = data["latest"]
@@ -38,7 +38,7 @@ struct StorageStatus {
 }
 
 extension StorageClient {
-    func storageStatus() async throws -> StorageStatus? {
+    package func storageStatus() async throws -> StorageStatus? {
         let scope = try await scope()
         let data = try await optionalRead("storage_status")
         try await verifyScope(scope, project: nil)
@@ -46,9 +46,9 @@ extension StorageClient {
     }
 }
 
-struct BackupAttention: Equatable {
-    let id: String
-    let latest: WatchValue
+package struct BackupAttention: Equatable {
+    package let id: String
+    package let latest: WatchValue
     let scope: InstallationScope?
 
     init?(_ latest: WatchValue, scope: InstallationScope? = nil) {
@@ -59,7 +59,7 @@ struct BackupAttention: Equatable {
         self.scope = scope
     }
 
-    var links: [BackupAttentionLink] {
+    package var links: [BackupAttentionLink] {
         guard let project = latest["project_id"].storageID else { return [] }
         let ticket = latest["task_id"].storageID
         let request = latest["request_id"].storageID
@@ -71,23 +71,23 @@ struct BackupAttention: Equatable {
         ].compactMap { $0 }
     }
 
-    func verifyLink(_ link: StorageLink, using client: StorageClient) async throws {
+    package func verifyLink(_ link: StorageLink, using client: StorageClient) async throws {
         guard links.contains(where: { $0.id == link }),
               try await client.storageStatus()?.attention == self,
               let project = latest["project_id"].storageID else { throw ClientError.stale }
         try await client.verifyScope(scope, project: project)
     }
 
-    func dismiss() throws -> StorageIntent {
+    package func dismiss() throws -> StorageIntent {
         try StorageIntent("backup_attention_dismiss", key: id, fields: ["failure_id": .string(id)],
                           check: .init(path: ["v1", "queries", "storage_status"], field: ["latest"],
                                        value: latest, scope: scope, receipt: .backupDismissed(id)))
     }
 }
 
-struct BackupAttentionLink: Identifiable {
+package struct BackupAttentionLink: Identifiable {
     let title: String
-    let id: StorageLink
+    package let id: StorageLink
 
     init(_ title: String, _ id: StorageLink) {
         self.title = title

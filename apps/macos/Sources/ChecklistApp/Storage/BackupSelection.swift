@@ -2,16 +2,16 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct BackupRow: Identifiable, Equatable {
-    let id: String
-    let state: String
-    let keepReasons: [String]
-    let prune: Bool
+package struct BackupRow: Identifiable, Equatable {
+    package let id: String
+    package let state: String
+    package let keepReasons: [String]
+    package let prune: Bool
     let upgradeProtection: WatchValue?
-    let digest: String?
-    let revision: Int64?
+    package let digest: String?
+    package let revision: Int64?
 
-    init?(_ value: WatchValue) {
+    package init?(_ value: WatchValue) {
         guard let id = value["backup_id"].string, !id.isEmpty, let state = value["state"].string,
               let prune = value["prune"].bool else { return nil }
         self.id = id
@@ -23,16 +23,16 @@ struct BackupRow: Identifiable, Equatable {
         revision = value["revision"].integer
     }
 
-    var available: Bool { state == "complete" }
-    var pinned: Bool { keepReasons.contains("owner_pinned") }
+    package var available: Bool { state == "complete" }
+    package var pinned: Bool { keepReasons.contains("owner_pinned") }
     var historicalProtection: Bool { upgradeProtection?.string == "historical" }
 
-    var summary: String {
+    package var summary: String {
         ([state.replacingOccurrences(of: "_", with: " ").capitalized] +
             keepReasons.map { $0.replacingOccurrences(of: "_", with: " ").capitalized }).joined(separator: " · ")
     }
 
-    func pin(set pinned: Bool, retireHistoricalProtection: Bool = false,
+    package func pin(set pinned: Bool, retireHistoricalProtection: Bool = false,
              scope: InstallationScope? = nil, latestVerified: String? = nil) throws -> StorageIntent {
         guard !retireHistoricalProtection || (!pinned && canRetireProtection(latestVerified: latestVerified)) else {
             throw ClientError.stale
@@ -43,11 +43,11 @@ struct BackupRow: Identifiable, Equatable {
         ], check: .init(scope: scope, receipt: retireHistoricalProtection ? .historicalProtectionRetired(id) : nil))
     }
 
-    func canRetireProtection(latestVerified: String?) -> Bool {
+    package func canRetireProtection(latestVerified: String?) -> Bool {
         historicalProtection && id.opaqueID != latestVerified.opaqueID && !keepReasons.contains("latest_verified")
     }
 
-    func eligible(incomplete: Bool, latestVerified: String?) -> Bool {
+    package func eligible(incomplete: Bool, latestVerified: String?) -> Bool {
         guard prune else { return true }
         guard id.opaqueID != latestVerified.opaqueID, keepReasons.isEmpty,
               upgradeProtection == nil || upgradeProtection == .null else { return false }
@@ -58,14 +58,14 @@ struct BackupRow: Identifiable, Equatable {
     }
 }
 
-struct BackupPlan: Equatable {
-    let digest: String
-    let rows: [BackupRow]
-    let eligible: Int64
-    let incomplete: Bool
+package struct BackupPlan: Equatable {
+    package let digest: String
+    package let rows: [BackupRow]
+    package let eligible: Int64
+    package let incomplete: Bool
     let scope: InstallationScope?
 
-    init?(_ data: WatchValue, incomplete: Bool, latestVerified: String?, scope: InstallationScope? = nil) {
+    package init?(_ data: WatchValue, incomplete: Bool, latestVerified: String?, scope: InstallationScope? = nil) {
         guard case .array(let snapshots) = data["snapshots"] else { return nil }
         rows = snapshots.compactMap(BackupRow.init)
         guard let digest = data["preview_sha256"].string, digest.isBackupDigest,
@@ -79,20 +79,20 @@ struct BackupPlan: Equatable {
         self.scope = scope
     }
 
-    func apply() throws -> StorageIntent {
+    package func apply() throws -> StorageIntent {
         guard eligible > 0 else { throw ClientError.stale }
         return try StorageIntent(incomplete ? "backup_incomplete_retire" : "backup_prune",
                                  fields: ["preview_sha256": .string(digest)], check: .init(scope: scope))
     }
 }
 
-struct BackupRestorePreview: Equatable, Identifiable {
-    let backup: String
-    let digest: String
-    let facts: WatchValue
-    var id: [String] { [backup, digest] }
+package struct BackupRestorePreview: Equatable, Identifiable {
+    package let backup: String
+    package let digest: String
+    package let facts: WatchValue
+    package var id: [String] { [backup, digest] }
 
-    init?(_ data: WatchValue, backup: String, digest: String) {
+    package init?(_ data: WatchValue, backup: String, digest: String) {
         guard digest.isBackupDigest, data["backup_id"].string == backup,
               data["manifest_sha256"].string == digest, data["state"].string == "complete",
               data["existing_store_preserved"].bool == true else { return nil }
@@ -101,7 +101,7 @@ struct BackupRestorePreview: Equatable, Identifiable {
         facts = data
     }
 
-    func prepare() throws -> StorageIntent {
+    package func prepare() throws -> StorageIntent {
         try StorageIntent("restore_create", key: backup,
                           fields: ["backup_id": .string(backup), "manifest_sha256": .string(digest)],
                           check: .init(path: ["v1", "backups", backup], field: ["manifest_sha256"], value: .string(digest)))
@@ -109,7 +109,7 @@ struct BackupRestorePreview: Equatable, Identifiable {
 }
 
 extension String {
-    var isBackupDigest: Bool {
+    package var isBackupDigest: Bool {
         utf8.count == 64 && utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 }

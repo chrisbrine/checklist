@@ -1,10 +1,16 @@
 import ChecklistTransport
 import Foundation
 
-struct MissingStorageQuery: Sendable {
-    let project: String
-    let historical: Bool
-    let after: String?
+package struct MissingStorageQuery: Sendable {
+    package let project: String
+    package let historical: Bool
+    package let after: String?
+
+    package init(project: String, historical: Bool, after: String?) {
+        self.project = project
+        self.historical = historical
+        self.after = after
+    }
 
     var fields: [String: String] {
         var fields = ["project_id": project, "include_global": historical ? "true" : "false"]
@@ -12,7 +18,7 @@ struct MissingStorageQuery: Sendable {
         return fields
     }
 
-    func load(using client: StorageClient) async throws -> MissingStoragePage? {
+    package func load(using client: StorageClient) async throws -> MissingStoragePage? {
         let scope = try await client.scope(project: project)
         let data = try await client.optionalRead("storage_missing_list", project: project, fields: fields)
         try await client.verifyScope(scope, project: project)
@@ -20,9 +26,9 @@ struct MissingStorageQuery: Sendable {
     }
 }
 
-struct MissingStoragePage {
-    let rows: [MissingStorageSelection]
-    let next: String?
+package struct MissingStoragePage {
+    package let rows: [MissingStorageSelection]
+    package let next: String?
 
     init(_ data: WatchValue, query: MissingStorageQuery, scope: InstallationScope) throws {
         guard data["project_id"].string.opaqueID == query.project.opaqueID,
@@ -38,13 +44,13 @@ struct MissingStoragePage {
     }
 }
 
-struct MissingStorageSelection: Identifiable {
-    let row: MissingStorageRow
-    let query: MissingStorageQuery
+package struct MissingStorageSelection: Identifiable {
+    package let row: MissingStorageRow
+    package let query: MissingStorageQuery
     let scope: InstallationScope
-    var id: [OpaqueID] { row.id }
+    package var id: [OpaqueID] { row.id }
 
-    func settle() throws -> StorageIntent {
+    package func settle() throws -> StorageIntent {
         let project = query.project
         guard row.historical == query.historical, row.canSettle(project: project),
               let path = row.data["relative_path"].storageID, let revision = row.data["revision"].integer else {
@@ -61,15 +67,15 @@ struct MissingStorageSelection: Identifiable {
     }
 }
 
-struct MissingStorageRow {
-    let data: WatchValue
-    let family: String
-    let record: String
-    let state: String
-    var id: [OpaqueID] {
+package struct MissingStorageRow {
+    package let data: WatchValue
+    package let family: String
+    package let record: String
+    package let state: String
+    package var id: [OpaqueID] {
         [family, record, data["relative_path"].string ?? "", data["authority_record_id"].string ?? ""].map(\.opaqueID)
     }
-    var historical: Bool { family == "historical_backup_catalog" }
+    package var historical: Bool { family == "historical_backup_catalog" }
 
     init?(_ data: WatchValue) {
         guard let family = data["family"].storageID, let record = data["record_id"].storageID,
@@ -84,7 +90,7 @@ struct MissingStorageRow {
         historical ? data["project_id"] == .null : data["project_id"].string.opaqueID == project.opaqueID
     }
 
-    func canSettle(project: String) -> Bool {
+    package func canSettle(project: String) -> Bool {
         guard state == "unsettled", data["relative_path"].storageID != nil,
               data["revision"].integer.map({ $0 > 0 }) == true, belongs(to: project) else { return false }
         return !historical || data["settlement_available"].bool == true

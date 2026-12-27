@@ -1,0 +1,185 @@
+import ChecklistPreferences
+import ChecklistTransport
+import ChecklistWorkspaceAdminHost
+import Foundation
+import XCTest
+@testable import ChecklistTestFixtures
+@testable import ChecklistWorkspaceStorageAdmin
+
+@MainActor
+final class StorageDeskTests: XCTestCase {
+    func testProjectExportSurvivesRefreshAndCancelledDestinationWithoutResending() async throws {
+        let service = StorageService()
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let desk = StoragePrompts().desk(fixture.client, fixed: true)
+            _ = try await desk.read()
+            fixture.device.permit()
+            let ready = try await desk.propose("export_project")
+            XCTAssertTrue(ready.json.contains("save_export"))
+            XCTAssertFalse(ready.json.contains("private"))
+            let refreshed = try await desk.read()
+            XCTAssertTrue(refreshed.json.contains("save_export"))
+            let cancelled = try await desk.propose("save_export")
+            XCTAssertTrue(cancelled.json.contains("cancelled"))
+            XCTAssertTrue(cancelled.json.contains("save_export"))
+            let returned = try await desk.propose("back")
+            XCTAssertFalse(returned.json.contains("save_export"))
+            XCTAssertEqual(service.effects.values.count, 1)
+        }
+    }
+
+    func testInvalidInputStaysEditableAndApprovalRejectsChangedCount() async throws {
+        let service = StorageService()
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let prompts = StoragePrompts(), desk = prompts.desk(fixture.client)
+            _ = try await desk.read()
+            let invalid = try await desk.draft("edit_retention", values: ["keep": "１２３４"])
+            XCTAssertTrue(invalid.json.contains("refused"))
+            let saved = try await desk.draft("edit_retention", values: ["keep": "35"])
+            XCTAssertTrue(saved.json.contains("saved"))
+            desk.end()
+            let restored = try await desk.read()
+            XCTAssertTrue(restored.json.contains("35"))
+            prompts.onConfirm = { _ = service.keep.add(8) }
+            let stale = try await desk.propose("save_retention")
+            XCTAssertTrue(stale.json.contains("stale"))
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
+    func testLostReplyReconcilesAfterRestartNoSecondEffect() async throws {
+        let service = StorageService()
+        service.lost.add(true)
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let prompts = StoragePrompts(), desk = prompts.desk(fixture.client)
+            _ = try await desk.read()
+            _ = try await desk.draft("edit_retention", values: ["keep": "3"])
+            fixture.device.permit()
+            let pending = try await desk.propose("save_retention")
+            XCTAssertTrue(pending.json.contains("check_operation"))
+            _ = try await desk.propose("save_retention")
+            XCTAssertEqual(service.effects.values.count, 1)
+            desk.end()
+            await fixture.client.close()
+            let replacement = try await fixture.reopen()
+            let stream = try await fixture.startStream(replacement)
+            defer { stream.cancel() }
+            let next = prompts.desk(replacement)
+            let page = try await next.read()
+            XCTAssertTrue(page.json.contains("check_operation"))
+            let done = try await next.propose("check_operation")
+            XCTAssertTrue(done.json.contains("recorded"))
+            XCTAssertEqual(service.effects.values.count, 1)
+            let ids = try await replacement.pendingCommandIDs()
+            XCTAssertTrue(ids.isEmpty)
+            await replacement.close()
+        }
+    }
+
+    func testCancelAndRevokedAccessHaveNoAdmission() async throws {
+        let fixture = try OwnerFixture(route: StorageService().route)
+        try await fixture.withSession { _ in
+            let prompts = StoragePrompts(), desk = prompts.desk(fixture.client)
+            prompts.agree = false
+            _ = try await desk.read()
+            let cancelled = try await desk.propose("create_backup")
+            XCTAssertTrue(cancelled.json.contains("cancelled"))
+            prompts.agree = true
+            prompts.onConfirm = { prompts.active = false }
+            do {
+                _ = try await desk.propose("create_backup")
+                XCTFail("Lost access")
+            } catch { XCTAssertFalse(desk.authorized) }
+            prompts.active = true
+            do {
+                _ = try await desk.propose("create_backup")
+                XCTFail("The old offers must be gone")
+            } catch { XCTAssertEqual(error as? ClientError, .stale) }
+            desk.end()
+            desk.end()
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
+    func testPruneUsesPreviewOnlyWithExactDigestAndNativeReview() async throws {
+        let service = StorageService()
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let prompts = StoragePrompts(), desk = prompts.desk(fixture.client)
+            fixture.device.permit(2)
+            _ = try await desk.read()
+            _ = try await desk.propose("apply_prune")
+            XCTAssertTrue(service.effects.values.isEmpty)
+            let plan = try await desk.propose("preview_prune")
+            XCTAssertTrue(plan.json.contains("apply_prune"))
+            _ = try await desk.propose("apply_prune")
+            let post = try XCTUnwrap(fixture.requests("/v1/commands/backup_prune").first)
+            XCTAssertEqual(post.fields["preview_sha256"] as? String, String(repeating: "f", count: 64))
+            XCTAssertEqual(Set(post.fields.keys), ["preview_sha256"])
+            XCTAssertTrue(prompts.prompts.last?.contains(service.backup) == true)
+            _ = try await desk.propose("apply_prune")
+            XCTAssertEqual(service.effects.values.count, 2)
+        }
+    }
+
+    func testRestoreAndManifestChange() async throws {
+        for changed in [true, false] {
+            let service = StorageService()
+            let fixture = try OwnerFixture(route: service.route)
+            try await fixture.withSession { _ in
+                let prompts = StoragePrompts(), desk = prompts.desk(fixture.client)
+                fixture.device.permit(3)
+                _ = try await desk.read()
+                let plan = try await desk.propose("preview_prune")
+                let detail = try await desk.draft("select_backup", values: ["ref": firstRef(plan)])
+                XCTAssertFalse(detail.json.contains("private"))
+                let preview = try await desk.propose("preview_restore")
+                XCTAssertTrue(preview.json.contains("prepare_restore"))
+                prompts.onConfirm = { _ = service.changed.add(changed) }
+                let result = try await desk.propose("prepare_restore")
+                let posts = fixture.requests("/v1/commands/restore_create")
+                if changed {
+                    XCTAssertTrue(result.json.contains("stale"))
+                    XCTAssertTrue(posts.isEmpty)
+                } else {
+                    XCTAssertEqual(posts.first?.fields["manifest_sha256"] as? String, service.digest)
+                    XCTAssertEqual(posts.first?.fields["backup_id"] as? String, service.backup)
+                    XCTAssertTrue(result.json.contains("isolated"))
+                }
+            }
+        }
+    }
+
+    func testProjectRevisionAndMissingSelection() async throws {
+        let service = StorageService()
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let desk = StoragePrompts().desk(fixture.client, fixed: true)
+            let initial = try await desk.read()
+            XCTAssertFalse(initial.json.contains("create_backup"))
+            _ = try await desk.draft("edit_cleanup", values: ["days": "10", "purge": "false", "done": "true"])
+            service.revision.add(5)
+            let refused = try await desk.propose("save_cleanup")
+            XCTAssertTrue(refused.json.contains("stale"))
+            XCTAssertTrue(service.effects.values.isEmpty)
+            _ = try await desk.read()
+            let files = try await desk.propose("check_files")
+            let record = try await desk.draft("select_missing", values: ["ref": firstRef(files)])
+            XCTAssertFalse(record.json.contains("private"))
+            fixture.device.permit()
+            let result = try await desk.propose("record_missing")
+            XCTAssertFalse(result.json.contains("private"))
+            let sent = try XCTUnwrap(fixture.requests("/v1/commands/storage_missing_settle").first)
+            XCTAssertEqual(sent.fields["relative_path"] as? String, "private/never")
+        }
+    }
+
+    private func firstRef(_ page: AdminSnapshot) throws -> String {
+        let payload = try JSONDecoder().decode(WatchValue.self, from: Data(page.json.utf8))
+        let groups = payload["display"]["groups"].array
+        return try XCTUnwrap(groups.flatMap { $0["rows"].array }.first?["ref"].string)
+    }
+}

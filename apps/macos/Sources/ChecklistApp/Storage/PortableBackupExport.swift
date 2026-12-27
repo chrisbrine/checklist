@@ -2,7 +2,7 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct PortableBackupExport: Sendable {
+package struct PortableBackupExport: Sendable {
     let project: String
     let export: String
     let manifest: Part
@@ -45,7 +45,7 @@ struct PortableBackupExport: Sendable {
         }
     }
 
-    init?(_ data: WatchValue, project: String) {
+    package init?(_ data: WatchValue, project: String) {
         guard let export = data["export_id"].string, UUID(uuidString: export) != nil,
               let id = data["manifest_id"].string.flatMap(UUID.init(uuidString:)),
               let digest = data["manifest_sha256"].string, digest.isBackupDigest,
@@ -56,8 +56,10 @@ struct PortableBackupExport: Sendable {
         partCount = count
     }
 
-    func save(using client: StorageClient, to folder: URL) async throws {
+    package func save(using client: StorageClient, to folder: URL,
+                      validate: @Sendable () async throws -> Void = {}) async throws {
         let scope = try await client.client.currentScope()
+        try await validate()
         let staging = folder.appending(path: ".checklist-" + UUID().uuidString, directoryHint: .isDirectory)
         let destination = folder.appending(path: "Checklist-export-" + export, directoryHint: .isDirectory)
         let manager = FileManager.default
@@ -68,11 +70,13 @@ struct PortableBackupExport: Sendable {
             let catalog = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestFile))
             try catalog.verify(self)
             for part in catalog.parts {
+                try await validate()
                 let path = staging.appending(path: part.id.uuidString.lowercased() + ".json")
                 try await download(part, using: client, scope: scope, to: path)
             }
             try Task.checkCancellation()
             guard try await client.client.currentScope() == scope else { throw ClientError.stale }
+            try await validate()
             try manager.moveItem(at: staging, to: destination)
         } catch {
             try manager.removeItem(at: staging)

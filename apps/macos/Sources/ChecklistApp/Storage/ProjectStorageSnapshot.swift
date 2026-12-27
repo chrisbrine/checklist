@@ -1,14 +1,14 @@
 import ChecklistOwner
 import ChecklistTransport
 
-struct ProjectStorageSnapshot: Sendable {
-    let value: WatchValue
+package struct ProjectStorageSnapshot: Sendable {
+    package let value: WatchValue
     let etag: String?
-    let scope: InstallationScope
+    package let scope: InstallationScope
 
     static func path(_ project: String) -> [String] { ["v1", "projects", project, "settings"] }
 
-    var canSaveArchive: Bool { etag != nil && ArchiveStoragePolicy.observed(value["archive_storage"]) != nil }
+    package var canSaveArchive: Bool { etag != nil && ArchiveStoragePolicy.observed(value["archive_storage"]) != nil }
 
     func matches(_ other: Self) -> Bool {
         scope == other.scope && etag == other.etag && value["id"] == other.value["id"] &&
@@ -18,7 +18,7 @@ struct ProjectStorageSnapshot: Sendable {
 }
 
 extension StorageClient {
-    func projectSettings(_ project: String) async throws -> ProjectStorageSnapshot? {
+    package func projectSettings(_ project: String) async throws -> ProjectStorageSnapshot? {
         let scope = try await client.currentProjectScope(project)
         do {
             let response = try await projection(ProjectStorageSnapshot.path(project), project: project, reusable: true)
@@ -33,7 +33,7 @@ extension StorageClient {
     }
 }
 
-func storagePolicyIntent(_ method: String, project: String, field: String,
+package func storagePolicyIntent(_ method: String, project: String, field: String,
                          value: WatchValue, observed: ProjectStorageSnapshot) throws -> StorageIntent {
     let snapshot = observed.value
     guard snapshot["id"].string.opaqueID == project.opaqueID,
