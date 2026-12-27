@@ -12,7 +12,7 @@ extension DisplayedTickets {
     package func keptNote(of place: PageValue, in projects: Set<PageID>) -> String? {
         guard !place.names.isEmpty, place["kind"].text == nil || place["kind"].text == "tickets" else { return nil }
         var body = basePlaceBody(place, projects: projects)
-        body["openTriages"] = validOpenTriages(place["openTriages"].rows, projects: projects)
+        body["openTriages"] = openTriages(place, in: projects).map { ["project": $0.project.rawValue, "id": $0.id.rawValue] }
         body["anchors"] = validAnchors(place["anchors"].rows, projects: projects)
         if let open = validOpenRecord(place["open"], projects: projects) { body["open"] = open }
         guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes]),
@@ -32,11 +32,11 @@ extension DisplayedTickets {
         return body
     }
 
-    private func validOpenTriages(_ rows: [PageValue], projects: Set<PageID>) -> [[String: String]] {
-        rows.prefix(64).compactMap { row in
+    func openTriages(_ place: PageValue, in projects: Set<PageID>) -> [OpenedRecord] {
+        place["openTriages"].rows.prefix(64).compactMap { row in
             guard let proj = row["project"].id, let id = row["id"].id,
                   projects.contains(proj), triages[.init(proj, id)] != nil else { return nil }
-            return ["project": proj.text, "id": id.text]
+            return OpenedRecord(project: TicketID(proj.text), id: TicketID(id.text), kind: .triage)
         }
     }
 

@@ -1,9 +1,11 @@
+import ChecklistEditPanels
 import ChecklistSharedTickets
 import ChecklistSharedWeb
 import ChecklistStyle
 import ChecklistTicketIntents
 import ChecklistTicketPanels
 import ChecklistTransport
+import ChecklistTrustedControls
 import ChecklistWatchCore
 import SwiftUI
 
@@ -37,8 +39,12 @@ package struct SharedTicketsView<Native: View>: View {
     }
 
     private var isShared: Bool {
-        activePreference.shared && events != nil && watcher.status == .current
-            && watcher.client != nil && !projects.isEmpty
+        switch watcher.navigation.current?.destination {
+        case .project, .evidence: return false
+        default:
+            return activePreference.shared && events != nil && watcher.status == .current
+                && watcher.client != nil && !projects.isEmpty
+        }
     }
 
     package var body: some View {
@@ -67,8 +73,9 @@ package struct SharedTicketsView<Native: View>: View {
                 native
             }
         }
-        .onChange(of: isShared, initial: true) { _, shared in
+        .onChange(of: isShared, initial: true) { wasShared, shared in
             watcher.suppressListingReads = shared
+            if wasShared, !shared, watcher.status == .current { watcher.refresh() }
         }
         .onDisappear {
             watcher.suppressListingReads = false
@@ -134,15 +141,36 @@ private struct SharedTicketsMounted: View {
                 noticeBanner(notice)
             }
             pageLayer
+                .dropDestination(for: URL.self) { urls, _ in host.drop(urls) }
+            TicketUndoStripView(store: host.edits.receipts, client: client,
+                                onShowAgain: { _ = host.router.receive($0) },
+                                onRefresh: { host.commands.ask(.refresh) })
             if let stripView = host.router.strip?.stripView {
                 stripView
             }
         }
         .focusedSceneValue(\.sharedPage, host.commands)
-        .task { await host.refreshScope() }
-        .sheet(item: Binding(get: { host.router.activeForm }, set: { if $0 == nil { host.router.dismissForm() } })) { form in
-            form.view
+        .onChange(of: host.windowAdapter.state) { _, _ in
+            host.windowAdapter.follow(host.commands, projects: projects)
         }
+        .onDisappear { host.windowAdapter.cancelRemoval() }
+        .alert("Remove saved view?", isPresented: removingView, presenting: host.windowAdapter.removal) { _ in
+            Button("Cancel", role: .cancel) { host.windowAdapter.cancelRemoval() }
+            Button("Remove", role: .destructive) { host.windowAdapter.answerRemoval(true) }
+        } message: { view in
+            Text("Remove “\(TicketPanelText.plain(view.name))” from this Mac? Your tickets stay the same.")
+        }
+        .sheet(item: Binding(get: { host.router.activeForm }, set: { if $0 == nil { host.router.dismissForm() } })) { form in
+            switch form.intent {
+            case .filesAdd, .fileLookup:
+                GuardedFileForm(content: form.view)
+            default: form.view
+            }
+        }
+    }
+
+    private var removingView: Binding<Bool> {
+        Binding(get: { host.windowAdapter.removal != nil }, set: { _ in })
     }
 
     private var pageLayer: some View {
@@ -183,5 +211,19 @@ private struct SharedTicketsMounted: View {
             )
             .offset(x: point.x, y: point.y)
         }
+    }
+}
+
+/// These native attachment forms normally inherit their trusted controls from the detail pane.
+private struct GuardedFileForm: View {
+    let content: AnyView
+    @State private var gate = StripGuard()
+
+    var body: some View {
+        content
+            .environment(\.commitEntry, .page)
+            .environment(\.commitGuard, gate)
+            .background(StripSurface(gate: gate))
+            .onAppear { gate.current = { true } }
     }
 }

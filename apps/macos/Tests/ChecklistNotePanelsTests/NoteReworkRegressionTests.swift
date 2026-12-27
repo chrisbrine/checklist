@@ -13,6 +13,31 @@ final class NoteReworkRegressionTests: XCTestCase {
     private let project = TicketID("p")
     private let task = TicketID("t1")
 
+    func testProductionStripKeepsItsDraftAcrossLiveChangesAndIsolatesTheNextTicket() async throws {
+        let fixture = try makeTriageRecoveryFixture(committedID: Record<String>())
+        try await fixture.withSession { _ in
+            let provider = NoteFormProvider(client: fixture.client)
+            let selection = TicketSelectionIntent(project: project, target: .triage(TicketID("g1")), revision: TicketID("1"))
+            provider.select(selection)
+            let first = provider.strip
+            await first.restoreAndLoad(subject: .triage(WatchID("p", "g1")))
+            first.updateBody("Unsent note")
+            try await first.persistDraft()
+            for index in 1...100 {
+                provider.select(.init(project: project, target: selection.target, revision: TicketID(String(index))))
+            }
+            XCTAssertTrue(provider.strip === first)
+            XCTAssertEqual(first.draft.body, "Unsent note")
+            provider.select(.init(project: project, target: .ticket(task), revision: TicketID("1")))
+            XCTAssertFalse(provider.strip === first)
+            XCTAssertTrue(provider.strip.draft.body.isEmpty)
+            XCTAssertNil(provider.strip.destination)
+            provider.deselect()
+            XCTAssertNil(provider.stripView)
+            XCTAssertTrue(fixture.requests("/v1/commands/message_send").isEmpty)
+        }
+    }
+
     /// Regression (CL-917 F2): Native `DetailTriageDraft` (`{"body","destination"}`) and Shared `NoteStripDraft`
     /// round-trip cleanly on the shared `detail-triage-note:<digest>` journal for drafts and pending commands.
     func testNativeAndSharedTriageDraftsAndPendingCommandsShareWireSchema() async throws {
@@ -49,6 +74,37 @@ final class NoteReworkRegressionTests: XCTestCase {
             let recovered = try await recoverPendingNote(client: fixture.client, subject: subject, expectedID: pendingID)
             XCTAssertEqual(recovered, pendingID)
             XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, 1)
+        }
+    }
+
+    func testUnreceivedTriageRetryChecksTokenAndReusesOriginalAdmission() async throws {
+        let sends = Record<String>()
+        let tokens = Record<String>()
+        let fixture = try makeTriageRecoveryFixture(committedID: sends, unreceived: tokens)
+        try await fixture.withSession { _ in
+            let subject = NoteSubject.triage(WatchID("p", "g1"))
+            let first = NoteStripController(client: fixture.client)
+            await first.restoreAndLoad(subject: subject)
+            first.updateBody("Keep the original recipients")
+            fixture.device.permit(4)
+            guard case .pending(let id) = await first.send() else { return XCTFail("Expected dropped reply") }
+
+            tokens.add("changed")
+            let restored = NoteStripController(client: fixture.client)
+            await restored.restoreAndLoad(subject: subject)
+            XCTAssertNil(restored.draft.pendingDestination)
+            XCTAssertEqual(restored.destination?.recipients.count, 1)
+            _ = await restored.checkReceipt()
+            XCTAssertEqual(sends.values, [id])
+            XCTAssertEqual(restored.pendingCommandID, id)
+
+            tokens.add("triage-dest-1")
+            guard case .committed(let recovered, _) = await restored.checkReceipt() else {
+                return XCTFail("Expected resend with the original verified destination")
+            }
+            XCTAssertEqual(recovered, id)
+            XCTAssertEqual(sends.values, [id, id])
+            XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 1)
         }
     }
 
@@ -162,21 +218,26 @@ private extension NoteReworkRegressionTests {
         try await hosted.wait("confirm controls") { hosted.shows(confirmLabel) && hosted.shows("Cancel") }
     }
 
-    func makeTriageRecoveryFixture(committedID: Record<String>) throws -> OwnerFixture {
+    func makeTriageRecoveryFixture(committedID: Record<String>, unreceived: Record<String>? = nil) throws -> OwnerFixture {
         try OwnerFixture { request, reply, service in
             switch request.path {
             case "/v1/projects/p/triages":
                 OwnerFixture.respond(reply, data: [
                     "triage": ["id": "g1", "project_id": "p", "key": "CL-T1", "name": "Wave B"],
                     "owner_note_destination": [
-                        "project_id": "p", "triage_id": "g1", "writable": true, "token": "triage-dest-1",
+                        "project_id": "p", "triage_id": "g1", "writable": true, "token": unreceived?.values.last ?? "triage-dest-1",
                         "recipients": [["session_id": "sess-orch", "authorization_generation": "4", "display": "Coord", "role": "triage_orchestrator"]],
                     ],
                 ])
                 return true
             case "/v1/commands/message_send":
-                return Self.recordAndDropSend(request, reply: reply, service: service, committedID: committedID)
+                return Self.recordAndDropSend(request, reply: reply, service: service, committedID: committedID,
+                                              acceptRetry: unreceived != nil)
             default:
+                if unreceived != nil, let id = committedID.values.first, request.path == "/v1/commands/\(id)" {
+                    reply.json(404, ["error": ["code": "NOT_FOUND"]])
+                    return true
+                }
                 return Self.replyRecoveredCommand(request, reply: reply, committedID: committedID, noteID: "msg-triage")
             }
         }
@@ -261,14 +322,19 @@ private extension NoteReworkRegressionTests {
     }
 
     nonisolated static func recordAndDropSend(
-        _ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply, service: ScriptedService, committedID: Record<String>
+        _ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply, service: ScriptedService, committedID: Record<String>,
+        acceptRetry: Bool = false
     ) -> Bool {
         let id = request.headers["checklist-command-id"] ?? ""
         guard service.verifiesCommand(request, projectIDInBody: true) else {
             OwnerFixture.refuseOwnerProof(reply); return true
         }
         committedID.add(id)
-        reply.drop()
+        if acceptRetry && committedID.values.count > 1 {
+            reply.json(OwnerFixture.receipt(id, data: ["id": "msg-triage", "delivery_status": "queued"]))
+        } else {
+            reply.drop()
+        }
         return true
     }
 

@@ -65,16 +65,25 @@ package enum NoteCommandBuilder {
         destination: NoteDestination,
         spec: NoteCommandSpec,
         subjectKey: String,
-        client: ChecklistClient
+        client: ChecklistClient,
+        restoringTriageDraft: Bool = false
     ) throws -> OwnerAction {
         let fields = try buildFields(destination: destination, spec: spec)
         let expectedSubject = destination.subject
         let expectedToken = destination.token.opaqueID
-        let expectedRecipients = destination.recipients
+        // A restored native Triage draft carries only the signed destination token.
+        // An empty list on a fresh send is still an explicit recipient snapshot.
+        let expectedRecipients: [NoteRecipient]?
+        if case .triage = expectedSubject, restoringTriageDraft, destination.recipients.isEmpty {
+            expectedRecipients = nil
+        } else {
+            expectedRecipients = destination.recipients
+        }
         let expectedAttachments = spec.attachments
         return try OwnerAction("message_send", project: expectedSubject.id.project, subject: subjectKey, fields: fields) {
             let current = try await NoteDestination.read(client, subject: expectedSubject)
-            guard current.token.opaqueID == expectedToken, current.recipients == expectedRecipients else {
+            guard current.token.opaqueID == expectedToken,
+                  expectedRecipients == nil || current.recipients == expectedRecipients else {
                 throw WatchIssue.changed
             }
             try await verifyAttachments(expectedAttachments, subject: expectedSubject, using: client)

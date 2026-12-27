@@ -11,8 +11,8 @@ package final class TicketPagePreferences {
     package let epics: PagePreference
 
     package init(window: UUID?, defaults: UserDefaults) {
-        tickets = PagePreference(window: window, defaults: defaults, page: "tickets")
-        epics = PagePreference(window: window, defaults: defaults, page: "epics")
+        tickets = PagePreference(window: window, defaults: defaults, page: "tickets", keepsPlaceOnSwitch: true)
+        epics = PagePreference(window: window, defaults: defaults, page: "epics", keepsPlaceOnSwitch: true)
     }
 
     package var anyShared: Bool { tickets.shared || epics.shared }

@@ -25,7 +25,8 @@ package final class TicketsSurface: PageSurface {
     package let cursorNames = TicketsReads.cursorNames
     package let reader: any PageReader
     private weak var sink: (any TicketIntentSink)?
-    private weak var window: (any TicketWindow)?
+    private let window: any TicketWindow
+    private var pageWindow: (any TicketPageWindow)? { window as? any TicketPageWindow }
     package private(set) var displayed = DisplayedTickets()
     private var selectionTurn = 0
 
@@ -79,11 +80,13 @@ package final class TicketsSurface: PageSurface {
         "open_project": .init(["project_id"]),
         "native_sheet": .init(["project_id", "sheet"]),
         "native_page": .init([], optional: ["project_id", "page"]),
-        "view": .init([], optional: ["project_id", "query", "open"]),
+        "view": .init([], optional: ["project_id", "query", "open"], immediate: true),
         "saved_view": .init(["form"], optional: ["project_id", "id", "name"]),
     ]
 
     private var projectIDs: Set<PageID> { Set(projects.map { PageID($0.id) }) }
+
+    package func prepare() async { await pageWindow?.prepareViews() }
 
     package func accepts(_ address: PageAddress) -> Bool { TicketsReads.accepts(address) }
 
@@ -98,14 +101,38 @@ package final class TicketsSurface: PageSurface {
     }
 
     package func kept(of place: PageValue) -> String? {
-        displayed.keptNote(of: place, in: projectIDs)
+        guard let note = displayed.keptNote(of: place, in: projectIDs) else { return nil }
+        if let pageWindow {
+            guard PageID(place["project"].text ?? "") == PageID(pageWindow.query.project?.rawValue ?? ""),
+                  place["tab"].text == start["tab"] else { return nil }
+            if start["tab"] == "tickets" {
+                pageWindow.rememberExpanded(displayed.openTriages(place, in: projectIDs))
+            }
+        }
+        return note
     }
 
     package func received(_ request: PageRequest) throws -> [String: String]? {
+        if request.kind == "view" { return try view(request) }
         if request.kind == "ticket_selection" || request.kind == "deselect" {
             selectionTurn = request.number
         }
         return nil
+    }
+
+    private func currentView() throws -> [String: String] {
+        return try TicketsViewState(tab: start["tab"] ?? "tickets", window: window).fields(in: projectIDs)
+    }
+
+    private func view(_ request: PageRequest) throws -> [String: String] {
+        if request.fields.isEmpty { return try currentView() }
+        guard !request.text("query").isEmpty, let sink else { throw PageRefusal() }
+        let intent = try TicketsIntentBuilder.build(request, shown: displayed, projects: projectIDs)
+        guard case let .view(query, opened) = intent,
+              pageWindow == nil || query.project == window.query.project,
+              sink.receive(intent) else { throw PageRefusal() }
+        window.remember(query, opened: opened)
+        return [:]
     }
 
     package func perform(_ request: PageRequest) async throws -> [String: String] {
@@ -115,16 +142,27 @@ package final class TicketsSurface: PageSurface {
         }
         guard let sink else { throw PageRefusal() }
         let intent = try TicketsIntentBuilder.build(request, shown: displayed, projects: projectIDs)
+        if case let .savedView(change) = intent { return try await savedView(change, sink: sink) }
         try dispatchIntent(intent, request: request, sink: sink)
+        return [:]
+    }
+
+    private func savedView(_ change: SavedViewIntent, sink: any TicketIntentSink) async throws -> [String: String] {
+        if let pageWindow {
+            guard change.project == pageWindow.query.project, !sink.isPresentingControl else { throw PageRefusal() }
+            if change.action == .remove {
+                try await pageWindow.removeView(change)
+                return [:]
+            }
+        }
+        guard sink.receive(.savedView(change)) else { throw PageRefusal() }
+        if change.action == .apply || change.action == .defaults { return try currentView() }
         return [:]
     }
 
     private func dispatchIntent(_ intent: TicketIntent, request: PageRequest, sink: any TicketIntentSink) throws {
         if isSelectionKind(request.kind), request.number < selectionTurn {
             throw PageRefusal()
-        }
-        if case let .view(query, opened) = intent {
-            window?.remember(query, opened: opened)
         }
         if opensControl(intent), sink.isPresentingControl { throw PageRefusal() }
         guard sink.receive(intent) else { throw PageRefusal() }
@@ -135,13 +173,19 @@ package final class TicketsSurface: PageSurface {
     }
 
     package func scope(to projects: [PageProject]) {
+        let lost = !projectIDs.isSubset(of: Set(projects.map { PageID($0.id) }))
         self.projects = projects
         displayed.keep(projectIDs)
-        _ = sink?.receive(.deselect)
+        if lost { clearSelection() }
     }
 
     package func end() {
         displayed.keep([])
+        clearSelection()
+    }
+
+    private func clearSelection() {
+        pageWindow?.cancelRemoval()
         _ = sink?.receive(.deselect)
     }
 
@@ -164,7 +208,7 @@ package final class TicketsSurface: PageSurface {
     private func listSavedViews(_ request: PageRequest) throws -> [String: String] {
         let rawProject = request.text("project_id")
         if !rawProject.isEmpty, !projectIDs.contains(PageID(rawProject)) { throw PageRefusal() }
-        let views = window?.savedViews(for: rawProject.isEmpty ? nil : TicketID(rawProject)) ?? []
+        let views = window.savedViews(for: rawProject.isEmpty ? nil : TicketID(rawProject))
         let rows: [[String: Any]] = views.map { ["id": $0.id.rawValue, "name": $0.name, "active": $0.isActive] }
         let data = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys, .withoutEscapingSlashes])
         return ["views": String(decoding: data, as: UTF8.self)]

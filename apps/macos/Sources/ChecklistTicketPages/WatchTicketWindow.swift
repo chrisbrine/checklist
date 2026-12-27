@@ -1,40 +1,78 @@
 import ChecklistListOptions
+import ChecklistSharedTickets
+import ChecklistSharedWeb
 import ChecklistTicketIntents
 import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
+import Observation
 
 /// Adapts `WatchModel` and `TicketViewPresets` to `TicketWindow` so filters, opened records,
 /// and saved views remain shared between the Shared and Native pages without duplicating state.
-@MainActor
-package final class WatchTicketWindow: TicketWindow {
+@MainActor @Observable
+package final class WatchTicketWindow: TicketPageWindow {
     private let watcher: WatchModel
     private let defaults: UserDefaults
     private var installationScope: InstallationScope?
+    private(set) var removal: SavedViewSummary?
+    @ObservationIgnored private var confirmation: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var reported: TicketsViewState?
 
     package init(watcher: WatchModel, defaults: UserDefaults = .standard) {
         self.watcher = watcher
         self.defaults = defaults
     }
 
-    package func refreshScope(using client: ChecklistClient) async {
-        installationScope = try? await client.currentScope()
+    package func prepareViews() async {
+        installationScope = try? await watcher.client?.currentScope()
+        reported = state
     }
 
     package var query: TicketQuery {
-        Self.toIntentQuery(watcher.query)
+        if watcher.tab == .epics {
+            return TicketQuery(project: watcher.selectedProject.map { TicketID($0.project) },
+                               search: watcher.epicSearch, surface: watcher.includesArchivedEpics ? .closed : .current)
+        }
+        return Self.toIntentQuery(watcher.query)
     }
 
     package var opened: [OpenedRecord] {
         watcher.navigation.entries.compactMap(Self.toOpenedRecord)
     }
 
+    var state: TicketsViewState { TicketsViewState(tab: watcher.tab == .epics ? "epics" : "tickets", window: self) }
+
+    func follow(_ commands: PageCommands, projects: [PageProject]) {
+        let current = state
+        guard current != reported,
+              let fields = try? current.fields(in: Set(projects.map { PageID($0.id) })),
+              let data = try? JSONEncoder().encode(fields) else { return }
+        reported = current
+        commands.ask(.select, String(decoding: data, as: UTF8.self))
+    }
+
+    package var expanded: [OpenedRecord] {
+        guard watcher.tab == .tickets else { return [] }
+        return watcher.expandedTriages.sorted { ($0.project, $0.id) < ($1.project, $1.id) }.map {
+            OpenedRecord(project: TicketID($0.project), id: TicketID($0.id), kind: .triage)
+        }
+    }
+
+    package func rememberExpanded(_ records: [OpenedRecord]) {
+        let next = Set(records.map { WatchID($0.project.rawValue, $0.id.rawValue) })
+        for id in watcher.expandedTriages.symmetricDifference(next) { watcher.toggle(id) }
+        reported = state
+    }
+
     package func remember(_ query: TicketQuery, opened: [OpenedRecord]) {
-        let nextQuery = Self.toWatchQuery(query, preserving: watcher.query)
-        if watcher.query != nextQuery {
-            watcher.setQuery(nextQuery)
+        if watcher.tab == .epics {
+            watcher.setEpicSearch(query.search)
+            watcher.setIncludesArchivedEpics(query.surface == .closed || query.surface == .archived)
+        } else {
+            watcher.setQuery(Self.toWatchQuery(query, preserving: watcher.query))
         }
         syncOpened(opened)
+        reported = state
     }
 
     package func savedViews(for project: TicketID?) -> [SavedViewSummary] {
@@ -49,7 +87,7 @@ package final class WatchTicketWindow: TicketWindow {
     }
 
     package func applySavedView(_ intent: SavedViewIntent) {
-        guard let scope = installationScope,
+        guard intent.project == query.project, let scope = installationScope,
               let key = try? TicketViewPresets.preferenceKey(scope: scope, project: intent.project?.rawValue) else {
             return
         }
@@ -58,19 +96,45 @@ package final class WatchTicketWindow: TicketWindow {
         case .apply: applyPreset(id: intent.id, presets: &presets, key: key)
         case .save: savePreset(name: intent.name, presets: &presets, key: key)
         case .update: updatePreset(id: intent.id, presets: &presets, key: key)
-        case .defaults: applyProjectDefaults()
+        case .defaults:
+            presets.active = nil
+            presets.save(key, defaults: defaults)
+            applyProjectDefaults()
         case .remove, .list: break
+        }
+        reported = state
+    }
+
+    package func removeView(_ intent: SavedViewIntent) async throws {
+        guard confirmation == nil, let scope = installationScope, let id = intent.id,
+              let uuid = UUID(uuidString: id.rawValue), intent.project == query.project,
+              let view = savedViews(for: intent.project).first(where: { $0.id == id }) else { throw PageRefusal() }
+        guard await confirmRemoval(view), try await watcher.client?.currentScope() == scope,
+              !Task.isCancelled, intent.project == query.project else { throw PageRefusal() }
+        try removePreset(uuid, view: view, scope: scope)
+    }
+
+    private func confirmRemoval(_ view: SavedViewSummary) async -> Bool {
+        await withCheckedContinuation { reply in
+            confirmation = reply
+            removal = view
         }
     }
 
-    /// Removes a saved view only after explicit native confirmation (never directly on a page request).
-    package func confirmRemoveSavedView(id: TicketID, project: TicketID?) {
-        guard let scope = installationScope,
-              let key = try? TicketViewPresets.preferenceKey(scope: scope, project: project?.rawValue),
-              let uuid = UUID(uuidString: id.rawValue) else { return }
+    private func removePreset(_ uuid: UUID, view: SavedViewSummary, scope: InstallationScope) throws {
+        let key = try TicketViewPresets.preferenceKey(scope: scope, project: query.project?.rawValue)
         var presets = TicketViewPresets.load(key, defaults: defaults)
+        guard presets.views.contains(where: { $0.id == uuid && $0.name == view.name }) else { throw PageRefusal() }
         presets.remove(uuid)
         presets.save(key, defaults: defaults)
+    }
+
+    package func cancelRemoval() { answerRemoval(false) }
+
+    func answerRemoval(_ accepted: Bool) {
+        removal = nil
+        confirmation?.resume(returning: accepted)
+        confirmation = nil
     }
 
     private func applyPreset(id: TicketID?, presets: inout TicketViewPresets, key: String) {
@@ -101,14 +165,12 @@ package final class WatchTicketWindow: TicketWindow {
     }
 
     private func syncOpened(_ opened: [OpenedRecord]) {
-        guard let latest = opened.last else {
-            if watcher.navigation.current != nil { watcher.close() }
-            return
-        }
-        let target = Self.toDestination(latest)
-        if watcher.navigation.current?.destination != target {
-            watcher.open(target)
-        }
+        let targets = opened.map(Self.toDestination)
+        let current = watcher.navigation.entries.map(\.destination)
+        let shared = zip(current, targets).prefix { $0 == $1 }.count
+        if shared == 0, !current.isEmpty { watcher.close() }
+        else { for _ in current.dropFirst(shared) { watcher.back() } }
+        for target in targets.dropFirst(shared) { watcher.open(target) }
     }
 
     static func toIntentQuery(_ source: WatchQuery) -> TicketQuery {

@@ -6,26 +6,40 @@ import WebKit
 package final class PagePreference {
     private let defaults: UserDefaults
     private let key: String
+    private let keepsPlaceOnSwitch: Bool
+    @ObservationIgnored private var priorProjects = Set<PageID>()
     let place = KeptPlace()
     package var shared: Bool {
         didSet {
             reason = nil
-            place.forget()
+            if !keepsPlaceOnSwitch { place.forget() }
             defaults.set(shared, forKey: key)
         }
     }
     package private(set) var reason: String?
 
-    package init(window: UUID?, defaults: UserDefaults, page: String = "media") {
+    package init(window: UUID?, defaults: UserDefaults, page: String = "media", keepsPlaceOnSwitch: Bool = false) {
         self.defaults = defaults
+        self.keepsPlaceOnSwitch = keepsPlaceOnSwitch
         key = "workspace.page.\(page).\(window?.uuidString ?? "primary").shared"
         shared = defaults.bool(forKey: key)
     }
 
-    /// The owner leaves Media review or asks for one take. The next visit then opens the first round that waits.
-    package func leave() { place.forget() }
+    /// A grant can end while the native page is shown, with no active host to clear its note.
+    func checkPlaceScope(_ projects: [PageProject]) {
+        guard keepsPlaceOnSwitch else { return }
+        let current = Set(projects.map { PageID($0.id) })
+        if !priorProjects.isSubset(of: current) { place.forget() }
+        priorProjects = current
+    }
+
+    package func leave() {
+        place.forget()
+        priorProjects = []
+    }
 
     func fallback(_ failure: DesktopFailure) {
+        leave()
         shared = false
         reason = failure.rawValue + " You’re back on the native page."
     }
@@ -144,6 +158,7 @@ package struct SharedPage: NSViewRepresentable {
         context.coordinator.host = host
         // Media review keeps its place for one project. A page of several has one place for the window.
         let owner = projects.count == 1 ? projects[0].id : ""
+        preference.checkPlaceScope(projects)
         host.onFailure = { [preference] reason in Task { @MainActor in preference.fallback(reason) } }
         host.place = preference.place.note(project: owner, client: client)
         host.keep = { [client, preference] in preference.place.keep($0, project: owner, client: client) }
@@ -166,6 +181,7 @@ package struct SharedPage: NSViewRepresentable {
     }
 
     package func updateNSView(_ view: NSView, context: Context) {
+        preference.checkPlaceScope(projects)
         context.coordinator.host?.follow(projects)
         guard let page = view as? WKWebView else { return }
         page.pageZoom = scale

@@ -45,8 +45,8 @@ struct ProjectWorkspace: View {
         ProjectWorkspaceTabs(selected: watcher.tab, mediaSelected: reviewingMedia && configuration != nil,
                              allowsMedia: configuration != nil, waiting: configuration?.waiting, chooseTab: chooseTab,
                              chooseMedia: { mediaProject = watcher.selectedProject?.project.opaqueID },
-                             preference: routes.state?.sharedMedia, ticketPages: routes.state?.ticketPages)
-            .disabled(watcher.navigation.current != nil)
+                             preference: routes.state?.sharedMedia, ticketPages: routes.state?.ticketPages,
+                             detailOpen: watcher.navigation.current != nil)
     }
 
     private var ticketCallbacks: TicketPageCallbacks {
@@ -126,6 +126,7 @@ struct ProjectWorkspaceTabs: View {
 
     var preference: PagePreference?
     var ticketPages: TicketPagePreferences?
+    var detailOpen = false
 
     var body: some View {
         VStack(spacing: Spacing.none) {
@@ -138,13 +139,16 @@ struct ProjectWorkspaceTabs: View {
         HStack(spacing: Spacing.tight) {
             ForEach(WatchTab.allCases, id: \.self) { tab in
                 WorkspaceTabButton(tab.rawValue, selected: !mediaSelected && tab == selected) { chooseTab(tab) }
+                    .disabled(detailOpen)
             }
             if allowsMedia {
                 WorkspaceTabButton("Media review", selected: mediaSelected, waiting: waiting?.tab, action: chooseMedia)
+                    .disabled(detailOpen)
             }
             Spacer(minLength: 0)
             if mediaSelected, let preference {
                 PageSwitch(preference: preference)
+                    .disabled(detailOpen)
             } else if !mediaSelected, let ticketPages {
                 PageSwitch(preference: ticketPages.preference(for: selected), page: ticketPages.pageTitle(for: selected))
             }

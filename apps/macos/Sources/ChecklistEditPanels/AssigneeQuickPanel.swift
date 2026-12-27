@@ -91,6 +91,13 @@ package final class AssigneeQuickPanelModel {
     package func selectOwner() { selectedChoice = .owner; reason = "" }
     package func selectUnassigned() { selectedChoice = .unassigned; reason = "" }
 
+    func finishKeptDraft(notice: String?) {
+        // Assignment has no Undo. Closing the sheet can preempt SwiftUI's change callback.
+        session.receipts.mirrorSheetNotice(notice, target: session.watchID, undo: nil)
+        session.onRefresh()
+        session.close()
+    }
+
     package func selectWorker(id: String) -> Bool {
         guard let loaded = policyWorkers,
               let worker = loaded.rows.first(where: { $0.selector.opaqueID == id.opaqueID }) else { return false }
@@ -135,22 +142,14 @@ package struct AssigneeQuickPanelView: View {
 
     private func keptDraftSheet(_ target: TicketActionTarget) -> some View {
         let context = TicketFormContext(client: model.session.client, target: target, connected: true,
-                                        session: actionSession, refresh: handleKeptDraftRefresh)
+                                        session: actionSession, refresh: { model.finishKeptDraft(notice: actionSession.notice) })
         return TicketAssignmentSheet(context: context, entry: entry)
             .pageStripGuard(entry: entry, scrolls: true)
             .task { await actionSession.observe(target.id, client: model.session.client, connected: true) }
             .onDisappear { actionSession.close() }
-            .onChange(of: actionSession.notice) { _, latest in
-                model.session.receipts.mirrorSheetNotice(latest, target: target.id, undo: actionSession.undo)
-            }
             .onChange(of: actionSession.pending?.id) { _, pendingID in
                 model.session.receipts.mirrorSheetPending(pendingID, target: target.id)
             }
-    }
-
-    private func handleKeptDraftRefresh() {
-        model.session.onRefresh()
-        model.session.close()
     }
 
     private var quickPanel: some View {

@@ -1,4 +1,4 @@
-import ChecklistEditPanels
+@testable import ChecklistEditPanels
 import ChecklistTicketIntents
 import ChecklistTransport
 import Foundation
@@ -12,6 +12,23 @@ import XCTest
 @MainActor
 final class EditPanelsMutationSafetyTests: XCTestCase {
     private let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("5"))
+
+    func testKeptAssignmentReplacesUncertaintyBeforeSheetCloses() async throws {
+        try await EditTestServer().withPermittedSession { fixture, receipts in
+            let id = WatchID("p", "t1")
+            receipts.recordUncertain(target: id, commandID: "pending")
+            var atClose: TicketEditReceipt?
+            let session = EditPanelSession(client: fixture.client, displayed: displayed, receipts: receipts,
+                                           callbacks: ({}, { atClose = receipts.current }))
+            AssigneeQuickPanelModel(session: session).finishKeptDraft(notice: "Ticket updated.")
+            guard case .committed(let target, let message, let undo, _) = atClose else {
+                return XCTFail("The sheet closed before updating the receipt")
+            }
+            XCTAssertEqual(target, id)
+            XCTAssertEqual(message, "Ticket updated.")
+            XCTAssertNil(undo)
+        }
+    }
 
     func testStaleTicketRevisionRefusedOnOpenAndBehindOpenPanelWithZeroAdmissions() async throws {
         let server = EditTestServer()

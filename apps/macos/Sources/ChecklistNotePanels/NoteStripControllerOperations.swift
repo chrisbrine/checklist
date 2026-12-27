@@ -110,7 +110,8 @@ extension NoteStripController {
             if retryID == nil { try await draft.save(client, subject: subject) }
             let scope = try await client.currentScope()
             let action = try NoteCommandBuilder.buildAction(
-                destination: destination, spec: draft.commandSpec(), subjectKey: journal.form, client: client
+                destination: destination, spec: draft.commandSpec(), subjectKey: journal.form, client: client,
+                restoringTriageDraft: retryID != nil && draft.pendingDestination == nil
             )
             let result: OwnerResult = if let retryID {
                 try await action.retry(retryID, using: client, scope: scope, feature: journal)

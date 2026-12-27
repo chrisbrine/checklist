@@ -29,7 +29,8 @@ package final class TicketPageHost {
     package let commands = PageCommands(hasSearch: true)
     package let windowAdapter: WatchTicketWindow
     package let router: TicketIntentRouter
-    private let client: ChecklistClient
+    let notes: NoteFormProvider
+    let edits: EditFormProvider
 
     package init(
         client: ChecklistClient,
@@ -38,14 +39,15 @@ package final class TicketPageHost {
         callbacks: TicketPageCallbacks = .init(),
         defaults: UserDefaults = .standard
     ) {
-        self.client = client
         let adapter = WatchTicketWindow(watcher: watcher, defaults: defaults)
         self.windowAdapter = adapter
+        let refresh: @MainActor () -> Void = { [commands] in commands.ask(.refresh) }
+        notes = NoteFormProvider(client: client, onDidChange: refresh)
+        edits = EditFormProvider(client: client, onRefresh: refresh, onOpenTicket: callbacks.openTicket)
         let providers: [any TicketFormProvider] = [
-            NoteFormProvider(client: client),
-            EditFormProvider(client: client),
-            GroupFormProvider(client: client),
-            WorkFormProvider(client: client),
+            notes, edits,
+            GroupFormProvider(client: client, onCompleted: refresh),
+            WorkFormProvider(client: client, onChanged: refresh, onOpenRequirements: { callbacks.openProjectSettings($0, true) }),
         ]
         var actions = TicketRouterActions()
         actions.openRequest = { project, request in callbacks.openRequest(project.rawValue, request.rawValue) }
@@ -56,11 +58,23 @@ package final class TicketPageHost {
         actions.showNative = { preference.shared = false }
         actions.openTicketFromMenu = { project, task in callbacks.openTicket(WatchID(project.rawValue, task.rawValue)) }
         actions.savedView = { [weak adapter] intent in adapter?.applySavedView(intent) }
-        self.router = TicketIntentRouter(providers: providers, actions: actions)
+        self.router = TicketIntentRouter(providers: providers, strip: notes, actions: actions)
     }
 
-    package func refreshScope() async {
-        await windowAdapter.refreshScope(using: client)
+    func drop(_ urls: [URL]) -> Bool {
+        guard !router.isPresentingControl else { return false }
+        let drops = notes.dropCoordinator
+        defer { drops.clearPendingTicketDrop() }
+        switch drops.handleDrop(urls, selection: notes.strip.selection) {
+        case let .attachToTicket(project, task, _):
+            guard windowAdapter.opened.last == OpenedRecord(project: project, id: task, kind: .ticket) else { return false }
+            return router.receive(.filesAdd(project: project, task: task))
+        case let .newTicket(files):
+            // Capture starts with the project picker unselected in All Tickets.
+            let project = windowAdapter.query.project ?? TicketID("")
+            return edits.withDroppedFiles(files) { router.receive(.newTicket(project: project, epic: nil)) }
+        case .ignored: return false
+        }
     }
 
     /// Registers `TicketsSurface` with ONLY `reader`, values, `router`, and `windowAdapter` — never `client`.

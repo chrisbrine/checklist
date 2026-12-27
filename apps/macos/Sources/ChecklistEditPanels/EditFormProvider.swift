@@ -14,6 +14,7 @@ package final class EditFormProvider: TicketFormProvider {
     package let receipts: TicketEditReceiptStore
     private let onRefresh: () -> Void
     private let onOpenTicket: (WatchID) -> Void
+    private var droppedFiles: [URL] = []
 
     package init(
         client: ChecklistClient,
@@ -29,6 +30,13 @@ package final class EditFormProvider: TicketFormProvider {
 
     package var forms: Set<TicketFormKind> { [.ticketChange, .ticketForm, .newTicket] }
 
+    /// Only the synchronous native drop event can supply files to the form being built.
+    package func withDroppedFiles(_ files: [URL], present: () -> Bool) -> Bool {
+        droppedFiles = files
+        defer { droppedFiles = [] }
+        return present()
+    }
+
     package func form(for intent: TicketIntent, entry: FormEntry, close: @escaping () -> Void) -> AnyView? {
         let commitEntry: CommitEntry = entry == .page ? .page : .native
         switch intent {
@@ -40,7 +48,7 @@ package final class EditFormProvider: TicketFormProvider {
                 receipts: receipts, onRefresh: onRefresh, onOpenTicket: onOpenTicket, close: close
             ))
         case let .newTicket(project, epic):
-            return openNewTicket(project: project, epic: epic, droppedFiles: [], entry: entry, close: close)
+            return openNewTicket(project: project, epic: epic, droppedFiles: droppedFiles, entry: entry, close: close)
         default:
             return nil
         }
