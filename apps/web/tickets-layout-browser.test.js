@@ -96,7 +96,11 @@ function measurePage(minHitPx) {
     const row = cell.querySelector(".row.ticket")?.getBoundingClientRect(), more = cell.querySelector(".row-more")?.getBoundingClientRect();
     return row && more && row.right > more.left + 0.5 ? [`overlap:${Math.round(row.right - more.left)}`] : [];
   });
-  const hitSel = "#main .ticket-toolbar button, #main .ticket-toolbar input, #main .ticket-toolbar .pill, #main .ticket-toolbar .segments button, #main .row.ticket, #main .row-more";
+  const hitSel = [
+    "#main .ticket-toolbar button", "#main .ticket-toolbar input", "#main .ticket-toolbar .pill", "#main .ticket-toolbar .segments button",
+    "#main .row.ticket", "#main .row-more", "#main .triage .link", "#main .triage .disclosure",
+    ".pop:popover-open button", '.pop:popover-open input:not([type="checkbox"])', ".pop:popover-open select", ".pop:popover-open .column",
+  ].join(", ");
   const small = [...document.querySelectorAll(hitSel)].filter(isShown)
     .map(b => [b.dataset?.key || b.className, b.getBoundingClientRect()])
     .filter(([, r]) => r.height < minHitPx - 0.5 || r.width < minHitPx - 0.5)
@@ -125,24 +129,31 @@ test("responsive layouts (320px, 375px, 700px, 1100px, 200% zoom, 180% text) pas
   const rooms = [
     {width: 1440, height: 900, scale: 1, minHit: 24, mobile: false},
     {width: 1100, height: 740, scale: 1, minHit: 24, mobile: false},
-    {width: 700, height: 800, scale: 1, minHit: 24, mobile: false},
+    {width: 700, height: 800, scale: 1, minHit: 44, mobile: true},
     {width: 375, height: 812, scale: 1, minHit: 44, mobile: true},
-    {width: 320, height: 640, scale: 1, minHit: 44, mobile: true},
+    {width: 320, height: 640, scale: 1, minHit: 44, mobile: true, checkPop: true},
     {width: 640, height: 400, scale: 1, minHit: 24, mobile: false},
     {width: 1440, height: 900, scale: 1.8, minHit: 44, mobile: false},
   ];
   for (const scheme of ["light", "dark"]) {
     await tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: scheme}]});
     for (const room of rooms) {
+      await tab.send("Emulation.setTouchEmulationEnabled", {enabled: room.mobile});
       await tab.send("Emulation.setDeviceMetricsOverride", {width: room.width, height: room.height, deviceScaleFactor: room.mobile ? 2 : 1, mobile: room.mobile});
       await tab.run(s => { document.documentElement.style.setProperty("--text-scale", String(s)); void document.body.offsetHeight; }, room.scale);
+      if (room.checkPop) {
+        await tab.run(() => { document.querySelector('[data-key="toolbar:filter"]').click(); });
+        await tab.until("open filter pop", () => document.querySelector(".pop.ticket-filter-pop:popover-open"));
+      }
       const res = await tab.run(measurePage, room.minHit);
+      if (room.checkPop) await tab.run(() => { document.querySelector(".pop.ticket-filter-pop")?.hidePopover?.(); });
       assert.equal(res.overflow, 0, `${scheme} ${room.width}x${room.height} scale=${room.scale} overflow=${res.overflow}`);
       assert.deepEqual(res.weak, [], `${scheme} ${room.width}x${room.height} contrast < 4.5`);
       assert.deepEqual(res.overlaps, [], `${scheme} ${room.width}x${room.height} overlapping targets`);
       assert.deepEqual(res.small, [], `${scheme} ${room.width}x${room.height} target < ${room.minHit}px`);
     }
   }
+  await tab.send("Emulation.setTouchEmulationEnabled", {enabled: false});
   await tab.run(() => { document.documentElement.style.setProperty("--text-scale", "1"); });
   assert.deepEqual(tab.problems, []);
 });
@@ -184,14 +195,28 @@ test("row menu, Filter/View popovers, Trash scope and 1,500 tickets + 30 open Tr
   await wait(120);
   const mounted = await tab.run(() => document.querySelectorAll(".ticket-item:not(.ticket-row-sample)").length);
   assert.ok(mounted > 0 && mounted < 140, `expected virtualized DOM rows for 1500 tickets + 30 open Triages, got ${mounted}`);
-  // Scroll mid-board and to bottom: assert settled scrollTop and visible aria-rowindex stay positioned (never reset to 0).
+  // Scroll mid-board: assert settled scrollTop, 1 reachable tab stop, exact pinned focused button identity, and 400% zoom / 180% text anchor preservation.
   await tab.run(() => { document.getElementById("main").scrollTop = 51070; });
   await wait(250);
   const mid = await tab.run(() => {
-    const rows = [...document.querySelectorAll(".ticket-item:not(.pinned-offscreen)")].map(n => Number(n.getAttribute("aria-rowindex")));
-    return {top: Math.round(document.getElementById("main").scrollTop), first: rows[0], last: rows.at(-1)};
+    const m = document.getElementById("main"), mTop = m.getBoundingClientRect().top;
+    const vis = [...document.querySelectorAll(".ticket-item:not(.pinned-offscreen)")].find(n => n.getBoundingClientRect().top >= mTop);
+    const stops = document.querySelectorAll('.ticket-list-root [tabindex="0"]').length;
+    return {top: Math.round(m.scrollTop), first: Number(vis?.getAttribute("aria-rowindex") ?? 0), stops};
   });
-  assert.ok(mid.top > 40000 && mid.first > 500, `expected settled mid scroll, got ${JSON.stringify(mid)}`);
+  assert.ok(mid.top > 40000 && mid.first > 500 && mid.stops === 1, `expected settled mid scroll & 1 tab stop, got ${JSON.stringify(mid)}`);
+  await tab.send("Emulation.setDeviceMetricsOverride", {width: 360, height: 225, deviceScaleFactor: 4, mobile: false});
+  await wait(200);
+  const z400 = await tab.run(() => Number([...document.querySelectorAll(".ticket-item:not(.pinned-offscreen)")].find(n => n.getBoundingClientRect().top >= 0)?.getAttribute("aria-rowindex") ?? 0));
+  assert.ok(Math.abs(z400 - mid.first) <= 10, `expected 400% zoom anchor near ${mid.first}, got ${z400}`);
+  await tab.send("Emulation.setDeviceMetricsOverride", {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
+  await wait(200);
+  await tab.run(() => { document.getElementById("main").scrollTop = 0; });
+  await wait(150);
+  await tab.run(() => { const b = document.querySelectorAll(".row.ticket")[1]; window.__pinBtn = b; b.focus(); document.getElementById("main").scrollTop = 51070; });
+  await wait(200);
+  const pin = await tab.run(() => ({conn: Boolean(window.__pinBtn?.isConnected), active: document.activeElement === window.__pinBtn}));
+  assert.deepEqual(pin, {conn: true, active: true});
   await tab.run(() => { const m = document.getElementById("main"); m.scrollTop = m.scrollHeight - m.clientHeight; });
   await wait(250);
   const bot = await tab.run(() => {

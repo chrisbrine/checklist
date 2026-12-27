@@ -81,6 +81,22 @@ test("virtualRange and ticketSections bound DOM row count to viewport on 1,000-t
   assert.equal(r.bottomPx, (1000 - r.end) * 46);
 });
 
+test("a continuation preserves first ticket order, latest Triage and facets across all loaded pages", async () => {
+  const tri = name => ({kind: "triage", triage: {id: "tri-1", project_id: project, name}});
+  const row = id => ({kind: "ticket", ticket: makeTicket(id)});
+  const p1 = makePage([tri("old"), row(1)], {hasMore: true, cursor: "p2"});
+  const p2 = makePage([row(2), row(1)], {hasMore: true, cursor: "p3", facets: emptyFacets});
+  const p3 = makePage([tri("new"), row(3)], {facets: emptyFacets});
+  const current = {kind: "tickets", build: c => c ?? "/list"};
+  const page = appendPageBucket(makeLoaderPage("tickets", p1, 1, ["/list"]), "tickets", "p2", "p2", p2);
+  const reader = {async page(_build, cursor) { assert.equal(cursor, "p3"); return {data: p3}; }};
+  const loaded = await fetchLoadedPages(reader, current, page, new AbortController().signal, true);
+  assert.deepEqual(loaded.data.tickets_page.units, [tri("new"), row(1), row(2), row(3)]);
+  assert.deepEqual(loaded.data.tickets_page.facets, fullFacets);
+  assert.deepEqual(loaded.pageBuckets, [p1, p2, p3]);
+  assert.equal(loaded.next, null);
+});
+
 test("delta routes are non-cacheable", () => {
   const deltaPath = paths.ticketDelta(project, ["t-1", "t-2"], {group: "status", order: "manual"});
   assert.match(deltaPath, /ids=t-1%2Ct-2/);
@@ -92,8 +108,7 @@ function makeApp(extraFilters = null) {
   const app = new App(core, () => {});
   app.loadIcon = async () => {};
   app.adopt(projects, false);
-  app.state.surface = "project";
-  app.state.project = project;
+  Object.assign(app.state, {surface: "project", project});
   if (extraFilters) app.state.filters = {...app.state.filters, ...extraFilters};
   return app;
 }
@@ -223,9 +238,10 @@ test("narrow viewport uses window scroll instead of pinned #main scrollTop=0 and
     // Scroll far away so t-2/t-3 leave the virtual window: t-3 unmounts while focused t-2 stays pinned offscreen.
     mainEl.scrollTop = 6000;
     app.main.render("scroll");
+    const pinnedRow2 = ui.list.querySelector(`[data-key="ticket:${scopedKey(project, "t-2")}"]`);
     assert.equal(ui.announcer.textContent, "");
     assert.equal(ui.list.querySelector(`[data-key="ticket:${scopedKey(project, "t-3")}"]`), null);
-    assert.equal(document.activeElement?.dataset?.key, `ticket:${scopedKey(project, "t-2")}`, "focus stays on pinned row");
+    assert.ok(pinnedRow2 === row2 && pinnedRow2.isConnected && document.activeElement === row2, "same connected button stays focused");
 
     // Verify genuine passive removal still announces (proves fake-dom [data-key] focus tracking is live).
     const visibleBtn = ui.list.querySelectorAll("[data-key]").find(node => node.dataset.key.startsWith("ticket:"));

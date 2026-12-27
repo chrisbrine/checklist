@@ -7,6 +7,9 @@ installDom();
 const {renderSearchBox, renderStatePills, renderSurfaceSegments, ticketMatchesFilters, ticketToolbar} = await import("./filters-view.js");
 const {WorkerCatalog, activeFilterCount, buildFilterPopover, checkFilterBudget, renderActiveChips} = await import("./ticket-filter.js");
 const {SavedViewsStore, ViewPopoverController, buildViewPopoverArgs, defaultRowFields, loadProjectDefaultView, maxSavedViews, reportDesktopView, sanitizeSavedFilters} = await import("./ticket-views.js");
+const {paneApplyFilter} = await import("./ticket-select.js");
+const {resolveDeltaUpdates} = await import("./cache.js");
+const {applyTicketDeltas} = await import("./loader.js");
 const {TicketHost} = await import("./ticket-intents.js");
 
 const project = "proj-demo";
@@ -250,4 +253,32 @@ test("rework regressions: No Epic/No Triage sentinels, Any worker, search+Trash 
   assert.equal(lastOpts?.keepActiveView, true);
   assert.equal(viewPop.activeViewId, res.view.id);
   assert.ok(storage.size >= 1);
+});
+
+test("rework #2 regressions: saved-view edits preserve activeViewId and assignee filters bypass delta patch like Swift", async () => {
+  installLocalStorage();
+  const store = new SavedViewsStore(null), viewPop = new ViewPopoverController();
+  let filteredTo = null;
+  const editPane = {
+    app: {state: {surface: "project", project, filters: {...defaultFilters(), order: "manual"}}, detail: {}, filter: f => { filteredTo = f; }},
+    filterPop: {debounce: {timer: null}}, viewPop, viewsStore: store, host: new TicketHost({}),
+    singleKeyShortcuts: true, rowFieldsOverride: null, budgetError: null,
+    currentRowFields: () => defaultRowFields(false), applyTicketFilter() {}, render() {},
+  };
+  const args = buildViewPopoverArgs(editPane, project, () => {});
+  const res = await args.onSave("Edited view");
+  paneApplyFilter(editPane, {...defaultFilters(), order: "priority"});
+  assert.equal(viewPop.activeViewId, res.view.id, "editing sort keeps active saved-view identity");
+  assert.equal(filteredTo.order, "priority");
+  await store.update(project, res.view.id, filteredTo, defaultRowFields(false));
+  assert.equal(store.list(project).find(v => v.id === res.view.id).filters.order, "priority");
+  await args.onUseDefaults();
+  assert.equal(viewPop.activeViewId, null, "Use project defaults clears active saved view");
+
+  const pageObj = {kind: "tickets", data: {tickets_page: {project_id: project, units: [{kind: "ticket", ticket: makeTicket()}], counts: {scoped: "1", matched: "1", categories: []}, facets, has_more: false, next_cursor: null}}};
+  const deltas = new Map([[project, new Map([["t1", "2"]])]]);
+  for (const f of [{planned_assignee: "unassigned"}, {actual_assignee: "human"}, {actual_assignee: "agent"}]) {
+    assert.equal(resolveDeltaUpdates(deltas, pageObj, {projects: [{id: project}], surface: "project", project, expanded: new Set(), filters: f}), null);
+    assert.equal(applyTicketDeltas(pageObj.data, pageObj.data, [scopedKey(project, "t1")], f).reason, "unsupported_filter");
+  }
 });

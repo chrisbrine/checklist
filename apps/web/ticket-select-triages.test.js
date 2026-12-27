@@ -5,12 +5,13 @@ import {ReadRefused} from "./read.js";
 import {scopedKey} from "./routes.js";
 
 installDom();
-const {arrange, triageMatchSummary, triageStateCounts, visibleOrder} = await import("./ticket-groups.js");
+const {arrange, arrangePage, ticketKey, triageMatchSummary, triageStateCounts, visibleOrder} = await import("./ticket-groups.js");
 const {TicketHost} = await import("./ticket-intents.js");
 const {TicketSelection, adjacentTicket, handleTicketKeydown, maxBulkSelection, offerHostCommands, paneCloseDetail, paneOpenNewTicket, panePreviewTicket, paneStepTicket, paneToggleSelectMode, renderSelectionBar, routeRowClick} = await import("./ticket-select.js");
 const {createTicketRow} = await import("./ticket-row.js");
+const {composeHostTextScale, ensureGridTabStop} = await import("./ticket-stability.js");
 const {PastTriagesController, renderPastTriages} = await import("./past-triages.js");
-const {ticketSections, triageDisclosureKey} = await import("./tickets-view.js");
+const {buildSharedRowContext, ticketSections, triageDisclosureKey} = await import("./tickets-view.js");
 
 const project = "proj-demo";
 const makeTicket = (n, over = {}) => ({
@@ -18,6 +19,44 @@ const makeTicket = (n, over = {}) => ({
   status_id: "st-q", status_name: "Queued", status_category: "queued", readiness: "ready",
   epic_id: null, triage_id: null, planned_assignee: null, actual_assignee: null,
   tags: [], archived: false, trashed: false, updated_at: null, order: String(n), ...over,
+});
+
+test("read-only lists suppress selection and modifier-click opens the ticket", () => {
+  const ticket = makeTicket(1), selection = new TicketSelection(), opened = [];
+  selection.toggle(ticket);
+  const state = {project, projects: [{id: project}], filters: {surface: "tickets"}, expanded: new Set()};
+  const pane = {
+    app: {state, listContext: () => ({}), select: t => opened.push(t)}, selection, host: {can: () => true},
+    held: {pendingCount: 0}, currentRowFields: () => ({}),
+  };
+  const data = {tickets_page: {units: [{kind: "ticket", ticket}]}};
+  const context = () => buildSharedRowContext(pane, data, {}, () => {}).ctx;
+  assert.equal(context().selecting, true);
+  for (const surface of ["trash", "tickets"]) {
+    state.filters.surface = surface;
+    state.projects[0].archived = surface === "tickets";
+    const ctx = context();
+    assert.equal(ctx.selecting, false);
+    assert.equal(ctx.isSelected(ticket), false);
+    ctx.onRowClick(ticket, {}, {metaKey: true});
+  }
+  assert.deepEqual(opened, [ticket, ticket]);
+  assert.equal(selection.count, 1);
+});
+
+test("cached grouping tracks new snapshots, grouping choices and separately loaded members", () => {
+  const t = makeTicket(1, {triage_id: "tri-1"}), page = {units: [{kind: "ticket", ticket: t}], facets: {triages: []}};
+  const result = arrangePage(page, "status");
+  assert.equal(arrangePage(page, "status", new Map()), result);
+  assert.notEqual(arrangePage(page, "epic"), result);
+  assert.notEqual(arrangePage({...page}, "status"), result);
+  const loads = new Map([[scopedKey(project, "tri-1"), {rows: [makeTicket(2)]}]]);
+  assert.equal(arrangePage(page, "status", loads).loadedTickets, 2);
+  loads.clear();
+  assert.equal(arrangePage(page, "status", loads).loadedTickets, 1);
+  assert.equal(ticketKey(t), scopedKey(project, t.id));
+  t.project_id = "other";
+  assert.equal(ticketKey(t), scopedKey("other", t.id));
 });
 
 test("Triage counts use authoritative server status_counts and matched_counts, never loaded rows", () => {
@@ -245,4 +284,38 @@ test("rework regressions: roving tabindex, multi-step arrow nav, safe Space prev
   paneToggleSelectMode(pane);
   assert.equal(pane.selection.active, true);
   assert.deepEqual(renders, ["toolbar"]);
+});
+
+test("rework #2 regressions: 1 grid tab stop, ArrowRight/Left row menu, ensureGridTabStop, text-scale anchor, and .triage-fold-press", () => {
+  const t1 = makeTicket(1), t2 = makeTicket(2), k1 = `ticket:${scopedKey(project, "t-1")}`;
+  const r1 = createTicketRow(t1, {shared: true, group: "status", activeRowKey: k1, onSelect() {}}, 1);
+  const r2 = createTicketRow(t2, {shared: true, group: "status", activeRowKey: k1, onSelect() {}}, 2);
+  const listEl = document.getElementById("list");
+  listEl.replaceChildren(r1, r2);
+  const more1 = r1.querySelectorAll("BUTTON").find(b => b.classes.has("row-more")), btn1 = r1.querySelectorAll("BUTTON")[0];
+  assert.equal(more1.getAttribute("tabindex"), "-1", "row menu button is never a second Tab stop");
+  let focusedKey = null;
+  more1.focus = () => { focusedKey = "more"; };
+  btn1.focus = () => { focusedKey = "ticket"; };
+  const rowCellMock = {closest: () => ({querySelector: sel => (sel === ".row-more" ? more1 : btn1)})};
+  btn1.listeners.get("keydown")[0]({key: "ArrowRight", currentTarget: rowCellMock, preventDefault() {}});
+  assert.equal(focusedKey, "more", "ArrowRight moves keyboard focus from row to row menu");
+  more1.listeners.get("keydown")[0]({key: "ArrowLeft", currentTarget: rowCellMock, preventDefault() {}});
+  assert.equal(focusedKey, "ticket", "ArrowLeft returns focus from row menu to row");
+  btn1.setAttribute("tabindex", "-1");
+  r2.querySelectorAll("BUTTON")[0].setAttribute("tabindex", "-1");
+  ensureGridTabStop(listEl);
+  assert.equal(listEl.querySelectorAll("BUTTON").filter(b => b.getAttribute("tabindex") === "0").length, 1);
+
+  let scaledTo = null;
+  const wrapped = composeHostTextScale(
+    {page: {kind: "tickets"}, orderedTickets: [t1], heights: {captureAnchor: () => ({key: scopedKey(project, "t-1"), top: 20}), syncEnvironment: () => false}, viewport: () => ({isNarrow: false}), render() {}},
+    {setTextScale: v => { scaledTo = v; return v; }},
+    {version: 1, find() {}},
+  );
+  assert.equal(wrapped.setTextScale(1.8), 1.8);
+  assert.equal(scaledTo, 1.8);
+
+  const foldEl = renderPastTriages(new PastTriagesController(), {app: {state: {surface: "project", project, projects: []}}});
+  assert.equal(foldEl.querySelectorAll("BUTTON").some(b => b.classes.has("fold-press")), false);
 });

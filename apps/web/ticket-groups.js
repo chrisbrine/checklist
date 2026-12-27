@@ -4,6 +4,18 @@ import {bulkMaxTickets} from "./ticket-intents.js";
 export const maxBulkSelection = bulkMaxTickets;
 export const defaultRowHeight = 46;
 
+const keys = new WeakMap();
+
+/** Reuse the scoped string across measurements and keyboard steps without retaining old tickets. */
+export function ticketKey(ticket) {
+  let record = keys.get(ticket);
+  if (!record || record.project !== ticket.project_id || record.id !== ticket.id) {
+    record = {project: ticket.project_id, id: ticket.id, key: scopedKey(ticket.project_id, ticket.id)};
+    keys.set(ticket, record);
+  }
+  return record.key;
+}
+
 const rank = ["active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"];
 export const aliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
 export const categoryLabels = {
@@ -102,7 +114,7 @@ function appendExtraMembers(triages, extraMembers, seenTickets) {
   if (!extraMembers) return;
   for (const [key, entry] of triages) {
     for (const ticket of extraMembers.get(key)?.rows ?? []) {
-      const idKey = scopedKey(ticket.project_id, ticket.id);
+      const idKey = ticketKey(ticket);
       if (entry.seen.has(idKey)) continue;
       entry.seen.add(idKey);
       seenTickets.add(idKey);
@@ -134,7 +146,7 @@ export function arrange(window, group, extraMembers = null) {
   for (const unit of window.units) {
     if (unit.kind !== "ticket") continue;
     const {ticket} = unit;
-    const idKey = scopedKey(ticket.project_id, ticket.id);
+    const idKey = ticketKey(ticket);
     if (seenTickets.has(idKey)) continue;
     seenTickets.add(idKey);
     if (ticket.triage_id) {
@@ -154,6 +166,18 @@ export function arrange(window, group, extraMembers = null) {
     sections: [...sections.values()].sort((a, b) => a.order - b.order),
     loadedTickets: seenTickets.size,
   };
+}
+
+const arrangements = new WeakMap();
+
+/** Scroll and disclosure changes reuse the immutable page. Separately fetched members can change independently. */
+export function arrangePage(page, group, extraMembers) {
+  if (extraMembers?.size) return arrange(page, group, extraMembers);
+  const cached = arrangements.get(page);
+  if (cached && cached.group === group) return cached.result;
+  const result = arrange(page, group);
+  arrangements.set(page, {group, result});
+  return result;
 }
 
 /** Compute the visible slice `[start, end)` and spacer heights for one ticket section (uniform fallback). */
@@ -188,15 +212,14 @@ export function mergeInPlacePage(page, inPlace) {
 }
 
 /** Find index of a scoped ticket key (`["proj","id"]`) inside `orderedTickets`. */
-export const findTicketIndex = (ordered, ticketKey) => (ordered ?? []).findIndex(t => scopedKey(t.project_id, t.id) === ticketKey);
+export const findTicketIndex = (ordered, key) => (ordered ?? []).findIndex(t => ticketKey(t) === key);
 
 /** Compute next/previous ticket in visible order (through open Triages and ordinary sections). */
 export function adjacentTicket(ordered, currentKey, delta) {
   if (!ordered.length) return null;
-  const keys = ordered.map(t => `ticket:${scopedKey(t.project_id, t.id)}`);
-  const idx = currentKey ? keys.indexOf(currentKey) : -1;
+  const idx = currentKey?.startsWith("ticket:") ? findTicketIndex(ordered, currentKey.slice(7)) : -1;
   const nextIdx = idx < 0 ? (delta < 0 ? ordered.length - 1 : 0) : Math.max(0, Math.min(ordered.length - 1, idx + delta));
-  return {ticket: ordered[nextIdx], key: keys[nextIdx], index: nextIdx};
+  return {ticket: ordered[nextIdx], key: `ticket:${ticketKey(ordered[nextIdx])}`, index: nextIdx};
 }
 
 /** Selection state over displayed tickets, supporting single toggles, ⇧-ranges, Select shown and 200-ticket project scope. */

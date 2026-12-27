@@ -250,8 +250,9 @@ export class RailController {
       else if (!this.#archivedRows.length) body.push(note("No archived projects.", "hint"));
       else {
         const needle = this.#searchText.trim().toLowerCase();
-        const shown = needle ? this.#archivedRows.filter(p => p.name.toLowerCase().includes(needle)) : this.#archivedRows;
-        body.push(el("ul", {className: "nav-list"}, ...shown.map(p => el("li", {}, el("button", {
+        body.push(el("ul", {className: "nav-list"}, ...this.#archivedRows.map(p => el("li", {
+          attrs: {hidden: Boolean(needle && !p.name.toLowerCase().includes(needle))},
+        }, el("button", {
           className: "nav-item",
           attrs: {type: "button", "aria-current": app.state.surface === "project" && app.state.project === p.id ? "page" : null},
           data: {key: `archived-project:${p.id}`, initial: [...p.name.trim()][0]?.toUpperCase() ?? "?"},

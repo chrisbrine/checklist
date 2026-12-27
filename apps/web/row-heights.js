@@ -1,5 +1,5 @@
 /* Measured row heights, ResizeObserver anchor stability and held-list deferral for shared ticket lists (CL-864 T2). */
-import {scopedKey} from "./routes.js";
+import {findTicketIndex, ticketKey} from "./ticket-groups.js";
 
 export const estimateForms = Object.freeze(["wide-1", "wide-2", "narrow-1", "narrow-2", "narrow-3"]);
 const fineDefaults = Object.freeze({"wide-1": 35, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
@@ -101,8 +101,7 @@ export class RowHeightStore {
 
   /** Return measured height for `ticket` when known, else the live form estimate. */
   heightOf(ticket, hasSecondLine, isNarrow) {
-    const key = scopedKey(ticket.project_id, ticket.id);
-    const known = this.#measured.get(key);
+    const known = this.#measured.get(ticketKey(ticket));
     if (known > 0) return known;
     return this.#samples[rowFormFor(ticket, hasSecondLine, isNarrow)] ?? this.#samples["wide-1"];
   }
@@ -235,7 +234,7 @@ function findIndexAt(offsets, heights, targetY) {
 
 function findPinned(items, keepKey, start, end) {
   if (!keepKey) return -1;
-  const idx = items.findIndex(ticket => `ticket:${scopedKey(ticket.project_id, ticket.id)}` === keepKey);
+  const idx = findTicketIndex(items, keepKey.slice(7));
   return idx >= 0 && (idx < start || idx >= end) ? idx : -1;
 }
 
@@ -249,8 +248,8 @@ export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine})
   let waitingCount = JSON.stringify(prevTriages) === JSON.stringify(nextTriages) ? 0 : 1;
   const prevTickets = prevUnits.filter(u => u.kind === "ticket").map(u => u.ticket);
   const nextTickets = nextUnits.filter(u => u.kind === "ticket").map(u => u.ticket);
-  const prevByKey = new Map(prevTickets.map((t, idx) => [scopedKey(t.project_id, t.id), {t, idx}]));
-  const nextByKey = new Map(nextTickets.map((t, idx) => [scopedKey(t.project_id, t.id), {t, idx}]));
+  const prevByKey = new Map(prevTickets.map((t, idx) => [ticketKey(t), {t, idx}]));
+  const nextByKey = new Map(nextTickets.map((t, idx) => [ticketKey(t), {t, idx}]));
   const inPlace = new Map();
   for (const [key, {t: prev, idx: prevIdx}] of prevByKey) {
     const hit = nextByKey.get(key);
@@ -258,7 +257,7 @@ export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine})
     const samePlace = hit.idx === prevIdx && prev.triage_id === hit.t.triage_id && prev.status_category === hit.t.status_category;
     const sameForm = rowFormFor(prev, hasSubLine(prev), isNarrow) === rowFormFor(hit.t, hasSubLine(hit.t), isNarrow);
     if (!samePlace || !sameForm) { waitingCount += 1; continue; }
-    if (JSON.stringify(prev) !== JSON.stringify(hit.t)) inPlace.set(key, hit.t);
+    if (prev !== hit.t && JSON.stringify(prev) !== JSON.stringify(hit.t)) inPlace.set(key, hit.t);
   }
   for (const key of nextByKey.keys()) if (!prevByKey.has(key)) waitingCount += 1;
   return {waitingCount, inPlace, hasStructural: waitingCount > 0};

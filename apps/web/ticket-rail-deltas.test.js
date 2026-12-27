@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
-import {expandPrerequisiteDeltas, resolveDeltaUpdates} from "./cache.js";
+import {alignContinuationPath, expandPrerequisiteDeltas, resolveDeltaUpdates} from "./cache.js";
 import {applyTicketDeltas} from "./loader.js";
 import {ReadRefused} from "./read.js";
 import {projectSelector, scopedKey} from "./routes.js";
@@ -147,6 +147,34 @@ test("tickets place note aligns with CL-913 unified schema (openTriages, paneWid
   restoreTicketsPlace(pane);
   assert.equal(widthSet, 512);
   assert.ok(expanded.has(`triage:${scopedKey(project, "tri-1")}`) && expanded.has(`triage:${scopedKey(project, "tri-2")}`));
+  // R2-5: Interim place saves are suppressed while pendingPlaceRestore is waiting for target pages!
+  pane.next = "c2";
+  pane.orderedTickets = [makeTicket("99")];
+  saveTicketsPlace(pane);
+  await Promise.resolve();
+  assert.equal(sent.length, 0, "pending deep place suppresses premature clamped place saves");
+  let anchorRestored = null, scrollRendered = false;
+  const box = {scrollTop: 0, scrollHeight: 400, clientHeight: 400};
+  pane.heights = {restoreAnchor: (_l, a) => { anchorRestored = a; return 0; }};
+  pane.render = m => { if (m === "scroll") scrollRendered = true; };
+  applyPendingPlace(pane, document.getElementById("list"), box);
+  assert.ok(pane.pendingPlaceRestore, "retains pending deep place while target ticket is not yet loaded");
+  assert.equal(box.scrollTop, 0);
+  // Once page N loads the target anchor and height, applyPendingPlace restores it and re-enables place saving.
+  pane.next = null;
+  pane.orderedTickets = [makeTicket("t-1")];
+  box.scrollHeight = 5000;
+  const targetLi = document.createElement("li");
+  targetLi.dataset.ticketKey = scopedKey(project, "t-1");
+  const listEl = document.getElementById("list");
+  const origQuery = listEl.querySelector.bind(listEl);
+  listEl.querySelector = sel => (sel.includes("t-1") ? targetLi : origQuery(sel));
+  try { applyPendingPlace(pane, listEl, box); } finally { listEl.querySelector = origQuery; }
+  await Promise.resolve();
+  assert.equal(pane.pendingPlaceRestore, null);
+  assert.equal(box.scrollTop, 840);
+  assert.equal(scrollRendered, true);
+  assert.deepEqual(anchorRestored, {key: scopedKey(project, "t-1"), top: 14});
   saveTicketsPlace(pane);
   await Promise.resolve();
   assert.equal(sent.length, 1);
@@ -155,15 +183,6 @@ test("tickets place note aligns with CL-913 unified schema (openTriages, paneWid
   assert.equal(saved.paneWidth, 512);
   assert.deepEqual(saved.openTriages, [{id: "tri-1", project}, {id: "tri-2", project}]);
   assert.deepEqual(saved.open, {id: "t-1", kind: "ticket", project});
-  // F8: applyPendingPlace restores scrollTop and invokes anchor restoration once rendered.
-  let anchorRestored = null, scrollRendered = false;
-  const box = {scrollTop: 0};
-  pane.heights = {restoreAnchor: (_l, a) => { anchorRestored = a; return 0; }};
-  pane.render = m => { if (m === "scroll") scrollRendered = true; };
-  applyPendingPlace(pane, document.getElementById("list"), box);
-  assert.equal(box.scrollTop, 840);
-  assert.equal(scrollRendered, true);
-  assert.deepEqual(anchorRestored, {key: scopedKey(project, "t-1"), top: 14});
 });
 
 test("F10: rail search filters both active and archived projects and opening archived never duplicates into active list", async () => {
@@ -188,17 +207,27 @@ test("F10: rail search filters both active and archived projects and opening arc
   const archBtn = railEl.querySelectorAll("BUTTON").find(b => b.dataset.key === "rail:archived-toggle");
   archBtn.listeners.get("click")[0]();
   await ctrl.loadArchived(app, null);
-  // Searching "Other 10" hides "Old work" inside archived projects list.
+  // Searching "Other 10" hides "Old work" inside archived projects list; folding & reopening while filtered then clearing keeps "Old work" visible!
   const search = railEl.querySelectorAll("INPUT").find(i => i.dataset.key === "rail:search");
   search.value = "Other 10";
   search.listeners.get("input")[0]({currentTarget: search});
   const archHost = railEl.querySelectorAll("DIV").find(n => n.classes.has("rail-archived-host"));
-  const archLi = archHost.querySelectorAll("LI")[0];
-  assert.equal(archLi.hidden, true, "archived project hidden when search does not match");
-  // Clear search and open Old work -> active #projects keeps 12 active entries with zero duplicate.
+  assert.equal(archHost.querySelectorAll("LI")[0].hidden, true, "archived project hidden when search does not match");
+  archBtn.listeners.get("click")[0]();
+  archBtn.listeners.get("click")[0]();
   search.value = "";
   search.listeners.get("input")[0]({currentTarget: search});
+  assert.equal(archHost.querySelectorAll("LI")[0].hidden, false, "archived project reappears after fold/reopen and clear");
   const openArch = railEl.querySelectorAll("BUTTON").find(b => b.dataset.key === "archived-project:arch-1");
   openArch.listeners.get("click")[0]();
   assert.equal(projectsEl.querySelectorAll("LI").length, 12, "archived project never duplicated in active #projects");
+});
+
+test("alignContinuationPath preserves cursor-issuing page facets query for DesktopProjection cursor binding", () => {
+  const build = c => `/v1/projects/${selector}/tickets?limit=50${c ? `&cursor=${c}` : ""}&filter=abc&facets=none`;
+  const alignedFromNoFacets = alignContinuationPath(build, `/v1/projects/${selector}/tickets?limit=50&filter=abc`);
+  assert.equal(alignedFromNoFacets("c-2"), `/v1/projects/${selector}/tickets?limit=50&cursor=c-2&filter=abc`);
+  assert.equal(alignedFromNoFacets(null), `/v1/projects/${selector}/tickets?limit=50&filter=abc&facets=none`);
+  const alignedFromFacetsNone = alignContinuationPath(build, `/v1/projects/${selector}/tickets?limit=50&filter=abc&facets=none`);
+  assert.equal(alignedFromFacetsNone("c-2"), `/v1/projects/${selector}/tickets?limit=50&cursor=c-2&filter=abc&facets=none`);
 });

@@ -4,14 +4,15 @@ import {renderPastTriages} from "./past-triages.js";
 import {defaultFilters, isUnfilteredTickets, scopedKey} from "./routes.js";
 import {classifyHeldUpdate} from "./row-heights.js";
 import {activeFilterCount} from "./ticket-filter.js";
-import {aliases, arrange, categoryLabels, categoryOrder, defaultRowHeight, displayCategory, mergeInPlacePage, summaryText, triageMatchSummary, triageStateCounts, virtualRange, visibleOrder} from "./ticket-groups.js";
+import {aliases, arrange, arrangePage, categoryLabels, categoryOrder, defaultRowHeight, displayCategory, findTicketIndex, mergeInPlacePage, summaryText, triageMatchSummary, triageStateCounts, virtualRange, visibleOrder} from "./ticket-groups.js";
 import {activeAttempt, createTicketRow, hasSecondLine, patchTicketRow, stripBidi} from "./ticket-row.js";
 import {paneApplyFilter, paneOpenNewTicket, paneToggleSelected, routeRowClick} from "./ticket-select.js";
+import {deferHeightChangingRows, ensureGridTabStop, estimateTriageHeight as calcTriageHeight, reconcilePendingPage, triageRanges, triageShell} from "./ticket-stability.js";
 import {saveTicketsPlace} from "./ticket-views.js";
 
 export {activeAttempt, arrange, categoryLabels, defaultRowHeight, displayCategory, virtualRange};
 export const virtualThreshold = 80;
-const sectionHeaderPx = 36, triageItemPx = 56, triageStatusHeadPx = 32, triageControlPx = 36, dividerPx = 24;
+const sectionHeaderPx = 36, dividerPx = 24;
 
 export const triageDisclosureKey = triage => `triage:${scopedKey(triage.project_id, triage.id)}`;
 
@@ -79,16 +80,13 @@ function triageLoadControl(triage, membersCount, total, loadState, ctx) {
     ? [button(`Load all ${total} tickets in this Triage`, () => ctx.onLoadTriage(triage), {className: "link"})] : [];
 }
 
-function triageMembersBody(entry, loadState, ctx, label, cursorRef, vp, virtualize) {
+function triageMembersBody(entry, loadState, ctx, label, ranges) {
   const {triage, members, statusGroups} = entry;
   const total = triage.partial ? members.length : Number(triage.member_count ?? members.length);
   const memberList = statusGroups.length
-    ? el("div", {className: "triage-members"}, ...statusGroups.flatMap(group => {
-      cursorRef.y += triageStatusHeadPx;
-      const range = sliceFor(group.tickets, cursorRef.y, vp, virtualize, ctx);
-      const list = rowListNode(group.tickets, range, ctx, cursorRef.row, "rows members", `${group.label} members of ${label}`);
-      cursorRef.y += range.totalPx;
-      cursorRef.row += group.tickets.length;
+    ? el("div", {className: "triage-members"}, ...statusGroups.flatMap((group, index) => {
+      const {range, row} = ranges[index];
+      const list = rowListNode(group.tickets, range, ctx, row, "rows members", `${group.label} members of ${label}`);
       return [el("h4", {className: "triage-status-head", text: `${group.label} · ${group.tickets.length}`}), list];
     }))
     : loadState?.status === "loading" ? note("Loading member tickets…", "hint")
@@ -106,21 +104,24 @@ function triageBlock(entry, ctx, cursorRef, vp, virtualize) {
   const project = ctx.showProject ? stripBidi(ctx.projectName(triage.project_id)) : null;
   const label = [stripBidi(triage.key), stripBidi(triage.name), project].filter(Boolean).join(" · ");
   const loadState = ctx.triageLoads?.get(scoped) ?? null, matchText = triageMatchSummary(triage, Boolean(ctx.filtered));
-  cursorRef.y += triageItemPx;
-  const block = disclosure({
-    label, key, expanded: ctx.expanded.has(key), onToggle: (id, open) => ctx.onToggle(id, open, triage),
-    extra: el("span", {className: "triage-meta"}, orchestratorBadge(triage, Boolean(ctx.shared)),
-      ...triageCountChips(triage, statusGroups), matchText ? el("span", {className: "triage-match", text: matchText}) : null),
-    content: () => triageMembersBody(entry, loadState, ctx, label, cursorRef, vp, virtualize),
-  });
-  if (ctx.onOpenTriage && block.childNodes?.[0]) {
-    const openBtn = button("›", event => { event.stopPropagation(); ctx.onOpenTriage(triage, event.currentTarget); }, {
-      className: "icon triage-open-btn", attrs: {"aria-label": `Open Triage ${stripBidi(triage.key || triage.name)}`}, data: {key: `triage-open:${scoped}`},
+  const expanded = ctx.expanded.has(key);
+  const ranges = triageRanges(entry, expanded, cursorRef, (items, y) => sliceFor(items, y, vp, virtualize, ctx));
+  return triageShell(entry, ctx, label, expanded, ranges, () => {
+    const block = disclosure({
+      label, key, expanded, onToggle: (id, open) => ctx.onToggle(id, open, triage),
+      extra: el("span", {className: "triage-meta"}, orchestratorBadge(triage, Boolean(ctx.shared)),
+        ...triageCountChips(triage, statusGroups), matchText ? el("span", {className: "triage-match", text: matchText}) : null),
+      content: () => triageMembersBody(entry, loadState, ctx, label, ranges),
     });
-    const [toggle, ...rest] = block.childNodes;
-    block.replaceChildren(el("div", {className: "triage-head-wrap"}, toggle, openBtn), ...rest);
-  }
-  return el("li", {className: "triage"}, block);
+    if (ctx.onOpenTriage && block.childNodes?.[0]) {
+      const openBtn = button("›", event => { event.stopPropagation(); ctx.onOpenTriage(triage, event.currentTarget); }, {
+        className: "icon triage-open-btn", attrs: {"aria-label": `Open Triage ${stripBidi(triage.key || triage.name)}`}, data: {key: `triage-open:${scoped}`},
+      });
+      const [toggle, ...rest] = block.childNodes;
+      block.replaceChildren(el("div", {className: "triage-head-wrap"}, toggle, openBtn), ...rest);
+    }
+    return el("li", {className: "triage"}, block);
+  });
 }
 
 function heldContent(count, onShow) {
@@ -169,15 +170,7 @@ function emptyState(window, ctx) {
 }
 
 /** Estimate the rendered vertical height of one Triage item, including expanded member rows. */
-export function estimateTriageHeight(entry, ctx, rowHeight = defaultRowHeight) {
-  if (!ctx.expanded?.has(triageDisclosureKey(entry.triage))) return triageItemPx;
-  const isNarrow = Boolean(ctx.viewport?.isNarrow);
-  const body = entry.statusGroups.length
-    ? entry.statusGroups.reduce((sum, group) => sum + triageStatusHeadPx + group.tickets.reduce(
-      (s, t) => s + (ctx.heights ? ctx.heights.heightOf(t, hasSecondLine(t), isNarrow) : rowHeight), 0), 0)
-    : triageControlPx;
-  return triageItemPx + (entry.triage.purpose ? triageControlPx : 0) + (ctx.onTriage ? triageControlPx : 0) + body;
-}
+export const estimateTriageHeight = (entry, ctx, rowHeight = defaultRowHeight) => calcTriageHeight(entry, ctx, triageDisclosureKey, hasSecondLine, rowHeight);
 
 /** Patch already-mounted ticket row elements in place so focus and VoiceOver cursor never reset on live updates. */
 export function patchRenderedRows(container, ticketsByKey, ctx) {
@@ -193,16 +186,19 @@ export function patchRenderedRows(container, ticketsByKey, ctx) {
 
 /** Build the shared ticket row context bundle for `MainPane`. */
 export function buildSharedRowContext(pane, data, viewport, announce) {
-  const {state} = pane.app, canSelect = pane.host.can("bulk_form");
-  const arranged = arrange(data.tickets_page, state.filters.group, pane.triageLoads);
+  const {state} = pane.app;
+  const canSelect = pane.host.can("bulk_form") && state.filters.surface !== "trash"
+    && !state.projects?.find(p => p.id === state.project)?.archived;
+  const arranged = arrangePage(data.tickets_page, state.filters.group, pane.triageLoads);
   const ordered = visibleOrder(arranged, state.expanded);
   const firstKey = ordered[0] ? `ticket:${scopedKey(ordered[0].project_id, ordered[0].id)}` : null;
-  const activeRowKey = pane.activeRowKey && ordered.some(t => `ticket:${scopedKey(t.project_id, t.id)}` === pane.activeRowKey) ? pane.activeRowKey : firstKey;
+  const activeRowKey = pane.activeRowKey?.startsWith("ticket:") && findTicketIndex(ordered, pane.activeRowKey.slice(7)) >= 0 ? pane.activeRowKey : firstKey;
+  const fKey = document.activeElement?.closest?.("[data-key]")?.dataset?.key;
   const ctx = {
     ...pane.app.listContext(), shared: true, viewport, heights: pane.heights, host: pane.host, isDesktop: pane.host.available,
     arranged, announce, filters: state.filters, filtered: !isUnfilteredTickets(state.filters) || activeFilterCount(state.filters) > 0, rowFields: pane.currentRowFields(),
-    selecting: canSelect && pane.selection.active, isSelected: t => pane.selection.has(t), activeRowKey,
-    keepKey: pane.activeRowKey ?? document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? null,
+    selecting: canSelect && pane.selection.active, isSelected: t => canSelect && pane.selection.has(t), activeRowKey,
+    keepKey: fKey?.startsWith("ticket:") ? fKey : null,
     heldCount: pane.held.pendingCount, onShowHeld: () => pane.flushHeld(),
     pastTriages: pane.pastTriages, app: pane.app, onPastRender: () => pane.render("passive"),
     onToggleSelect: t => paneToggleSelected(pane, t),
@@ -219,13 +215,14 @@ export function buildSharedRowContext(pane, data, viewport, announce) {
   return {ctx, ordered};
 }
 
-function applyInPlaceTicketUpdate(pane, nextPage, inPlace, ctx, listEl) {
+function applyInPlaceTicketUpdate(pane, nextPage, inPlace, ctx, listEl, clearPending = false) {
   const prev = pane.page.data.tickets_page, next = nextPage.data.tickets_page;
   const toolbarStale = JSON.stringify(prev.facets) !== JSON.stringify(next.facets) || JSON.stringify(prev.counts) !== JSON.stringify(next.counts);
   pane.page = nextPage; pane.next = nextPage.next;
   if (inPlace.size) patchRenderedRows(listEl, inPlace, ctx);
   const sumEl = listEl?.querySelector?.('[data-key="tickets:summary"]');
   if (sumEl) sumEl.textContent = summaryText(next, next.units.filter(u => u.kind === "ticket").length);
+  if (clearPending && pane.held.hasPending) { pane.held.dropPending(); updateHeldBar(listEl, 0); }
   if (toolbarStale) pane.refreshToolbar?.();
   pane.syncSummary?.();
 }
@@ -236,19 +233,25 @@ function holdStructuralUpdate(pane, nextPage, cls, ctx, listEl, announce) {
   updateHeldBar(listEl, pane.held.pendingCount, () => pane.flushHeld());
 }
 
-/** Commit an incoming ticket update: patch safe same-height rows in place (never disconnecting buttons), hold layout changes while held. */
+function classifyLivePage(pane, nextPage, listEl, announce) {
+  const vp = pane.viewport();
+  const cls = classifyHeldUpdate(pane.page.data.tickets_page.units, nextPage.data.tickets_page.units, {isNarrow: vp.isNarrow, hasSubLine: hasSecondLine});
+  const ctx = cls.inPlace.size ? buildSharedRowContext(pane, pane.page.data, vp, announce).ctx : null;
+  if (pane.held.isHeld && cls.inPlace.size) deferHeightChangingRows(listEl, cls, ctx, createTicketRow);
+  return {cls, ctx};
+}
+
+/** Commit an incoming ticket update: patch measured same-height rows in place, reconcile pending revisions, hold height/structural changes. */
 export function commitTicketUpdate(pane, nextPage, mode, listEl, announce, fallbackRender = true) {
   if (mode === "passive" && pane.page?.kind === "tickets" && nextPage?.kind === "tickets") {
-    const vp = pane.viewport();
-    const cls = classifyHeldUpdate(pane.page.data.tickets_page.units, nextPage.data.tickets_page.units, {isNarrow: vp.isNarrow, hasSubLine: hasSecondLine});
-    const ctx = cls.inPlace.size ? buildSharedRowContext(pane, pane.page.data, vp, announce).ctx : null;
-    if (!cls.hasStructural) { applyInPlaceTicketUpdate(pane, nextPage, cls.inPlace, ctx, listEl); return true; }
-    if (pane.held.isHeld) { holdStructuralUpdate(pane, nextPage, cls, ctx, listEl, announce); return true; }
+    const isDelta = fallbackRender && pane.held.hasPending, target = isDelta ? reconcilePendingPage(pane.held.pending, nextPage) : nextPage;
+    const {cls, ctx} = classifyLivePage(pane, target, listEl, announce);
+    if (!cls.hasStructural) { applyInPlaceTicketUpdate(pane, target, cls.inPlace, ctx, listEl, true); return true; }
+    if (pane.held.isHeld) { holdStructuralUpdate(pane, target, cls, ctx, listEl, announce); return true; }
+    if (isDelta) { pane.held.dropPending(); pane.page = target; pane.render(mode); return true; }
   }
   if (!fallbackRender) return false;
-  pane.page = nextPage;
-  pane.render(mode);
-  return true;
+  pane.held.dropPending(); pane.page = nextPage; pane.render(mode); return true;
 }
 
 function buildSectionBlocks(triages, sections, window, scoped, vp, virtualize) {
@@ -288,6 +291,8 @@ export function ticketSections(page, ctx) {
   const past = scoped.pastTriages && scoped.app ? renderPastTriages(scoped.pastTriages, {
     app: scoped.app, onRender: scoped.onPastRender, onOpenTriage: scoped.onOpenTriage, onFilterTriage: scoped.onTriage,
   }) : null;
-  return [el("div", {className: "ticket-list-root", attrs: {role: "grid", "aria-label": "Tickets", "aria-rowcount": String(totalVisible)}},
-    summary, ...blocks, past)];
+  const root = el("div", {className: "ticket-list-root", attrs: {role: "grid", "aria-label": "Tickets", "aria-rowcount": String(totalVisible)}},
+    summary, ...blocks, past);
+  ensureGridTabStop(root);
+  return [root];
 }

@@ -220,3 +220,42 @@ export function estimateTriageHeight(entry, ctx, triageDisclosureKey, hasSecondL
     : 36;
   return 56 + (entry.triage.purpose ? 36 : 0) + (ctx.onTriage ? 36 : 0) + body;
 }
+
+/** Lay out each open Triage once, advancing the logical cursor even for groups with no mounted tickets. */
+export function triageRanges(entry, expanded, cursor, slice) {
+  cursor.y += 56;
+  if (!expanded) return [];
+  return entry.statusGroups.map(({tickets}) => {
+    cursor.y += 32;
+    const row = cursor.row, range = slice(tickets, cursor.y);
+    cursor.y += range.totalPx;
+    cursor.row += tickets.length;
+    return {row, range};
+  });
+}
+
+const spareTriages = new WeakMap();
+
+function canReuseTriage(ctx, ranges) {
+  return ctx.shared && ctx.app && !ctx.triageLoads?.size && typeof WeakRef === "function"
+    && ranges.every(({range}) => range.start === range.end && range.pinnedIndex < 0);
+}
+
+/**
+ * Reuse detached Triage blocks from the same immutable arrangement. Only empty virtual windows can
+ * be reused. Never move a live node before focus and scroll are captured, or retain an old grid.
+ */
+export function triageShell(entry, ctx, label, expanded, ranges, build) {
+  if (!canReuseTriage(ctx, ranges)) return build();
+  const geometry = ranges.map(({range}) => `${range.topPx}/${range.bottomPx}`).join(",");
+  const cached = spareTriages.get(entry);
+  const matches = cached && cached.app === ctx.app && cached.label === label && cached.filtered === ctx.filtered
+    && cached.expanded === expanded && cached.geometry === geometry;
+  const spare = matches && cached.previous?.deref();
+  const node = spare && spare.isConnected === false ? spare : build();
+  spareTriages.set(entry, {
+    app: ctx.app, label, filtered: ctx.filtered, expanded, geometry,
+    previous: matches ? cached.current : null, current: new WeakRef(node),
+  });
+  return node;
+}

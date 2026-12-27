@@ -242,11 +242,14 @@ export function rowDeltaPayload(batch, listed) {
   return affected.size > 0 ? affected : null;
 }
 
-const isOpaqueAssignee = value => Boolean(value && value !== "all" && value !== "unassigned");
+const isOpaqueAssignee = value => Boolean(value && value !== "all");
+
+/** A text or assignee predicate needs a server-side list refresh, even for a single changed ID. */
+export const canFilterDelta = filters => !filters?.text &&
+  ![filters?.assignee, filters?.actual_assignee, filters?.planned_assignee].some(isOpaqueAssignee);
 
 function canApplyDelta(page, {filters}, loadingMore) {
-  if (page?.kind !== "tickets" || loadingMore || filters.text) return false;
-  if (isOpaqueAssignee(filters.assignee) || isOpaqueAssignee(filters.actual_assignee) || isOpaqueAssignee(filters.planned_assignee)) return false;
+  if (page?.kind !== "tickets" || loadingMore || !canFilterDelta(filters)) return false;
   if ((!filters.source_provider || filters.source_provider === "none") && !filters.external_state) return true;
   const units = page.data?.tickets_page?.units ?? [];
   return units.every(u => u.kind !== "ticket" || hasSourceFilterFields(u.ticket, filters));
@@ -289,6 +292,12 @@ export function resolveDeltaUpdates(deltas, page, state, {loadingMore = false, t
     if (!item.skip) updates.push(item);
   }
   return updates;
+}
+
+/** Keep continuation `facets` aligned with the cursor-issuing page so DesktopProjection cursor bindings match. */
+export function alignContinuationPath(build, prevPath) {
+  if (!prevPath || prevPath.includes("facets=none")) return build;
+  return cursor => (cursor ? build(cursor).replace(/([?&])facets=none(&|$)/, (_, a, b) => (b ? a : "")) : build(cursor));
 }
 
 /** Fetch project facets from separate cacheable taxonomy/epics/triages reads, preserving known `sources`. */

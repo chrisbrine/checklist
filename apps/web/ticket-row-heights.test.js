@@ -8,6 +8,7 @@ const {HeldListController, RowHeightStore, classifyHeldUpdate, estimateForms, ke
 const {activeAttempt, createTicketRow, formatAge, formatFullDate, hasSecondLine, openRowMenu, patchTicketRow, secondLineParts, stripBidi} = await import("./ticket-row.js");
 const {summaryText} = await import("./ticket-groups.js");
 const {TicketHost} = await import("./ticket-intents.js");
+const {captureFocusedRow, deferHeightChangingRows, reattachFocusedRow, reconcilePendingPage, triageShell} = await import("./ticket-stability.js");
 const {commitTicketUpdate, ticketSections, triageDisclosureKey} = await import("./tickets-view.js");
 
 const project = "proj-demo";
@@ -158,6 +159,22 @@ test("ticket-row strips bidi marks, orders second line and accessible name, omit
   assert.deepEqual(browserMenu.items.map(i => i.id), ["open", "copy_key"]);
 });
 
+function buildHeldHarness(t1, t2, onRender = () => {}) {
+  const mkPage = units => ({kind: "tickets", next: null, data: {tickets_page: {project_id: project, units, facets: {statuses: [], tags: [], epics: [], triages: []}, counts: {scoped: "2", matched: "2", categories: []}, has_more: false, next_cursor: null}}});
+  const ctx = {shared: true, selected: null, expanded: new Set(), group: "status", showProject: false, projectName: () => "Demo", onSelect() {}, onToggle() {}};
+  const initial = mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: t2}]);
+  const root = ticketSections(initial.data, ctx)[0];
+  const held = new HeldListController();
+  held.setReason("focus", true);
+  const pane = {
+    page: initial, next: null, held, heights: new RowHeightStore(), host: new TicketHost({}),
+    selection: {active: false, has: () => false}, triageLoads: new Map(), pastTriages: null,
+    app: {state: {filters: {group: "status"}, expanded: new Set()}, listContext: () => ctx},
+    viewport: () => ({isNarrow: false}), currentRowFields: () => ({}), render: onRender, flushHeld() {},
+  };
+  return {mkPage, ctx, root, held, pane};
+}
+
 test("rework regressions: keepScroll preserves WebKit offset, commitTicketUpdate patches in place, and singular summary", () => {
   // F1: keepScroll pins listEl.minHeight across replacement and restores scrollTop if engine resets it to 0.
   const listEl = {offsetHeight: 80000, style: {minHeight: ""}}, box = {scrollTop: 51070};
@@ -169,20 +186,9 @@ test("rework regressions: keepScroll preserves WebKit offset, commitTicketUpdate
 
   // F2: commitTicketUpdate patches safe rows in place without disconnecting buttons and updates .held-slot in place.
   const t1 = baseTicket(1, {title: "Initial 1"}), t2 = baseTicket(2, {title: "Initial 2"});
-  const mkPage = units => ({kind: "tickets", next: null, data: {tickets_page: {project_id: project, units, facets: {statuses: [], tags: [], epics: [], triages: []}, counts: {scoped: "2", matched: "2", categories: []}, has_more: false, next_cursor: null}}});
-  const ctx = {shared: true, selected: null, expanded: new Set(), group: "status", showProject: false, projectName: () => "Demo", onSelect() {}, onToggle() {}};
-  const root = ticketSections(mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: t2}]).data, ctx)[0];
-  const origBtn = root.querySelectorAll("BUTTON").find(b => b.dataset.key?.startsWith("ticket:"));
-  const held = new HeldListController();
-  held.setReason("focus", true);
   let renders = 0;
-  const pane = {
-    page: mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: t2}]),
-    next: null, held, heights: new RowHeightStore(), host: new TicketHost({}),
-    selection: {active: false, has: () => false}, triageLoads: new Map(), pastTriages: null,
-    app: {state: {filters: {group: "status"}, expanded: new Set()}, listContext: () => ctx},
-    viewport: () => ({isNarrow: false}), currentRowFields: () => ({}), render: () => { renders += 1; }, flushHeld() {},
-  };
+  const {mkPage, root, pane} = buildHeldHarness(t1, t2, () => { renders += 1; });
+  const origBtn = root.querySelectorAll("BUTTON").find(b => b.dataset.key?.startsWith("ticket:"));
   commitTicketUpdate(pane, mkPage([{kind: "ticket", ticket: {...t1, title: "Patched 1"}}, {kind: "ticket", ticket: {...t2, status_reason: "New second line"}}]), "passive", root, () => {});
   assert.equal(renders, 0, "no full re-render while held");
   assert.equal(root.querySelectorAll("BUTTON").find(b => b.dataset.key?.startsWith("ticket:")), origBtn, "button identity preserved");
@@ -192,4 +198,64 @@ test("rework regressions: keepScroll preserves WebKit offset, commitTicketUpdate
   // Advice 1: Singular "1 ticket" vs plural "3 tickets".
   assert.equal(summaryText({counts: {scoped: "1", matched: "1"}, has_more: false}, 1), "1 ticket");
   assert.equal(summaryText({counts: {scoped: "3", matched: "3"}, has_more: false}, 3), "3 tickets");
+});
+
+test("rework #2 regressions: stale Show cancellation, delta reconciliation, live wrap deferral, and focused node identity", () => {
+  const t1 = baseTicket(1, {title: "Mixed update", revision: "1"}), t2 = baseTicket(2, {title: "Row 2", active_progress: "Old progress", active_progress_truncated: false, revision: "1"});
+  const {mkPage, ctx, root, held, pane} = buildHeldHarness(t1, t2);
+  let flushed = null;
+  held.onFlush(p => { flushed = p; });
+  // R2-1a: Structural removal held -> newer full refresh restores progress & updates title -> cancels stale Show!
+  commitTicketUpdate(pane, mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: {...t2, active_progress: null, revision: "2"}}]), "passive", root, () => {}, false);
+  assert.equal(held.hasPending, true);
+  commitTicketUpdate(pane, mkPage([{kind: "ticket", ticket: {...t1, title: "Newest update", revision: "3"}}, {kind: "ticket", ticket: {...t2, active_progress: "Restored progress", revision: "3"}}]), "passive", root, () => {}, false);
+  assert.equal(held.hasPending, false, "newer safe full refresh drops stale pending page");
+  assert.equal(root.querySelectorAll("DIV").find(d => d.classes.has("held-slot")).textContent, "");
+  held.setReason("focus", false);
+  assert.equal(flushed, null, "releasing hold never rolls back to stale pending page");
+
+  // R2-1b: reconcilePendingPage forward-merges newer delta revisions into pending page.
+  const stalePending = mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: {...t2, active_progress: null, revision: "4"}}]);
+  const deltaNewer = mkPage([{kind: "ticket", ticket: {...t1, title: "Delta newer", revision: "5"}}, {kind: "ticket", ticket: t2}]);
+  const merged = reconcilePendingPage(stalePending, deltaNewer);
+  assert.equal(merged.data.tickets_page.units[0].ticket.title, "Delta newer");
+  assert.equal(merged.data.tickets_page.units[1].ticket.revision, "4", "older revision never overwrites newer pending revision");
+
+  // R2-2: deferHeightChangingRows defers a narrow title whose measured DOM height grows (>= 0.5 px).
+  const fakeLi = {dataset: {ticketKey: scopedKey(project, "task-1")}, getBoundingClientRect: () => ({width: 280, height: 51})};
+  const cls = {inPlace: new Map([[scopedKey(project, "task-1"), {...t1, title: "Wide WWWWW WWWWW WWWWW W"}]]), waitingCount: 0, hasStructural: false};
+  const listMock = {querySelector: () => ({getBoundingClientRect: () => ({width: 280}), append() {}}), querySelectorAll: () => [fakeLi]};
+  deferHeightChangingRows(listMock, cls, ctx, () => ({getBoundingClientRect: () => ({width: 280, height: 71.25}), remove() {}}));
+  assert.equal(cls.inPlace.size, 0);
+  assert.equal(cls.waitingCount, 1);
+  assert.equal(cls.hasStructural, true);
+
+  // R2-4b: captureFocusedRow + reattachFocusedRow preserves exact focused <li> and <button> DOM nodes.
+  const listEl = document.getElementById("list");
+  listEl.replaceChildren(root);
+  const origBtn = root.querySelectorAll("BUTTON").find(b => b.dataset.key?.startsWith("ticket:"));
+  origBtn.focus();
+  captureFocusedRow(pane, listEl, "scroll");
+  listEl.replaceChildren(ticketSections(mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: t2}]).data, ctx)[0]);
+  reattachFocusedRow(pane, listEl);
+  assert.equal(listEl.querySelectorAll("BUTTON").find(b => b.dataset.key === origBtn.dataset.key), origBtn);
+  assert.equal(document.activeElement, origBtn);
+});
+
+test("only detached Triage shells without visible or pinned tickets are reused", () => {
+  const ctx = {shared: true, app: {}, triageLoads: new Map()}, entry = {};
+  const render = (overrides = {}) => triageShell(entry, ctx, "Pass", true, [{
+    range: {start: 0, end: 0, pinnedIndex: -1, bottomPx: 1600, topPx: 0, ...overrides},
+  }], () => ({isConnected: false}));
+  const first = render(), second = render();
+  assert.notEqual(first, second);
+  assert.equal(render(), first);
+  second.isConnected = true;
+  assert.notEqual(render(), second);
+  assert.notEqual(render({pinnedIndex: 0}), first);
+  assert.notEqual(render({end: 1}), first);
+  ctx.triageLoads.set("triage", {status: "loading"});
+  assert.notEqual(render(), first);
+  ctx.triageLoads.clear();
+  assert.notEqual(render({bottomPx: 1700}), first);
 });

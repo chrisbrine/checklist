@@ -262,7 +262,7 @@ export function patchTicketRow(li, ticket, ctx, rowIndex = null) {
   if (check) check.checked = Boolean(ctx.isSelected?.(ticket));
   rowButtonContent(btn, ticket, ctx);
   const more = findByClass(li, "button", "row-more");
-  if (more) { more.setAttribute("aria-label", `Actions for ${stripBidi(ticket.key)}`); if (ctx.shared) more.setAttribute("tabindex", isTabStop ? "0" : "-1"); }
+  if (more) { more.setAttribute("aria-label", `Actions for ${stripBidi(ticket.key)}`); if (ctx.shared) more.setAttribute("tabindex", "-1"); }
   return li;
 }
 
@@ -278,15 +278,21 @@ export function createTicketRow(ticket, ctx, rowIndex = null) {
     on: {
       click: event => (ctx.onRowClick ? ctx.onRowClick(ticket, event.currentTarget, event) : ctx.onSelect(ticket, event.currentTarget)),
       contextmenu: event => { event.preventDefault(); openRowMenu(ticket, event.currentTarget, ctx); },
-      keydown: event => { if (event.shiftKey && event.key === "F10") { event.preventDefault(); openRowMenu(ticket, event.currentTarget, ctx); } },
+      keydown: event => {
+        if (event.shiftKey && event.key === "F10") { event.preventDefault(); openRowMenu(ticket, event.currentTarget, ctx); }
+        else if (event.key === "ArrowRight") { event.preventDefault(); event.currentTarget.closest?.(".row-cell")?.querySelector?.(".row-more")?.focus?.(); }
+      },
     },
   });
   rowButtonContent(btn, ticket, ctx);
   const more = el("button", {
     className: "row-more icon",
-    attrs: {type: "button", tabindex: tabIndex, "aria-label": `Actions for ${stripBidi(ticket.key)}`, "aria-haspopup": "menu"},
+    attrs: {type: "button", tabindex: ctx.shared ? "-1" : null, "aria-label": `Actions for ${stripBidi(ticket.key)}`, "aria-haspopup": "menu"},
     data: {rowMenu: key},
-    on: {click: event => { event.stopPropagation(); openRowMenu(ticket, event.currentTarget, ctx); }},
+    on: {
+      click: event => { event.stopPropagation(); openRowMenu(ticket, event.currentTarget, ctx); },
+      keydown: event => { if (event.key === "ArrowLeft") { event.preventDefault(); event.currentTarget.closest?.(".row-cell")?.querySelector?.(".row.ticket")?.focus?.(); } },
+    },
   }, glyph("more"));
   const checkbox = ctx.selecting ? el("label", {className: "row-check"}, el("input", {
     className: "row-checkbox",

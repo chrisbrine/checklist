@@ -1,4 +1,4 @@
-import {cachePageFacets, cachedRead, fetchProjectFacets, mergeFacets} from "./cache.js";
+import {alignContinuationPath, cachePageFacets, cachedRead, canFilterDelta, fetchProjectFacets, mergeFacets} from "./cache.js";
 import {categoryAliases, ticketMatchesFilters} from "./filters-view.js";
 import {hasSourceFilterFields} from "./integrations-filter.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
@@ -90,10 +90,11 @@ export function failureText(error, isList = false, plan = null) {
   return "Checklist could not load this view. Try Refresh.";
 }
 
-/** Merge two pages of a ticket window without duplicating Triages or tickets. */
-export function mergeTickets(base, addition) {
+/** Index the loaded pages once. Keep the first ticket and the last Triage at its original position. */
+function mergeTicketPages(pages) {
+  const last = pages.at(-1), facets = pages.reduce((all, page) => mergeFacets(all, page.tickets_page.facets), null);
   const units = [], triageIndex = new Map(), seenTickets = new Set();
-  for (const unit of [...base.tickets_page.units, ...addition.tickets_page.units]) {
+  for (const unit of pages.flatMap(page => page.tickets_page.units)) {
     if (unit.kind === "triage") {
       const key = scopedKey(unit.triage.project_id, unit.triage.id);
       if (triageIndex.has(key)) units[triageIndex.get(key)] = unit;
@@ -103,8 +104,10 @@ export function mergeTickets(base, addition) {
       if (!seenTickets.has(key)) { seenTickets.add(key); units.push(unit); }
     }
   }
-  return {...addition, tickets_page: {...addition.tickets_page, units, facets: mergeFacets(base.tickets_page.facets, addition.tickets_page.facets)}};
+  return {...last, tickets_page: {...last.tickets_page, units, facets}};
 }
+
+export const mergeTickets = (base, addition) => mergeTicketPages([base, addition]);
 
 /** Merge two row-based pages without duplicating project-scoped rows. */
 export function mergeRows(base, addition) {
@@ -190,14 +193,15 @@ class Rereading {
   }
 
   get cursor() { return this.at ? this.ahead[this.at] : null; }
+  get build() { return alignContinuationPath(this.current.build, this.at ? this.pages[this.at - 1]?.path : null); }
   get isDone() { return this.#hasEnded || this.at >= this.wanted; }
   get isSpent() { return this.#resets > 2 || !this.part.hasRoom(this.cursor); }
   get canStop() { return (this.#isChanged && this.at > 0) || this.at === this.existing.olderFrom; }
 
   take({data, reset}) {
-    const {kind, build, refreshFacets} = this.current;
+    const {kind, refreshFacets} = this.current;
     if (reset) [this.at, this.#isChanged, this.#resets] = [0, true, this.#resets + 1];
-    this.pages[this.at] = {data, cursor: this.cursor, path: build(this.cursor)};
+    this.pages[this.at] = {data, cursor: this.cursor, path: this.build(this.cursor)};
     if (kind === "tickets") Object.assign(this.#updates, {counts: data.tickets_page.counts}, refreshFacets && !this.at ? {facets: data.tickets_page.facets} : {});
     this.#goOn(nextCursor(kind, data));
   }
@@ -211,16 +215,17 @@ class Rereading {
   }
 
   result() {
-    const {kind} = this.current, olderFrom = this.#cut(), merged = this.pages.reduce((all, {data}) => all ? mergePage(kind, all, data) : data, null);
+    const {kind} = this.current, olderFrom = this.#cut(), pageBuckets = this.pages.map(page => page.data);
+    const merged = kind === "tickets" && pageBuckets.length > 1 ? mergeTicketPages(pageBuckets) : pageBuckets.reduce(mergeRows);
     return makePage(kind, kind === "tickets" ? {...merged, tickets_page: {...merged.tickets_page, ...this.#updates}} : merged, this.pages.length, this.pages.map(page => page.path),
-      {pageCursors: this.pages.map(page => page.cursor), pageBuckets: this.pages.map(page => page.data), olderFrom});
+      {pageCursors: this.pages.map(page => page.cursor), pageBuckets, olderFrom});
   }
 
   #cut() {
     if (!this.#isChanged && !this.#hasEnded) return this.existing.olderFrom;
     this.pages.length = Math.min(this.at, this.pages.length);
     const [first, ...others] = this.isDone ? [] : olderTail(this.current.kind, this.pages.map(page => page.data), this.existing);
-    if (first) this.pages.push({...first, cursor: this.cursor, path: this.current.build(this.cursor)}, ...others);
+    if (first) this.pages.push({...first, cursor: this.cursor, path: this.build(this.cursor)}, ...others);
     return first ? this.at : null;
   }
 }
@@ -228,7 +233,7 @@ class Rereading {
 export async function fetchLoadedPages(reader, current, existing, signal, isMore = false, part = new ReadPart()) {
   const run = new Rereading(current, existing, isMore, part);
   while (!run.isDone && !run.isSpent) {
-    try { run.take(await part.page(reader, current.build, run.cursor, current.decoder, current.scope, signal)); }
+    try { run.take(await part.page(reader, run.build, run.cursor, current.decoder, current.scope, signal)); }
     catch (error) {
       if (!run.canStop || !(error instanceof TemporaryReadFailure || error instanceof ReadRefused)) throw error;
       break;
@@ -249,8 +254,6 @@ export function appendPageBucket(existing, kind, path, cursor, data) {
 }
 
 const normalizedCategory = t => { const r = categoryAliases[t.status_category] ?? t.status_category; return t.readiness === "draft" && r === "queued" ? "draft" : r; };
-const openAssignee = v => !v || v === "all" || v === "unassigned";
-const canFilterDelta = f => !f?.text && openAssignee(f?.assignee) && openAssignee(f?.actual_assignee) && openAssignee(f?.planned_assignee);
 
 function groupChanged(next, prev, group) {
   if (next.triage_id !== prev.triage_id || Boolean(next.trashed) !== Boolean(prev.trashed)) return true;
@@ -285,10 +288,6 @@ function buildDeltaCounts(prevCounts, deltaCounts, removed, crossProject = false
   return {scoped: String(nextScoped), matched: String(nextMatched), categories: useDelta ? (deltaCounts.categories ?? prevCounts.categories) : prevCounts.categories};
 }
 
-function hasEnteredMembership(requested, existingKeys, returned, filters) {
-  return [...requested].some(key => !existingKeys.has(key) && returned.has(key) && ticketMatchesFilters(returned.get(key), filters));
-}
-
 /** Patch a loaded tickets page in place from a `?ids=` delta response. */
 export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters, options = null) {
   if (!canFilterDelta(filters)) return {applied: false, reason: "unsupported_filter"};
@@ -296,7 +295,8 @@ export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters, o
   if ([...returned.values()].some(ticket => !hasSourceFilterFields(ticket, filters))) return {applied: false, reason: "source_filter_ambiguous"};
   const requested = new Set(requestedKeys), patched = patchUnitList(pageData.tickets_page.units, returned, requested, filters);
   if (!patched) return {applied: false, reason: "order_or_group_changed"};
-  if (hasEnteredMembership(requested, patched.existingKeys, returned, filters)) return {applied: false, reason: "membership_entered"};
+  const entered = [...requested].some(key => !patched.existingKeys.has(key) && returned.has(key) && ticketMatchesFilters(returned.get(key), filters));
+  if (entered) return {applied: false, reason: "membership_entered"};
   const crossProject = Boolean(options?.crossProject) || (pageData.tickets_page.project_id ?? null) !== (deltaData?.tickets_page?.project_id ?? null);
   const counts = buildDeltaCounts(pageData.tickets_page.counts, deltaData?.tickets_page?.counts, patched.removed, crossProject);
   return {applied: true, data: {...pageData, tickets_page: {...pageData.tickets_page, units: patched.nextUnits, counts}}, updated: patched.updated, removed: patched.removed};
