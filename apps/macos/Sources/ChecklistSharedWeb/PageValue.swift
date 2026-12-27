@@ -42,6 +42,8 @@ package struct PageValue: Equatable, Sendable {
 
 /// One read as the page writes it, `/v1/…`. The host fills in the parts after it has checked them.
 package struct PageAddress: Sendable {
+    /// Local to one read, including when a second request repeats the same URL.
+    package let readID = UUID()
     package let text: String
     /// The segments after `/v1`, decoded once. The selector of a project stays as it is.
     package let path: [String]
@@ -75,6 +77,11 @@ package struct PageFile: Sendable {
     package var project: PageID { .init(key.project.rawValue) }
     package var version: String { String(key.version) }
     package var digest: String { key.digest }
+
+    package var iconID: PageID? {
+        guard case .icon(let id) = key.source else { return nil }
+        return PageID(id.rawValue)
+    }
 
     init(_ key: AssetKey) { self.key = key }
 
