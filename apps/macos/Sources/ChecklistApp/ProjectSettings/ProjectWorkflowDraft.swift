@@ -1,19 +1,19 @@
 import ChecklistOwner
 import Foundation
 
-struct ProjectWorkflowDraft {
-    static let providers = ["codex", "claude", "gemini"]
-    static let roles = [("Coordinator", "coordinator"), ("Implementation", "implementer"), ("Independent review", "reviewer")]
-    var policy: [String: WatchValue]
-    var mode = "future_attempts"
+package struct ProjectWorkflowDraft {
+    package static let providers = ["codex", "claude", "gemini"]
+    package static let roles = [("Coordinator", "coordinator"), ("Implementation", "implementer"), ("Independent review", "reviewer")]
+    package var policy: [String: WatchValue]
+    package var mode = "future_attempts"
 
-    init(_ policy: WatchValue) { self.policy = policy.fields }
+    package init(_ policy: WatchValue) { self.policy = policy.fields }
 
-    var enabledProviders: [String] { policy["allowed_providers"]?.array.compactMap(\.string) ?? Self.providers }
+    package var enabledProviders: [String] { policy["allowed_providers"]?.array.compactMap(\.string) ?? Self.providers }
 
-    var wire: WatchValue { .object(policy) }
+    package var wire: WatchValue { .object(policy) }
 
-    mutating func setPreset(_ preset: String) {
+    package mutating func setPreset(_ preset: String) {
         policy["routing_preset"] = .string(preset)
         for (_, role) in Self.roles {
             let preferred: String? = switch (role, preset) {
@@ -25,7 +25,7 @@ struct ProjectWorkflowDraft {
         }
     }
 
-    mutating func setProvider(_ id: String, enabled: Bool) {
+    package mutating func setProvider(_ id: String, enabled: Bool) {
         let previous = Set(enabledProviders)
         let updated = enabled ? previous.union([id]) : previous.subtracting([id])
         guard !updated.isEmpty else { return }
@@ -55,7 +55,7 @@ struct ProjectWorkflowDraft {
         })
     }
 
-    func roleChoice(_ role: String, kind: String? = nil) -> String {
+    package func roleChoice(_ role: String, kind: String? = nil) -> String {
         let roles = kind.map { kindFields($0)["roles"] } ?? policy["roles"]
         let rule = roles?[role] ?? .null
         if rule == .null { return kind == nil ? "shared" : "inherit" }
@@ -63,7 +63,7 @@ struct ProjectWorkflowDraft {
         return enabled.count == 1 ? enabled[0] : "shared"
     }
 
-    mutating func setRole(_ role: String, choice: String, kind: String? = nil) {
+    package mutating func setRole(_ role: String, choice: String, kind: String? = nil) {
         var fields = kind.map { kindFields($0) } ?? policy
         var rules = fields["roles"]?.fields ?? [:]
         if choice == "inherit" {
@@ -79,11 +79,11 @@ struct ProjectWorkflowDraft {
         if let kind { setKind(kind, fields: fields) } else { policy = fields }
     }
 
-    func kindFields(_ kind: String) -> [String: WatchValue] {
+    package func kindFields(_ kind: String) -> [String: WatchValue] {
         policy["task_kind_overrides"]?.array.first { $0["kind"].string == kind }?.fields ?? [:]
     }
 
-    mutating func setKind(_ kind: String, fields: [String: WatchValue]) {
+    package mutating func setKind(_ kind: String, fields: [String: WatchValue]) {
         var row = fields
         row["kind"] = .string(kind)
         var overrides = policy["task_kind_overrides"]?.array ?? []

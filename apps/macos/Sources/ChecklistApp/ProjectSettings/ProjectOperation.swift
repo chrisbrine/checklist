@@ -4,7 +4,7 @@ import Foundation
 import Observation
 import SwiftUI
 
-enum ProjectStep: Sendable {
+package enum ProjectStep: Sendable {
     case finished(WatchValue)
     case pending(String, @Sendable (ProjectSettingsClient) async throws -> ProjectStep)
 

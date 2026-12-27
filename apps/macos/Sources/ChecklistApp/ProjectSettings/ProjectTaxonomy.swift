@@ -2,22 +2,22 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-enum ProjectTaxonomyKind: String, CaseIterable, Identifiable {
+package enum ProjectTaxonomyKind: String, CaseIterable, Identifiable {
     case status, tag
 
-    var id: Self { self }
-    var collection: String { rawValue + (self == .status ? "es" : "s") }
+    package var id: Self { self }
+    package var collection: String { rawValue + (self == .status ? "es" : "s") }
 }
 
-struct ProjectTaxonomyRow: Sendable, Identifiable {
-    let kind: ProjectTaxonomyKind
+package struct ProjectTaxonomyRow: Sendable, Identifiable {
+    package let kind: ProjectTaxonomyKind
     let project: String
-    let record: WatchValue
+    package let record: WatchValue
 
-    var recordID: String { record["id"].string ?? "" }
-    var id: OpaqueID { recordID.opaqueID }
-    var name: String { record.text("name") ?? recordID }
-    var category: String { record["category"].string ?? "" }
+    package var recordID: String { record["id"].string ?? "" }
+    package var id: OpaqueID { recordID.opaqueID }
+    package var name: String { record.text("name") ?? recordID }
+    package var category: String { record["category"].string ?? "" }
     var retired: Bool { record["retired"].bool == true }
 
     init(_ row: WatchValue, kind: ProjectTaxonomyKind, project: String) throws {
@@ -34,7 +34,7 @@ struct ProjectTaxonomyRow: Sendable, Identifiable {
         [kind.rawValue + "_id": .string(recordID), "expected_revision": .integer(try record.requiredRevision())]
     }
 
-    func command(_ action: String, fields: [String: WatchValue] = [:], over channel: ProjectSettingsClient) throws -> ProjectCommand {
+    package func command(_ action: String, fields: [String: WatchValue] = [:], over channel: ProjectSettingsClient) throws -> ProjectCommand {
         let arguments = try fields.merging(revisionFields()) { _, current in current }
         return ProjectCommand(method: kind.rawValue + "_" + action, project: project, subject: recordID, fields: arguments) {
             try await verify(over: channel)
@@ -47,27 +47,27 @@ struct ProjectTaxonomyRow: Sendable, Identifiable {
     }
 }
 
-struct ProjectTaxonomySnapshot {
-    let rows: [ProjectTaxonomyRow]
+package struct ProjectTaxonomySnapshot {
+    package let rows: [ProjectTaxonomyRow]
 
-    init(_ value: WatchValue, project: String) throws {
+    package init(_ value: WatchValue, project: String) throws {
         rows = try ProjectTaxonomyKind.allCases.flatMap { kind in
             try value.requireArray(kind.collection).map { try ProjectTaxonomyRow($0, kind: kind, project: project) }
         }
     }
 
-    func rows(_ kind: ProjectTaxonomyKind) -> [ProjectTaxonomyRow] {
+    package func rows(_ kind: ProjectTaxonomyKind) -> [ProjectTaxonomyRow] {
         rows.filter { $0.kind == kind && !$0.retired }
             .sorted { ($0.record["sort_order"].integer ?? 0, $0.name) < ($1.record["sort_order"].integer ?? 0, $1.name) }
     }
 }
 
-struct StatusRetirementTicket: Identifiable, Equatable, Sendable {
+package struct StatusRetirementTicket: Identifiable, Equatable, Sendable {
     let recordID: String
-    let key: String
-    let title: String
-    let revision: Int64
-    var id: OpaqueID { recordID.opaqueID }
+    package let key: String
+    package let title: String
+    package let revision: Int64
+    package var id: OpaqueID { recordID.opaqueID }
 
     init(_ row: WatchValue, status: ProjectTaxonomyRow) throws {
         guard row["project_id"].string.opaqueID == status.project.opaqueID,
@@ -78,16 +78,16 @@ struct StatusRetirementTicket: Identifiable, Equatable, Sendable {
         revision = try row.requiredRevision()
     }
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.key == rhs.key && lhs.title == rhs.title && lhs.revision == rhs.revision
     }
 }
 
-struct StatusRetirement: Sendable {
-    let status: ProjectTaxonomyRow
-    let tickets: [StatusRetirementTicket]
+package struct StatusRetirement: Sendable {
+    package let status: ProjectTaxonomyRow
+    package let tickets: [StatusRetirementTicket]
 
-    static func load(_ status: ProjectTaxonomyRow, over channel: ProjectSettingsClient) async throws -> Self {
+    package static func load(_ status: ProjectTaxonomyRow, over channel: ProjectSettingsClient) async throws -> Self {
         try await status.verify(over: channel)
         async let active = list(status, surface: .current, over: channel)
         async let archived = list(status, surface: .archived, over: channel)
@@ -97,7 +97,7 @@ struct StatusRetirement: Sendable {
         return Self(status: status, tickets: tickets)
     }
 
-    func command(target: ProjectTaxonomyRow?, over channel: ProjectSettingsClient) throws -> ProjectCommand {
+    package func command(target: ProjectTaxonomyRow?, over channel: ProjectSettingsClient) throws -> ProjectCommand {
         let extra = try remap(to: target)
         var command = try status.command("retire", fields: extra, over: channel)
         if let target {

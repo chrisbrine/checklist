@@ -3,7 +3,7 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-let projectTicketKinds = ["work", "bug", "asset", "playtest", "question"]
+package let projectTicketKinds = ["work", "bug", "asset", "playtest", "question"]
 
 enum ProjectWorkSection: String, CaseIterable {
     case context = "Context"
@@ -34,11 +34,11 @@ struct ProjectWorkPanel: View {
     }
 }
 
-struct ProjectDefaultsDraft: Equatable {
-    struct Hint: Equatable, Identifiable {
-        let id: String
-        var brief: String
-        var outcome: String
+package struct ProjectDefaultsDraft: Equatable {
+    package struct Hint: Equatable, Identifiable {
+        package let id: String
+        package var brief: String
+        package var outcome: String
 
         var fields: [String: WatchValue] {
             var fields: [String: WatchValue] = ["kind": .string(id)]
@@ -48,17 +48,17 @@ struct ProjectDefaultsDraft: Equatable {
         }
     }
 
-    var enabled: Set<String>
-    var defaultKind: String
-    var hints: [Hint]
-    var group: String
-    var order: String
-    var alerts: String
-    var healthEnabled: Bool
-    var inactivity: Int
-    var grace: Int
+    package var enabled: Set<String>
+    package var defaultKind: String
+    package var hints: [Hint]
+    package var group: String
+    package var order: String
+    package var alerts: String
+    package var healthEnabled: Bool
+    package var inactivity: Int
+    package var grace: Int
 
-    init(_ project: WatchValue) {
+    package init(_ project: WatchValue) {
         let capture = project["capture_defaults"]
         enabled = Set(capture["enabled_kinds"].array.compactMap(\.string))
         if capture["enabled_kinds"] == .null { enabled = Set(projectTicketKinds) }
@@ -77,7 +77,7 @@ struct ProjectDefaultsDraft: Equatable {
         grace = Int(health["response_grace_minutes"].integer ?? 20)
     }
 
-    mutating func setEnabled(_ kind: String, _ value: Bool) {
+    package mutating func setEnabled(_ kind: String, _ value: Bool) {
         guard kind != "work" else { return }
         if value { enabled.insert(kind) }
         else {
@@ -101,7 +101,7 @@ struct ProjectDefaultsDraft: Equatable {
                  "response_grace_minutes": .integer(Int64(grace))])
     }
 
-    func edits(from observed: Self) -> [String: WatchValue] {
+    package func edits(from observed: Self) -> [String: WatchValue] {
         var fields: [String: WatchValue] = [:]
         if capture != observed.capture { fields["capture_defaults"] = capture }
         if defaultView != observed.defaultView { fields["default_view"] = defaultView }

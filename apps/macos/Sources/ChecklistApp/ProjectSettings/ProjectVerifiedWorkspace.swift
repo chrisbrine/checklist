@@ -4,7 +4,7 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-enum ProjectSetupGuidance {
+package enum ProjectSetupGuidance {
     static let creationNote =
         "Creating a project creates only the project record. It binds no folder, attaches no conversation, and claims no work. After creation, verify a Mac machine workspace or bind an enrolled container folder with `project_workspace_bind`."
 
@@ -23,7 +23,7 @@ enum ProjectSetupGuidance {
             """
     }
 
-    static func workspaceBindInstruction(projectID: String, origin: ServerOrigin) throws -> String {
+    package static func workspaceBindInstruction(projectID: String, origin: ServerOrigin) throws -> String {
         guard projectID.utf8.count == 36, let parsed = UUID(uuidString: projectID),
               parsed.uuidString.lowercased() == projectID.lowercased() else {
             throw ClientError.invalidRequest
@@ -41,7 +41,7 @@ enum ProjectSetupGuidance {
     }
 
     @MainActor
-    static func copy(_ text: String) -> Bool {
+    package static func copy(_ text: String) -> Bool {
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(text, forType: .string)
     }

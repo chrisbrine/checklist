@@ -2,13 +2,14 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct ProjectSettingsClient: Sendable {
-    let client: ChecklistClient
-    let scope: InstallationScope
+package struct ProjectSettingsClient: Sendable {
+    package let client: ChecklistClient
+    package let scope: InstallationScope
     let isCurrent: @Sendable () async -> Bool
     private let namespace: String
+    package var feature: CommandFeature?
 
-    init(client: ChecklistClient, scope: InstallationScope, namespace: UUID = UUID(),
+    package init(client: ChecklistClient, scope: InstallationScope, namespace: UUID = UUID(),
          isCurrent: @escaping @Sendable () async -> Bool) {
         self.client = client
         self.scope = scope
@@ -16,12 +17,12 @@ struct ProjectSettingsClient: Sendable {
         self.isCurrent = isCurrent
     }
 
-    func authorize() async throws {
+    package func authorize() async throws {
         try Task.checkCancellation()
         guard await isCurrent(), try await client.currentScope() == scope else { throw ClientError.stale }
     }
 
-    func project(_ id: String) async throws -> WatchValue {
+    package func project(_ id: String) async throws -> WatchValue {
         let catalog = try await client.ownerRead(["v1", "projects"], arguments: [
             .init(name: "include_archived", value: "true")
         ], namespace: namespace)
@@ -32,19 +33,19 @@ struct ProjectSettingsClient: Sendable {
         return row
     }
 
-    func read(_ section: String, project: String, arguments: [URLQueryItem] = []) async throws -> WatchValue {
+    package func read(_ section: String, project: String, arguments: [URLQueryItem] = []) async throws -> WatchValue {
         let data = try await client.ownerRead(["v1", "projects", project, section], project: project, arguments: arguments, namespace: namespace)
         try await authorize()
         return data
     }
 
-    func verify(_ basis: ProjectRevision) async throws {
+    package func verify(_ basis: ProjectRevision) async throws {
         let current = try await project(basis.project)
         guard current["id"].string.opaqueID == basis.project.opaqueID,
               current["revision"].integer == basis.revision else { throw ClientError.stale }
     }
 
-    func send(_ command: ProjectCommand) async throws -> OwnerResult {
+    package func send(_ command: ProjectCommand) async throws -> OwnerResult {
         let action = try OwnerAction(command.method, project: command.project, subject: command.subject,
                                      fields: command.fields, route: command.route) {
             try await authorize()
@@ -52,7 +53,12 @@ struct ProjectSettingsClient: Sendable {
             try await command.verifyExtra()
             try await authorize()
         }
-        return try await action.send(using: client, scope: scope)
+        let result = try await action.send(using: client, scope: scope, feature: feature)
+        if let feature, case .committed(let id, _) = result,
+           ["upload_reserve", "upload_commit"].contains(command.method) {
+            try await client.retireFeature(feature.scope, commandID: id)
+        }
+        return result
     }
 
     func recover(_ id: String, project: String?) async throws -> OwnerResult {
@@ -90,10 +96,10 @@ struct ProjectSettingsClient: Sendable {
     }
 }
 
-struct ProjectRevision: Sendable {
-    let project: String
-    let revision: Int64
-    init(_ row: WatchValue, project: String) throws {
+package struct ProjectRevision: Sendable {
+    package let project: String
+    package let revision: Int64
+    package init(_ row: WatchValue, project: String) throws {
         guard !project.isEmpty, row["id"].string.opaqueID == project.opaqueID else {
             throw ClientError.invalidResponse
         }
@@ -104,21 +110,35 @@ struct ProjectRevision: Sendable {
     var fields: [String: WatchValue] { ["expected_revision": .integer(revision)] }
 }
 
-struct ProjectCommand: Sendable {
-    let method: String
+package struct ProjectCommand: Sendable {
+    package let method: String
     let project: String?
     let subject: String
-    let fields: [String: WatchValue]
-    var basis: ProjectRevision?
+    package let fields: [String: WatchValue]
+    package var basis: ProjectRevision?
     var route: [String]?
-    var verifyExtra: @Sendable () async throws -> Void = {}
+    package var verifyExtra: @Sendable () async throws -> Void = {}
 
-    static func edit(_ basis: ProjectRevision, _ fields: [String: WatchValue]) -> Self {
+    package static func edit(_ basis: ProjectRevision, _ fields: [String: WatchValue]) -> Self {
         bound("project_edit", basis, fields)
     }
 
-    static func archive(_ basis: ProjectRevision, archived: Bool) -> Self {
+    package static func archive(_ basis: ProjectRevision, archived: Bool) -> Self {
         bound("project_archive", basis, ["archived": .boolean(archived)])
+    }
+
+    package static func changeAgentRule(_ basis: ProjectRevision, allow: Bool) -> Self {
+        .bound("project_settings_save", basis, [
+            "policy": .object(["agent_rule_changes": .string(allow ? "allowed" : "owner_only")])
+        ])
+    }
+
+    package static func clearImage(_ basis: ProjectRevision) -> Self {
+        .bound("project_icon_clear", basis)
+    }
+
+    package static func create(_ kind: ProjectTaxonomyKind, basis: ProjectRevision, fields: [String: WatchValue]) -> Self {
+        Self(method: kind.rawValue + "_create", project: basis.project, subject: basis.project, fields: fields, basis: basis)
     }
 
     static func bound(_ method: String, _ basis: ProjectRevision, _ fields: [String: WatchValue] = [:]) -> Self {

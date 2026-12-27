@@ -60,16 +60,16 @@ struct ProjectContextPanel: View {
     }
 }
 
-struct ProjectContextDraft {
-    var brief: String
-    var decisions: [ProjectDecisionDraft]
+package struct ProjectContextDraft {
+    package var brief: String
+    package var decisions: [ProjectDecisionDraft]
 
-    init(_ project: WatchValue) {
+    package init(_ project: WatchValue) {
         brief = project["brief"].string ?? ""
         decisions = project["pinned_decisions"].array.map(ProjectDecisionDraft.init)
     }
 
-    func command(from observed: Self, basis: ProjectRevision) -> ProjectCommand? {
+    package func command(from observed: Self, basis: ProjectRevision) -> ProjectCommand? {
         var fields: [String: WatchValue] = [:]
         if brief != observed.brief {
             guard brief.utf8.count <= 65_536 else { return nil }
@@ -93,16 +93,16 @@ extension ProjectStep {
     }
 }
 
-struct ProjectDecisionDraft: Identifiable {
-    let id = UUID()
+package struct ProjectDecisionDraft: Identifiable {
+    package let id = UUID()
     private let recordID: String?
     private let tagIDs: [WatchValue]
     private let originalKinds: [WatchValue]
-    var body: String
-    var title: String
-    var kinds: Set<String>
+    package var body: String
+    package var title: String
+    package var kinds: Set<String>
 
-    init(_ row: WatchValue) {
+    package init(_ row: WatchValue) {
         recordID = row["id"].string
         tagIDs = row["tag_ids"].array
         originalKinds = row["task_kinds"].array
@@ -111,12 +111,12 @@ struct ProjectDecisionDraft: Identifiable {
         kinds = Set(originalKinds.compactMap(\.string))
     }
 
-    var valid: Bool {
+    package var valid: Bool {
         !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             body.utf8.count <= 4000 && title.utf8.count <= 200
     }
 
-    var wire: WatchValue {
+    package var wire: WatchValue {
         let kindsInOrder = kinds == Set(originalKinds.compactMap(\.string))
             ? originalKinds : projectTicketKinds.filter(kinds.contains).map(WatchValue.string)
         var fields: [String: WatchValue] = [

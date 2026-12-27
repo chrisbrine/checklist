@@ -1,0 +1,62 @@
+import ChecklistOwner
+import ChecklistTransport
+import ChecklistWorkspaceAdminHost
+import Foundation
+import XCTest
+@testable import ChecklistWorkspaceProjectAdmin
+
+final class SettingsDisplayTests: XCTestCase {
+    static let project: WatchValue = .object([
+        "id": .string("alpine"), "revision": .integer(7), "name": .string("Alpine"), "key_prefix": .string("AL"),
+        "archived": .boolean(false), "icon_asset": .object(["object_id": .string("private-object")]),
+        "workspace_binding": .object(["label": .string("Builds"), "revision": .integer(2), "root_ref": .string("private-root")]),
+        "policy": .object(["agent_rule_changes": .string("owner_only"), "routing_preset": .string("shared")])
+    ])
+
+    func testEveryScreenCreatesAnAuthorizedSnapshotWithoutRawRecords() throws {
+        let taxonomy = WatchValue.object(["tags": .array([]), "statuses": .array([])])
+        var editor = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: taxonomy)
+        for section in SettingsSection.allCases {
+            XCTAssertTrue(try editor.navigate(section.control.name))
+            let snapshot = try editor.display.snapshot()
+            XCTAssertFalse(snapshot.json.contains("private-"))
+            XCTAssertFalse(snapshot.json.contains("root_ref"))
+            XCTAssertTrue(editor.display.controls.contains { $0.name == section.control.name })
+            XCTAssertFalse(editor.display.groups.flatMap(\.fields).contains { $0.name == "agent_rule_changes" })
+        }
+    }
+
+    func testOnlyDisplayedFieldsAreDraftable() throws {
+        var editor = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: .object(["tags": .array([]), "statuses": .array([])]))
+        let values = ["name": "Ridge", "prefix": "R", "symbol": "leaf", "accent": "teal"]
+        XCTAssertThrowsError(try editor.edit("edit_workflow", values: values))
+        XCTAssertThrowsError(try editor.edit("edit_identity", values: values.merging(["command": "test"]) { $1 }))
+        XCTAssertThrowsError(try editor.edit("edit_identity", values: values.merging(["accent": "bad"]) { $1 }))
+        try editor.edit("edit_identity", values: values)
+        XCTAssertEqual(editor.identity.name, "Ridge")
+    }
+
+    func testCarryForwardRequiresTheSameUnsubmittedValues() throws {
+        let taxonomy = WatchValue.object(["tags": .array([]), "statuses": .array([])])
+        var editor = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: taxonomy)
+        editor.context.brief = "Keep this"
+        editor.identity.name = "Ridge"
+        var latest = Self.project.fields
+        latest["revision"] = .integer(8)
+        latest["name"] = .string("Ridge")
+        for changed in [false, true] {
+            if changed { latest["brief"] = .string("Someone else's edit") }
+            var draft = try SettingsDraft(editor)
+            let record = WatchValue.object(latest)
+            let remaining = try draft.remaining(after: "save_identity", project: record)
+            XCTAssertNotNil(remaining)
+            XCTAssertNil(draft.fields["name"])
+            var next = try ProjectEditor(project: record, id: "alpine", taxonomy: taxonomy)
+            if changed { XCTAssertThrowsError(try draft.restore(into: &next)) }
+            else {
+                try draft.restore(into: &next)
+                XCTAssertEqual(next.context.brief, "Keep this")
+            }
+        }
+    }
+}

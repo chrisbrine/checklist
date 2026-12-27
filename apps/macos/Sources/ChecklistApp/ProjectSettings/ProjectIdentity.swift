@@ -2,24 +2,24 @@ import ChecklistOwner
 import ChecklistStyle
 import SwiftUI
 
-struct ProjectIdentity: Equatable {
-    static let symbols = ["folder", "checklist", "gamecontroller", "app", "leaf", "tram", "sparkles", "hammer",
+package struct ProjectIdentity: Equatable {
+    package static let symbols = ["folder", "checklist", "gamecontroller", "app", "leaf", "tram", "sparkles", "hammer",
                           "moon.stars", "film"]
-    static let accents = ["system", "teal", "blue", "purple", "orange", "green", "pink"]
+    package static let accents = ["system", "teal", "blue", "purple", "orange", "green", "pink"]
 
-    var name: String
-    var prefix: String
-    var symbol: String
-    var accent: String
+    package var name: String
+    package var prefix: String
+    package var symbol: String
+    package var accent: String
 
-    init(_ project: WatchValue = .null) {
+    package init(_ project: WatchValue = .null) {
         name = project["name"].string ?? ""
         prefix = project["key_prefix"].string ?? ""
         symbol = project["icon"].string ?? "folder"
         accent = project["accent"].string ?? "teal"
     }
 
-    var valid: Bool {
+    package var valid: Bool {
         !cleanName.isEmpty && cleanName.utf8.count <= 200 && (1...12).contains(cleanPrefix.utf8.count) &&
             cleanPrefix.utf8.first.map { (65...90).contains($0) } == true &&
             cleanPrefix.utf8.allSatisfy { (65...90).contains($0) || (48...57).contains($0) }
@@ -28,7 +28,7 @@ struct ProjectIdentity: Equatable {
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var cleanPrefix: String { prefix.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
 
-    func edits(from observed: Self) -> [String: WatchValue] {
+    package func edits(from observed: Self) -> [String: WatchValue] {
         let previous = observed.fields
         return fields.filter { previous[$0.key] != $0.value }
     }

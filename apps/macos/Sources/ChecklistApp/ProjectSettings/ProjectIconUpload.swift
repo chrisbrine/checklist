@@ -12,13 +12,13 @@ enum ProjectImageError: Error {
     }
 }
 
-struct ProjectIconFile: Sendable {
+package struct ProjectIconFile: Sendable {
     static let maximumBytes = 5 * 1024 * 1024
-    let name: String
+    package let name: String
     let data: Data
     let digest: String
 
-    init(_ url: URL) throws {
+    package init(_ url: URL) throws {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let resource = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -64,13 +64,15 @@ struct ProjectIconFile: Sendable {
     }
 }
 
-struct ProjectIconUpload: Sendable {
+package struct ProjectIconUpload: Sendable {
     let file: ProjectIconFile
     let basis: ProjectRevision
 
+    package init(file: ProjectIconFile, basis: ProjectRevision) { self.file = file; self.basis = basis }
+
     private var base: [String] { ["v1", "projects", basis.project, "uploads"] }
 
-    func start(over channel: ProjectSettingsClient) async throws -> ProjectStep {
+    package func start(over channel: ProjectSettingsClient) async throws -> ProjectStep {
         let bytes = Int64(file.data.count)
         let reserve = ProjectCommand(method: "upload_reserve", project: basis.project,
                                      subject: basis.project + ":" + file.digest,
