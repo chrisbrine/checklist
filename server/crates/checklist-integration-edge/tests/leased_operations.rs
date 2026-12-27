@@ -140,6 +140,7 @@ async fn verify_leased_source_ops(
 ) {
     let scope = sample_scope("fake.example.test");
     verify_validate_and_scopes(client, cred, &scope).await;
+    verify_discovery(client, cred, &scope).await;
     verify_items_and_full_fetch(client, cred, &scope).await;
     verify_managed_attachment_upload(client, cred, &scope, expected_att).await;
     verify_apply_action_op(client, cred, &scope).await;
@@ -174,6 +175,39 @@ async fn verify_validate_and_scopes(
         .await
         .unwrap();
     assert!(matches!(scopes.result, EdgeOperationResult::ListScopes(p) if p.scopes.len() == 1));
+}
+
+async fn verify_discovery(
+    client: &IntegrationEdgeClient,
+    cred: &EdgeCredentialInput,
+    scope: &ExternalScope,
+) {
+    use checklist_integration_core::source::ScopeDiscovery;
+    for (owner, query, expected) in [
+        (None, "acm", Some("acme")),
+        (None, "sudoku", None),
+        (Some("Acme"), "sudo", Some("acme/sudoku")),
+        (Some("ac"), "", None),
+    ] {
+        let op = EdgeOperation::DiscoverScopes(ScopeDiscovery {
+            organization: owner.map(str::to_owned),
+            query: Some(query.to_owned()),
+            cursor: None,
+            limit: 10,
+        });
+        let response = client
+            .execute(&build_exec_request(scope, cred, op))
+            .await
+            .unwrap();
+        let EdgeOperationResult::ListScopes(page) = response.result else {
+            panic!("wrong reply")
+        };
+        assert_eq!(
+            page.scopes.first().map(|s| s.canonical_id.as_str()),
+            expected
+        );
+        assert!(!page.has_more);
+    }
 }
 
 async fn verify_items_and_full_fetch(

@@ -284,7 +284,7 @@ fn build_issue_list_query(
     build_query(&pairs)
 }
 
-fn parse_page_number(cursor: Option<&str>) -> Result<u32, core::SourceError> {
+pub(crate) fn parse_page_number(cursor: Option<&str>) -> Result<u32, core::SourceError> {
     let Some(raw) = cursor.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(1);
     };

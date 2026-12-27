@@ -1,6 +1,7 @@
 //! Integration, fixture, webhook and CL-745 conformance tests for `checklist-integration-gitea`.
 
 mod gitea_adapter {
+    mod discovery;
     pub(crate) mod fixtures;
     pub(crate) mod intake_and_actions;
     pub(crate) mod mock_issues;

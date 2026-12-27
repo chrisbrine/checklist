@@ -102,6 +102,17 @@ pub struct ValidatedAccount {
     pub expires_at: Option<OffsetDateTime>,
 }
 
+/// Account memberships and reachable owners when organization is absent, otherwise its scopes.
+/// Cursors are adapter-local. Only the API opens and seals client continuations.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeDiscovery {
+    pub organization: Option<String>,
+    pub query: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: u32,
+}
+
 /// Paginated list of external scopes visible to a credential (§1.4).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ScopePage {
@@ -267,6 +278,18 @@ pub trait IssueSource: Send + Sync {
         cursor: Option<&'a str>,
         limit: u32,
     ) -> SourceFuture<'a, Result<ScopePage, SourceError>>;
+
+    /// Supply a bounded page for edge projection. By default use authenticated repositories
+    /// without global search. The edge restricts rows to exact owners before returning them.
+    fn discover_scopes<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        request: &'a ScopeDiscovery,
+    ) -> SourceFuture<'a, Result<ScopePage, SourceError>> {
+        let cursor = request.cursor.as_deref();
+        self.list_scopes(ctx, credential, None, cursor, request.limit)
+    }
 
     /// List items changed since `request.cursor` (paged, bounded, excluding PRs on code hosts).
     fn list_changed_items<'a>(

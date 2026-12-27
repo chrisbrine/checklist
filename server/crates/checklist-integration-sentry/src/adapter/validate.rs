@@ -34,22 +34,28 @@ pub(super) async fn validate_credential(
     }
     let scopes = fetch_granted_scopes(source, ctx, credential).await?;
     check_declared_scopes(&scopes)?;
-    let (org, region_host) = source
-        .discover_org(ctx, credential, credential.account_hint.as_deref())
-        .await?;
-    if scopes.is_empty() {
-        probe_regional_project_access(source, ctx, credential, &region_host, &org.slug).await?;
+    let orgs = super::organizations::page(source, ctx, credential, None, 2).await?;
+    if orgs.scopes.is_empty() {
+        return Err(SourceError::PermissionMissing {
+            missing_permissions: vec![PERM_ORG_READ.into()],
+            message: "Sentry token cannot access any organization".into(),
+        });
     }
-    let account_display = format_org_display(&org.name, &org.slug);
+    if scopes.is_empty() {
+        for org in orgs.scopes {
+            probe_regional_project_access(source, ctx, credential, &org.host, &org.canonical_id)
+                .await?;
+        }
+    }
     let granted_scopes = if scopes.is_empty() {
         default_inferred_scopes()
     } else {
         scopes
     };
     Ok(ValidatedAccount {
-        account_display,
+        account_display: "Sentry account".into(),
         host: SENTRY_DEFAULT_HOST.to_owned(),
-        resolved_api_host: Some(region_host),
+        resolved_api_host: None,
         granted_scopes,
         missing_permissions: Vec::new(),
         permission_summary: format!("{PERM_ISSUE_EVENT_RW}, {PERM_PROJECT_READ}, {PERM_ORG_READ}"),
@@ -62,13 +68,12 @@ async fn fetch_granted_scopes(
     ctx: &EdgeRequestContext,
     credential: &ResolvedCredential,
 ) -> Result<Vec<String>, SourceError> {
-    let control = source.control_host(ctx)?;
     match source
         .http
         .get_json::<SentryAuthIndex>(
             ctx,
             credential,
-            &control,
+            SENTRY_DEFAULT_HOST,
             "/api/0/",
             ErrorContext::Credential {
                 required_permission: PERM_ORG_READ,
@@ -143,15 +148,6 @@ async fn probe_regional_project_access(
         )
         .await?;
     Ok(())
-}
-
-fn format_org_display(name: &str, slug: &str) -> String {
-    let clean_name = name.trim();
-    if clean_name.is_empty() || clean_name.eq_ignore_ascii_case(slug) {
-        slug.to_owned()
-    } else {
-        format!("{clean_name} ({slug})")
-    }
 }
 
 fn default_inferred_scopes() -> Vec<String> {

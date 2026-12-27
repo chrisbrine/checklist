@@ -1,5 +1,9 @@
 //! `GitHubIssueSource` implementing `checklist_integration_core::IssueSource`.
 
+mod discovery;
+mod installations;
+
+use checklist_integration_core::source::ScopeDiscovery;
 use checklist_integration_core::{
     AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage, ChangedItemsRequest,
     DownloadedAttachment, EdgeRequestContext, ExternalAction, ExternalActionReceipt, ExternalItem,
@@ -11,7 +15,7 @@ use reqwest::{Client, Method};
 use crate::actions::apply_github_action;
 use crate::app_manifest::convert_app_manifest_code;
 use crate::attachments::download_attachment;
-use crate::auth::{ResolvedAuth, TokenCache, resolve_auth, resolve_auth_fresh};
+use crate::auth::{ResolvedAuth, TokenCache, resolve_auth_fresh};
 use crate::http::{ApiRequest, GitHubHttpClient, NotFoundKind, parse_github_expiration_header};
 use crate::intake::{self, IntakeCtx};
 use crate::manifest::{GITHUB_DEFAULT_API_BASE_URL, github_manifest};
@@ -95,6 +99,9 @@ impl GitHubIssueSource {
                     converted.app_name
                 ),
             });
+        }
+        if let Some(app) = installations::unbound(ctx, credential)? {
+            return installations::validate(self, ctx, &app).await;
         }
         let auth = resolve_auth_fresh(&self.http, &self.token_cache, ctx, credential).await?;
         if auth.is_app_installation {
@@ -186,11 +193,18 @@ impl IssueSource for GitHubIssueSource {
         cursor: Option<&'a str>,
         limit: u32,
     ) -> SourceFuture<'a, Result<ScopePage, SourceError>> {
-        Box::pin(async move {
-            let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
-            let ic = self.intake_ctx(ctx, &auth);
-            intake::list_scopes(&ic, query, cursor, limit).await
-        })
+        Box::pin(discovery::legacy(
+            self, ctx, credential, query, cursor, limit,
+        ))
+    }
+
+    fn discover_scopes<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        request: &'a ScopeDiscovery,
+    ) -> SourceFuture<'a, Result<ScopePage, SourceError>> {
+        Box::pin(discovery::fetch(self, ctx, credential, request))
     }
 
     fn list_changed_items<'a>(
@@ -200,7 +214,7 @@ impl IssueSource for GitHubIssueSource {
         request: ChangedItemsRequest<'a>,
     ) -> SourceFuture<'a, Result<ChangedItemsPage, SourceError>> {
         Box::pin(async move {
-            let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
+            let auth = installations::for_scope(self, ctx, credential, request.scope).await?;
             let ic = self.intake_ctx(ctx, &auth);
             intake::list_changed_items(&ic, request).await
         })
@@ -214,7 +228,7 @@ impl IssueSource for GitHubIssueSource {
         external_id: &'a str,
     ) -> SourceFuture<'a, Result<ExternalItem, SourceError>> {
         Box::pin(async move {
-            let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
+            let auth = installations::for_scope(self, ctx, credential, scope).await?;
             let ic = self.intake_ctx(ctx, &auth);
             intake::fetch_item_full(&ic, scope, external_id).await
         })
@@ -228,7 +242,7 @@ impl IssueSource for GitHubIssueSource {
         sink: &'a mut dyn AttachmentSink,
     ) -> SourceFuture<'a, Result<DownloadedAttachment, SourceError>> {
         Box::pin(async move {
-            let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
+            let auth = installations::for_scope(self, ctx, credential, request.scope).await?;
             let res = download_attachment(&self.http, &auth.bearer_token, request, sink).await;
             self.token_cache
                 .evict_on_auth_error(auth.app_cache_key, &res)
@@ -246,7 +260,7 @@ impl IssueSource for GitHubIssueSource {
         action: &'a ExternalAction,
     ) -> SourceFuture<'a, Result<ExternalActionReceipt, SourceError>> {
         Box::pin(async move {
-            let auth = resolve_auth(&self.http, &self.token_cache, ctx, credential).await?;
+            let auth = installations::for_scope(self, ctx, credential, scope).await?;
             let res = apply_github_action(
                 &self.http,
                 &auth.bearer_token,

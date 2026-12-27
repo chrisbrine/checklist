@@ -143,27 +143,29 @@ async fn resolve_auth_inner(
     credential: &ResolvedCredential,
     use_cache: bool,
 ) -> Result<ResolvedAuth, SourceError> {
-    if let Some(expires_at) = credential.expires_at
-        && expires_at <= ctx.observed_at
-    {
+    match app(ctx, credential)? {
+        Some(app) => resolve_app_auth(http, cache, ctx, &app, use_cache).await,
+        None => Ok(resolve_pat_auth(credential)),
+    }
+}
+
+pub(crate) fn app(
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+) -> Result<Option<GitHubAppCredential>, SourceError> {
+    if credential.expires_at.is_some_and(|e| e <= ctx.observed_at) {
         return Err(SourceError::CredentialExpired {
-            expired_at: Some(expires_at),
+            expired_at: credential.expires_at,
             message: "GitHub credential has expired".to_owned(),
         });
     }
     match credential.kind {
-        CredentialKind::GithubAppInstallation => {
-            let app_cred = parse_app_credential(credential.secret())?;
-            resolve_app_auth(http, cache, ctx, &app_cred, use_cache).await
+        CredentialKind::FineGrainedPat => Ok(None),
+        CredentialKind::VaultReference if !credential.secret().trim_start().starts_with('{') => {
+            Ok(None)
         }
-        CredentialKind::FineGrainedPat => Ok(resolve_pat_auth(credential)),
-        CredentialKind::VaultReference => {
-            if credential.secret().trim_start().starts_with('{') {
-                let app_cred = parse_app_credential(credential.secret())?;
-                resolve_app_auth(http, cache, ctx, &app_cred, use_cache).await
-            } else {
-                Ok(resolve_pat_auth(credential))
-            }
+        CredentialKind::GithubAppInstallation | CredentialKind::VaultReference => {
+            parse_app_credential(credential.secret()).map(Some)
         }
         other => Err(SourceError::InvalidInput {
             field: "credential.kind",
@@ -196,7 +198,7 @@ fn pem_fingerprint(private_key_pem: &str) -> [u8; 32] {
     out
 }
 
-async fn resolve_app_auth(
+pub(crate) async fn resolve_app_auth(
     http: &GitHubHttpClient,
     cache: &TokenCache,
     ctx: &EdgeRequestContext,
@@ -286,7 +288,7 @@ async fn exchange_installation_token(
     GitHubHttpClient::parse_json(&resp.body)
 }
 
-fn check_required_app_permissions(
+pub(crate) fn check_required_app_permissions(
     permissions: &BTreeMap<String, String>,
 ) -> Result<(), SourceError> {
     let mut missing = Vec::new();

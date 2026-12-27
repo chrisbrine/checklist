@@ -168,6 +168,7 @@ pub enum EdgeOperation {
         cursor: Option<String>,
         limit: u32,
     },
+    DiscoverScopes(checklist_integration_core::source::ScopeDiscovery),
     ListChangedItems {
         scope: ExternalScope,
         cursor: LinkCursorState,

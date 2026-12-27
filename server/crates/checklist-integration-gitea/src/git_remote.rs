@@ -1,5 +1,8 @@
 //! Pure git remote URL parser and workspace scope suggestion ranker (§7.2).
 
+mod listing;
+pub use listing::{annotate_scopes, project_discovery, valid_owner};
+
 use std::collections::BTreeSet;
 
 use checklist_integration_core::{ExternalScope, ExternalVisibility};
@@ -23,6 +26,31 @@ pub struct ScopeSuggestion {
 pub struct WorkspaceSuggestionHints {
     pub git_remotes: Vec<(Option<String>, String)>,
     pub workspace_slugs: Vec<String>,
+}
+
+fn valid_remote_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+impl WorkspaceSuggestionHints {
+    pub fn from_inputs(remotes: &[String], slug: Option<&str>) -> Self {
+        let mut hints = Self::default();
+        for raw in remotes {
+            let pair = raw
+                .split_once('=')
+                .filter(|(name, _)| valid_remote_name(name));
+            let entry = match pair {
+                Some((name, url)) => (Some(name.to_owned()), url.to_owned()),
+                None => (None, raw.to_owned()),
+            };
+            hints.git_remotes.push(entry);
+        }
+        hints.workspace_slugs.extend(slug.map(str::to_owned));
+        hints
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
