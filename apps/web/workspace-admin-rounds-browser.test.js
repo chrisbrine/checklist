@@ -77,7 +77,7 @@ async function actions({page, start, proof, key, click, calls}) {
   assert.equal(await page.locator("b").count(), 0);
   await key("direction").fill("Go west");
   await click("approve_direction");
-  await key("reason").fill("Updated palette");
+  await key("context_reason").fill("Updated palette");
   await click("migrate_context");
   await click("nav-successor");
   await key("title").fill("Coastal studies II");
@@ -101,7 +101,7 @@ async function actions({page, start, proof, key, click, calls}) {
   await start("open");
   await click("nav-context");
   await click("approve_context");
-  await key("reason").fill("Keep the published colours");
+  await key("context_reason").fill("Keep the published colours");
   await click("keep_context");
   await click("nav-links");
   await click("clear_link");
@@ -148,6 +148,60 @@ async function recovery({page, start, key, click, calls}) {
   assert.equal(await page.locator("main").innerText(), "");
 }
 
+async function changes({page, start, key, click, calls}) {
+  for (const mode of ["stale", "refused", "blank", "changed", "facts", "moved"]) {
+    await start(mode);
+    await click("nav-finish");
+    await key("reason").fill("Just typed");
+    await click("cancel_round");
+    assert.deepEqual((await calls()).map(([name]) => name), ["edit_round"]);
+    if (mode === "blank") {
+      assert.equal(await page.locator("textarea").inputValue(), "Just typed");
+      assert.match(await page.locator("main").innerText(), /changed/);
+    } else if (["changed", "facts", "moved"].includes(mode)) {
+      assert.match(await page.locator("main").innerText(), /Review them/);
+      await click("cancel_round");
+      assert.equal((await calls()).at(-1)[0], "cancel_round");
+    } else assert.equal(await key("reason").inputValue(), "Just typed");
+  }
+  await start("cancelled");
+  await click("nav-context");
+  await key("direction").fill("New direction");
+  await click("approve_context");
+  assert.equal(await key("direction").inputValue(), "New direction");
+  await key("context_reason").fill("Palette changed");
+  await click("nav-finish");
+  assert.equal(await key("reason").inputValue(), "");
+  assert.equal(await key("cancel_round").isDisabled(), true);
+}
+
+async function paging({page, start, key, click}) {
+  for (const kind of ["items", "tickets"]) {
+    await start("page");
+    await click("nav-links");
+    await page.locator("summary").click();
+    await key("item").selectOption("a");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "item");
+    await key("query").fill("Palette");
+    await click("find_tickets");
+    await key("ticket").selectOption("t");
+    await click(kind + "next");
+    assert.equal(await key("link_ticket").isDisabled(), true);
+    assert.equal(await key("query").isVisible(), true);
+  }
+  await start("page");
+  await key("mode").selectOption("group");
+  await key("group").selectOption("n");
+  await click("itemsnext");
+  assert.equal(await key("preview_group").isDisabled(), true);
+  await start("page");
+  await click("nav-rework");
+  await key("epic").selectOption("e");
+  await click("rework-b");
+  await click("epicsnext");
+  assert.equal(await key("preview_rework").isDisabled(), true);
+}
+
 test("Media round management in " + engine, {skip: !existsSync(driver) && "Playwright unavailable"}, async () => {
   const playwright = await import(pathToFileURL(driver));
   const browser = await playwright[engine].launch({executablePath: process.env.ROUNDS_WEBKIT || playwright.chromium.executablePath()});
@@ -159,7 +213,7 @@ test("Media round management in " + engine, {skip: !existsSync(driver) && "Playw
       await ctx.start("open");
       await ctx.proof(colorScheme);
       if (width === 320) await actions(ctx);
-      else { await grouping(ctx); await recovery(ctx); }
+      else { await grouping(ctx); await recovery(ctx); await changes(ctx); await paging(ctx); }
       assert.deepEqual(ctx.errors, []);
       await ctx.page.close();
     }

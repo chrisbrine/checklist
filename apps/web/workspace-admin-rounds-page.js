@@ -2,7 +2,7 @@ import {button, el, heading, note} from "./dom.js";
 import {roundBody} from "./workspace-admin-rounds-controls.js";
 
 const initial = {mode: "items", group: "", filter: "", items: "", decision: "needs_look", note: "", operation: "",
-  successors: "", carry: "", title: "", epic: "", rework: "", direction: "", reason: "", ticket: "", item: "", query: ""};
+  successors: "", carry: "", title: "", epic: "", rework: "", direction: "", reason: "", context_reason: "", ticket: "", item: "", query: ""};
 const editFirst = new Set(["approve_direction", "keep_context", "migrate_context", "create_successor",
   "link_ticket", "clear_link", "cancel_round", "delete_round"]);
 const empty = {items: [], groups: [], epics: [], tickets: [], preview: [], context: [], links: [], receipts: [], blockers: []};
@@ -18,6 +18,26 @@ function draftFields(limits, values) {
   return new TextEncoder().encode(JSON.stringify(result)).length <= 65536 ? result : null;
 }
 
+const typed = ["title", "direction", "operation", "note", "reason", "context_reason", "query"];
+const problem = status => ["stale", "refused", "cancelled"].includes(status);
+
+function equal(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every(key => Object.hasOwn(right, key) && equal(left[key], right[key]));
+}
+
+function reviewed(snapshot, fresh, values) {
+  const facts = ({fields, section, ...rest}) => rest;
+  if (!equal(facts(snapshot.display), facts(fresh.display)) ||
+      !equal(snapshot.proposals, fresh.proposals) || !equal(snapshot.drafts, fresh.drafts)) return false;
+  const saved = {...initial, ...fresh.display.fields, section: fresh.display.section};
+  return Object.keys(values).every(key => saved[key] === values[key]);
+}
+
 // The host issues one version per read or edit. No proposal is ever retried on failure.
 export function mountAdmin(root, port) {
   let closed = false, busy = false, edited = false, snapshot, fields, section, message;
@@ -26,11 +46,15 @@ export function mountAdmin(root, port) {
   const frame = el("div", {className: "admin-rounds"}, notice, body);
   root.replaceChildren(frame);
   const checks = new Map();
+  const dirty = new Set();
+  let recovery;
+  const reset = () => { dirty.clear(); recovery = null; };
   const has = name => Object.hasOwn(snapshot.drafts, name) || snapshot.proposals.includes(name);
   const read = () => run(() => port.read(), "Loading round…");
 
   function failed() {
     checks.clear();
+    reset();
     snapshot = fields = section = null;
     notice.textContent = "Round unavailable. Check again or switch to Native.";
     body.replaceChildren(button("Check again", read));
@@ -41,27 +65,55 @@ export function mountAdmin(root, port) {
     checks.clear();
     const display = {...empty, ...snapshot.display};
     const scroll = body.querySelector(".round-items")?.scrollTop ?? 0;
-    const ctx = {display, fields, has, section, update, action, draft, go(target) {
+    const linksOpen = body.querySelector("details[data-links]")?.open;
+    const ctx = {display, fields, has, section, update, action, draft, linksOpen, go(target) {
       section = target;
       paint("nav-" + target);
     }};
     const title = el("header", {}, heading(1, display.title || "Media round"),
       el("span", {className: "round-state", text: display.state}), button("Refresh", read, {data: {key: "refresh"}}));
     body.replaceChildren(title, ...roundBody(ctx).filter(Boolean));
+    if (recovery && !display.title && !display.target) {
+      for (const [name, value] of Object.entries(recovery.text)) {
+        body.append(el("label", {className: "round-field"}, "Unsaved " + name.replace("_", " "),
+          el("textarea", {attrs: {readonly: true}, text: value})));
+      }
+    }
     const list = body.querySelector(".round-items");
     if (list && key) list.scrollTop = scroll;
     notice.textContent = message;
     if (!key) return;
+    focus(key);
+  }
+
+  function focus(key) {
     const next = [...body.querySelectorAll("[data-key]")].find(node => node.dataset.key === key);
-    (next ?? body.querySelector("h1")).focus();
+    const fallback = key.endsWith("next") || key.endsWith("previous") ? body.querySelector('details[open] select') : null;
+    (next ?? fallback ?? body.querySelector("h1")).focus();
+  }
+
+  function restoreDraft(fresh) {
+    const target = fresh.display.target || fresh.display.title;
+    if (snapshot && dirty.size && problem(fresh.status)) {
+      recovery ??= {target: snapshot.display.target || snapshot.display.title, section,
+        text: Object.fromEntries([...dirty].map(name => [name, fields[name]]))};
+    }
+    fields = {...initial, ...fresh.display.fields};
+    if (recovery && target && recovery.target === target) {
+      Object.assign(fields, recovery.text);
+      edited = true;
+      recovery = null;
+    } else {
+      edited = false;
+      if (!problem(fresh.status) || target) reset();
+    }
   }
 
   function install(fresh, key) {
     if (!fresh?.version || !fresh.display || !fresh.drafts || !Array.isArray(fresh.proposals)) return failed();
-    edited = false;
+    restoreDraft(fresh);
     snapshot = fresh;
-    fields = {...initial, ...fresh.display.fields};
-    section = fresh.display.section || section;
+    if (!edited) section = recovery?.section || fresh.display.section || section;
     message = fresh.message || notices[fresh.status] || "";
     body.inert = false;
     paint(key);
@@ -96,7 +148,8 @@ export function mountAdmin(root, port) {
     if (name === "query") fields.ticket = "";
     edited = true;
     message = "Unsaved draft";
-    if (["title", "direction", "operation", "note", "reason", "query"].includes(name)) {
+    if (typed.includes(name)) {
+      dirty.add(name);
       notice.textContent = message;
       // Keep the actual text control in place during composition and multi-line edits.
       for (const [control, check] of checks) control.disabled = Boolean(check());
@@ -116,7 +169,10 @@ export function mountAdmin(root, port) {
     const started = performance.now();
     return run(async () => {
       const fresh = await port.draft(snapshot.version, name, values);
-      if (!then || closed || fresh.status !== "saved" || !fresh.proposals.includes(then)) return fresh;
+      if (!then || closed || fresh.status !== "saved") return fresh;
+      if (!reviewed(snapshot, fresh, values)) {
+        return {...fresh, message: "Round details changed. Review them before confirming."};
+      }
       // The desktop accepts only a recent device press. A slow save requires a new press.
       if (performance.now() - started > 350) return {...fresh, message: "Draft saved. Press again to confirm."};
       return port.propose(fresh.version, then);
@@ -127,7 +183,7 @@ export function mountAdmin(root, port) {
     if (!has(name) || (editFirst.has(name) && !has("edit_round"))) return null;
     const shown = snapshot;
     const control = button(label, () => {
-      if (shown !== snapshot || busy || closed) return;
+      if (shown !== snapshot || busy || closed || !body.contains(control)) return;
       if (snapshot.drafts[name]) return draft(name);
       if (editFirst.has(name) && edited) return draft("edit_round", {}, name);
       return run(() => port.propose(shown.version, name), "Checking round…");
@@ -141,6 +197,7 @@ export function mountAdmin(root, port) {
   return {destroy() {
     closed = true;
     checks.clear();
+    reset();
     snapshot = fields = section = message = null;
     body.replaceChildren();
     notice.textContent = "";

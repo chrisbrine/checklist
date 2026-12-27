@@ -6,11 +6,17 @@ const bar = (...children) => el("div", {className: "round-actions"}, ...children
 const lines = list => list?.map(text => note(text, "round-line")) ?? [];
 const list = value => value ? value.split(",") : [];
 
+const visible = (rows, value) => rows.some(row => row.ref === value);
+
 function select(ctx, name, label, rows, placeholder) {
   const field = el("select", {data: {key: name}, on: {change: () => ctx.update(name, field.value)}},
     placeholder && el("option", {text: placeholder, attrs: {value: ""}}),
     ...rows.map(row => el("option", {text: row.title, attrs: {value: row.ref}})));
-  field.value = ctx.fields[name] ?? "";
+  const value = ctx.fields[name] ?? "";
+  if (value && !visible(rows, value)) {
+    field.append(el("option", {attrs: {disabled: true, value}, text: "Choose again on this page"}));
+  }
+  field.value = value;
   return el("label", {className: "round-field"}, label, field);
 }
 
@@ -68,7 +74,7 @@ function group(ctx) {
   const filters = {pending: "Pending", stale: "Stale", accepted: "Accepted", changes_requested: "Changes requested",
     needs_look: "Needs a look", excluded: "Excluded"};
   const oneGroup = fields.mode === "group";
-  const canPreview = {items: fields.items, group: fields.group, all: true}[fields.mode];
+  const canPreview = {items: fields.items, group: visible(display.groups, fields.group), all: true}[fields.mode];
   const needNote = ["changes_requested", "excluded"].includes(fields.decision);
   return [
     bar(select(ctx, "mode", "Select", options(modes)),
@@ -93,20 +99,23 @@ function context(ctx) {
     action("approve_context", "Approve project context…"),
     has("approve_direction") && input(ctx, "direction", "Round direction", true),
     action("approve_direction", "Approve direction…", () => !fields.direction.trim()),
-    has("keep_context") && input(ctx, "reason", "Reason for resolving changes", true),
-    bar(action("keep_context", "Keep pinned…", () => !fields.reason.trim()),
-      action("migrate_context", "Apply changes…", () => !fields.reason.trim())),
+    has("keep_context") && input(ctx, "context_reason", "Reason for resolving changes", true),
+    bar(action("keep_context", "Keep pinned…", () => !fields.context_reason.trim()),
+      action("migrate_context", "Apply changes…", () => !fields.context_reason.trim())),
   ];
 }
 
 function links(ctx) {
   const {display, fields, action, has} = ctx;
-  const editor = has("find_tickets") && el("details", {attrs: {open: Boolean(fields.query || display.tickets.length)}},
+  const missingItem = Boolean(fields.item) && !visible(display.items, fields.item);
+  const open = ctx.linksOpen ?? Boolean(fields.item || fields.query || display.tickets.length);
+  const editor = has("find_tickets") && el("details", {attrs: {open}, data: {links: "true"}},
     el("summary", {text: "Edit ticket links"}),
     select(ctx, "item", "Link from", display.items, "Entire round"), pager(ctx, "items"),
     bar(input(ctx, "query", "Find a ticket"), action("find_tickets", "Search")),
     select(ctx, "ticket", "Ticket", display.tickets, "Choose a ticket"), pager(ctx, "tickets"),
-    bar(action("link_ticket", "Link ticket…", () => !fields.ticket), action("clear_link", "Clear link…")));
+    bar(action("link_ticket", "Link ticket…", () => missingItem || !visible(display.tickets, fields.ticket)),
+      action("clear_link", "Clear link…", missingItem)));
   return [...lines(display.links), action("send_result", "Send results…"), editor];
 }
 
@@ -128,7 +137,7 @@ function successor(ctx) {
 
 function rework(ctx) {
   return [select(ctx, "epic", "Epic", ctx.display.epics, "Choose an Epic"), pager(ctx, "epics"),
-    items(ctx, "rework"), ctx.action("preview_rework", "Preview tickets", () => !ctx.fields.epic || !ctx.fields.rework)];
+    items(ctx, "rework"), ctx.action("preview_rework", "Preview tickets", () => !visible(ctx.display.epics, ctx.fields.epic) || !ctx.fields.rework)];
 }
 
 export const sections = [
