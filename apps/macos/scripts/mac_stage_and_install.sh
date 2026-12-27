@@ -48,6 +48,7 @@ incoming="/Applications/.Checklist-incoming-$install_id.app"
 previous="/Applications/.Checklist-previous-$install_id.app"
 rejected="/Applications/.Checklist-rejected-$install_id.app"
 had_previous=0
+was_running=0
 swapped=0
 verified=0
 
@@ -58,6 +59,7 @@ verified=0
 
 restore_on_failure() {
     local rc=$?
+    local restored=0
     trap - EXIT HUP INT TERM
     if ((rc == 0)); then return; fi
     if ((verified == 0)); then
@@ -65,10 +67,15 @@ restore_on_failure() {
             mv "$dest" "$rejected" 2>/dev/null || true
         fi
         if ((had_previous == 1)) && [[ -d "$previous" && ! -e "$dest" ]]; then
-            mv "$previous" "$dest" || true
+            if mv "$previous" "$dest"; then
+                restored=1
+            fi
         fi
         if [[ -e "$rejected" ]]; then
             mv "$rejected" "$HOME/.Trash/$(basename "$rejected")" 2>/dev/null || true
+        fi
+        if ((was_running == 1 && swapped == 1 && had_previous == 1 && restored == 1)); then
+            open -g -a "$dest" >/dev/null 2>&1 || true
         fi
     fi
     if [[ -e "$incoming" ]]; then
@@ -115,6 +122,7 @@ PYTHONPATH="$repo/apps/macos/scripts" python3 -c \
 # Quit only the installed /Applications/Checklist.app process if running.
 app_exec="$dest/Contents/MacOS/ChecklistApp"
 if pgrep -f "^${app_exec}(\$|[[:space:]])" >/dev/null 2>&1; then
+    was_running=1
     osascript -e 'tell application id "org.checklist.app" to quit' >/dev/null 2>&1 || true
     for _ in 1 2 3 4 5; do
         pgrep -f "^${app_exec}(\$|[[:space:]])" >/dev/null 2>&1 || break
@@ -138,6 +146,9 @@ installed_arches="$(lipo -archs "$dest/Contents/MacOS/ChecklistApp")"
     exit 1
 }
 verified=1
+if ((was_running == 1)); then
+    open -g -a "$dest" >/dev/null 2>&1 || true
+fi
 
 mkdir -p "$repo/.local/build"
 python3 - "$repo/.local/build/last-install.json" "$dest" "$previous" "$had_previous" "$bundle_sha" <<'PY'

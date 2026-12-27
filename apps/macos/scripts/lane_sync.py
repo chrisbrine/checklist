@@ -13,6 +13,8 @@ moved or compared. The lane must then equal the source, and a non-empty scratch 
   lane_sync.py diff <source> <lane> [--exclude REL]...
 """
 import argparse
+import contextlib
+import fcntl
 import filecmp
 import os
 from pathlib import Path
@@ -119,27 +121,48 @@ def changed_links(source_root, lane_root, source, lane):
     ]
 
 
+@contextlib.contextmanager
+def mac_deploy_lease(lane_root):
+    """Hold .mac-deploy.lock during sync unless deploy_mac_remote.sh already holds the lease."""
+    lock_path = lane_root.parent / ".mac-deploy.lock"
+    if os.environ.get("FLEET_CHECKLIST_MAC_LEASE_FD") or not lock_path.exists():
+        yield
+        return
+    fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise OSError(
+                "Mac deployment holds .mac-deploy.lock; wait for deploy_mac to finish before syncing the warm lane"
+            ) from error
+        yield
+    finally:
+        os.close(fd)
+
+
 def sync(args):
     source_root, lane_root, scratch = (Path(value).resolve() for value in (args.source, args.lane, args.scratch))
-    scratch.mkdir(parents=True)
-    removed, replaced = scratch / "removed", scratch / "replaced"
-    removed.mkdir()
-    replaced.mkdir()
-    lane_root.mkdir(parents=True, exist_ok=True)
-    source_entries = entries(source_root, args.exclude)
-    lane_entries = entries(lane_root, args.exclude)
-    move_out(lane_root, removed, stale(source_entries, lane_entries, args.exclude))
-    move_out(lane_root, replaced, changed_links(source_root, lane_root, source_entries, lane_entries))
-    filters = [f"--exclude=/{path}" for path in args.exclude]
-    subprocess.run(["rsync", "-rlc", "--backup", f"--backup-dir={replaced}", *filters,
-                    f"{source_root}/", f"{lane_root}/"], check=True)
-    left = differences(source_root, lane_root, args.exclude)
-    if left:
-        raise ValueError("lane differs from the source after the sync: " + "; ".join(left[:10]))
-    counts = [sum(1 for _ in folder.rglob("*")) for folder in (removed, replaced)]
-    where = retire(scratch, Path(args.retire_to)) if args.retire_to else None
-    print(f"Lane {lane_root} equals {source_root}; moved {counts[0]} removed and {counts[1]} replaced entries"
-          f" to {where or scratch}", flush=True)
+    with mac_deploy_lease(lane_root):
+        scratch.mkdir(parents=True)
+        removed, replaced = scratch / "removed", scratch / "replaced"
+        removed.mkdir()
+        replaced.mkdir()
+        lane_root.mkdir(parents=True, exist_ok=True)
+        source_entries = entries(source_root, args.exclude)
+        lane_entries = entries(lane_root, args.exclude)
+        move_out(lane_root, removed, stale(source_entries, lane_entries, args.exclude))
+        move_out(lane_root, replaced, changed_links(source_root, lane_root, source_entries, lane_entries))
+        filters = [f"--exclude=/{path}" for path in args.exclude]
+        subprocess.run(["rsync", "-rlc", "--backup", f"--backup-dir={replaced}", *filters,
+                        f"{source_root}/", f"{lane_root}/"], check=True)
+        left = differences(source_root, lane_root, args.exclude)
+        if left:
+            raise ValueError("lane differs from the source after the sync: " + "; ".join(left[:10]))
+        counts = [sum(1 for _ in folder.rglob("*")) for folder in (removed, replaced)]
+        where = retire(scratch, Path(args.retire_to)) if args.retire_to else None
+        print(f"Lane {lane_root} equals {source_root}; moved {counts[0]} removed and {counts[1]} replaced entries"
+              f" to {where or scratch}", flush=True)
 
 
 def diff(args):

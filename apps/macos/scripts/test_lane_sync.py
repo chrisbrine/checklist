@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -5,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import lane_sync
 
@@ -132,6 +135,48 @@ class LaneSyncTests(Fixture):
         self.assertEqual(found, ["removed removed dir", "removed removed dir/file", "added added",
                                  "changed changed", "type retyped", "added retyped/inner"])
         self.assertEqual(lane_sync.main(["diff", str(self.source), str(self.lane), *WARM]), 1)
+
+    def _hold_lock(self, lock_path):
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl, sys; f = open(sys.argv[1], 'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
+             "print('locked', flush=True); sys.stdin.read()",
+             str(lock_path)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        self.assertEqual(holder.stdout.readline().strip(), "locked")
+        return holder
+
+    def test_sync_refuses_when_mac_deploy_lock_held_and_succeeds_with_lease_or_free_lock(self):
+        lock_path = self.lane.parent / ".mac-deploy.lock"
+        lock_path.touch()
+        write(self.source / "apps/macos/Package.swift", "new")
+        write(self.lane / "apps/macos/Package.swift", "old")
+
+        holder = self._hold_lock(lock_path)
+        try:
+            env_without_lease = {k: v for k, v in os.environ.items() if k != "FLEET_CHECKLIST_MAC_LEASE_FD"}
+            err = io.StringIO()
+            with patch.dict(os.environ, env_without_lease, clear=True), contextlib.redirect_stderr(err):
+                self.assertEqual(self.sync(), 2)
+            self.assertIn("Mac deployment holds .mac-deploy.lock", err.getvalue())
+            self.assertEqual((self.lane / "apps/macos/Package.swift").read_text(), "old")
+            self.assertFalse((self.root / "scratch").exists())
+
+            with patch.dict(os.environ, {"FLEET_CHECKLIST_MAC_LEASE_FD": "9"}):
+                self.assertEqual(self.sync(), 0)
+            self.assertEqual((self.lane / "apps/macos/Package.swift").read_text(), "new")
+        finally:
+            holder.stdin.close()
+            holder.stdout.close()
+            holder.wait(timeout=10)
+
+        write(self.source / "apps/macos/Package.swift", "after-release")
+        env_without_lease = {k: v for k, v in os.environ.items() if k != "FLEET_CHECKLIST_MAC_LEASE_FD"}
+        with patch.dict(os.environ, env_without_lease, clear=True):
+            rc = lane_sync.main(["sync", str(self.source), str(self.lane), str(self.root / "scratch-free"), *WARM])
+        self.assertEqual(rc, 0)
+        self.assertEqual((self.lane / "apps/macos/Package.swift").read_text(), "after-release")
 
 
 class DriverTests(Fixture):
