@@ -8,10 +8,7 @@ const auxLimits = {maxEntries: 4, maxBytes: 8 * 1024 * 1024};
 const strongTag = /^"[\x21\x23-\x7e]*"$/;
 const deltaOnlyClasses = new Set(["tickets", "triages", "epics", "history"]);
 const facetKeys = ["statuses", "tags", "epics", "triages"];
-
-function emptyStats() {
-  return {requests: 0, revalidated: 0, fullReads: 0, bytesReceived: 0, bytesSaved: 0, evictions: 0};
-}
+const emptyStats = () => ({requests: 0, revalidated: 0, fullReads: 0, bytesReceived: 0, bytesSaved: 0, evictions: 0});
 
 /** In-page memory of the last permitted representations, keyed by URL, session and decoder. */
 export class ProjectionCache {
@@ -31,12 +28,7 @@ export class ProjectionCache {
 
   get stats() {
     const s = this.#stats;
-    return {
-      ...s,
-      hitRate: s.requests > 0 ? s.revalidated / s.requests : 0,
-      entries: this.#primary.map.size,
-      bytes: this.#primary.bytes,
-    };
+    return {...s, hitRate: s.requests > 0 ? s.revalidated / s.requests : 0, entries: this.#primary.map.size, bytes: this.#primary.bytes};
   }
 
   resetStats() { this.#stats = emptyStats(); }
@@ -148,7 +140,6 @@ export function cachedAuxRead(cache, path, signal, info, options = {}) {
   });
 }
 
-/** A read that started before an auth wipe or session reset never returns or stores its result. */
 function current(cache, generation) {
   if (cache.sessionGeneration !== generation) throw new DOMException("The browser session changed", "AbortError");
 }
@@ -251,11 +242,25 @@ export function rowDeltaPayload(batch, listed) {
   return affected.size > 0 ? affected : null;
 }
 
+const isOpaqueAssignee = value => Boolean(value && value !== "all" && value !== "unassigned");
+
 function canApplyDelta(page, {filters}, loadingMore) {
-  if (page?.kind !== "tickets" || loadingMore || filters.text || (filters.assignee && filters.assignee !== "all")) return false;
+  if (page?.kind !== "tickets" || loadingMore || filters.text) return false;
+  if (isOpaqueAssignee(filters.assignee) || isOpaqueAssignee(filters.actual_assignee) || isOpaqueAssignee(filters.planned_assignee)) return false;
   if ((!filters.source_provider || filters.source_provider === "none") && !filters.external_state) return true;
   const units = page.data?.tickets_page?.units ?? [];
   return units.every(u => u.kind !== "ticket" || hasSourceFilterFields(u.ticket, filters));
+}
+
+/** Expand delta ticket IDs to include loaded rows waiting on them (`waits_ids` or `waits_more`); null when over 50. */
+export function expandPrerequisiteDeltas(page, projectId, ids) {
+  const next = new Set(ids);
+  for (const unit of page?.data?.tickets_page?.units ?? []) {
+    if (unit.kind !== "ticket" || unit.ticket.project_id !== projectId) continue;
+    const {id, waits_ids: waitsIds, waits_more: waitsMore} = unit.ticket;
+    if (waitsMore || (Array.isArray(waitsIds) && waitsIds.some(dep => next.has(dep)))) next.add(id);
+  }
+  return next.size <= 50 ? [...next] : null;
 }
 
 function hasExpandedTriage(triageLoads, state, projectId) {
@@ -264,13 +269,14 @@ function hasExpandedTriage(triageLoads, state, projectId) {
   );
 }
 
-function resolveProjectDelta(selector, tickets, state, triageLoads) {
+function resolveProjectDelta(selector, tickets, state, page, triageLoads) {
   const project = state.projects.find(p => (p.selector ?? projectSelector(p.id)) === selector || p.id === selector);
   if (!project) return null;
   if (state.surface === "project" && state.project !== project.id) return {skip: true};
-  const ids = [...tickets.keys()];
-  if (!ids.length || ids.length > 50 || hasExpandedTriage(triageLoads, state, project.id)) return null;
-  return {projectId: project.id, ids};
+  const baseIds = [...tickets.keys()];
+  if (!baseIds.length || baseIds.length > 50 || hasExpandedTriage(triageLoads, state, project.id)) return null;
+  const ids = expandPrerequisiteDeltas(page, project.id, baseIds);
+  return ids ? {projectId: project.id, ids} : null;
 }
 
 /** Resolve a row-delta map into per-project `{projectId, ids}` batches, or null to fall back. */
@@ -278,7 +284,7 @@ export function resolveDeltaUpdates(deltas, page, state, {loadingMore = false, t
   if (!deltas?.size || !canApplyDelta(page, state, loadingMore)) return null;
   const updates = [];
   for (const [selector, tickets] of deltas) {
-    const item = resolveProjectDelta(selector, tickets, state, triageLoads);
+    const item = resolveProjectDelta(selector, tickets, state, page, triageLoads);
     if (!item) return null;
     if (!item.skip) updates.push(item);
   }

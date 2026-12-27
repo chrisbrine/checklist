@@ -1,2 +1,313 @@
-/* CL-864 T2 shell: ResizeObserver row height measurement and anchor stability. */
-export const rowHeightsModule = {ticket: "T2", ready: false};
+/* Measured row heights, ResizeObserver anchor stability and held-list deferral for shared ticket lists (CL-864 T2). */
+import {scopedKey} from "./routes.js";
+
+export const estimateForms = Object.freeze(["wide-1", "wide-2", "narrow-1", "narrow-2", "narrow-3"]);
+const fineDefaults = Object.freeze({"wide-1": 35, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
+const coarseDefaults = Object.freeze({"wide-1": 44, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
+const wideCharPattern = /[\u3000-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g;
+
+/** Estimate whether a title wraps onto two lines in narrow mode, accounting for wide CJK glyphs. */
+export function titleLineCount(title, isNarrow) {
+  if (!isNarrow) return 1;
+  const text = String(title ?? "");
+  const wideCount = (text.match(wideCharPattern) ?? []).length;
+  return text.length + wideCount > 30 ? 2 : 1;
+}
+
+/** Pick one of the five row height forms from width class, title wrap and second line presence. */
+export function rowFormFor(ticket, hasSecondLine, isNarrow) {
+  if (!isNarrow) return hasSecondLine ? "wide-2" : "wide-1";
+  const lines = titleLineCount(ticket?.title, true);
+  if (hasSecondLine) return "narrow-3";
+  return lines > 1 ? "narrow-2" : "narrow-1";
+}
+
+function isCoarsePointer() {
+  return Boolean(globalThis.window?.matchMedia?.("(pointer: coarse)")?.matches);
+}
+
+function rootFontPx() {
+  const raw = globalThis.getComputedStyle?.(globalThis.document?.documentElement)?.fontSize;
+  return Number.parseFloat(raw) || 15;
+}
+
+function layoutSignature(isNarrow) {
+  const dpr = Math.round((globalThis.window?.devicePixelRatio ?? 1) * 100);
+  return `${isNarrow ? "n" : "w"}:${Math.round(rootFontPx() * 10)}:${isCoarsePointer() ? "c" : "f"}:${dpr}`;
+}
+
+const mk = (tag, cls, text = "") => { const n = document.createElement(tag); n.className = cls; if (text) n.textContent = text; return n; };
+
+/** Active scroll element: `#main` when wide pane scrolls independently, else the document scroller. */
+export function activeScrollBox(mainEl) {
+  if (mainEl && globalThis.getComputedStyle?.(mainEl)?.overflowY === "auto") return mainEl;
+  return globalThis.document?.scrollingElement ?? globalThis.document?.documentElement ?? null;
+}
+
+function buildSampleNode(form) {
+  const isNarrow = form.startsWith("narrow");
+  const hasTwoTitle = form === "narrow-2" || form === "narrow-3";
+  const hasSub = form === "wide-2" || form === "narrow-3";
+  const li = mk("li", "ticket-item ticket-row-sample");
+  li.setAttribute("aria-hidden", "true");
+  const cell = mk("div", "row-cell");
+  const row = mk("button", "row ticket");
+  row.type = "button";
+  const titleText = hasTwoTitle
+    ? "Design shared Tickets, Epics and Triages for both web and desktop clients with full layout"
+    : "Design shared Tickets";
+  row.append(mk("span", "row-key key", "CL-900"), mk("span", "title", titleText), mk("span", "state-mark row-state", "Queued"), mk("span", "row-facts", "Painter · 20m"));
+  if (hasSub) row.append(mk("span", "row-sub", isNarrow ? "Waits for CL-862 · Waiting: capture window" : "Waits for CL-862"));
+  const more = mk("button", "row-more icon", "⋯");
+  more.type = "button";
+  cell.append(row, more);
+  li.append(cell);
+  return li;
+}
+
+/**
+ * Per-ticket measured heights with form-based offscreen sample estimates and anchor-preserving scroll correction.
+ * Never assigns a fixed CSS height to any row so enlarged text and zoom never clip content.
+ */
+export class RowHeightStore {
+  #measured = new Map();
+  #samples = {...fineDefaults};
+  #signature = null;
+  #observer = null;
+  #anchorTops = new Map();
+
+  get signature() { return this.#signature; }
+
+  /** Current estimated height map (one per form). */
+  estimates() { return {...this.#samples}; }
+
+  /** Return measured height for `ticket` when known, else the live form estimate. */
+  heightOf(ticket, hasSecondLine, isNarrow) {
+    const key = scopedKey(ticket.project_id, ticket.id);
+    const known = this.#measured.get(key);
+    if (known > 0) return known;
+    return this.#samples[rowFormFor(ticket, hasSecondLine, isNarrow)] ?? this.#samples["wide-1"];
+  }
+
+  /** Record one measured height directly (used by ResizeObserver and tests); returns delta from previous height. */
+  record(ticketKey, heightPx, fallbackPx = null) {
+    if (!Number.isFinite(heightPx) || heightPx <= 0) return 0;
+    const prev = this.#measured.get(ticketKey) ?? fallbackPx ?? heightPx;
+    this.#measured.set(ticketKey, heightPx);
+    return heightPx - prev;
+  }
+
+  /** Re-measure the five sample forms when width class, text scale, zoom or pointer type changes. */
+  syncEnvironment(container, isNarrow) {
+    const sig = layoutSignature(isNarrow);
+    if (sig === this.#signature) return false;
+    this.#signature = sig;
+    this.#measured.clear();
+    const defaults = isCoarsePointer() ? coarseDefaults : fineDefaults;
+    const scale = rootFontPx() / 15;
+    this.#samples = Object.fromEntries(estimateForms.map(f => [f, Math.max(defaults[f], Math.round(defaults[f] * scale))]));
+    if (container && typeof document?.createElement === "function") this.#measureSamples(container);
+    return true;
+  }
+
+  #measureSamples(container) {
+    const probe = document.createElement("ul");
+    probe.className = "rows height-probe";
+    probe.setAttribute("aria-hidden", "true");
+    const items = estimateForms.map(form => [form, buildSampleNode(form)]);
+    for (const [, node] of items) probe.append(node);
+    container.append(probe);
+    for (const [form, node] of items) {
+      const box = typeof node.getBoundingClientRect === "function" ? node.getBoundingClientRect() : null;
+      if (box && box.height > 10) this.#samples[form] = box.height;
+    }
+    probe.remove();
+  }
+
+  /** Compute visible slice `[start, end)` and top/bottom spacers using measured/estimated heights. */
+  virtualSlice(items, getHeight, offsetTop, scrollTop, viewportHeight, overscan = 10, keepKey = null) {
+    const total = items.length;
+    if (!viewportHeight || viewportHeight <= 0 || total <= 0) {
+      return {start: 0, end: total, topPx: 0, bottomPx: 0, totalPx: 0, pinnedIndex: -1, virtualized: false};
+    }
+    const heights = items.map(getHeight);
+    let totalPx = 0;
+    const offsets = new Array(total);
+    for (let i = 0; i < total; i += 1) { offsets[i] = totalPx; totalPx += heights[i]; }
+    const relTop = Math.max(0, scrollTop - offsetTop);
+    const relBottom = scrollTop + viewportHeight - offsetTop;
+    const margin = overscan * (this.#samples["wide-1"] || 35);
+    if (relBottom < -margin) return {start: 0, end: 0, topPx: 0, bottomPx: totalPx, totalPx, pinnedIndex: findPinned(items, keepKey, 0, 0), virtualized: true};
+    if (relTop > totalPx + margin) return {start: total, end: total, topPx: totalPx, bottomPx: 0, totalPx, pinnedIndex: findPinned(items, keepKey, total, total), virtualized: true};
+    let start = findIndexAt(offsets, heights, relTop);
+    let end = findIndexAt(offsets, heights, relBottom) + 1;
+    start = Math.max(0, start - overscan);
+    end = Math.min(total, end + overscan);
+    const topPx = offsets[start] ?? 0;
+    const endPx = end < total ? offsets[end] : totalPx;
+    return {start, end, topPx, bottomPx: Math.max(0, totalPx - endPx), totalPx, pinnedIndex: findPinned(items, keepKey, start, end), virtualized: true};
+  }
+
+  /** Capture current visible/focused anchor row top so height corrections above it adjust scroll in the same frame. */
+  captureAnchor(container, scrollBox) {
+    this.#anchorTops.clear();
+    if (!container || typeof container.querySelectorAll !== "function") return null;
+    const isDoc = scrollBox === globalThis.document?.documentElement || scrollBox === globalThis.document?.scrollingElement;
+    const boxTop = !isDoc && typeof scrollBox?.getBoundingClientRect === "function" ? Math.max(0, scrollBox.getBoundingClientRect().top) : 0;
+    const rows = [...container.querySelectorAll(".ticket-item[data-ticket-key]")];
+    const focused = document.activeElement?.closest?.(".ticket-item[data-ticket-key]");
+    const visible = rows.filter(node => {
+      const rect = node.getBoundingClientRect?.();
+      return rect && rect.top >= boxTop && rect.top < (globalThis.window?.innerHeight || 900);
+    });
+    const anchor = focused && visible.includes(focused) ? focused : visible[0] ?? null;
+    if (!anchor) return null;
+    return {key: anchor.dataset.ticketKey, top: anchor.getBoundingClientRect().top};
+  }
+
+  /** Keep the captured anchor row at the exact same viewport top after a re-render in the same frame. */
+  restoreAnchor(container, anchor, scrollBox) {
+    if (!anchor || !container || !scrollBox) return 0;
+    const node = container.querySelector?.(`.ticket-item[data-ticket-key="${CSS.escape(anchor.key)}"]`);
+    const nowTop = node?.getBoundingClientRect?.()?.top;
+    if (!Number.isFinite(nowTop)) return 0;
+    const delta = nowTop - anchor.top;
+    if (Math.abs(delta) >= 0.5 && typeof scrollBox.scrollTop === "number") scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop + delta);
+    return delta;
+  }
+
+  /** Observe mounted rows with ResizeObserver and apply anchor-preserving scroll deltas on height corrections. */
+  observe(container, scrollBox, onMeasure) {
+    this.disconnect();
+    if (typeof ResizeObserver !== "function" || !container) return;
+    this.#observer = new ResizeObserver(entries => {
+      const anchor = this.captureAnchor(container, scrollBox);
+      let aboveDelta = 0, changed = false;
+      for (const entry of entries) {
+        const key = entry.target?.dataset?.ticketKey;
+        if (!key) continue;
+        const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0;
+        const delta = this.record(key, height);
+        if (!delta) continue;
+        changed = true;
+        if (anchor && entry.target.getBoundingClientRect().top < anchor.top - 1) aboveDelta += delta;
+      }
+      if (aboveDelta && scrollBox && typeof scrollBox.scrollTop === "number") scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop + aboveDelta);
+      if (changed) onMeasure?.(aboveDelta);
+    });
+    for (const node of container.querySelectorAll(".ticket-item[data-ticket-key]")) this.#observer.observe(node);
+  }
+
+  disconnect() { this.#observer?.disconnect(); this.#observer = null; }
+  clear() { this.#measured.clear(); this.#signature = null; this.disconnect(); }
+}
+
+function findIndexAt(offsets, heights, targetY) {
+  let lo = 0, hi = offsets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid] + heights[mid] <= targetY) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function findPinned(items, keepKey, start, end) {
+  if (!keepKey) return -1;
+  const idx = items.findIndex(ticket => `ticket:${scopedKey(ticket.project_id, ticket.id)}` === keepKey);
+  return idx >= 0 && (idx < start || idx >= end) ? idx : -1;
+}
+
+/**
+ * Classify incoming ticket units against current units while the list is held.
+ * Safe in-place updates (same position, same height form) apply immediately; structural or height-growing changes wait.
+ */
+export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine}) {
+  const prevTickets = prevUnits.filter(u => u.kind === "ticket").map(u => u.ticket);
+  const nextTickets = nextUnits.filter(u => u.kind === "ticket").map(u => u.ticket);
+  const prevByKey = new Map(prevTickets.map((t, idx) => [scopedKey(t.project_id, t.id), {t, idx}]));
+  const nextByKey = new Map(nextTickets.map((t, idx) => [scopedKey(t.project_id, t.id), {t, idx}]));
+  let waitingCount = 0;
+  const inPlace = new Map();
+  for (const [key, {t: prev, idx: prevIdx}] of prevByKey) {
+    const hit = nextByKey.get(key);
+    if (!hit) { waitingCount += 1; continue; }
+    const samePlace = hit.idx === prevIdx && prev.triage_id === hit.t.triage_id && prev.status_category === hit.t.status_category;
+    const sameForm = rowFormFor(prev, hasSubLine(prev), isNarrow) === rowFormFor(hit.t, hasSubLine(hit.t), isNarrow);
+    if (!samePlace || !sameForm) { waitingCount += 1; continue; }
+    if (prev.revision !== hit.t.revision || prev.title !== hit.t.title || prev.status_name !== hit.t.status_name) inPlace.set(key, hit.t);
+  }
+  for (const key of nextByKey.keys()) if (!prevByKey.has(key)) waitingCount += 1;
+  return {waitingCount, inPlace, hasStructural: waitingCount > 0};
+}
+
+/**
+ * Tracks all hold conditions (pointer, focus, touch + 1 s cooldown, scroll, Select mode) and defers
+ * structural/height-changing list updates until the owner presses Show or releases all holds.
+ */
+export class HeldListController {
+  #reasons = new Set();
+  #touchTimer = null;
+  #scrollTimer = null;
+  #pending = null;
+  #pendingCount = 0;
+  #announcedCount = 0;
+  #onFlush = null;
+
+  get isHeld() { return this.#reasons.size > 0; }
+  get pendingCount() { return this.#pendingCount; }
+  get hasPending() { return this.#pending !== null && this.#pendingCount > 0; }
+  get pending() { return this.#pending; }
+
+  setReason(reason, active) {
+    if (active) this.#reasons.add(reason);
+    else this.#reasons.delete(reason);
+    if (!this.isHeld && this.hasPending) this.flush();
+  }
+
+  touchStart() { clearTimeout(this.#touchTimer); this.#reasons.add("touch"); }
+  touchEnd() {
+    this.#reasons.delete("touch");
+    this.#reasons.add("touchCooldown");
+    clearTimeout(this.#touchTimer);
+    this.#touchTimer = setTimeout(() => this.setReason("touchCooldown", false), 1000);
+  }
+
+  noteScroll() {
+    this.#reasons.add("scroll");
+    clearTimeout(this.#scrollTimer);
+    this.#scrollTimer = setTimeout(() => this.setReason("scroll", false), 180);
+  }
+
+  /** Queue a deferred update while held; returns true when the count increased and should be announced once. */
+  hold(payload, count) {
+    this.#pending = payload;
+    this.#pendingCount = Math.max(1, count);
+    if (this.#pendingCount !== this.#announcedCount) {
+      this.#announcedCount = this.#pendingCount;
+      return true;
+    }
+    return false;
+  }
+
+  onFlush(handler) { this.#onFlush = handler; }
+
+  flush() {
+    if (!this.#pending) return null;
+    const payload = this.#pending;
+    this.#pending = null;
+    this.#pendingCount = 0;
+    this.#announcedCount = 0;
+    this.#onFlush?.(payload);
+    return payload;
+  }
+
+  clear() {
+    clearTimeout(this.#touchTimer);
+    clearTimeout(this.#scrollTimer);
+    this.#reasons.clear();
+    this.#pending = null;
+    this.#pendingCount = 0;
+    this.#announcedCount = 0;
+  }
+}

@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {deleteFacetEntries, rowDeltaPayload} from "./cache.js";
 import {LiveFrontier, facetChanged, mergeBatch} from "./live-frontier.js";
 import {paths} from "./routes.js";
-import {emptyFacets, makeFacets, makeLiveHarness, makeTicket, makeTicketPage, okJson, optionTexts, otherProject, otherSelector, project, selector, skip, ui, waitFor} from "./testing/facets-fixture.js";
+import {emptyFacets, makeFacets, makeLiveHarness, makeTicket, makeTicketPage, okJson, otherProject, otherSelector, project, selector, skip, ui, waitFor} from "./testing/facets-fixture.js";
 
 test("facetChanged, mergeBatch, deleteFacetEntries and rowDeltaPayload classify facet vs ticket-only changes", () => {
   const oneDelta = new Map([["t-1", "2"]]);
@@ -48,7 +48,7 @@ test("CL-694/CL-695 F1: SSE taxonomy/epics/triages invalidate facets while pure 
   try {
     await workspace.bootstrap(true);
     await app.detail.show({kind: "ticket", project, id: "t-1", title: "FC-1", row: tickets[0]}, "ticket:t-1");
-    assert.ok(optionTexts("epic").includes("Epic v1"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic v1"));
     assert.match(ui.detailBody.textContent, /Epic v1/);
 
     // 1. Pure ticket-only & multi-projection server ticket deltas preserve #facetCache and use ?ids= + facets=none.
@@ -66,7 +66,7 @@ test("CL-694/CL-695 F1: SSE taxonomy/epics/triages invalidate facets while pure 
     await waitFor(() => workspace.frontier.applied === "c-2");
     const fallbackUrl = calls.find(p => p.includes("/tickets?") && !p.includes("ids="));
     assert.ok(fallbackUrl?.includes("facets=none"), `expected facets=none on ticket-only fallback, got ${fallbackUrl}`);
-    assert.ok(optionTexts("epic").includes("Epic v1"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic v1"));
 
     // 3. SSE taxonomy change invalidates #facetCache, omits facets=none, and refreshes toolbar + detail pane.
     calls.length = 0;
@@ -75,7 +75,7 @@ test("CL-694/CL-695 F1: SSE taxonomy/epics/triages invalidate facets while pure 
     await waitFor(() => workspace.frontier.applied === "c-3");
     const taxUrl = calls.find(p => p.includes("/tickets?"));
     assert.ok(taxUrl && !taxUrl.includes("facets=none"), `expected fresh facets read on taxonomy change, got ${taxUrl}`);
-    assert.ok(optionTexts("status").includes("Status v2") && optionTexts("epic").includes("Epic v2"));
+    assert.ok(app.main.filterPop.choiceLabels("status").includes("Status v2") && app.main.filterPop.choiceLabels("epic").includes("Epic v2"));
     assert.match(ui.detailBody.textContent, /Epic v2/, "open ticket detail reflects refreshed facet name");
 
     // 4. SSE epics change clearing the last Epic must not re-merge stale Epic from cache.
@@ -85,7 +85,7 @@ test("CL-694/CL-695 F1: SSE taxonomy/epics/triages invalidate facets while pure 
     await waitFor(() => workspace.frontier.applied === "c-4");
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("facets=none")));
     assert.deepEqual(app.main.page.data.tickets_page.facets.epics, []);
-    assert.equal(optionTexts("epic").includes("Epic v2"), false);
+    assert.equal(app.main.filterPop.choiceLabels("epic").includes("Epic v2"), false);
 
     // 5. SSE triages change refreshes triages without facets=none.
     calls.length = 0;
@@ -93,7 +93,7 @@ test("CL-694/CL-695 F1: SSE taxonomy/epics/triages invalidate facets while pure 
     send(`event: change\nid: c-5\ndata: ${JSON.stringify({project_id: project, projection: "tickets", projections: ["tickets", "triages"]})}\n\n`);
     await waitFor(() => workspace.frontier.applied === "c-5");
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("facets=none")));
-    assert.ok(optionTexts("triage").includes("Triage v4"));
+    assert.ok(app.main.filterPop.choiceLabels("triage").includes("Triage v4"));
   } finally { workspace.stop(); }
 });
 
@@ -109,27 +109,27 @@ test("CL-694/CL-695 F1: SSE reset, Workspace.recheck(), and tab/project navigati
   });
   try {
     await workspace.bootstrap(true);
-    assert.ok(optionTexts("epic").includes("Epic A1"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic A1"));
 
     // 1. SSE reset -> Workspace.bootstrap(true) clears #facetCache and omits facets=none.
     calls.length = 0;
     facetsA = makeFacets("AfterReset");
     send(`event: reset\ndata: {"reason":"restart"}\n\n`);
-    await waitFor(() => bootCount() === 2 && optionTexts("epic").includes("Epic AfterReset"));
+    await waitFor(() => bootCount() === 2 && app.main.filterPop.choiceLabels("epic").includes("Epic AfterReset"));
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("facets=none")));
 
     // 2. Workspace.recheck() clears #facetCache and omits facets=none.
     calls.length = 0;
     facetsA = makeFacets("AfterRecheck");
     workspace.recheck();
-    await waitFor(() => optionTexts("epic").includes("Epic AfterRecheck"));
+    await waitFor(() => app.main.filterPop.choiceLabels("epic").includes("Epic AfterRecheck"));
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("facets=none")));
 
     // 3. In-view filter change keeps cached facets and sends facets=none.
     calls.length = 0;
     await app.filter({...app.state.filters, status: "queued"});
     assert.ok(calls.some(p => p.includes("/tickets?") && p.includes("facets=none")));
-    assert.ok(optionTexts("epic").includes("Epic AfterRecheck"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic AfterRecheck"));
 
     // 4. Tab switch Epics -> Tickets invalidates #facetCache and fetches fresh facets.
     facetsA = makeFacets("AfterTab");
@@ -137,16 +137,16 @@ test("CL-694/CL-695 F1: SSE reset, Workspace.recheck(), and tab/project navigati
     calls.length = 0;
     await app.go({surface: "project", project, tab: "tickets"});
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("facets=none")));
-    assert.ok(optionTexts("epic").includes("Epic AfterTab"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic AfterTab"));
 
     // 5. Project switch A -> B -> A invalidates #facetCache and fetches fresh facets.
     facetsA = makeFacets("AfterProject");
     await app.go({surface: "project", project: otherProject, tab: "tickets"});
-    assert.ok(optionTexts("epic").includes("Epic B1"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic B1"));
     calls.length = 0;
     await app.go({surface: "project", project, tab: "tickets"});
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("facets=none")));
-    assert.ok(optionTexts("epic").includes("Epic AfterProject"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic AfterProject"));
   } finally { workspace.stop(); }
 });
 
@@ -185,7 +185,7 @@ test("CL-694/CL-695 F1: refresh of a long list after facet change or reset updat
     assert.equal(app.main.page.pagesLoaded, 6);
     assert.equal(app.main.page.pageBuckets[0].tickets_page.facets.epics[0].name, "Epic ScrollV2");
     assert.equal(app.main.page.data.tickets_page.facets.epics[0].name, "Epic ScrollV2");
-    assert.ok(optionTexts("epic").includes("Epic ScrollV2"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic ScrollV2"));
 
     // 3. The next ticket-only refresh keeps ScrollV2 (NOT ScrollV1).
     calls.length = 0;

@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {emptyFacets, jsonHeaders, makeFacets, makeLiveHarness, makeTicket, makeTicketPage, okJson, optionTexts, project, skip, ui, waitFor} from "./testing/facets-fixture.js";
+import {emptyFacets, jsonHeaders, makeFacets, makeLiveHarness, makeTicket, makeTicketPage, okJson, project, skip, ui, waitFor} from "./testing/facets-fixture.js";
 
 test("CL-694/CL-695 F1 B1: SSE reset refreshes main facets before open detail pane even when list is slower", {skip}, async t => {
   let facets = makeFacets("v1"), delayList = false;
   const order = [];
   const row = makeTicket(1, {triage_id: "tr-1"});
   const {app, workspace, send, bootCount} = makeLiveHarness(t, async path => {
-    if (path.includes("/tickets/t-1")) {
+    if (/\/tickets\/t-1$/.test(path.split("?")[0])) {
       order.push("detail");
       return okJson({schema_version: 1, item: {summary: row, brief: "", acceptance: [], evidence: null}});
     }
+    if (path.includes("/tickets/t-1/")) return new Response("", {status: 404});
     if (path.startsWith("/v1/workspace")) return new Response("", {status: 404}); // The count of the Media review tab.
     if (delayList) await new Promise(resolve => setTimeout(resolve, 40));
     order.push("list");
@@ -47,7 +48,7 @@ test("CL-694/CL-695 F1 B2: mid-flight invalidateFacets during filter does not wi
   });
   try {
     await workspace.bootstrap(true);
-    assert.ok(optionTexts("epic").includes("Epic v1"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic v1"));
 
     calls.length = 0;
     facets = makeFacets("Fresh");
@@ -60,7 +61,7 @@ test("CL-694/CL-695 F1 B2: mid-flight invalidateFacets during filter does not wi
     await pendingFilter;
 
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("facets=none")), "re-reads fresh facets");
-    assert.ok(optionTexts("epic").includes("Epic Fresh"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic Fresh"));
     assert.equal(app.main.page.data.tickets_page.facets.epics[0]?.name, "Epic Fresh");
   } finally { workspace.stop(); }
 });
@@ -83,7 +84,7 @@ test("CL-694/CL-695 F1 B2: mid-flight invalidateFacets during loadMore 409 CURSO
   });
   try {
     await workspace.bootstrap(true);
-    assert.ok(optionTexts("epic").includes("Epic v1"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic v1"));
 
     calls.length = 0;
     holdReset = true;
@@ -96,7 +97,7 @@ test("CL-694/CL-695 F1 B2: mid-flight invalidateFacets during loadMore 409 CURSO
     await pendingMore;
 
     assert.ok(calls.some(p => p.includes("/tickets?") && !p.includes("cursor=") && !p.includes("facets=none")));
-    assert.ok(optionTexts("epic").includes("Epic ResetFresh"));
+    assert.ok(app.main.filterPop.choiceLabels("epic").includes("Epic ResetFresh"));
     assert.equal(app.main.page.data.tickets_page.facets.epics[0]?.name, "Epic ResetFresh");
   } finally { workspace.stop(); }
 });

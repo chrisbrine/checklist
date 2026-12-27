@@ -22,6 +22,31 @@ export function facetOf(items, projectId, id) {
   return id ? items.find(item => item.project_id === projectId && item.id === id) ?? null : null;
 }
 
+/** Authoritative member counts by normalized state from server `status_counts` (never from loaded rows). */
+export function triageStateCounts(triage) {
+  const raw = triage?.status_counts;
+  if (!Array.isArray(raw) || !raw.length) return [];
+  const merged = new Map();
+  for (const item of raw) {
+    const count = Number(item.count ?? 0);
+    if (!Number.isFinite(count) || count <= 0) continue;
+    const category = aliases[item.category] ?? item.category ?? "queued";
+    const prev = merged.get(category);
+    if (prev) prev.count += count;
+    else merged.set(category, {category, name: item.name || categoryLabels[category] || category, count});
+  }
+  return [...merged.values()].sort((a, b) => categoryOrder(a.category) - categoryOrder(b.category));
+}
+
+/** Authoritative filtered match summary ("3 of 60 match") from server `matched_counts` vs `member_count`. */
+export function triageMatchSummary(triage, filtered) {
+  if (!filtered || !Array.isArray(triage?.matched_counts)) return null;
+  const matched = triage.matched_counts.reduce((sum, item) => sum + (Number(item.count ?? 0) || 0), 0);
+  const total = Number(triage.member_count ?? 0);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  return `${matched} of ${total} match`;
+}
+
 function sectionOf(ticket, group, facets) {
   if (group === "epic") {
     if (!ticket.epic_id) return {key: "epic:none", label: "No Epic", order: 1};
@@ -80,6 +105,18 @@ function appendExtraMembers(triages, extraMembers, seenTickets) {
       entry.members.push(ticket);
     }
   }
+}
+
+/** Flattened visible ticket order through open Triages (with state groups) and ordinary sections. */
+export function visibleOrder(arranged, expanded) {
+  const ordered = [];
+  for (const entry of arranged.triages) {
+    const key = `triage:${scopedKey(entry.triage.project_id, entry.triage.id)}`;
+    if (!expanded?.has(key)) continue;
+    for (const group of entry.statusGroups) ordered.push(...group.tickets);
+  }
+  for (const section of arranged.sections) ordered.push(...section.entries);
+  return ordered;
 }
 
 /**

@@ -1,1 +1,239 @@
-/* CL-864 T2 shell: shared ticket list, row, filter, view and rail styles. */
+/* Shared ticket list, measured rows, filter/view popovers, selection bar, past Triages and resizable rail (CL-864 T2).
+ * Uses only design tokens from tokens.css so light, dark, forced-colors, 180% text and 320px viewports stay consistent. */
+
+:root { --rail-width: 13rem; --detail-width: clamp(26rem, 36vw, 44rem); }
+
+/* Ticket list toolbar: full width below heading; search, Filter, View, Select, New ticket, state pills, Open|Closed|Trash, active chips. */
+.pane-head:has(> #toolbar > .ticket-toolbar) > #toolbar { flex: 1 0 100%; width: 100%; }
+.ticket-toolbar { display: grid; gap: var(--s3); width: 100%; min-width: 0; max-width: 100%; }
+.ticket-toolbar > * { min-width: 0; max-width: 100%; }
+.ticket-bar-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
+.ticket-search { position: relative; display: flex; align-items: center; flex: 1 1 13rem; min-width: 0; max-width: 100%; }
+.ticket-search-input { width: 100%; min-height: var(--hit); padding: .25rem 2rem .25rem .6rem; font-size: .9rem; }
+.search-clear { position: absolute; right: var(--s1); min-width: var(--hit); min-height: var(--hit); }
+.ticket-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }
+.ticket-bar-actions > button { min-height: var(--hit); padding: .2rem .65rem; font-size: .8667rem; font-weight: 520; }
+.ticket-bar-actions > button[data-active="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+
+.ticket-bar-second { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); min-width: 0; }
+.state-pills { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); min-width: 0; max-width: 100%; }
+.surface-switch { margin-left: auto; max-width: 100%; }
+.ticket-toolbar .segments { flex-wrap: wrap; flex: 0 1 auto; max-width: 100%; }
+.ticket-toolbar .segments button { white-space: normal; min-width: 0; padding: .1rem .55rem; }
+
+.filter-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
+.filter-chip {
+  display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--hit); padding: .15rem .6rem;
+  border-radius: var(--r-pill); background: var(--well); border: 1px solid var(--edge); font-size: .8333rem; color: var(--ink);
+}
+.filter-chip:hover { background: var(--sheet); }
+.chip-x { color: var(--ink-3); font-size: .7667rem; }
+.clear-all { min-height: var(--hit); padding: 0 var(--s2); }
+
+/* Bulk selection bar replaces state pills on desktop when Select mode is active. */
+.bulk-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3);
+  border: 1px solid var(--accent); border-radius: var(--r-control); background: var(--accent-soft); min-width: 0;
+}
+.bulk-count { font-size: .8667rem; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; margin-right: var(--s2); }
+.bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-left: auto; }
+.bulk-action { min-height: var(--hit); padding: .15rem .6rem; font-size: .8333rem; }
+.bulk-close { margin-left: var(--s1); }
+
+/* Archived project banner and held-list quiet notification line. */
+.archived-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); font-size: .8667rem; }
+.held-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s2) var(--s3);
+  margin-bottom: var(--s3); border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--sheet); font-size: .8667rem;
+}
+.budget-warning { margin: 0; font-size: .8667rem; }
+
+/* The ticket list is its own container so rows adapt when details open or at 180% text. */
+.ticket-list-root { container: tickets / inline-size; min-width: 0; }
+.ticket-list-root .summary-bar { margin-bottom: var(--s2); }
+.ticket-list-root .status-section > h2 { margin: var(--s4) 0 var(--s2); font-size: .8667rem; font-weight: 600; color: var(--ink-2); }
+.ticket-list-root .rows { display: grid; gap: 0; border-top: 1px solid var(--line); }
+.ticket-list-root .rows.members { border-top: 1px solid var(--line); margin-top: var(--s2); }
+
+/* Offscreen measurement probe for the five row forms (never visible, never affects layout). */
+.height-probe { position: absolute; inset: 0 0 auto 0; visibility: hidden; pointer-events: none; z-index: -1; overflow: hidden; }
+.virtual-spacer { list-style: none; pointer-events: none; }
+
+/* Ticket row: never a fixed height; min-height is --hit; non-overlapping checkbox, button and row menu. */
+.ticket-item { border-bottom: 1px solid var(--line); min-width: 0; }
+.ticket-item.pinned-offscreen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); border: 0; }
+.row-cell { display: flex; align-items: stretch; gap: 0; min-width: 0; max-width: 100%; overflow: hidden; background: var(--sheet); }
+.ticket-item.is-checked .row-cell, .row-cell:has(> .row.ticket[aria-current]) { background: var(--accent-soft); }
+.row-check { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: var(--hit); min-height: var(--hit); padding-inline: var(--s2); cursor: pointer; }
+.row-checkbox { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--accent); }
+
+.ticket-list-root .row.ticket {
+  flex: 1 1 auto; min-width: 0; max-width: 100%; overflow: hidden; min-height: var(--hit); display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, auto) minmax(0, 1fr);
+  grid-template-areas: "title title title" "sign key facts" "sub sub sub";
+  align-items: center; gap: var(--s1) var(--s3); padding: var(--s2) var(--s3);
+  border: 0; border-radius: 0; background: transparent; text-align: left;
+}
+.ticket-list-root .row.ticket:hover { background: var(--well); }
+.ticket-list-root .row.ticket:focus-visible { outline-offset: -2px; }
+/* Selected row contrast fix: --ink-3 and --out stay >= 4.5:1 on --accent-soft in both light and dark. */
+.ticket-list-root .row.ticket[aria-current] {
+  --ink-3: var(--ink-2); --out: var(--wait);
+  background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent);
+}
+.ticket-list-root .row.ticket .row-state { grid-area: sign; flex: none; }
+.ticket-list-root .row.ticket .row-state.sign-only > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ticket-list-root .row.ticket .row-key { grid-area: key; font-family: var(--font-mono); font-size: .8rem; color: var(--ink-3); white-space: nowrap; flex: none; }
+.ticket-list-root .row.ticket .title {
+  grid-area: title; order: initial; flex: initial; min-width: 0; font-weight: 540; line-height: 1.35;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.ticket-list-root .row.ticket .row-facts {
+  grid-area: facts; display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: var(--s3);
+  min-width: 0; font-size: .8333rem; color: var(--ink-2); overflow: hidden;
+}
+.row-prio { white-space: nowrap; font-weight: 600; font-size: .8rem; }
+.row-prio.urgent { color: var(--danger); }
+.row-prio.high { color: var(--change); }
+.row-bug { display: inline-flex; align-items: center; flex: none; }
+.bug-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--danger); display: inline-block; }
+.row-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 9rem; }
+.row-who.planned { color: var(--ink-3); }
+.row-age { color: var(--ink-3); white-space: nowrap; flex: none; }
+.row-archived-note { color: var(--ink-3); }
+.ticket-list-root .row.ticket .meta {
+  order: initial; flex: 0 1 auto; display: inline-flex; align-items: center; gap: var(--s2);
+  min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; font-size: .8rem; color: var(--ink-3);
+}
+.ticket-list-root .row.ticket .meta-prefix { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ticket-list-root .row.ticket .ext-row-badge { max-width: 100%; min-width: 0; overflow: hidden; }
+.ticket-list-root .row.ticket .ext-row-badge-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ticket-list-root .row.ticket .row-sub {
+  grid-area: sub; min-width: 0; font-size: .8333rem; color: var(--ink-3); line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.row-sub .sub-needs { color: var(--accent); font-weight: 560; }
+.row-sub .sub-blocked { color: var(--change); font-weight: 540; }
+.row-sub .sub-wait { color: var(--stale); font-weight: 540; }
+.row-sub .progress { order: initial; flex: initial; display: inline; font-style: normal; color: var(--ink-3); }
+
+/* Non-overlapping row action button (⋯): shows on hover/focus and always for coarse pointers. */
+.row-more {
+  flex: none; align-self: center; min-width: var(--hit); min-height: var(--hit);
+  opacity: 0; transition: opacity var(--quick) var(--ease); border-radius: var(--r-control); margin-right: var(--s1);
+}
+.ticket-item:is(:hover, :focus-within) .row-more, .row-more:focus-visible { opacity: 1; }
+@media (pointer: coarse) { .row-more { opacity: 1; } }
+
+/* Wide list layout (>= 44rem): one line per ticket, ellipsis on title, facts inline on right. */
+@container tickets (min-width: 44rem) {
+  .ticket-list-root .row.ticket {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "sign key title facts" ". sub sub sub";
+    padding: .3rem var(--s3);
+  }
+  .ticket-list-root .row.ticket .title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
+}
+
+/* Triages in the list: single-line header with counts from status_counts, match summary and › details button. */
+.triage-head-wrap { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.triage-head-wrap > .disclosure { flex: 1 1 auto; min-width: 0; min-height: var(--hit); padding: var(--s2) var(--s3); }
+.triage-stats { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s3); font-variant-numeric: tabular-nums; font-size: .8333rem; }
+.triage-stat { display: inline-flex; align-items: center; gap: var(--s1); }
+.triage-stat .glyph { font-size: .85rem; }
+.triage-match { color: var(--ink-3); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.triage-open-btn { flex: none; min-width: var(--hit); min-height: var(--hit); font-size: 1.1rem; line-height: 1; margin-right: var(--s1); }
+
+/* Past and empty Triages folded section at end of list. */
+.past-triages { margin-top: var(--s5); border-top: 1px solid var(--line); padding-top: var(--s2); }
+.past-triages-toggle { display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--hit); padding: var(--s2) var(--s1); border: 0; background: none; color: var(--ink-2); font-size: .9rem; font-weight: 560; text-align: left; }
+.past-triages-toggle:hover { color: var(--ink); background: var(--well); }
+.past-triages-toggle .glyph { transform: rotate(-90deg); transition: transform var(--quick) var(--ease); }
+.past-triages-toggle[aria-expanded="true"] .glyph { transform: none; }
+.past-triages-body { display: grid; gap: var(--s3); padding: var(--s2) 0 var(--s4); }
+.past-triages-pick { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.past-triages-search { max-width: 24rem; min-height: var(--hit); }
+.past-triages-list { display: grid; border-top: 1px solid var(--line); }
+.past-triage-row { border-bottom: 1px solid var(--line); }
+.past-triage-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); width: 100%; min-height: var(--hit); padding: var(--s2) var(--s3); border: 0; border-radius: 0; background: var(--sheet); text-align: left; }
+.past-triage-main:hover { background: var(--well); }
+.triage-chevron { margin-left: auto; color: var(--ink-3); font-size: 1.1rem; }
+
+/* Popovers for Filter, View and Browser Row Menu (gated on :popover-open; right-aligned menus use right inset). */
+.pop.ticket-filter-pop { width: min(24rem, 100vw - 1.5rem); }
+.pop.ticket-filter-pop:popover-open { display: grid; gap: var(--s2); }
+.pop.ticket-view-pop { inset: var(--top) max(var(--s4), var(--side)) auto auto; width: min(20rem, 100vw - 1.5rem); }
+.pop.ticket-view-pop:popover-open { display: grid; gap: var(--s1); }
+.pop.row-menu-pop { inset: var(--top) max(var(--s4), var(--side)) auto auto; width: min(14rem, 100vw - 1.5rem); }
+.filter-section, .view-section { display: grid; gap: var(--s1); }
+.tag-modes { margin: var(--s1) .65rem; width: max-content; }
+.view-save-row, .view-confirm-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s1) .65rem; }
+.pop-note { font-size: .8rem; color: var(--ink-3); }
+
+/* Empty states with quick recovery actions. */
+.ticket-empty { display: grid; justify-items: start; gap: var(--s3); padding: var(--s6) var(--s3); }
+.ticket-empty-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+
+/* Rail search, folded archived group, hide toggle and resizable vertical separators. */
+.rail { position: relative; }
+.rail-search-host { padding: var(--s2) var(--s2) var(--s3); }
+.rail-search { width: 100%; min-height: var(--hit); font-size: .8667rem; }
+.rail-archived-host { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); }
+.rail-archived-toggle .glyph { transform: rotate(-90deg); transition: transform var(--quick) var(--ease); }
+.rail-archived-toggle[aria-expanded="true"] .glyph { transform: none; }
+.rail-archived-body { padding: var(--s1) 0 0 var(--s2); display: grid; gap: var(--s2); }
+.rail-hide-btn { display: none; }
+
+.pane-separator {
+  display: none; position: absolute; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 4;
+  background: transparent;
+}
+.pane-separator::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background var(--quick) var(--ease); }
+.pane-separator:hover::after, .pane-separator:focus-visible::after { background: var(--accent); }
+.rail-separator { right: -4px; }
+.detail-separator { left: -4px; }
+
+/* Spacious layout (>= 73.3rem): no empty detail column when nothing is open; resizable rail & detail pane. */
+@container page (min-width: 73.3rem) {
+  .rail-hide-btn { display: inline-grid; }
+  .shell:is([data-surface="all"], [data-surface="project"])[data-view="list"] {
+    grid-template: "rail bar" auto "rail main" minmax(0, 1fr) / var(--rail-width) minmax(0, 1fr);
+  }
+  .shell:is([data-surface="all"], [data-surface="project"])[data-view="list"] .detail-pane { display: none; }
+  .shell:is([data-surface="all"], [data-surface="project"])[data-view="detail"] {
+    grid-template: "rail bar bar" auto "rail main detail" minmax(0, 1fr) / var(--rail-width) minmax(0, 1fr) var(--detail-width);
+  }
+  .shell[data-rail-hidden="true"]:is([data-surface="all"], [data-surface="project"])[data-view="list"] {
+    grid-template: "bar" auto "main" minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .shell[data-rail-hidden="true"]:is([data-surface="all"], [data-surface="project"])[data-view="detail"] {
+    grid-template: "bar bar" auto "main detail" minmax(0, 1fr) / minmax(0, 1fr) var(--detail-width);
+  }
+  .shell[data-rail-hidden="true"] .rail { display: none; }
+  .rail-separator, .detail-separator { display: block; }
+}
+
+/* Compact layout (48rem..73.29rem): detail pane overlays from the right, leaving a clickable strip of the list. */
+@container page (min-width: 48rem) and (max-width: 73.29rem) {
+  .shell:is([data-surface="all"], [data-surface="project"])[data-view="detail"] .list-pane { display: block; }
+  .shell:is([data-surface="all"], [data-surface="project"])[data-view="detail"] .detail-pane {
+    grid-area: main; justify-self: end; width: min(32rem, calc(100% - 4rem)); z-index: 6;
+    border-left: 1px solid var(--line); background: var(--bench); box-shadow: var(--shadow-float);
+  }
+  .rail-search-host, .rail-archived-host { display: none; }
+}
+
+@container page (max-width: 28.7rem) {
+  .ticket-list-root .row.ticket, .row-more, .row-check, .pill, .filter-chip, .bulk-action, .past-triages-toggle, .triage-open-btn { min-height: 44px; }
+  .pill { padding-inline: .85rem; }
+  .row-more, .triage-open-btn { min-width: 44px; }
+  .row-more { opacity: 1; }
+  .surface-switch { margin-left: 0; }
+}
+
+@media (forced-colors: active) {
+  .ticket-list-root .row.ticket[aria-current], .ticket-item.is-checked .row-cell { outline: 2px solid Highlight; outline-offset: -2px; }
+  .filter-chip, .pill[aria-pressed="true"], .held-bar, .bulk-bar { border: 2px solid ButtonText; }
+  .pane-separator:focus-visible::after { background: Highlight; }
+}
