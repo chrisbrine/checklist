@@ -1,3 +1,4 @@
+import ChecklistIntegrations
 import ChecklistOwner
 import ChecklistTransport
 import Foundation
@@ -20,6 +21,10 @@ package final class WatchModel {
     package internal(set) var continuationIssue: WatchIssue?
     package internal(set) var invalidationID = UUID()
     package private(set) var storageInvalidationID = UUID()
+    package private(set) var integrationInvalidationID = UUID()
+    package internal(set) var supportsSourcesFacet = false
+    package internal(set) var integrationsAvailable: Bool?
+    package internal(set) var integrationProviders: [String: IntegrationProviderManifest] = [:]
     /// Changes when the media types or waiting takes of the selected project may have changed.
     package private(set) var mediaInvalidationID = UUID()
     package internal(set) var iconScopeRevision = 0
@@ -40,6 +45,7 @@ package final class WatchModel {
     @ObservationIgnored private var mediaChange: Task<Void, Never>?
     @ObservationIgnored private var mediaLimit: ContinuousClock.Instant?
     @ObservationIgnored private var lastMediaChange = ContinuousClock.now
+    @ObservationIgnored var providerRead: Task<Void, Never>?
     let windowID: UUID?
 
     package init(windowID: UUID? = nil) { self.windowID = windowID }
@@ -79,6 +85,7 @@ package final class WatchModel {
             if status == .current, !events.scopeChanged { joinMediaChange() } else { changeMedia() }
         }
         if events.storageChanged { storageInvalidationID = UUID() }
+        applyIntegrationEvents(events, client: client)
         if events.scopeChanged { iconScopeRevision += 1 }
         return WatchReconciliation(watcher: self, listing: listing, refresh: beginTicketRefresh(listing))
     }
@@ -143,6 +150,9 @@ package final class WatchModel {
         self.client = client
         deniedProjects = primary.deniedProjects
         iconScopeRevision = primary.iconScopeRevision
+        supportsSourcesFacet = primary.supportsSourcesFacet
+        integrationsAvailable = primary.integrationsAvailable
+        integrationProviders = primary.integrationProviders
         projects = primary.projects
         available = true
         run(listing: true)
@@ -175,8 +185,12 @@ package final class WatchModel {
     }
 
     func detachLocal() {
+        providerRead?.cancel(); providerRead = nil
         client = nil
         available = false
+        supportsSourcesFacet = false
+        integrationsAvailable = nil
+        integrationProviders = [:]
         status = .resynchronizing
         selectedProject = nil
         tab = .tickets
@@ -271,9 +285,12 @@ package final class WatchModel {
         run(detail: true)
     }
 
-    package func refresh() {
-        invalidationID = UUID()
-        changeMedia()
-        run(projects: true, listing: true, detail: true)
+    package func refresh() { invalidationID = UUID(); changeMedia(); run(projects: true, listing: true, detail: true) }
+}
+
+extension WatchModel {
+    func applyIntegrationEvents(_ events: WatchInvalidations, client: ChecklistClient) {
+        if events.integrationChanged { integrationInvalidationID = UUID() }
+        if events.bootstrap || integrationsAvailable == nil { scheduleIntegrationProvidersLoad(client: client) }
     }
 }

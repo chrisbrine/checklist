@@ -44,5 +44,7 @@ struct WorkspaceSettings: View {
                                alerts: runtime.alertPreferences, actions: .init(open: runtime.open,
                                    refresh: watcher.refresh, alertsChanged: runtime.refreshAlerts),
                                storageRefreshID: watcher.storageInvalidationID)
+            .withIntegrations(refreshID: watcher.integrationInvalidationID,
+                              available: watcher.integrationsAvailable != false)
     }
 }

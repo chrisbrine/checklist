@@ -61,6 +61,7 @@ package struct WatchDetail: Sendable {
         switch panel {
         case .summary:
             await detail.add("Relations") { try await request.scoped(request.ticket + ["relations"]) }
+            await detail.addExternalRefs(request)
         case .history:
             try await detail.addHistory(request, key: "task_id")
         case .attachments:
@@ -72,6 +73,14 @@ package struct WatchDetail: Sendable {
             await detail.add("Work health", quietlyMissing: true) { try await request.scoped(request.ticket + ["health"]) }
         }
         return detail
+    }
+
+    private mutating func addExternalRefs(_ request: DetailRead) async {
+        guard primary["external_refs"].array.isEmpty, let revision = try? primary.requiredRevision() else { return }
+        let query = OwnerTicketContextQuery(ticket: request.id, revision: revision, generation: request.generation)
+        if let context = try? await query.read(using: request.client), !context.value["external_refs"].array.isEmpty {
+            sections["External items"] = context.value
+        }
     }
 
     private mutating func addWorkContext(_ request: DetailRead) async throws {

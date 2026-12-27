@@ -219,7 +219,7 @@ struct WatchTicketList: View {
     private func rowLabel(_ row: WatchRow, picked: Bool, highlighted: Bool) -> some View {
         HStack(spacing: Spacing.control) {
             if selection.active { Image(systemName: picked ? "checkmark.square.fill" : "square").accessibilityHidden(true) }
-            WatchTicketRow(row: row, project: projectName(row), selected: highlighted)
+            WatchTicketRow(row: row, project: projectName(row), itemNoun: model.integrationItemNoun(for: row), selected: highlighted)
         }
     }
 

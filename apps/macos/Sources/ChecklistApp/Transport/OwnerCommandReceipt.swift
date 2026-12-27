@@ -12,9 +12,7 @@ public struct PairingHandoff: Decodable, Equatable, Sendable {
 }
 
 public struct CommandReceipt: Sendable {
-    public let id: String
-    public let outcome: String
-    public let operationID: String?
+    public let id: String, outcome: String, operationID: String?, statusCode: Int
     public let body: Data
     public let pairingHandoff: PairingHandoff?
 
@@ -35,9 +33,8 @@ public struct CommandReceipt: Sendable {
               (result.command_outcome != "accepted" || result.operation_id != nil) else {
             throw ClientError.invalidResponse
         }
-        self.id = id
-        outcome = result.command_outcome
-        operationID = result.operation_id
+        self.id = id; outcome = result.command_outcome
+        operationID = result.operation_id; statusCode = reply.response.statusCode
         if enrollment, var envelope = try JSONSerialization.jsonObject(with: reply.body) as? [String: Any],
            var data = envelope["data"] as? [String: Any], data.removeValue(forKey: "code") != nil {
             guard firstSend, reply.noStore, outcome == "succeeded" else { throw ClientError.invalidResponse }

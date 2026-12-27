@@ -46,6 +46,7 @@ struct WatchInvalidations {
     let refreshProjects: Bool
     let changed: Bool
     let storageChanged: Bool
+    let integrationChanged: Bool
     let messageOnly: Bool
     let singleTaskPatch: WatchID?
     private let rawChanges: [ResourceInvalidation]
@@ -53,7 +54,7 @@ struct WatchInvalidations {
     init(_ bootstrap: WorkspaceBootstrap?, _ changes: [ResourceInvalidation]) {
         self.bootstrap = bootstrap != nil
         rawChanges = changes
-        global = bootstrap != nil || changes.contains { $0.projectID == nil && !Self.storageOnlyEvents.contains($0.kind) }
+        global = bootstrap != nil || changes.contains { $0.projectID == nil && !Self.isNonGlobalEvent($0) }
         revoked = Set(changes.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }
             .compactMap { $0.projectID.opaqueID })
         affected = Set(changes.compactMap { $0.projectID.opaqueID })
@@ -61,12 +62,23 @@ struct WatchInvalidations {
         refreshProjects = global || !revoked.isEmpty || changes.contains {
             ["project", "grant"].contains($0.entityKind ?? "")
         }
-        changed = bootstrap != nil || changes.contains { !Self.storageOnlyEvents.contains($0.kind) }
-        storageChanged = bootstrap != nil || grantChanged || !revoked.isEmpty || changes.contains {
-            $0.kind == "reconnect" || Self.storageOnlyEvents.contains($0.kind)
-        }
+        changed = bootstrap != nil || changes.contains { !Self.isNonGlobalEvent($0) }
+        storageChanged = Self.hasStorageChange(changes, bootstrap: bootstrap != nil, grantChanged: grantChanged, revoked: !revoked.isEmpty)
+        integrationChanged = Self.hasIntegrationChange(changes, bootstrap: bootstrap != nil, grantChanged: grantChanged, revoked: !revoked.isEmpty)
         messageOnly = Self.isMessageOnly(changes, global: global, revoked: revoked, grantChanged: grantChanged)
         singleTaskPatch = Self.resolveSingleTaskPatch(changes, global: global, revoked: revoked, grantChanged: grantChanged)
+    }
+
+    private static func isNonGlobalEvent(_ change: ResourceInvalidation) -> Bool {
+        storageOnlyEvents.contains(change.kind) || (change.projectID == nil && change.entityKind == "integration")
+    }
+
+    private static func hasStorageChange(_ changes: [ResourceInvalidation], bootstrap: Bool, grantChanged: Bool, revoked: Bool) -> Bool {
+        bootstrap || grantChanged || revoked || changes.contains { $0.kind == "reconnect" || storageOnlyEvents.contains($0.kind) }
+    }
+
+    private static func hasIntegrationChange(_ changes: [ResourceInvalidation], bootstrap: Bool, grantChanged: Bool, revoked: Bool) -> Bool {
+        bootstrap || grantChanged || revoked || changes.contains { $0.kind == "reconnect" || $0.entityKind == "integration" }
     }
 
     private static func isScoped(_ changes: [ResourceInvalidation], global: Bool, revoked: Set<OpaqueID>, grantChanged: Bool) -> Bool {

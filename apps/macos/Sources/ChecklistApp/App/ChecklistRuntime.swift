@@ -127,8 +127,8 @@ final class ChecklistRuntime {
             state.openInbox(OwnerInboxTarget(project: project, request: request, review: review))
         case let .ownerInbox(project, kind, id):
             state.openInbox(project: project, kind: kind, id: id)
-        case .settingsStorage:
-            UserDefaults.standard.set("storage", forKey: "settingsSection")
+        case .settingsStorage, .settingsIntegrations:
+            UserDefaults.standard.set(link == .settingsStorage ? "storage" : "integrations", forKey: "settingsSection")
             state.sheet = .settings
         }
         openPrimary?()

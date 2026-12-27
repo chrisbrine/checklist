@@ -25,6 +25,7 @@ public enum StorageLink: Codable, Hashable, Sendable {
     /// One request, and the review that it belonged to when the alert was made.
     case needsYou(project: String, request: String, review: String?)
     case settingsStorage
+    case settingsIntegrations
 }
 
 public struct StorageSettingsView: View {

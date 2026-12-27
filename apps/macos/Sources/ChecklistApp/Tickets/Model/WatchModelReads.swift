@@ -81,8 +81,9 @@ extension WatchModel {
         async let newProjects = capture(readProjects) {
             try await fetchProjects(client, denied: denied)
         }
+        let ticketScope = TicketFetchScope(generation: scopeGeneration, denied: denied, includeSources: supportsSourcesFacet)
         async let newTickets = capture(readListing && listingAllowed && tab == .tickets) {
-            try await fetchTicketPages(client, query: query, pages: keepPages, generation: scopeGeneration, denied: denied)
+            try await fetchTicketPages(client, query: query, pages: keepPages, scope: ticketScope)
         }
         async let newEpics = capture(readListing && listingAllowed && tab == .epics) {
             guard let project = query.project else { throw ClientError.invalidRequest }
@@ -218,8 +219,17 @@ extension WatchModel {
         }
         cancelContinuation()
         pageNotice = nil
-        if case .loaded(let fresh) = value, let existing = tickets.value {
-            tickets = .loaded(fresh.preservingIdentity(from: existing))
+        if case .loaded(let fresh) = value {
+            let becameSupported = !supportsSourcesFacet && fresh.sourcesFacet != nil
+            if fresh.sourcesFacet != nil { supportsSourcesFacet = true }
+            if let existing = tickets.value {
+                tickets = .loaded(fresh.preservingIdentity(from: existing))
+            } else {
+                tickets = value
+            }
+            if becameSupported && (query.sourceProvider != nil || query.externalState != nil) {
+                run(listing: true)
+            }
         } else {
             tickets = value
         }
@@ -229,16 +239,13 @@ extension WatchModel {
         guard !isRefreshingTickets, let client, tab == .tickets, let page = tickets.value, page.readID == pageID,
               page.next.opaqueID == cursor.opaqueID, continuation == nil,
               (continuationIssue == nil || retry) else { return }
-        let query = self.query
-        let generation = projectGeneration(query.project)
-        let denied = deniedProjects
+        let query = self.query, generation = projectGeneration(query.project)
+        let scope = TicketFetchScope(generation: generation, denied: deniedProjects, includeSources: supportsSourcesFacet)
         continuationIssue = nil
         let windowID = self.windowID
         continuation = Task { [weak self] in
             let result = await WatchWindowReads.$windowID.withValue(windowID) {
-                await capture(true) {
-                    try await fetchTickets(client, query: query, cursor: cursor, generation: generation, denied: denied)
-                }
+                await capture(true) { try await fetchTickets(client, query: query, cursor: cursor, scope: scope) }
             }
             guard !Task.isCancelled, let self else { return }
             continuation = nil

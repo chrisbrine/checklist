@@ -1,3 +1,4 @@
+import ChecklistIntegrations
 import ChecklistOwner
 import ChecklistTransport
 import Foundation
@@ -123,6 +124,8 @@ package struct WatchQuery: Codable, Equatable, Sendable {
     package var triage: String?
     package var plannedAssignee: String?
     package var actualAssignee: String?
+    package var sourceProvider: String?
+    package var externalState: String?
     package var surface = WatchTicketSurface.current
     package var archived: Bool {
         get { surface.wireSurface == "archived" }
@@ -153,12 +156,14 @@ package struct WatchQuery: Codable, Equatable, Sendable {
     package var isUnfilteredManualCurrent: Bool {
         text.isEmpty && surface == .current && status == "all" && tag == "all" && tagIDs.isEmpty
             && epic == nil && triage == nil && plannedAssignee == nil && actualAssignee == nil
-            && order == .manual
+            && sourceProvider == nil && externalState == nil && order == .manual
     }
 
     private func sameExtendedFilters(_ other: Self) -> Bool {
         plannedAssignee.opaqueID == other.plannedAssignee.opaqueID && tagMode == other.tagMode &&
-            tagIDs.map(\.opaqueID) == other.tagIDs.map(\.opaqueID)
+            tagIDs.map(\.opaqueID) == other.tagIDs.map(\.opaqueID) &&
+            sourceProvider.opaqueID == other.sourceProvider.opaqueID &&
+            externalState.opaqueID == other.externalState.opaqueID
     }
 }
 
@@ -173,6 +178,7 @@ package struct WatchTicketPage: Sendable {
     package let next: String?
     package let loadedPages: Int
     package let facets: [String: [WatchRow]]
+    package let sourcesFacet: SourcesFacet?
 
     package init(_ result: WatchValue, project: String?, excluding denied: Set<OpaqueID>) throws {
         let page = result["tickets_page"]
@@ -188,6 +194,7 @@ package struct WatchTicketPage: Sendable {
         let grouped = Self.groupedIDs(triages)
         ordinary = tasks.filter { ids.contains($0.id.id.opaqueID) && !grouped.contains($0.id) }
         facets = Dictionary(uniqueKeysWithValues: ["statuses", "tags", "epics", "filter_triages"].map { ($0, rows($0)) })
+        sourcesFacet = Self.decodeSourcesFacet(from: page)
         self.matched = matched
         self.scoped = scoped
         next = page["has_more"].bool == true ? page["next_cursor"].string : nil
@@ -259,6 +266,7 @@ package struct WatchTicketPage: Sendable {
         next = base.next
         loadedPages = base.loadedPages
         facets = base.facets
+        sourcesFacet = base.sourcesFacet
     }
 
     private init(loaded: Self, continuation: Self) {
@@ -275,6 +283,7 @@ package struct WatchTicketPage: Sendable {
         next = continuation.next
         loadedPages = loaded.loadedPages + 1
         facets = loaded.facets
+        sourcesFacet = loaded.sourcesFacet
     }
 
     private static func mergeTriages(_ rows: [WatchRow]) -> [WatchRow] {
@@ -307,31 +316,5 @@ package struct WatchTicketPage: Sendable {
             triage.id.project.opaqueID == id.project.opaqueID
                 && triage.pageMemberIDs.contains(id.id.opaqueID)
         }
-    }
-}
-
-package func fetchProjects(_ client: ChecklistClient, denied: Set<OpaqueID>) async throws -> [WatchRow] {
-    let result = try await client.watchRead(["v1", "projects"], [.init(name: "include_archived", value: "true")])
-    guard case .array = result["projects"] else { throw ClientError.invalidResponse }
-    return result["projects"].array.compactMap {
-        WatchRow($0, project: $0["id"].string)
-    }.filter { !denied.contains($0.id.project.opaqueID) }
-}
-
-package func fetchTickets(_ client: ChecklistClient, query: WatchQuery, cursor: String?, generation: String?,
-                  denied: Set<OpaqueID>) async throws -> (page: WatchTicketPage, reset: Bool) {
-    func read(_ cursor: String?) async throws -> WatchTicketPage {
-        let response = try await client.readWatchProjection(query.request(cursor: cursor, generation: generation))
-        return try WatchTicketPage(response.decode(WatchValue.self), project: query.project, excluding: denied)
-    }
-    do { return (try await read(cursor), false) }
-    catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil { return (try await read(nil), true) }
-}
-
-extension ChecklistClient {
-    package func watchRead(_ path: [String], project: String? = nil, generation: String? = nil,
-                   _ arguments: [URLQueryItem] = []) async throws -> WatchValue {
-        try await readWatchProjection(.init(path, arguments: arguments, projectID: project, scopeGeneration: generation))
-            .decode(WatchValue.self)
     }
 }

@@ -1,3 +1,4 @@
+import ChecklistIntegrations
 import ChecklistTransport
 import SwiftUI
 
@@ -16,8 +17,7 @@ struct WatchDetailView: View {
             case .triage(let id): triage(id)
             case .batch: batch
             case .epic(let id): epic(id)
-            case .project(let id):
-                projectInfo(id)
+            case .project(let id): projectInfo(id)
             case .evidence(let target):
                 EvidenceView(target: target, client: model.client,
                              connected: model.status == .current && detail.issues["Evidence"] == nil) { file in
@@ -53,14 +53,8 @@ struct WatchDetailView: View {
             Text("Members & batches").tag(TicketPanel.summary)
             Text("History & notes").tag(TicketPanel.history)
         }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .focused(focus, equals: .details)
-        if entry.panel == .history {
-            history(.triage(id))
-        } else {
-            triageMembersAndBatches(id)
-        }
+        .pickerStyle(.menu).labelsHidden().focused(focus, equals: .details)
+        if entry.panel == .history { history(.triage(id)) } else { triageMembersAndBatches(id) }
     }
 
     @ViewBuilder private func triageMembersAndBatches(_ id: WatchID) -> some View {
@@ -152,10 +146,9 @@ struct WatchDetailView: View {
             ForEach(page.tasks) { row in
                 let destination = WatchDestination.ticket(row.id)
                 Button { model.open(destination, from: .row(destination)) } label: {
-                    WatchTicketRow(row: row)
+                    WatchTicketRow(row: row, itemNoun: model.integrationItemNoun(for: row))
                 }
-                .buttonStyle(.plain)
-                .focused(focus, equals: .row(destination))
+                .buttonStyle(.plain).focused(focus, equals: .row(destination))
             }
         }
     }
@@ -201,13 +194,8 @@ struct WatchDetailView: View {
 
     var currentClient: ChecklistClient? { model.status == .current ? model.client : nil }
 
-    func openEvidence(_ target: EvidenceTarget) {
-        model.open(.evidence(target), from: .row(.evidence(target)))
-    }
-
-    private func openTicket(_ ticket: WatchID) {
-        model.open(.ticket(ticket), from: .row(.ticket(ticket)))
-    }
+    func openEvidence(_ target: EvidenceTarget) { model.open(.evidence(target), from: .row(.evidence(target))) }
+    private func openTicket(_ ticket: WatchID) { model.open(.ticket(ticket), from: .row(.ticket(ticket))) }
 
     private func history(_ subject: NoteSubject) -> some View {
         WatchHistoryView(detail: detail, subject: subject, client: model.client, connected: currentClient != nil,
@@ -291,6 +279,10 @@ private extension WatchDetailView {
     @ViewBuilder private func ticketSummary(_ id: WatchID) -> some View {
         let task = detail.primary
         ticketContext(id)
+        ExternalItemCardView(
+            items: detail.externalItemRefs, ticketIsOpen: !(WatchRow(task, project: id.project)?.isClosed ?? false),
+            providerManifests: model.integrationProviders, onOpenIntegrations: { routes.open(.settingsIntegrations) }
+        )
         DetailTicketRequests(ticket: id, record: task, client: model.client, connected: currentClient != nil,
                              generation: detail.ticketGeneration)
         if let brief = task.text("brief", "body", "description") {

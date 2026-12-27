@@ -155,6 +155,37 @@ final class ProjectionInvalidationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(afterEpic["/v1/projects"], "<none>")
     }
 
+    func testUnscopedIntegrationEventPreservesUnrelatedProjections() async throws {
+        let (server, client, validators, tag) = try await makeValidatorClient()
+        defer { server.close() }
+        let queries = [
+            ProjectionQuery(["v1", "queries", "integration_list"]),
+            ProjectionQuery(["v1", "queries", "integration_status"]),
+            ProjectionQuery(["v1", "projects", "p", "tickets"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-1"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "workspace"]),
+            ProjectionQuery(["v1", "queries", "storage_missing_list"], arguments: [.init(name: "project_id", value: "p")], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "media", "rounds"], projectID: "p", scopeGeneration: "1"),
+        ]
+        for query in queries { _ = try await client.read(query) }
+        await client.invalidateProjections(for: [
+            ResourceInvalidation(
+                id: "ev-int", projectID: nil, entityID: "conn-1", entityKind: "integration",
+                kind: "integration_connection_updated", revision: 2, occurredAt: nil, delivery: nil
+            ),
+        ])
+        for query in queries { _ = try await client.read(query) }
+        let after = Dictionary(uniqueKeysWithValues: validators.values.suffix(queries.count))
+        XCTAssertEqual(after["/v1/queries/integration_list"], "<none>")
+        XCTAssertEqual(after["/v1/queries/integration_status"], "<none>")
+        XCTAssertEqual(after["/v1/projects/p/tickets"], tag)
+        XCTAssertEqual(after["/v1/projects/p/tickets/t-1"], tag)
+        XCTAssertEqual(after["/v1/workspace"], tag)
+        XCTAssertEqual(after["/v1/queries/storage_missing_list"], tag)
+        XCTAssertEqual(after["/v1/projects/p/media/rounds"], tag)
+        await client.close()
+    }
+
     func testRevocationEpochBumpFenceAndReauthPurgeCache() async throws {
         let server = try LoopbackHTTPS()
         defer { server.close() }
@@ -230,7 +261,7 @@ private extension ProjectionInvalidationTests {
         service.install(on: server) { request, reply in
             let matches = request.path == "/v1/projects" || request.path.hasPrefix("/v1/projects/")
                 || request.path.hasPrefix("/v1/queries/") || request.path == "/v1/orchestrator"
-                || request.path.hasPrefix("/v1/backups/")
+                || request.path.hasPrefix("/v1/backups/") || request.path == "/v1/workspace"
             guard matches else { return false }
             let inm = request.headers["if-none-match"]
             validators.add((request.path, inm ?? "<none>"))

@@ -16,6 +16,8 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
     let connection: ConnectionContent
     let extraGeneral: AnyView?
     let storageRefreshID: UUID?
+    let integrationRefreshID: UUID?
+    let integrationsAvailable: Bool
     @State private var settingsStorageReader = UUID()
     @AppStorage("settingsSection") private var selection = "general"
 
@@ -29,6 +31,8 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
         refresh = context.refresh
         alertsChanged = context.alertsChanged
         storageRefreshID = context.storageRefreshID
+        integrationRefreshID = context.integrationRefreshID
+        integrationsAvailable = context.integrationsAvailable
         self.extraGeneral = extraGeneral
         self.connection = connection()
     }
@@ -39,13 +43,21 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
                 .tabItem { Label("General", systemImage: "gearshape") }.tag("general")
             storage
                 .tabItem { Label("Storage", systemImage: "externaldrive") }.tag("storage")
+            if integrationsAvailable {
+                integrations
+                    .tabItem { Label("Integrations", systemImage: "puzzlepiece.extension") }.tag("integrations")
+            }
             connection
                 .tabItem { Label("Connection", systemImage: "network") }.tag("connection")
         }
         .padding(Spacing.control)
-        .onAppear {
-            if !["general", "storage", "connection"].contains(selection) { selection = "general" }
-        }
+        .onAppear { normalizeTabSelection() }
+        .onChange(of: integrationsAvailable) { _, _ in normalizeTabSelection() }
+    }
+
+    private func normalizeTabSelection() {
+        let allowed = integrationsAvailable ? ["general", "storage", "integrations", "connection"] : ["general", "storage", "connection"]
+        if !allowed.contains(selection) { selection = "general" }
     }
 
     private var general: some View {
@@ -86,6 +98,18 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
         }
     }
 
+    @ViewBuilder private var integrations: some View {
+        if let client {
+            IntegrationsSettingsTab(
+                client: client, projects: projects, refreshID: integrationRefreshID, namespace: settingsStorageReader
+            )
+            .id(ObjectIdentifier(client))
+        } else {
+            ContentUnavailableView("Integrations unavailable", systemImage: "puzzlepiece.extension",
+                                   description: Text("Connect this Mac to Checklist in Connection."))
+        }
+    }
+
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
     }
@@ -107,6 +131,8 @@ public struct SettingsContext {
     let refresh: () -> Void
     let alertsChanged: () -> Void
     let storageRefreshID: UUID?
+    var integrationRefreshID: UUID?
+    var integrationsAvailable = true
 
     public init(connection: Connection, projects: [StorageProject], alerts: DesktopAlertPreferences, actions: Actions,
                 storageRefreshID: UUID? = nil) {
@@ -119,6 +145,13 @@ public struct SettingsContext {
         refresh = actions.refresh
         alertsChanged = actions.alertsChanged
         self.storageRefreshID = storageRefreshID
+    }
+
+    public func withIntegrations(refreshID: UUID?, available: Bool) -> Self {
+        var copy = self
+        copy.integrationRefreshID = refreshID
+        copy.integrationsAvailable = available
+        return copy
     }
 
     public struct Connection {

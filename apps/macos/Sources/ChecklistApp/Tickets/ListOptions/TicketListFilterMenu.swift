@@ -1,3 +1,4 @@
+import ChecklistIntegrations
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
@@ -20,6 +21,11 @@ package struct TicketListFilterMenu: View {
             assigneeMenu(.actual)
             groups("Epic", facet: "epics", property: \.epic)
             groups("Triage", facet: "filter_triages", property: \.triage)
+            if model.supportsSourcesFacet {
+                ExternalSourceFilterView(
+                    facet: model.tickets.value?.sourcesFacet, selection: sourceSelection, onChange: applySourceSelection
+                )
+            }
         }
         .sheet(item: $workerPicker) { role in
             TicketAssigneePicker(model: model, initialRole: role, select: chooseWorker)
@@ -56,7 +62,27 @@ package struct TicketListFilterMenu: View {
         }
         if let epic = query.epic { labels.append("Epic: " + facetName(epic, in: "epics")) }
         if let triage = query.triage { labels.append("Triage: " + facetName(triage, in: "filter_triages")) }
+        if model.supportsSourcesFacet,
+           let sourceLabel = ExternalSourceFilterLogic.activeFilterLabel(
+               selection: sourceSelection, facet: model.tickets.value?.sourcesFacet
+           ) {
+            labels.append(sourceLabel)
+        }
         return labels + assigneeLabels(query)
+    }
+
+    private var sourceSelection: TicketSourceFilterSelection {
+        TicketSourceFilterSelection(
+            sourceProvider: model.query.sourceProvider,
+            externalState: model.query.externalState.flatMap(ExternalStateFilter.init(rawValue:))
+        )
+    }
+
+    private func applySourceSelection(_ selection: TicketSourceFilterSelection) {
+        var next = model.query
+        next.sourceProvider = selection.sourceProvider
+        next.externalState = selection.externalState?.rawValue
+        model.setQuery(next)
     }
 
     private func assigneeLabels(_ query: WatchQuery) -> [String] {

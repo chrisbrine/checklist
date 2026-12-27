@@ -110,13 +110,23 @@ extension ChecklistClient {
         try checkConflict(intent, feature: nil, in: saved)
         return try await submit(.init(admission: Admission(command_id: commandID, command_admission: nil), intent: intent), scope: scope, firstSend: true, verifyTarget: verifyTarget)
     }
-    public func recoverCommand(_ id: String, retiringSuperseded target: DraftScope? = nil) async throws -> CommandReceipt? { try await recoverCommand(id, retiringSuperseded: target, rejectedCutoverOperation: nil) }
+    public func recoverCommand(_ id: String, retiringSuperseded target: DraftScope? = nil, retiringAbsence: Bool = false) async throws -> CommandReceipt? {
+        try await recoverCommand(id, retiringSuperseded: target, rejectedCutoverOperation: nil, retiringAbsence: retiringAbsence)
+    }
     func recoverRejectedCutoverCommand(_ id: String, operation: String) async throws -> CommandReceipt? {
         guard operation.isWireUUID else { throw ClientError.invalidRequest }
-        return try await recoverCommand(id, retiringSuperseded: nil, rejectedCutoverOperation: operation)
+        return try await recoverCommand(id, retiringSuperseded: nil, rejectedCutoverOperation: operation, retiringAbsence: false)
+    }
+    private func retireOn404(_ id: String, target: DraftScope?, retiringAbsence: Bool, reply: HTTPReply, scope: InstallationScope) throws {
+        if let target { try retireSuperseded(target, commandID: id, absence: reply) }
+        else if retiringAbsence {
+            guard reply.isAuthoritativeCommandAbsence, !commandFlights.contains(id.opaqueID) else { throw ClientError.outcomeUnknown(id) }
+            var value = try journal(scope); value.commands.removeAll { $0.admission.command_id.opaqueID == id.opaqueID && !$0.hasTerminalReceipt }
+            try save(value, scope: scope)
+        }
     }
 
-    private func recoverCommand(_ id: String, retiringSuperseded target: DraftScope?, rejectedCutoverOperation: String?) async throws -> CommandReceipt? {
+    private func recoverCommand(_ id: String, retiringSuperseded target: DraftScope?, rejectedCutoverOperation: String?, retiringAbsence: Bool) async throws -> CommandReceipt? {
         try ensureOpen()
         guard id.isWireUUID, let scope = binding?.scope,
               let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }) else { throw ClientError.invalidRequest }
@@ -126,7 +136,7 @@ extension ChecklistClient {
         let status = reply.response.statusCode
         noteRefusal(status, project: command.intent.target.projectID)
         if status == 404 && (command.intent != CutoverBackup.intent || reply.isAuthoritativeCommandAbsence) {
-            if let target { try retireSuperseded(target, commandID: id, absence: reply) }
+            try retireOn404(id, target: target, retiringAbsence: retiringAbsence, reply: reply, scope: scope)
             return nil
         }
         retireExpired(command, reply: reply)
@@ -211,10 +221,10 @@ extension ChecklistClient {
         return receipt
     }
 
-    private func commandDigest(intent: OwnerIntent, normalized: Data) throws -> String {
-        let projectJSON = try intent.target.projectID.map { try JSONEncoder().encode($0) } ?? Data("null".utf8)
+    private func commandDigest(method: String, project: String?, normalized: Data) throws -> String {
+        let projectJSON = try project.map { try JSONEncoder().encode($0) } ?? Data("null".utf8)
         var logical = Data("{\"method\":".utf8)
-        logical.append(try JSONEncoder().encode(intent.method)); logical.append(Data(",\"project_id\":".utf8))
+        logical.append(try JSONEncoder().encode(method)); logical.append(Data(",\"project_id\":".utf8))
         logical.append(projectJSON); logical.append(Data(",\"args\":".utf8)); logical.append(normalized); logical.append(125)
         return try CanonicalJSON.encode(logical).sha256
     }
@@ -233,30 +243,59 @@ extension ChecklistClient {
 }
 
 extension ChecklistClient {
+    private struct SignedPostSpec {
+        let method: String, path: [String], id: String, project: String?, normalized: Data, admission: String?
+    }
+
+    /// Sends an owner-signed, non-journaled POST (`no-store` JSON reply) for ephemeral integration setup.
+    public func sendEphemeralOwnerPost(method: String, path: [String], body: Data) async throws -> Data {
+        guard live, let service, let scope = binding?.scope else { throw ClientError.stale }
+        let canonical = try CanonicalJSON.encode(body), stamp = authorityStamp
+        let spec = SignedPostSpec(method: method, path: path, id: UUID().uuidString.lowercased(),
+                                  project: nil, normalized: canonical, admission: nil)
+        var request = try await signedOwnerRequest(spec, scope: scope, service: service, stamp: stamp) {}
+        request.httpBody = canonical
+        let reply = try await http.exchange(request, limit: 256 * 1024)
+        try checkStamp(stamp)
+        if let refusal = reply.ownerProofRefusal { throw refusal }
+        noteRefusal(reply.response.statusCode, project: nil); try reply.validate()
+        guard reply.noStore, reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }
+        try CanonicalJSON.validate(reply.body)
+        return reply.body
+    }
+
     private func prepareSubmission(_ record: Journal.Command, scope: InstallationScope, service: ServiceIdentity, stamp: UUID, verifyTarget: @Sendable () async throws -> Void) async throws -> URLRequest {
-        let intent = record.intent, id = record.admission.command_id, project = intent.target.projectID, fields = try intent.parts()
-        let digest = try commandDigest(intent: intent, normalized: fields.normalized)
-        var challengeFields = ["method": intent.method, "command_id": id, "payload_sha256": digest]
-        challengeFields["project_id"] = project
-        let challengeReply = try await post(["v1", "auth", "owner", "challenges"], fields: challengeFields, token: token())
-        try checkStamp(stamp); noteRefusal(challengeReply.response.statusCode, project: project)
-        let challenge = try challengeReply.privateData(SigningChallenge.self)
-        let proof = try challenge.message(at: origin, service: service, purpose: "owner_command", method: intent.method,
-                                          binding: .init(issuer: scope.issuer, generation: scope.issuerGeneration, project: project, command: id, digest: digest))
-        let signer = try await authorizeOwnerSigning()
-        try checkStamp(stamp); try await verifyTarget(); try checkStamp(stamp)
-        guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
-        try Self.checkPresentation?(scope)
-        let accessToken = try token(), signature = try encodedSignature(for: proof.data, using: signer)
-        var request = try http.request("POST", intent.route ?? ["v1", "commands", intent.method], token: accessToken)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
-        request.setValue(record.admission.command_admission, forHTTPHeaderField: "Checklist-Command-Admission")
-        request.setValue(scope.issuer, forHTTPHeaderField: "Checklist-Device-Id")
-        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id"); request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
+        let intent = record.intent, id = record.admission.command_id, fields = try intent.parts()
+        let spec = SignedPostSpec(method: intent.method, path: intent.route ?? ["v1", "commands", intent.method],
+                                  id: id, project: intent.target.projectID, normalized: fields.normalized,
+                                  admission: record.admission.command_admission)
+        var request = try await signedOwnerRequest(spec, scope: scope, service: service, stamp: stamp, verifyTarget: verifyTarget)
         if intent.idInBody {
             guard var body = try JSONSerialization.jsonObject(with: fields.wire) as? [String: Any] else { throw ClientError.invalidRequest }
             body["command_id"] = id; request.httpBody = try JSONSerialization.data(withJSONObject: body)
         } else { request.httpBody = fields.wire }
+        return request
+    }
+
+    private func signedOwnerRequest(_ spec: SignedPostSpec, scope: InstallationScope, service: ServiceIdentity, stamp: UUID, verifyTarget: @Sendable () async throws -> Void) async throws -> URLRequest {
+        let digest = try commandDigest(method: spec.method, project: spec.project, normalized: spec.normalized)
+        var challengeFields = ["method": spec.method, "command_id": spec.id, "payload_sha256": digest]
+        challengeFields["project_id"] = spec.project
+        let challengeReply = try await post(["v1", "auth", "owner", "challenges"], fields: challengeFields, token: token())
+        try checkStamp(stamp); noteRefusal(challengeReply.response.statusCode, project: spec.project)
+        let challenge = try challengeReply.privateData(SigningChallenge.self)
+        let proof = try challenge.message(at: origin, service: service, purpose: "owner_command", method: spec.method,
+                                          binding: .init(issuer: scope.issuer, generation: scope.issuerGeneration, project: spec.project, command: spec.id, digest: digest))
+        let signer = try await authorizeOwnerSigning()
+        try checkStamp(stamp); try await verifyTarget(); try checkStamp(stamp)
+        guard live, spec.project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+        try Self.checkPresentation?(scope)
+        let accessToken = try token(), signature = try encodedSignature(for: proof.data, using: signer)
+        var request = try http.request("POST", spec.path, token: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(spec.id, forHTTPHeaderField: "Checklist-Command-Id")
+        if let admission = spec.admission { request.setValue(admission, forHTTPHeaderField: "Checklist-Command-Admission") }
+        request.setValue(scope.issuer, forHTTPHeaderField: "Checklist-Device-Id")
+        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id"); request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
         return request
     }
 }

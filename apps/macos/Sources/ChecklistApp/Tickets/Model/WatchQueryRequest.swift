@@ -3,9 +3,10 @@ import ChecklistTransport
 import Foundation
 
 extension WatchQuery {
-    package func request(cursor: String? = nil, generation: String? = nil, surfaceOverride: String? = nil) throws -> ProjectionQuery {
+    package func request(cursor: String? = nil, generation: String? = nil, surfaceOverride: String? = nil,
+                         includeSources: Bool = false) throws -> ProjectionQuery {
         var args = [
-            try watchTicketFilter(["view": .object(viewFields(surfaceOverride))]),
+            try watchTicketFilter(["view": .object(viewFields(surfaceOverride, includeSources: includeSources))]),
             URLQueryItem(name: "limit", value: "25"),
             URLQueryItem(name: "locale", value: locale),
         ]
@@ -21,11 +22,12 @@ extension WatchQuery {
     }
 
     package func deltaRequest(
-        ids: [String], projectOverride: String? = nil, generation: String? = nil, surfaceOverride: String? = nil
+        ids: [String], projectOverride: String? = nil, generation: String? = nil,
+        surfaceOverride: String? = nil, includeSources: Bool = false
     ) throws -> ProjectionQuery {
         let targetProject = projectOverride ?? project
         let args = [
-            try watchTicketFilter(["view": .object(viewFields(surfaceOverride))]),
+            try watchTicketFilter(["view": .object(viewFields(surfaceOverride, includeSources: includeSources))]),
             URLQueryItem(name: "ids", value: ids.joined(separator: ",")),
             URLQueryItem(name: "facets", value: "none"),
             URLQueryItem(name: "locale", value: locale),
@@ -91,6 +93,7 @@ extension WatchQuery {
     private func matchesScope(_ row: WatchRow) -> Bool {
         matchesGroupFilter(epic, actual: row.value["epic_id"].string.opaqueID)
             && matchesGroupFilter(triage, actual: row.triageID)
+            && matchesSourceFilter(row)
             && !hasAssigneeFilter
     }
 
@@ -126,7 +129,7 @@ extension WatchQuery {
         }
     }
 
-    private func viewFields(_ surfaceOverride: String?) -> [String: WatchValue] {
+    private func viewFields(_ surfaceOverride: String?, includeSources: Bool = false) -> [String: WatchValue] {
         var fields: [String: WatchValue] = [
             "surface": .string(surfaceOverride ?? surface.wireSurface),
             "status_filter": .string(surface.status ?? status), "tag_filter": .string(tag),
@@ -140,6 +143,7 @@ extension WatchQuery {
             fields["tag_ids"] = .array(tagIDs.map(WatchValue.string))
             fields["tag_mode"] = .string(tagMode.rawValue)
         }
+        for (key, value) in sourceWireFields(includeSources: includeSources) { fields[key] = value }
         return fields
     }
 }
@@ -171,7 +175,7 @@ extension WatchRow {
         ["done", "completed", "canceled", "cancelled"].contains(rawCategory)
     }
 
-    var isClosed: Bool { isArchived || isClosedCategory }
+    package var isClosed: Bool { isArchived || isClosedCategory }
 
     var tagIDs: Set<OpaqueID> {
         Set(value["tags"].array.compactMap { ($0["id"].string ?? $0.string).opaqueID })
@@ -187,13 +191,13 @@ package func watchTicketFilter(_ fields: [String: WatchValue]) throws -> URLQuer
     return URLQueryItem(name: "filter", value: encoded)
 }
 
-package func fetchTicketPages(_ client: ChecklistClient, query: WatchQuery, pages: Int, generation: String?,
-                              denied: Set<OpaqueID>) async throws -> WatchTicketPage {
+package func fetchTicketPages(_ client: ChecklistClient, query: WatchQuery, pages: Int,
+                              scope: TicketFetchScope) async throws -> WatchTicketPage {
     let target = min(max(1, pages), 10)
-    var accumulated = try await fetchTickets(client, query: query, cursor: nil, generation: generation, denied: denied).page
+    var accumulated = try await fetchTickets(client, query: query, cursor: nil, scope: scope).page
     var remaining = target - 1
     while remaining > 0, let cursor = accumulated.next {
-        let step = try await fetchTickets(client, query: query, cursor: cursor, generation: generation, denied: denied)
+        let step = try await fetchTickets(client, query: query, cursor: cursor, scope: scope)
         if step.reset { return step.page }
         if step.page.next.opaqueID == cursor.opaqueID { break }
         accumulated = accumulated.appending(step.page)
@@ -251,7 +255,8 @@ extension WatchModel {
         _ project: String, ids: [String], client: ChecklistClient
     ) async throws -> WatchTicketPage? {
         let scopeGen = projectGeneration(project)
-        let req = try query.deltaRequest(ids: ids, projectOverride: project, generation: scopeGen)
+        let req = try query.deltaRequest(ids: ids, projectOverride: project, generation: scopeGen,
+                                         includeSources: supportsSourcesFacet)
         do {
             let raw = try await WatchWindowReads.$windowID.withValue(windowID) {
                 try await client.readWatchProjection(req).decode(WatchValue.self)

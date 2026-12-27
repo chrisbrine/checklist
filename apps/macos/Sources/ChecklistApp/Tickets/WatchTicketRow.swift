@@ -1,8 +1,10 @@
+import ChecklistIntegrations
 import SwiftUI
 
 struct WatchTicketRow: View {
     let row: WatchRow
     var project: String?
+    var itemNoun: String?
     var selected = false
 
     var body: some View {
@@ -40,8 +42,10 @@ struct WatchTicketRow: View {
         HStack(spacing: Spacing.compact) {
             Text([row.value.text("key"), project, row.value.text("kind")?.capitalized]
                 .compactMap { $0 }.joined(separator: " · "))
-            if row.value["planned_assignee"].string == "human" {
-                Text("· You")
+            if row.value["planned_assignee"].string == "human" { Text("· You") }
+            if let source = row.externalSourceSummary {
+                Text("·")
+                ExternalSourceBadgeView(source: source, itemNoun: itemNoun)
             }
         }
         .checklistFont(.caption)
