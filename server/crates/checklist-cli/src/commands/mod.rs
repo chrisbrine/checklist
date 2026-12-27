@@ -52,6 +52,8 @@ pub(crate) enum Command {
     MacSupervisor(checklist_cli_native::mac_supervisor::Mode),
     #[cfg(target_os = "macos")]
     MacWorkspaceStage,
+    #[cfg(target_os = "macos")]
+    MacFileProofHash,
     Host,
 }
 
@@ -115,14 +117,16 @@ impl Command {
             .subcommand(container_host())
             .subcommand(Parser::new(checklist_cli_container_host::staging::SUBCOMMAND).hide(true));
         #[cfg(target_os = "macos")]
-        let cli = cli
-            .subcommand(mac_supervisor())
-            .subcommand(Parser::new("mac-workspace-stage").hide(true));
+        let cli = add_mac_subcommands(cli);
         cli
     }
 
     pub(crate) fn from_matches(mut cli: ArgMatches) -> Self {
         let (name, mut args) = cli.remove_subcommand().expect("required subcommand");
+        #[cfg(target_os = "macos")]
+        if let Some(command) = mac_command(&name, &args) {
+            return command;
+        }
         match name.as_str() {
             "server" => Self::server_from_matches(&mut args),
             "integration" => Self::Integration(integration::from_matches(args)),
@@ -147,10 +151,6 @@ impl Command {
                 wait: args.remove_one("wait"),
             },
             "mcp" => Self::mcp_from_matches(&mut args),
-            #[cfg(target_os = "macos")]
-            "mac-supervisor" => Self::MacSupervisor(mac_supervisor_mode(&args)),
-            #[cfg(target_os = "macos")]
-            "mac-workspace-stage" => Self::MacWorkspaceStage,
             "host" => Self::Host,
             #[cfg(target_os = "linux")]
             checklist_cli_container_host::staging::SUBCOMMAND => Self::ContainerWorkspaceStage,
@@ -184,6 +184,23 @@ impl Command {
         } else {
             Self::Mcp { tool_timeout_secs }
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn add_mac_subcommands(cli: Parser) -> Parser {
+    cli.subcommand(mac_supervisor())
+        .subcommand(Parser::new("mac-workspace-stage").hide(true))
+        .subcommand(Parser::new("mac-file-proof-hash").hide(true))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_command(name: &str, args: &ArgMatches) -> Option<Command> {
+    match name {
+        "mac-supervisor" => Some(Command::MacSupervisor(mac_supervisor_mode(args))),
+        "mac-workspace-stage" => Some(Command::MacWorkspaceStage),
+        "mac-file-proof-hash" => Some(Command::MacFileProofHash),
+        _ => None,
     }
 }
 
@@ -384,6 +401,10 @@ mod tests {
         assert!(matches!(
             parse(vec!["checklist", "mac-workspace-stage"]),
             Command::MacWorkspaceStage
+        ));
+        assert!(matches!(
+            parse(vec!["checklist", "mac-file-proof-hash"]),
+            Command::MacFileProofHash
         ));
     }
 }

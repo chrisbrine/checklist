@@ -31,4 +31,12 @@ final class FileChoicePolicyTests: XCTestCase {
         XCTAssertTrue(afterRef.canKeepOnMac)
         XCTAssertEqual(afterRef.defaultMode, .localReference)
     }
+
+    func testEitherQuestionMatchesServerFileOnlyContract() {
+        let policy = FileChoicePolicy(questionKind: "either", existingMode: nil, allowsLocalReference: true)
+        XCTAssertFalse(policy.choosesDirectoriesOnly)
+        XCTAssertFalse(policy.canChooseDirectories)
+        XCTAssertTrue(policy.canSendCopy)
+        XCTAssertTrue(policy.canKeepOnMac)
+    }
 }

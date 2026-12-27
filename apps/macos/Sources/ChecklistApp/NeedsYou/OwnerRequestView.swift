@@ -198,6 +198,7 @@ struct OwnerRequestView: View {
                 guard let choice = await FileChoicePanel.choose(policy: policy, window: NSApp.keyWindow) else {
                     desk.cancelFiles(panel); return
                 }
+                guard !busy else { desk.cancelFiles(panel); return }
                 await perform { _ = try await desk.attach(choice, panel) }
             }
         } catch { issue = answerIssue(error) }

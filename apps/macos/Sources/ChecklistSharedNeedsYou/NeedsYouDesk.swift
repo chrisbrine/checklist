@@ -54,7 +54,7 @@ package struct NeedsYouFile: Hashable, Sendable {
 
 package enum NeedsYouFileAction: Equatable, Sendable {
     /// Without a number the Finder panel opens. With one, a file beside the list is taken over.
-    case choose(Int?), remove(Int), check(Int)
+    case choose(Int?), remove(Int), check(Int), relink(Int)
 }
 
 /// What the page needs from the app's own desk, in values of the shared module. Only the app can count a look, build an answer or send one.

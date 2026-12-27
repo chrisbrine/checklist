@@ -1,5 +1,7 @@
 //! Owner-local workspace routes through assembled command admission and queries.
 
+#[path = "owner_workspace_binding/contracts.rs"]
+mod contracts;
 #[path = "owner_workspace_binding/harness.rs"]
 mod harness;
 #[path = "identity/fixtures.rs"]

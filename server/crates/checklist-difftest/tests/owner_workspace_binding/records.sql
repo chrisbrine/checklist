@@ -9,7 +9,16 @@ INSERT INTO checklist.human_requests(project_id,id,revision,task_id,requester_ki
     form_revision,blocking,state,created_at,updated_at,form)
 VALUES ('project-identity','workspace-file-question',1,'workspace-ticket','owner','Fixture',1,
     false,'pending',clock_timestamp(),clock_timestamp(),
-    '{"title":"Fixture answer","questions":[],"file_requests":[{"id":"proposed-evidence","kind":"file","required":true}]}');
+    '{"title":"Fixture answer","questions":[],"file_requests":[{"id":"proposed-evidence","kind":"file","required":true}]}'),
+       ('project-identity','workspace-folder-question',1,'workspace-ticket','owner','Fixture',1,
+    false,'pending',clock_timestamp(),clock_timestamp(),
+    '{"title":"Fixture folder","questions":[],"file_requests":[{"id":"proposed-folder","kind":"directory","required":true}]}'),
+       ('project-identity','workspace-either-question',1,'workspace-ticket','owner','Fixture',1,
+    false,'pending',clock_timestamp(),clock_timestamp(),
+    '{"title":"Fixture either","questions":[],"file_requests":[{"id":"proposed-either","kind":"either","required":true}]}'),
+       ('project-identity','workspace-stale-form-question',1,'workspace-ticket','owner','Fixture',1,
+    false,'pending',clock_timestamp(),clock_timestamp(),
+    '{"title":"Fixture stale form","questions":[],"file_requests":[{"id":"proposed-stale","kind":"file","required":true}]}');
 INSERT INTO checklist.workflow_records(project_id,id,task_id,family,revision,state,details)
 VALUES ('project-identity','retained-run','workspace-ticket','source_execution',1,'ended',
     jsonb_build_object('output_sha256',encode(sha256('fixture source output'::bytea),'hex'),

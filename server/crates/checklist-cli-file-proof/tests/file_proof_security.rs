@@ -1,104 +1,22 @@
+mod common;
+
 use checklist_cli_file_proof::{
-    DEFAULT_PROOF_TTL_SECS, EntryKind, HashLimits, HostIdentity, MAX_PROOF_TTL_SECS,
-    ProofAdmission, ProofError, ProofRequest, RelinkTarget, RequestBinding, SAVE_METHOD,
-    WORKSPACE_PURPOSE, WorkspaceTarget, sign_reference_save, verify_proof_window,
-    verify_reference_save, workspace_fingerprint,
+    DEFAULT_PROOF_TTL_SECS, EntryKind, HashLimits, MAX_PROOF_TTL_SECS, ProofError, ProofRequest,
+    RelinkTarget, SAVE_METHOD, WORKSPACE_PURPOSE, verify_proof_window, verify_reference_save,
 };
-use checklist_domain::identity::{Attestor, Digest, Envelope, encode_secret};
+use checklist_domain::identity::{Digest, Envelope};
+use common::{WorkspaceEnv, sign_entry};
 use serde_json::json;
-use std::{
-    fs,
-    os::unix::fs::{MetadataExt, symlink},
-    path::{Path, PathBuf},
-};
-use uuid::Uuid;
+use std::{fs, os::unix::fs::symlink, path::Path};
 
 const CANARY_DIR: &str = "CANARY_SECRET_HOST_WORKSPACE_926";
 const NOW: i64 = 1_766_800_000;
 
-struct TempEnv {
-    base: PathBuf,
-    workspace: PathBuf,
-    outside: PathBuf,
-    root_ref: Uuid,
-    fingerprint: Digest,
-    attestor: Attestor,
+fn new_env(tag: &str) -> WorkspaceEnv {
+    WorkspaceEnv::new(tag, CANARY_DIR)
 }
 
-impl TempEnv {
-    fn new(tag: &str) -> Self {
-        let base = std::env::temp_dir().join(format!(
-            "cl926-{tag}-{}",
-            Uuid::new_v4().simple()
-        ));
-        let workspace_raw = base.join(CANARY_DIR);
-        let outside_raw = base.join("outside-foreign-926");
-        fs::create_dir_all(&workspace_raw).unwrap();
-        fs::create_dir_all(&outside_raw).unwrap();
-        let workspace = fs::canonicalize(&workspace_raw).unwrap();
-        let outside = fs::canonicalize(&outside_raw).unwrap();
-        let meta = fs::metadata(&workspace).unwrap();
-        let root_ref = Uuid::new_v4();
-        let fingerprint = workspace_fingerprint(root_ref, meta.dev(), meta.ino()).unwrap();
-        let key = Attestor::generate_key().unwrap();
-        let attestor = Attestor::from_pkcs8(&key).unwrap();
-        Self {
-            base,
-            workspace,
-            outside,
-            root_ref,
-            fingerprint,
-            attestor,
-        }
-    }
-
-    fn request(&self, kind: EntryKind) -> ProofRequest {
-        let nonce = encode_secret(&[7_u8; 32]);
-        ProofRequest {
-            host: HostIdentity {
-                origin: "https://checklist.example.test".into(),
-                server_id: Uuid::from_u128(11),
-                incarnation: Uuid::from_u128(22),
-                authority_epoch: 3,
-                owner_issuer_id: "owner-dev-1".into(),
-                owner_generation: 2,
-                machine_id: "machine-1".into(),
-                machine_generation: 1,
-                machine_grant_generation: 1,
-            },
-            workspace: WorkspaceTarget {
-                project_id: "proj-1".into(),
-                task_id: "task-1".into(),
-                expected_ticket_revision: 4,
-                workspace_revision: 5,
-                root_ref: self.root_ref,
-                root_fingerprint: self.fingerprint,
-            },
-            admission: ProofAdmission {
-                command_id: Uuid::new_v4(),
-                token: format!("v1.{nonce}"),
-                ttl_secs: DEFAULT_PROOF_TTL_SECS,
-            },
-            kind,
-            relink: None,
-            request: Some(RequestBinding {
-                request_id: "req-1".into(),
-                expected_revision: 1,
-                form_revision: 2,
-                file_request_id: "file-q-1".into(),
-            }),
-            local_ref: None,
-        }
-    }
-}
-
-impl Drop for TempEnv {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
-    }
-}
-
-fn assert_no_host_path(text: &str, env: &TempEnv) {
+fn assert_no_host_path(text: &str, env: &WorkspaceEnv) {
     assert!(!text.contains(CANARY_DIR), "host dir leaked: {text}");
     assert!(
         !text.contains(&env.workspace.display().to_string()),
@@ -110,33 +28,11 @@ fn assert_no_host_path(text: &str, env: &TempEnv) {
     );
 }
 
-#[test]
-fn signs_regular_file_matching_server_owner_workspace_envelope_with_zero_path_leak() {
-    let env = TempEnv::new("file");
-    let nested = env.workspace.join("sub/nested");
-    fs::create_dir_all(&nested).unwrap();
-    let target = nested.join("deploy.pub");
-    fs::write(&target, b"ssh-ed25519 AAAA-fixture-key\n").unwrap();
-
-    let req = env.request(EntryKind::File);
-    let signed = sign_reference_save(
-        &env.workspace,
-        &target,
-        &req,
-        &env.attestor,
-        NOW,
-        HashLimits::default(),
-    )
-    .unwrap();
-
-    assert_eq!(signed.file.name, "deploy.pub");
-    assert_eq!(signed.file.kind, EntryKind::File);
-    assert_eq!(signed.file.size, 29);
-    assert_eq!(signed.file.sha256, Digest::hash(b"ssh-ed25519 AAAA-fixture-key\n"));
-    assert_eq!(signed.machine_proof.expires_at, NOW + DEFAULT_PROOF_TTL_SECS);
-    verify_reference_save(&signed, &req, &env.attestor.public_key(), NOW).unwrap();
-
-    // Independently rebuild the exact server envelope via JSON matching workspace_files/proof.rs.
+fn assert_server_envelope_matches(
+    env: &WorkspaceEnv,
+    req: &ProofRequest,
+    signed: &checklist_cli_file_proof::SignedReferenceSave,
+) {
     let nonce = req.admission.token.strip_prefix("v1.").unwrap();
     let payload_sha256 = Digest::canonical(&(
         "checklist-owner-workspace-v1",
@@ -169,6 +65,40 @@ fn signs_regular_file_matching_server_owner_workspace_envelope_with_zero_path_le
         .public_key()
         .verify(&server_envelope, &signed.machine_proof.signature)
         .unwrap();
+}
+
+#[test]
+fn signs_regular_file_matching_server_owner_workspace_envelope_with_zero_path_leak() {
+    let env = new_env("file");
+    let nested = env.workspace.join("sub/nested");
+    fs::create_dir_all(&nested).unwrap();
+    let target = nested.join("deploy.pub");
+    fs::write(&target, b"ssh-ed25519 AAAA-fixture-key\n").unwrap();
+
+    let req = env.request(EntryKind::File);
+    let signed = sign_entry(
+        &env.workspace,
+        &target,
+        &req,
+        &env.attestor,
+        NOW,
+        HashLimits::default(),
+    )
+    .unwrap();
+
+    assert_eq!(signed.file.name, "deploy.pub");
+    assert_eq!(signed.file.kind, EntryKind::File);
+    assert_eq!(signed.file.size, 29);
+    assert_eq!(
+        signed.file.sha256,
+        Digest::hash(b"ssh-ed25519 AAAA-fixture-key\n")
+    );
+    assert_eq!(
+        signed.machine_proof.expires_at,
+        NOW + DEFAULT_PROOF_TTL_SECS
+    );
+    verify_reference_save(&signed, &req, &env.attestor.public_key(), NOW).unwrap();
+    assert_server_envelope_matches(&env, &req, &signed);
 
     let body = signed.command_args(&req.workspace.project_id).unwrap();
     let serialized = serde_json::to_string(&body).unwrap();
@@ -178,14 +108,14 @@ fn signs_regular_file_matching_server_owner_workspace_envelope_with_zero_path_le
 
 #[test]
 fn signs_directory_deterministically_and_detects_nested_content_changes() {
-    let env = TempEnv::new("dir");
+    let env = new_env("dir");
     let folder = env.workspace.join("assets");
     fs::create_dir_all(folder.join("icons")).unwrap();
     fs::write(folder.join("a.txt"), b"alpha").unwrap();
     fs::write(folder.join("icons/b.txt"), b"beta").unwrap();
 
     let req = env.request(EntryKind::Directory);
-    let first = sign_reference_save(
+    let first = sign_entry(
         &env.workspace,
         &folder,
         &req,
@@ -202,7 +132,7 @@ fn signs_directory_deterministically_and_detects_nested_content_changes() {
 
     // Mutating one nested file changes the canonical directory digest.
     fs::write(folder.join("icons/b.txt"), b"beta-updated").unwrap();
-    let second = sign_reference_save(
+    let second = sign_entry(
         &env.workspace,
         &folder,
         &req,
@@ -217,7 +147,7 @@ fn signs_directory_deterministically_and_detects_nested_content_changes() {
     // Directory without request binding is refused (matching server input::Save).
     let mut no_request = env.request(EntryKind::Directory);
     no_request.request = None;
-    let err = sign_reference_save(
+    let err = sign_entry(
         &env.workspace,
         &folder,
         &no_request,
@@ -232,7 +162,7 @@ fn signs_directory_deterministically_and_detects_nested_content_changes() {
 
 #[test]
 fn binds_relink_expected_revision_and_refuses_tampering() {
-    let env = TempEnv::new("relink");
+    let env = new_env("relink");
     let target = env.workspace.join("moved-report.pdf");
     fs::write(&target, b"%PDF-1.7 fixture").unwrap();
 
@@ -241,7 +171,7 @@ fn binds_relink_expected_revision_and_refuses_tampering() {
         attachment_id: "att-42".into(),
         expected_revision: 3,
     });
-    let mut signed = sign_reference_save(
+    let mut signed = sign_entry(
         &env.workspace,
         &target,
         &req,
@@ -264,8 +194,14 @@ fn binds_relink_expected_revision_and_refuses_tampering() {
     assert!(verify_reference_save(&signed, &req, &env.attestor.public_key(), NOW).is_err());
 }
 
-fn assert_sign_err(env: &TempEnv, root: &Path, target: &Path, req: &ProofRequest, expected: ProofError) {
-    let err = sign_reference_save(root, target, req, &env.attestor, NOW, HashLimits::default())
+fn assert_sign_err(
+    env: &WorkspaceEnv,
+    root: &Path,
+    target: &Path,
+    req: &ProofRequest,
+    expected: ProofError,
+) {
+    let err = sign_entry(root, target, req, &env.attestor, NOW, HashLimits::default())
         .err()
         .unwrap();
     assert_eq!(err, expected, "path {target:?}");
@@ -274,7 +210,7 @@ fn assert_sign_err(env: &TempEnv, root: &Path, target: &Path, req: &ProofRequest
 
 #[test]
 fn refuses_foreign_paths_sibling_prefixes_dotdot_and_symlink_escapes() {
-    let env = TempEnv::new("escape");
+    let env = new_env("escape");
     let secret = env.outside.join("secret.txt");
     fs::write(&secret, b"top-secret").unwrap();
 
@@ -296,57 +232,99 @@ fn refuses_foreign_paths_sibling_prefixes_dotdot_and_symlink_escapes() {
     for (bad, expected) in [
         (secret.as_path(), ProofError::OutsideWorkspace),
         (sibling_file.as_path(), ProofError::OutsideWorkspace),
-        (Path::new("../outside-foreign-926/secret.txt"), ProofError::OutsideWorkspace),
+        (
+            Path::new("../outside-foreign-926/secret.txt"),
+            ProofError::OutsideWorkspace,
+        ),
         (link_file.as_path(), ProofError::SymlinkEscape),
-        (link_dir.join("secret.txt").as_path(), ProofError::SymlinkEscape),
+        (
+            link_dir.join("secret.txt").as_path(),
+            ProofError::SymlinkEscape,
+        ),
     ] {
         assert_sign_err(&env, &env.workspace, bad, &req_file, expected);
     }
 
     let req_dir = env.request(EntryKind::Directory);
-    assert_sign_err(&env, &env.workspace, &folder_with_link, &req_dir, ProofError::SymlinkEscape);
+    assert_sign_err(
+        &env,
+        &env.workspace,
+        &folder_with_link,
+        &req_dir,
+        ProofError::SymlinkEscape,
+    );
 
     let root_link = env.base.join("root-symlink");
     symlink(&env.workspace, &root_link).unwrap();
     fs::write(env.workspace.join("ok.txt"), b"ok").unwrap();
-    assert_sign_err(&env, &root_link, Path::new("ok.txt"), &req_file, ProofError::RootMismatch);
+    assert_sign_err(
+        &env,
+        &root_link,
+        Path::new("ok.txt"),
+        &req_file,
+        ProofError::RootMismatch,
+    );
 }
 
 #[test]
 fn refuses_missing_moved_hardlinked_wrong_kind_and_wrong_root_fingerprint() {
-    let env = TempEnv::new("integrity");
+    let env = new_env("integrity");
     let req_file = env.request(EntryKind::File);
 
     let missing = env.workspace.join("moved-away.txt");
-    assert_sign_err(&env, &env.workspace, &missing, &req_file, ProofError::Missing);
+    assert_sign_err(
+        &env,
+        &env.workspace,
+        &missing,
+        &req_file,
+        ProofError::Missing,
+    );
 
     let original = env.workspace.join("hard-a.txt");
     let alias = env.workspace.join("hard-b.txt");
     fs::write(&original, b"shared").unwrap();
     fs::hard_link(&original, &alias).unwrap();
-    assert_sign_err(&env, &env.workspace, &original, &req_file, ProofError::UnsupportedKind);
+    assert_sign_err(
+        &env,
+        &env.workspace,
+        &original,
+        &req_file,
+        ProofError::UnsupportedKind,
+    );
 
     let sub = env.workspace.join("only-a-dir");
     fs::create_dir_all(&sub).unwrap();
-    assert_sign_err(&env, &env.workspace, &sub, &req_file, ProofError::UnsupportedKind);
+    assert_sign_err(
+        &env,
+        &env.workspace,
+        &sub,
+        &req_file,
+        ProofError::UnsupportedKind,
+    );
 
     let good = env.workspace.join("real.txt");
     fs::write(&good, b"real").unwrap();
     let mut wrong_root = env.request(EntryKind::File);
     wrong_root.workspace.root_fingerprint = Digest::hash(b"wrong-root");
-    assert_sign_err(&env, &env.workspace, &good, &wrong_root, ProofError::RootMismatch);
+    assert_sign_err(
+        &env,
+        &env.workspace,
+        &good,
+        &wrong_root,
+        ProofError::RootMismatch,
+    );
 }
 
 #[test]
 fn enforces_strict_60_second_proof_expiry_at_signing_and_verification() {
-    let env = TempEnv::new("expiry");
+    let env = new_env("expiry");
     let target = env.workspace.join("note.txt");
     fs::write(&target, b"hello").unwrap();
 
     for bad_ttl in [-10, 0, MAX_PROOF_TTL_SECS + 1, 300] {
         let mut req = env.request(EntryKind::File);
         req.admission.ttl_secs = bad_ttl;
-        let err = sign_reference_save(
+        let err = sign_entry(
             &env.workspace,
             &target,
             &req,
@@ -362,7 +340,7 @@ fn enforces_strict_60_second_proof_expiry_at_signing_and_verification() {
     for good_ttl in [1, DEFAULT_PROOF_TTL_SECS, MAX_PROOF_TTL_SECS] {
         let mut req = env.request(EntryKind::File);
         req.admission.ttl_secs = good_ttl;
-        let signed = sign_reference_save(
+        let signed = sign_entry(
             &env.workspace,
             &target,
             &req,
@@ -393,7 +371,10 @@ fn enforces_strict_60_second_proof_expiry_at_signing_and_verification() {
         );
         // Clock skew > 60s ahead must fail.
         assert_eq!(
-            verify_proof_window(signed.machine_proof.expires_at - 61, signed.machine_proof.expires_at),
+            verify_proof_window(
+                signed.machine_proof.expires_at - 61,
+                signed.machine_proof.expires_at
+            ),
             Err(ProofError::Expired)
         );
     }

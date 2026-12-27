@@ -169,8 +169,20 @@ impl Harness {
         &self,
         method: &str,
         project: &str,
+        args: Value,
+        signer: Option<&Machine>,
+    ) -> Signed {
+        self.signed_with_ttl(method, project, args, signer, 45)
+            .await
+    }
+
+    pub(super) async fn signed_with_ttl(
+        &self,
+        method: &str,
+        project: &str,
         mut args: Value,
         signer: Option<&Machine>,
+        ttl_secs: i64,
     ) -> Signed {
         let owner = &self.fixture.owner;
         let service = &self.fixture.service;
@@ -182,7 +194,7 @@ impl Harness {
         if let Some(signer) = signer {
             let nonce = admission.proof().strip_prefix("v1.").unwrap();
             let envelope = self
-                .envelope(signer, (method, project), &args, (id, nonce))
+                .envelope(signer, (method, project), &args, (id, nonce), ttl_secs)
                 .await;
             args["machine_proof"] = json!({"machine_id":signer.id,
                 "machine_generation":signer.generation,"machine_grant_generation":1,
@@ -216,15 +228,17 @@ impl Harness {
         route: (&str, &str),
         args: &Value,
         command: (Uuid, &str),
+        ttl_secs: i64,
     ) -> Envelope {
-        let (server_id, incarnation, epoch, expires): (Uuid, Uuid, i64, i64) = sqlx::query_as(
+        let (server_id, incarnation, epoch, now): (Uuid, Uuid, i64, i64) = sqlx::query_as(
             "SELECT server_id,incarnation,authority_epoch::bigint,
-                floor(extract(epoch FROM clock_timestamp()))::bigint+45
+                floor(extract(epoch FROM clock_timestamp()))::bigint
              FROM checklist.installation WHERE singleton",
         )
         .fetch_one(&self.fixture.pool)
         .await
         .unwrap();
+        let expires = now + ttl_secs;
         let owner = &self.fixture.owner;
         let generation = owner.issuer_generation.parse::<i64>().unwrap();
         let payload_sha256 = Digest::canonical(&(

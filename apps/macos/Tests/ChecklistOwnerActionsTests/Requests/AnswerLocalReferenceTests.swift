@@ -127,42 +127,130 @@ final class AnswerLocalReferenceTests: XCTestCase {
     }
 
     func testDeskAttachAndRelinkLocalReferenceEndToEnd() async throws {
-        let (server, client, stream, seenBodies) = try await openDeskLoopback()
-        defer { stream.cancel(); Task { await client.close() }; server.close() }
+        try await withDeskLoopback(kind: "file", multiple: true) { desk, writer, seenBodies, _ in
+            let signer = makeStubSigner()
+            let policy = try XCTUnwrap(desk.fileChoicePolicy(for: "support"))
+            XCTAssertTrue(policy.canSendCopy && policy.canKeepOnMac)
 
-        let desk = RequestDesk.of(client, RequestTarget(project: "p".opaqueID, request: "request-1".opaqueID))
-        try await desk.open()
-        let writer = NativeDraftSource()
-        let signer = makeStubSigner()
+            let note = try desk.beginFiles("support", from: writer.next(), filesSeen: 0)
+            let chosen = FileChoiceResult(
+                url: URL(fileURLWithPath: "/Users/owner/CANARY_DESK_PATH/deploy.pub"), mode: .localReference, kind: .file
+            )
+            let added = try await desk.attach(chosen, note, signer: signer)
+            XCTAssertEqual(added, .added)
+            XCTAssertEqual(desk.draft.files[key]?.first?.reference?.revision, 1)
+            XCTAssertEqual(desk.projection.fields[key]?.files.first?.isReference, true)
+            XCTAssertEqual(desk.fileChoicePolicy(for: "support")?.canSendCopy, false)
 
-        let policy = try XCTUnwrap(desk.fileChoicePolicy(for: "support"))
-        XCTAssertTrue(policy.canSendCopy && policy.canKeepOnMac)
-
-        let note = try desk.beginFiles("support", from: writer.next(), filesSeen: 0)
-        let chosen = FileChoiceResult(
-            url: URL(fileURLWithPath: "/Users/owner/CANARY_DESK_PATH/deploy.pub"), mode: .localReference, kind: .file
-        )
-        let place = try await desk.attach(chosen, note, signer: signer)
-        XCTAssertEqual(place, .added)
-        XCTAssertEqual(desk.draft.files[key]?.first?.reference?.revision, 1)
-        XCTAssertEqual(desk.projection.fields[key]?.files.first?.isReference, true)
-        XCTAssertEqual(desk.fileChoicePolicy(for: "support")?.canSendCopy, false)
-
-        let relinked = try await desk.relink(
-            .init(fileIndex: 0, field: "support", targetURL: URL(fileURLWithPath: "/Users/owner/CANARY_DESK_PATH/moved.pub"),
-                  source: writer.next(), filesSeen: 1),
-            signer: signer
-        )
-        XCTAssertEqual(relinked.revision, 2)
-        XCTAssertEqual(desk.draft.files[key]?.first?.reference?.revision, 2)
-        XCTAssertEqual(desk.draft.files[key]?.first?.sha256, digestB)
-
-        for wireBody in seenBodies.withLock({ $0 }) {
-            XCTAssertFalse(wireBody.contains("CANARY_DESK_PATH"))
-            XCTAssertFalse(wireBody.contains("/Users/owner"))
+            let relinked = try await desk.relink(
+                .init(fileIndex: 0, field: "support", targetURL: URL(fileURLWithPath: "/Users/owner/CANARY_DESK_PATH/moved.pub"),
+                      source: writer.next(), filesSeen: 1),
+                signer: signer
+            )
+            XCTAssertEqual(relinked.revision, 2)
+            XCTAssertEqual(desk.draft.files[key]?.first?.reference?.revision, 2)
+            XCTAssertEqual(desk.draft.files[key]?.first?.sha256, digestB)
+            for wireBody in seenBodies.withLock({ $0 }) {
+                XCTAssertFalse(wireBody.contains("CANARY_DESK_PATH"))
+                XCTAssertFalse(wireBody.contains("/Users/owner"))
+            }
         }
     }
 
+    func testFormChangePreservesLocalReferenceChoiceAndNeverUploadsCopy() async throws {
+        try await assertFormChangeKeepsLocalReference(kind: "file", multiple: true, entryKind: .file, name: "private.key")
+        try await assertFormChangeKeepsLocalReference(kind: "directory", multiple: false, entryKind: .directory, name: "assets")
+    }
+
+    private func assertFormChangeKeepsLocalReference(
+        kind: String, multiple: Bool, entryKind: LocalReferenceKind, name: String
+    ) async throws {
+        try await withDeskLoopback(kind: kind, multiple: multiple) { desk, writer, seenBodies, formBox in
+            let signerCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+            let signer = LocalStubSigner { [localRef, digestA, sig] input in
+                signerCalls.withLock { $0 += 1 }
+                let meta = ProofFileMetadata(
+                    localRef: localRef, kind: input.target.kind, name: name, size: 512, sha256: digestA
+                )
+                return SignedMachineProof(
+                    file: meta,
+                    machineProof: .init(machine: input.binding.machine, expiresAt: Int64(Date().timeIntervalSince1970) + 45, signature: sig)
+                )
+            }
+            let panel = try desk.beginFiles("support", from: writer.next(), filesSeen: 0)
+            let scope = try XCTUnwrap(desk.installation)
+            formBox.withLock { $0.form = 8 }
+            let newer = try makeForm(kind: kind, multiple: multiple, formRev: 8)
+            try await desk.install(newer, for: scope)
+            let choice = FileChoiceResult(url: URL(fileURLWithPath: "/Users/owner/\(name)"), mode: .localReference, kind: entryKind)
+            let outcome = try await desk.attach(choice, panel, signer: signer)
+            XCTAssertEqual(outcome, .earlierForm)
+            XCTAssertEqual(desk.earlierPanels[panel.id]?.choice.mode, .localReference)
+            try await desk.accept(newer)
+            try await desk.useEarlier(panel.id, desk.version)
+            XCTAssertEqual(signerCalls.withLock { $0 }, 1)
+            XCTAssertEqual(desk.draft.files[key]?.first?.reference?.kind, entryKind)
+            XCTAssertNil(desk.earlierPanels[panel.id])
+            for wireBody in seenBodies.withLock({ $0 }) {
+                XCTAssertFalse(wireBody.contains("object_refs"))
+                XCTAssertFalse(wireBody.contains("/Users/owner"))
+            }
+        }
+    }
+
+    private func withDeskLoopback(
+        kind: String, multiple: Bool,
+        body: (RequestDesk, NativeDraftSource, OSAllocatedUnfairLock<[String]>, OSAllocatedUnfairLock<DeskFormSpec>) async throws -> Void
+    ) async throws {
+        let (server, client, stream, seenBodies, formBox) = try await openDeskLoopback(kind: kind, multiple: multiple)
+        defer { stream.cancel(); Task { await client.close() }; server.close() }
+        let desk = RequestDesk.of(client, RequestTarget(project: "p".opaqueID, request: "request-1".opaqueID))
+        try await desk.open()
+        try await body(desk, NativeDraftSource(), seenBodies, formBox)
+    }
+
+    func testAcceptNewFormDoesNotCarryStaleFormRevisionLocalReferences() async throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        try await fixture.withSession { scope in
+            let form7 = try makeForm(kind: "file", multiple: true, formRev: 7)
+            let form8 = try makeForm(kind: "file", multiple: true, formRev: 8)
+            let desk = RequestDesk.of(fixture.client, RequestTarget(form7.entry))
+            try await desk.install(form7, for: scope)
+            let copy = AnswerFile(objectID: "obj-1", objectVersion: 1, sha256: digestA, name: "copy.png", size: 20)
+            let ref = AnswerFile(reference: makeRef(id: "att-1", rev: 1, name: "local.key", digest: digestB))
+            desk.draft.files[key] = [ref]
+            desk.draft.history.beside[key] = [copy]
+            desk.edited()
+            try await desk.install(form8, for: scope)
+            try await desk.accept(form8)
+            XCTAssertNil(desk.draft.files[key])
+            XCTAssertEqual(desk.draft.history.beside[key], [copy])
+            try await desk.flush()
+        }
+    }
+
+    func testEitherQuestionAllowsRegularFileReferenceAndRefusesDirectory() throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        defer { fixture.server.close() }
+        let form = try makeForm(kind: "either", multiple: false)
+        let fileRef = AnswerFile(reference: makeRef(id: "att-1", rev: 1, kind: .file, name: "spec.txt", digest: digestA))
+        let dirRef = AnswerFile(reference: makeRef(id: "dir-1", rev: 1, kind: .directory, name: "sprites", digest: digestC))
+
+        let validDraft = RequestDraft(
+            text: ["notes".opaqueID: "ok"], selections: ["check".opaqueID: ["passed".opaqueID]], files: [key: [fileRef]]
+        )
+        XCTAssertNoThrow(try form.action(.answer, draft: validDraft, inspected: [], client: fixture.client))
+
+        let invalidDraft = RequestDraft(
+            text: ["notes".opaqueID: "ok"], selections: ["check".opaqueID: ["passed".opaqueID]], files: [key: [dirRef]]
+        )
+        XCTAssertThrowsError(try form.action(.answer, draft: invalidDraft, inspected: [], client: fixture.client)) { error in
+            XCTAssertEqual(error as? FileReferenceError, .unsupportedKind)
+        }
+    }
+}
+
+extension AnswerLocalReferenceTests {
     private func makeStubSigner() -> LocalStubSigner {
         LocalStubSigner { [localRef, digestA, digestB, sig] input in
             let isRelink = input.context.relink != nil
@@ -175,8 +263,14 @@ final class AnswerLocalReferenceTests: XCTestCase {
         }
     }
 
-    private func openDeskLoopback() async throws -> (
-        LoopbackHTTPS, ChecklistClient, Task<Void, any Error>, OSAllocatedUnfairLock<[String]>
+    private struct DeskFormSpec: Sendable {
+        var form: Int
+        var kind: String
+        var multiple: Bool
+    }
+
+    private func openDeskLoopback(kind: String = "file", multiple: Bool = true) async throws -> (
+        LoopbackHTTPS, ChecklistClient, Task<Void, any Error>, OSAllocatedUnfairLock<[String]>, OSAllocatedUnfairLock<DeskFormSpec>
     ) {
         let server = try LoopbackHTTPS()
         let device = SoftwareDevice()
@@ -184,7 +278,8 @@ final class AnswerLocalReferenceTests: XCTestCase {
         let client = server.client(storage: MemoryVault(), device: device)
         let seenBodies = OSAllocatedUnfairLock<[String]>(initialState: [])
         let revBox = OSAllocatedUnfairLock<Int64>(initialState: 1)
-        registerDeskRoutes(server: server, service: service, bodies: seenBodies, revBox: revBox)
+        let formBox = OSAllocatedUnfairLock<DeskFormSpec>(initialState: .init(form: 7, kind: kind, multiple: multiple))
+        registerDeskRoutes(server: server, service: service, bodies: seenBodies, revBox: revBox, formBox: formBox)
         _ = try await client.probe()
         device.permit(10)
         try await client.pair(approvalID: service.approval, code: service.code, confirmedServerID: service.serverID)
@@ -194,23 +289,25 @@ final class AnswerLocalReferenceTests: XCTestCase {
         while !statuses.values.contains(.current) && ContinuousClock.now < limit {
             try await Task.sleep(for: .milliseconds(15))
         }
-        return (server, client, stream, seenBodies)
+        return (server, client, stream, seenBodies, formBox)
     }
 
     private func registerDeskRoutes(
         server: LoopbackHTTPS, service: ScriptedService,
-        bodies: OSAllocatedUnfairLock<[String]>, revBox: OSAllocatedUnfairLock<Int64>
+        bodies: OSAllocatedUnfairLock<[String]>, revBox: OSAllocatedUnfairLock<Int64>,
+        formBox: OSAllocatedUnfairLock<DeskFormSpec>
     ) {
         let rootRef = self.rootRef, digestA = self.digestA
         service.install(on: server) { req, reply in
-            if Self.handleDeskRead(req, reply: reply, rootRef: rootRef, digestA: digestA) { return true }
+            if Self.handleDeskRead(req, reply: reply, rootRef: rootRef, digestA: digestA, formBox: formBox) { return true }
             return Self.handleDeskSave(req, reply: reply, service: service,
                                        state: (rootRef, bodies, revBox))
         }
     }
 
     nonisolated private static func handleDeskRead(
-        _ req: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply, rootRef: String, digestA: String
+        _ req: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply, rootRef: String, digestA: String,
+        formBox: OSAllocatedUnfairLock<DeskFormSpec>
     ) -> Bool {
         if req.method == "POST", req.path == "/v1/command-admissions" {
             reply.json(["command_id": UUID().uuidString.lowercased(), "command_admission": "v1." + ScriptedService.randomSecret()],
@@ -220,8 +317,9 @@ final class AnswerLocalReferenceTests: XCTestCase {
         guard req.method == "GET" else { return false }
         switch req.path {
         case "/v1/projects/p/requests/request-1":
-            var row = requestRow(form: 7, withReview: false)
-            row["file_requests"] = [["id": "support", "kind": "file", "prompt": "Key material", "multiple": true]]
+            let spec = formBox.withLock { $0 }
+            var row = requestRow(form: spec.form, withReview: false)
+            row["file_requests"] = [["id": "support", "kind": spec.kind, "prompt": "Key material", "multiple": spec.multiple]]
             OwnerFixture.respond(reply, data: ["request": row])
             return true
         case "/v1/projects/p/tickets/t":

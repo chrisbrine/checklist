@@ -7,11 +7,11 @@
  * words beside a file question. For a question with options it is the part that changed, as JSON: {"option_ids": [...]}, or {"custom_text": "..."} for an own answer.
  * The app answers {version, state, reason}: `held`, `saved` or `unsaved`, and `full` or `disk` as the reason. When a field has two texts, an edit that has seen the
  * newest version and equals one of them settles it.
- * `files_seen` is `seen` of the list of files, and `file` the place of a file in `items` below, from 0. Without `file`, `choose_file` opens the panel of the app.
+ * `files_seen` is `seen` of the list of files, and `file` the place of a file in `items` below, from 0. Without `file`, `choose_file` opens the panel of the app. `relink_file` finds a kept local file or folder again.
  * `look` and `compare`: `list` is `target`, `submitted`, `earlier_request` or `earlier_review`, and `file` is the place of the file in that list, from 0.
  *
  * What the app tells through `draft`, and also as `draft` in its answer to `request_selection`, there as JSON:
- * {presentation, fields: {ID: {value, version, second, state, reason}}, files: {ID: {seen, items: [{name, size, state}]}}, drafts: [{project_id, request_id}]}.
+ * {presentation, fields: {ID: {value, version, second, state, reason}}, files: {ID: {seen, items: [{name, size, state, local?, kind?}]}}, drafts: [{project_id, request_id}]}.
  * `value` is a text or {selections, text}, `second` the other text of a conflict or null, and `state` of a file `added`, `checking`, `unsure`, `beside` or `earlier`.
  * `drafts` names every request with saved text. */
 import {offerPage} from "./media-host.js";
@@ -19,7 +19,7 @@ import {offerPage} from "./media-host.js";
 const contract = 1;
 const kinds = {
   request_selection: ["project_id", "request_id", "revision", "form_revision"], deselect: [], draft_edit: ["presentation", "field_id", "seen", "value"],
-  choose_file: ["presentation", "field_id", "files_seen", "file"], remove_file: ["presentation", "field_id", "files_seen", "file"], check_file: ["presentation", "field_id", "files_seen", "file"],
+  choose_file: ["presentation", "field_id", "files_seen", "file"], remove_file: ["presentation", "field_id", "files_seen", "file"], check_file: ["presentation", "field_id", "files_seen", "file"], relink_file: ["presentation", "field_id", "files_seen", "file"],
   look: ["presentation", "list", "file"], compare: ["presentation", "list", "file"], open_ticket: ["project_id", "task_id"], open_project: ["project_id"], native_sheet: ["sheet"], place: ["place"],
 };
 

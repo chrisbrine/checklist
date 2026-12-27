@@ -1,3 +1,4 @@
+import ChecklistFileReferences
 import ChecklistOwner
 import Foundation
 import Observation
@@ -47,7 +48,12 @@ package final class RequestDesk {
     var draft = RequestDraft()
     var inspected = Set<EvidenceTarget>()
     var viewing: EvidenceVisit?
-    var earlierPanels: [UUID: (FileNote, URL)] = [:]
+    struct EarlierFileChoice {
+        let note: FileNote
+        let choice: FileChoiceResult
+        let signer: (any FileProofSigning)?
+    }
+    var earlierPanels: [UUID: EarlierFileChoice] = [:]
     private(set) var unavailable = false
     private(set) var fresh = false
     @ObservationIgnored private var installID = UUID()
@@ -159,7 +165,7 @@ package final class RequestDesk {
         var next = try snapshot.data.map { try JSONDecoder().decode(RequestDraft.self, from: $0) }
             ?? prior.reconciled(from: request, to: latest)
         for file in latest.fileQuestions.map(\.id.opaqueID) {
-            let carried = (prior.files[file] ?? []) + (prior.history.beside[file] ?? [])
+            let carried = ((prior.files[file] ?? []) + (prior.history.beside[file] ?? [])).filter(\.isCopy)
             next.history.beside[file, default: []].append(contentsOf: carried)
             if next.history.beside[file]?.isEmpty == true { next.history.beside[file] = nil }
         }

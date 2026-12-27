@@ -121,13 +121,27 @@ test("files are chosen, named and removed by the app, and a look carries the num
   await open({requests: [key, ...states.review.given().requests]});
   await bench.press('request:["alpha","req-key"]');
   await tab.until("the form", () => document.querySelector("[data-key='field:key:choose']:enabled"));
-  desk.files = {key: {seen: 4, items: [{name: "deploy.pub", size: "1100", state: "added"}, {name: "old.pub", size: "900", state: "beside"}, {name: "new.pub", size: "900", state: "unsure"}]}};
+  desk.files = {
+    key: {seen: 4, items: [{name: "deploy.pub", size: "1100", state: "added", local: true, kind: "file"}, {name: "old.pub", size: "900", state: "beside"}, {name: "new.pub", size: "900", state: "unsure"}]},
+    folder: {seen: 1, items: [{name: "assets", size: "4096", state: "added", local: true, kind: "directory"}]},
+  };
   await desk.tell();
-  assert.deepEqual(await bench.text(".ask-files li"), ["deploy.pub 1.1 KB Remove", "old.pub 900 bytes · Not added, because the list changed Use it here Remove", "new.pub 900 bytes · Not certain that this file arrived Check again Remove"]);
-  assert.match((await bench.text(".ask-form"))[0], /This needs a folder\. An uploaded copy cannot hold one\./);
-  for (const button of ["choose", "choose_file:1", "check_file:2", "remove_file:0"]) await bench.press(`field:key:${button}`);
+  assert.deepEqual(await bench.text(".ask-files li"), [
+    "deploy.pub 1.1 KB · stays on this Mac Find the file again… Remove",
+    "old.pub 900 bytes · Not added, because the list changed Use it here Remove",
+    "new.pub 900 bytes · Not certain that this file arrived Check again Remove",
+    "assets 4.1 KB · stays on this Mac Find the folder again… Remove",
+  ]);
+  for (const button of ["choose", "relink_file:0", "choose_file:1", "check_file:2", "remove_file:0"]) await bench.press(`field:key:${button}`);
+  await bench.press("field:folder:choose");
+  await bench.press("field:folder:relink_file:0");
   const same = {presentation: "p1", field_id: "key", files_seen: "4"};
-  assert.deepEqual(desk.asked.filter(({kind}) => kind.endsWith("_file")), [{kind: "choose_file", ...same}, {kind: "choose_file", ...same, file: "1"}, {kind: "check_file", ...same, file: "2"}, {kind: "remove_file", ...same, file: "0"}]);
+  const sameFolder = {presentation: "p1", field_id: "folder", files_seen: "1"};
+  assert.deepEqual(desk.asked.filter(({kind}) => kind.endsWith("_file")), [
+    {kind: "choose_file", ...same}, {kind: "relink_file", ...same, file: "0"}, {kind: "choose_file", ...same, file: "1"},
+    {kind: "check_file", ...same, file: "2"}, {kind: "remove_file", ...same, file: "0"},
+    {kind: "choose_file", ...sameFolder}, {kind: "relink_file", ...sameFolder, file: "0"},
+  ]);
   desk.files.key.seen = 5;
   await desk.tell();
   await bench.press("field:key:choose");

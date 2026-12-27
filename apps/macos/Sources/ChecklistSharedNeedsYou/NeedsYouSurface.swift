@@ -37,7 +37,7 @@ package final class NeedsYouSurface: PageSurface {
             "deselect": .init(),
             "draft_edit": .init(["presentation", "field_id", "seen", "value"], limits: ["value": 65_536], immediate: true),
             "choose_file": .init(file, optional: ["file"], press: true), "remove_file": .init(file + ["file"], press: true),
-            "check_file": .init(file + ["file"], press: true),
+            "check_file": .init(file + ["file"], press: true), "relink_file": .init(file + ["file"], press: true),
             "look": .init(look, press: true), "compare": .init(look, press: true),
             "open_ticket": .init(["project_id", "task_id"], press: true), "open_project": .init(["project_id"], press: true),
             "native_sheet": .init(["sheet"], press: true),
@@ -90,8 +90,8 @@ package final class NeedsYouSurface: PageSurface {
     package func offer(_ request: PageRequest) {
         guard (try? action(request)) != nil else { return }
         let titles = ["choose_file": "Choose file…", "remove_file": "Remove the file", "check_file": "Check the upload again",
-                      "look": "Look at the file", "compare": "Compare the files", "open_ticket": "Open the ticket",
-                      "open_project": "Open the project", "native_sheet": "Open the list"]
+                      "relink_file": "Find the file again…", "look": "Look at the file", "compare": "Compare the files",
+                      "open_ticket": "Open the ticket", "open_project": "Open the project", "native_sheet": "Open the list"]
         // The press can come much later, so everything is checked again then.
         desk?.offer(titles[request.kind] ?? "Go on") { [weak self] in try? self?.action(request)() }
     }
@@ -142,7 +142,7 @@ package final class NeedsYouSurface: PageSurface {
     /// Checks everything now, and gives back what one press may do.
     private func action(_ request: PageRequest) throws -> @MainActor () throws -> Void {
         switch request.kind {
-        case "choose_file", "remove_file", "check_file": return try fileAction(request)
+        case "choose_file", "remove_file", "check_file", "relink_file": return try fileAction(request)
         case "look", "compare": return try lookAction(request)
         default: return try move(request)
         }
@@ -156,6 +156,7 @@ package final class NeedsYouSurface: PageSurface {
         case ("choose_file", _): action = .choose(place)
         case ("remove_file", let place?): action = .remove(place)
         case ("check_file", let place?): action = .check(place)
+        case ("relink_file", let place?): action = .relink(place)
         default: throw PageRefusal()
         }
         return { [source = source(request)] in try desk.file(action, field: request.text("field_id"), from: source, seen: seen) }

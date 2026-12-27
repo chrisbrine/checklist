@@ -25,7 +25,7 @@ package struct FileChoicePolicy: Equatable, Sendable {
     }
 
     package var choosesDirectoriesOnly: Bool { questionKind == "directory" }
-    package var canChooseDirectories: Bool { choosesDirectoriesOnly || (questionKind == "either" && canKeepOnMac) }
+    package var canChooseDirectories: Bool { choosesDirectoriesOnly }
     package var canSendCopy: Bool { !choosesDirectoriesOnly && existingMode != .localReference }
     package var canKeepOnMac: Bool { allowsLocalReference && existingMode != .copy }
 
@@ -56,6 +56,7 @@ package enum FileChoicePanel {
     package static func choose(policy: FileChoicePolicy, window: NSWindow?) async -> FileChoiceResult? {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
         panel.canChooseDirectories = policy.canChooseDirectories
         panel.canChooseFiles = !policy.choosesDirectoriesOnly
         panel.prompt = policy.choosesDirectoriesOnly ? "Keep on this Mac" : "Choose"
@@ -63,20 +64,15 @@ package enum FileChoicePanel {
         panel.accessoryView = accessory.view
         let response = await runPanel(panel, window: window)
         guard response == .OK, let url = panel.url else { return nil }
-        let isDir = policy.choosesDirectoriesOnly || isRealDirectory(url)
-        let mode: FileSelectionMode = isDir ? .localReference : accessory.selectedMode
-        let kind: LocalReferenceKind = isDir ? .directory : .file
+        let mode: FileSelectionMode = policy.choosesDirectoriesOnly ? .localReference : accessory.selectedMode
+        let kind: LocalReferenceKind = policy.choosesDirectoriesOnly ? .directory : .file
         return FileChoiceResult(url: url, mode: mode, kind: kind)
-    }
-
-    private static func isRealDirectory(_ url: URL) -> Bool {
-        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-        return values?.isDirectory == true && values?.isPackage != true
     }
 
     package static func relink(name: String, kind: LocalReferenceKind, window: NSWindow?) async -> URL? {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
         panel.canChooseDirectories = (kind == .directory)
         panel.canChooseFiles = (kind == .file)
         let noun = kind == .directory ? "folder" : "file"

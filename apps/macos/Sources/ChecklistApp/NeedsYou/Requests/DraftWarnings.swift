@@ -13,6 +13,7 @@ struct DraftWarnings: View {
     let desk: RequestDesk
     @State private var saving = false
     @State private var showSaved = false
+    @State private var fileIssue: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -20,6 +21,7 @@ struct DraftWarnings: View {
                 OwnerIssueBanner(problem)
                 recovery
             } else if saving { Text("Saving…") }
+            if let fileIssue { OwnerIssueBanner(fileIssue) }
             capacity
             ForEach(Array(desk.earlierPanels.keys), id: \.self) { id in earlier(id, desk.version) }
             ForEach(desk.projection.fields.keys.sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { key in
@@ -75,9 +77,11 @@ struct DraftWarnings: View {
     }
 
     @ViewBuilder private func earlier(_ id: UUID, _ version: UUID) -> some View {
-        if let (note, url) = desk.earlierPanels[id], desk.projection.fields[note.field] != nil {
+        if let earlier = desk.earlierPanels[id], desk.projection.fields[earlier.note.field] != nil {
+            let name = earlier.choice.url.lastPathComponent.stripText
+            let label = earlier.choice.mode == .localReference ? "\(name) · stays on this Mac" : name
             HStack {
-                Text(verbatim: "From the version before · " + url.lastPathComponent.stripText)
+                Text(verbatim: "From the version before · " + label)
                 Button("Use it here") { useEarlier(id, version) }
                 Button("Remove") { desk.earlierPanels[id] = nil }
             }
@@ -85,7 +89,11 @@ struct DraftWarnings: View {
     }
 
     private func useEarlier(_ id: UUID, _ version: UUID) {
-        Task { try? await desk.useEarlier(id, version) }
+        fileIssue = nil
+        Task {
+            do { try await desk.useEarlier(id, version) }
+            catch { fileIssue = answerIssue(error) }
+        }
     }
 
     private func copyText() {

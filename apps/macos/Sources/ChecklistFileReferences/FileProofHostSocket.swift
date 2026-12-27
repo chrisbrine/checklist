@@ -3,25 +3,46 @@ import Foundation
 import Security
 
 /// Authenticated Unix-socket client for `/Library/ChecklistMachine/file-proof.sock`.
-/// Verifies root directory permissions, extended ACL absence, kernel audit token,
-/// and live Developer ID code signature of `/Library/ChecklistMachine/checklist`.
+/// Verifies root directory permissions, extended ACL absence, peer socket address,
+/// kernel audit token, and live Developer ID Hardened Runtime signature of
+/// `/Library/ChecklistMachine/checklist`.
 struct FileProofHostSocket {
     static let rootDirectory = "/Library/ChecklistMachine"
     static let socketPath = rootDirectory + "/file-proof.sock"
     static let cliExecutable = rootDirectory + "/checklist"
     static let maxFrameBytes = 64 * 1024
 
+    private static let cliPolicy =
+        #"identifier "org.checklist.app.cli" and anchor apple generic "#
+        + #"and certificate 1[field.1.2.840.113635.100.6.2.6] exists "#
+        + #"and certificate leaf[field.1.2.840.113635.100.6.1.13] exists "#
+        + #"and certificate leaf[subject.OU] = "M97PTQ2G59" "#
+        + #"and !(entitlement["com.apple.security.get-task-allow"] exists) "#
+        + #"and !(entitlement["com.apple.security.cs.disable-library-validation"] exists) "#
+        + #"and !(entitlement["com.apple.security.cs.allow-dyld-environment-variables"] exists) "#
+        + #"and !(entitlement["com.apple.security.cs.disable-executable-page-protection"] exists) "#
+        + #"and !(entitlement["com.apple.security.cs.allow-unsigned-executable-memory"] exists)"#
+
+    static func validateOutboundFrame(_ frame: Data) throws {
+        guard !frame.isEmpty, frame.count <= maxFrameBytes, !frame.contains(10) else {
+            throw FileReferenceError.invalidProof
+        }
+    }
+
     static func exchange(_ frame: Data, timeoutSeconds: Int = 15) throws -> Data {
-        guard frame.count <= maxFrameBytes else { throw FileReferenceError.invalidProof }
+        try validateOutboundFrame(frame)
         try verifyProtectedPaths()
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw FileReferenceError.machineHostUnavailable }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         try configureSocket(fd)
         try connectSocket(fd)
+        try verifyProtectedPaths()
+        try verifyPeerSocketPath(fd)
         let audit = try verifyRootPeer(fd)
         try sendFrame(frame, handle: handle, fd: fd)
         let reply = try receiveFrame(fd: fd, timeoutSeconds: timeoutSeconds)
+        try verifyPeerSocketPath(fd)
         guard try readRootAuditToken(fd) == audit else { throw FileReferenceError.invalidProof }
         return reply
     }
@@ -52,6 +73,20 @@ struct FileProofHostSocket {
         guard status == 0, fcntl(fd, F_SETFL, 0) == 0 else { throw FileReferenceError.machineHostUnavailable }
     }
 
+    private static func verifyPeerSocketPath(_ fd: Int32) throws {
+        var addr = sockaddr_un()
+        var size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let status = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.getpeername(fd, $0, &size) }
+        }
+        let name = withUnsafeBytes(of: &addr.sun_path) {
+            String(bytes: $0.prefix(while: { $0 != 0 }), encoding: .utf8)
+        }
+        guard status == 0, addr.sun_family == UInt8(AF_UNIX), name == socketPath else {
+            throw FileReferenceError.invalidProof
+        }
+    }
+
     private static func sendFrame(_ frame: Data, handle: FileHandle, fd: Int32) throws {
         var wire = frame
         wire.append(10)
@@ -68,9 +103,9 @@ struct FileProofHostSocket {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
-            let remaining = Int32(max(1, Int(ceil(deadline.timeIntervalSinceNow * 1000))))
+            let remainingMillis = try pollTimeoutMillis(until: deadline)
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ready = Darwin.poll(&pfd, 1, remaining)
+            let ready = Darwin.poll(&pfd, 1, remainingMillis)
             guard ready > 0 else { throw FileReferenceError.machineHostUnavailable }
             let count = Darwin.read(fd, &chunk, chunk.count)
             if count == 0 { break }
@@ -83,6 +118,13 @@ struct FileProofHostSocket {
             }
         }
         throw FileReferenceError.machineHostUnavailable
+    }
+
+    static func pollTimeoutMillis(until deadline: Date, now: Date = Date()) throws -> Int32 {
+        let remainingSeconds = deadline.timeIntervalSince(now)
+        guard remainingSeconds > 0 else { throw FileReferenceError.machineHostUnavailable }
+        let millis = Int64(ceil(remainingSeconds * 1000))
+        return Int32(min(Int64(Int32.max), max(1, millis)))
     }
 
     private static func verifyProtectedPaths() throws {
@@ -135,17 +177,19 @@ struct FileProofHostSocket {
     }
 
     private static func verifyCLISignature(auditToken: Data) throws {
-        let policy = #"identifier "org.checklist.app.cli" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "M97PTQ2G59""#
         let none = SecCSFlags(rawValue: 0)
         var req: SecRequirement?
-        guard SecRequirementCreateWithString(policy as CFString, none, &req) == errSecSuccess, let req else {
+        guard SecRequirementCreateWithString(cliPolicy as CFString, none, &req) == errSecSuccess, let req else {
             throw FileReferenceError.invalidProof
         }
-        let running = try copyRunningStaticCode(auditToken: auditToken, requirement: req)
+        let (guest, running) = try copyRunningCode(auditToken: auditToken, requirement: req)
+        try verifyHardenedRuntime(guest: guest, running: running)
         try verifyOnDiskMatch(running: running, requirement: req)
     }
 
-    private static func copyRunningStaticCode(auditToken: Data, requirement: SecRequirement) throws -> SecStaticCode {
+    private static func copyRunningCode(
+        auditToken: Data, requirement: SecRequirement
+    ) throws -> (SecCode, SecStaticCode) {
         let none = SecCSFlags(rawValue: 0)
         var guest: SecCode?
         var running: SecStaticCode?
@@ -158,7 +202,22 @@ struct FileProofHostSocket {
               (codeURL as URL?)?.path == cliExecutable else {
             throw FileReferenceError.invalidProof
         }
-        return running
+        return (guest, running)
+    }
+
+    private static func verifyHardenedRuntime(guest: SecCode, running: SecStaticCode) throws {
+        let csRuntime: UInt32 = 0x10000
+        let csValid: UInt32 = 0x1
+        let csDebugged: UInt32 = 0x10000000
+        let staticInfo = try signingInfo(running, flags: SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)))
+        // SecCodeRef is a SecStaticCodeRef subtype in Security/CSCommon.h for dynamic info queries.
+        let guestAsStatic = unsafeBitCast(guest, to: SecStaticCode.self)
+        let dynamicInfo = try signingInfo(guestAsStatic, flags: SecCSFlags(rawValue: UInt32(kSecCSDynamicInformation)))
+        let flags = (staticInfo[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        let status = (dynamicInfo[kSecCodeInfoStatus as String] as? NSNumber)?.uint32Value ?? 0
+        guard (flags & csRuntime) != 0, (status & (csValid | csDebugged)) == csValid else {
+            throw FileReferenceError.invalidProof
+        }
     }
 
     private static func verifyOnDiskMatch(running: SecStaticCode, requirement: SecRequirement) throws {
@@ -173,13 +232,18 @@ struct FileProofHostSocket {
         }
     }
 
-    private static func cdHash(_ code: SecStaticCode) throws -> Data {
+    private static func signingInfo(_ code: SecStaticCode, flags: SecCSFlags) throws -> [String: Any] {
         var info: CFDictionary?
-        let flags = SecCSFlags(rawValue: UInt32(kSecCSSigningInformation))
         guard SecCodeCopySigningInformation(code, flags, &info) == errSecSuccess,
-              let dict = info as? [String: Any],
-              let digest = dict[kSecCodeInfoUnique as String] as? Data,
-              digest.count == 20 else {
+              let dict = info as? [String: Any] else {
+            throw FileReferenceError.invalidProof
+        }
+        return dict
+    }
+
+    private static func cdHash(_ code: SecStaticCode) throws -> Data {
+        let dict = try signingInfo(code, flags: SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)))
+        guard let digest = dict[kSecCodeInfoUnique as String] as? Data, digest.count == 20 else {
             throw FileReferenceError.invalidProof
         }
         return digest

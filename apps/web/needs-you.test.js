@@ -8,6 +8,7 @@ import {loadWebCore} from "./testing/web-core.js";
 installDom();
 const {actionOf, answerWord, browserActions, commandFor, dateText, deliveryWord, leaves, optionsOf, receiptText, rulesOf, sizeText, valueTexts, withheldText} = await import("./needs-you-model.js");
 const {HostDraft, PageDraft} = await import("./needs-you-draft.js");
+const {formPart} = await import("./needs-you-form.js");
 const {PageHost} = await import("./needs-you-host.js");
 const {readPlace} = await import("./needs-you-place.js");
 const {RequestRead, answerList, fileList, ownTickets, receiverList, requestList} = await import("./needs-you-reads.js");
@@ -238,4 +239,51 @@ test("one request and its three lists fit the new rules of the edge, on the firs
   }
   assert.equal(paths.length, 7);
   assert.deepEqual(paths.map(path => newRules.findIndex(rule => rule.test(path))), [0, 1, 1, 2, 2, 3, 3], paths.join("\n"));
+});
+
+test("folder choice and relink_file show only when the Mac host supports them, with zero host paths", async () => {
+  const folderField = {id: "dir", label: "Assets folder", kind: "directory", required: true, multiple: false, allow_custom: false, options: [], explains_file: false};
+  const fileField = {id: "doc", label: "Key file", kind: "file", required: true, multiple: false, allow_custom: false, options: [], explains_file: false};
+  const basePane = (host, itemsByField) => ({
+    host,
+    summary: {title: "Send files"},
+    detail: {fields: [fileField, folderField], command: null},
+    before: new Map(),
+    opened: new Set(),
+    commands: {isBusy: false},
+    draft: {isReady: true, mark: () => null, text: () => "", chosen: () => [], files: id => itemsByField[id] ?? {seen: 0, items: []}},
+    asked: [],
+    askFile(kind, id, at) { this.asked.push({kind, id, at}); },
+  });
+  const buttonsOf = node => node.querySelectorAll("button");
+
+  // Browser mode (no relink_file capability): directory keeps fallback text and has no Choose button.
+  const browserPane = basePane(new PageHost({}), {});
+  const browserTree = formPart(browserPane);
+  assert.match(browserTree.textContent, /This needs a folder\. An uploaded copy cannot hold one\./);
+  assert.equal(buttonsOf(browserTree).some(b => b.dataset?.key === "field:dir:choose"), false);
+
+  // Mac desktop mode (relink_file capability): directory gets Choose folder button, local items show stays on this Mac + relink.
+  const {asked, host} = scripted(["request_selection", "choose_file", "relink_file", "remove_file"]);
+  const appPane = basePane(host, {
+    doc: {seen: 2, items: [{name: "deploy.pub", size: "1024", state: "added", local: true, kind: "file"}]},
+    dir: {seen: 1, items: [{name: "sprites", size: "4096", state: "added", local: true, kind: "directory"}]},
+  });
+  const appTree = formPart(appPane);
+  const rendered = appTree.textContent;
+  assert.doesNotMatch(rendered, /An uploaded copy cannot hold one/);
+  assert.match(rendered, /stays on this Mac/);
+  const keys = buttonsOf(appTree).map(b => [b.dataset?.key, b.textContent]);
+  assert.deepEqual(keys, [
+    ["field:doc:relink_file:0", "Find the file again…"],
+    ["field:doc:remove_file:0", "Remove"],
+    ["field:doc:choose", "Choose file…"],
+    ["field:dir:relink_file:0", "Find the folder again…"],
+    ["field:dir:remove_file:0", "Remove"],
+    ["field:dir:choose", "Choose folder on this Mac…"],
+  ]);
+  const reply = host.ask("relink_file", {presentation: "p1", field_id: "dir", files_seen: 1, file: 0});
+  assert.deepEqual(asked.at(-1).fields, {presentation: "p1", field_id: "dir", files_seen: "1", file: "0"});
+  asked.at(-1).done({});
+  await reply;
 });

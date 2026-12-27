@@ -38,8 +38,8 @@ pub(super) fn hash_directory(
     if read_metadata(dir)? != before {
         return Err(ProofError::Changed);
     }
-    let digest = Digest::from_slice(walk.context.finish().as_ref())
-        .map_err(|_| ProofError::Signing)?;
+    let digest =
+        Digest::from_slice(walk.context.finish().as_ref()).map_err(|_| ProofError::Signing)?;
     Ok((walk.total_bytes, digest))
 }
 
@@ -48,7 +48,17 @@ impl DirWalk {
         if depth > self.limits.max_dir_depth {
             return Err(ProofError::TooLarge);
         }
-        let mut names = read_dir_names(dir)?;
+        let remaining = self
+            .limits
+            .max_dir_entries
+            .checked_sub(self.entries)
+            .ok_or(ProofError::TooLarge)?;
+        let mut names = read_dir_names(dir, remaining)?;
+        self.entries = self
+            .entries
+            .checked_add(names.len())
+            .filter(|&count| count <= self.limits.max_dir_entries)
+            .ok_or(ProofError::TooLarge)?;
         names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         for name in names {
             self.visit_child(dir, prefix, depth, &name)?;
@@ -63,11 +73,6 @@ impl DirWalk {
         depth: usize,
         name: &OsString,
     ) -> Result<(), ProofError> {
-        self.entries = self
-            .entries
-            .checked_add(1)
-            .filter(|&count| count <= self.limits.max_dir_entries)
-            .ok_or(ProofError::TooLarge)?;
         let utf8 = name.to_str().ok_or(ProofError::OutsideWorkspace)?;
         if utf8.is_empty() || utf8.contains('/') || utf8.contains('\0') {
             return Err(ProofError::OutsideWorkspace);
@@ -103,12 +108,7 @@ impl DirWalk {
             .checked_sub(self.total_bytes)
             .ok_or(ProofError::TooLarge)?;
         let cap = remaining.min(self.limits.max_file_bytes);
-        let file = open_child_nofollow(
-            dir,
-            cname,
-            libc::O_RDONLY | libc::O_NONBLOCK,
-            self.device,
-        )?;
+        let file = open_child_nofollow(dir, cname, libc::O_RDONLY | libc::O_NONBLOCK, self.device)?;
         let (size, digest) = hash_fd(&file, expected, cap)?;
         if stat_child(dir, cname, self.device)? != *expected {
             return Err(ProofError::Changed);
@@ -142,7 +142,12 @@ impl DirWalk {
         }
         let record = format!("d\0{rel}\0\n");
         self.context.update(record.as_bytes());
-        self.visit(&child, rel, depth + 1)
+        self.visit(&child, rel, depth + 1)?;
+        if read_metadata(&child)? != *expected || stat_child(dir, cname, self.device)? != *expected
+        {
+            return Err(ProofError::Changed);
+        }
+        Ok(())
     }
 }
 
@@ -189,7 +194,7 @@ fn observation_from_stat(st: &libc::stat) -> Observation {
     }
 }
 
-fn read_dir_names(dir: &File) -> Result<Vec<OsString>, ProofError> {
+fn read_dir_names(dir: &File, limit: usize) -> Result<Vec<OsString>, ProofError> {
     // SAFETY: dup creates an independent fd that fdopendir takes ownership of.
     let dup_fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
     if dup_fd < 0 {
@@ -202,15 +207,18 @@ fn read_dir_names(dir: &File) -> Result<Vec<OsString>, ProofError> {
         unsafe { libc::close(dup_fd) };
         return Err(ProofError::Changed);
     }
-    let result = collect_dir_entries(handle);
+    let result = collect_dir_entries(handle, limit);
     // SAFETY: handle is owned and closed once.
     unsafe { libc::closedir(handle) };
     result
 }
 
-fn collect_dir_entries(handle: *mut libc::DIR) -> Result<Vec<OsString>, ProofError> {
+fn collect_dir_entries(handle: *mut libc::DIR, limit: usize) -> Result<Vec<OsString>, ProofError> {
     let mut names = Vec::new();
     while let Some(name) = next_dir_entry(handle)? {
+        if names.len() >= limit {
+            return Err(ProofError::TooLarge);
+        }
         names.push(name);
     }
     Ok(names)

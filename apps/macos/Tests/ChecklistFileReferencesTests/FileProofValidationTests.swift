@@ -105,6 +105,22 @@ final class FileProofValidationTests: XCTestCase {
         }
     }
 
+    func testHostSocketRefusesEmbeddedNewlinesOversizedFramesAndExpiredDeadlines() throws {
+        XCTAssertNoThrow(try FileProofHostSocket.validateOutboundFrame(Data("{\"ok\":true}".utf8)))
+        for bad in [Data(), Data("{\"a\":1}\n{\"b\":2}".utf8), Data(repeating: 65, count: FileProofHostSocket.maxFrameBytes + 1)] {
+            XCTAssertThrowsError(try FileProofHostSocket.validateOutboundFrame(bad)) { error in
+                XCTAssertEqual(error as? FileReferenceError, .invalidProof)
+            }
+        }
+        let now = Date(timeIntervalSince1970: 1_766_800_000)
+        XCTAssertEqual(try FileProofHostSocket.pollTimeoutMillis(until: now.addingTimeInterval(2.5), now: now), 2500)
+        for expired in [now, now.addingTimeInterval(-1)] {
+            XCTAssertThrowsError(try FileProofHostSocket.pollTimeoutMillis(until: expired, now: now)) { error in
+                XCTAssertEqual(error as? FileReferenceError, .machineHostUnavailable)
+            }
+        }
+    }
+
     private func makeProof(
         expiresAt: Int64, name: String = "deploy.pub", kind: LocalReferenceKind = .file
     ) -> SignedMachineProof {

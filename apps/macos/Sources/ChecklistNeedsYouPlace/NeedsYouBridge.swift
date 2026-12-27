@@ -152,8 +152,11 @@ extension NeedsYouBridge {
             let own = field.value["text"].string ?? "", ids = field.value["selections"].array.compactMap(\.string)
             draft.add(id.rawValue, field.value.string.map { .text($0) } ?? .choice(ids, own: own), second: field.second,
                       receipt: .init(version: field.version, state: field.state.rawValue, reason: told.reason))
-            draft.add(id.rawValue, seen: field.filesSeen, added: field.files.map { ($0.name, $0.size) },
-                      beside: field.beside.map { ($0.name, $0.size) }, unsure: field.pending.map { ($0.name, $0.size) })
+            let mapFile: (DraftFile) -> NeedsYouDraft.File = {
+                .init(name: $0.name, size: $0.size, isReference: $0.isReference, isDirectory: $0.isDirectory)
+            }
+            draft.add(id.rawValue, seen: field.filesSeen, added: field.files.map(mapFile),
+                      beside: field.beside.map(mapFile), unsure: field.pending.map(mapFile))
         }
         return draft.json
     }
@@ -183,6 +186,9 @@ extension NeedsYouBridge {
         case .remove(let place): try desk.settleFile(place - added, in: field, from: source, filesSeen: seen, use: false)
         case .check(let place):
             attempt { _ = try await desk.checkUpload(place - added - beside, in: field, from: source, filesSeen: seen) }
+        case .relink(let place):
+            guard place < added, told.files[place].isReference else { throw WatchIssue.changed }
+            relinkFile(at: place, in: field, from: source, filesSeen: seen)
         }
     }
 

@@ -92,12 +92,12 @@ extension RequestDesk {
         let (form, question, installation) = try takeAttachContext(note)
         guard question.matchesQuestionKind(choice.kind) else { throw FileReferenceError.unsupportedKind }
         let initial = placement(note, question)
-        guard initial != .earlierForm else { return keepEarlier(choice.url, note) }
+        guard initial != .earlierForm else { return keepEarlier(choice, note, signer: signer) }
         try validateReferenceEligible(note.field)
         let started = try await beginTrackedAttachment(note, question: question, installation: installation)
-        guard started != .earlierForm else { return keepEarlier(choice.url, note) }
+        guard started != .earlierForm else { return keepEarlier(choice, note, signer: signer) }
         guard let saved = try await saveLocalReference(choice, form: form, question: question, note: note, signer: signer) else {
-            return keepEarlier(choice.url, note)
+            return keepEarlier(choice, note, signer: signer)
         }
         guard try await client.currentScope() == installation else { throw ClientError.revoked }
         return try await record(.uploaded(AnswerFile(reference: saved, added: Date())), note, question,
@@ -188,8 +188,8 @@ extension RequestFileQuestion {
     func matchesQuestionKind(_ entryKind: LocalReferenceKind) -> Bool {
         switch kind {
         case "directory": entryKind == .directory
-        case "file": entryKind == .file
-        default: kind == "either"
+        case "file", "either": entryKind == .file
+        default: false
         }
     }
 

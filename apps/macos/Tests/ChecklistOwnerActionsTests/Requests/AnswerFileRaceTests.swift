@@ -75,7 +75,7 @@ final class AnswerFileRaceTests: XCTestCase {
             try await desk.install(next, for: scope)
             let place = try await desk.attach(URL(fileURLWithPath: "/synthetic/drawing.png"), panel)
             XCTAssertEqual(place, .earlierForm)
-            XCTAssertEqual(desk.earlierPanels[panel.id]?.1.lastPathComponent, "drawing.png")
+            XCTAssertEqual(desk.earlierPanels[panel.id]?.choice.url.lastPathComponent, "drawing.png")
             try await desk.accept(next)
             XCTAssertNil(desk.draft.files[key])
             XCTAssertEqual(desk.draft.history.beside[key], [a])

@@ -51,6 +51,11 @@ pub fn stage_workspace() -> io::Result<()> {
     crate::machine_host::stage_workspace()
 }
 
+#[doc(hidden)]
+pub fn hash_workspace_entry() -> io::Result<()> {
+    checklist_cli_file_proof::helper::run()
+}
+
 fn require_root(uid: u32, gid: u32) -> io::Result<()> {
     if (uid, gid) == (0, 0) {
         Ok(())
@@ -74,7 +79,10 @@ async fn listen(store: provision::Store) -> io::Result<()> {
     let creds_store = Arc::clone(&store);
     let _file_proofs = checklist_cli_file_proof::mac_socket::spawn_mac_file_proofs(
         store.origin().to_owned(),
-        Arc::new(move || { let s = Arc::clone(&creds_store); Box::pin(async move { s.credentials().await }) }),
+        Arc::new(move || {
+            let s = Arc::clone(&creds_store);
+            Box::pin(async move { s.credentials().await })
+        }),
     );
     let mut workers = JoinSet::new();
     let mut next_check = Instant::now() + CHECK_INTERVAL;

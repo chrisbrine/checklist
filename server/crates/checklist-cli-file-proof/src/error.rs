@@ -46,6 +46,21 @@ impl ProofError {
             Self::Signing => "Machine host could not sign or verify the workspace proof",
         }
     }
+
+    pub(crate) fn from_code(code: &str) -> Self {
+        match code {
+            "FILE_OUTSIDE_WORKSPACE" => Self::OutsideWorkspace,
+            "SYMLINK_ESCAPE_REFUSED" => Self::SymlinkEscape,
+            "WORKSPACE_ROOT_MISMATCH" => Self::RootMismatch,
+            "FILE_MISSING" => Self::Missing,
+            "FILE_CHANGED" => Self::Changed,
+            "UNSUPPORTED_FILE_KIND" => Self::UnsupportedKind,
+            "FILE_TOO_LARGE" => Self::TooLarge,
+            "PROOF_EXPIRED" => Self::Expired,
+            "INVALID_PROOF_REQUEST" => Self::InvalidRequest("invalid file proof request"),
+            _ => Self::Signing,
+        }
+    }
 }
 
 impl fmt::Display for ProofError {

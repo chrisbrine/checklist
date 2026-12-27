@@ -5,12 +5,16 @@ mod contain;
 pub mod dispatch;
 mod envelope;
 mod error;
+pub mod helper;
 #[cfg(target_os = "macos")]
 pub mod mac_socket;
 pub mod wire;
 
-pub use contain::{HashLimits, workspace_fingerprint};
-pub use dispatch::{EnrolledWorkspace, HostProofContext, current_unix_secs, handle_wire_frame};
+pub use contain::{HashLimits, HashedEntry, workspace_fingerprint};
+pub use dispatch::{
+    EnrolledWorkspace, HostIdentityExpected, current_unix_secs, finalize_wire_reply,
+    parse_host_workspaces, prepare_wire_request,
+};
 pub use envelope::{
     DEFAULT_PROOF_TTL_SECS, EntryKind, HostIdentity, MAX_PROOF_TTL_SECS, MachineProof,
     ProofAdmission, ProofRequest, ReferenceFile, RelinkTarget, RequestBinding, SAVE_METHOD,
@@ -18,7 +22,7 @@ pub use envelope::{
 };
 pub use error::ProofError;
 
-use checklist_domain::identity::{Attestor, PublicKey, Signature};
+use checklist_domain::identity::{Attestor, Digest, PublicKey, Signature};
 use contain::PinnedRoot;
 use envelope::{
     build_envelope, build_unsigned_args, extract_nonce, validate_reference_file, validate_request,
@@ -26,29 +30,36 @@ use envelope::{
 use std::path::Path;
 use uuid::Uuid;
 
-/// Pin the enrolled workspace root, hash `target` without leaving the root or
-/// following symlinks, and sign an `owner_workspace` envelope valid for `<= 60s`.
-pub fn sign_reference_save(
+/// Pin the enrolled workspace root and hash `target` without leaving the root,
+/// following symlinks, or reading beyond kernel POSIX DAC permissions.
+pub fn hash_workspace_entry(
     workspace_root: &Path,
     target: &Path,
+    root_ref: Uuid,
+    root_fingerprint: Digest,
+    kind: EntryKind,
+    limits: HashLimits,
+) -> Result<HashedEntry, ProofError> {
+    let root = PinnedRoot::open(workspace_root, root_ref, root_fingerprint)?;
+    let hashed = root.hash_entry(target, kind, limits)?;
+    root.verify()?;
+    Ok(hashed)
+}
+
+/// Assemble and sign an `owner_workspace` envelope valid for `<= 60s` from an
+/// already-hashed workspace entry (used by the root supervisor after its
+/// unprivileged helper returns verified metadata).
+pub fn sign_hashed_reference_save(
+    hashed: HashedEntry,
     req: &ProofRequest,
     attestor: &Attestor,
     now_secs: i64,
-    limits: HashLimits,
 ) -> Result<SignedReferenceSave, ProofError> {
     let nonce = validate_request(req)?;
     let expires_at = now_secs
         .checked_add(req.admission.ttl_secs)
         .ok_or(ProofError::Expired)?;
     verify_proof_window(now_secs, expires_at)?;
-
-    let root = PinnedRoot::open(
-        workspace_root,
-        req.workspace.root_ref,
-        req.workspace.root_fingerprint,
-    )?;
-    let hashed = root.hash_entry(target, req.kind, limits)?;
-    root.verify()?;
 
     let local_ref = req.local_ref.unwrap_or_else(Uuid::new_v4);
     let file = ReferenceFile {

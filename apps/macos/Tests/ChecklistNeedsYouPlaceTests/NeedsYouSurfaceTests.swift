@@ -193,6 +193,7 @@ final class NeedsYouSurfaceTests: XCTestCase {
             ("look", ["presentation": now, "list": "target", "file": "1"]), ("look", ["presentation": now, "list": "submitted", "file": "0"]),
             ("look", ["presentation": "old", "list": "target", "file": "0"]), ("compare", ["presentation": now, "list": "target", "file": "0"]),
             ("remove_file", ["presentation": now, "field_id": "upload", "files_seen": "0"]),
+            ("relink_file", ["presentation": now, "field_id": "upload", "files_seen": "0"]),
             ("check_file", ["presentation": now, "field_id": "upload", "files_seen": "x", "file": "0"]),
             ("open_ticket", ["project_id": "p", "task_id": "foreign"]), ("open_ticket", ["project_id": "q", "task_id": "t"]),
             ("open_project", ["project_id": "elsewhere"]), ("native_sheet", ["sheet": "approval"]), ("native_sheet", ["sheet": "settings"]),
@@ -212,31 +213,33 @@ final class NeedsYouSurfaceTests: XCTestCase {
         await assertRefused("look", at.merging(["list": "earlier_request", "file": "1"]) { $1 })
         try await ask("choose_file", file)
         try await ask("choose_file", file.merging(["file": "1"]) { $1 })
+        try await ask("relink_file", file.merging(["file": "0"]) { $1 })
         try await ask("remove_file", file.merging(["file": "0"]) { $1 })
         try await ask("open_ticket", ["project_id": "p", "task_id": "t"])
         try await ask("open_project", ["project_id": "q"])
         try await ask("native_sheet", ["sheet": "media_receipts"])
         XCTAssertEqual(desk.calls, ["look now:2", "look now:2 older:9", "file choose(nil) upload 4", "file choose(Optional(1)) upload 4",
-                                    "file remove(0) upload 4", "ticket p/t", "project q", "sheet media_receipts"])
+                                    "file relink(0) upload 4", "file remove(0) upload 4", "ticket p/t", "project q", "sheet media_receipts"])
     }
 
     /// Without an event that the app saw, each of these becomes a button of the app and does nothing by itself.
     func testVoiceOverGetsTheSameActionAsANativeButton() async throws {
         try await open()
         let pressed = surface.requests.filter(\.value.press).keys.sorted()
-        XCTAssertEqual(pressed, ["check_file", "choose_file", "compare", "look", "native_sheet", "open_project", "open_ticket", "remove_file"])
+        XCTAssertEqual(pressed, ["check_file", "choose_file", "compare", "look", "native_sheet", "open_project", "open_ticket", "relink_file", "remove_file"])
         let file = ["presentation": "shown-p-r", "field_id": "upload", "files_seen": "0", "file": "0"]
         let look = ["presentation": "shown-p-r", "list": "target", "file": "0"]
-        for (kind, fields) in [("check_file", file), ("choose_file", file), ("look", look), ("remove_file", file), ("native_sheet", ["sheet": "media_receipts"]),
-                               ("open_project", ["project_id": "p"]), ("open_ticket", ["project_id": "p", "task_id": "t"])] {
+        for (kind, fields) in [("check_file", file), ("choose_file", file), ("relink_file", file), ("look", look), ("remove_file", file),
+                               ("native_sheet", ["sheet": "media_receipts"]), ("open_project", ["project_id": "p"]),
+                               ("open_ticket", ["project_id": "p", "task_id": "t"])] {
             surface.offer(request(kind, fields))
         }
         surface.offer(request("look", ["presentation": "old", "list": "target", "file": "0"]))
         surface.offer(request("open_project", ["project_id": "elsewhere"]))
         XCTAssertTrue(desk.calls.isEmpty)
-        XCTAssertEqual(desk.offers.count, 7)
+        XCTAssertEqual(desk.offers.count, 8)
         desk.offers.forEach { $0.1() }
-        XCTAssertEqual(desk.calls.count, 7)
+        XCTAssertEqual(desk.calls.count, 8)
         // The press comes after the request went away.
         surface.scope(to: [projects[1]])
         desk.calls = []

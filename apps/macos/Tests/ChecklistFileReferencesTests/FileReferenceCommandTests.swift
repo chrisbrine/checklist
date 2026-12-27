@@ -59,6 +59,56 @@ final class FileReferenceCommandTests: XCTestCase {
         XCTAssertTrue(captured.isEmpty)
     }
 
+    func testCommittedMetadataRejectsMismatchedTaskID() throws {
+        let binding = try WorkspaceBinding(
+            revision: 3, label: "Mac Workspace",
+            machine: .init(id: "machine-1", generation: 2, grantGeneration: 1),
+            root: .init(ref: rootRef, fingerprint: digest)
+        )
+        let spec = FileReferenceService.SaveSpec(
+            target: .init(projectID: "p", taskID: "t", expectedTicketRevision: 4, kind: .file, url: URL(fileURLWithPath: canaryPath))
+        )
+        let proof = SignedMachineProof(
+            file: ProofFileMetadata(localRef: localRef, kind: .file, name: "deploy.pub", size: 1024, sha256: digest),
+            machineProof: MachineProofPayload(machine: binding.machine, expiresAt: 1_766_800_045, signature: validSig)
+        )
+        let wrongTask = WatchValue.object([
+            "id": .string("att-1"), "project_id": .string("p"), "task_id": .string("other-task"),
+            "revision": .integer(1), "mode": .string("external_reference"), "name": .string("deploy.pub"),
+            "size": .integer(1024), "sha256": .string(digest), "kind": .string("file"),
+            "workspace_revision": .integer(3), "machine_id": .string("machine-1"),
+            "root_ref": .string(rootRef), "local_ref": .string(localRef),
+        ])
+        XCTAssertThrowsError(try FileReferenceService.validateCommitted(wrongTask, spec: spec, binding: binding, proof: proof))
+    }
+
+    func testBindAdmissionRefusesMutatedBodyFlagsAndPathArguments() async throws {
+        let bodies = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let (server, client, stream) = try await startReferenceFixture(bodies: bodies)
+        defer { stream.cancel(); Task { await client.close() }; server.close() }
+        let base = OwnerIntent(
+            method: FileReferenceService.saveMethod,
+            target: DraftScope(projectID: "p", form: "mut-check"),
+            arguments: Data(#"{"project_id":"p"}"#.utf8),
+            bodyFields: .init(projectID: true)
+        )
+        let badBinder: @Sendable (OwnerIntent, String, String, InstallationScope) async throws -> OwnerIntent = { intent, _, _, _ in
+            OwnerIntent(
+                method: intent.method, target: intent.target, arguments: intent.arguments,
+                pathArgumentNames: ["task_id"], bodyFields: .init(commandID: true, projectID: true)
+            )
+        }
+        do {
+            _ = try await ChecklistClient.$bindAdmission.withValue(badBinder) {
+                try await client.sendOwnerCommand(base) {}
+            }
+            XCTFail("Expected mutated bindAdmission intent to be refused")
+        } catch let error as ClientError {
+            XCTAssertEqual(error, .invalidRequest)
+        }
+        XCTAssertTrue(bodies.withLock { $0 }.isEmpty)
+    }
+
     private func runWithFixture(
         expiresAt: Int64,
         operation: (FileReferenceService, FileProofSignInput.Target) async throws -> Void

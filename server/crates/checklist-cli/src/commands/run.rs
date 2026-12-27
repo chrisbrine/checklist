@@ -57,6 +57,8 @@ async fn run_host_or_channel(
         }
         #[cfg(target_os = "macos")]
         Command::MacWorkspaceStage => checklist_cli_native::mac_supervisor::stage_workspace()?,
+        #[cfg(target_os = "macos")]
+        Command::MacFileProofHash => checklist_cli_native::mac_supervisor::hash_workspace_entry()?,
         Command::Host => checklist_cli_native::run_machine_host(server).await?,
         command => return run_channel_command(server, command).await,
     }

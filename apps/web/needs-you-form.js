@@ -51,15 +51,20 @@ const fileWords = {checking: "Sending…", unsure: "Not certain that this file a
 /** A file that the owner chose. The app holds it, and the page only names it. */
 function chosenFile(pane, field, file, at) {
   const act = (kind, label) => button(label, () => pane.askFile(kind, field.id, at), {className: "link", attrs: {"aria-label": `${label}: ${file.name}`}, data: {key: `field:${field.id}:${kind}:${at}`}});
-  return el("li", {}, el("span", {className: "ask-file-name", text: file.name}), el("span", {className: "small quiet", text: [sizeText(file.size), fileWords[file.state]].filter(Boolean).join(" · ")}),
-    file.state === "unsure" ? act("check_file", "Check again") : null, ["beside", "earlier"].includes(file.state) ? act("choose_file", "Use it here") : null, act("remove_file", "Remove"));
+  const details = [sizeText(file.size), file.local ? "stays on this Mac" : null, fileWords[file.state]].filter(Boolean).join(" · ");
+  const relinkLabel = file.kind === "directory" ? "Find the folder again…" : "Find the file again…";
+  return el("li", {}, el("span", {className: "ask-file-name", text: file.name}), el("span", {className: "small quiet", text: details}),
+    file.state === "unsure" ? act("check_file", "Check again") : null,
+    file.state === "added" && file.local && pane.host.can("relink_file") ? act("relink_file", relinkLabel) : null,
+    ["beside", "earlier"].includes(file.state) ? act("choose_file", "Use it here") : null, act("remove_file", "Remove"));
 }
 
 function filePart(pane, field, describedBy) {
-  if (field.kind === "directory") return [note("This needs a folder. An uploaded copy cannot hold one.", "small quiet")];
+  if (field.kind === "directory" && !pane.host.can("relink_file")) return [note("This needs a folder. An uploaded copy cannot hold one.", "small quiet")];
   const {items} = pane.draft.files(field.id);
+  const label = field.kind === "directory" ? "Choose folder on this Mac…" : "Choose file…";
   return [items.length ? el("ul", {className: "ask-files"}, ...items.map((file, at) => chosenFile(pane, field, file, at))) : null,
-    button("Choose file…", () => pane.askFile("choose_file", field.id), {attrs: {disabled: !pane.draft.isReady}, data: {key: `field:${field.id}:choose`}}),
+    button(label, () => pane.askFile("choose_file", field.id), {attrs: {disabled: !pane.draft.isReady}, data: {key: `field:${field.id}:choose`}}),
     field.explains_file ? textArea(pane, field, {label: `About the file: ${field.label}`, rows: 1, describedBy}) : null];
 }
 

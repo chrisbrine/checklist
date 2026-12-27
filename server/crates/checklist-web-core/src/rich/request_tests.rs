@@ -149,3 +149,48 @@ fn file_needed_for_complete_answer_only() {
         assert_eq!(actions.get(allowed), Some(&Value::Null));
     }
 }
+
+#[test]
+fn file_state_guards_json_null_and_matches_question_kind() {
+    let f = fixture();
+    let reference = f["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "reference")
+        .unwrap();
+    let mut detail = reference["detail"].clone();
+
+    // JSON null object_id on a local reference must not trigger mixed-mode invalidation.
+    let mut null_copy = reference["draft"].clone();
+    null_copy["files"]["f"][0]["object_id"] = Value::Null;
+    let out: Value =
+        serde_json::from_str(&request_state(&detail.to_string(), &null_copy.to_string()).unwrap())
+            .unwrap();
+    assert_eq!(out["actions"]["answer"], Value::Null);
+
+    // Mismatched item kind on "file", "either", and "directory" questions must be invalid.
+    for (q_kind, item) in [
+        ("file", json!({"attachment_id": "a", "kind": "directory"})),
+        ("either", json!({"attachment_id": "a", "kind": "directory"})),
+        ("either", json!({"object_id": "o", "kind": "directory"})),
+        ("directory", json!({"attachment_id": "a", "kind": "file"})),
+        ("file", json!({"attachment_id": "a", "kind": 7})),
+    ] {
+        detail["fields"][0]["kind"] = json!(q_kind);
+        let draft = json!({"files": {"f": [item]}});
+        let out: Value =
+            serde_json::from_str(&request_state(&detail.to_string(), &draft.to_string()).unwrap())
+                .unwrap();
+        assert_eq!(out["actions"]["answer"], "invalid", "{q_kind} {item}");
+    }
+
+    // Regular file local reference on "either" question is valid (matches server contract).
+    detail["fields"][0]["kind"] = json!("either");
+    let valid_either = json!({"files": {"f": [{"attachment_id": "a", "kind": "file"}]}});
+    let out: Value = serde_json::from_str(
+        &request_state(&detail.to_string(), &valid_either.to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["actions"]["answer"], Value::Null);
+}

@@ -19,16 +19,17 @@ extension RequestDesk {
 
     package func attach(_ file: URL, _ note: FileNote) async throws -> FilePlace {
         let (form, question, installation) = try takeAttachContext(note)
+        let copyChoice = FileChoiceResult(url: file, mode: .copy, kind: .file)
         let initial = placement(note, question)
-        guard initial != .earlierForm else { return keepEarlier(file, note) }
+        guard initial != .earlierForm else { return keepEarlier(copyChoice, note) }
         try validateCopyEligible(note.field, question: question)
         let started = try await beginTrackedAttachment(note, question: question, installation: installation)
-        guard started != .earlierForm else { return keepEarlier(file, note) }
+        guard started != .earlierForm else { return keepEarlier(copyChoice, note) }
         let upload = prepareUpload(file, form, question, note)
         let result: AnswerFileUpload.Result
         do { result = try await upload.stage() }
         catch {
-            if placement(note, question) == .earlierForm { return keepEarlier(file, note) }
+            if placement(note, question) == .earlierForm { return keepEarlier(copyChoice, note) }
             clearUpload(note)
             throw error
         }
@@ -71,18 +72,22 @@ extension RequestDesk {
         if draft.history.uploads.removeValue(forKey: note.id.uuidString.opaqueID) != nil { edited() }
     }
 
-    func keepEarlier(_ url: URL, _ note: FileNote) -> FilePlace {
+    func keepEarlier(_ choice: FileChoiceResult, _ note: FileNote, signer: (any FileProofSigning)? = nil) -> FilePlace {
         guard request != nil, installation != nil else { return .earlierForm }
         clearUpload(note)
-        earlierPanels[note.id] = (note, url)
+        earlierPanels[note.id] = EarlierFileChoice(note: note, choice: choice, signer: signer)
         return .earlierForm
     }
 
     func useEarlier(_ id: UUID, _ version: UUID) async throws {
-        guard self.version == version, let (prior, url) = earlierPanels[id] else { throw WatchIssue.changed }
-        let seen = draft.history.lists[prior.field]?.version ?? 0
-        let renewed = try beginFiles(prior.field.rawValue, from: .init(view: UUID(), sequence: 1), filesSeen: seen)
-        _ = try await attach(url, renewed)
+        guard self.version == version, let earlier = earlierPanels[id] else { throw WatchIssue.changed }
+        let seen = draft.history.lists[earlier.note.field]?.version ?? 0
+        let renewed = try beginFiles(earlier.note.field.rawValue, from: .init(view: UUID(), sequence: 1), filesSeen: seen)
+        if earlier.choice.mode == .localReference {
+            _ = try await attach(earlier.choice, renewed, signer: earlier.signer ?? MacHostFileProofSigner())
+        } else {
+            _ = try await attach(earlier.choice.url, renewed)
+        }
         earlierPanels[id] = nil
     }
 
@@ -102,6 +107,7 @@ extension RequestDesk {
                 return try JSONEncoder().encode(previous)
             }
             if case .uploaded(let file) = result,
+               file.isCopy,
                request?.fileQuestions.contains(where: { $0.id.opaqueID == note.field }) == true {
                 draft.history.beside[note.field, default: []].append(file)
                 edited()

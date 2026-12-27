@@ -92,6 +92,7 @@ struct LinuxOpenHow {
 
 #[cfg(target_os = "linux")]
 pub(super) fn open_beneath(root: &File, rel: &CStr, flags: i32) -> Result<File, ProofError> {
+    validate_rel_cstr(rel)?;
     // RESOLVE_NO_XDEV (1) | RESOLVE_NO_MAGICLINKS (2) | RESOLVE_NO_SYMLINKS (4) | RESOLVE_BENEATH (8)
     let how = LinuxOpenHow {
         flags: (flags | libc::O_CLOEXEC) as u64,
@@ -117,13 +118,11 @@ pub(super) fn open_beneath(root: &File, rel: &CStr, flags: i32) -> Result<File, 
 
 #[cfg(target_os = "macos")]
 pub(super) fn open_beneath(root: &File, rel: &CStr, flags: i32) -> Result<File, ProofError> {
+    validate_rel_cstr(rel)?;
     let device = root.metadata().map_err(|_| ProofError::RootMismatch)?.dev();
     let mut parent = root.try_clone().map_err(|_| ProofError::RootMismatch)?;
     let mut parts = rel.to_bytes().split(|&byte| byte == b'/').peekable();
     while let Some(part) = parts.next() {
-        if part.is_empty() || part == b".." {
-            return Err(ProofError::OutsideWorkspace);
-        }
         let segment = to_cstring(OsStr::from_bytes(part))?;
         if parts.peek().is_none() {
             return mac_open_step(&parent, &segment, flags, device);
@@ -133,10 +132,52 @@ pub(super) fn open_beneath(root: &File, rel: &CStr, flags: i32) -> Result<File, 
     Err(ProofError::OutsideWorkspace)
 }
 
+fn validate_rel_cstr(rel: &CStr) -> Result<(), ProofError> {
+    let bytes = rel.to_bytes();
+    if bytes.is_empty() {
+        return Err(ProofError::OutsideWorkspace);
+    }
+    for part in bytes.split(|&byte| byte == b'/') {
+        if part.is_empty() || part == b"." || part == b".." {
+            return Err(ProofError::OutsideWorkspace);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn parse_raw_segments(rest: &[u8]) -> Result<Vec<&str>, ProofError> {
+    if rest.is_empty() {
+        return Err(ProofError::OutsideWorkspace);
+    }
+    let mut parts = Vec::new();
+    for seg in rest.split(|&byte| byte == b'/') {
+        if seg.is_empty() || seg == b"." || seg == b".." {
+            return Err(ProofError::OutsideWorkspace);
+        }
+        let text = std::str::from_utf8(seg).map_err(|_| ProofError::OutsideWorkspace)?;
+        parts.push(text);
+    }
+    Ok(parts)
+}
+
+pub(super) fn open_self_dir(root: &File, expected_pin: (u64, u64)) -> Result<File, ProofError> {
+    let dir = open_at(
+        root,
+        c".",
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NONBLOCK,
+    )
+    .map_err(|err| map_open_error(&err))?;
+    let info = read_metadata(&dir)?;
+    if (info.device, info.inode) != expected_pin || info.file_type() != libc::S_IFDIR {
+        return Err(ProofError::RootMismatch);
+    }
+    Ok(dir)
+}
+
 #[cfg(target_os = "macos")]
 fn mac_open_step(dir: &File, rel: &CStr, flags: i32, device: u64) -> Result<File, ProofError> {
-    let file = open_at(dir, rel, flags | libc::O_NOFOLLOW_ANY)
-        .map_err(|err| map_open_error(&err))?;
+    let file =
+        open_at(dir, rel, flags | libc::O_NOFOLLOW_ANY).map_err(|err| map_open_error(&err))?;
     let meta = file.metadata().map_err(|_| ProofError::Changed)?;
     if meta.dev() != device {
         return Err(ProofError::OutsideWorkspace);
@@ -175,7 +216,11 @@ pub(super) fn open_child_nofollow(
     flags: i32,
     expected_dev: u64,
 ) -> Result<File, ProofError> {
-    let file = open_at(dir, name, flags | libc::O_NOFOLLOW).map_err(|err| map_open_error(&err))?;
+    let bytes = name.to_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+        return Err(ProofError::OutsideWorkspace);
+    }
+    let file = open_beneath(dir, name, flags)?;
     let meta = read_metadata(&file)?;
     if meta.device != expected_dev {
         return Err(ProofError::OutsideWorkspace);

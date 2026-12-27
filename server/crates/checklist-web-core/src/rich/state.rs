@@ -56,15 +56,16 @@ impl State {
         let items = d.files.get(&q.id).map_or(&[][..], Vec::as_slice);
         let n = items.len();
         self.files |= n > 0;
-        let has_copy = items.iter().any(|item| item.get("object_id").is_some());
-        let has_ref = items.iter().any(|item| item.get("attachment_id").is_some());
+        let has_copy = items.iter().any(|item| has_non_null(item, "object_id"));
+        let has_ref = items.iter().any(|item| has_non_null(item, "attachment_id"));
         let mixed = has_copy && has_ref;
         let bad_dir = q.kind == "directory" && has_copy;
         let both_on_one = items
             .iter()
-            .any(|item| item.get("object_id").is_some() && item.get("attachment_id").is_some());
+            .any(|item| has_non_null(item, "object_id") && has_non_null(item, "attachment_id"));
+        let bad_kind = items.iter().any(|item| !file_item_kind_ok(q, item));
         self.invalid |=
-            n > if q.multiple { 100 } else { 1 } || mixed || bad_dir || both_on_one;
+            n > if q.multiple { 100 } else { 1 } || mixed || bad_dir || both_on_one || bad_kind;
         if q.required && n == 0 {
             self.missing(&q.id, "file");
         }
@@ -101,6 +102,19 @@ impl State {
             "partial" if self.has_no_content(empty) => Some("answer"),
             _ => None,
         }
+    }
+}
+
+fn has_non_null(item: &Value, key: &str) -> bool {
+    item.get(key).is_some_and(|value| !value.is_null())
+}
+
+fn file_item_kind_ok(q: &RequestField, item: &Value) -> bool {
+    match item.get("kind") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(kind)) if q.kind == "directory" => kind == "directory",
+        Some(Value::String(kind)) => kind == "file",
+        Some(_) => false,
     }
 }
 

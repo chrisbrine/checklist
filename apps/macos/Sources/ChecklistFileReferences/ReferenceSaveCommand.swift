@@ -114,6 +114,7 @@ package struct FileReferenceService: Sendable {
         let expectedKind = LocalReferenceKind(rawValue: data["kind"].string ?? "")
         return data["mode"].string == "external_reference"
             && data["project_id"].string.opaqueID == spec.target.projectID.opaqueID
+            && data["task_id"].string.opaqueID == spec.target.taskID.opaqueID
             && data["size"].integer == proof.file.size
             && data["workspace_revision"].integer == binding.revision
             && data["machine_id"].string.opaqueID == binding.machineID.opaqueID

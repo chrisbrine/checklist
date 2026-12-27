@@ -4,19 +4,25 @@ mod open;
 use crate::envelope::EntryKind;
 use crate::error::ProofError;
 use checklist_domain::identity::Digest;
-use open::{Observation, open_beneath, open_canonical_root, pin_leaf, read_metadata, to_cstring};
+use open::{
+    Observation, open_beneath, open_canonical_root, open_self_dir, parse_raw_segments, pin_leaf,
+    read_metadata, to_cstring,
+};
 use ring::digest::{Context, SHA256};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::Read,
-    path::{Component, Path, PathBuf},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
 const MAX_SAFE_BYTES: u64 = 9_007_199_254_740_991;
 const CHUNK_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HashLimits {
     pub max_file_bytes: u64,
     pub max_dir_bytes: u64,
@@ -35,12 +41,13 @@ impl Default for HashLimits {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HashedEntry {
-    pub(crate) kind: EntryKind,
-    pub(crate) name: String,
-    pub(crate) size: i64,
-    pub(crate) sha256: Digest,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HashedEntry {
+    pub kind: EntryKind,
+    pub name: String,
+    pub size: i64,
+    pub sha256: Digest,
 }
 
 /// Canonical workspace root fingerprint matching `checklist-store-owner-service`.
@@ -129,21 +136,26 @@ impl PinnedRoot {
         Ok(hashed)
     }
 
-    fn resolve_relative(&self, target: &Path, kind: EntryKind) -> Result<RelativeTarget, ProofError> {
-        let stripped = if target.is_absolute() {
-            target
-                .strip_prefix(&self.path)
-                .map_err(|_| ProofError::OutsideWorkspace)?
-        } else {
-            target
-        };
-        let mut parts = Vec::new();
-        for component in stripped.components() {
-            push_component(component, &mut parts)?;
+    fn resolve_relative(
+        &self,
+        target: &Path,
+        kind: EntryKind,
+    ) -> Result<RelativeTarget, ProofError> {
+        let raw = target.as_os_str().as_bytes();
+        if raw.is_empty() || raw.contains(&0) {
+            return Err(ProofError::OutsideWorkspace);
         }
-        if parts.is_empty() {
+        if target.as_os_str() == self.path.as_os_str() {
             return self.resolve_root_target(kind);
         }
+        let rest = if raw.starts_with(b"/") {
+            raw.strip_prefix(self.path.as_os_str().as_bytes())
+                .and_then(|tail| tail.strip_prefix(b"/"))
+                .ok_or(ProofError::OutsideWorkspace)?
+        } else {
+            raw
+        };
+        let parts = parse_raw_segments(rest)?;
         let leaf = *parts.last().ok_or(ProofError::OutsideWorkspace)?;
         validate_label(leaf)?;
         Ok(RelativeTarget::Nested {
@@ -191,11 +203,7 @@ impl PinnedRoot {
     }
 
     fn hash_root_dir(&self, name: String, limits: HashLimits) -> Result<HashedEntry, ProofError> {
-        let dir = open_beneath(
-            &self.descriptor,
-            c".",
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NONBLOCK,
-        )?;
+        let dir = open_self_dir(&self.descriptor, self.pin)?;
         let (size, sha256) = dir::hash_directory(&dir, self.pin.0, limits)?;
         Ok(HashedEntry {
             kind: EntryKind::Directory,
@@ -217,8 +225,13 @@ impl PinnedRoot {
             &crel,
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NONBLOCK,
         )?;
+        if read_metadata(&dir)? != expected {
+            return Err(ProofError::Changed);
+        }
         let (size, sha256) = dir::hash_directory(&dir, self.pin.0, limits)?;
-        if read_metadata(&pin_leaf(&self.descriptor, &crel)?)? != expected {
+        if read_metadata(&dir)? != expected
+            || read_metadata(&pin_leaf(&self.descriptor, &crel)?)? != expected
+        {
             return Err(ProofError::Changed);
         }
         Ok(HashedEntry {
@@ -294,23 +307,6 @@ pub(crate) fn validate_label(value: &str) -> Result<(), ProofError> {
         return Err(ProofError::InvalidRequest("invalid file or folder name"));
     }
     Ok(())
-}
-
-fn push_component<'a>(component: Component<'a>, parts: &mut Vec<&'a str>) -> Result<(), ProofError> {
-    match component {
-        Component::Normal(part) => {
-            let text = part.to_str().ok_or(ProofError::OutsideWorkspace)?;
-            if text.is_empty() || text.contains('\0') {
-                return Err(ProofError::OutsideWorkspace);
-            }
-            parts.push(text);
-            Ok(())
-        }
-        Component::CurDir => Ok(()),
-        Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-            Err(ProofError::OutsideWorkspace)
-        }
-    }
 }
 
 fn checked_size(size: u64) -> Result<i64, ProofError> {

@@ -5,7 +5,16 @@ import Foundation
 /// each question, and which requests have saved text.
 package struct NeedsYouDraft {
     package enum Words { case text(String), choice([String], own: String) }
-    package typealias File = (name: String, size: Int64?)
+    package struct File: Equatable, Sendable {
+        package let name: String
+        package let size: Int64?
+        package let isReference: Bool
+        package let isDirectory: Bool
+
+        package init(name: String, size: Int64?, isReference: Bool = false, isDirectory: Bool = false) {
+            (self.name, self.size, self.isReference, self.isDirectory) = (name, size, isReference, isDirectory)
+        }
+    }
 
     private var fields: [String: Any] = [:]
     private var files: [String: Any] = [:]
@@ -29,7 +38,14 @@ package struct NeedsYouDraft {
     /// The page names a file by its place in this order.
     package mutating func add(_ field: String, seen: Int, added: [File], beside: [File], unsure: [File]) {
         let items = [("added", added), ("beside", beside), ("unsure", unsure)].flatMap { state, files in
-            files.map { ["name": $0.name, "size": $0.size.map { String($0) } ?? "", "state": state] }
+            files.map { file -> [String: Any] in
+                var entry: [String: Any] = ["name": file.name, "size": file.size.map { String($0) } ?? "", "state": state]
+                if file.isReference {
+                    entry["local"] = true
+                    entry["kind"] = file.isDirectory ? "directory" : "file"
+                }
+                return entry
+            }
         }
         if seen > 0 || !items.isEmpty { files[field] = ["seen": String(seen), "items": items] as [String: Any] }
     }

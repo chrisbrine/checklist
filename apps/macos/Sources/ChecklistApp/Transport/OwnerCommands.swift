@@ -78,9 +78,11 @@ extension ChecklistClient {
         throw ClientError.outcomeUnknown(existing.admission.command_id)
     }
     private func bindAdmitted(_ intent: OwnerIntent, _ admission: Admission, _ scope: InstallationScope) async throws -> OwnerIntent {
-        guard let bind = Self.bindAdmission, let token = admission.command_admission else { return intent }
+        guard let bind = Self.bindAdmission else { return intent }
+        guard let token = admission.command_admission else { throw ClientError.invalidResponse }
         let final = try await bind(intent, admission.command_id, token, scope)
-        guard (final.method, final.target, final.route, final.isEnrollment) == (intent.method, intent.target, intent.route, intent.isEnrollment) else { throw ClientError.invalidRequest }
+        guard (final.method, final.target, final.route, final.isEnrollment, final.idInBody, final.pathArgumentNames)
+            == (intent.method, intent.target, intent.route, intent.isEnrollment, intent.idInBody, intent.pathArgumentNames) else { throw ClientError.invalidRequest }
         _ = try final.parts(); return final
     }
     public func sendOwnerCommand(_ intent: OwnerIntent, feature: CommandFeature? = nil, verifyTarget: @Sendable () async throws -> Void) async throws -> CommandReceipt {
