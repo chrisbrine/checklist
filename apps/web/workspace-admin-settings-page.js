@@ -72,9 +72,11 @@ export function mountAdmin(root, port) {
     finally { inFlight = false; }
   }
 
-  function change(name, readValues) {
+  function change(name, field, readValues) {
     if (!active || queued) return;
-    edits.set(name, readValues);
+    const fields = edits.get(name) ?? new Map();
+    fields.set(field, readValues);
+    edits.set(name, fields);
     clearTimeout(timer);
     timer = setTimeout(flush, 300);
   }
@@ -88,19 +90,30 @@ export function mountAdmin(root, port) {
     void flush();
   }
 
+  function acknowledge(name, sent) {
+    const fields = edits.get(name);
+    for (const [field, reader] of sent) {
+      if (fields.get(field) === reader) fields.delete(field);
+    }
+    if (!fields.size) edits.delete(name);
+  }
+
   async function saveDrafts() {
-    // A keystroke during a round trip replaces the reader for that group. Don't paint
-    // an older response over the caret or commit before the newest edit reaches the desk.
+    // Every input event has a fresh reader for the whole group. Acknowledging a
+    // draft consumes only the field edits present when it was sent. Undo is an
+    // edit too, even when the text now matches the original display.
     while (edits.size && active) {
-      const [name, reader] = edits.entries().next().value;
-      const values = reader();
+      const [name, fields] = edits.entries().next().value;
+      const sent = new Map(fields);
+      const readGroup = sent.values().next().value;
+      const values = readGroup();
       if (!values) return false;
       if (!Object.hasOwn(snapshot.drafts, name)) throw Error();
       const before = snapshot;
       const next = await port.draft(snapshot.version, name, values);
       if (!active) return false;
       snapshot = next;
-      if (next.status === "saved" && edits.get(name) === reader) edits.delete(name);
+      if (next.status === "saved") acknowledge(name, sent);
       if (next.status !== "saved" || !matches(before, next, name, values)) {
         clearTimeout(timer);
         // A refusal on the same form leaves the live inputs intact. No automatic

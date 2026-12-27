@@ -68,7 +68,10 @@ function host({screens, sections, action, group, choice, field}) {
     log.push([type, name, values ?? null, args.length]);
     if (window.pause) await new Promise(resolve => { window.resume = resolve; });
     if (window.rejectCall) throw Error("protected error");
-    if (window.refuse) return snapshot(window.refuse);
+    if (window.refuse) {
+      window.onRefusal?.(screens[current]);
+      return snapshot(window.refuse);
+    }
     if (values) {
       const group = screens[current].find(g => g.draft === name);
       for (const field of group.fields) field.value = values[field.name];
@@ -303,4 +306,90 @@ test("successful drafts preserve keyboard undo and local UTF-8 validation keeps 
   await tab.run(() => edit("other", "Shorter"));
   await tab.until("combined correction saved", () => !!document.querySelector('[data-state="saved"]'));
   assert.equal(await tab.run(() => document.querySelector("textarea:invalid") == null), true);
+});
+
+async function splitBrief(tab) {
+  await tab.run(() => {
+    const context = screens.show_context;
+    context[0].fields[0].limit = 32768;
+    context[0].fields[0].value = "A".repeat(32767) + "Z";
+    context[1] = {title: "Brief continued", draft: "continued", fields: [
+      {name: "second", label: "Brief", kind: "long", value: "BCDEF"}], actions: []};
+    window.afterDraft = groups => {
+      const [first, second] = groups.map(group => group.fields[0]);
+      const text = first.value + second.value;
+      first.value = text.slice(0, 32768);
+      second.value = text.slice(32768);
+    };
+    click("show_context");
+  });
+  await tab.until("context", idle);
+}
+
+test("an undo or retyped last character stays recoverable after a late brief split", {skip: !browser}, async t => {
+  const tab = await open(t, 640, "light");
+  for (const undo of [false, true]) {
+    await splitBrief(tab);
+    await pendingEdit(tab, () => {
+      const field = document.querySelector('[name="brief"]');
+      field.focus();
+      field.setSelectionRange(32767, 32768);
+      document.execCommand("delete");
+    });
+    assert.equal(await tab.run(() => log.at(-1)[2].brief.length), 32767);
+    const restored = await tab.run(undo => {
+      if (undo) document.execCommand("undo");
+      else document.execCommand("insertText", false, "Z");
+      click("save_context");
+      return document.querySelector('[name="brief"]').value;
+    }, undo);
+    assert.equal(restored, "A".repeat(32767) + "Z");
+    await release(tab);
+    assert.equal(await tab.run(() => document.querySelector(".ps-recovery textarea")?.value), restored);
+    assert.equal(await tab.run(() => document.querySelector('[name="brief"]').value.at(-1)), "B");
+    assert.equal(await tab.run(() => log.at(-1)[1]), "edit_context");
+    await tab.run(() => document.querySelector(".ps-recovery button").click());
+  }
+  await splitBrief(tab);
+  await pendingEdit(tab, () => edit("brief", "A".repeat(32767) + "Y"));
+  await tab.run(() => { edit("second", "BCDEF!"); click("save_context"); });
+  await release(tab);
+  assert.equal(await tab.run(() => log.filter(row => row[1] === "save_context").length), 1);
+  assert.equal(await tab.run(() => log.at(-2)[2].second), "BCDEF!");
+});
+
+test("undo survives changed saved, stale and refused facts until access ends", {skip: !browser}, async t => {
+  const tab = await open(t, 640, "light");
+  for (const status of ["saved", "stale", "refused"]) {
+    await tab.run(status => {
+      window.refuse = status === "saved" ? null : status;
+      screens.show_identity[0].fields[0].value = "Summit";
+      window.afterDraft = ([group]) => { group.detail = "Updated elsewhere"; };
+      window.onRefusal = ([group]) => { group.fields[0].value = "Other"; };
+    }, status);
+    await pendingEdit(tab, () => {
+      document.querySelector('[name="name"]').select();
+      document.execCommand("insertText", false, "River");
+    });
+    assert.equal(await tab.run(() => {
+      document.execCommand("undo");
+      return document.querySelector('[name="name"]').value;
+    }), "Summit");
+    await release(tab);
+    await tab.until("recovered", () => !!document.querySelector(".ps-recovery textarea"));
+    assert.equal(await tab.run(() => document.querySelector(".ps-recovery textarea").value), "Summit");
+    assert.equal(await tab.run(() => log.at(-1)[1]), "edit_identity");
+    if (status !== "refused") {
+      await tab.run(() => {
+        document.querySelector(".ps-recovery button").click();
+        window.refuse = null;
+        screens.show_identity[0].fields[0].value = "Summit";
+        click("show_identity");
+      });
+      await tab.until("reset", idle);
+    }
+  }
+  await tab.run(() => { window.rejectCall = true; click("show_context"); });
+  await tab.until("access ended", () => document.body.innerText.includes("Try again"));
+  assert.equal(await tab.run(() => document.querySelectorAll("input,textarea").length), 0);
 });

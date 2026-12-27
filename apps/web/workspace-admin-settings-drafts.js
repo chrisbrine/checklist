@@ -26,13 +26,14 @@ export function matches(before, after, name, values) {
 export function recovery(content, before, pending) {
   const notes = [];
   for (const group of before.display.groups) {
-    if (!pending.has(group.draft)) continue;
+    const fields = pending.get(group.draft);
+    if (!fields) continue;
     for (const field of group.fields) {
+      if (!fields.has(field.name)) continue;
       const key = group.draft + "." + field.name;
       const input = [...content.querySelectorAll("[name]")].find(node => node.dataset.key === key);
       if (!input) continue;
       const text = input.type === "checkbox" ? String(input.checked) : input.value;
-      if (text === field.value) continue;
       const label = group.title + " · " + field.label;
       const value = input.selectedOptions?.[0]?.label ?? text;
       notes.push(el("label", {className: "ps-field"}, el("span", {text: label}),

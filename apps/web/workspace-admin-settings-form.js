@@ -20,7 +20,7 @@ function fieldView(field, draft, change) {
   input.dataset.key = draft + "." + field.name;
   input.addEventListener("input", () => {
     input.setCustomValidity("");
-    change();
+    change(field.name);
   });
   const check = field.kind === "check";
   return el("label", {className: check ? "ps-check" : "ps-field", data: {kind: field.kind}},
@@ -66,7 +66,7 @@ function section(group, page) {
   const node = el("section", {className: "ps-section", attrs: {"aria-label": title}}, heading(2, title));
   if (detail) node.append(note(detail, "ps-detail"));
   if (fields.length && draft && Object.hasOwn(page.snapshot.drafts, draft)) {
-    const change = () => page.change(draft, () => readFields(node, page.snapshot.drafts[draft]));
+    const change = field => page.change(draft, field, () => readFields(node, page.snapshot.drafts[draft]));
     node.append(el("div", {className: "ps-fields"}, ...fields.map(field => fieldView(field, draft, change))));
   }
   const offered = actions.filter(page.offered);
