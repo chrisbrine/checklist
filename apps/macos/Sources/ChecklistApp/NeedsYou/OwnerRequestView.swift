@@ -1,8 +1,9 @@
+import AppKit
+import ChecklistFileReferences
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct OwnerRequestView: View {
     @Environment(\.ownerInboxReadNamespace) private var readNamespace
@@ -38,8 +39,6 @@ struct OwnerRequestView: View {
     @State private var unavailable = false
     @State private var busy = false
     @State private var receipt: OwnerResult?
-    @State private var showImporter = false
-    @State private var panel: FileNote?
     @State private var comparing: Int?
 
     var body: some View {
@@ -62,7 +61,6 @@ struct OwnerRequestView: View {
             changed = desk.replacement
         }
         .onDisappear { desk.permission?.revoke() }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], onCompletion: importFile)
     }
 
     private func connect(_ proxy: ScrollViewProxy) {
@@ -138,50 +136,78 @@ struct OwnerRequestView: View {
         } else { comparing = index }
     }
 
-    private func importFile(_ result: Result<URL, any Error>) {
-        guard let panel else { return }
-        self.panel = nil
-        guard case .success(let url) = result else { desk.cancelFiles(panel); return }
-        Task { await perform { _ = try await desk.attach(url, panel) } }
-    }
-
     private func fileFields(_ question: RequestFileQuestion, for request: OwnerRequest, missing: Bool) -> some View {
         OwnerDetailSection(title: question.prompt + (question.required ? " *" : "")) {
-            if missing { OwnerRequiredLabel("Required — attach a file to enable Send answer.") }
-            if question.kind == "directory" {
-                Text("This request requires a directory. Managed uploads accept files.").foregroundStyle(.secondary)
-            } else { fileUploads(question, for: request) }
+            if missing {
+                let message = question.kind == "directory"
+                    ? "Required — choose a folder to enable Send answer."
+                    : "Required — attach a file to enable Send answer."
+                OwnerRequiredLabel(message)
+            }
+            fileUploads(question, for: request)
         }
     }
 
     @ViewBuilder private func fileUploads(_ question: RequestFileQuestion, for request: OwnerRequest) -> some View {
         let id = question.id.opaqueID
         let seen = draft.history.lists[id]?.version ?? 0
-        ForEach(draft.files[id] ?? [], id: \.objectID.opaqueID) { file in
-            HStack {
-                Text(file.name)
-                Button("Remove") {
-                    guard let index = draft.files[id]?.firstIndex(of: file) else { return }
-                    do { try desk.remove(index, in: question.id, from: source.next(), filesSeen: seen) }
-                    catch { issue = answerIssue(error) }
-                }
-            }
+        ForEach(draft.files[id] ?? [], id: \.uniqueKey) { file in
+            fileRow(file, in: question, seen: seen)
         }
         if question.allowsExplanation, draft.files[id]?.isEmpty == false {
             TextField("Attachment explanation (optional)",
                       text: Binding(get: { draft.fileNotes[id] ?? "" }, set: { binding.wrappedValue.fileNotes[id] = $0 }), axis: .vertical)
                 .accessibilityLabel("Attachment explanation for \(question.prompt)").textFieldStyle(.roundedBorder)
         }
-        Button(desk.attempts[id] != nil ? "Choose the same file to retry…" : "Choose and upload file…") {
-            do {
-                panel = try desk.beginFiles(question.id, from: source.next(), filesSeen: seen)
-                showImporter = true
-            } catch { issue = answerIssue(error) }
-        }.disabled(busy || changed != nil || draft.pendingFiles.contains(where: { $0.questionID.opaqueID == id }) ||
-                   (draft.files[id]?.count ?? 0) >= (question.multiple ? 100 : 1))
+        Button(chooseButtonTitle(for: question, id: id)) { chooseFile(for: question, seen: seen) }
+            .disabled(busy || changed != nil || draft.pendingFiles.contains(where: { $0.questionID.opaqueID == id }) ||
+                      (draft.files[id]?.count ?? 0) >= (question.multiple ? 100 : 1))
         ForEach(draft.pendingFiles.filter { $0.questionID.opaqueID == id }, id: \.id.opaqueID) { pending in
             Button("Check upload for \(pending.file.name)") { Task { await recoverFile(pending, seen: seen) } }
                 .disabled(busy || changed != nil)
+        }
+    }
+
+    private func chooseButtonTitle(for question: RequestFileQuestion, id: OpaqueID) -> String {
+        if question.kind == "directory" { return "Choose folder on this Mac…" }
+        return desk.attempts[id] != nil ? "Choose the same file to retry…" : "Choose file…"
+    }
+
+    private func fileRow(_ file: AnswerFile, in question: RequestFileQuestion, seen: Int) -> some View {
+        HStack {
+            Text(file.name)
+            if let ref = file.reference {
+                Text("stays on this Mac").foregroundStyle(.secondary)
+                Button(ref.kind == .directory ? "Find the folder again…" : "Find the file again…") {
+                    relinkReference(file, in: question, seen: seen)
+                }.disabled(busy || changed != nil)
+            }
+            Button("Remove") {
+                guard let index = draft.files[question.id.opaqueID]?.firstIndex(of: file) else { return }
+                do { try desk.remove(index, in: question.id, from: source.next(), filesSeen: seen) }
+                catch { issue = answerIssue(error) }
+            }
+        }
+    }
+
+    private func chooseFile(for question: RequestFileQuestion, seen: Int) {
+        do {
+            let panel = try desk.beginFiles(question.id, from: source.next(), filesSeen: seen)
+            let policy = desk.fileChoicePolicy(for: question.id) ?? FileChoicePolicy(questionKind: question.kind)
+            Task {
+                guard let choice = await FileChoicePanel.choose(policy: policy, window: NSApp.keyWindow) else {
+                    desk.cancelFiles(panel); return
+                }
+                await perform { _ = try await desk.attach(choice, panel) }
+            }
+        } catch { issue = answerIssue(error) }
+    }
+
+    private func relinkReference(_ file: AnswerFile, in question: RequestFileQuestion, seen: Int) {
+        guard let ref = file.reference, let index = draft.files[question.id.opaqueID]?.firstIndex(of: file) else { return }
+        Task {
+            guard let url = await FileChoicePanel.relink(name: ref.name, kind: ref.kind, window: NSApp.keyWindow) else { return }
+            await perform { _ = try await desk.relink(.init(fileIndex: index, field: question.id, targetURL: url, source: source.next(), filesSeen: seen)) }
         }
     }
 

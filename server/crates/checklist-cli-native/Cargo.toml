@@ -23,5 +23,8 @@ ring.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 serde_jcs = "=0.4.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+checklist-cli-file-proof.workspace = true
+
 [lints]
 workspace = true

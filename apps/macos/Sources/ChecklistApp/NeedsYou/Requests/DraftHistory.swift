@@ -27,10 +27,14 @@ package struct DraftProjection: Sendable {
 package struct DraftFile: Sendable, Equatable {
     package let name: String
     package let size: Int64?
+    package let isReference: Bool
+    package let isDirectory: Bool
 
     init(_ file: AnswerFile) {
         name = file.name.stripText
         size = file.size
+        isReference = file.isReference
+        isDirectory = file.reference?.kind == .directory
     }
 }
 

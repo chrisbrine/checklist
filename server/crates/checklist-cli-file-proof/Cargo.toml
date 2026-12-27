@@ -1,0 +1,20 @@
+[package]
+name = "checklist-cli-file-proof"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+libc = "0.2"
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+checklist-cli-host = { path = "../checklist-cli-host" }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+
+[lints]
+workspace = true

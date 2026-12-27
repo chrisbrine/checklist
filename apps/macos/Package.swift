@@ -17,10 +17,11 @@ let package = Package(
     targets: [
         .target(name: "ChecklistTransferQueue"),
         .target(name: "ChecklistTrustedControls"),
+        .target(name: "ChecklistFileReferences", dependencies: ["ChecklistTransport", "ChecklistOwner"]),
         .target(
             name: "ChecklistNeedsYou",
-            dependencies: ["ChecklistTrustedControls", "ChecklistOwner", "ChecklistEvidence", "ChecklistStyle",
-                           "ChecklistTransport", "ChecklistWatchCore"],
+            dependencies: ["ChecklistTrustedControls", "ChecklistFileReferences", "ChecklistOwner",
+                           "ChecklistEvidence", "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore"],
             path: "Sources/ChecklistApp",
             exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
                       "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
@@ -35,8 +36,9 @@ let package = Package(
             sources: ["NeedsYou", "OwnerActions/RequestAction.swift"]
         ),
         .target(name: "ChecklistNeedsYouPlace", dependencies: [
-            "ChecklistNeedsYou", "ChecklistEvidence", "ChecklistOwner", "ChecklistPreferences",
-            "ChecklistSharedNeedsYou", "ChecklistSharedWeb", "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore",
+            "ChecklistNeedsYou", "ChecklistFileReferences", "ChecklistEvidence", "ChecklistOwner",
+            "ChecklistPreferences", "ChecklistSharedNeedsYou", "ChecklistSharedWeb", "ChecklistStyle",
+            "ChecklistTransport", "ChecklistWatchCore",
         ]),
         // The page alone. It gets values and a desk protocol, never the client.
         .target(name: "ChecklistSharedNeedsYou", dependencies: ["ChecklistSharedWeb"]),
@@ -135,8 +137,9 @@ let package = Package(
             name: "ChecklistTestFixtures",
             dependencies: ["ChecklistTransport", "ChecklistOwner"],
             path: "Tests",
-            exclude: ["Shared", "ChecklistAgentsTests", "ChecklistEditPanelsTests", "ChecklistGroupPanelsTests",
-                      "ChecklistIntegrationsTests", "ChecklistListOptionsTests", "ChecklistNativeHandoffTests",
+            exclude: ["Shared", "ChecklistAgentsTests", "ChecklistEditPanelsTests", "ChecklistFileReferencesTests",
+                      "ChecklistGroupPanelsTests", "ChecklistIntegrationsTests", "ChecklistListOptionsTests",
+                      "ChecklistNativeHandoffTests",
                       "ChecklistNeedsYouPlaceTests", "ChecklistNotePanelsTests", "ChecklistProjectSettingsTests",
                       "ChecklistRichTextTests", "ChecklistSharedTicketsTests", "ChecklistSharedWebTests",
                       "ChecklistStorageSettingsTests", "ChecklistTestSurface", "ChecklistTestViews",
@@ -167,8 +170,8 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistNeedsYouTests",
-            dependencies: ["ChecklistApp", "ChecklistNeedsYou", "ChecklistOwner", "ChecklistTransport",
-                           "ChecklistTrustedControls", "ChecklistTestFixtures", "ChecklistTestViews"],
+            dependencies: ["ChecklistApp", "ChecklistNeedsYou", "ChecklistFileReferences", "ChecklistOwner",
+                           "ChecklistTransport", "ChecklistTrustedControls", "ChecklistTestFixtures", "ChecklistTestViews"],
             path: "Tests/ChecklistOwnerActionsTests",
             exclude: ["ApprovalAndNoteTests.swift", "ConnectionUnlockRecoveryTests.swift", "Fixtures", "Fixtures.swift",
                       "MediaActionTests.swift", "MediaContextActionTests.swift", "MediaCountTests.swift",
@@ -178,6 +181,12 @@ let package = Package(
                       "MediaWorkspaceRenderTests.swift", "MediaWorkspaceTests.swift", "MockHTTPS.swift",
                       "OpenedOriginalTests.swift", "OwnerActionsTests.swift", "OwnerFixture.swift"],
             sources: ["Requests", "OwnerInboxStreamTests.swift"]
+        ),
+        .testTarget(
+            name: "ChecklistFileReferencesTests",
+            dependencies: ["ChecklistFileReferences", "ChecklistNeedsYou", "ChecklistNeedsYouPlace",
+                           "ChecklistOwner", "ChecklistSharedNeedsYou", "ChecklistSharedWeb",
+                           "ChecklistTransport", "ChecklistTestFixtures"]
         ),
         .testTarget(name: "ChecklistNeedsYouPlaceTests", dependencies: [
             "ChecklistApp", "ChecklistNeedsYouPlace", "ChecklistNeedsYou", "ChecklistEvidence", "ChecklistMedia",

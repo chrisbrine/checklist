@@ -1,4 +1,5 @@
 import XCTest
+@testable import ChecklistFileReferences
 @testable import ChecklistNeedsYou
 @testable import ChecklistOwner
 @testable import ChecklistTestFixtures
@@ -10,7 +11,7 @@ final class AnswerContractTests: XCTestCase {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Shared/request-cases.json")
         let examples = try JSONDecoder().decode(WatchValue.self, from: Data(contentsOf: url))["cases"].array
-        XCTAssertGreaterThanOrEqual(examples.count, 19)
+        XCTAssertGreaterThanOrEqual(examples.count, 23)
         let fixture = try OwnerFixture { _, _, _ in false }
         defer { fixture.server.close() }
         for example in examples {
@@ -55,8 +56,9 @@ final class AnswerContractTests: XCTestCase {
         }
         row["form_identity"] = detail["form_identity"]
         row["owner_actions"] = detail["actions"]
-        row["questions"] = .array(fields.filter { $0["kind"] != .string("file") }.map(question))
-        row["file_requests"] = .array(fields.filter { $0["kind"] == .string("file") }.map(question))
+        let fileKinds = Set(["file", "directory", "either"])
+        row["questions"] = .array(fields.filter { !fileKinds.contains($0["kind"].string ?? "") }.map(question))
+        row["file_requests"] = .array(fields.filter { fileKinds.contains($0["kind"].string ?? "") }.map(question))
         row["inspection_targets"] = .array(try detail["files"].array.map { item in
             var file = item.fields
             file["object_version"] = .integer(try XCTUnwrap(Int64(try item.requiredText("version"))))
@@ -81,8 +83,20 @@ final class AnswerContractTests: XCTestCase {
         for (key, text) in value["file_notes"].fields { answer.fileNotes[key.opaqueID] = text.string }
         for (key, files) in value["files"].fields {
             answer.files[key.opaqueID] = try files.array.map {
-                try AnswerFile(objectID: $0.requiredText("object_id"), objectVersion: $0.requiredRevision("object_version"),
-                               sha256: $0.requiredText("sha256"), name: $0.requiredText("name"), size: Int64($0.requiredText("size")))
+                if $0["attachment_id"].string != nil {
+                    let kind = LocalReferenceKind(rawValue: $0["kind"].string ?? "file") ?? .file
+                    let meta = ProofFileMetadata(
+                        localRef: "00000000-0000-4000-8000-000000000099", kind: kind,
+                        name: try $0.requiredText("name"), size: Int64(try $0.requiredText("size")) ?? 0,
+                        sha256: try $0.requiredText("sha256")
+                    )
+                    return AnswerFile(reference: SavedLocalReference(
+                        attachmentID: try $0.requiredText("attachment_id"),
+                        revision: try $0.requiredRevision("revision"), workspaceRevision: 1, file: meta
+                    ))
+                }
+                return try AnswerFile(objectID: $0.requiredText("object_id"), objectVersion: $0.requiredRevision("object_version"),
+                                      sha256: $0.requiredText("sha256"), name: $0.requiredText("name"), size: Int64($0.requiredText("size")))
             }
         }
         answer.explanation = value["explanation"].string ?? ""

@@ -71,6 +71,11 @@ async fn listen(store: provision::Store) -> io::Result<()> {
     log_event("supervisor", &"serving workloads");
     let store = Arc::new(store);
     let _hints = wake::start(Arc::clone(&store));
+    let creds_store = Arc::clone(&store);
+    let _file_proofs = checklist_cli_file_proof::mac_socket::spawn_mac_file_proofs(
+        store.origin().to_owned(),
+        Arc::new(move || { let s = Arc::clone(&creds_store); Box::pin(async move { s.credentials().await }) }),
+    );
     let mut workers = JoinSet::new();
     let mut next_check = Instant::now() + CHECK_INTERVAL;
     loop {

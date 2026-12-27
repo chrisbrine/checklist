@@ -12,6 +12,7 @@ private extension HTTPReply {
 }
 extension ChecklistClient {
     @TaskLocal package static var checkPresentation: (@Sendable (InstallationScope) throws -> Void)?
+    @TaskLocal package static var bindAdmission: (@Sendable (OwnerIntent, String, String, InstallationScope) async throws -> OwnerIntent)?
     public func pendingCommandIDs(awaitingReceiptOnly: Bool = false) throws -> [String] {
         guard let scope = binding?.scope else { return [] }
         return try journal(scope).commands.filter { $0.settled != true && (!awaitingReceiptOnly || !$0.hasTerminalReceipt) }.map(\.admission.command_id)
@@ -76,24 +77,23 @@ extension ChecklistClient {
         if existing.feature != nil || feature != nil { guard try existing.intent.matches(intent), existing.feature == feature else { throw ClientError.stale } }
         throw ClientError.outcomeUnknown(existing.admission.command_id)
     }
+    private func bindAdmitted(_ intent: OwnerIntent, _ admission: Admission, _ scope: InstallationScope) async throws -> OwnerIntent {
+        guard let bind = Self.bindAdmission, let token = admission.command_admission else { return intent }
+        let final = try await bind(intent, admission.command_id, token, scope)
+        guard (final.method, final.target, final.route, final.isEnrollment) == (intent.method, intent.target, intent.route, intent.isEnrollment) else { throw ClientError.invalidRequest }
+        _ = try final.parts(); return final
+    }
     public func sendOwnerCommand(_ intent: OwnerIntent, feature: CommandFeature? = nil, verifyTarget: @Sendable () async throws -> Void) async throws -> CommandReceipt {
         guard live, let scope = binding?.scope else { throw ClientError.stale }
         _ = try intent.parts()
-        if let feature {
-            guard feature.scope.projectID.opaqueID == intent.target.projectID.opaqueID,
-                  (1...512).contains(feature.scope.form.utf8.count), !intent.isEnrollment else { throw ClientError.invalidRequest }
-        }
+        if let feature, feature.scope.projectID.opaqueID != intent.target.projectID.opaqueID || !(1...512).contains(feature.scope.form.utf8.count) || intent.isEnrollment { throw ClientError.invalidRequest }
         try await verifyTarget(); try await verifyCurrentAuthority()
         guard live, binding?.scope == scope else { throw ClientError.stale }
-        try Self.checkPresentation?(scope)
-        try checkConflict(intent, feature: feature, in: journal(scope))
-        let reply = try await post(["v1", "command-admissions"], token: token())
-        noteRefusal(reply.response.statusCode, project: nil); try reply.validate()
+        try Self.checkPresentation?(scope); try checkConflict(intent, feature: feature, in: journal(scope))
+        let reply = try await post(["v1", "command-admissions"], token: token()); noteRefusal(reply.response.statusCode, project: nil); try reply.validate()
         guard reply.noStore, reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }
-        try CanonicalJSON.validate(reply.body)
-        let admission = try JSONDecoder().decode(Admission.self, from: reply.body)
-        try admission.validate(); try ensureOpen()
-        var record = Journal.Command(admission: admission, intent: intent, feature: feature)
+        try CanonicalJSON.validate(reply.body); let admission = try JSONDecoder().decode(Admission.self, from: reply.body); try admission.validate(); try ensureOpen()
+        var record = Journal.Command(admission: admission, intent: try await bindAdmitted(intent, admission, scope), feature: feature)
         if record.isLinkedMediaDecision { record.decisionReceipt = .awaitingLookup }
         return try await submit(record, scope: scope, firstSend: true, verifyTarget: verifyTarget)
     }

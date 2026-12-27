@@ -1273,6 +1273,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-cli-file-proof"
+version = "0.1.0"
+dependencies = [
+ "checklist-cli-host",
+ "checklist-domain",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-cli-host"
 version = "0.1.0"
 dependencies = [
@@ -1308,6 +1322,7 @@ name = "checklist-cli-native"
 version = "0.1.0"
 dependencies = [
  "checklist-cli-capture",
+ "checklist-cli-file-proof",
  "checklist-cli-host",
  "checklist-cli-native-claude",
  "checklist-cli-native-codex",

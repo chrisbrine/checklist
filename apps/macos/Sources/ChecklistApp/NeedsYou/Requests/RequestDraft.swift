@@ -1,3 +1,4 @@
+import ChecklistFileReferences
 import ChecklistOwner
 import ChecklistTransport
 import Foundation
@@ -85,11 +86,35 @@ struct AnswerFile: Codable, Equatable, Sendable {
     let name: String
     var size: Int64? = nil
     var added: Date? = nil
+    var reference: SavedLocalReference? = nil
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.objectID.opaqueID == rhs.objectID.opaqueID && lhs.objectVersion == rhs.objectVersion &&
-            lhs.sha256 == rhs.sha256 && lhs.name == rhs.name
+            lhs.sha256 == rhs.sha256 && lhs.name == rhs.name && lhs.reference == rhs.reference
     }
     var wire: WatchValue {
-        .object(["object_id": .string(objectID), "object_version": .integer(objectVersion), "sha256": .string(sha256)])
+        if let reference { return reference.wire }
+        return .object(["object_id": .string(objectID), "object_version": .integer(objectVersion), "sha256": .string(sha256)])
+    }
+}
+
+extension AnswerFile {
+    init(reference: SavedLocalReference, added: Date? = nil) {
+        self.init(
+            objectID: reference.attachmentID,
+            objectVersion: reference.revision,
+            sha256: reference.sha256,
+            name: reference.name,
+            size: reference.size,
+            added: added,
+            reference: reference
+        )
+    }
+
+    var isReference: Bool { reference != nil }
+    var isCopy: Bool { reference == nil }
+    var mode: FileSelectionMode { isReference ? .localReference : .copy }
+    var uniqueKey: OpaqueID {
+        if let reference { return "ref:\(reference.attachmentID)".opaqueID }
+        return "obj:\(objectID)".opaqueID
     }
 }

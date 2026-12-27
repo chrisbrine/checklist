@@ -53,9 +53,18 @@ impl State {
     }
 
     fn collect_file(&mut self, q: &RequestField, d: &Draft) {
-        let n = d.files.get(&q.id).map_or(0, Vec::len);
+        let items = d.files.get(&q.id).map_or(&[][..], Vec::as_slice);
+        let n = items.len();
         self.files |= n > 0;
-        self.invalid |= n > if q.multiple { 100 } else { 1 };
+        let has_copy = items.iter().any(|item| item.get("object_id").is_some());
+        let has_ref = items.iter().any(|item| item.get("attachment_id").is_some());
+        let mixed = has_copy && has_ref;
+        let bad_dir = q.kind == "directory" && has_copy;
+        let both_on_one = items
+            .iter()
+            .any(|item| item.get("object_id").is_some() && item.get("attachment_id").is_some());
+        self.invalid |=
+            n > if q.multiple { 100 } else { 1 } || mixed || bad_dir || both_on_one;
         if q.required && n == 0 {
             self.missing(&q.id, "file");
         }

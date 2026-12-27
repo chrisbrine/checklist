@@ -3,7 +3,8 @@
 from pathlib import PurePosixPath
 
 SHARED_CASES = {
-    PurePosixPath("Tests/Shared/request-cases.json"): ("ChecklistNeedsYouTests", "ChecklistNeedsYouPlaceTests"),
+    PurePosixPath("Tests/Shared/request-cases.json"): (
+        "ChecklistNeedsYouTests", "ChecklistNeedsYouPlaceTests", "ChecklistFileReferencesTests"),
     PurePosixPath("Tests/Shared/live-classes.json"): ("ChecklistNeedsYouPlaceTests",),
     PurePosixPath("Tests/Shared/links.json"): ("ChecklistSharedTicketsTests",),
     PurePosixPath("Tests/Shared/next-step.json"): ("ChecklistSharedTicketsTests",),

@@ -1,3 +1,4 @@
+import ChecklistFileReferences
 import ChecklistOwner
 import ChecklistTrustedControls
 import SwiftUI
@@ -261,6 +262,7 @@ struct AnswerScene {
 
 func answerIssue(_ error: any Error) -> String {
     switch error {
+    case let refError as FileReferenceError: refError.userMessage
     case ClientError.ownerProofRefused: "Checklist could not verify this answer."
     case ClientError.outcomeUnknown: "It is not certain that this answer arrived."
     case ClientError.refused(412, _): "The request changed. Nothing was sent."

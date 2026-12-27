@@ -35,6 +35,7 @@ checklist-api-objects = { path = "crates/checklist-api-objects" }
 checklist-api-reads = { path = "crates/checklist-api-reads" }
 checklist-api-reads-workflow = { path = "crates/checklist-api-reads-workflow" }
 checklist-api-registry-core = { path = "crates/checklist-api-registry-core" }
+checklist-cli-file-proof = { path = "crates/checklist-cli-file-proof" }
 checklist-cli-native-claude = { path = "crates/checklist-cli-native-claude" }
 checklist-cli-native-codex = { path = "crates/checklist-cli-native-codex" }
 checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }

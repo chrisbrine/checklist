@@ -107,19 +107,6 @@ struct RequestFileQuestion: Equatable, Sendable {
         required = row["required"].bool ?? true
         allowsExplanation = row["optional_explanation"].bool == true
     }
-
-    func answer(_ draft: RequestDraft) throws -> WatchValue? {
-        guard let files = draft.files[id.opaqueID], !files.isEmpty else { return nil }
-        guard kind != "directory", files.count <= (multiple ? 100 : 1),
-              Set(files.map(\.objectID.opaqueID)).count == files.count else { throw ClientError.invalidRequest }
-        var fields: [String: WatchValue] = ["file_request_id": .string(id), "object_refs": .array(files.map(\.wire))]
-        if allowsExplanation, let text = draft.fileNotes[id.opaqueID]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty {
-            guard text.utf8.count <= 16_000, !text.utf8.contains(0) else { throw ClientError.invalidRequest }
-            fields["explanation"] = .string(text)
-        }
-        return .object(fields)
-    }
 }
 
 struct OwnerRequest: Sendable {

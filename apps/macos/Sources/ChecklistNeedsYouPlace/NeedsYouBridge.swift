@@ -1,5 +1,6 @@
 import AppKit
 import ChecklistEvidence
+import ChecklistFileReferences
 import ChecklistNeedsYou
 import ChecklistOwner
 import ChecklistSharedNeedsYou
@@ -29,8 +30,11 @@ final class NeedsYouBridge: NeedsYouDesk {
     /// What the page showed when it got the strip.
     private var agreed: NeedsYouVersions?
     @ObservationIgnored private var wanted: NeedsYouRequest?
-    /// The Finder panel. A test answers in its place.
-    @ObservationIgnored var pick: @MainActor (NSWindow?) async -> URL? = NeedsYouBridge.finder
+    /// The Finder panel. Tests override `pick` (legacy URL copy) or `pickChoice` (copy vs keep on Mac).
+    @ObservationIgnored var pick: (@MainActor (NSWindow?) async -> URL?)? = nil
+    @ObservationIgnored var pickChoice: @MainActor (FileChoicePolicy, NSWindow?) async -> FileChoiceResult? = FileChoicePanel.choose
+    @ObservationIgnored var pickRelink: @MainActor (String, LocalReferenceKind, NSWindow?) async -> URL? = FileChoicePanel.relink
+    @ObservationIgnored var fileProofSigner: any FileProofSigning = MacHostFileProofSigner()
 
     init(_ client: ChecklistClient, visit: NeedsYouVisit, links: Links) { (self.client, self.visit, self.links) = (client, visit, links) }
 
@@ -184,21 +188,37 @@ extension NeedsYouBridge {
 
     private func choose(_ field: String, note: FileNote, on desk: RequestDesk) {
         attempt { [weak self] in
-            guard let self, let file = await pick(commands.window) else { return desk.cancelFiles(note) }
-            _ = try await desk.attach(file, note)
+            guard let self else { return }
+            if let pick {
+                guard let file = await pick(commands.window) else { return desk.cancelFiles(note) }
+                _ = try await desk.attach(file, note)
+                return
+            }
+            let policy = desk.fileChoicePolicy(for: field) ?? FileChoicePolicy(questionKind: "file")
+            guard let choice = await pickChoice(policy, commands.window) else { return desk.cancelFiles(note) }
+            _ = try await desk.attach(choice, note, signer: fileProofSigner)
+        }
+    }
+
+    func relinkFile(at index: Int, in field: String, from source: DraftSource, filesSeen: Int) {
+        guard let desk, let told = desk.projection.fields[field.opaqueID],
+              told.files.indices.contains(index), told.files[index].isReference else { return }
+        let file = told.files[index]
+        let kind: LocalReferenceKind = file.isDirectory ? .directory : .file
+        attempt { [weak self] in
+            guard let self, let url = await pickRelink(file.name, kind, commands.window) else { return }
+            _ = try await desk.relink(
+                .init(fileIndex: index, field: field, targetURL: url, source: source, filesSeen: filesSeen),
+                signer: fileProofSigner
+            )
         }
     }
 
     /// An upload can end long after the press. What became of it stands in the draft, and a refusal beside the page.
     private func attempt(_ work: @escaping @MainActor () async throws -> Void) {
-        Task { do { try await work() } catch { if !(error is CancellationError) { visit.notice = ownerIssue(error) } } }
-    }
-
-    static func finder(_ window: NSWindow?) async -> URL? {
-        let panel = NSOpenPanel()
-        (panel.canChooseDirectories, panel.allowsMultipleSelection) = (false, false)
-        panel.prompt = "Choose"
-        let answer = if let window { await panel.beginSheetModal(for: window) } else { await panel.begin() }
-        return answer == .OK ? panel.url : nil
+        Task {
+            do { try await work() }
+            catch { if !(error is CancellationError) { visit.notice = (error as? FileReferenceError)?.userMessage ?? ownerIssue(error) } }
+        }
     }
 }

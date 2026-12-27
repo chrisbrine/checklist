@@ -82,7 +82,12 @@ extension OwnerRequest {
             return (field.string ?? field.integer.map(String.init)).map { key + "  " + $0 }
         }
         let targets = evidence.map { $0.name + "  " + ($0.sha256 ?? "") }
-        let files = draft.files.values.flatMap { $0.map { $0.name + "  " + $0.sha256 } }
+        let files = draft.files.values.flatMap { $0.map { file -> String in
+            if let ref = file.reference {
+                return "\(file.name)  \(ref.attachmentID)  r\(ref.revision)  \(ref.sha256)  stays on this Mac"
+            }
+            return file.name + "  " + file.sha256
+        } }
         return ([place] + details + targets + files).joined(separator: "\n").stripText
     }
 }
@@ -139,19 +144,38 @@ struct AnswerStatement {
         for row in rows {
             let id = try row.requiredText("file_request_id").opaqueID
             guard let question = form.fileQuestions.first(where: { $0.id.opaqueID == id }) else { throw WatchIssue.changed }
-            for ref in try row.requireArray("object_refs") {
-                guard let file = catalog[id]?.first(where: { $0.wire == ref }), let bytes = file.size else {
-                    throw WatchIssue.changed
-                }
-                var line = question.prompt.stripText + " " + file.name.stripText + " · " + size(bytes)
-                if names[file.name, default: []].count > 1 {
-                    line += " · " + (file.added?.formatted() ?? "Earlier upload") + " · " + file.sha256.prefix(8)
-                }
-                lines.append(line)
+            let refs = try selectedFileRefs(row)
+            for ref in refs.items {
+                lines.append(try fileLine(ref, isReference: refs.isReference, question: question,
+                                          catalog: catalog[id] ?? [], duplicateNames: names))
             }
             if let note = row["explanation"].string { lines.append(note.stripText) }
         }
         return lines
+    }
+
+    private static func selectedFileRefs(_ row: WatchValue) throws -> (items: [WatchValue], isReference: Bool) {
+        let hasObjects = row["object_refs"] != .null
+        let hasReferences = row["reference_refs"] != .null
+        guard hasObjects != hasReferences else { throw WatchIssue.changed }
+        let items = try row.requireArray(hasReferences ? "reference_refs" : "object_refs")
+        guard !items.isEmpty else { throw WatchIssue.changed }
+        return (items, hasReferences)
+    }
+
+    private static func fileLine(
+        _ ref: WatchValue, isReference: Bool, question: RequestFileQuestion,
+        catalog: [AnswerFile], duplicateNames: [String: [AnswerFile]]
+    ) throws -> String {
+        guard let file = catalog.first(where: { $0.isReference == isReference && $0.wire == ref }),
+              let bytes = file.size else { throw WatchIssue.changed }
+        var line = question.prompt.stripText + " " + file.name.stripText + " · " + size(bytes)
+        if isReference { line += " · stays on this Mac" }
+        if duplicateNames[file.name, default: []].count > 1 {
+            let fallback = isReference ? "Earlier reference" : "Earlier upload"
+            line += " · " + (file.added?.formatted() ?? fallback) + " · " + file.sha256.prefix(8)
+        }
+        return line
     }
 
     private static func size(_ bytes: Int64) -> String {

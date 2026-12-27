@@ -1,8 +1,9 @@
+import ChecklistFileReferences
 import ChecklistOwner
 import Foundation
 
 extension RequestDesk {
-    private func note(_ id: OpaqueID, _ source: DraftSource, _ seen: Int) throws -> FileNote {
+    func note(_ id: OpaqueID, _ source: DraftSource, _ seen: Int) throws -> FileNote {
         guard let request, !unavailable, !changed, consume(source), request.fileQuestions.contains(where: { $0.id.opaqueID == id }),
               draft.history.lists[id, default: DraftClock()].permits(source, seen) else { throw WatchIssue.changed }
         return FileNote(source: source, scope: request.draftScope, field: id, seen: seen, id: UUID())
@@ -17,16 +18,11 @@ extension RequestDesk {
     package func cancelFiles(_ note: FileNote) { panels[note.id] = nil }
 
     package func attach(_ file: URL, _ note: FileNote) async throws -> FilePlace {
-        guard let form = panels.removeValue(forKey: note.id), form.draftScope == note.scope,
-              let question = form.fileQuestions.first(where: { $0.id.opaqueID == note.field }),
-              let installation else { throw WatchIssue.changed }
+        let (form, question, installation) = try takeAttachContext(note)
         let initial = placement(note, question)
         guard initial != .earlierForm else { return keepEarlier(file, note) }
-        draft.history.uploads[note.id.uuidString.opaqueID] = note
-        edited()
-        try await flush()
-        guard try await client.currentScope() == installation else { throw ClientError.revoked }
-        let started = placement(note, question)
+        try validateCopyEligible(note.field, question: question)
+        let started = try await beginTrackedAttachment(note, question: question, installation: installation)
         guard started != .earlierForm else { return keepEarlier(file, note) }
         let upload = prepareUpload(file, form, question, note)
         let result: AnswerFileUpload.Result
@@ -38,8 +34,29 @@ extension RequestDesk {
         }
         attempts[note.field] = nil
         guard try await client.currentScope() == installation else { throw ClientError.revoked }
-        let beside = initial == .beside || started == .beside
-        return try await record(result, note, question, beside: beside)
+        return try await record(result, note, question, beside: initial == .beside || started == .beside)
+    }
+
+    func takeAttachContext(_ note: FileNote) throws -> (OwnerRequest, RequestFileQuestion, InstallationScope) {
+        guard let form = panels.removeValue(forKey: note.id), form.draftScope == note.scope,
+              let question = form.fileQuestions.first(where: { $0.id.opaqueID == note.field }),
+              let installation else { throw WatchIssue.changed }
+        return (form, question, installation)
+    }
+
+    func beginTrackedAttachment(
+        _ note: FileNote, question: RequestFileQuestion, installation: InstallationScope
+    ) async throws -> FilePlace {
+        draft.history.uploads[note.id.uuidString.opaqueID] = note
+        edited()
+        try await flush()
+        guard try await client.currentScope() == installation else { throw ClientError.revoked }
+        return placement(note, question)
+    }
+
+    private func validateCopyEligible(_ field: OpaqueID, question: RequestFileQuestion) throws {
+        guard question.kind != "directory" else { throw FileReferenceError.directoryRequiresLocalReference }
+        guard draft.files[field]?.contains(where: \.isReference) != true else { throw FileReferenceError.mixedFileKinds }
     }
 
     private func prepareUpload(_ file: URL, _ form: OwnerRequest, _ question: RequestFileQuestion,
@@ -50,11 +67,11 @@ extension RequestDesk {
         return upload
     }
 
-    private func clearUpload(_ note: FileNote) {
+    func clearUpload(_ note: FileNote) {
         if draft.history.uploads.removeValue(forKey: note.id.uuidString.opaqueID) != nil { edited() }
     }
 
-    private func keepEarlier(_ url: URL, _ note: FileNote) -> FilePlace {
+    func keepEarlier(_ url: URL, _ note: FileNote) -> FilePlace {
         guard request != nil, installation != nil else { return .earlierForm }
         clearUpload(note)
         earlierPanels[note.id] = (note, url)
@@ -69,12 +86,12 @@ extension RequestDesk {
         earlierPanels[id] = nil
     }
 
-    private func placement(_ note: FileNote, _ question: RequestFileQuestion) -> FilePlace {
+    func placement(_ note: FileNote, _ question: RequestFileQuestion) -> FilePlace {
         guard request?.draftScope == note.scope, !unavailable, !changed else { return .earlierForm }
         return draft.place(note, question)
     }
 
-    private func record(_ result: AnswerFileUpload.Result, _ note: FileNote, _ question: RequestFileQuestion,
+    func record(_ result: AnswerFileUpload.Result, _ note: FileNote, _ question: RequestFileQuestion,
                         beside: Bool) async throws -> FilePlace {
         guard let installation else { throw ClientError.revoked }
         if request?.draftScope != note.scope {
@@ -139,7 +156,10 @@ extension RequestDesk {
               let question = request.fileQuestions.first(where: { $0.id.opaqueID == field }) else { throw WatchIssue.changed }
         let file = items.remove(at: index)
         if use {
-            guard draft.files[field, default: []].count < (question.multiple ? 100 : 1) else { throw WatchIssue.changed }
+            let existing = draft.files[field, default: []]
+            guard existing.count < (question.multiple ? 100 : 1) else { throw WatchIssue.changed }
+            guard !(question.kind == "directory" && file.isCopy) else { throw FileReferenceError.directoryRequiresLocalReference }
+            guard existing.allSatisfy({ $0.mode == file.mode }) else { throw FileReferenceError.mixedFileKinds }
             draft.files[field, default: []].append(file)
         }
         draft.history.beside[field] = items.isEmpty ? nil : items
@@ -161,8 +181,10 @@ extension RequestDraft {
         switch result {
         case .uploaded(let file):
             pendingFiles.removeAll { $0.file == file }
-            if beside { history.beside[id, default: []].append(file) }
-            else if !files[id, default: []].contains(file) { files[id, default: []].append(file) }
+            let existing = files[id, default: []]
+            let modeConflict = !existing.allSatisfy { $0.mode == file.mode }
+            if beside || modeConflict { history.beside[id, default: []].append(file) }
+            else if !existing.contains(file) { files[id, default: []].append(file) }
         case .pending(var pending):
             pending.note = note
             pending.beside = beside
