@@ -2,7 +2,7 @@
 
 > **Deployed on Nalgrove.** This is the contract for CL-E14 “External issue integrations”. GitHub, Sentry and Gitea are enabled providers. [Installed verification](#86-qualification-boundary-cl-760) covered live Fleet Gitea. Testing with live GitHub and Sentry accounts is deferred (CL-934).
 
-Checklist retrieves external issues and error reports that it has not yet retrieved from linked external systems and creates one **Draft** ticket for each, holding all data the source has. When the linked ticket finishes (Done after passing review), cancels or reopens, Checklist updates the external item through a durable outbox. Every external system plugs into one provider-neutral integration framework so adding another tracker (such as Linear, Jira or GitLab) requires only a new adapter crate and one registry entry—never a new storage schema, check model or client screen.
+Checklist creates one **Draft** ticket for each eligible new issue or error report from a linked source. It stores the source data with the ticket and checks linked items for later changes. A durable outbox sends updates when a ticket reaches Done after review, is canceled or reopens. Adapters and a shared registry let providers reuse the same storage, checks and client screens.
 
 ## Owner decisions (19 December 2026)
 
@@ -236,7 +236,7 @@ pub trait IssueSource: Send + Sync {
 | `INTEGRATION_ACTION_UNSUPPORTED` | 400 | Requested link option or action is not in the provider's declared capabilities. |
 | `INTEGRATION_EDGE_UNAVAILABLE` | 503 | `checklist-integration-edge` is unreachable or timed out (`Retry-After` when known). |
 | `INTEGRATION_WEBHOOK_SIGNATURE_INVALID` | 401 | Missing or invalid `X-Gitea-Signature` HMAC on the Gitea webhook nudge route. |
-| `INTEGRATION_OWNER_OR_ORCHESTRATOR_REQUIRED` | 403 | Installation-wide account, interval or global-check operation attempted without owner signature or active Checklist orchestrator designation. |
+| `INTEGRATION_OWNER_OR_ORCHESTRATOR_REQUIRED` | 403 | The caller lacks [setup authority or account access](server/auth.md#external-integration-principals-and-credentials-cl-751-cl-754). A qualifying project write grant can authorize setup. For edits and disconnection, every linked project must qualify under that grant route. |
 | `HUMAN_CHANNEL_REQUIRED` | 403 | Existing Checklist refusal code returned when an agent attempts a project-scoped link mutation while `agent_rule_changes = owner_only`. |
 
 **Structured diagnostic and UI `reason_code` vocabulary** (shared across connections, links, check runs, outbox receipts, Mac app and web):
@@ -367,13 +367,13 @@ AI agents (via MCP `integration_check_start`) and the owner (via signed Mac app 
 
 ## 4. Intake rules and ticket mapping
 
-A new item that matches the link’s filters creates one Draft ticket (CL-748). Existing links and tombstones prevent duplicate imports.
+An open issue or unresolved error that matches the link’s filters and [start mode](#44-first-link-start-mode-dry-run-preview-and-per-run-cap) is eligible for a Draft. Checks deduplicate existing records and carry excess items into later runs. The [reopening and regression rules](#45-closed-then-reopened-items-sentry-regressions-and-cross-source-links) govern subsequent imports.
 
 ### 4.1 Item eligibility
 
 - By default, GitHub and Gitea import open issues. Both exclude pull requests. GitHub skips items with a `pull_request` object. Gitea requests `type=issues` and checks that `pull_request` is null.
 - Sentry imports unresolved issues by default (`is:unresolved`). Empty environment and level filters include all environments and levels.
-- Incremental checks also fetch closed or resolved items so linked tickets can receive activity notes. With the default `include_closed=false`, an unlinked closed item creates no Draft (CL-938).
+- The default filter is `include_closed=false`. Incremental checks request `include_closed=true` to detect closures and resolutions on linked tickets (CL-938). This expands what a check can fetch. A closed or resolved item cannot create a Draft while in that state.
 - **No external comment at import:** Importing an item creates zero comments or state changes on GitHub, Sentry or Gitea.
 
 ### 4.2 Mandatory Draft ticket contract
@@ -419,14 +419,14 @@ Every imported ticket receives immutable managed attachments staged through `che
 
 - **Start mode (chosen at link creation):**
   - `all_open`: retrieves all currently open/unresolved matching items starting on the first check.
-  - `only_new`: sets `initial_cutoff_at` to the link creation timestamp and records pre-existing open items encountered on the first check as `disposition = 'skipped_only_new'` (no tickets created), importing only items opened after linking.
+  - `only_new` uses the link creation time as `initial_cutoff_at`. Items created at or before the cutoff receive `skipped_only_new`, even if they later reopen.
   - `start_mode_locked` flips to `true` after the link's first completed check so later edits cannot retroactively switch start mode.
 - **Dry-run preview:** `integration_link_preview` queries the edge read-only before saving a link and returns `{matching_count, is_lower_bound, already_imported, per_run_cap}`. No ticket, Epic, Triage or `external_items` row is created.
 - **Per-run cap with carry-over:** Each link imports at most `per_run_cap` new tickets per check run (default **`25`**, configurable `1..=100`). When more new items remain, intake stops at the cap, leaves remaining items unrecorded (never dropped, never marked skipped), records `carried_over` in the check run summary, and picks them up on subsequent checks.
 
 ### 4.5 Closed-then-reopened items, Sentry regressions and cross-source links
 
-- **Closed-then-reopened:** A closed item observed without a prior ticket is recorded with `disposition = 'skipped_closed'`. If it is later reopened externally, intake imports it once (updating the row to `disposition = 'imported'` and attaching the new Draft `task_id`).
+- **Closed then reopened.** When the start mode allows an unseen item but it is closed or resolved, the runner records `skipped_closed`. A later check can import it once as a Draft after it reopens. Reopening does not override `skipped_only_new`.
 - **Transferred or deleted items:** If an external item returns 404/410 or was transferred to a different scope, `external_items` records `normalized_state = 'unknown'` and `last_error_code = 'item_deleted_or_transferred'` without duplicating the ticket.
 - **Sentry regression after Checklist resolve:** When Checklist resolved a Sentry issue (`checklist_resolved_at IS NOT NULL`) and a later check observes that the same Sentry issue returned to `unresolved` (`regression_of_resolved = true`), intake marks the earlier row `disposition = 'resolved_then_regressed'` and creates a **new** Draft ticket with a new `external_items` row (`regression_generation = prev + 1`) linked atomically via `related_to` to the earlier resolved ticket.
 - **Cross-source URL/key links:** During intake, the server scans the item's body and comments for canonical URLs or keys matching already-retrieved `external_items` in the same Checklist project (for example a GitHub issue pasting a Sentry permalink, or vice versa). For each match, intake atomically creates a `related_to` relation between the tickets and cites `KEY "Title"` in the brief header.
@@ -533,7 +533,7 @@ Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP t
 | `GET /v1/queries/integration_list` | Client | Owner or enrolled agent; returns visible connections and links (scoped to caller's projects; zero secrets). |
 | `GET /v1/queries/integration_status` | Client | Owner or enrolled agent; returns `interval_hours`, `settings_revision`, `last_run`, `next_run_at`, `active_run` and per-link status. |
 | `GET /v1/queries/integration_scopes_list` | Client | Owner or enrolled agent; lists scopes visible to a connection plus suggestions matched from bound workspace git remotes (`origin` / GitHub mirror) and Sentry slugs. |
-| `GET /v1/queries/integration_link_preview` | Client | Owner or enrolled agent; read-only dry-run count `{matching_count, is_lower_bound, already_imported, per_run_cap}`. |
+| `GET /v1/queries/integration_link_preview` | Client | Owner or agent with [project preview access](server/auth.md#external-integration-principals-and-credentials-cl-751-cl-754). Returns `{matching_count, is_lower_bound, already_imported, per_run_cap}`. |
 | `GET /v1/queries/external_item_get` | Client | Owner or enrolled agent; stored snapshot or `refresh=true` live fetch via edge without creating notes/tickets. |
 | `POST /v1/commands/integration_connect` | Client | Owner-signed, designated orchestrator, or agent with an `agent_rule_changes=allowed` project (owner clarification, 26 Dec 2026); creates connection from `credential_handle` or `vault_secret_name`. |
 | `POST /v1/commands/integration_connection_edit` | Client | Owner-signed, designated orchestrator, or agent with `agent_rule_changes=allowed` scope (never across unauthorized/`owner_only` links); rotates credential, revalidates (`validate_only`) or updates metadata at `expected_revision`. |
@@ -560,7 +560,7 @@ All new MCP tools follow `CL-638` tool-set prefixes (`Work: ` or `Admin: `), omi
 | `integration_list` | Work | Read | Any enrolled agent; projects only links in caller's authorized projects (plus accounts referenced by them, unlinked/own accounts with zero foreign links when `agent_rule_changes=allowed`, or all accounts for a designated orchestrator). |
 | `integration_status` | Work | Read | Any enrolled agent; returns check interval, `settings_revision`, last/next/active run and per-link results scoped to caller's authorized projects. |
 | `integration_scopes_list` | Admin | Read | Designated orchestrator, agent with `agent_rule_changes=allowed` (zero foreign links), or project agent for connections already linked to its project; includes workspace git-remote suggestions. |
-| `integration_link_preview` | Admin | Read | Project agent (`agent_rule_changes=allowed`) or designated orchestrator; dry-run open-item count. |
+| `integration_link_preview` | Admin | Read | Requires a project read grant for preview. Agents without a Checklist orchestrator designation also need `agent_rule_changes=allowed`. |
 | `integration_connect` | Admin | Write | Requires active **Checklist orchestrator designation** (`CL-532`) or an unarchived authorized project with `agent_rule_changes=allowed` (26 Dec 2026), else `INTEGRATION_OWNER_OR_ORCHESTRATOR_REQUIRED`. Accepts `vault_secret_name` or `credential_handle` (from CLI stdin); refuses raw tokens (`INTEGRATION_CREDENTIAL_IN_MCP_ARG`). |
 | `integration_connection_edit` | Admin | Write | Requires active Checklist orchestrator designation or `agent_rule_changes=allowed` scope (never across unauthorized/`owner_only` links); rotates credential via handle/vault or revalidates (`validate_only`) at `expected_revision`. |
 | `integration_disconnect` | Admin | Write | Requires active Checklist orchestrator designation or `agent_rule_changes=allowed` scope (never across unauthorized/`owner_only` links); revokes connection at `expected_revision`. |
