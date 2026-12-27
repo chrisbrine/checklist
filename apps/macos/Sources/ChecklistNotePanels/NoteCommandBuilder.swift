@@ -71,7 +71,63 @@ package enum NoteCommandBuilder {
         let expectedSubject = destination.subject
         let expectedToken = destination.token.opaqueID
         let expectedRecipients = destination.recipients
+        let expectedAttachments = spec.attachments
         return try OwnerAction("message_send", project: expectedSubject.id.project, subject: subjectKey, fields: fields) {
+            let current = try await NoteDestination.read(client, subject: expectedSubject)
+            guard current.token.opaqueID == expectedToken, current.recipients == expectedRecipients else {
+                throw WatchIssue.changed
+            }
+            try await verifyAttachments(expectedAttachments, subject: expectedSubject, using: client)
+        }
+    }
+
+    package static func verifyAttachments(
+        _ attachments: [NoteAttachmentItem],
+        subject: NoteSubject,
+        using client: ChecklistClient
+    ) async throws {
+        guard !attachments.isEmpty else { return }
+        guard case .ticket(let ticket) = subject else { throw ClientError.invalidRequest }
+        for item in attachments {
+            let row = try await client.ownerQuery(
+                "attachment_read",
+                project: ticket.project,
+                fields: ["attachment_id": item.attachmentID]
+            )
+            guard row["id"].string.opaqueID == item.attachmentID.opaqueID,
+                  row["project_id"].string.opaqueID == ticket.project.opaqueID,
+                  row["task_id"].string.opaqueID == ticket.id.opaqueID,
+                  row["mode"].string == "managed",
+                  row["availability"].string == "available",
+                  row["unlinked"].bool == false,
+                  row["sha256"].string == item.digest else {
+                throw WatchIssue.changed
+            }
+        }
+    }
+
+    package static func prepareMentionsAction(
+        destination: NoteDestination,
+        body: String,
+        selections: [WatchValue] = [],
+        client: ChecklistClient
+    ) throws -> OwnerAction {
+        guard case .ticket(let ticket) = destination.subject,
+              !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              body.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
+        let expectedSubject = destination.subject
+        let expectedToken = destination.token.opaqueID
+        let expectedRecipients = destination.recipients
+        return try OwnerAction(
+            "message_mentions_prepare",
+            project: ticket.project,
+            subject: ticket.id,
+            fields: [
+                "task_id": .string(ticket.id),
+                "body": .string(body),
+                "selections": .array(selections),
+            ]
+        ) {
             let current = try await NoteDestination.read(client, subject: expectedSubject)
             guard current.token.opaqueID == expectedToken, current.recipients == expectedRecipients else {
                 throw WatchIssue.changed

@@ -126,6 +126,20 @@ test("browser Files panel hides desktop-only buttons, shows thumbnails/reasons/E
   assert.ok(earlierList);
   assert.equal(earlierList.querySelectorAll("A").length, 0);
   assert.equal(earlierList.querySelectorAll("IMG").length, 0);
+
+  // Advice a-2: available non-media file with ctx.media renders strictly ONE Download link (no duplicate).
+  const pdfPanel = renderFilesPanel({
+    projectId: "proj-demo", taskId: "task-1", media,
+    attachments: {
+      rows: [{
+        id: "att-bin", project_id: "proj-demo", task_id: "task-1", version: "1", sha256: sha,
+        media_type: "application/zip", display_name: "archive.zip", preview_available: false,
+        availability: "available", revision: "1", size: "4096", description: null, kept: true, is_reference: false, added_at: now,
+      }],
+      next: null, status: "ready", error: null,
+    },
+  });
+  assert.equal(pdfPanel.querySelectorAll("A").length, 1, "available non-media file renders exactly one Download link");
 });
 
 test("desktop Files panel emits only opaque-handle hand_out / file_manage intents and both ID lookups", () => {

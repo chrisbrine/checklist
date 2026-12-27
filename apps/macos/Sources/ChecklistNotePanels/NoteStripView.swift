@@ -104,6 +104,7 @@ package struct NoteStripView: View {
                 }
                 .buttonStyle(.link)
                 .disabled(controller.busy || controller.pendingCommandID != nil)
+                mentionControl
             }
             if controller.recipientsChanged {
                 Button("Confirm current recipients") { controller.confirmCurrentRecipients() }
@@ -126,13 +127,30 @@ package struct NoteStripView: View {
         .disabled(controller.busy || controller.pendingCommandID != nil)
     }
 
+    private var canResolveMentions: Bool {
+        controller.pendingCommandID == nil
+            && !controller.draft.routing.requiresConfirmation
+            && controller.draft.body.contains("@")
+    }
+
+    @ViewBuilder
+    private var mentionControl: some View {
+        if canResolveMentions && controller.draft.activeMentionTarget != nil {
+            Text("Mentions resolved").foregroundStyle(Color.checklistSecondaryText)
+        } else if canResolveMentions {
+            Button("Resolve mentions") { Task { await controller.resolveMentions() } }
+                .buttonStyle(.link)
+                .disabled(controller.busy || controller.destination == nil)
+        }
+    }
+
     @ViewBuilder
     private var ticketRouteChoices: some View {
         Button("Holder only") { controller.updateRouting(NoteStripRouting(audience: "holder")) }
         Button("Triage orchestrator") { controller.updateRouting(NoteStripRouting(audience: "orchestrator")) }
         Button("Owner direction requiring action") { controller.updateRouting(NoteStripRouting(direction: true)) }
         ForEach(controller.destination?.recipients ?? []) { recipient in
-            Button("Only \(recipient.display)") {
+            Button("Only \(TicketPanelText.plain(recipient.display))") {
                 controller.updateRouting(NoteStripRouting(exactSessionID: recipient.sessionID))
             }
         }

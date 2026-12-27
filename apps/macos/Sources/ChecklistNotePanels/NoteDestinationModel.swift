@@ -1,9 +1,10 @@
 import ChecklistOwner
+import ChecklistTicketPanels
 import ChecklistTransport
 import Foundation
 
 /// One verified recipient returned by `owner_note_destination` for a ticket or Triage.
-package struct NoteRecipient: Equatable, Identifiable, Sendable {
+package struct NoteRecipient: Codable, Equatable, Identifiable, Sendable {
     package let sessionID: String
     package let generation: String
     package let display: String
@@ -14,7 +15,7 @@ package struct NoteRecipient: Equatable, Identifiable, Sendable {
     package init(sessionID: String, generation: String, display: String, role: String) {
         self.sessionID = sessionID
         self.generation = generation
-        self.display = display
+        self.display = TicketPanelText.plain(display)
         self.role = role
     }
 
@@ -24,7 +25,7 @@ package struct NoteRecipient: Equatable, Identifiable, Sendable {
         guard let number = UInt64(generation), number > 0, String(number) == generation else {
             throw ClientError.invalidResponse
         }
-        display = try value.requiredText("display")
+        display = TicketPanelText.plain(try value.requiredText("display"))
         role = try value.requiredText("role")
     }
 
@@ -157,7 +158,7 @@ package struct NoteDestination: Equatable, Sendable {
     }
 
     package func summary(for routing: NoteStripRouting) -> String {
-        let names = filteredRecipients(for: routing).map(\.display)
+        let names = filteredRecipients(for: routing).map { TicketPanelText.plain($0.display) }
         guard !names.isEmpty else { return "Saved for pickup when a handler is available." }
         if names.count == 1 { return "To \(names[0])" }
         let head = names.dropLast().joined(separator: ", ")

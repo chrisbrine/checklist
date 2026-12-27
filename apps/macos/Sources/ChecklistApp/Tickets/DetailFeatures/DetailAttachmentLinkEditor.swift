@@ -46,7 +46,12 @@ package struct DetailAttachmentLinkEditor: View {
             } else { controls }
         }
         .task { await restore() }
-        .confirmationDialog(update.action.label + "?", isPresented: $confirm, titleVisibility: .visible) {
+        .onChange(of: update.action) { _, _ in confirm = false }
+        .confirmationDialog(
+            update.action.label + "?",
+            isPresented: Binding(get: { entry == .native && confirm }, set: { confirm = $0 }),
+            titleVisibility: .visible
+        ) {
             Button("Sign and apply", role: update.action == .unlink ? .destructive : nil, action: applyPressed)
         }
     }
@@ -67,13 +72,21 @@ package struct DetailAttachmentLinkEditor: View {
         if pending != nil {
             CommitButton("Check or retry saved update", key: "attachment-retry", entry: entry,
                          style: (false, false, !busy), action: applyPressed)
-        } else if entry == .page {
-            let canApply = !busy && scope != nil && update.valid
-            CommitButton(update.action.label, key: "attachment-apply", entry: .page,
-                         style: (true, update.action == .unlink, canApply), action: applyPressed)
+        } else if entry == .page && confirm {
+            pageConfirmControls
         } else {
             Button("Review change") { confirm = true }
                 .buttonStyle(.borderedProminent).disabled(busy || scope == nil || !update.valid)
+        }
+    }
+
+    private var pageConfirmControls: some View {
+        let canApply = !busy && scope != nil && update.valid
+        return HStack(spacing: Spacing.small) {
+            Text(verbatim: update.action.label + "?").checklistFont(.caption)
+            Button("Cancel") { confirm = false }.disabled(busy)
+            CommitButton("Sign and apply", key: "attachment-apply", entry: .page,
+                         style: (true, update.action == .unlink, canApply), action: applyPressed)
         }
     }
 
@@ -91,6 +104,7 @@ package struct DetailAttachmentLinkEditor: View {
 
     private func apply() async {
         guard !busy else { return }
+        confirm = false
         busy = true
         defer { busy = false }
         do {

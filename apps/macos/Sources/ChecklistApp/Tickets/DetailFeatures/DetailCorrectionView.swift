@@ -45,7 +45,13 @@ package struct DetailCorrectionView: View {
         .padding(Spacing.page)
         .frame(minWidth: 460)
         .task { await restore() }
-        .confirmationDialog(draft.kind.title + " this note?", isPresented: $confirm, titleVisibility: .visible) {
+        .onChange(of: draft.kind) { _, _ in confirm = false }
+        .onChange(of: draft.body) { _, _ in confirm = false }
+        .confirmationDialog(
+            draft.kind.title + " this note?",
+            isPresented: Binding(get: { entry == .native && confirm }, set: { confirm = $0 }),
+            titleVisibility: .visible
+        ) {
             Button("Sign and send", role: draft.kind == .retraction ? .destructive : nil, action: submitPressed)
         } message: {
             if let destination { Text(destination.description) }
@@ -82,14 +88,22 @@ package struct DetailCorrectionView: View {
     }
 
     @ViewBuilder private var submitControl: some View {
-        if entry == .page {
-            let canSend = draft.valid && destination != nil && !busy
-            CommitButton(draft.kind.title + " note", key: "correction-send", entry: .page,
-                         style: (true, draft.kind == .retraction, canSend), action: submitPressed)
+        if entry == .page && confirm {
+            pageConfirmControl
         } else {
             Button("Review change") { confirm = true }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                 .disabled(!draft.valid || destination == nil || busy)
+        }
+    }
+
+    private var pageConfirmControl: some View {
+        let canSend = draft.valid && destination != nil && !busy
+        return HStack(spacing: Spacing.small) {
+            Text(verbatim: draft.kind.title + " this note?").checklistFont(.caption)
+            Button("Cancel") { confirm = false }.disabled(busy)
+            CommitButton("Sign and send", key: "correction-send", entry: .page,
+                         style: (true, draft.kind == .retraction, canSend), action: submitPressed)
         }
     }
 
@@ -125,6 +139,7 @@ package struct DetailCorrectionView: View {
 
     private func submit() async {
         guard !busy, note.canRequestCorrection else { return }
+        confirm = false
         busy = true
         defer { busy = false }
         issue = nil

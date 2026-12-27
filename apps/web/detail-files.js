@@ -90,7 +90,7 @@ function desktopFileActions({row, available, handle, ctx}) {
   return actions;
 }
 
-function fileRowActions({row, item, handle, ctx}) {
+function fileRowActions({row, item, card, handle, ctx}) {
   const actions = [];
   const available = !fileAvailabilityNote(row);
   if (available && ctx.onInspectText && textExtensions.test(row.display_name ?? "") && item?.path) {
@@ -98,7 +98,7 @@ function fileRowActions({row, item, handle, ctx}) {
       {className: "link small", data: {key: `file-text:${row.id}`}}));
   }
   if (ctx.host?.available) actions.push(...desktopFileActions({row, available, handle, ctx}));
-  else if (available && !item?.kind && item?.download) actions.push(downloadLink(item));
+  else if (available && !card && !item?.kind && item?.download) actions.push(downloadLink(item));
   return actions.length ? el("div", {className: "file-row-actions"}, ...actions) : null;
 }
 
@@ -124,7 +124,7 @@ function renderLinkedFileRow({row, item, card, handle, ctx}) {
       metaParts.length ? el("span", {className: "micro quiet", text: metaParts.join(" · ")}) : null),
     row.description ? el("p", {className: "file-desc small quiet", text: plainText(row.description)}) : null,
     issue ? note(issue, "file-issue small") : (card ?? null),
-    fileRowActions({row, item, handle, ctx}));
+    fileRowActions({row, item, card, handle, ctx}));
 }
 
 function renderEarlierFileRow(row, handle, ctx) {
