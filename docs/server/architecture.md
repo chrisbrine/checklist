@@ -430,7 +430,7 @@ server starts no backup.
 
 Work health: the same 30-second turn checks the due tickets. It sends notes only
 with `work_health_notes = true`; without it the check keeps its state
-([notes switch](../work-health.md#notes-switch-cl-829)).
+([notes switch](../work-health.md#notes-switch-cl-829-cl-834)).
 
 Background work of the HTTP process (CL-886): three loops share the guarded primary
 connection and never wait for each other. One checks the primary every 5 seconds, one
@@ -483,19 +483,20 @@ regular probes through all the connections left by a burst. On return, the
 pool also sheds capacity above the last minute's observed peak concurrent
 use plus one spare. The spare is eligible for normal idle retirement too.
 This leaves checked-out work, advisory locks, agent sessions and streams
-intact. The other pools add fixed ceilings. The API process also opens an
+intact. The API process also opens a
 9-connection worker pool (one connection holds the primary guard and one serves the
-maintenance turn), the
+maintenance turn), a 4-connection integration pool, a
 4-connection delivery-hint pool and a listener pool with one connection each for
 change wakes, routed job-ready wakes (CL-714) and, with a web gateway, browser
 authority. The private recovery process adds one job-ready listener connection,
 and each transfer edge keeps 2. With an identity key and a web gateway the API
-process can reach 44 connections, the recovery process 9 (29 with an identity
-key) and one edge 2: more than the 47 non-superuser slots of the production
-primary (max_connections 50, 3 reserved for superusers). Steady use is far lower:
-20 at idle on 19 December 2026 before CL-714 (15 API including 2 listeners,
-3 recovery, 2 edge), 22 with its two listeners. Keep the sum of observed peaks
-under 47, and raise max_connections before adding pools or instances.
+process can reach 48 connections. The recovery process can reach 9 (29 with an identity
+key) and each transfer edge 2. CL-759 raised the production primary to
+`max_connections = 64`, leaving 61 slots after 3 superuser reservations. These
+ceilings can exceed that budget if every pool fills at once. On 19 December 2026
+before CL-714 and the integration rollout, idle use was 20 (15 API including
+2 listeners, 3 recovery, 2 edge). Check aggregate peak use and leave room for
+maintenance before adding pools or instances.
 Keep the services running for first requests, delivery and scheduled backups.
 
 Use `GET /health/live` for process liveness. Keep the phase-0b `/healthz` and `/readyz`
@@ -577,6 +578,6 @@ synthetic markers in every log hop. [Caddy log filtering](https://caddyserver.co
 and [proxy headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers)
 checked 1 December 2026.
 
-## External issue integrations (planned, not yet implemented)
+## External issue integrations
 
-Epic `CL-E14` plans a separate `checklist-integration-edge` process and dedicated integration crates (`checklist-integration-core`, `checklist-store-integrations`, provider adapters, and `checklist-integration-edge`—added to the live crate map only as each ticket lands) plus a dedicated 4-connection PostgreSQL `integration_pool` (requiring a production `max_connections` increase before activation). `checklist-server` retains zero outbound internet access and cannot decrypt integration credentials; all external HTTP calls, host allowlists, post-DNS/redirect SSRF guards and log-boundary filtering stay inside `checklist-integration-edge`. See [external integrations](../external-integrations.md#8-security-isolation-and-deployment-boundary) (**planned, not yet implemented**).
+The API uses a separate four-connection PostgreSQL pool for integration work. Only `checklist-integration-edge` can decrypt stored provider credentials and make outbound provider requests. The edge enforces host, address and redirect restrictions. `checklist-server` has no internet access. See [integration isolation and deployment](../external-integrations.md#8-security-isolation-and-deployment-boundary).

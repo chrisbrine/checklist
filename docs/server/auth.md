@@ -7,8 +7,7 @@ registration is enabled.
 
 ## Browser identities and owner proof
 
-CL-552 uses `https://checklist-web.nalgrove.home.arpa` and RP ID
-`checklist-web.nalgrove.home.arpa`. Its host-only session cookie is isolated
+The web client uses `https://checklist-web.nalgrove.home.arpa`. Its host-only session cookie is isolated
 from native `checklist.nalgrove.home.arpa:8443`. Native ingress discards all
 `Cookie` headers, including Fleet's parent-domain Authelia cookie, and keeps
 cookies out of logs. The gateway's verified private API bridge and
@@ -19,21 +18,13 @@ Pairing and refresh prove possession of `browser_gateway_signing` (P-256).
 The audience constraint belongs to `auth_tokens`. Token families bind the issuer,
 epoch, incarnation and revocation state. [Browser reader authority](web-client.md#milestone-1--browser-reader-enrollment-and-authority)
 
-A paired native Mac signs M4 approval for the exact credential ID, canonical COSE
-SHA-256, RP ID, origin, backup eligibility and approved project/action pairs.
-The browser proves possession to activate its distinct `owner_browser_webauthn`
-issuer with no owner bearer. Each command requires a fresh origin- and RP-bound
-ES256 assertion with UP and UV. Preserve the exact historical key, raw signed
-inputs and `proof_kind` through admission, queued work and receipt lookup.
-Single-use challenges prevent replay. The counter is a high-water audit signal
-that allows legitimate out-of-order assertions. Page reload recovers pending and
-recent receipts under the original credential and project with fresh UV and no
-command execution. The closed browser allowlist enables M4a initially and only
-explicitly qualified M4b grants later. Device, machine and browser credential
-approvals, offline recovery, key rotation and installation backup/restore controls
-remain Mac-only. [Credential approval](web-client.md#credential-model-and-approval)
-· [Allowed actions](web-client.md#closed-owner-action-surface)
-· [Receipt recovery](web-client.md#reload-safe-receipt-lookup)
+When enabled on both the gateway and server, [basic browser writes](web-client.md#routes-and-grants)
+use the Authelia session, an origin check, CSRF protection and project grants.
+The gateway signs the request and the service records `browser_authelia_session`
+as the proof. [Exact replay](web-client.md#gateway-signing-and-exact-replay)
+can recover a receipt after a lost reply. These grants cover answering, snoozing
+or canceling a human request and sending a note or message. They grant no
+integration setup or check authority.
 
 ## Owner devices
 
@@ -1292,12 +1283,13 @@ Restore, prune, export and retention consent stay with the owner.
   - Vault references (`setup_method: "vault_reference"`, `vault_secret_name`) pass only the secret name; `checklist-integration-edge` resolves the secret value in memory using its own machine identity.
   - MCP tool calls to `integration_*` and `external_item_*` run a recursive raw-credential pre-scan before admission, persistence or logging and refuse token-shaped arguments with HTTP `400 INTEGRATION_CREDENTIAL_IN_MCP_ARG`.
 - **Authority matrix:**
-  - **Installation-wide mutations** (`integration_connect`, `integration_connection_edit`, `integration_disconnect`, `integration_settings_save`, and `integration_check_start` with `scope="global"`): require an owner-signed request or an active Checklist orchestrator designation (`CL-532`), else HTTP `403 INTEGRATION_OWNER_OR_ORCHESTRATOR_REQUIRED`.
+  - **Installation-wide changes.** Connecting, editing or disconnecting an account, saving the interval and starting a global check require the owner, a designated Checklist orchestrator (CL-532), or an agent with a write grant for that action on at least one unarchived project with `agent_rule_changes=allowed` (CL-933). Otherwise the service returns HTTP `403 INTEGRATION_OWNER_OR_ORCHESTRATOR_REQUIRED`.
+  - **Account scope.** An agent using project grants to edit or disconnect an account must have that permission in every project with a non-removed link to the account. With no such links, only the agent that created the account can manage it through project grants.
   - **Project-scoped setup** (`integration_link_create`, `integration_link_edit`, `integration_link_remove`, and non-orchestrator `integration_link_preview`): require an owner-signed request or a live project write grant while `agent_rule_changes = allowed`, else HTTP `403 HUMAN_CHANNEL_REQUIRED`.
   - **Owner-only routes** (`integration_links_resume` and `POST /v1/integrations/app-flow/start`): excluded from the agent MCP catalog and refuse non-owner callers with HTTP `403 HUMAN_CHANNEL_REQUIRED`. After restore, all links stay `paused_restore` until owner-signed `integration_links_resume`.
   - **Project check trigger & item links** (`integration_check_start` `scope="project"`, `external_item_link`, `external_item_unlink`): require owner authority or a live project write grant; actors are derived strictly from the authenticated caller.
   - **Gitea webhook nudge** (`POST /v1/integrations/webhooks/gitea/{link_id}`): authenticated by constant-time `X-Gitea-Signature` HMAC-SHA256 over the raw body (no bearer token), refuses invalid or missing signatures with HTTP `401 INTEGRATION_WEBHOOK_SIGNATURE_INVALID`, discards the body, and starts or joins a per-project check run.
-  - **Browser isolation:** Browser tokens (`Audience::Browser`) may read only `GET /v1/integrations` over verified private gateway ingress with `projects_read` (returning a dedicated read-only projection with zero secret or setup metadata) and receive HTTP `403 FORBIDDEN` on every setup, credential, app-flow, query, command, check, resume and webhook route.
+  - **Browser access.** The private gateway exposes `GET /v1/integrations` with `projects_read`. The response omits secrets and setup metadata. Scoped ticket reads also include source badges and external item cards. Browser credentials cannot configure integrations, launch checks, call client queries or commands, or authorize webhooks. See the [browser contract](../external-integrations.md#75-browser-read-only-contract-cl-757).
 
 See [external integrations](../external-integrations.md#7-setup-routes-credential-handling-mcp-tools-and-ui-contract).
 
