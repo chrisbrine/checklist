@@ -69,7 +69,8 @@ struct StripContents: View {
     private var noteFieldWidth: CGFloat { fieldWidth > 0 ? fieldWidth : (horizontalActions ? max(120, noteWidth - 410) : noteWidth) }
     private var overflow: Bool { StripText.overflow(card.note, width: noteFieldWidth, lines: noteLines) }
     private var showNoteOverflow: Bool { !card.state.decision.isUnknown && !review.recorded && overflow }
-    private var inlineMoreNote: Bool { horizontalActions && showNoteOverflow }
+    private var inlineMoreNote: Bool { (horizontalActions || compact) && showNoteOverflow }
+    private var inlineBack: Bool { compact && writing && !card.state.decision.isUnknown && !review.recorded }
 
     var body: some View {
         stripRows
@@ -170,6 +171,7 @@ extension StripContents {
                         .accessibilityHint("Retry loading the verified preview.")
                 }
                 if inlineMoreNote { moreNoteButton }
+                if inlineBack { backButton }
             }.frame(minHeight: 18, alignment: .leading)
         }.frame(minHeight: compact ? 38 : 42)
     }
@@ -264,6 +266,13 @@ extension StripContents {
             .accessibilityHint("Expand and scroll through the entire decision note.")
     }
 
+    private var backButton: some View {
+        Button("Back to \(StripText.verb(card.waiting))") { writing = false; card.focusWaitingChoice() }
+            .keyboardShortcut(.return, modifiers: .command)
+            .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
+            .font(.callout.weight(.medium))
+    }
+
     var note: some View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("", text: .init(get: { card.note }, set: card.type),
@@ -273,10 +282,7 @@ extension StripContents {
                 .accessibilityLabel("Decision note for \(title)")
                 .foregroundStyle(Color(nsColor: displayed.own ? ink.title : ink.detail))
             if overflow && !inlineMoreNote { moreNoteButton }
-            if writing {
-                Button("Back to \(StripText.verb(card.waiting))") { writing = false; card.focusWaitingChoice() }
-                    .keyboardShortcut(.return, modifiers: .command).buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
-            }
+            if writing && !inlineBack { backButton }
         }
     }
 }

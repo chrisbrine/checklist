@@ -75,9 +75,10 @@ test("a single take is at least 350 px wide at normal desktop height and stays u
     const card = document.querySelector(".card"), screen = card.querySelector(".take-screen").getBoundingClientRect();
     const caption = card.querySelector("figcaption").getBoundingClientRect(), toggle = card.querySelector(".take-toggle").getBoundingClientRect();
     const linkHeights = [...card.querySelectorAll(".links button")].map(node => Math.round(node.getBoundingClientRect().height));
+    const hit = document.elementFromPoint(toggle.left + toggle.width / 2, toggle.top + toggle.height / 2);
     return {cardTop: Math.round(card.getBoundingClientRect().top), top: Math.round(screen.top), width: Math.round(screen.width),
       height: Math.round(screen.height), bottom: Math.round(Math.max(caption.bottom, toggle.bottom)), limit: innerHeight,
-      toggleHeight: Math.round(toggle.height), linkHeights};
+      toggleHeight: Math.round(toggle.height), pauseHit: Boolean(hit?.closest(".take-toggle")), linkHeights};
   });
   await page.openRounds([solo()], {width: 1100, height: 600, host});
   await page.drawing(1);
@@ -88,21 +89,31 @@ test("a single take is at least 350 px wide at normal desktop height and stays u
     await page.openRounds([solo(count)], {width, height, host, hash});
     await page.drawing(1);
     const small = await inspect();
-    assert.ok(small.top >= 0 && small.height >= 200 && small.bottom <= small.limit, `${label} before any scroll: ${JSON.stringify(small)}`);
+    assert.ok(small.top >= 0 && small.height >= 200 && small.bottom <= small.limit && small.pauseHit, `${label} before any scroll: ${JSON.stringify(small)}`);
     assert.ok(small.toggleHeight >= 24 && small.linkHeights.length >= 2 && small.linkHeights.every(h => h >= 24), `${label} hit targets >= 24px: ${JSON.stringify(small)}`);
     assert.deepEqual(await sideways(), [], label);
   }
   await page.openRounds([solo(20)], {width: 600, height: 399, host});
   await page.drawing(1);
-  await tab.send("Emulation.setDeviceMetricsOverride", {width: 600, height: 296, deviceScaleFactor: 1, mobile: false});
-  await tab.until("resize fit", () => document.querySelector(".card figcaption").getBoundingClientRect().bottom <= innerHeight);
-  const shrunk = await inspect();
-  assert.ok(shrunk.top >= 0 && shrunk.height >= 200 && shrunk.bottom <= shrunk.limit, `399->296 height shrink: ${JSON.stringify(shrunk)}`);
+  for (const [label, height] of [["399->301", 301], ["expanded 301->289", 289], ["return 289->301", 301]]) {
+    await tab.send("Emulation.setDeviceMetricsOverride", {width: 600, height, deviceScaleFactor: 1, mobile: false});
+    await tab.until(label, h => innerHeight === h && document.querySelector(".card figcaption").getBoundingClientRect().bottom <= innerHeight, height);
+    const resized = await inspect();
+    assert.ok(resized.top >= 0 && resized.height >= 200 && resized.bottom <= resized.limit && resized.pauseHit, `${label}: ${JSON.stringify(resized)}`);
+  }
+  await tab.send("Input.dispatchMouseEvent", {type: "mouseWheel", x: 300, y: 150, deltaX: 0, deltaY: -60});
+  await tab.until("wheel scroll", () => document.querySelector(".card").getBoundingClientRect().top > 10);
+  const wheeledBefore = (await inspect()).cardTop;
+  await tab.send("Emulation.setDeviceMetricsOverride", {width: 600, height: 289, deviceScaleFactor: 1, mobile: false});
+  await tab.until("wheel shrink", () => innerHeight === 289);
+  assert.ok(Math.abs((await inspect()).cardTop - wheeledBefore) <= 2, "user wheel scroll stays untouched across expand shrink");
   const saved = JSON.stringify({round: "solo", item: "t1", view: "cards", options: {}, anchors: [{item: "t1", top: 120}]});
-  await page.openRounds([solo(20)], {width: 600, height: 296, host: {...host, place: saved}});
+  await page.openRounds([solo(20)], {width: 600, height: 301, host: {...host, place: saved}});
   await page.drawing(1);
+  await tab.send("Emulation.setDeviceMetricsOverride", {width: 600, height: 289, deviceScaleFactor: 1, mobile: false});
+  await tab.until("restored shrink", () => innerHeight === 289);
   const restored = await inspect();
-  assert.ok(Math.abs(restored.cardTop - 120) <= 2, `restored position must stay untouched: ${JSON.stringify(restored)}`);
+  assert.ok(Math.abs(restored.cardTop - 120) <= 2, `restored position must stay untouched across expand shrink: ${JSON.stringify(restored)}`);
 });
 
 test("large text changes to the narrower layout, and nothing gets lost", {skip}, async () => {

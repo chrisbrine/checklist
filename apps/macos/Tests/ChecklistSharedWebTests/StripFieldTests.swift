@@ -106,12 +106,21 @@ import XCTest
             let card = try XCTUnwrap(session.card)
             card.seen = Set(try XCTUnwrap(card.review).evidence)
             try await view.wait("Keep and More note text") {
-                self.button("keep", view)?.isEnabled == true && view.isEnabled("More note text")
+                self.button("keep", view)?.isEnabled == true && view.isEnabled("More note text") &&
+                    (card.gate.surface?.bounds.height ?? 999) <= 106
             }
             let surface = try XCTUnwrap(card.gate.surface)
-            XCTAssertLessThanOrEqual(surface.bounds.height, 106, "Compact strip with More note text must still leave >= 293 pt for the card")
+            XCTAssertLessThanOrEqual(surface.bounds.height, 106, "Compact strip with More note text must leave >= 293 pt for the card")
             let editor = try await read(.more, view, card)
             XCTAssertEqual(editor.string, wrapped)
+            let back = "Back to \(StripText.verb(card.waiting))"
+            try await view.wait("compact expanded strip with Back") {
+                view.isEnabled(back) && surface.bounds.height <= 112
+            }
+            XCTAssertLessThanOrEqual(surface.bounds.height, 112, "Expanded compact strip must leave >= 287 pt so caption and Pause stay visible")
+            try await view.press(back)
+            try await view.wait("returning from note editor") { !card.editing && surface.bounds.height <= 112 }
+            XCTAssertLessThanOrEqual(surface.bounds.height, 112)
             try await verifyChoice("keep", view, card, fixture)
         }
     }
