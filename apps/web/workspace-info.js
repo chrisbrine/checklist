@@ -1,7 +1,7 @@
 import {button, el, facts, heading, note, replace} from "./dom.js";
 import {interrupted, Lane, settledFailure} from "./loader.js";
 import {infoView, MediaShelf} from "./project-view.js";
-import {AccessRequired, CapabilityRefused} from "./read.js";
+import {AccessRequired, CapabilityRefused, ReadRefused} from "./read.js";
 import {boundedRead, cancelled, retryOnce, temporary} from "./workspace-overview-reads.js";
 import {paths, projectSelector} from "./routes.js";
 
@@ -16,12 +16,22 @@ function checkPart(item, name, project, minimum) {
   }
 }
 
+async function readSection(reader, project, name, signal, extended) {
+  const read = path => boundedRead(signal, () => reader.json(path, decoders[name], {project_id: project}, signal));
+  if (extended && name === "project") {
+    try { return await read(paths.projectInfo(project)); }
+    catch (error) {
+      if (!(error instanceof ReadRefused) || error.status !== 400) throw error;
+    }
+  }
+  return read(paths[name](project));
+}
+
 /** The three revisions are independent. Only compare the same part of the same project. */
 export async function readInfoPart(reader, project, name, signal, {extended = true, minimum = "0"} = {}) {
-  const path = paths[name](project) + (extended && name === "project" ? "?view=info" : "");
   let value;
   try {
-    value = await boundedRead(signal, () => reader.json(path, decoders[name], {project_id: project}, signal));
+    value = await readSection(reader, project, name, signal, extended);
   } catch (error) {
     if (interrupted(error)) throw error;
     const denied = settledFailure(error) || error instanceof CapabilityRefused;

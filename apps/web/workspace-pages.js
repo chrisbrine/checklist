@@ -9,6 +9,7 @@ import {setPager, setStatus, ui} from "./layout.js";
 import {desktop} from "./media-host.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
 import {ActivityPage} from "./workspace-activity.js";
+import {agentComposer, openInbox, openTicket} from "./workspace-browser.js";
 import {workspaceInfo} from "./workspace-info.js";
 import {workspaceOverview} from "./workspace-overview.js";
 
@@ -24,8 +25,6 @@ const hostOps = {
   native_page: ["page"],
   place: ["place"],
 };
-
-export const workspaceSurfaces = Object.freeze(["overview", "activity", "agents", "info"]);
 
 /** Closed capability adapter for workspace desktop operations (never accepts page timestamps or credentials). */
 export function workspaceHost(scope = globalThis.window) {
@@ -127,13 +126,14 @@ export class WorkspacePages {
       openProject: project => (host.can("open_project") ? host.ask("open_project", {project_id: project})
         : app.go({surface: "project", project, tab: "tickets"})),
       openTicket: (project, id) => (host.can("open_ticket") ? host.ask("open_ticket", {project_id: project, task_id: id})
-        : app.go({surface: "project", project, tab: "tickets", filters: {text: id}})),
+        : openTicket(app, project, id)),
       openTriage: (project, id) => (host.can("open_triage") ? host.ask("open_triage", {project_id: project, triage_id: id})
         : app.go({surface: "project", project, tab: "tickets", filters: {triage: scopedKey(project, id)}})),
       openWork: host.can("open_work") ? (project, session) => host.ask("open_work", {project_id: project, session_id: session}) : null,
       openInbox: (project, kind, id, query) => (host.can("open_inbox")
         ? host.ask("open_inbox", {project_id: project, kind, id, query})
-        : app.go({surface: "inbox", filters: {project: project ?? ""}})),
+        : openInbox(app, project, kind, id, query)),
+      composer: host.active ? null : agent => agentComposer(app, this.#agents.panel, agent),
       sendNote: host.can("native_sheet") ? target => host.ask("native_sheet", {sheet: "send_note", ...target}) : null,
       changeComputer: host.can("native_sheet") ? (kind, target) => host.ask("native_sheet", {sheet: kind, ...target}) : null,
       openSettings: host.can("native_sheet") ? project => host.ask("native_sheet", {sheet: "project_settings", project_id: project}) : null,

@@ -53,11 +53,13 @@ export async function pressed(app, read, done = () => {}) {
 /** What one list reads. `project` is null for all projects, and `allowed` are those that the reader may see. */
 export const sources = {
   roster: ({project, isQuiet, hasWork}, allowed) => ({
-    build: cursor => `/v1/agents/roster${query({project_id: project && projectSelector(project), include_quiet: isQuiet ? "true" : null, view: hasWork ? "work" : null, limit, cursor})}`,
+    hasWork,
+    build: (cursor, plain) => `/v1/agents/roster${query({project_id: project && projectSelector(project), include_quiet: isQuiet ? "true" : null, view: hasWork && !plain ? "work" : null, limit, cursor})}`,
     decoder: "decodeAgentsRoster", scope: project ? {project_id: project} : {allowed_projects: allowed},
   }),
   sessions: ({project, machine, isEnded, hasWork}) => ({
-    build: cursor => `/v1/agents${query({project_id: projectSelector(project), machine_id: machine, include_ended: isEnded ? "true" : null, view: hasWork ? "work" : null, limit, cursor})}`,
+    hasWork,
+    build: (cursor, plain) => `/v1/agents${query({project_id: projectSelector(project), machine_id: machine, include_ended: isEnded ? "true" : null, view: hasWork && !plain ? "work" : null, limit, cursor})}`,
     decoder: "decodeAgents", scope: {project_id: project, machine_id: machine},
   }),
   received: (project, session) => ({
@@ -86,6 +88,7 @@ export class PagedList {
   #turn = 0;
   /** Changes with each change of the scope. */
   #scope = 0;
+  #plain = false;
 
   /**
    * `isOver` tells which failures no retry can mend. A refused list of all agents is read again, but not one session that is gone. `onDenied` runs after a refusal has emptied
@@ -96,7 +99,7 @@ export class PagedList {
     Object.assign(this, {app, source, isOver, onDenied, keeps, needs});
   }
 
-  get path() { return this.source().build(null); }
+  get path() { return this.source().build(null, this.#plain); }
   get isRunning() { return this.#running !== null; }
 
   /** Reads all opened pages again. What was read before stays on the screen until then. Throws only what a retry can mend, and then the old rows stay. */
@@ -129,10 +132,11 @@ export class PagedList {
   async #run(from, turn) {
     this.isLoading = true;
     try {
-      const {rows, next, pages, number} = await this.#complete(from, turn);
+      const {rows, next, pages, number, plain} = await this.#complete(from, turn);
       for (const row of rows) if (!reads.has(row)) reads.set(row, number);
       Object.assign(this, {rows: rows.filter(row => this.keeps(row)), next, number, error: null, isRead: true, isLoading: false});
       this.#pages = pages;
+      this.#plain = plain;
       this.#wanted = Math.max(this.#wanted, pages);
     } catch (error) { this.#failed(error); }
   }
@@ -155,18 +159,31 @@ export class PagedList {
     if (!isOver) throw error;
   }
 
+  // An older server can reject the work view. Never reuse a cursor across views.
+  async #page(source, next, signal) {
+    const build = cursor => source.build(cursor, source.plain);
+    const read = () => this.app.reader.page(build, next, source.decoder, source.scope, signal);
+    try { return await answered(signal, read); }
+    catch (error) {
+      if (!source.hasWork || source.plain || next || !(error instanceof ReadRefused) || error.status !== 400) throw error;
+      source.plain = true;
+      return answered(signal, read);
+    }
+  }
+
   async #follow({rows, next, pages}, signal) {
-    const {build, decoder, scope} = this.source();
+    // Commit the view and cursor together only after every requested page succeeds.
+    const source = {...this.source(), plain: this.#plain};
     const isComplete = () => pages >= this.#wanted && this.needs().every(id => rows.some(row => row.id === id));
     for (let asked = 0; asked < this.#wanted + spareReads; asked += 1) {
-      const {data, reset} = await answered(signal, () => this.app.reader.page(build, next, decoder, scope, signal));
+      const {data, reset} = await this.#page(source, next, signal);
       if (reset) [rows, pages] = [[], 0];
       rows = withoutRepeats([...rows, ...data.rows]);
       next = data.has_more ? data.next_cursor : null;
       pages += 1;
       if (!next || isComplete()) break;
     }
-    return {rows, next, pages};
+    return {rows, next, pages, plain: source.plain};
   }
 
   /** Forgets the rows of projects that the reader may no longer see. */
