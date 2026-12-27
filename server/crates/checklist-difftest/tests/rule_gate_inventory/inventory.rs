@@ -24,7 +24,25 @@ const fn gate(
     }
 }
 
-pub(super) const GATES: [Gate; 17] = [
+pub(super) const GATES: [Gate; 18] = [
+    gate(
+        "checklist-api-integrations/src/auth.rs",
+        &[
+            "filter_rule_allowed_projects",
+            "require_project_rule_changes",
+        ],
+        &[(
+            "checklist-api-integrations/",
+            "require_project_rule_changes(",
+            4,
+        )],
+        &[
+            "integration_link_create",
+            "integration_link_edit",
+            "integration_link_preview",
+            "integration_link_remove",
+        ],
+    ),
     gate(
         "checklist-object-operations/src/versions/attachment_changes.rs",
         &["edit_authority"],
@@ -184,7 +202,8 @@ pub(super) const GATES: [Gate; 17] = [
 
 /// Production files that store, show or describe the policy switch without gating an
 /// agent command (owner app, policy storage, seeds and catalog text).
-pub(super) const OTHER_FILES: [&str; 21] = [
+pub(super) const OTHER_FILES: [&str; 22] = [
+    "checklist-api-catalog/src/families/integrations/catalog.rs",
     "checklist-api-catalog/src/families/work.rs",
     "checklist-api-catalog/src/schema/compatibility.rs",
     "checklist-api-commands/src/receipt/pg_seed.rs",

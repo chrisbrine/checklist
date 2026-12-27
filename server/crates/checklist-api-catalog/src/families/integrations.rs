@@ -80,6 +80,46 @@ mod tests {
     }
 
     #[test]
+    fn published_wire_definitions_include_webhook_props_refresh_and_setup_authority() {
+        let item_get = find_tool("external_item_get").unwrap().definition();
+        assert_eq!(
+            item_get["inputSchema"]["properties"]["refresh"]["type"],
+            json!("boolean")
+        );
+
+        let create = find_tool("integration_link_create").unwrap().definition();
+        assert_eq!(
+            create["inputSchema"]["properties"]["enable_webhook"]["type"],
+            json!("boolean")
+        );
+
+        let edit = find_tool("integration_link_edit").unwrap().definition();
+        assert_eq!(
+            edit["inputSchema"]["properties"]["enable_webhook"]["type"],
+            json!("boolean")
+        );
+        assert_eq!(
+            edit["inputSchema"]["properties"]["rotate_webhook_secret"]["type"],
+            json!("boolean")
+        );
+
+        for name in [
+            "integration_connect",
+            "integration_connection_edit",
+            "integration_disconnect",
+            "integration_settings_save",
+            "integration_check_start",
+        ] {
+            let def = find_tool(name).unwrap().definition();
+            let desc = def["description"].as_str().unwrap();
+            assert!(
+                desc.contains("agent_rule_changes=allowed") && desc.contains("orchestrator"),
+                "published description for {name} drifted: {desc}"
+            );
+        }
+    }
+
+    #[test]
     fn external_item_link_and_unlink_schemas_match_wire_types() {
         let link = find_tool("external_item_link").unwrap().definition();
         let props = &link["inputSchema"]["properties"];

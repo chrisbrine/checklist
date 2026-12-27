@@ -1,7 +1,7 @@
 //! Shared Unix-socket framing, zeroization, and live-session selection helpers for
 //! `checklist integration connect|edit --token-stdin` container-host brokering (`CL-751`).
 
-use checklist_client::commands::zeroize_bytes;
+use checklist_client::commands::{zeroize_bytes, zeroize_string};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
@@ -12,6 +12,57 @@ use uuid::Uuid;
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
+
+/// RAII wrapper that zeroizes `params.secret_payload` on every drop path (`a-1`).
+pub struct SecretRequestGuard(Option<Value>);
+
+impl SecretRequestGuard {
+    fn new(request: Value) -> Self {
+        Self(Some(request))
+    }
+
+    fn as_value(&self) -> &Value {
+        self.0.as_ref().expect("request not yet taken")
+    }
+
+    pub fn take(&mut self) -> Value {
+        self.0.take().expect("request not yet taken")
+    }
+}
+
+impl Drop for SecretRequestGuard {
+    fn drop(&mut self) {
+        if let Some(ref mut req) = self.0 {
+            zeroize_request_secret(req);
+        }
+    }
+}
+
+fn zeroize_request_secret(request: &mut Value) {
+    if let Some(Value::String(secret)) = request
+        .get_mut("params")
+        .and_then(|p| p.get_mut("secret_payload"))
+    {
+        zeroize_string(secret);
+    }
+}
+
+/// Read one bounded request, parse its id/session selector, and match against `candidates`.
+pub fn prepare_guarded_request(
+    stream: &mut impl Read,
+    candidates: &[(Uuid, String)],
+    cwd: Option<&str>,
+) -> Result<(SecretRequestGuard, Value, usize), Value> {
+    let guard = match read_bounded_request(stream) {
+        Ok(req) => SecretRequestGuard::new(req),
+        Err((code, msg)) => return Err(error_reply(Value::Null, code, msg)),
+    };
+    let id = guard.as_value().get("id").cloned().unwrap_or(Value::Null);
+    let requested = parse_requested_session(guard.as_value())
+        .map_err(|msg| error_reply(id.clone(), "INVALID_INPUT", msg))?;
+    let idx = select_session_index(candidates, cwd, requested, &id)?;
+    Ok((guard, id, idx))
+}
 
 pub fn integration_socket_path(main_socket: &std::path::Path) -> io::Result<std::path::PathBuf> {
     let sibling = main_socket.with_file_name("checklist-host-integration.sock");
@@ -24,7 +75,7 @@ pub fn integration_socket_path(main_socket: &std::path::Path) -> io::Result<std:
     Ok(sibling)
 }
 
-pub fn parse_requested_session(request: &Value) -> Result<Option<Uuid>, &'static str> {
+fn parse_requested_session(request: &Value) -> Result<Option<Uuid>, &'static str> {
     match request["params"].get("session_id") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(raw)) => Uuid::parse_str(raw.trim())
@@ -35,7 +86,7 @@ pub fn parse_requested_session(request: &Value) -> Result<Option<Uuid>, &'static
 }
 
 /// Choose the single matching index from `candidates` `(session_id, workspace_path)`.
-pub fn select_session_index(
+fn select_session_index(
     candidates: &[(Uuid, String)],
     cwd: Option<&str>,
     requested: Option<Uuid>,
@@ -91,7 +142,7 @@ fn path_matches_workspace(cwd: &str, workspace: &str) -> bool {
 }
 
 /// Read one bounded JSON-line frame and zeroize both the stack chunk and accumulated buffer.
-pub fn read_bounded_request(stream: &mut impl Read) -> Result<Value, (&'static str, &'static str)> {
+fn read_bounded_request(stream: &mut impl Read) -> Result<Value, (&'static str, &'static str)> {
     let mut raw = Vec::new();
     let mut chunk = [0_u8; 4096];
     let res = read_line_into(stream, &mut raw, &mut chunk);
@@ -241,5 +292,17 @@ mod tests {
             read_bounded_request(&mut &oversized[..]).unwrap_err().0,
             "INVALID_INPUT"
         );
+    }
+
+    #[test]
+    fn secret_request_guard_zeroizes_on_early_drop() {
+        let mut req = json!({"params": {"secret_payload": "gitea_early_drop_secret_123"}});
+        zeroize_request_secret(&mut req);
+        assert_eq!(req["params"]["secret_payload"], "");
+        let guard = SecretRequestGuard::new(
+            json!({"id": 7, "params": {"secret_payload": "gitea_guarded_secret_456"}}),
+        );
+        assert_eq!(guard.as_value()["id"], 7);
+        drop(guard);
     }
 }

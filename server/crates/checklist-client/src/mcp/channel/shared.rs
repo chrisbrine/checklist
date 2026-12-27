@@ -4,7 +4,6 @@ use tokio::sync::watch;
 
 /// MCP state for one proven thread, selected by the host before dispatch.
 pub struct SharedEnrollment {
-    /// The enrollment that this entry serves: its session and generation. Read only.
     pub enrolled: Enrollment,
     source: Option<Arc<dyn SourceCapture>>,
     mcp: Mcp,
@@ -13,8 +12,10 @@ pub struct SharedEnrollment {
 
 impl SharedEnrollment {
     pub fn new(enrolled: Enrollment, source: Option<Arc<dyn SourceCapture>>) -> Self {
-        let refresh_at = refresh_deadline(&enrolled);
-        let mcp = Mcp::new(enrolled.session.clone());
+        let (refresh_at, mcp) = (
+            refresh_deadline(&enrolled),
+            Mcp::new(enrolled.session.clone()),
+        );
         Self {
             enrolled,
             source,
@@ -50,6 +51,15 @@ impl SharedEnrollment {
     pub(crate) fn refresh_due(&self) -> bool {
         Instant::now() >= self.refresh_at
     }
+    fn apply_renewal(&mut self) {
+        update_session(&mut self.mcp, &self.enrolled);
+        self.refresh_at = refresh_deadline(&self.enrolled);
+    }
+    fn has_source(&self, binding: &BrokerBinding) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|s| source::source_enabled(binding, s.as_ref()))
+    }
 
     /// Refresh a resumed enrollment when due, keeping its authorization generation.
     pub async fn refresh_if_due(
@@ -66,9 +76,8 @@ impl SharedEnrollment {
         timeout(REFRESH_BUDGET, refresh)
             .await
             .map_err(|_| Error::Protocol("session refresh timed out"))?
-            .map_err(|error| check.bootstrap_error(error))?;
-        update_session(&mut self.mcp, &self.enrolled);
-        self.refresh_at = refresh_deadline(&self.enrolled);
+            .map_err(|e| check.bootstrap_error(e))?;
+        self.apply_renewal();
         Ok(())
     }
 
@@ -82,32 +91,20 @@ impl SharedEnrollment {
         let mut tools = timeout_at(deadline, discover)
             .await
             .map_err(|_| Error::Protocol("tool catalog discovery timed out"))?
-            .map_err(|error| check.bootstrap_error(error))?;
-        if self
-            .source
-            .as_ref()
-            .is_some_and(|s| source::source_enabled(&self.enrolled.binding, s.as_ref()))
-        {
+            .map_err(|e| check.bootstrap_error(e))?;
+        if self.has_source(&self.enrolled.binding) {
             tools.push(source::source_tool());
         }
         Ok(tools)
     }
 
     fn refresh_needed(&self, binding: &BrokerBinding, request: &Value, deadline: Instant) -> bool {
-        if Instant::now() >= self.refresh_at {
-            return true;
-        }
-        if (attachment_byte_call(request) || source_operation::is_wait(request))
-            && deadline >= Instant::from_std(self.enrolled.expires_at)
-        {
-            return true;
-        }
-        !self.mcp.source_operations.busy()
-            && self
-                .source
-                .as_ref()
-                .is_some_and(|s| source::source_enabled(binding, s.as_ref()))
-            && source::source_refresh_needed(request, self.refresh_at)
+        self.refresh_due()
+            || ((attachment_byte_call(request) || source_operation::is_wait(request))
+                && deadline >= Instant::from_std(self.enrolled.expires_at))
+            || (!self.mcp.source_operations.busy()
+                && self.has_source(binding)
+                && source::source_refresh_needed(request, self.refresh_at))
     }
 
     pub async fn exchange(
@@ -119,44 +116,28 @@ impl SharedEnrollment {
         deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         let binding = self.enrolled.binding.clone();
-        let due = self.refresh_needed(&binding, &request, deadline);
-        let outcome = if due {
+        if self.refresh_needed(&binding, &request, deadline) {
             let mut check = LiveBinding::new(self.source.as_ref(), &mut verify);
             let renewal = renew(machine, &mut self.enrolled, &binding, &mut check);
-            io.before_renewal(&request["id"], deadline, renewal).await?
-        } else {
-            BeforeDispatch::Finished(Ok(()))
-        };
-        match outcome {
-            BeforeDispatch::Closed => return Ok(None),
-            BeforeDispatch::Finished(Ok(())) if due => {
-                update_session(&mut self.mcp, &self.enrolled);
-                self.refresh_at = refresh_deadline(&self.enrolled);
+            match io.before_renewal(&request["id"], deadline, renewal).await? {
+                BeforeDispatch::Closed => return Ok(None),
+                BeforeDispatch::Finished(Ok(())) => self.apply_renewal(),
+                BeforeDispatch::Cancelled => {
+                    self.apply_renewal();
+                    let reply = cancelled(request["id"].clone());
+                    return Ok(Some((reply, Disposition::Continue)));
+                }
+                _ => return Ok(Some((refresh_failure(&request), Disposition::Revoked))),
             }
-            BeforeDispatch::Finished(Ok(())) => {}
-            BeforeDispatch::Cancelled => {
-                update_session(&mut self.mcp, &self.enrolled);
-                self.refresh_at = refresh_deadline(&self.enrolled);
-                return Ok(Some((
-                    cancelled(request["id"].clone()),
-                    Disposition::Continue,
-                )));
-            }
-            _ => return Ok(Some((refresh_failure(&request), Disposition::Revoked))),
         }
         let window = RequestWindow {
             id: request["id"].clone(),
             replay: requested_write_id(&request),
             deadline,
         };
-        io.exchange(
-            &mut self.mcp,
-            &binding,
-            (self.source.as_ref(), &mut verify),
-            request,
-            window,
-        )
-        .await
+        let env = (self.source.as_ref(), &mut verify);
+        io.exchange(&mut self.mcp, &binding, env, request, window)
+            .await
     }
 }
 
@@ -180,15 +161,14 @@ impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
     ) -> io::Result<BeforeDispatch<io::Result<()>>> {
         let mut renewal = pin!(renewal);
         match self.before_dispatch(id, deadline, &mut renewal).await? {
-            BeforeDispatch::Cancelled => Ok(
-                match checklist_client_transport::frames::while_shim_idle(self.reader, renewal)
-                    .await
-                {
+            BeforeDispatch::Cancelled => {
+                use checklist_client_transport::frames::while_shim_idle;
+                Ok(match while_shim_idle(self.reader, renewal).await {
                     Some(Ok(())) => BeforeDispatch::Cancelled,
-                    Some(error) => BeforeDispatch::Finished(error),
+                    Some(err) => BeforeDispatch::Finished(err),
                     None => BeforeDispatch::Closed,
-                },
-            ),
+                })
+            }
             other => Ok(other),
         }
     }
