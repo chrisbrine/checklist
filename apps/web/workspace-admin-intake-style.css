@@ -1,0 +1,45 @@
+.intake-desk {
+  max-width: 54rem;
+  min-width: 0;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: var(--s5);
+  overflow-wrap: anywhere;
+}
+.intake-view, .intake-panel { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+.intake-view h1 { margin-inline-end: auto; }
+.intake-view > button { justify-self: start; }
+.intake-view button { font-size: .93rem; max-width: 100%; white-space: normal; }
+.intake-bar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s3); }
+.intake-bar:empty, .intake-panel:not(:has(button, select, li)), .intake-rows:empty, .intake-desk p:empty { display: none; }
+.intake-panel { padding: var(--s4); background: var(--sheet); border-radius: var(--r-sheet); border: 1px solid var(--line); }
+.intake-view p { margin: 0; }
+.intake-context { color: var(--accent); font-weight: 550; }
+.intake-summary, .intake-view .field, .intake-rows span { color: var(--ink-2); }
+.intake-view .field { font-size: .87rem; gap: var(--s2); }
+.intake-view :is(select, input, textarea) { width: 100%; min-width: 0; color: var(--ink); font-size: 1rem; border-color: var(--edge); }
+.intake-view input[type="checkbox"] { width: auto; accent-color: var(--accent); }
+.intake-view textarea, .intake-view pre { font-family: var(--font-mono); font-size: .93rem; resize: vertical; white-space: pre-wrap; }
+.intake-view pre { padding: var(--s4); margin: 0; background: var(--sheet); border-radius: var(--r-control); }
+.intake-rows li + li { border-top: 1px solid var(--line); }
+.intake-rows li > :is(button, div) {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
+  padding: var(--s3);
+  text-align: start;
+  border-color: transparent;
+}
+.intake-rows button[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.intake-rows strong { font-weight: 560; }
+.intake-desk [role="status"]:not(:empty) { margin: 0 0 var(--s4); }
+.intake-problem, .intake-desk [role="alert"] { color: var(--danger); }
+.intake-desk .intake-problem { padding: var(--s2) var(--s3) var(--s3); }
+@container page (max-width: 28rem) {
+  .intake-desk { padding: var(--s3); }
+  .intake-panel { padding: var(--s3); }
+  .intake-bar .field { flex-basis: 100%; }
+}

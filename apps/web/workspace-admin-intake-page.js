@@ -1,0 +1,164 @@
+import {button, el, note} from "./dom.js";
+import {renderIntake} from "./workspace-admin-intake-view.js";
+
+const size = text => new TextEncoder().encode(text).length;
+const submit = {round: "create_round", item: "create_item", links: "search", starter: "enable_starter",
+  type: "save_type", plan: "include"};
+
+function readDraft(view, name, limits) {
+  const values = {};
+  for (const field of view.querySelectorAll("[data-draft]")) {
+    if (field.dataset.draft !== name) continue;
+    const key = field.dataset.field;
+    const value = field.type === "checkbox" ? String(field.checked) : field.value;
+    if (size(value) > limits[key]) {
+      field.setCustomValidity("Shorten this value before continuing.");
+      field.setAttribute("aria-invalid", "true");
+      return;
+    }
+    values[key] = value;
+  }
+  if (Object.keys(values).length !== Object.keys(limits).length || size(JSON.stringify(values)) > 65536) return;
+  return values;
+}
+
+// One in-flight port call per page, including autosaves. Edits made during
+// a save stay in the editor and are flushed before the next user action.
+export function mountAdmin(root, port) {
+  const desk = el("section", {className: "intake-desk", attrs: {"aria-label": "Media setup and intake"}});
+  const status = el("p", {attrs: {role: "status"}});
+  const content = el("div");
+  desk.append(status, content);
+  root.replaceChildren(desk);
+  let active = true, snapshot, busy = false, saving, timer, dirty;
+  const available = port?.area === "intake" && ["read", "draft", "propose"].every(key => typeof port[key] === "function");
+
+  function paint(next, focus = null) {
+    if (!active) return;
+    const prior = snapshot?.display.section;
+    snapshot = next;
+    dirty = null;
+    clearTimeout(timer);
+    const current = () => active && content.firstChild === view;
+    const view = renderIntake({...next, edit: e => current() && edit(e), enter: e => current() && enter(e),
+      act: name => current() && perform(name), select: (name, ref) => current() && perform(name, ref)});
+    content.replaceChildren(view);
+    status.textContent = next.message || (next.status === "pending" ? "Waiting for a receipt." : "");
+    status.setAttribute("role", ["refused", "stale"].includes(next.status) ? "alert" : "status");
+    if (focus) {
+      const same = prior === next.display.section && [...view.querySelectorAll("[data-key]")].find(node => node.dataset.key === focus);
+      (same || view.querySelector("h1")).focus();
+    }
+  }
+
+  function failed() {
+    if (!active) return;
+    snapshot = dirty = null;
+    clearTimeout(timer);
+    content.replaceChildren(note("Use Native to continue.", "quiet"));
+    status.setAttribute("role", "alert");
+    status.textContent = "Media setup is unavailable.";
+    if (available) content.append(button("Read again", load));
+  }
+
+  function working(value) {
+    busy = value;
+    desk.setAttribute("aria-busy", String(value));
+    content.inert = value;
+  }
+
+  async function load() {
+    if (!available) return failed();
+    if (!active || busy) return;
+    working(true);
+    status.textContent = "Loading media setup…";
+    try {
+      const next = await port.read();
+      working(false);
+      paint(next);
+    } catch { working(false); failed(); }
+  }
+
+  function edit(event) {
+    const name = event.target.dataset.draft;
+    if (!name || !snapshot?.drafts[name] || !active || busy) return;
+    event.target.setCustomValidity("");
+    event.target.removeAttribute("aria-invalid");
+    dirty = name;
+    clearTimeout(timer);
+    timer = setTimeout(() => void flush(), 250);
+  }
+
+  async function save() {
+    const name = dirty;
+    const values = readDraft(content, name, snapshot.drafts[name]);
+    if (!values) {
+      status.textContent = "Shorten this draft to save it on the Mac.";
+      return false;
+    }
+    dirty = null;
+    const next = await port.draft(snapshot.version, name, values);
+    if (!active) return false;
+    if (next.status !== "saved" || next.display.section !== snapshot.display.section) {
+      paint(next);
+      return false;
+    }
+    snapshot = next;
+    status.textContent = next.message;
+    return true;
+  }
+
+  async function flush() {
+    try {
+      while (active && (dirty || saving)) {
+        saving ??= save().finally(() => { saving = null; });
+        if (!await saving) return false;
+      }
+      return active && Boolean(snapshot);
+    } catch { failed(); return false; }
+  }
+
+  function send(name, ref) {
+    if (ref !== undefined) return snapshot.drafts[name] ? port.draft(snapshot.version, name, {ref}) : snapshot;
+    return snapshot.proposals.includes(name) ? port.propose(snapshot.version, name) : snapshot;
+  }
+
+  async function perform(name, ref) {
+    if (busy || !active || !snapshot) return;
+    const selection = ref !== undefined;
+    if (selection ? !snapshot.drafts[name] : !snapshot.proposals.includes(name)) return;
+    clearTimeout(timer);
+    working(true);
+    try {
+      if (!await flush()) {
+        working(false);
+        content.querySelector('[aria-invalid="true"]')?.focus();
+        return;
+      }
+      status.textContent = "Checking with the Mac…";
+      const next = await send(name, ref);
+      working(false);
+      paint(next, name === "select_row" ? "row-" + ref : name);
+    } catch { failed(); }
+    finally { working(false); }
+  }
+
+  function enter(event) {
+    if (event.key !== "Enter" || event.isComposing || event.repeat || event.target.tagName !== "INPUT") return;
+    const name = submit[snapshot.display.section];
+    if (name && snapshot.proposals.includes(name)) {
+      event.preventDefault();
+      void perform(name);
+    }
+  }
+
+  void load();
+  return {destroy() {
+    active = false;
+    clearTimeout(timer);
+    snapshot = dirty = null;
+    content.replaceChildren();
+    status.textContent = "";
+    desk.remove();
+  }};
+}
