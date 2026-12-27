@@ -63,6 +63,18 @@ public enum ExternalItemCardLogic {
         }
     }
 
+    public static func rowDetailLines(for item: ExternalItemRef, ticketIsOpen: Bool, timeZone: TimeZone = .autoupdatingCurrent) -> [String] {
+        var lines: [String] = []
+        if let counts = countsLine(item.counts, timeZone: timeZone) { lines.append(counts) }
+        if ticketIsOpen, let planned = item.planned {
+            let done = formatPlannedAction(prefix: "On Done", text: planned.onDoneText)
+            if !done.isEmpty { lines.append(done) }
+            let cancel = formatPlannedAction(prefix: "On cancel", text: planned.onCancelText)
+            if !cancel.isEmpty { lines.append(cancel) }
+        }
+        return lines
+    }
+
     public static func hasUniformObservedTime(_ items: [ExternalItemRef], timeZone: TimeZone = .autoupdatingCurrent) -> Bool {
         Set(items.map { IntegrationDateFormat.timestamp($0.observedAt, timeZone: timeZone) }).count <= 1
     }
@@ -115,13 +127,12 @@ public struct ExternalItemCardView: View {
     private func singleItemContent(_ item: ExternalItemRef) -> some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             identityRow(item, showVisibilityTag: false)
-            if let counts = ExternalItemCardLogic.countsLine(item.counts, timeZone: timeZone) {
-                Text(counts).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
-            }
             if let warning = ExternalItemCardLogic.visibilityWarning(for: item.visibility) {
                 Text(warning).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
             }
-            if ticketIsOpen, let planned = item.planned { plannedLines(planned) }
+            ForEach(ExternalItemCardLogic.rowDetailLines(for: item, ticketIsOpen: ticketIsOpen, timeZone: timeZone), id: \.self) { line in
+                Text(line).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            }
             if let receipt = item.lastReceipt { receiptRow(receipt, providerName: item.providerName) }
         }
     }
@@ -145,11 +156,10 @@ public struct ExternalItemCardView: View {
     private func compactItemRow(_ item: ExternalItemRef, showObservedTime: Bool) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             identityRow(item, showVisibilityTag: true)
-            if let receipt = item.lastReceipt { receiptRow(receipt, providerName: item.providerName) }
-            else if ticketIsOpen, let planned = item.planned, !planned.onDoneText.isEmpty {
-                Text(ExternalItemCardLogic.formatPlannedAction(prefix: "On Done", text: planned.onDoneText))
-                    .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            ForEach(ExternalItemCardLogic.rowDetailLines(for: item, ticketIsOpen: ticketIsOpen, timeZone: timeZone), id: \.self) { line in
+                Text(line).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
             }
+            if let receipt = item.lastReceipt { receiptRow(receipt, providerName: item.providerName) }
             if showObservedTime {
                 Text("As of \(IntegrationDateFormat.timestamp(item.observedAt, timeZone: timeZone))")
                     .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
@@ -202,15 +212,6 @@ public struct ExternalItemCardView: View {
     @ViewBuilder private func visibilityTag(_ visibility: ExternalVisibility) -> some View {
         if visibility == .public { Text("Public").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText) }
         else if visibility == .unknown { Text("Visibility unknown").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText) }
-    }
-
-    private func plannedLines(_ planned: ExternalItemPlannedActions) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.tight) {
-            let done = ExternalItemCardLogic.formatPlannedAction(prefix: "On Done", text: planned.onDoneText)
-            if !done.isEmpty { Text(done).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText) }
-            let cancel = ExternalItemCardLogic.formatPlannedAction(prefix: "On cancel", text: planned.onCancelText)
-            if !cancel.isEmpty { Text(cancel).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText) }
-        }
     }
 
     private func receiptRow(_ receipt: ExternalActionReceipt, providerName: String) -> some View {

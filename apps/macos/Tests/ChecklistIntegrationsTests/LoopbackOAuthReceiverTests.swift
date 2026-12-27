@@ -40,12 +40,53 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
     func testManifestAutoPostHTMLEscapesSpecialCharacters() {
         let html = LoopbackOAuthValidator.manifestAutoPostHTML(
             actionURL: URL(string: "https://github.com/settings/apps/new")!,
-            manifestJSON: "{\"name\":\"Checklist <test> & \\\"app\\\"\"}"
+            manifestJSON: "{\"name\":\"Checklist <test> & \\\"app\\\"\"}",
+            state: "a1b2c3d4-e5f6-7890-abcd-ef0123456789"
         )
-        XCTAssertTrue(html.contains("action=\"https://github.com/settings/apps/new\""))
+        XCTAssertTrue(html.contains("action=\"https://github.com/settings/apps/new?state=a1b2c3d4-e5f6-7890-abcd-ef0123456789\""))
         XCTAssertTrue(html.contains("&lt;test&gt;"))
         XCTAssertTrue(html.contains("&amp;"))
         XCTAssertFalse(html.contains("<test>"))
+    }
+
+    func testDefaultReceiverStateFormatAndFullSimulatedRoundTrip() async throws {
+        // Default receiver (no injected state): 256-bit CSPRNG entropy without any >=40 contiguous hex run.
+        let receiver = LoopbackOAuthReceiver(timeoutSeconds: 5)
+        let hexChars = receiver.state.filter(\.isHexDigit)
+        XCTAssertEqual(hexChars.count, 64)
+        let longestHexRun = receiver.state
+            .split { !$0.isHexDigit }
+            .map(\.count)
+            .max() ?? 0
+        XCTAssertLessThan(longestHexRun, 40)
+        XCTAssertFalse(SecretShapeDetector.looksLikeSecret(receiver.state))
+
+        let session = try await receiver.start(
+            manifestActionURL: URL(string: "https://github.com/settings/apps/new")!,
+            manifestJSON: "{\"name\":\"Checklist\"}"
+        )
+        let (manifestData, manifestResponse) = try await URLSession.shared.data(from: session.launchURL)
+        XCTAssertEqual((manifestResponse as? HTTPURLResponse)?.statusCode, 200)
+        let html = String(decoding: manifestData, as: UTF8.self)
+        let marker = "action=\""
+        let startIdx = try XCTUnwrap(html.range(of: marker)?.upperBound)
+        let endIdx = try XCTUnwrap(html[startIdx...].firstIndex(of: "\""))
+        let actionURL = try XCTUnwrap(URL(string: String(html[startIdx..<endIdx]).replacingOccurrences(of: "&amp;", with: "&")))
+        let formState = URLComponents(url: actionURL, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "state" })?.value
+        XCTAssertEqual(formState, session.state)
+
+        let waitTask = Task { try await receiver.waitForCallback() }
+        var cbComps = URLComponents(url: session.callbackURL, resolvingAgainstBaseURL: false)!
+        cbComps.queryItems = [
+            URLQueryItem(name: "code", value: "gh_roundtrip_code_42"),
+            URLQueryItem(name: "state", value: formState),
+        ]
+        let (_, cbResponse) = try await URLSession.shared.data(from: cbComps.url!)
+        XCTAssertEqual((cbResponse as? HTTPURLResponse)?.statusCode, 200)
+        let callback = try await waitTask.value
+        XCTAssertEqual(callback.code, "gh_roundtrip_code_42")
+        XCTAssertEqual(callback.state, session.state)
     }
 
     func testLoopbackReceiverServesManifestAndAcceptsSingleValidCallback() async throws {

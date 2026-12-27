@@ -172,25 +172,20 @@ public struct IntegrationLink: Decodable, Equatable, Hashable, Identifiable, Sen
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id); connectionID = try c.decode(String.self, forKey: .connectionID)
         projectID = try c.decode(String.self, forKey: .projectID); providerID = try c.decode(String.self, forKey: .providerID)
-        revision = try c.decodeIfPresent(Int64.self, forKey: .revision) ?? 1
-        host = c.str(.host); externalScope = c.str(.externalScope)
-        scopeDisplay = c.str(.scopeDisplay, default: externalScope)
+        revision = try c.decodeIfPresent(Int64.self, forKey: .revision) ?? 1; host = c.str(.host)
+        externalScope = c.str(.externalScope); scopeDisplay = c.str(.scopeDisplay, default: externalScope)
         scopeURL = try c.decodeIfPresent(String.self, forKey: .scopeURL)
         visibility = try c.decodeIfPresent(ExternalVisibility.self, forKey: .visibility) ?? .unknown
         epicMode = try c.decodeIfPresent(EpicMode.self, forKey: .epicMode) ?? .createOnFirstItem
-        epicID = try c.decodeIfPresent(String.self, forKey: .epicID)
-        epicName = try c.decodeIfPresent(String.self, forKey: .epicName)
+        epicID = try c.decodeIfPresent(String.self, forKey: .epicID); epicName = try c.decodeIfPresent(String.self, forKey: .epicName)
         epicNameTemplate = try c.decodeIfPresent(String.self, forKey: .epicNameTemplate)
-        startMode = try c.decodeIfPresent(StartMode.self, forKey: .startMode) ?? .allOpen
-        startModeLocked = c.bool(.startModeLocked)
-        writeBack = try c.decodeIfPresent(LinkWriteBackConfig.self, forKey: .writeBackConfig)
-            ?? c.decodeIfPresent(LinkWriteBackConfig.self, forKey: .writeBackLegacy) ?? .init()
+        startMode = try c.decodeIfPresent(StartMode.self, forKey: .startMode) ?? .allOpen; startModeLocked = c.bool(.startModeLocked)
+        writeBack = try c.decodeIfPresent(LinkWriteBackConfig.self, forKey: .writeBackConfig) ?? c.decodeIfPresent(LinkWriteBackConfig.self, forKey: .writeBackLegacy) ?? .init()
         activityNotesEnabled = c.bool(.activityNotesEnabled, default: true); perRunCap = c.int(.perRunCap, default: 25)
         state = try c.decodeIfPresent(LinkState.self, forKey: .state) ?? .active
         healthState = try c.decodeIfPresent(LinkHealthState.self, forKey: .healthState) ?? .healthy
         lastErrorCode = try c.decodeIfPresent(IntegrationReasonCode.self, forKey: .lastErrorCode)
-        lastResult = try c.decodeIfPresent(LinkLastResult.self, forKey: .lastRunSummary)
-            ?? c.decodeIfPresent(LinkLastResult.self, forKey: .lastResultLegacy)
+        lastResult = try c.decodeIfPresent(LinkLastResult.self, forKey: .lastRunSummary) ?? c.decodeIfPresent(LinkLastResult.self, forKey: .lastResultLegacy)
         pendingActionCount = c.int(.pendingActionCount)
     }
 }

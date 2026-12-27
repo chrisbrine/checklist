@@ -37,7 +37,11 @@ extension WatchQuery {
     }
 
     package var supportsDeltaPatch: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAssigneeFilter
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAssigneeFilter && !hasSourceFilter
+    }
+
+    private var hasSourceFilter: Bool {
+        (sourceProvider != nil && sourceProvider != "none") || externalState != nil
     }
 
     private var hasAssigneeFilter: Bool {
@@ -210,6 +214,7 @@ extension WatchModel {
     func planDelta(
         _ ids: [WatchID], fetched: [WatchID: WatchRow], on page: WatchTicketPage
     ) -> (updates: [WatchRow], removals: Set<WatchID>)? {
+        if query.supportsDeltaPatch == false { return nil }
         let existingByID = Dictionary(uniqueKeysWithValues: page.tasks.map { ($0.id, $0) })
         var updates: [WatchRow] = []
         var removals = Set<WatchID>()

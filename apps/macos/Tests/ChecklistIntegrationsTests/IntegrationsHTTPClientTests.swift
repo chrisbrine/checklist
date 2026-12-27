@@ -36,9 +36,13 @@ final class IntegrationsHTTPClientTests: XCTestCase {
         let recorded = RecordedCalls()
         let client = IntegrationsHTTPClient(bridge: makeRoutingBridge(recorded: recorded))
 
-        let page = try await client.fetchScopes(ScopesListRequest(connectionID: "conn-1", projectID: "p-1", query: "sudoku", cursor: "c1", limit: 20))
+        var scopeReq = ScopesListRequest(connectionID: "conn-1", projectID: "p-1", query: "sudoku", cursor: "c1", limit: 20)
+        scopeReq.gitRemotes = ["origin=https://github.com/acme/sudoku.git", "upstream=git@github.com:org/sudoku.git"]
+        let page = try await client.fetchScopes(scopeReq)
         XCTAssertEqual(page.nextCursor, "c2")
         XCTAssertEqual(recorded.reads.last?.path, ["v1", "queries", "integration_scopes_list"])
+        let sentRemotes = recorded.reads.last?.queryItems.filter { $0.name == "git_remotes" }.compactMap(\.value) ?? []
+        XCTAssertEqual(sentRemotes, ["origin=https://github.com/acme/sudoku.git", "upstream=git@github.com:org/sudoku.git"])
 
         let preview = try await client.previewLink(LinkPreviewRequest(projectID: "p-1", connectionID: "conn-1", externalScope: "acme/sudoku"))
         XCTAssertEqual(preview.matchingCount, 18)

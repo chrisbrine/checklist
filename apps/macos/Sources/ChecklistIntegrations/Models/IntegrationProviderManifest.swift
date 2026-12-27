@@ -106,29 +106,17 @@ public enum HostAllowlistValidator {
     }
 
     /// Strict external item URL check: requires either a provider manifest allowlist OR an explicit `allowedHost` (§E #26).
-    public static func validatedExternalItemURL(
-        _ rawURL: String,
-        manifest: IntegrationProviderManifest? = nil,
-        allowedHost: String? = nil
-    ) -> URL? {
+    public static func validatedExternalItemURL(_ rawURL: String, manifest: IntegrationProviderManifest? = nil, allowedHost: String? = nil) -> URL? {
         guard let parsed = parseHTTPSURL(rawURL) else { return nil }
         if let manifest {
             let configured = normalizeHost(allowedHost ?? manifest.host.defaultHost)
-            return matchesAllowlist(
-                hostWithPort: parsed.hostWithPort, host: parsed.host,
-                templates: manifest.hostAllowlistTemplates, configuredHost: configured
-            ) ? parsed.url : nil
+            return matchesAllowlist(hostWithPort: parsed.hostWithPort, host: parsed.host, templates: manifest.hostAllowlistTemplates, configuredHost: configured) ? parsed.url : nil
         }
         guard let allowed = normalizeHost(allowedHost), !allowed.isEmpty else { return nil }
         return matchesAuthority(hostWithPort: parsed.hostWithPort, host: parsed.host, pattern: allowed) ? parsed.url : nil
     }
 
-    public static func resolvedSettingsURL(
-        template: String,
-        inputs: [String: String],
-        manifest: IntegrationProviderManifest,
-        configuredHost: String?
-    ) -> URL? {
+    public static func resolvedSettingsURL(template: String, inputs: [String: String], manifest: IntegrationProviderManifest, configuredHost: String?) -> URL? {
         var resolved = template
         for (key, value) in inputs {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,14 +129,8 @@ public enum HostAllowlistValidator {
         return validatedHTTPSURL(resolved, allowlistTemplates: manifest.hostAllowlistTemplates, configuredHost: host)
     }
 
-    public static func matchesAllowlist(
-        hostWithPort: String,
-        host: String,
-        templates: [String],
-        configuredHost: String?
-    ) -> Bool {
-        let lowerHost = host.lowercased(), lowerAuthority = hostWithPort.lowercased()
-        let normalizedConfigured = normalizeHost(configuredHost)
+    public static func matchesAllowlist(hostWithPort: String, host: String, templates: [String], configuredHost: String?) -> Bool {
+        let lowerHost = host.lowercased(), lowerAuthority = hostWithPort.lowercased(), normalizedConfigured = normalizeHost(configuredHost)
         return templates.contains { raw in
             let pattern = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             if pattern == "{host}" {

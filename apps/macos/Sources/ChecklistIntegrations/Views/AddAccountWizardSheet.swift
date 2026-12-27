@@ -89,6 +89,8 @@ public struct AddAccountWizardSheet: View {
 
     private func connectedSummary(account: IntegrationConnection, scopeCount: Int?) -> String {
         let base = "Connected as \(account.accountDisplay)."
+        if !account.permissionSummary.isEmpty { return "\(base) \(account.permissionSummary)" }
+        if !account.grantedScopes.isEmpty { return "\(base) Access: \(account.grantedScopes.joined(separator: ", "))." }
         guard let scopeCount, let noun = model.selectedProvider?.scopeNoun else { return base }
         return "\(base) It can read \(scopeCount) \(noun.form(for: scopeCount))."
     }

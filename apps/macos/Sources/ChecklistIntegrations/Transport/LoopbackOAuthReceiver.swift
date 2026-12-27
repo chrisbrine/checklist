@@ -23,8 +23,14 @@ public struct LoopbackOAuthSessionInfo: Equatable, Sendable {
 /// Pure parser & constant-time CSRF state validator for loopback OAuth callbacks (§2.3, §7.1 #4).
 public enum LoopbackOAuthValidator {
     public static func randomToken(byteCount: Int = 32) -> String {
-        let bytes = (0..<byteCount).map { _ in UInt8.random(in: 0...255) }
-        return Data(bytes).map { String(format: "%02x", $0) }.joined()
+        let bytes = (0..<max(16, byteCount)).map { _ in UInt8.random(in: 0...255) }
+        var hex = bytes.map { String(format: "%02x", $0) }.joined()
+        let lengths = [8, 4, 4, 4, 12]; var parts: [String] = []; var idx = 0
+        while !hex.isEmpty {
+            let take = min(lengths[idx % lengths.count], hex.count)
+            parts.append(String(hex.prefix(take))); hex.removeFirst(take); idx += 1
+        }
+        return parts.joined(separator: "-")
     }
 
     public static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
@@ -58,8 +64,9 @@ public enum LoopbackOAuthValidator {
         return .success(LoopbackOAuthCallback(code: code, state: state))
     }
 
-    public static func manifestAutoPostHTML(actionURL: URL, manifestJSON: String) -> String {
-        let action = escapeHTML(actionURL.absoluteString), manifest = escapeHTML(manifestJSON)
+    public static func manifestAutoPostHTML(actionURL: URL, manifestJSON: String, state: String? = nil) -> String {
+        let finalURL = appendingState(state, to: actionURL)
+        let action = escapeHTML(finalURL.absoluteString), manifest = escapeHTML(manifestJSON)
         return """
         <!doctype html><html><head><meta charset="utf-8"><title>Continue</title></head><body>
         <p>Redirecting to create your Checklist app…</p>
@@ -68,6 +75,14 @@ public enum LoopbackOAuthValidator {
         <noscript><button type="submit">Continue</button></noscript>
         </form><script>document.getElementById('f').submit();</script></body></html>
         """
+    }
+
+    private static func appendingState(_ state: String?, to url: URL) -> URL {
+        guard let state, !state.isEmpty, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = (comps.queryItems ?? []).filter { $0.name != "state" }
+        items.append(URLQueryItem(name: "state", value: state))
+        comps.queryItems = items
+        return comps.url ?? url
     }
 
     private static func escapeHTML(_ text: String) -> String {
@@ -113,7 +128,7 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
 
     public func updateManifestPage(actionURL: URL, manifestJSON: String) throws {
         guard actionURL.scheme?.lowercased() == "https" else { throw LoopbackOAuthError.invalidManifestURL }
-        let html = LoopbackOAuthValidator.manifestAutoPostHTML(actionURL: actionURL, manifestJSON: manifestJSON)
+        let html = LoopbackOAuthValidator.manifestAutoPostHTML(actionURL: actionURL, manifestJSON: manifestJSON, state: state)
         lock.withLock { manifestHTML = html }
     }
 

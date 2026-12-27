@@ -14,9 +14,8 @@ public struct IntegrationScopeEntry: Codable, Equatable, Hashable, Identifiable,
     public var isAlreadyLinked: Bool { linkedProjectID != nil || linkedProjectName != nil }
 }
 
-/// Decodes server `ScopeSuggestion` (`canonical_id`, `display_name`, `reason`, `remote_name`)
-/// plus optional `connection_id` / `project_id` / `project_name` (§A #5).
-public struct IntegrationSuggestion: Codable, Equatable, Hashable, Identifiable, Sendable {
+/// Decodes server `ScopeSuggestion` (`canonical_id`, `display_name`, `reason`, `remote_name`) + optional link fields.
+public struct IntegrationSuggestion: Decodable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String { "\(connectionID ?? "")::\(scopeCanonicalID)::\(projectID ?? "")" }
     public var scopeCanonicalID: String, scopeDisplay: String, reason: String
     public var remoteName: String?, connectionID: String?, providerID: String?
@@ -40,33 +39,17 @@ public struct IntegrationSuggestion: Codable, Equatable, Hashable, Identifiable,
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        scopeCanonicalID = try c.decodeIfPresent(String.self, forKey: .canonicalID)
-            ?? c.decode(String.self, forKey: .scopeCanonicalID)
-        scopeDisplay = try c.decodeIfPresent(String.self, forKey: .displayName)
-            ?? c.decodeIfPresent(String.self, forKey: .scopeDisplay) ?? scopeCanonicalID
+        scopeCanonicalID = try c.decodeIfPresent(String.self, forKey: .canonicalID) ?? c.decode(String.self, forKey: .scopeCanonicalID)
+        scopeDisplay = try c.decodeIfPresent(String.self, forKey: .displayName) ?? c.decodeIfPresent(String.self, forKey: .scopeDisplay) ?? scopeCanonicalID
         reason = c.str(.reason); remoteName = try c.decodeIfPresent(String.self, forKey: .remoteName)
-        projectID = try c.decodeIfPresent(String.self, forKey: .projectID)
-        projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
-        connectionID = try c.decodeIfPresent(String.self, forKey: .connectionID)
-        providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
+        projectID = try c.decodeIfPresent(String.self, forKey: .projectID); projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+        connectionID = try c.decodeIfPresent(String.self, forKey: .connectionID); providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         visibility = try c.decodeIfPresent(ExternalVisibility.self, forKey: .visibility) ?? .unknown
-        linkedProjectID = try c.decodeIfPresent(String.self, forKey: .linkedProjectID)
-        linkedProjectName = try c.decodeIfPresent(String.self, forKey: .linkedProjectName)
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(scopeCanonicalID, forKey: .canonicalID); try c.encode(scopeDisplay, forKey: .displayName)
-        try c.encode(reason, forKey: .reason); try c.encodeIfPresent(remoteName, forKey: .remoteName)
-        try c.encodeIfPresent(connectionID, forKey: .connectionID); try c.encodeIfPresent(providerID, forKey: .providerID)
-        try c.encodeIfPresent(projectID, forKey: .projectID); try c.encodeIfPresent(projectName, forKey: .projectName)
-        try c.encode(visibility, forKey: .visibility)
-        try c.encodeIfPresent(linkedProjectID, forKey: .linkedProjectID)
-        try c.encodeIfPresent(linkedProjectName, forKey: .linkedProjectName)
+        linkedProjectID = try c.decodeIfPresent(String.self, forKey: .linkedProjectID); linkedProjectName = try c.decodeIfPresent(String.self, forKey: .linkedProjectName)
     }
 }
 
-public struct IntegrationScopesPage: Codable, Equatable, Hashable, Sendable {
+public struct IntegrationScopesPage: Decodable, Equatable, Hashable, Sendable {
     public var scopes: [IntegrationScopeEntry] = [], suggestions: [IntegrationSuggestion] = []
     public var nextCursor: String?, hasMore = false, connectionID: String?, providerID: String?
 
@@ -118,10 +101,52 @@ public struct IntegrationEpicSummary: Codable, Equatable, Hashable, Identifiable
     public init(id: String, name: String) { self.id = id; self.name = name }
 }
 
+public enum IntegrationGitConfig {
+    /// Reads `<workspace>/.git/config` (or worktree `gitdir:` config) into `"<name>=<url>"` remote entries.
+    public static func readRemotes(workspacePath: String?) -> [String] {
+        guard let root = workspacePath, !root.isEmpty,
+              let configPath = gitConfigPath(for: URL(fileURLWithPath: root)),
+              let text = try? String(contentsOfFile: configPath, encoding: .utf8) else { return [] }
+        return parseRemotes(from: text)
+    }
+
+    public static func parseRemotes(from text: String) -> [String] {
+        var current: String?; var results: [String] = []
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") { current = remoteHeaderName(line); continue }
+            guard let name = current, let eq = line.firstIndex(of: "=") else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if key == "url", !val.isEmpty { results.append("\(name)=\(val)") }
+        }
+        return results
+    }
+
+    private static func remoteHeaderName(_ line: String) -> String? {
+        guard line.lowercased().hasPrefix("[remote \""), let end = line.lastIndex(of: "\"") else { return nil }
+        let start = line.index(line.startIndex, offsetBy: 9)
+        return start < end ? String(line[start..<end]) : nil
+    }
+
+    private static func gitConfigPath(for root: URL) -> String? {
+        let dotGit = root.appendingPathComponent(".git")
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDir) else { return nil }
+        if isDir.boolValue { return dotGit.appendingPathComponent("config").path }
+        guard let ptr = try? String(contentsOf: dotGit, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+              ptr.lowercased().hasPrefix("gitdir:") else { return nil }
+        let rel = ptr.dropFirst(7).trimmingCharacters(in: .whitespaces)
+        return URL(fileURLWithPath: rel, relativeTo: root).standardizedFileURL.appendingPathComponent("config").path
+    }
+}
+
 public struct IntegrationProjectSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String, name: String, archived = false, epics: [IntegrationEpicSummary] = []
-    public init(id: String, name: String, archived: Bool = false, epics: [IntegrationEpicSummary] = []) {
-        self.id = id; self.name = name; self.archived = archived; self.epics = epics
+    public var workspacePath: String?, gitRemotes: [String] = []
+    public var resolvedGitRemotes: [String] { gitRemotes.isEmpty ? IntegrationGitConfig.readRemotes(workspacePath: workspacePath) : gitRemotes }
+    public init(id: String, name: String, archived: Bool = false, epics: [IntegrationEpicSummary] = [], workspacePath: String? = nil) {
+        self.id = id; self.name = name; self.archived = archived; self.epics = epics; self.workspacePath = workspacePath
     }
 }
 

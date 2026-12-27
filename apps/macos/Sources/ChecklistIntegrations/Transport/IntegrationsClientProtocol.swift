@@ -12,7 +12,7 @@ public struct LinkPreviewRequest: Encodable, Equatable, Sendable {
 }
 
 public struct ScopesListRequest: Equatable, Sendable {
-    public var connectionID: String, projectID: String?, query: String?, cursor: String?, limit: Int
+    public var connectionID: String, projectID: String?, query: String?, cursor: String?, limit: Int, gitRemotes: [String] = []
     public init(connectionID: String, projectID: String? = nil, query: String? = nil, cursor: String? = nil, limit: Int = 25) {
         self.connectionID = connectionID; self.projectID = projectID; self.query = query; self.cursor = cursor; self.limit = limit
     }

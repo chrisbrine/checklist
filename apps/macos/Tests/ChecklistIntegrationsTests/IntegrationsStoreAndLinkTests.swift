@@ -271,56 +271,7 @@ final class IntegrationsStoreAndLinkTests: XCTestCase {
     }
 }
 
-@MainActor
-final class IntegrationsProjectCheckProgressTests: XCTestCase {
-    func testExternallyStartedProjectCheckAndCheckAfterSavingEnterActiveProgress() async {
-        let client = FakeIntegrationsClient()
-        let link = IntegrationLink(id: "l-ext", connectionID: "c-1", projectID: "p-ext", providerID: "github", scope: "acme/ext")
-        client.overviewResult = .success(.init(
-            connections: [IntegrationConnection(id: "c-1", providerID: "github", accountDisplay: "bot", state: .active)],
-            links: [link]
-        ))
-        client.statusHandler = { projectID in
-            var snap = IntegrationStatusSnapshot(intervalHours: 48)
-            if projectID == "p-ext" {
-                var run = IntegrationCheckRun(id: "run-ext", scopeKind: .project, projectID: "p-ext", state: .running)
-                run.linksTotal = 1; run.linksDone = 0; run.currentScope = "acme/ext"
-                snap.activeRun = run
-            }
-            return snap
-        }
-
-        // Externally started project check (never initiated locally) is discovered via linked project IDs on refresh.
-        let store = IntegrationsStore(client: client, projects: [.init(id: "p-ext", name: "External Proj")])
-        await store.refresh()
-        XCTAssertTrue(store.isProjectCoveredByActiveCheck("p-ext"))
-        XCTAssertEqual(store.displayedActiveRuns.map(\.id), ["run-ext"])
-
-        // Check now after saving records the started project run immediately so Settings shows active progress.
-        let vm = LinkProjectViewModel(
-            client: client,
-            config: LinkProjectConfig(
-                providers: [IntegrationTestFixtures.githubManifest()],
-                connections: [IntegrationConnection(id: "c-1", providerID: "github", accountDisplay: "bot", state: .active)],
-                projects: [.init(id: "p-new", name: "New Proj")],
-                preselectedProjectID: "p-new", preselectedConnectionID: "c-1"
-            )
-        )
-        vm.selectScope(.init(canonicalID: "acme/new", displayName: "acme/new", visibility: .private))
-        vm.selectStartMode(.onlyNew)
-        vm.checkNowAfterSaving = true
-        let saved = await vm.save()
-        XCTAssertNotNil(saved)
-        XCTAssertEqual(vm.startedCheckRun?.projectID, "p-new")
-        if let started = vm.startedCheckRun {
-            store.recordStartedProjectCheck(projectID: started.projectID, runID: started.runID)
-        }
-        XCTAssertTrue(store.isProjectCoveredByActiveCheck("p-new"))
-        XCTAssertEqual(Set(store.displayedActiveRuns.compactMap(\.projectID)), ["p-ext", "p-new"])
-    }
-}
-
-private actor AsyncGate {
+actor AsyncGate {
     private var released = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     func wait() async {

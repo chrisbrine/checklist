@@ -143,4 +143,33 @@ final class ExternalItemCardAndFilterTests: XCTestCase {
         XCTAssertEqual(decoded.validatedURL(manifest: IntegrationTestFixtures.giteaManifest())?.host, "git.nalgrove.home.arpa")
         XCTAssertEqual(decoded.validatedURL(manifest: IntegrationTestFixtures.giteaManifest())?.port, 3443)
     }
+
+    func testMultiItemOpenTicketShowsCountsBothPlannedActionsAndReceiptWhileClosedOmitsPlans() {
+        let now = IntegrationTestFixtures.fixedDate()
+        var sentry = ExternalItemRef(
+            providerID: "sentry", providerName: "Sentry", category: .errorMonitor,
+            externalKey: "API-104", url: "https://sentry.io/organizations/acme/issues/104/"
+        )
+        sentry.observedAt = now
+        sentry.counts = ExternalItemCounts(events: 1248, users: 87, lastSeenAt: now)
+        sentry.planned = ExternalItemPlannedActions(
+            onDoneText: "Resolves error in Sentry",
+            onCancelText: "Leaves error unresolved"
+        )
+        sentry.lastReceipt = ExternalActionReceipt(state: .applied, text: "Commented on Sentry", at: now)
+
+        let openLines = ExternalItemCardLogic.rowDetailLines(
+            for: sentry, ticketIsOpen: true, timeZone: IntegrationTestFixtures.vancouverTimeZone
+        )
+        XCTAssertEqual(openLines.count, 3)
+        XCTAssertTrue(openLines[0].contains("1,248 events") && openLines[0].contains("87 users"))
+        XCTAssertTrue(openLines[1].contains("On Done: Resolves error in Sentry"))
+        XCTAssertTrue(openLines[2].contains("On cancel: Leaves error unresolved"))
+
+        let closedLines = ExternalItemCardLogic.rowDetailLines(
+            for: sentry, ticketIsOpen: false, timeZone: IntegrationTestFixtures.vancouverTimeZone
+        )
+        XCTAssertEqual(closedLines.count, 1)
+        XCTAssertTrue(closedLines[0].contains("1,248 events"))
+    }
 }

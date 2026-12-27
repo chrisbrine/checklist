@@ -87,10 +87,11 @@ public final class LinkProjectViewModel {
     public func loadScopes(append: Bool = false) async {
         guard !isEditing, let connectionID = selectedConnectionID else { return }
         scopesTask?.cancel(); scopesToken &+= 1; let token = scopesToken
-        let req = ScopesListRequest(
+        var req = ScopesListRequest(
             connectionID: connectionID, projectID: selectedProjectID,
             query: scopeSearchQuery.isEmpty ? nil : scopeSearchQuery, cursor: append ? nextScopeCursor : nil, limit: 25
         )
+        req.gitRemotes = selectedProject?.resolvedGitRemotes ?? []
         loadingScopes = true; scopesError = nil
         let task = Task<Void, Never> { [weak self] in await self?.runLoadScopes(req, append: append, token: token) }
         scopesTask = task; await task.value
@@ -104,10 +105,12 @@ public final class LinkProjectViewModel {
     }
 
     public func selectProject(_ projectID: String?) {
-        guard !isEditing else { return }
+        guard !isEditing, projectID != selectedProjectID else { return }
+        scopesTask?.cancel(); scopesToken &+= 1; suggestions = []
         selectedProjectID = projectID
         if epicMode == .existing, !availableEpics.contains(where: { $0.id == selectedEpicID }) { selectedEpicID = availableEpics.first?.id }
         loadEpicsForSelectedProject()
+        if selectedConnectionID != nil { Task { [weak self] in await self?.loadScopes() } }
         if selectedScope != nil { requestPreview() }
     }
 

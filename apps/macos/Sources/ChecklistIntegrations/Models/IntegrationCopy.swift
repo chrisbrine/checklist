@@ -127,18 +127,30 @@ public enum IntegrationCopy {
     }
 
     public static func previewText(_ preview: IntegrationLinkPreview, startMode: StartMode, itemNoun: DisplayNoun) -> String {
-        let countText = preview.matchingCount.formatted(.number)
-        let noun = itemNoun.form(for: preview.matchingCount)
+        let newCount = max(0, preview.matchingCount - preview.alreadyImported)
+        let already = preview.alreadyImported
         if startMode == .onlyNew {
-            return preview.matchingCount == 0 ? "Creates no tickets now." : "Creates no tickets now. \(countText) open \(noun) are left out."
+            if preview.matchingCount == 0 { return "Creates no tickets now." }
+            if newCount == 0 { return "Creates no tickets now. All \(already.formatted(.number)) open \(itemNoun.form(for: already)) are already imported." }
+            return "Creates no tickets now. \(newCount.formatted(.number)) open \(itemNoun.form(for: newCount)) are left out."
         }
-        if preview.isLowerBound { return "Creates more than \(countText) Draft tickets." }
-        if preview.matchingCount == 0 { return "No open \(itemNoun.plural) to import right now." }
-        let word = preview.matchingCount == 1 ? "Draft ticket" : "Draft tickets"
-        if preview.matchingCount > preview.perRunCap {
-            return "Creates \(countText) \(word). The first check takes \(preview.perRunCap), the rest follow in later checks."
+        let alreadyNote = already > 0 ? " (\(already.formatted(.number)) already imported)" : ""
+        let word = newCount == 1 ? "Draft ticket" : "Draft tickets"
+        if preview.isLowerBound {
+            return newCount == 0
+                ? "At least \(preview.matchingCount.formatted(.number)) open \(itemNoun.form(for: preview.matchingCount)) matched\(alreadyNote)."
+                : "Creates at least \(newCount.formatted(.number)) new \(word)\(alreadyNote)."
         }
-        return "Creates \(countText) \(word)."
+        if newCount == 0 {
+            return already > 0
+                ? "All \(already.formatted(.number)) open \(itemNoun.form(for: already)) are already imported. Creates 0 new Draft tickets."
+                : "No open \(itemNoun.plural) to import right now."
+        }
+        if newCount > preview.perRunCap {
+            let queued = newCount - preview.perRunCap
+            return "Creates \(newCount.formatted(.number)) new \(word)\(alreadyNote). The first check takes \(preview.perRunCap), with \(queued.formatted(.number)) queued for later checks."
+        }
+        return "Creates \(newCount.formatted(.number)) new \(word)\(alreadyNote)."
     }
 
     public static func disconnectMessage(linkCount: Int, pendingActionCount: Int) -> String {

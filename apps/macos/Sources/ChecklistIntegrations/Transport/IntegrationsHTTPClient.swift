@@ -93,6 +93,7 @@ public struct IntegrationsHTTPClient: IntegrationsClientProtocol {
         if let projectID = request.projectID, !projectID.isEmpty { items.append(.init(name: "project_id", value: projectID)) }
         if let query = request.query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items.append(.init(name: "query", value: query)) }
         if let cursor = request.cursor, !cursor.isEmpty { items.append(.init(name: "cursor", value: cursor)) }
+        for remote in request.gitRemotes where !remote.isEmpty { items.append(.init(name: "git_remotes", value: remote)) }
         let data = try await bridge.read(.init(path: ["v1", "queries", "integration_scopes_list"], queryItems: items, projectID: request.projectID))
         return try decode(IntegrationScopesPage.self, from: data)
     }
@@ -122,61 +123,44 @@ public struct IntegrationsHTTPClient: IntegrationsClientProtocol {
     public func connect(_ request: ConnectAccountRequest) async throws -> ConnectAccountResponse {
         try await send("integration_connect", projectID: nil, key: "integration_connect:\(request.providerID)", payload: request)
     }
-
     public func editConnection(_ request: EditConnectionRequest) async throws -> ConnectAccountResponse {
         try await send("integration_connection_edit", projectID: nil, key: "integration_connection_edit:\(request.connectionID)", payload: request)
     }
-
     public func disconnect(_ request: DisconnectAccountRequest) async throws -> IntegrationConnection {
-        let out: ConnectionEnvelope = try await send("integration_disconnect", projectID: nil, key: "integration_disconnect:\(request.connectionID)", payload: request)
-        return out.connection
+        (try await send("integration_disconnect", projectID: nil, key: "integration_disconnect:\(request.connectionID)", payload: request) as ConnectionEnvelope).connection
     }
-
     public func createLink(_ request: CreateLinkRequest) async throws -> IntegrationLink {
-        let out: LinkEnvelope = try await send("integration_link_create", projectID: request.projectID, key: "integration_link_create:\(request.projectID):\(request.externalScope)", payload: request)
-        return out.link
+        (try await send("integration_link_create", projectID: request.projectID, key: "integration_link_create:\(request.projectID):\(request.externalScope)", payload: request) as LinkEnvelope).link
     }
-
     public func editLink(_ request: EditLinkRequest) async throws -> IntegrationLink {
-        let out: LinkEnvelope = try await send("integration_link_edit", projectID: request.projectID, key: "integration_link_edit:\(request.linkID)", payload: request)
-        return out.link
+        (try await send("integration_link_edit", projectID: request.projectID, key: "integration_link_edit:\(request.linkID)", payload: request) as LinkEnvelope).link
     }
-
     public func removeLink(_ request: RemoveLinkRequest) async throws {
         let _: EmptyEnvelope = try await send("integration_link_remove", projectID: request.projectID, key: "integration_link_remove:\(request.linkID)", payload: request)
     }
-
     public func resumeLinks(_ request: ResumeLinksRequest) async throws -> Int {
-        let out: ResumeEnvelope = try await send("integration_links_resume", projectID: nil, key: "integration_links_resume:\(request.linkID ?? "all")", payload: request)
-        return out.resumedCount
+        (try await send("integration_links_resume", projectID: nil, key: "integration_links_resume:\(request.linkID ?? "all")", payload: request) as ResumeEnvelope).resumedCount
     }
-
     public func startCheck(_ request: StartCheckRequest) async throws -> IntegrationCheckStartResponse {
         try await send("integration_check_start", projectID: request.projectID, key: "integration_check_start:\(request.projectID ?? "global")", payload: request)
     }
-
     public func saveSettings(_ request: SaveIntegrationSettingsRequest) async throws -> SaveIntegrationSettingsResponse {
         try await send("integration_settings_save", projectID: nil, key: "integration_settings_save", payload: request)
     }
 
     public func fetchExternalItem(projectID: String, taskID: String, externalItemID: String, refresh: Bool) async throws -> ExternalItemDetailResponse {
         let items = [
-            URLQueryItem(name: "project_id", value: projectID),
-            URLQueryItem(name: "task_id", value: taskID),
-            URLQueryItem(name: "external_item_id", value: externalItemID),
-            URLQueryItem(name: "refresh", value: refresh ? "true" : "false"),
+            URLQueryItem(name: "project_id", value: projectID), URLQueryItem(name: "task_id", value: taskID),
+            URLQueryItem(name: "external_item_id", value: externalItemID), URLQueryItem(name: "refresh", value: refresh ? "true" : "false"),
         ]
-        let data = try await bridge.read(.init(path: ["v1", "queries", "external_item_get"], queryItems: items, projectID: projectID))
-        return try decode(ExternalItemDetailResponse.self, from: data)
+        return try decode(ExternalItemDetailResponse.self, from: try await bridge.read(.init(path: ["v1", "queries", "external_item_get"], queryItems: items, projectID: projectID)))
     }
 
     public func recoverCommandReceipt(commandID: String) async throws -> CommandRecoveryOutcome {
         guard let reply = try await bridge.recoverCommand(commandID) else { return .absent }
-        switch reply.outcome {
-        case "succeeded", "committed": return .committed
-        case "accepted", "unknown": return .pending
-        default: return .rejected(reply.outcome)
-        }
+        if reply.outcome == "succeeded" || reply.outcome == "committed" { return .committed }
+        if reply.outcome == "accepted" || reply.outcome == "unknown" { return .pending }
+        return .rejected(reply.outcome)
     }
 
     private func send<P: Encodable, R: Decodable>(_ method: String, projectID: String?, key: String, payload: P) async throws -> R {
