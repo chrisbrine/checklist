@@ -92,6 +92,30 @@ import XCTest
         }
     }
 
+    func testWrappedSuggestionAtSmallWindowShowsMoreNoteTextAndAdoptsUnchanged() async throws {
+        let wrapped = "Keep the pause before the leap. The landing reads clearly."
+        let take = MediaPageNetwork.Take(suggestion: ("accepted", wrapped))
+        let network = try await MediaPageNetwork([take], sheet: (64, 64))
+        try await network.open(windows: 0) { _, fixture in
+            fixture.device.permit(12)
+            let session = StripSession()
+            let view = HostedView(DecisionStrip(session: session), size: CGSize(width: 600, height: 440))
+            defer { view.close(); session.clear() }
+            session.propose(try MediaPageNetwork.selection(0), client: fixture.client)
+            try await view.wait("the wrapped small-window take") { session.card?.review != nil && session.card?.state.isReading == false }
+            let card = try XCTUnwrap(session.card)
+            card.seen = Set(try XCTUnwrap(card.review).evidence)
+            try await view.wait("Keep and More note text") {
+                self.button("keep", view)?.isEnabled == true && view.isEnabled("More note text")
+            }
+            let surface = try XCTUnwrap(card.gate.surface)
+            XCTAssertLessThanOrEqual(surface.bounds.height, 106, "Compact strip with More note text must still leave >= 293 pt for the card")
+            let editor = try await read(.more, view, card)
+            XCTAssertEqual(editor.string, wrapped)
+            try await verifyChoice("keep", view, card, fixture)
+        }
+    }
+
     private func verifyChoice(_ key: String, _ view: HostedView, _ card: StripCard, _ fixture: OwnerFixture) async throws {
         card.gate.neutral()
         try await view.wait("leaving the editor") { !card.editing }

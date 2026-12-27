@@ -23,6 +23,7 @@ export class MediaPage {
   sounds = new Sounds();
   #end = null;
   #keysHelp = null;
+  #entryTop = false;
 
   constructor(app) {
     this.app = app;
@@ -37,6 +38,7 @@ export class MediaPage {
   /** Watches the room of the page: the ribbon has segments only while each one can be hit. */
   observe() {
     document.addEventListener("keydown", event => this.keys.press(event));
+    for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) window.addEventListener(type, () => { this.#entryTop = false; }, {capture: true, passive: true});
     this.place.observe();
     window.addEventListener("resize", () => {
       if (!this.isShown) return;
@@ -44,6 +46,7 @@ export class MediaPage {
       if (this.place.isLost) this.rounds.landing = this.rounds.currentId;
       if (this.width !== ui.main.clientWidth) this.app.main.render("passive");
       this.#measure();
+      this.#fitEntry();
     });
     if (typeof IntersectionObserver !== "function") return;
     this.#end = new IntersectionObserver(seen => { if (seen.some(entry => entry.isIntersecting)) void this.rounds.more(); }, {rootMargin: "600px"});
@@ -52,6 +55,7 @@ export class MediaPage {
   get isShown() { return this.app.main.page?.kind === "rounds"; }
 
   clear() {
+    this.#entryTop = false;
     this.menus.clear();
     this.place.clear();
     this.sounds.clear();
@@ -146,6 +150,7 @@ export class MediaPage {
 
   /** After a dropped connection the screen stays where it was, and the choice of groups gets those back that the list alone does not show. */
   #comeBack({anchors, groups, part}) {
+    this.#entryTop = false;
     this.rounds.returned = null;
     this.place.hold(anchors);
     void this.rounds.learnAllGroups(groups, part);
@@ -156,8 +161,23 @@ export class MediaPage {
     rounds.landing = null;
     place.release();
     const part = landing === "top" ? null : ui.list.querySelector(`[data-item="${CSS.escape(landing)}"]`);
+    this.#entryTop = landing === "top";
     if (part) part.scrollIntoView({block: rounds.view === "cards" ? "start" : "nearest"});
-    else if (landing === "top") this.#top();
+    else if (landing === "top") { this.#top(); this.#fitEntry(); }
+  }
+
+  /** At the smallest window, bring the first selected take fully above the strip on fresh entry without disturbing restored places. */
+  #fitEntry() {
+    const {rounds} = this;
+    if (!this.#entryTop || rounds.view !== "cards" || !rounds.currentId) return;
+    if (getComputedStyle(ui.toolbar.parentNode).position === "sticky") return;
+    const card = ui.list.querySelector(`.card[data-item="${CSS.escape(rounds.currentId)}"]`), screen = card?.querySelector(".take-screen");
+    if (!screen) return;
+    const foot = ui.list.querySelector(".viewer")?.offsetHeight ?? 0;
+    const limit = Math.min(ui.main.clientHeight || Infinity, window.innerHeight) - foot;
+    const bottom = Math.max(screen.getBoundingClientRect().bottom, card.querySelector("figcaption")?.getBoundingClientRect().bottom ?? 0,
+      card.querySelector(".take-toggle")?.getBoundingClientRect().bottom ?? 0);
+    if (bottom > limit + 1 && card.getBoundingClientRect().top > 1) card.scrollIntoView({block: "start"});
   }
 
   #top() {

@@ -123,11 +123,10 @@
   .card.take > .body:has(.notes) { grid-template-columns: minmax(0, 1fr) minmax(10rem, 13rem); }
 }
 @container page (max-width: 47.99rem) {
-  .card { padding: .45rem .7rem .55rem; }
-  .card > header { min-height: 1.65rem; margin-bottom: .35rem; }
+  .card { padding: .35rem .7rem .5rem; }
+  .card > header { min-height: 1.65rem; margin-bottom: .25rem; }
   .links { margin-left: 0; flex-basis: 100%; }
-  .links .link { min-height: 1.4rem; }
-  .card .take-stage figcaption { min-height: 1.65rem; padding-top: .2rem; }
+  .card .take-stage figcaption { min-height: 1.65rem; padding-top: .15rem; }
   .card.take > .body:has(.notes) { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
   .card .take-stage, .card .take-stage[data-count="2"] { --gap: .7rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .main > .take-slot > .still .reference::before { display: none; }

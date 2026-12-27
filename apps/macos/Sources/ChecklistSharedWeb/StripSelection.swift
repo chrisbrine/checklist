@@ -197,7 +197,7 @@ enum StripText {
 
     static func overflow(_ text: String, width: CGFloat, lines: Int = 4) -> Bool {
         let font = NSFont.systemFont(ofSize: 13)
-        let size = (text as NSString).boundingRect(with: CGSize(width: max(1, width - 12), height: .infinity),
+        let size = (text as NSString).boundingRect(with: CGSize(width: max(1, width - 18), height: .infinity),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
         let single = ("Ag" as NSString).size(withAttributes: [.font: font])
         return size.height > ceil(single.height) * CGFloat(lines) ||

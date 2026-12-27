@@ -36,8 +36,9 @@ extension StripFieldTests {
             XCTAssertEqual(surface.bounds.height, height, accuracy: 0.5)
             card.failed = true
             try await view.wait("the failure") {
-                view.shows("Preview unavailable. Retry or inspect in Closer look.") && view.isEnabled("Retry")
+                view.shows("Preview unavailable. Inspect in Closer look.") && view.isEnabled("Retry")
             }
+            XCTAssertFalse(view.texts.contains { $0.contains("Preview unavailable. Retry") })
             XCTAssertEqual(surface.bounds.height, height, accuracy: 0.5)
             card.failed = false
             card.seen = seen
@@ -73,7 +74,7 @@ extension StripFieldTests {
             defer { view.close(); session.clear() }
             session.propose(try MediaPageNetwork.selection(0), client: fixture.client)
             try await view.wait("preview failure with Retry") {
-                session.card?.failed == true && view.shows("Preview unavailable. Retry or inspect in Closer look.") &&
+                session.card?.failed == true && view.shows("Preview unavailable. Inspect in Closer look.") &&
                     view.isEnabled("Retry") && self.button("keep", view)?.isEnabled == false
             }
             XCTAssertTrue(view.views(WitnessView.self).allSatisfy { $0.drawn == nil })

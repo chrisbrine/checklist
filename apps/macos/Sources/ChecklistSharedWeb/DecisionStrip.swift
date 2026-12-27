@@ -47,6 +47,7 @@ struct StripContents: View {
     @State private var fullNote = false
     @State private var shortWindow = false
     @State var noteWidth: CGFloat = 512
+    @State private var fieldWidth: CGFloat = 0
     @State var showExclude = false
     @Environment(\.colorScheme) private var scheme
     var ink: StripInk { StripInk(dark: scheme == .dark) }
@@ -65,12 +66,17 @@ struct StripContents: View {
         !fullNote && !showExclude && review.state != "draft" && noteWidth >= 560 && review.candidates.count <= 1
     }
     private var noteLines: Int { fullNote ? (compact ? 3 : 9) : (compact ? 2 : (horizontalActions ? 2 : 4)) }
-    private var noteFieldWidth: CGFloat { horizontalActions ? max(180, noteWidth - 380) : noteWidth }
+    private var noteFieldWidth: CGFloat { fieldWidth > 0 ? fieldWidth : (horizontalActions ? max(120, noteWidth - 410) : noteWidth) }
     private var overflow: Bool { StripText.overflow(card.note, width: noteFieldWidth, lines: noteLines) }
+    private var showNoteOverflow: Bool { !card.state.decision.isUnknown && !review.recorded && overflow }
+    private var inlineMoreNote: Bool { horizontalActions && showNoteOverflow }
 
     var body: some View {
         stripRows
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { noteWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                noteWidth = $0
+                if let window = card.gate.surface?.window { fit(window) }
+            }
             .foregroundStyle(Color(nsColor: ink.title))
             .background(.background)
             .background(StripSurface(gate: card.gate))
@@ -78,7 +84,8 @@ struct StripContents: View {
             .onChange(of: card.state.changes, syncSession)
             .onChange(of: card.editing) { writing = card.editing }
             .onChange(of: writing) { card.editing = writing; card.gate.reset() }
-            .onChange(of: [fullNote, card.verifying]) { card.gate.reset() }
+            .onChange(of: [fullNote, card.verifying, overflow]) { card.gate.reset() }
+            .onChange(of: fieldWidth) { if let window = card.gate.surface?.window { fit(window) } }
             .onChange(of: card.feedback) { card.gate.reset() }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification), perform: windowResized)
             .task { await Task.yield(); if let window = card.gate.surface?.window { fit(window) }; card.gate.neutral() }
@@ -99,7 +106,7 @@ extension StripContents {
                 }
                 stripBody
             }
-            .padding(.horizontal, compact ? 12 : 16).padding(.top, compact ? 6 : 8).padding(.bottom, compact ? 8 : 10)
+            .padding(.horizontal, compact ? 12 : 16).padding(.top, compact ? 4 : 8).padding(.bottom, compact ? 6 : 10)
         }
     }
 
@@ -142,7 +149,7 @@ extension StripContents {
 
     /// The room for the status stays, so that nothing moves when the take is ready.
     private var heading: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: compact ? 1 : 2) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 HostButton(gate: card.gate, key: "title", title: title, help: displayed.identity)
                     .fixedSize(horizontal: false, vertical: true)
@@ -162,6 +169,7 @@ extension StripContents {
                         .font(.callout.weight(.medium))
                         .accessibilityHint("Retry loading the verified preview.")
                 }
+                if inlineMoreNote { moreNoteButton }
             }.frame(minHeight: 18, alignment: .leading)
         }.frame(minHeight: compact ? 38 : 42)
     }
@@ -179,7 +187,7 @@ extension StripContents {
     private var status: String? {
         if card.state.isSending { return "Sending…" }
         if review.hasContextAttention { return "The round’s context changed. An agent must update it first." }
-        if card.failed { return "Preview unavailable. Retry or inspect in Closer look." }
+        if card.failed { return "Preview unavailable. Inspect in Closer look." }
         if inspected || decided { return nil }
         if needsPlay && !card.play { return "Press Play to watch the verified preview." }
         if pictures.count != review.evidence.count { return "Inspect each original in Closer look." }
@@ -249,17 +257,22 @@ extension StripContents {
         }.labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
     }
 
+    private var moreNoteButton: some View {
+        Button("More note text") { fullNote.toggle(); writing = true }
+            .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
+            .font(.callout.weight(.medium))
+            .accessibilityHint("Expand and scroll through the entire decision note.")
+    }
+
     var note: some View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("", text: .init(get: { card.note }, set: card.type),
                       prompt: Text("Decision note").foregroundColor(Color(nsColor: ink.detail)), axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(1...noteLines).focused($writing)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
                 .accessibilityLabel("Decision note for \(title)")
                 .foregroundStyle(Color(nsColor: displayed.own ? ink.title : ink.detail))
-            if overflow {
-                Button("More note text") { fullNote.toggle(); writing = true }
-                    .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).accessibilityHint("Expand and scroll through the entire decision note.")
-            }
+            if overflow && !inlineMoreNote { moreNoteButton }
             if writing {
                 Button("Back to \(StripText.verb(card.waiting))") { writing = false; card.focusWaitingChoice() }
                     .keyboardShortcut(.return, modifiers: .command).buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))

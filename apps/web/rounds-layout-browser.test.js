@@ -66,27 +66,43 @@ test("the pictures of an item stand side by side at the sizes of the design, and
 });
 
 test("a single take is at least 350 px wide at normal desktop height and stays unclipped at the smallest window", {skip}, async () => {
-  const solo = () => R.round("solo", {title: "Forest crossing · The first jump", items: [R.item("t1", {title: "Take 1", hint: "Watch the tail and the pause just before landing.",
-    facts: {character: "Juniper", animation_label: "Jump", direction: "SE", take: 1, frame_rate: 8},
-    files: [R.file("take.mp4", bytes("take.mp4"), {id: "solo1"})]})]});
-  const host = {capabilities: ["native_page", "chrome", "strip"]};
+  const solo = (count = 1) => R.round("solo", {title: "Forest crossing · The first jump", items: Array.from({length: count}, (_, at) => R.item(`t${at + 1}`, {
+    title: `Take ${at + 1}`, hint: "Watch the tail and the pause just before landing.",
+    facts: {character: "Juniper", animation_label: "Jump", direction: "SE", take: at + 1, frame_rate: 8},
+    files: [R.file("take.mp4", bytes("take.mp4"), {id: `solo${at + 1}`}), R.reference("earlier.mp4", bytes("earlier.mp4"), 2, "Earlier take", `ref${at + 1}`)]}))});
+  const host = {capabilities: ["native_page", "chrome", "frames", "round_sheets", "closer_look", "strip", "place"]};
   const inspect = () => tab.run(() => {
-    const screen = document.querySelector(".card .take-screen").getBoundingClientRect();
-    const caption = document.querySelector(".card figcaption").getBoundingClientRect();
-    const toggle = document.querySelector(".card .take-toggle").getBoundingClientRect();
-    return {top: Math.round(screen.top), width: Math.round(screen.width), height: Math.round(screen.height),
-      bottom: Math.round(Math.max(caption.bottom, toggle.bottom)), limit: innerHeight};
+    const card = document.querySelector(".card"), screen = card.querySelector(".take-screen").getBoundingClientRect();
+    const caption = card.querySelector("figcaption").getBoundingClientRect(), toggle = card.querySelector(".take-toggle").getBoundingClientRect();
+    const linkHeights = [...card.querySelectorAll(".links button")].map(node => Math.round(node.getBoundingClientRect().height));
+    return {cardTop: Math.round(card.getBoundingClientRect().top), top: Math.round(screen.top), width: Math.round(screen.width),
+      height: Math.round(screen.height), bottom: Math.round(Math.max(caption.bottom, toggle.bottom)), limit: innerHeight,
+      toggleHeight: Math.round(toggle.height), linkHeights};
   });
   await page.openRounds([solo()], {width: 1100, height: 600, host});
   await page.drawing(1);
   const normal = await inspect();
   assert.ok(normal.width >= 350 && normal.bottom <= normal.limit, `normal desktop single take: ${JSON.stringify(normal)}`);
-  await page.openRounds([solo()], {width: 600, height: 300, host});
+  for (const [label, count, width, height, hash] of [["1-item 600x300", 1, 600, 300, ""], ["1-item 600x296", 1, 600, 296, ""],
+    ["20-item 600x296", 20, 600, 296, ""], ["first-item link", 20, 600, 296, "&round=solo&item=t1"]]) {
+    await page.openRounds([solo(count)], {width, height, host, hash});
+    await page.drawing(1);
+    const small = await inspect();
+    assert.ok(small.top >= 0 && small.height >= 200 && small.bottom <= small.limit, `${label} before any scroll: ${JSON.stringify(small)}`);
+    assert.ok(small.toggleHeight >= 24 && small.linkHeights.length >= 2 && small.linkHeights.every(h => h >= 24), `${label} hit targets >= 24px: ${JSON.stringify(small)}`);
+    assert.deepEqual(await sideways(), [], label);
+  }
+  await page.openRounds([solo(20)], {width: 600, height: 399, host});
   await page.drawing(1);
-  await tab.run(() => document.querySelector(".card").scrollIntoView({block: "start"}));
-  const small = await inspect();
-  assert.ok(small.top >= 0 && small.height >= 200 && small.bottom <= small.limit, `smallest desktop single take: ${JSON.stringify(small)}`);
-  assert.deepEqual(await sideways(), []);
+  await tab.send("Emulation.setDeviceMetricsOverride", {width: 600, height: 296, deviceScaleFactor: 1, mobile: false});
+  await tab.until("resize fit", () => document.querySelector(".card figcaption").getBoundingClientRect().bottom <= innerHeight);
+  const shrunk = await inspect();
+  assert.ok(shrunk.top >= 0 && shrunk.height >= 200 && shrunk.bottom <= shrunk.limit, `399->296 height shrink: ${JSON.stringify(shrunk)}`);
+  const saved = JSON.stringify({round: "solo", item: "t1", view: "cards", options: {}, anchors: [{item: "t1", top: 120}]});
+  await page.openRounds([solo(20)], {width: 600, height: 296, host: {...host, place: saved}});
+  await page.drawing(1);
+  const restored = await inspect();
+  assert.ok(Math.abs(restored.cardTop - 120) <= 2, `restored position must stay untouched: ${JSON.stringify(restored)}`);
 });
 
 test("large text changes to the narrower layout, and nothing gets lost", {skip}, async () => {

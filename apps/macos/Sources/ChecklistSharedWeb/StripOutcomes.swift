@@ -11,12 +11,13 @@ extension StripContents {
         }.fixedSize()
     }
 
-    @ViewBuilder var decisionRow: some View {
-        if horizontalActions {
-            HStack(alignment: .top, spacing: 8) { note; inlineChoices }
-        } else {
+    var decisionRow: some View {
+        let layout = horizontalActions
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 4 : 6))
+        return layout {
             note
-            choices
+            if horizontalActions { inlineChoices } else { choices }
         }
     }
 
