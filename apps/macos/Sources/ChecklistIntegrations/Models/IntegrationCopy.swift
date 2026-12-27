@@ -127,13 +127,8 @@ public enum IntegrationCopy {
     }
 
     public static func previewText(_ preview: IntegrationLinkPreview, startMode: StartMode, itemNoun: DisplayNoun) -> String {
-        let newCount = max(0, preview.matchingCount - preview.alreadyImported)
-        let already = preview.alreadyImported
-        if startMode == .onlyNew {
-            if preview.matchingCount == 0 { return "Creates no tickets now." }
-            if newCount == 0 { return "Creates no tickets now. All \(already.formatted(.number)) open \(itemNoun.form(for: already)) are already imported." }
-            return "Creates no tickets now. \(newCount.formatted(.number)) open \(itemNoun.form(for: newCount)) are left out."
-        }
+        let newCount = max(0, preview.matchingCount - preview.alreadyImported), already = preview.alreadyImported
+        if startMode == .onlyNew { return onlyNewPreviewText(preview, newCount: newCount, itemNoun: itemNoun) }
         let alreadyNote = already > 0 ? " (\(already.formatted(.number)) already imported)" : ""
         let word = newCount == 1 ? "Draft ticket" : "Draft tickets"
         if preview.isLowerBound {
@@ -153,35 +148,30 @@ public enum IntegrationCopy {
         return "Creates \(newCount.formatted(.number)) new \(word)\(alreadyNote)."
     }
 
+    private static func onlyNewPreviewText(_ preview: IntegrationLinkPreview, newCount: Int, itemNoun: DisplayNoun) -> String {
+        let already = preview.alreadyImported
+        if preview.isLowerBound {
+            if newCount == 0 {
+                return "0 Draft tickets will be created now (at least \(already.formatted(.number)) open \(itemNoun.form(for: already)) checked are already imported; more open \(itemNoun.plural) may exist)."
+            }
+            let alreadyPart = already > 0 ? ", \(already.formatted(.number)) already imported" : ""
+            return "0 Draft tickets will be created now (at least \(newCount.formatted(.number)) open \(itemNoun.form(for: newCount)) left out\(alreadyPart); more open \(itemNoun.plural) may exist)."
+        }
+        if preview.matchingCount == 0 { return "Creates no tickets now." }
+        if newCount == 0 { return "Creates no tickets now. All \(already.formatted(.number)) open \(itemNoun.form(for: already)) are already imported." }
+        return "Creates no tickets now. \(newCount.formatted(.number)) open \(itemNoun.form(for: newCount)) are left out."
+    }
+
     public static func disconnectMessage(linkCount: Int, pendingActionCount: Int) -> String {
-        var parts: [String] = []
-        if linkCount > 0 {
-            parts.append("Checks and updates stop for \(linkCount == 1 ? "1 link" : "\(linkCount) links").")
-        }
+        var parts = linkCount > 0 ? ["Checks and updates stop for \(linkCount == 1 ? "1 link" : "\(linkCount) links")."] : []
         parts.append("Your tickets and their history stay.")
-        if pendingActionCount > 0 {
-            let word = pendingActionCount == 1 ? "1 update that is" : "\(pendingActionCount) updates that are"
-            parts.append("\(word) still waiting will not be sent.")
-        }
+        if pendingActionCount > 0 { parts.append("\(pendingActionCount == 1 ? "1 update that is" : "\(pendingActionCount) updates that are") still waiting will not be sent.") }
         return parts.joined(separator: " ")
     }
-
-    public static func removeLinkMessage(itemPlural: String) -> String {
-        "Checklist stops importing its \(itemPlural) and stops updating them. Tickets and history stay."
-    }
-
-    public static func tokenInVaultWarning(tokenMethodLabel: String = "Token") -> String {
-        "That looks like a token, not a name. Use the \(tokenMethodLabel) tab."
-    }
-
+    public static func removeLinkMessage(itemPlural: String) -> String { "Checklist stops importing its \(itemPlural) and stops updating them. Tickets and history stay." }
+    public static func tokenInVaultWarning(tokenMethodLabel: String = "Token") -> String { "That looks like a token, not a name. Use the \(tokenMethodLabel) tab." }
     public static func intervalLabel(hours: Int?) -> String {
         guard let hours else { return "Off" }
-        switch hours {
-        case 24: return "24 hours"
-        case 48: return "48 hours (default)"
-        case 72: return "72 hours"
-        case 168: return "7 days"
-        default: return "\(hours) hours"
-        }
+        return [24: "24 hours", 48: "48 hours (default)", 72: "72 hours", 168: "7 days"][hours] ?? "\(hours) hours"
     }
 }

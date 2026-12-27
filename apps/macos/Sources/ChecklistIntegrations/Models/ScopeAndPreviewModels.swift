@@ -118,9 +118,29 @@ public enum IntegrationGitConfig {
             guard let name = current, let eq = line.firstIndex(of: "=") else { continue }
             let key = line[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
             let val = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-            if key == "url", !val.isEmpty { results.append("\(name)=\(val)") }
+            if key == "url", let clean = sanitizeRemoteURL(val) { results.append("\(name)=\(clean)") }
         }
         return results
+    }
+
+    /// Strips any embedded userinfo, passwords, query strings, or fragments from a Git remote URL.
+    public static func sanitizeRemoteURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isNewline) else { return nil }
+        guard trimmed.contains("://") else { return sanitizeSCPRemote(trimmed) }
+        guard var comps = URLComponents(string: trimmed), let host = comps.host, !host.isEmpty else { return nil }
+        comps.user = nil; comps.password = nil; comps.query = nil; comps.fragment = nil
+        guard let clean = comps.url?.absoluteString, !clean.contains("@") else { return nil }
+        return clean
+    }
+
+    private static func sanitizeSCPRemote(_ raw: String) -> String? {
+        let noUser = raw.split(separator: "@", maxSplits: 1).last.map(String.init) ?? raw
+        guard let colon = noUser.firstIndex(of: ":") else { return nil }
+        let host = String(noUser[..<colon])
+        let path = String(noUser[noUser.index(after: colon)...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !host.isEmpty, !path.isEmpty, !host.contains("/"), !path.contains("@") else { return nil }
+        return "https://\(host)/\(path)"
     }
 
     private static func remoteHeaderName(_ line: String) -> String? {

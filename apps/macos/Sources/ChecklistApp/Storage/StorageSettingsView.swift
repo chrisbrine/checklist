@@ -8,11 +8,10 @@ public struct StorageProject: Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
     public let archived: Bool
+    public let workspacePath: String?
 
-    public init(id: String, name: String, archived: Bool = false) {
-        self.id = id
-        self.name = name
-        self.archived = archived
+    public init(id: String, name: String, archived: Bool = false, workspacePath: String? = nil) {
+        self.id = id; self.name = name; self.archived = archived; self.workspacePath = workspacePath
     }
 }
 

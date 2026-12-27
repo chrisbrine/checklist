@@ -15,7 +15,7 @@ struct IntegrationsSettingsTab: View {
         self.projects = projects
         self.refreshID = refreshID
         self.namespace = namespace
-        let initial = projects.map { IntegrationProjectSummary(id: $0.id, name: $0.name, archived: $0.archived) }
+        let initial = Self.mapProjects(projects)
         _store = State(initialValue: IntegrationsStore(
             client: IntegrationsClientAdapter.makeClient(client: client, namespace: namespace),
             projects: initial,
@@ -29,9 +29,19 @@ struct IntegrationsSettingsTab: View {
         IntegrationsSettingsView(store: store, refreshID: refreshID)
             .onChange(of: projects) { _, updated in
                 let existingEpics = Dictionary(uniqueKeysWithValues: store.projects.map { ($0.id, $0.epics) })
-                store.projects = updated.map {
-                    IntegrationProjectSummary(id: $0.id, name: $0.name, archived: $0.archived, epics: existingEpics[$0.id] ?? [])
-                }
+                store.projects = Self.mapProjects(updated, preservingEpics: existingEpics)
             }
+    }
+
+    static func mapProjects(
+        _ projects: [StorageProject],
+        preservingEpics existing: [String: [IntegrationEpicSummary]] = [:]
+    ) -> [IntegrationProjectSummary] {
+        projects.map {
+            IntegrationProjectSummary(
+                id: $0.id, name: $0.name, archived: $0.archived,
+                epics: existing[$0.id] ?? [], workspacePath: $0.workspacePath
+            )
+        }
     }
 }
