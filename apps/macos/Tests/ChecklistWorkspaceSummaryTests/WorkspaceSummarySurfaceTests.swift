@@ -4,25 +4,6 @@ import Foundation
 import XCTest
 
 @MainActor
-private final class SpySummaryDesk: OverviewDesk, ProjectInfoDesk {
-    var kept: Set<PageID> = []
-    var clearedProjects: [PageID?] = []
-    var settingsProjects: [PageID] = []
-
-    func keep(_ projects: Set<PageID>) { kept = projects }
-    func reread() {}
-    func openProject(_ project: PageID) { _ = project }
-    func openTicket(_ ticket: PageID, in project: PageID) { _ = (ticket, project) }
-    func openInbox(project: PageID?, kind: String?, id: PageID?) { _ = (project, kind, id) }
-    func openSettings(project: PageID) { settingsProjects.append(project) }
-    func clearDigest(project: PageID?) async throws -> String {
-        clearedProjects.append(project)
-        return "2026-12-26T15:00:00Z"
-    }
-    func offer(_ title: String, action: @escaping @MainActor () -> Void) { _ = (title, action) }
-}
-
-@MainActor
 final class WorkspaceSummarySurfaceTests: XCTestCase {
     func testISOInstantValidationAcceptsUTCAndRejectsMalformedTimestamps() {
         XCTAssertTrue(SummaryReads.validISOInstant("2026-12-26T00:00:00Z"))
@@ -41,7 +22,7 @@ final class WorkspaceSummarySurfaceTests: XCTestCase {
         XCTAssertEqual(surface.routes.count, 3)
         XCTAssertEqual(surface.cursorNames, ["next_cursor": "cursor", "previous_cursor": "cursor"])
         XCTAssertEqual(desk.kept, [PageID("p1")])
-        XCTAssertTrue(surface.capabilities.contains("clear_digest"))
+        XCTAssertTrue(Set(["begin_digest", "advance_digest", "clear_digest"]).isSubset(of: surface.capabilities))
     }
 
     func testProjectInfoSurfacePinsToSelectedProjectAndRejectsForeignScope() async {

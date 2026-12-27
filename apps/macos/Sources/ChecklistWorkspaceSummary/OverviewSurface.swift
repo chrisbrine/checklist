@@ -1,8 +1,8 @@
 import ChecklistSharedWeb
 import Foundation
 
-/// Shared Overview surface conforming to `PageSurface`.
-/// Tracks delivered tickets, requests, and completed-digest completion before permitting `clear_digest`.
+/// A surface lives for one DesktopHost view. Two simultaneous reads populate the
+/// requests and groups separately. Each new read supersedes its own previous reply.
 @MainActor
 package final class OverviewSurface: PageSurface {
     package let title = "Overview"
@@ -11,187 +11,186 @@ package final class OverviewSurface: PageSurface {
     package let routes = SummaryReads.overviewRoutes
     package let replyFields = SummaryReads.overviewFields
     package let cursorNames = SummaryReads.overviewCursors
-
-    private weak var desk: (any OverviewDesk)?
-    private var seenTickets = Set<OverviewItemKey>()
-    private var seenRequests = Set<OverviewRequestKey>()
-    private var completedDigestReady = false
-
-    package init(projects: [PageProject], desk: any OverviewDesk) {
-        self.desk = desk
-        self.projects = projects
-    }
-
-    private var projectIDs: Set<PageID> { Set(projects.map { PageID($0.id) }) }
-
-    package var capabilities: [String] {
-        SummaryReads.surfaceCapabilities(for: requests)
-    }
-
     package let requests: [String: PageRequestRule] = [
         "open_project": .init(["project_id"], press: true),
         "open_ticket": .init(["project_id", "task_id"], press: true),
-        "open_inbox": .init([], optional: ["project_id", "kind", "id", "query"], press: true),
-        "clear_digest": .init([], optional: ["project_id"], press: true),
+        "open_inbox": .init(optional: ["project_id", "kind", "id", "query"], limits: ["query": 4_000], press: true),
+        "begin_digest": .init(optional: ["project_id"]),
+        "advance_digest": .init(["visit"], optional: ["project_id"], limits: ["visit": 128]),
+        "clear_digest": .init(["visit"], optional: ["project_id"], limits: ["visit": 128], press: true),
     ]
+    package var capabilities: [String] { Set(requests.keys).union(["chrome", "place", "native_page"]).sorted() }
 
-    package func prepare() async { desk?.keep(projectIDs) }
+    let desk: any OverviewDesk
+    private let defaults: UserDefaults
+    private let now: @MainActor () -> Date
+    private var visit: OverviewVisit?
+    private var beginning: UUID?
+    private var display = DigestDisplay()
+    private var groupRead: UUID?
+    private var summaryRead: UUID?
+    private var previewRead: UUID?
+    private(set) var selection: PageID?
+    private(set) var groups = OverviewDeliveredBatch()
+    private(set) var summary = OverviewDeliveredBatch()
+    private(set) var preview: SummaryRequestKey?
+    private(set) var search: String?
+    private(set) var generation = UUID()
 
-    package func accepts(_ address: PageAddress) -> Bool {
-        SummaryReads.acceptsOverview(address)
+    package init(projects: [PageProject], desk: any OverviewDesk,
+                 defaults: UserDefaults = .standard, now: @escaping @MainActor () -> Date = Date.init) {
+        (self.projects, self.desk, self.defaults, self.now) = (projects, desk, defaults, now)
     }
 
-    package func delivered(_ reply: PageValue, for address: PageAddress) throws {
-        if address.path == ["workspace", "overview"] {
-            try recordOverview(reply, surface: address.query["surface"] ?? "")
-        } else if address.path == ["workspace", "overview", "summary"] {
-            try recordSummary(reply)
-        } else {
-            try recordRequestPreview(reply)
-        }
-    }
+    var projectIDs: Set<PageID> { Set(projects.map { PageID($0.id) }) }
 
+    package func prepare() async { desk.keep(projectIDs) }
     package func lists(_ file: PageFile) -> Bool { false }
-
     package func classes(of change: PageChange) -> [String] {
         SummaryReads.overviewClasses(family: change.family, kind: change.kind)
     }
 
     package func scope(to projects: [PageProject]) {
+        let before = projectIDs
         self.projects = projects
-        completedDigestReady = false
-        pruneDelivered(keeping: projectIDs)
+        if before != projectIDs { reset(to: nil) }
+        desk.keep(projectIDs)
     }
 
-    private func pruneDelivered(keeping allowed: Set<PageID>) {
-        seenTickets = seenTickets.filter { allowed.contains($0.project) }
-        seenRequests = seenRequests.filter { allowed.contains($0.project) }
-        desk?.keep(allowed)
+    package func changed() {
+        invalidateReads()
+        desk.reread()
     }
-
-    package func changed() { desk?.reread() }
 
     package func end() {
-        seenTickets.removeAll()
-        seenRequests.removeAll()
-        completedDigestReady = false
+        projects = []
+        reset(to: nil)
+    }
+
+    private func reset(to project: PageID?) {
+        selection = project
+        visit = nil
+        beginning = nil
+        invalidateReads()
+    }
+
+    private func invalidateReads() {
+        generation = UUID()
+        groupRead = nil
+        groups = OverviewDeliveredBatch()
+        display = DigestDisplay()
+        clearSummary()
+    }
+
+    private func clearSummary() {
+        summaryRead = nil
+        summary = OverviewDeliveredBatch()
+        search = nil
+        previewRead = nil
+        preview = nil
+    }
+
+    package func accepts(_ address: PageAddress) -> Bool {
+        guard !projects.isEmpty, SummaryReads.acceptsOverview(address, allowed: projectIDs) else { return false }
+        if address.path.first == "projects" {
+            guard summary.requests.contains(where: { $0.project == address.project && $0.id == PageID(address.path[3]) })
+            else { return false }
+            previewRead = address.readID
+            preview = nil
+            return true
+        }
+        if address.path.last == "summary" {
+            if selection != address.project { reset(to: address.project) }
+            if !(address.query["text"] ?? "").isEmpty { invalidateReads() }
+            clearSummary()
+            summaryRead = address.readID
+            return true
+        }
+        return acceptGroup(address)
+    }
+
+    private func acceptGroup(_ address: PageAddress) -> Bool {
+        guard address.project == selection, let visit else { return false }
+        if let since = address.query["since"], since != visit.since { return false }
+        let surface = address.query["surface"]
+        if surface != "overview" || !(search ?? "").isEmpty { clearSummary() }
+        generation = UUID()
+        groups = OverviewDeliveredBatch()
+        groupRead = address.readID
+        display.loading(continuation: surface == "completed_since" && address.query["cursor"] != nil)
+        return true
+    }
+
+    package func delivered(_ reply: PageValue, for address: PageAddress) throws {
+        guard !projects.isEmpty, !Task.isCancelled else { throw PageRefusal() }
+        switch Optional(address.readID) {
+        case groupRead:
+            groupRead = nil
+            groups = try OverviewValidation.validateOverview(reply, address: address, allowed: projectIDs)
+            display.record(groups.digest)
+        case summaryRead:
+            summaryRead = nil
+            summary = try OverviewValidation.validateSummary(reply, address: address, allowed: projectIDs)
+            let text = address.query["text"] ?? ""
+            if text.isEmpty { summary.tickets.removeAll() }
+            if reply["tickets_page"]["requests_available"].flag == true { search = text }
+        case previewRead:
+            previewRead = nil
+            let batch = try OverviewValidation.validateRequestPreview(reply, address: address, allowed: projectIDs)
+            guard let key = batch.requests.first, summary.requests.contains(key) else { throw PageRefusal() }
+            preview = key
+        default: throw PageRefusal()
+        }
     }
 
     package func perform(_ request: PageRequest) async throws -> [String: String] {
-        if request.kind == "clear_digest" {
-            return try await performClearDigest(request)
-        }
-        try action(for: request)()
-        return [:]
-    }
-
-    package func offer(_ request: PageRequest) {
-        guard request.kind != "clear_digest", (try? action(for: request)) != nil else { return }
-        let label = request.kind == "open_ticket" ? "Open ticket" : request.kind == "open_inbox" ? "Open Needs You" : "Open project"
-        desk?.offer(label) { [weak self] in try? self?.action(for: request)() }
-    }
-
-    private func recordOverview(_ reply: PageValue, surface: String) throws {
-        if surface == "overview" {
-            let groups = reply["groups"]
-            for name in SummaryReads.overviewSurfaces where name != "overview" {
-                try recordGroup(groups[name], name: name)
-            }
-        } else {
-            try recordGroup(reply, name: surface)
-        }
-    }
-
-    private func recordGroup(_ group: PageValue, name: String) throws {
-        guard !group.names.isEmpty else { return }
-        if group["available"].flag == false { return }
-        for row in group["rows"].rows {
-            guard let project = row["project_id"].id, projectIDs.contains(project) else { throw PageRefusal() }
-            if name != "project_counts", let id = row["id"].id {
-                seenTickets.insert(.init(project: project, id: id))
-            }
-        }
-        if name == "completed_since" {
-            completedDigestReady = group["has_more"].flag == false && !group["rows"].rows.isEmpty
-        }
-    }
-
-    private func recordSummary(_ reply: PageValue) throws {
-        let tickets = reply["tickets"]
-        if tickets["available"].flag != false {
-            for row in tickets["rows"].rows {
-                guard let project = row["project_id"].id, projectIDs.contains(project), let id = row["id"].id else {
-                    throw PageRefusal()
-                }
-                seenTickets.insert(.init(project: project, id: id))
-            }
-        }
-        let requests = reply["requests"]
-        if requests["available"].flag != false {
-            for row in requests["rows"].rows {
-                guard let project = row["project_id"].id, projectIDs.contains(project),
-                      let id = row["id"].id, let kind = row["kind"].text else { throw PageRefusal() }
-                seenRequests.insert(.init(project: project, kind: kind, id: id))
-            }
-        }
-    }
-
-    private func recordRequestPreview(_ reply: PageValue) throws {
-        let summary = reply["item"]["summary"]
-        guard let project = summary["project_id"].id, projectIDs.contains(project),
-              let id = summary["id"].id, let kind = summary["kind"].text else { throw PageRefusal() }
-        seenRequests.insert(.init(project: project, kind: kind, id: id))
-    }
-
-    private func performClearDigest(_ request: PageRequest) async throws -> [String: String] {
-        guard let desk, completedDigestReady else { throw PageRefusal() }
-        let projectText = request.text("project_id")
-        let project = projectText.isEmpty ? nil : PageID(projectText)
-        if let project, !projectIDs.contains(project) { throw PageRefusal() }
-        let since = try await desk.clearDigest(project: project)
-        completedDigestReady = false
-        return ["since": since]
-    }
-
-    private func action(for request: PageRequest) throws -> @MainActor () -> Void {
-        guard let desk else { throw PageRefusal() }
+        guard !projects.isEmpty, !Task.isCancelled else { throw PageRefusal() }
         switch request.kind {
-        case "open_project":
-            let project = PageID(request.text("project_id"))
-            guard projectIDs.contains(project) else { throw PageRefusal() }
-            return { desk.openProject(project) }
-        case "open_ticket":
-            let project = PageID(request.text("project_id")), task = PageID(request.text("task_id"))
-            guard seenTickets.contains(.init(project: project, id: task)) else { throw PageRefusal() }
-            return { desk.openTicket(task, in: project) }
-        case "open_inbox":
-            return try inboxAction(request, desk: desk)
-        default:
-            throw PageRefusal()
+        case "begin_digest": return try await begin(request)
+        case "advance_digest", "clear_digest": return try await record(request)
+        default: try await navigate(request); return [:]
         }
     }
 
-    private func inboxAction(_ request: PageRequest, desk: any OverviewDesk) throws -> @MainActor () -> Void {
-        let projectText = request.text("project_id"), idText = request.text("id"), kindText = request.text("kind")
-        let project = projectText.isEmpty ? nil : PageID(projectText)
-        if let project, !projectIDs.contains(project) { throw PageRefusal() }
-        if !idText.isEmpty {
-            guard let project, !kindText.isEmpty,
-                  seenRequests.contains(.init(project: project, kind: kindText, id: PageID(idText)))
-            else { throw PageRefusal() }
-            return { desk.openInbox(project: project, kind: kindText, id: PageID(idText)) }
-        }
-        return { desk.openInbox(project: project, kind: nil, id: nil) }
+    private func begin(_ request: PageRequest) async throws -> [String: String] {
+        let project = request.fields["project_id"].map(PageID.init)
+        guard Set(request.fields.keys).isSubset(of: ["project_id"]),
+              project.map(projectIDs.contains) ?? true else { throw PageRefusal() }
+        if selection != project || visit != nil { reset(to: project) }
+        let stamp = UUID()
+        beginning = stamp
+        let key = try await desk.digestKey(project: project)
+        guard beginning == stamp, !key.isEmpty, !Task.isCancelled else { throw PageRefusal() }
+        let current = OverviewVisit(key: key, view: request.view, project: project, now: now(), defaults: defaults)
+        visit = current
+        return current.reply
     }
-}
 
-private struct OverviewItemKey: Hashable {
-    let project: PageID
-    let id: PageID
-}
+    private func verified(_ request: PageRequest, clearing: Bool) throws -> OverviewVisit {
+        guard let current = visit, request.view == current.view, request.text("visit") == current.handle,
+              Set(request.fields.keys).isSubset(of: ["project_id", "visit"]),
+              request.fields["project_id"].map(PageID.init) == current.project,
+              clearing ? display.clearable : (display.initial && !current.advanced) else { throw PageRefusal() }
+        return current
+    }
 
-private struct OverviewRequestKey: Hashable {
-    let project: PageID
-    let kind: String
-    let id: PageID
+    private func record(_ request: PageRequest) async throws -> [String: String] {
+        let clearing = request.kind == "clear_digest", stamp = generation
+        let current = try verified(request, clearing: clearing)
+        let key = try await desk.digestKey(project: current.project)
+        guard key == current.key, current.handle == visit?.handle, stamp == generation,
+              !Task.isCancelled else { throw PageRefusal() }
+        if !clearing {
+            guard visit?.advanced == false else { throw PageRefusal() }
+            current.record(current.entered, in: defaults)
+            visit?.advanced = true
+            return [:]
+        }
+        let time = now()
+        current.record(time, in: defaults)
+        let next = OverviewVisit(key: key, view: request.view, project: selection, now: time, defaults: defaults)
+        invalidateReads()
+        visit = next
+        return next.reply
+    }
 }

@@ -2,8 +2,8 @@ import ChecklistSharedWeb
 import Foundation
 
 /// Shared Project Info surface conforming to `PageSurface`.
-/// Pinned to one selected project, exposes only its verified displayed icon via `lists(_:)`,
-/// and hands off settings edits to native `ChecklistWorkspaceSettings` via `native_sheet`.
+/// Pinned to one selected project, binds only its verified displayed icon by exact version and SHA-256,
+/// validates independent per-part revisions, and hands off settings edits with fresh host revalidation.
 @MainActor
 package final class ProjectInfoSurface: PageSurface {
     package let title = "Project Info"
@@ -14,52 +14,60 @@ package final class ProjectInfoSurface: PageSurface {
     package let cursorNames: [String: String] = [:]
 
     private let selectedProject: PageID
-    private weak var desk: (any ProjectInfoDesk)?
+    private let desk: any ProjectInfoDesk
+    private var reads: [String: UUID] = [:]
+    private var displayed: UUID?
     private var displayedIcon: VerifiedIcon?
+    private var revisions = PartRevisions()
 
     package init(project: PageProject, desk: any ProjectInfoDesk) {
-        self.projects = [project]
-        self.selectedProject = PageID(project.id)
+        (self.projects, self.selectedProject, self.desk) = ([project], PageID(project.id), desk)
         self.start = ["project": project.id, "tab": "info"]
-        self.desk = desk
     }
 
-    package var capabilities: [String] {
-        SummaryReads.surfaceCapabilities(for: requests)
-    }
+    package let capabilities = ["chrome", "native_page", "native_sheet", "open_project", "place"]
 
     package let requests: [String: PageRequestRule] = [
         "open_project": .init(["project_id"], press: true),
         "native_sheet": .init(["sheet", "project_id"], press: true),
     ]
 
-    package func prepare() async { desk?.keep([selectedProject]) }
+    package func prepare() async {
+        desk.keep(projects.isEmpty ? [] : [selectedProject])
+    }
 
     package func accepts(_ address: PageAddress) -> Bool {
-        SummaryReads.acceptsProjectInfo(address, project: selectedProject)
+        guard !projects.isEmpty, SummaryReads.acceptsProjectInfo(address, project: selectedProject) else { return false }
+        if address.path.count == 2 {
+            displayed = nil
+            displayedIcon = nil
+        }
+        reads[part(address)] = address.readID
+        return true
+    }
+
+    private func part(_ address: PageAddress) -> String {
+        address.path.count == 2 ? "project" : address.path.last ?? ""
     }
 
     package func delivered(_ reply: PageValue, for address: PageAddress) throws {
-        guard reply["schema_version"].number == 1 else { throw PageRefusal() }
+        guard !projects.isEmpty, !Task.isCancelled, reads[part(address)] == address.readID,
+              reply["schema_version"].number == 1, address.project == selectedProject else { throw PageRefusal() }
+        reads[part(address)] = nil
         let item = reply["item"]
         if address.path.count == 2 {
-            guard item["id"].id == selectedProject else { throw PageRefusal() }
-            let icon = item["icon"]
-            if let version = icon["version"].text, let sha256 = icon["sha256"].text {
-                displayedIcon = .init(version: version, sha256: sha256)
-            } else {
-                displayedIcon = nil
-            }
-        } else {
-            guard item["project_id"].id == selectedProject else { throw PageRefusal() }
+            try deliverProjectPart(item)
+            displayed = address.readID
         }
+        else if address.path.count == 3, address.path[2] == "policy" { try deliverPolicyPart(item) }
+        else if address.path.count == 3, address.path[2] == "taxonomy" { try deliverTaxonomyPart(item) }
+        else { throw PageRefusal() }
     }
 
-    /// Only the displayed project icon by exact version and SHA-256 digest; never attachments or takes.
+    /// Authorizes ONLY the currently displayed icon by exact project, version, and SHA-256 digest.
     package func lists(_ file: PageFile) -> Bool {
-        guard file.attachment == nil,
-              file.project == selectedProject,
-              let displayedIcon else { return false }
+        guard !projects.isEmpty, file.project == selectedProject, let displayedIcon,
+              file.iconID == displayedIcon.objectID else { return false }
         return file.version == displayedIcon.version && file.digest == displayedIcon.sha256
     }
 
@@ -67,43 +75,104 @@ package final class ProjectInfoSurface: PageSurface {
         SummaryReads.projectInfoClasses(family: change.family, kind: change.kind)
     }
 
-    package func scope(to projects: [PageProject]) {
-        self.projects = projects.filter { PageID($0.id) == selectedProject }
-        if self.projects.isEmpty { displayedIcon = nil }
-        desk?.keep(Set(self.projects.map { PageID($0.id) }))
+    package func kept(of place: PageValue) -> String? {
+        guard !place.names.isEmpty, !projects.isEmpty else { return nil }
+        if let project = place["project"].id, project != selectedProject { return nil }
+        return SummaryReads.canonicalJSON(["details_open": place["details_open"].flag == true, "project": selectedProject.text] as [String: Any])
     }
 
-    package func changed() { desk?.reread() }
-    package func end() { displayedIcon = nil }
+    package func scope(to projects: [PageProject]) {
+        self.projects = projects.filter { PageID($0.id) == selectedProject }
+        if self.projects.isEmpty { end() }
+        desk.keep(Set(self.projects.map { PageID($0.id) }))
+    }
+
+    private func invalidate() {
+        reads.removeAll()
+        displayed = nil
+        displayedIcon = nil
+    }
+
+    package func changed() {
+        invalidate()
+        desk.reread()
+    }
+
+    package func end() {
+        projects = []
+        invalidate()
+    }
+
+    private func allowed(_ request: PageRequest) -> Bool {
+        guard displayed != nil, PageID(request.text("project_id")) == selectedProject else { return false }
+        let fields = Set(request.fields.keys)
+        if request.kind == "open_project" { return fields == ["project_id"] }
+        return request.kind == "native_sheet" && fields == ["sheet", "project_id"]
+            && request.text("sheet") == "project_settings"
+    }
 
     package func perform(_ request: PageRequest) async throws -> [String: String] {
-        try action(for: request)()
+        guard allowed(request), let stamp = displayed else { throw PageRefusal() }
+        let settings = request.kind == "native_sheet"
+        let valid = settings ? await desk.validateSettings(project: selectedProject) : await desk.validateProject(selectedProject)
+        guard valid, stamp == displayed, !Task.isCancelled else { throw PageRefusal() }
+        if settings { desk.openSettings(project: selectedProject) }
+        else { desk.openProject(selectedProject) }
         return [:]
     }
 
     package func offer(_ request: PageRequest) {
-        guard (try? action(for: request)) != nil else { return }
-        let label = request.kind == "native_sheet" ? "Open project settings" : "Open project"
-        desk?.offer(label) { [weak self] in try? self?.action(for: request)() }
-    }
-
-    private func action(for request: PageRequest) throws -> @MainActor () -> Void {
-        guard let desk, !projects.isEmpty else { throw PageRefusal() }
-        let project = PageID(request.text("project_id"))
-        guard project == selectedProject else { throw PageRefusal() }
-        switch request.kind {
-        case "open_project":
-            return { desk.openProject(project) }
-        case "native_sheet":
-            guard request.text("sheet") == "project_settings" else { throw PageRefusal() }
-            return { desk.openSettings(project: project) }
-        default:
-            throw PageRefusal()
+        guard allowed(request), let stamp = displayed else { return }
+        desk.offer(request.kind == "native_sheet" ? "Open project settings" : "Open project") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, stamp == displayed else { return }
+                _ = try? await perform(request)
+            }
         }
     }
+
+    private func deliverProjectPart(_ item: PageValue) throws {
+        guard let current = projects.first, item["id"].id == selectedProject, item["selector"].text == current.selector,
+              let revision = SummaryReads.parsePositiveRevision(item["revision"].text),
+              revision >= revisions.project else { throw PageRefusal() }
+        revisions.project = revision
+        let icon = item["icon"]
+        if let objectID = icon["object_id"].id, let version = icon["version"].text,
+           SummaryReads.parsePositiveRevision(version) != nil,
+           let sha256 = icon["sha256"].text, SummaryReads.isValidSHA256(sha256) {
+            displayedIcon = VerifiedIcon(objectID: objectID, version: version, sha256: sha256)
+        } else {
+            displayedIcon = nil
+        }
+    }
+
+    private func deliverPolicyPart(_ item: PageValue) throws {
+        guard item["project_id"].id == selectedProject,
+              let revision = SummaryReads.parsePositiveRevision(item["revision"].text),
+              revision >= revisions.policy else { throw PageRefusal() }
+        revisions.policy = revision
+    }
+
+    private func deliverTaxonomyPart(_ item: PageValue) throws {
+        guard item["project_id"].id == selectedProject,
+              let revision = SummaryReads.parsePositiveRevision(item["revision"].text),
+              revision >= revisions.taxonomy else { throw PageRefusal() }
+        for row in item["statuses"].rows + item["tags"].rows {
+            if let project = row["project_id"].id, project != selectedProject { throw PageRefusal() }
+        }
+        revisions.taxonomy = revision
+    }
+
 }
 
-private struct VerifiedIcon: Equatable {
+private struct VerifiedIcon {
+    let objectID: PageID
     let version: String
     let sha256: String
+}
+
+private struct PartRevisions {
+    var project: UInt64 = 0
+    var policy: UInt64 = 0
+    var taxonomy: UInt64 = 0
 }
