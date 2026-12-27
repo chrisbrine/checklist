@@ -9,6 +9,8 @@ let panelTestBase: [Target.Dependency] = [
     "ChecklistTicketPanels", "ChecklistTicketIntents", "ChecklistTrustedControls",
     "ChecklistTransport", "ChecklistOwner", "ChecklistWatchCore", "ChecklistTestFixtures", "ChecklistTestViews",
 ]
+let adminBase: [Target.Dependency] = ["ChecklistWorkspaceAdminHost", "ChecklistOwner", "ChecklistTransport"]
+let adminTestBase: [Target.Dependency] = adminBase + ["ChecklistTestFixtures"]
 
 let package = Package(
     name: "ChecklistRemoteMac",
@@ -43,6 +45,10 @@ let package = Package(
         // The page alone. It gets values and a desk protocol, never the client.
         .target(name: "ChecklistSharedNeedsYou", dependencies: ["ChecklistSharedWeb"]),
         .target(name: "ChecklistWorkspaceAdminHost", dependencies: ["ChecklistSharedWeb", "ChecklistTransport"]),
+        .target(name: "ChecklistWorkspaceProjectAdmin", dependencies: adminBase + ["ChecklistProjectSettings"]),
+        .target(name: "ChecklistWorkspaceStorageAdmin", dependencies: adminBase + ["ChecklistPreferences", "ChecklistWatchCore"]),
+        .target(name: "ChecklistWorkspaceMediaIntake", dependencies: adminBase + ["ChecklistMedia"]),
+        .target(name: "ChecklistWorkspaceMediaLifecycle", dependencies: adminBase + ["ChecklistMedia"]),
         // Native Project Info, AgentRule confirmation, and settings handoff (ZERO web targets!).
         .target(
             name: "ChecklistWorkspaceSettings",
@@ -117,7 +123,9 @@ let package = Package(
                            "ChecklistTicketActions", "ChecklistListOptions", "ChecklistWorkReview", "ChecklistDetailFeatures",
                            "ChecklistProjectSettings", "ChecklistPreferences", "ChecklistMedia", "ChecklistSharedWeb",
                            "ChecklistNeedsYou", "ChecklistNeedsYouPlace", "ChecklistIntegrations", "ChecklistTicketPages",
-                           "ChecklistWorkspacePages", "ChecklistWorkspaceSettings", "ChecklistWorkspaceAdminHost"],
+                           "ChecklistWorkspacePages", "ChecklistWorkspaceSettings", "ChecklistWorkspaceAdminHost",
+                           "ChecklistWorkspaceProjectAdmin", "ChecklistWorkspaceStorageAdmin",
+                           "ChecklistWorkspaceMediaIntake", "ChecklistWorkspaceMediaLifecycle"],
             path: "Sources/ChecklistApp",
             exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
                       "Activity", "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions", "Tickets/ListOptions",
@@ -164,6 +172,8 @@ let package = Package(
                       "ChecklistStorageSettingsTests", "ChecklistTestSurface", "ChecklistTestViews",
                       "ChecklistTicketPanelsTests", "ChecklistWatchTests", "ChecklistWorkPanelsTests",
                       "ChecklistWorkspaceAdminHostTests", "ChecklistWorkspaceAdminTests", "ChecklistWorkspacePagesTests",
+                      "ChecklistWorkspaceProjectAdminTests", "ChecklistWorkspaceStorageAdminTests",
+                      "ChecklistWorkspaceMediaIntakeTests", "ChecklistWorkspaceMediaLifecycleTests",
                       "ChecklistWorkspacePeopleTests", "ChecklistWorkspaceSettingsTests",
                       "ChecklistWorkspaceSummaryTests",
                       "ChecklistOwnerActionsTests/ApprovalAndNoteTests.swift", "ChecklistOwnerActionsTests/ConnectionUnlockRecoveryTests.swift",
@@ -263,16 +273,24 @@ let package = Package(
         .testTarget(
             name: "ChecklistWorkspaceSettingsTests",
             dependencies: ["ChecklistWorkspaceSettings", "ChecklistWatchCore", "ChecklistTransport",
-                           "ChecklistOwner", "ChecklistProjectSettings"]
+                           "ChecklistOwner", "ChecklistProjectSettings", "ChecklistTestFixtures"]
         ),
         .testTarget(
             name: "ChecklistWorkspaceAdminHostTests",
             dependencies: ["ChecklistWorkspaceAdminHost", "ChecklistSharedWeb", "ChecklistTransport"]
         ),
+        .testTarget(name: "ChecklistWorkspaceProjectAdminTests",
+                    dependencies: adminTestBase + ["ChecklistWorkspaceProjectAdmin", "ChecklistProjectSettings"]),
+        .testTarget(name: "ChecklistWorkspaceStorageAdminTests",
+                    dependencies: adminTestBase + ["ChecklistWorkspaceStorageAdmin", "ChecklistPreferences"]),
+        .testTarget(name: "ChecklistWorkspaceMediaIntakeTests",
+                    dependencies: adminTestBase + ["ChecklistWorkspaceMediaIntake", "ChecklistMedia"]),
+        .testTarget(name: "ChecklistWorkspaceMediaLifecycleTests",
+                    dependencies: adminTestBase + ["ChecklistWorkspaceMediaLifecycle", "ChecklistMedia"]),
         .testTarget(
             name: "ChecklistWorkspaceAdminTests",
             dependencies: ["ChecklistWorkspaceSettings", "ChecklistPreferences", "ChecklistTransport",
-                           "ChecklistOwner", "ChecklistStyle", "ChecklistMedia"]
+                           "ChecklistOwner", "ChecklistStyle", "ChecklistMedia", "ChecklistTestFixtures"]
         ),
     ]
 )

@@ -109,10 +109,21 @@ class WorkspaceBoundaryTests(unittest.TestCase):
                     "ChecklistWatchCore", "ChecklistTransport", "ChecklistOwner", "ChecklistProjectSettings"}
         admin = surfaces | {"ChecklistTransport"}
         for name, allowed in (("People", surfaces), ("Summary", surfaces), ("Settings", settings), ("AdminHost", admin)):
-            files = list((self.source / f"ChecklistWorkspace{name}").rglob("*.swift"))
-            self.assertTrue(files, name)
-            for file in files:
-                self.assertFalse(set(self.module.findall(file.read_text())) - allowed, file.name)
+            self.check_imports(name, allowed)
+
+    def test_admin_desks_use_the_host_and_their_own_native_services(self):
+        common = {"Foundation", "AppKit", "UniformTypeIdentifiers", "ChecklistWorkspaceAdminHost",
+                  "ChecklistOwner", "ChecklistTransport"}
+        self.check_imports("ProjectAdmin", common | {"ChecklistProjectSettings"})
+        self.check_imports("StorageAdmin", common | {"ChecklistPreferences", "ChecklistWatchCore"})
+        for name in ("MediaIntake", "MediaLifecycle"):
+            self.check_imports(name, common | {"ChecklistMedia"})
+
+    def check_imports(self, name, allowed):
+        files = list((self.source / f"ChecklistWorkspace{name}").rglob("*.swift"))
+        self.assertTrue(files, name)
+        for file in files:
+            self.assertFalse(set(self.module.findall(file.read_text())) - allowed, file.name)
 
     def test_import_scan_includes_qualified_and_selective_imports(self):
         code = "@_exported import WebKit\npackage import struct ChecklistOwner.OwnerIntent"
