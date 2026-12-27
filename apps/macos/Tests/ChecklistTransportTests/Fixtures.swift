@@ -109,7 +109,7 @@ final class ScriptedService: @unchecked Sendable {
     private let lock = NSLock()
     private var pairChallenge: [String: Any]?
     private var refreshChallenge: [String: Any]?
-    private var commandChallenge: [String: Any]?
+    private var commandChallenges: [String: [String: Any]] = [:]
     private var key: P256.Signing.PublicKey?
     private var wrongProofOrigin = false
     private var rotations = 0
@@ -173,7 +173,7 @@ final class ScriptedService: @unchecked Sendable {
             challenge["command_id"] = command
             challenge["payload_sha256"] = digest
             challenge["project_id"] = fields["project_id"] ?? NSNull()
-            commandChallenge = challenge
+            commandChallenges[command] = challenge
             reply.json(["data": challenge], headers: ["Cache-Control": "no-store"])
         default:
             handleAuthentication(request, reply: reply)
@@ -215,9 +215,9 @@ final class ScriptedService: @unchecked Sendable {
     func verifiesCommand(_ request: LoopbackHTTPS.Request, projectIDInBody: Bool = false, commandIDInBody: Bool = false,
                          normalizedArguments: [String: Any]? = nil) -> Bool {
         lock.withLock {
-            guard let key, let challenge = commandChallenge, request.headers["checklist-device-id"] == issuer,
+            guard let key, let command = request.headers["checklist-command-id"],
+                  let challenge = commandChallenges[command], request.headers["checklist-device-id"] == issuer,
                   request.headers["authorization"] == "Bearer \(access)",
-                  request.headers["checklist-command-id"] == challenge["command_id"] as? String,
                   let digest = challenge["payload_sha256"] as? String else { return false }
             var args = request.fields
             if commandIDInBody {
@@ -233,11 +233,11 @@ final class ScriptedService: @unchecked Sendable {
                                          "args": normalizedArguments ?? args]
             guard let body = try? JSONSerialization.data(withJSONObject: logical, options: [.sortedKeys, .withoutEscapingSlashes]),
                   body.sha256 == digest else { return false }
-            commandChallenge = nil
+            commandChallenges[command] = nil
             return verify([
                 "signature": request.headers["checklist-signature"] ?? "",
                 "challenge_id": request.headers["checklist-challenge-id"] ?? "",
-                "command_id": request.headers["checklist-command-id"] ?? "",
+                "command_id": command,
             ], challenge: challenge, key: key)
         }
     }

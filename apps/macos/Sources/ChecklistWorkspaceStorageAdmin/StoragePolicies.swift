@@ -3,11 +3,6 @@ import ChecklistTransport
 import ChecklistWorkspaceAdminHost
 import Foundation
 
-private struct StorageDraft: Codable {
-    let revision: String
-    let values: [String: String]
-}
-
 extension StorageVisit {
     func projectPage(_ selected: StorageProject) async throws -> StoragePage {
         project = selected
@@ -24,10 +19,10 @@ extension StorageVisit {
             if value != .null {
                 let policy = ClosedStoragePolicy(value)
                 let initial = ["done": String(policy.done), "purge": String(policy.purge), "days": String(policy.days)]
-                let fields = try await restored("edit_cleanup", fallback: initial)
                 let detail = "Evidence cleanup keeps ticket history. Purging keeps only a ticket reference."
-                page.edit(.init(title: "Closed tickets", detail: detail, editor: "edit_cleanup",
-                                values: fields, actions: ["save_cleanup"]), limits: ["done": 5, "purge": 5, "days": 5])
+                let cleanup = StorageGroup(title: "Closed tickets", detail: detail, editor: "edit_cleanup",
+                                           values: initial, actions: ["save_cleanup"])
+                page.edit(try await restored(cleanup), limits: ["done": 5, "purge": 5, "days": 5])
             }
         }
         return page
@@ -41,9 +36,8 @@ extension StorageVisit {
         let initial = ["preset": policy.preset, "threshold": policy.threshold, "budget": policy.budget,
                        "unit": policy.unit == 1 ? "bytes" : "mib"]
         if settings.canSaveArchive {
-            let values = try await restored("edit_archive", fallback: initial)
-            page.edit(.init(title: "Archive storage", editor: "edit_archive", values: values, actions: ["save_archive"]),
-                      limits: ["preset": 40, "threshold": 19, "budget": 19, "unit": 5])
+            let group = StorageGroup(title: "Archive storage", editor: "edit_archive", values: initial, actions: ["save_archive"])
+            page.edit(try await restored(group), limits: ["preset": 40, "threshold": 19, "budget": 19, "unit": 5])
         } else {
             var group = StorageGroup(title: "Archive storage", detail: "Refresh for the latest editable rule.")
             group.show(settings.value["archive_storage"], ["preset", "large_original_bytes", "retained_budget_bytes"])
@@ -51,42 +45,7 @@ extension StorageVisit {
         }
     }
 
-    private func revision(_ name: String) throws -> String {
-        if name == "edit_retention", let count = retention["backup_keep_count"].integer { return String(count) }
-        guard let settings, let revision = settings.value["revision"].integer else { throw ClientError.stale }
-        return "\(revision)-\(settings.value["settings_revision"].integer ?? 0)"
-    }
-
-    private func target(_ name: String) throws -> DraftScope {
-        let id = name == "edit_retention" ? nil : try projectKey()
-        return .init(projectID: id, form: "storage.shared." + name)
-    }
-
-    func restored(_ name: String, fallback: [String: String]) async throws -> [String: String] {
-        guard let scope else { throw ClientError.stale }
-        let data = try await client.draftSnapshot(target(name), in: scope).data
-        try await validate()
-        guard let data, let draft = try? JSONDecoder().decode(StorageDraft.self, from: data),
-              draft.revision == (try revision(name)), Set(draft.values.keys) == Set(fallback.keys) else { return fallback }
-        return draft.values
-    }
-
-    func saveDraft(_ name: String, values: [String: String]) async throws -> AdminSnapshot {
-        guard let scope, let index = page.display.groups.firstIndex(where: { $0.editor == name }) else {
-            throw ClientError.invalidRequest
-        }
-        for (field, value) in values {
-            guard validField(field, value) else { throw ClientError.invalidRequest }
-        }
-        let draft = StorageDraft(revision: try revision(name), values: values)
-        let data = try JSONEncoder().encode(draft)
-        try await client.storeDraft(data, at: target(name), in: scope)
-        try await validate()
-        page.display.groups[index].values = values
-        return try page.snapshot(.saved)
-    }
-
-    private func validField(_ name: String, _ value: String) -> Bool {
+    func validField(_ name: String, _ value: String) -> Bool {
         switch name {
         case "preset": return ["clean_large_managed_on_archive", "keep_originals"].contains(value)
         case "unit": return ["bytes", "mib"].contains(value)

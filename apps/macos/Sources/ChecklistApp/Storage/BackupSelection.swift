@@ -10,6 +10,7 @@ package struct BackupRow: Identifiable, Equatable {
     let upgradeProtection: WatchValue?
     package let digest: String?
     package let revision: Int64?
+    package let hasPinEvidence: Bool
 
     package init?(_ value: WatchValue) {
         guard let id = value["backup_id"].string, !id.isEmpty, let state = value["state"].string,
@@ -21,6 +22,14 @@ package struct BackupRow: Identifiable, Equatable {
         upgradeProtection = value.fields["upgrade_protection"]
         digest = value["manifest_sha256"].string
         revision = value["revision"].integer
+        hasPinEvidence = Self.hasPinEvidence(value)
+    }
+
+    private static func hasPinEvidence(_ value: WatchValue) -> Bool {
+        guard let revision = value["revision"].integer, revision > 0,
+              case .array(let reasons) = value["keep_reasons"], reasons.allSatisfy({ $0.string != nil }),
+              let protection = value.fields["upgrade_protection"] else { return false }
+        return protection == .null || protection.string != nil
     }
 
     package var available: Bool { state == "complete" }

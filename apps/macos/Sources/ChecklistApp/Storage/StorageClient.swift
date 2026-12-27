@@ -112,6 +112,20 @@ package struct StorageIntent: Sendable {
         check?.receipt?.matches(value) ?? true
     }
 
+    // Restart retains the signed arguments, even when the original selection is gone.
+    package static func matchesHistoricalReceipt(_ method: String, arguments: WatchValue, data: WatchValue) -> Bool {
+        if method == "backup_pin", arguments["retire_upgrade_protection"].bool == true {
+            guard let id = arguments["backup_id"].storageID else { return false }
+            return StorageReceiptCheck.historicalProtectionRetired(id).matches(data)
+        }
+        guard method == "storage_missing_settle", arguments["family"].string == "historical_backup_catalog" else { return true }
+        guard let revision = arguments["expected_revision"].integer, revision > 0,
+              arguments["relative_path"].storageID != nil, arguments["record_id"].storageID != nil else { return false }
+        var row = arguments.fields
+        row["revision"] = .integer(revision)
+        return StorageReceiptCheck.historicalLoss(.init(row: .object(row))).matches(data)
+    }
+
     package func feature() throws -> CommandFeature {
         CommandFeature(scope: intent.target, content: Data(SHA256.hash(data: try Self.encode(intent))))
     }

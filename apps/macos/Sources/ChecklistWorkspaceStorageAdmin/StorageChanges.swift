@@ -50,13 +50,14 @@ extension StorageVisit {
     }
 
     private func pinChange(_ name: String) throws -> StorageChange {
-        guard let backup else { throw ClientError.stale }
+        guard let backup, backup.hasPinEvidence else { throw ClientError.stale }
         let pin = name == "pin_backup", retire = name == "retire_protection"
         guard retire || pin != backup.pinned else { throw ClientError.stale }
         let intent = try backup.pin(set: pin, retireHistoricalProtection: retire,
                                     scope: scope, latestVerified: health?.verifiedBackup?.backup)
         let title = retire ? "Retire historical protection and remove the pin?" : (pin ? "Pin backup?" : "Unpin backup?")
-        return .init(intent, title, "Backup \(backup.id)\n\(backup.summary)\nPruning still requires a new preview.")
+        let detail = "Checklist will recheck the inventory before signing. Pruning still requires a new preview."
+        return .init(intent, title, "Backup \(backup.id)\n\(backup.summary)\n\(detail)")
     }
 
     private func recoveryChange(_ name: String) throws -> StorageChange {
@@ -119,7 +120,7 @@ extension StorageVisit {
             try await validate()
             guard fresh?.verifiedBackup?.backup.opaqueID == health?.verifiedBackup?.backup.opaqueID,
                   fresh?.latest == health?.latest else { throw ClientError.stale }
-            if intent.method == "backup_pin", backup?.available == true { try await checkDetail() }
+            if intent.method == "backup_pin" { try await verifyPin() }
         case "restore_create", "restore_preview", "backup_export": try await checkDetail()
         case "export_project":
             guard let project, let settings, let fresh = try await storage.projectSettings(project.id),
@@ -127,6 +128,12 @@ extension StorageVisit {
         default: break
         }
         try await validate(intent.target.projectID)
+    }
+
+    private func verifyPin() async throws {
+        guard let backup, backup.hasPinEvidence, let plan, plan.rows.contains(backup) else { throw ClientError.stale }
+        if backup.available { try await checkDetail() }
+        try await checkInventory(for: backup, incomplete: plan.incomplete)
     }
 
     private func checkDetail() async throws {

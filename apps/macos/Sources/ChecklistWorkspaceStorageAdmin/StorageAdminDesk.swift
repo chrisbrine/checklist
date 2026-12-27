@@ -93,6 +93,7 @@ final class StorageVisit {
     var ticket: WatchValue = .null
     var job: WatchValue = .null
     var pending: StoragePending?
+    var editors: [DraftScope: StorageEditor] = [:]
     var receipt: StorageGroup?
     var export: StorageExport?
     var screen = StorageScreen.home

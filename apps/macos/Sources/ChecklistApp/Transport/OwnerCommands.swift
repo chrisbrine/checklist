@@ -13,9 +13,9 @@ private extension HTTPReply {
 extension ChecklistClient {
     @TaskLocal package static var checkPresentation: (@Sendable (InstallationScope) throws -> Void)?
     @TaskLocal package static var bindAdmission: (@Sendable (OwnerIntent, String, String, InstallationScope) async throws -> OwnerIntent)?
-    public func pendingCommandIDs(awaitingReceiptOnly: Bool = false) throws -> [String] {
+    public func pendingCommandIDs(awaitingReceiptOnly: Bool = false, includeSettledFeatures: Bool = false) throws -> [String] {
         guard let scope = binding?.scope else { return [] }
-        return try journal(scope).commands.filter { $0.settled != true && (!awaitingReceiptOnly || !$0.hasTerminalReceipt) }.map(\.admission.command_id)
+        return try journal(scope).commands.filter { ($0.settled != true || includeSettledFeatures && $0.feature != nil) && (!awaitingReceiptOnly || !$0.hasTerminalReceipt) }.map(\.admission.command_id)
     }
     public func featureCommand(for target: DraftScope) throws -> (id: String, content: Data?, arguments: Data)? {
         try checkJournalTarget(target)

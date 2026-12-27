@@ -9,7 +9,10 @@ extension StorageVisit {
         try await validate(request.target.projectID)
         receipt = receiptGroup(result)
         if result.pending { return try waiting(result.statusText + ". Check progress for the original operation.") }
-        if result.succeeded { try await verifyResult(result, for: request) }
+        if result.succeeded {
+            try await verifyResult(result, for: request)
+            try await retireDraft(request)
+        }
         try await validate(request.target.projectID)
         try await client.retireFeature(request.target, commandID: request.id)
         pending = nil
@@ -35,7 +38,8 @@ extension StorageVisit {
 
     private func verifyResult(_ result: StorageResult, for request: StoragePending) async throws {
         let data = result.data, args = request.args
-        guard request.original?.target.matchesReceipt(data) != false else { throw ClientError.integrity }
+        guard request.original?.target.matchesReceipt(data) != false,
+              StorageIntent.matchesHistoricalReceipt(request.method, arguments: args, data: data) else { throw ClientError.integrity }
         switch request.method {
         case "backup_create": try await storage.verifyBackupReceipt(result)
         case "restore_create":
@@ -52,15 +56,20 @@ extension StorageVisit {
 
     private func checkStorageReceipt(_ method: String, _ data: WatchValue, _ args: WatchValue) throws {
         switch method {
+        case "backup_retention_set":
+            guard data["backup_keep_count"] == args["backup_keep_count"] else { throw ClientError.integrity }
         case "backup_pin":
             guard data["backup_id"] == args["backup_id"], data["pinned"] == args["pinned"] else { throw ClientError.integrity }
         case "backup_attention_dismiss":
             guard data["failure_id"] == args["failure_id"], data["dismissed"].bool == true else { throw ClientError.integrity }
-        case "storage_missing_settle":
-            guard data["record_id"] == args["record_id"], data["family"] == args["family"],
-                  data["state"].string == "settled" else { throw ClientError.integrity }
+        case "storage_missing_settle": try checkMissingReceipt(data, args)
         default: break
         }
+    }
+
+    private func checkMissingReceipt(_ data: WatchValue, _ args: WatchValue) throws {
+        guard data["record_id"] == args["record_id"], data["family"] == args["family"],
+              data["state"].string == "settled" else { throw ClientError.integrity }
     }
 
     private func finish(_ request: StoragePending, data: WatchValue) async throws {

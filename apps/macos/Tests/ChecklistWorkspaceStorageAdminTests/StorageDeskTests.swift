@@ -67,14 +67,34 @@ final class StorageDeskTests: XCTestCase {
             let replacement = try await fixture.reopen()
             let stream = try await fixture.startStream(replacement)
             defer { stream.cancel() }
+            // Same non-media branch as the connection's pending receipt pass.
+            service.keep.add(3)
+            service.lost.add(false)
+            for id in try await replacement.pendingCommandIDs(awaitingReceiptOnly: true) {
+                _ = try await replacement.recoverCommand(id)
+            }
+            let normal = try await replacement.pendingCommandIDs()
+            let awaiting = try await replacement.pendingCommandIDs(awaitingReceiptOnly: true, includeSettledFeatures: true)
+            let retained = try await replacement.pendingCommandIDs(includeSettledFeatures: true)
+            XCTAssertTrue(normal.isEmpty && awaiting.isEmpty)
+            XCTAssertEqual(retained, service.effects.values)
             let next = prompts.desk(replacement)
             let page = try await next.read()
             XCTAssertTrue(page.json.contains("check_operation"))
             let done = try await next.propose("check_operation")
             XCTAssertTrue(done.json.contains("recorded"))
+            XCTAssertTrue(done.json.contains("Receipt"))
             XCTAssertEqual(service.effects.values.count, 1)
-            let ids = try await replacement.pendingCommandIDs()
+            let ids = try await replacement.pendingCommandIDs(includeSettledFeatures: true)
             XCTAssertTrue(ids.isEmpty)
+            let later = try await next.read()
+            XCTAssertFalse(later.json.contains("Receipt"))
+            _ = try await next.draft("edit_retention", values: ["keep": "4"])
+            fixture.device.permit()
+            let changed = try await next.propose("save_retention")
+            XCTAssertTrue(changed.json.contains("recorded"))
+            XCTAssertEqual(service.keep.values.last, 4)
+            XCTAssertEqual(service.effects.values.count, 2)
             await replacement.close()
         }
     }
@@ -174,6 +194,38 @@ final class StorageDeskTests: XCTestCase {
             XCTAssertFalse(result.json.contains("private"))
             let sent = try XCTUnwrap(fixture.requests("/v1/commands/storage_missing_settle").first)
             XCTAssertEqual(sent.fields["relative_path"] as? String, "private/never")
+        }
+    }
+
+    func testOlderPinnedCopyRefusesChangedInventoryBeforeAdmissionAndAtSigning() async throws {
+        for state in ["complete", "incomplete"] {
+            for change in [0, 2, 3, 4] {
+                try await verifyHistoricalPin(state, changeAt: change)
+            }
+        }
+    }
+
+    private func verifyHistoricalPin(_ state: String, changeAt: Int) async throws {
+        let service = StorageService()
+        service.history.add(state)
+        service.replaceAt.add(changeAt)
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let desk = StoragePrompts().desk(fixture.client)
+            fixture.device.permit(4)
+            _ = try await desk.read()
+            let preview = try await desk.propose(state == "complete" ? "preview_prune" : "preview_incomplete")
+            let details = try await desk.draft("select_backup", values: ["ref": firstRef(preview)])
+            XCTAssertTrue(details.json.contains("retire_protection"))
+            let answer = try await desk.propose("retire_protection")
+            let sends = fixture.requests("/v1/commands/backup_pin")
+            XCTAssertEqual(service.previews.values.count, changeAt == 0 ? 2 : min(changeAt, 3))
+            XCTAssertEqual(service.enqueued.values.isEmpty, state == "complete")
+            XCTAssertEqual(sends.count, changeAt == 4 ? 1 : 0)
+            if let used = sends.first { XCTAssertFalse(fixture.service.verifiesCommand(used)) }
+            XCTAssertTrue(answer.json.contains(changeAt == 4 ? "recorded" : "stale"))
+            let ids = try await fixture.client.pendingCommandIDs(includeSettledFeatures: true)
+            XCTAssertTrue(ids.isEmpty)
         }
     }
 

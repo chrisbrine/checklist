@@ -54,9 +54,9 @@ extension StorageVisit {
         if !retention["history"].array.isEmpty { group.actions.append("show_history") }
         if let count = retention["backup_keep_count"].integer {
             group.editor = "edit_retention"
-            group.values = try await restored("edit_retention", fallback: ["keep": String(count)])
+            group.values = ["keep": String(count)]
             group.actions.append("save_retention")
-            page.edit(group, limits: ["keep": 10])
+            page.edit(try await restored(group), limits: ["keep": 10])
         } else {
             group.detail = "Retention rule unavailable."
             page.append(group)

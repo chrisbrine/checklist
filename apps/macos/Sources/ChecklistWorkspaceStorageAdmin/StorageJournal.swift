@@ -42,17 +42,23 @@ struct StoragePending {
 
 extension StorageVisit {
     func resumePending() async throws -> StoragePending? {
-        for id in try await client.pendingCommandIDs() {
+        for id in try await client.pendingCommandIDs(includeSettledFeatures: true) {
             try requireAccess()
             guard let entry = try? await client.pendingFeature(for: id),
                   StoragePending.recognizes(entry.method, form: entry.scope.form) else { continue }
             let pending = try StoragePending(id: id, target: entry.scope, method: entry.method, arguments: entry.arguments, original: nil)
-            guard pending.matchesScope, includes(entry.scope.projectID) else { continue }
+            guard includes(entry.scope.projectID), try await owns(pending) else { continue }
             if let key = entry.scope.projectID { project = try allowedProject(key) }
             try await validate(entry.scope.projectID)
             return pending
         }
         return nil
+    }
+
+    private func owns(_ request: StoragePending) async throws -> Bool {
+        guard let expected = try request.expectedFeature(),
+              let actual = try await client.featureCommand(for: request.target) else { return false }
+        return actual.id.opaqueID == request.id.opaqueID && actual.content == expected.content
     }
 
     private func includes(_ projectID: String?) -> Bool {
@@ -77,10 +83,13 @@ extension StorageVisit {
         try await validate(intent.target.projectID)
         let expected = try change.target.feature()
         if let prior = try await client.featureCommand(for: intent.target) {
-            guard prior.content == expected.content else { throw ClientError.stale }
-            pending = try pendingRecord(change, id: prior.id)
+            let retained = try StoragePending(id: prior.id, target: intent.target, method: intent.method,
+                                              arguments: prior.arguments, original: nil)
+            guard try await owns(retained) else { throw ClientError.stale }
+            pending = retained
             return try await reconcile()
         }
+        try await markSubmitted(expected)
         try await validate(intent.target.projectID)
         return try await send(change, retryID: nil)
     }
@@ -118,6 +127,8 @@ extension StorageVisit {
         try await validate(pending.target.projectID)
         if let result { return try await record(StorageResult(result)) }
         if afterRestart {
+            guard try await client.featureCommand(for: pending.target) == nil else { throw ClientError.stale }
+            try await validate(pending.target.projectID)
             self.pending = nil
             _ = try await refresh()
             return try page.snapshot(.stale, "The server has no record of this operation. Review before trying again.")

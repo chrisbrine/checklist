@@ -5,7 +5,7 @@ import Foundation
 
 /// The complete web payload. Neither a projection nor a native address is Encodable here.
 struct StorageDisplay: Encodable {
-    let scope = UUID().uuidString
+    var scope = UUID().uuidString
     var title: String
     var groups: [StorageGroup]
 }

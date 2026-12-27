@@ -10,6 +10,14 @@ enum StorageScreen {
     case project(StorageProject), files(MissingStorageQuery), missing
     case receipts(String?), receipt(String, String, String?)
     case archived(String?), jobs(String), job(String, String)
+
+    func sameEditor(as previous: Self) -> Bool {
+        switch (previous, self) {
+        case (.home, .home): true
+        case (.project(let old), .project(let new)): old.id.opaqueID == new.id.opaqueID
+        default: false
+        }
+    }
 }
 
 extension StorageVisit {
@@ -109,9 +117,16 @@ extension StorageVisit {
 
     func display(_ next: StorageScreen, offset: Int = 0) async throws -> AdminSnapshot {
         try await validate()
+        let previous = screen
         screen = next
+        editors.removeAll()
         var updated = try await build(next, offset: offset)
         try await validate()
+        // A live reread can preserve unsent input only inside the same visit
+        // and editor. Snapshot versions and selection handles are still fresh.
+        if next.sameEditor(as: previous), !page.drafts.isEmpty, !updated.drafts.isEmpty {
+            updated.display.scope = page.display.scope
+        }
         if !history.isEmpty { updated.display.groups[0].actions.append("back") }
         if let receipt {
             updated.display.groups.insert(receipt, at: 0)
