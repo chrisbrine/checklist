@@ -26,16 +26,33 @@ pub(super) fn classify_summary(
     let Some(record) = existing else {
         return classify_unrecorded_summary(link, summary, current_new, cap);
     };
-    if matches!(
-        record.disposition,
-        ExternalItemDisposition::TombstonePurged | ExternalItemDisposition::SkippedOnlyNew
-    ) {
-        return SummaryDecision::SkipDeduplicated;
+    match record.disposition {
+        ExternalItemDisposition::TombstonePurged
+        | ExternalItemDisposition::SkippedOnlyNew
+        | ExternalItemDisposition::Unlinked => SummaryDecision::SkipDeduplicated,
+        ExternalItemDisposition::SkippedClosed => {
+            if summary.normalized_state == NormalizedExternalState::Open {
+                cap_or_fetch(current_new, cap, true, Some(record))
+            } else {
+                SummaryDecision::SkipDeduplicated
+            }
+        }
+        ExternalItemDisposition::ResolvedThenRegressed => {
+            cap_or_fetch(current_new, cap, true, Some(record))
+        }
+        ExternalItemDisposition::Imported | ExternalItemDisposition::Linked => {
+            classify_live_record(record, summary, current_new, cap)
+        }
     }
-    let reopened = record.disposition == ExternalItemDisposition::SkippedClosed
-        && summary.normalized_state == NormalizedExternalState::Open;
-    let regressed = summary.regression_of_resolved && record.checklist_resolved_at.is_some();
-    if reopened || regressed {
+}
+
+fn classify_live_record(
+    record: ExternalItemRecord,
+    summary: &ExternalItemSummary,
+    current_new: u64,
+    cap: u64,
+) -> SummaryDecision {
+    if summary.regression_of_resolved && record.checklist_resolved_at.is_some() {
         return cap_or_fetch(current_new, cap, true, Some(record));
     }
     let updated = record

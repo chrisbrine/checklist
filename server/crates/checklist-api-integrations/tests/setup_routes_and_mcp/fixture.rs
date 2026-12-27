@@ -20,7 +20,9 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::fixture_edge::{build_fake_registry, spawn_api_router, spawn_fake_edge};
+use super::fixture_edge::{
+    build_fake_registry, command_admissions_router, spawn_api_router, spawn_fake_edge,
+};
 use super::fixture_seed::{
     VERIFIER_KEY, all_integration_caps, designate_orchestrator, seed_agent, seed_owner_with_key,
     seed_project,
@@ -78,7 +80,10 @@ impl TestHarness {
         designate_orchestrator(&pool, identity, "owner-dev-1", "agent-orch", "proj-a").await;
         let browser_token = format!("browser.access.{}.testsecret", Uuid::new_v4());
 
-        let (base_url, api_task) = spawn_api_router(service.router()).await;
+        let router = service
+            .router()
+            .merge(command_admissions_router(service.identity.clone()));
+        let (base_url, api_task) = spawn_api_router(router).await;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
@@ -298,7 +303,7 @@ impl TestHarness {
         (status, parsed)
     }
 
-    async fn owner_signed_headers(
+    pub(crate) async fn owner_signed_headers(
         &self,
         method: &str,
         project_id: Option<&str>,

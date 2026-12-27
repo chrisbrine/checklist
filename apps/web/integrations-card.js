@@ -160,11 +160,12 @@ function visibilityTag(visibility, multi) {
 }
 
 function itemDetailNodes(item, info, isOpen, multi) {
-  const counts = countsLine(item.counts);
-  const receipt = receiptLine(item.last_receipt, info);
-  const plans = plannedLines(item.planned, isOpen);
-  if (multi) return [counts, receipt ?? plans[0] ?? null].filter(Boolean);
-  return [counts, singleVisibilityLine(item.visibility), ...plans, receipt].filter(Boolean);
+  return [
+    countsLine(item.counts),
+    multi ? null : singleVisibilityLine(item.visibility),
+    ...plannedLines(item.planned, isOpen),
+    receiptLine(item.last_receipt, info),
+  ].filter(Boolean);
 }
 
 function renderItem(item, {providers, isOpen, multi, showObserved}) {

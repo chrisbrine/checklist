@@ -125,7 +125,7 @@ fn capability(kind: ReadKind) -> BrowserCapability {
     use BrowserCapability::*;
     use ReadKind::*;
     match kind {
-        Projects | Bootstrap | Project | Policy | Taxonomy => ProjectsRead,
+        Projects | Bootstrap | Project | Policy | Taxonomy | Integrations => ProjectsRead,
         Tickets | Triages => TicketsRead,
         Events => EventsRead,
         Epics => EpicsRead,

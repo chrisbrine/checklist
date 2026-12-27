@@ -6,7 +6,6 @@ use checklist_api_integrations::cli_stdin::{
     CliStdinError, StdinConnectOptions, StdinTarget, read_token_from_reader,
     stage_and_connect_from_stdin,
 };
-use checklist_domain::identity::Audience;
 use serde_json::{Value, json};
 
 use super::fixture::TestHarness;
@@ -117,23 +116,17 @@ async fn cli_stdin_connect_and_edit_stage_via_handle_and_leave_zero_plaintext_in
 }
 
 async fn run_cli_stdin(h: &TestHarness, stdin_text: String, target: StdinTarget) -> Value {
-    let minted = h
-        .service
-        .identity
-        .mint(&h.orch_token, Audience::Agent)
-        .await
-        .unwrap();
     let opts = StdinConnectOptions {
         base_url: h.base_url.clone(),
         bearer_token: h.orch_token.clone(),
-        command_id: Some(minted.command_id.to_string()),
-        admission: Some(minted.proof().to_owned()),
+        command_id: None,
+        admission: None,
         target,
     };
     let mut reader = Cursor::new(stdin_text.into_bytes());
     stage_and_connect_from_stdin(&h.http, &opts, &mut reader)
         .await
-        .expect("cli stdin")
+        .expect("cli stdin with automatic /v1/command-admissions minting")
 }
 
 #[test]

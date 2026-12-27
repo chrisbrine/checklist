@@ -240,8 +240,58 @@ fn parse_external_note_arg_and_commit_sha_extraction() {
         extract_commit_sha(&manifest).as_deref(),
         Some("abcdef123456")
     );
+    let native_manifest = json!({
+        "evidence": {
+            "source_capture": {
+                "base_revision": "0123456789ABCDEF0123456789abcdef01234567",
+                "head_sha": "fedcba9876543210fedcba9876543210fedcba98"
+            }
+        }
+    });
+    assert_eq!(
+        extract_commit_sha(&native_manifest).as_deref(),
+        Some("0123456789abcdef0123456789abcdef01234567")
+    );
+    assert_eq!(
+        extract_commit_sha(&json!({"evidence": {"source_capture": {"base_revision": null}}})),
+        None
+    );
     assert_eq!(
         extract_commit_sha(&json!({"evidence": {"source_capture": {"head_sha": "not-a-sha"}}})),
         None
     );
+}
+
+#[test]
+fn external_note_allows_standard_technical_acronyms_and_still_rejects_keys() {
+    for sample in [
+        "Fixed UTF-8 decoding panic on malformed byte sequences.",
+        "Switched digest verification from SHA-1 to SHA-256 and SHA-512.",
+        "Handled HTTP-2 and HTTP-3 stream resets over TLS-1.3.",
+        "Formatted timestamps per ISO-8601 and RFC-9110.",
+        "Patched CVE-2026-1234 affecting AES-256 and ED-25519 key parsing.",
+        "Updated HTML-5, CSS-3, SQL-92, and BCP-47 locale validation.",
+        "Aligned X-509, PKCS-12, POSIX-2008, and IEEE-754 edge cases.",
+    ] {
+        assert_eq!(
+            validate_external_note(sample).unwrap(),
+            sample,
+            "expected technical acronym note to pass: {sample}"
+        );
+    }
+
+    for sample in [
+        "Fixed UTF-8 parsing in CL-749.",
+        "Mitigated CVE-2026-1234 under PROJ-42.",
+        "Tracked in CL-E14 and CL-T167.",
+        "Internal RFC-E1 epic key must still be blocked.",
+    ] {
+        assert!(
+            matches!(
+                validate_external_note(sample),
+                Err(ExternalNoteError::InternalTicketKey(_))
+            ),
+            "expected internal key rejection for: {sample}"
+        );
+    }
 }

@@ -12,6 +12,8 @@ mod fixture_edge;
 mod fixture_seed;
 #[path = "setup_routes_and_mcp/mcp_helper.rs"]
 mod mcp_helper;
+#[path = "setup_routes_and_mcp/review_regressions.rs"]
+mod review_regressions;
 #[path = "setup_routes_and_mcp/setup_connections.rs"]
 mod setup_connections;
 #[path = "setup_routes_and_mcp/setup_links.rs"]

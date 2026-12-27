@@ -317,7 +317,11 @@ async fn create_link_with_epic(
     .await
 }
 
-async fn record_two_project_global_run(h: &TestHarness, link_a_id: &str, link_b_id: &str) {
+pub(crate) async fn record_two_project_global_run(
+    h: &TestHarness,
+    link_a_id: &str,
+    link_b_id: &str,
+) {
     let store = h.service.store.integrations();
     let started = store
         .start_or_join_check_run(&StartCheckRunInput {
@@ -353,22 +357,22 @@ async fn record_two_project_global_run(h: &TestHarness, link_a_id: &str, link_b_
             error_code: None,
         },
     ];
+    let counts = CheckRunCounts {
+        new: 10,
+        skipped: 1,
+        carried_over: 0,
+        failed: 0,
+    };
     let _ = store
         .mark_check_run_running(&started.run.id, 2)
         .await
         .unwrap();
     let _ = store
-        .finish_check_run(
-            &started.run.id,
-            true,
-            CheckRunCounts {
-                new: 10,
-                skipped: 1,
-                carried_over: 0,
-                failed: 0,
-            },
-            &results,
-        )
+        .update_check_run_progress(&started.run.id, 2, None, counts, &results)
+        .await
+        .unwrap();
+    let _ = store
+        .finish_check_run(&started.run.id, true, counts, &results)
         .await
         .unwrap();
 }

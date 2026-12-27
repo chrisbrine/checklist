@@ -10,6 +10,7 @@ use sqlx::{FromRow, PgConnection};
 
 use crate::error::IntakeError;
 use crate::external_items::types::{ExternalItemAttachmentRefView, ExternalItemGetRequest};
+use crate::external_items::unlink::resolve_task_id;
 use crate::service::IntegrationIntakeService;
 
 const MAX_ATTACHMENTS: i64 = 50;
@@ -46,8 +47,9 @@ async fn resolve_item(
     if let Some(id) = non_empty(req.external_item_id.as_deref()) {
         return load_item_by_id(db, &req.project_id, id).await;
     }
-    if let Some(task_id) = non_empty(req.task_id.as_deref()) {
-        let items = list_ticket_external_items(db, &req.project_id, task_id).await?;
+    if let Some(raw_task) = non_empty(req.task_id.as_deref()) {
+        let task_id = resolve_task_id(db, &req.project_id, raw_task).await?;
+        let items = list_ticket_external_items(db, &req.project_id, &task_id).await?;
         return select_ticket_item(items, req);
     }
     if let (Some(provider), Some(host), Some(scope), Some(ext_id)) = (

@@ -24,6 +24,7 @@ impl Registry {
                 ))
                 .merge(checklist_api_mcp::stream_router(self.mcp.clone())),
             mcp: checklist_api_mcp::router(self.mcp.clone()),
+            webhooks: super::gitea_webhook::router(self.core.clone()),
         }
     }
 
@@ -57,6 +58,7 @@ impl Registry {
             config.store.clone(),
             config.identity.clone(),
         )
+        .with_respond(self.core.respond())
         .with_on_check_started(std::sync::Arc::new(move |run_id| {
             let reg = checklist_api_integrations::registry::shared_provider_registry();
             checklist_integration_runner::server_hook::spawn_check_run_for_store(
@@ -99,7 +101,6 @@ impl Registry {
         ))
         .merge(self.media_routes())
         .merge(self.integrations_router())
-        .merge(super::gitea_webhook::router(self.core.clone()))
         .merge(checklist_api_reads::router(
             self.core.clone(),
             self.dispatch.clone(),

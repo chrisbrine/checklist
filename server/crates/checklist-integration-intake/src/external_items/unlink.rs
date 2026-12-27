@@ -1,42 +1,72 @@
-//! Mutating `external_item_unlink` handler and shared ticket/actor helpers (`CL-755`).
+//! Mutating `external_item_unlink` handler and shared ticket/key/actor helpers (`CL-755`).
 
-use checklist_store_core::{Lane, lock_project_work};
-use checklist_store_events::finish_transaction;
+use checklist_store_core::{Error as StoreError, lock_project_work};
+use checklist_store_events::EventDraft;
 use checklist_store_integrations::{
     ExternalItemDisposition, ExternalItemRecord, IntegrationStoreError, list_ticket_external_items,
     unlink_external_item,
 };
-use checklist_store_projects::{Actor, new_id};
+use checklist_store_projects::{
+    Actor, Fault,
+    keys::{KeyKind, resolve_id},
+    new_id,
+};
 use serde_json::json;
 use sqlx::PgConnection;
 
 use crate::error::IntakeError;
 use crate::external_items::types::{ExternalItemUnlinkRequest, ExternalItemUnlinkResult};
-use crate::service::IntegrationIntakeService;
 
 const MAX_REASON_BYTES: usize = 1_000;
 
-pub(super) async fn run_unlink(
-    svc: &IntegrationIntakeService,
+pub(super) async fn run_unlink_in_tx(
+    db: &mut PgConnection,
     req: &ExternalItemUnlinkRequest,
-) -> Result<ExternalItemUnlinkResult, IntakeError> {
+) -> Result<(ExternalItemUnlinkResult, Vec<EventDraft>), IntakeError> {
     validate_unlink_request(req)?;
-    let (mut tx, _) = svc.primary.begin(Lane::Write).await?;
-    lock_project_work(&mut tx, &req.project_id).await?;
-    let revision = require_ticket(&mut tx, &req.project_id, &req.task_id, false).await?;
-    let items = list_ticket_external_items(&mut tx, &req.project_id, &req.task_id).await?;
+    lock_project_work(db, &req.project_id).await?;
+    let task_id = resolve_task_id(db, &req.project_id, &req.task_id).await?;
+    let revision = require_ticket(db, &req.project_id, &task_id, false).await?;
+    let items = list_ticket_external_items(db, &req.project_id, &task_id).await?;
     let target = select_unlink_target(items, req)?;
     let previous_disposition = target.disposition;
-    let updated = unlink_external_item(&mut tx, &req.project_id, &target.id).await?;
-    let canceled =
-        cancel_pending_item_actions(&mut tx, &req.project_id, &req.task_id, &target.id).await?;
-    let events = unlink_history_events(req, &updated, previous_disposition, revision, canceled);
-    finish_transaction(tx, events, false).await?;
-    Ok(ExternalItemUnlinkResult {
-        external_item: updated.into(),
-        previous_task_id: req.task_id.clone(),
-        canceled_pending_actions: canceled,
-    })
+    let updated = unlink_external_item(db, &req.project_id, &target.id).await?;
+    let canceled = cancel_pending_item_actions(db, &req.project_id, &task_id, &target.id).await?;
+    let events = unlink_history_events(
+        req,
+        &task_id,
+        &updated,
+        previous_disposition,
+        revision,
+        canceled,
+    );
+    Ok((
+        ExternalItemUnlinkResult {
+            external_item: updated.into(),
+            previous_task_id: task_id,
+            canceled_pending_actions: canceled,
+        },
+        events,
+    ))
+}
+
+pub(super) async fn resolve_task_id(
+    db: &mut PgConnection,
+    project_id: &str,
+    raw_task_id: &str,
+) -> Result<String, IntakeError> {
+    resolve_id(db, project_id, KeyKind::Task, "task_id", raw_task_id)
+        .await
+        .map_err(|fault| match fault {
+            Fault::Store(StoreError::NotFound) | Fault::Rule("NOT_FOUND", _) => {
+                IntegrationStoreError::NotFound.into()
+            }
+            Fault::Store(StoreError::InvalidInput) | Fault::Rule("INVALID_INPUT", _) => {
+                IntakeError::invalid("invalid task_id")
+            }
+            Fault::Store(err) => IntakeError::Database(err),
+            Fault::Rule(_, details) => IntakeError::invalid(details.to_string()),
+        })
 }
 
 fn validate_unlink_request(req: &ExternalItemUnlinkRequest) -> Result<(), IntakeError> {
@@ -64,11 +94,12 @@ fn validate_unlink_request(req: &ExternalItemUnlinkRequest) -> Result<(), Intake
 
 fn unlink_history_events(
     req: &ExternalItemUnlinkRequest,
+    task_id: &str,
     updated: &ExternalItemRecord,
     previous_disposition: ExternalItemDisposition,
     revision: i64,
     canceled: u64,
-) -> Vec<checklist_store_events::EventDraft> {
+) -> Vec<EventDraft> {
     let actor = caller_actor(&req.actor);
     let event_payload = json!({
         "origin": actor.origin(),
@@ -82,7 +113,7 @@ fn unlink_history_events(
     vec![
         actor.event(
             &req.project_id,
-            (&req.task_id, "ticket"),
+            (task_id, "ticket"),
             "external_item_unlinked",
             revision,
             event_payload.clone(),

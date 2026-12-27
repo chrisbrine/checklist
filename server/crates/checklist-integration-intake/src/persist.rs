@@ -1,15 +1,21 @@
 //! Atomic single-transaction persistence for prepared Draft tickets, `external_items`
 //! and managed attachments (`CL-748`).
 
+mod attachments;
+
 use checklist_store_core::{Lane, Primary, lock_project_work};
 use checklist_store_events::{EventDraft, finish_transaction};
-use checklist_store_integrations::{IntakeOutcome, import_item_in_tx};
+use checklist_store_integrations::{
+    ExternalItemDisposition, ExternalItemRecord, IntakeOutcome, get_link, import_item_in_tx,
+    lookup_latest_external_item,
+};
 use checklist_store_projects::{Actor, new_id};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use crate::error::IntakeError;
-use crate::types::{IntakeTxCommit, PreparedIntakeItem, StagedAttachment};
+use crate::types::{IntakeTxCommit, PreparedIntakeItem};
+use attachments::persist_staged_attachments;
 
 const TAXONOMY_SNAPSHOT_LIMIT: usize = 220_000;
 
@@ -21,17 +27,16 @@ pub async fn commit_prepared_in_tx(
 ) -> Result<IntakeTxCommit, IntakeError> {
     let mut atomic_input = prepared.atomic_input.clone();
     let mut extra_events = Vec::new();
-    let extra_ids = resolve_extra_tags(
-        db,
-        (&prepared.project_id, &prepared.provider_id),
-        &prepared.extra_tag_names,
-        &mut extra_events,
-    )
-    .await?;
-    for id in extra_ids {
-        if !atomic_input.extra_tag_ids.contains(&id) {
-            atomic_input.extra_tag_ids.push(id);
-        }
+    let requested_extra = filter_extra_tag_names(&prepared.provider_id, &prepared.extra_tag_names);
+    if !requested_extra.is_empty() && should_materialize_ticket(db, prepared).await? {
+        let extra_ids = resolve_extra_tags(
+            db,
+            (&prepared.project_id, &prepared.provider_id),
+            &requested_extra,
+            &mut extra_events,
+        )
+        .await?;
+        append_unique_ids(&mut atomic_input.extra_tag_ids, extra_ids);
     }
     let mut tx_res = import_item_in_tx(db, &atomic_input).await?;
     extra_events.append(&mut tx_res.events);
@@ -67,26 +72,73 @@ pub async fn commit_prepared_atomic(
     Ok((committed.outcome, committed.attachments_persisted))
 }
 
-async fn resolve_extra_tags(
-    db: &mut PgConnection,
-    scope: (&str, &str),
-    tag_names: &[String],
-    events: &mut Vec<EventDraft>,
-) -> Result<Vec<String>, IntakeError> {
-    let (project_id, provider_id) = scope;
+fn append_unique_ids(target: &mut Vec<String>, extra: Vec<String>) {
+    for id in extra {
+        if !target.contains(&id) {
+            target.push(id);
+        }
+    }
+}
+
+fn filter_extra_tag_names<'a>(provider_id: &str, tag_names: &'a [String]) -> Vec<&'a str> {
     let source_tag = format!("source:{provider_id}");
-    let requested: Vec<&str> = tag_names
+    tag_names
         .iter()
         .map(|s| s.trim())
         .filter(|name| !name.is_empty() && *name != source_tag)
-        .collect();
-    if requested.is_empty() {
-        return Ok(Vec::new());
+        .collect()
+}
+
+async fn should_materialize_ticket(
+    db: &mut PgConnection,
+    prepared: &PreparedIntakeItem,
+) -> Result<bool, IntakeError> {
+    let link = get_link(db, &prepared.atomic_input.link_id).await?;
+    lock_project_work(db, &link.project_id).await?;
+    let latest = lookup_latest_external_item(
+        db,
+        &link.provider_id,
+        &link.host,
+        &link.external_scope,
+        &prepared.atomic_input.external_id,
+    )
+    .await?;
+    Ok(disposition_creates_ticket(
+        latest.as_ref(),
+        prepared.atomic_input.regression_of_resolved,
+    ))
+}
+
+fn disposition_creates_ticket(
+    latest: Option<&ExternalItemRecord>,
+    regression_of_resolved: bool,
+) -> bool {
+    let Some(existing) = latest else {
+        return true;
+    };
+    match existing.disposition {
+        ExternalItemDisposition::SkippedClosed | ExternalItemDisposition::ResolvedThenRegressed => {
+            true
+        }
+        ExternalItemDisposition::Imported | ExternalItemDisposition::Linked => {
+            regression_of_resolved && existing.checklist_resolved_at.is_some()
+        }
+        ExternalItemDisposition::TombstonePurged
+        | ExternalItemDisposition::SkippedOnlyNew
+        | ExternalItemDisposition::Unlinked => false,
     }
-    lock_project_work(db, project_id).await?;
+}
+
+async fn resolve_extra_tags(
+    db: &mut PgConnection,
+    scope: (&str, &str),
+    requested: &[&str],
+    events: &mut Vec<EventDraft>,
+) -> Result<Vec<String>, IntakeError> {
+    let (project_id, provider_id) = scope;
     let mut ids = Vec::new();
     let mut created_ids = Vec::new();
-    for name in requested {
+    for &name in requested {
         let (tag_id, created) = find_or_insert_extra_tag(db, project_id, name).await?;
         if created {
             created_ids.push(tag_id.clone());
@@ -221,52 +273,4 @@ fn service_tag_actor(provider_id: &str) -> Actor {
         proof: None,
         command_id: new_id(),
     }
-}
-
-const INSERT_STAGED_ATTACHMENT_SQL: &str = "INSERT INTO checklist.attachments (
-                 project_id, id, revision, task_id, artifact_id, name,
-                 mode, availability, sha256, size, created_at, details
-             ) VALUES (
-                 $1, $2, 1, $3, $2, $4, 'managed', 'available', $5, $6, clock_timestamp(), $7
-             )";
-
-async fn persist_staged_attachments(
-    db: &mut PgConnection,
-    project_id: &str,
-    task_id: &str,
-    provider_id: &str,
-    staged: &[StagedAttachment],
-) -> Result<usize, IntakeError> {
-    let author = format!("service:integration-{provider_id}");
-    for file in staged {
-        insert_one_staged_attachment(db, (project_id, task_id, &author), file).await?;
-    }
-    Ok(staged.len())
-}
-
-async fn insert_one_staged_attachment(
-    db: &mut PgConnection,
-    owner: (&str, &str, &str),
-    file: &StagedAttachment,
-) -> Result<(), IntakeError> {
-    let (project_id, task_id, author) = owner;
-    let byte_len = i64::try_from(file.size)
-        .map_err(|_| IntakeError::invalid("staged attachment size exceeds i64"))?;
-    let meta = json!({
-        "is_external_snapshot": file.is_snapshot,
-        "content_type": file.media_type,
-        "origin": "integration_import",
-        "author": author,
-    });
-    sqlx::query(INSERT_STAGED_ATTACHMENT_SQL)
-        .bind(project_id)
-        .bind(&file.attachment_id)
-        .bind(task_id)
-        .bind(&file.filename)
-        .bind(file.sha256.as_slice())
-        .bind(byte_len)
-        .bind(meta)
-        .execute(db)
-        .await?;
-    Ok(())
 }

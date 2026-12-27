@@ -14,7 +14,7 @@ use checklist_store_runtime::{Store, identity::IdentityService};
 
 use crate::IntegrationApiService;
 
-/// Build the immutable compiled-in default registry with `github`, `sentry`, and `gitea`.
+/// Build the compiled-in default registry with `github`, `sentry`, and `gitea`.
 fn default_provider_registry() -> Result<IntegrationProviderRegistry, RegistryValidationError> {
     build_provider_registry(&[])
 }
@@ -27,9 +27,7 @@ pub fn shared_provider_registry() -> Arc<IntegrationProviderRegistry> {
     }))
 }
 
-/// Build an `IntegrationEdgeClient` from `CHECKLIST_INTEGRATION_EDGE_*` environment variables,
-/// falling back to an unroutable loopback client when the edge is not configured so non-edge
-/// setup queries/commands continue working and edge-dependent calls fail closed with 503.
+/// Build an `IntegrationEdgeClient` from env, falling back to an unroutable loopback client.
 pub fn edge_client_from_env() -> IntegrationEdgeClient {
     try_edge_client_from_env().unwrap_or_else(disabled_edge_client)
 }
@@ -48,22 +46,23 @@ pub fn service_from_runtime(
 }
 
 fn try_edge_client_from_env() -> Option<IntegrationEdgeClient> {
-    let url = read_env(
-        "CHECKLIST_INTEGRATION_EDGE_URL",
-        "CHECKLIST_SERVER_INTEGRATION_EDGE_URL",
-    )?;
-    let secret_path = read_env(
-        "CHECKLIST_INTEGRATION_EDGE_SECRET_FILE",
-        "CHECKLIST_SERVER_INTEGRATION_EDGE_SECRET_FILE",
-    )?;
-    let secret_raw =
-        read_private_file(std::path::Path::new(&secret_path), MAX_SECRET_FILE_BYTES).ok()?;
+    let env = |k| {
+        let alt = format!("CHECKLIST_SERVER_INTEGRATION_EDGE_{k}");
+        std::env::var(format!("CHECKLIST_INTEGRATION_EDGE_{k}"))
+            .ok()
+            .or_else(|| std::env::var(alt).ok())
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let url = env("URL")?;
+    let secret_raw = read_private_file(
+        std::path::Path::new(&env("SECRET_FILE")?),
+        MAX_SECRET_FILE_BYTES,
+    )
+    .ok()?;
     let secret = BridgeSecret::from_bytes(secret_raw.trim_ascii().to_vec()).ok()?;
     let mut cfg = EdgeClientConfig::new(url, secret);
-    if let Some(ca_path) = read_env(
-        "CHECKLIST_INTEGRATION_EDGE_CA_FILE",
-        "CHECKLIST_SERVER_INTEGRATION_EDGE_CA_FILE",
-    ) {
+    if let Some(ca_path) = env("CA_FILE") {
         cfg.fleet_ca_pem = read_public_pem_file(std::path::Path::new(&ca_path)).ok();
     }
     IntegrationEdgeClient::new(cfg).ok()
@@ -75,25 +74,15 @@ fn disabled_edge_client() -> IntegrationEdgeClient {
         .expect("loopback fallback edge client")
 }
 
-fn read_env(primary: &str, fallback: &str) -> Option<String> {
-    std::env::var(primary)
-        .ok()
-        .or_else(|| std::env::var(fallback).ok())
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-}
-
 fn build_provider_registry(
     disabled_ids: &[&str],
 ) -> Result<IntegrationProviderRegistry, RegistryValidationError> {
-    let mut builder = IntegrationProviderRegistry::builder();
-    for mut manifest in [github_manifest(), sentry_manifest(), gitea_manifest()] {
-        if disabled_ids.contains(&manifest.id.as_str()) {
-            manifest.enabled = false;
-        }
-        builder = builder.register_manifest(manifest)?;
+    let mut b = IntegrationProviderRegistry::builder();
+    for mut m in [github_manifest(), sentry_manifest(), gitea_manifest()] {
+        m.enabled &= !disabled_ids.contains(&m.id.as_str());
+        b = b.register_manifest(m)?;
     }
-    Ok(builder.build())
+    Ok(b.build())
 }
 
 #[cfg(test)]

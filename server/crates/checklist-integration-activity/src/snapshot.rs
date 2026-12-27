@@ -1,7 +1,9 @@
-//! Snapshot serialization, parsing, content digesting and storage abstraction
+//! Snapshot serialization, parsing, content digesting and storage abstractions
 //! for `external-snapshot.json` (`docs/external-integrations.md` §4.3, §6.3).
 
-use std::collections::BTreeSet;
+mod parse;
+mod pg_store;
+
 use std::future::Future;
 use std::pin::Pin;
 
@@ -10,10 +12,11 @@ use checklist_integration_core::{
 };
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::error::ActivityError;
-use crate::model::PriorExternalSnapshot;
+
+pub use parse::parse_prior_snapshot;
+pub use pg_store::PgDetailsSnapshotStore;
 
 /// Canonical filename for the full external snapshot attachment (§4.3, §6.3).
 pub const SNAPSHOT_FILENAME: &str = "external-snapshot.json";
@@ -63,8 +66,13 @@ pub struct StoredSnapshotAttachment {
 }
 
 /// Async storage abstraction for reading prior snapshots and refreshing
-/// `external-snapshot.json` when an activity update exceeds 16 KiB (§6.3).
+/// `external-snapshot.json` when external state changes or exceeds 16 KiB (§6.3).
 pub trait SnapshotAttachmentStore: Send + Sync {
+    /// True only for `NoopSnapshotStore`, which cannot persist snapshots.
+    fn is_noop(&self) -> bool {
+        false
+    }
+
     fn load_snapshot<'a>(
         &'a self,
         project_id: &'a str,
@@ -78,11 +86,15 @@ pub trait SnapshotAttachmentStore: Send + Sync {
     ) -> SnapshotFuture<'a, Result<StoredSnapshotAttachment, ActivityError>>;
 }
 
-/// Default no-op snapshot store used when callers do not attach an object store.
+/// Default no-op snapshot store used when callers do not attach a snapshot store.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoopSnapshotStore;
 
 impl SnapshotAttachmentStore for NoopSnapshotStore {
+    fn is_noop(&self) -> bool {
+        true
+    }
+
     fn load_snapshot<'a>(
         &'a self,
         _project_id: &'a str,
@@ -143,71 +155,6 @@ pub fn serialize_snapshot_bounded(
     }
     let hash = sha256_bytes(&bytes);
     Ok((bytes, hash))
-}
-
-/// Parse a `PriorExternalSnapshot` from stored `external-snapshot.json` bytes.
-/// Accepts either `ExternalSnapshotDocument`, a bare `ExternalItem`, or a generic JSON object.
-pub fn parse_prior_snapshot(bytes: &[u8]) -> Result<PriorExternalSnapshot, ActivityError> {
-    if let Ok(doc) = serde_json::from_slice::<ExternalSnapshotDocument>(bytes) {
-        return Ok(snapshot_from_item(&doc.item));
-    }
-    if let Ok(item) = serde_json::from_slice::<ExternalItem>(bytes) {
-        return Ok(snapshot_from_item(&item));
-    }
-    if let Ok(direct) = serde_json::from_slice::<PriorExternalSnapshot>(bytes) {
-        return Ok(direct);
-    }
-    let raw: Value = serde_json::from_slice(bytes)
-        .map_err(|err| ActivityError::Serialization(format!("invalid snapshot JSON: {err}")))?;
-    Ok(extract_fallback_snapshot(&raw))
-}
-
-fn snapshot_from_item(item: &ExternalItem) -> PriorExternalSnapshot {
-    let comment_ids: BTreeSet<String> = item
-        .comments
-        .iter()
-        .map(|c| c.external_comment_id.clone())
-        .collect();
-    PriorExternalSnapshot {
-        labels: item.labels.clone(),
-        comment_ids,
-        updated_at: Some(item.updated_at),
-        normalized_state: Some(item.normalized_state),
-        state_label: Some(item.state_label.clone()),
-        counts: item.counts.clone(),
-    }
-}
-
-fn extract_fallback_snapshot(raw: &Value) -> PriorExternalSnapshot {
-    let root = raw.get("item").unwrap_or(raw);
-    let labels = root
-        .get("labels")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let comment_ids = root
-        .get("comments")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| c.get("external_comment_id").and_then(Value::as_str))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    PriorExternalSnapshot {
-        labels,
-        comment_ids,
-        updated_at: None,
-        normalized_state: None,
-        state_label: None,
-        counts: None,
-    }
 }
 
 fn encode_doc(doc: &ExternalSnapshotDocument) -> Result<Vec<u8>, ActivityError> {

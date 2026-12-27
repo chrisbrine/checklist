@@ -2,8 +2,9 @@
 
 use checklist_integration_core::{
     ExternalComment, ExternalItem, ExternalItemCounts, IntegrationProviderManifest,
-    IntegrationProviderRegistry, LinkMappingConfig, MappedDraftFields, TicketKind,
+    IntegrationProviderRegistry, LinkMappingConfig, MappedDraftFields, TicketKind, TicketPriority,
     default_map_item_to_draft, normalize_ticket_title, render_import_header, truncate_brief_64k,
+    truncate_utf8_bytes,
 };
 use ring::digest;
 use serde_json::Value;
@@ -11,9 +12,13 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::types::SkippedAttachment;
 
+const SENTRY_ACTUAL_MAX_BYTES: usize = 4_000;
+const SENTRY_PLATFORM_MAX_BYTES: usize = 200;
+const SENTRY_BUILD_MAX_BYTES: usize = 500;
+
 /// Map `item` into Draft ticket fields using `IssueSource::map_item_to_draft` when an adapter is
-/// registered in `registry`, falling back to `default_map_item_to_draft` (plus Sentry title/kind
-/// normalization when the registry holds metadata-only manifests).
+/// registered in `registry`, falling back to `default_map_item_to_draft` (plus Sentry title,
+/// kind, priority and starter-field mapping when the registry holds metadata-only manifests).
 pub fn map_item_for_intake(
     registry: &IntegrationProviderRegistry,
     item: &ExternalItem,
@@ -24,30 +29,139 @@ pub fn map_item_for_intake(
     }
     let mut mapped = default_map_item_to_draft(item, link_mapping);
     if item.provider_id == "sentry" {
-        apply_sentry_fallback(item, &mut mapped);
+        apply_sentry_fallback(item, link_mapping, &mut mapped);
     }
     mapped
 }
 
-fn apply_sentry_fallback(item: &ExternalItem, mapped: &mut MappedDraftFields) {
+fn apply_sentry_fallback(
+    item: &ExternalItem,
+    link_mapping: &LinkMappingConfig,
+    mapped: &mut MappedDraftFields,
+) {
     mapped.kind = TicketKind::Bug;
-    let Some(issue) = item.raw_payloads.get("issue") else {
-        return;
-    };
-    let exc_type = issue
-        .get("metadata")
-        .and_then(|m| m.get("type"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let culprit = issue
-        .get("culprit")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let (Some(kind), Some(culprit)) = (exc_type, culprit) {
-        mapped.title = normalize_ticket_title(&format!("{kind}: {culprit}"));
+    let issue = item.raw_payloads.get("issue");
+    let exc_type = issue_text(issue, &["metadata", "type"]);
+    let exc_value = issue_text(issue, &["metadata", "value"]);
+    let culprit = issue_text(issue, &["culprit"]);
+    if let Some(title) = format_sentry_title(item, exc_type, exc_value, culprit) {
+        mapped.title = normalize_ticket_title(&title);
     }
+    mapped.priority = resolve_sentry_priority(item, issue, link_mapping);
+    populate_sentry_starter_fields(item, issue, (exc_type, exc_value), mapped);
+}
+
+fn format_sentry_title(
+    item: &ExternalItem,
+    exc_type: Option<&str>,
+    exc_value: Option<&str>,
+    culprit: Option<&str>,
+) -> Option<String> {
+    match (exc_type, culprit) {
+        (Some(kind), Some(culprit)) => Some(format!("{kind}: {culprit}")),
+        (Some(kind), None) => Some(match exc_value {
+            Some(msg) => format!("{kind}: {msg}"),
+            None => kind.to_owned(),
+        }),
+        (None, Some(culprit)) if !item.title.contains(culprit) => {
+            Some(format!("{} ({culprit})", item.title.trim()))
+        }
+        _ => None,
+    }
+}
+
+fn sentry_level_priority(level: &str, events: u64, users: u64) -> TicketPriority {
+    match level.to_ascii_lowercase().as_str() {
+        "fatal" if events >= 100 || users >= 25 => TicketPriority::Urgent,
+        "fatal" => TicketPriority::High,
+        "error" if events >= 1_000 || users >= 100 => TicketPriority::Urgent,
+        "error" if events >= 50 || users >= 10 => TicketPriority::High,
+        "info" | "debug" => TicketPriority::Low,
+        _ => TicketPriority::Normal,
+    }
+}
+
+fn resolve_sentry_priority(
+    item: &ExternalItem,
+    issue: Option<&Value>,
+    link_mapping: &LinkMappingConfig,
+) -> TicketPriority {
+    if let Some(override_prio) = item.labels.iter().find_map(|label| {
+        let lower = label.trim().to_ascii_lowercase();
+        link_mapping.label_priority_overrides.get(&lower).copied()
+    }) {
+        return override_prio;
+    }
+    if let Some(hint) = item.priority_hint {
+        return hint;
+    }
+    let level = issue_text(issue, &["level"]).unwrap_or("error");
+    let counts = item.counts.as_ref();
+    let events = counts
+        .and_then(|c| c.events)
+        .or_else(|| issue_u64(issue, "count"))
+        .unwrap_or(0);
+    let users = counts
+        .and_then(|c| c.users)
+        .or_else(|| issue_u64(issue, "userCount"))
+        .unwrap_or(0);
+    sentry_level_priority(level, events, users)
+}
+
+fn populate_sentry_starter_fields(
+    item: &ExternalItem,
+    issue: Option<&Value>,
+    exception: (Option<&str>, Option<&str>),
+    mapped: &mut MappedDraftFields,
+) {
+    if mapped.starter_fields.actual.is_none() {
+        let actual = match exception {
+            (Some(k), Some(v)) => format!("{k}: {v}"),
+            (Some(k), None) => k.to_owned(),
+            (None, Some(v)) => v.to_owned(),
+            (None, None) => item.title.trim().to_owned(),
+        };
+        if !actual.is_empty() {
+            mapped.starter_fields.actual = Some(
+                truncate_utf8_bytes(&actual, SENTRY_ACTUAL_MAX_BYTES)
+                    .trim()
+                    .to_owned(),
+            );
+        }
+    }
+    if mapped.starter_fields.platform.is_none()
+        && let Some(platform) = issue_text(issue, &["platform"])
+    {
+        mapped.starter_fields.platform = Some(
+            truncate_utf8_bytes(platform, SENTRY_PLATFORM_MAX_BYTES)
+                .trim()
+                .to_owned(),
+        );
+    }
+    if mapped.starter_fields.build.is_none()
+        && let Some(release) =
+            issue_text(issue, &["release", "version"]).or_else(|| issue_text(issue, &["release"]))
+    {
+        mapped.starter_fields.build = Some(
+            truncate_utf8_bytes(release, SENTRY_BUILD_MAX_BYTES)
+                .trim()
+                .to_owned(),
+        );
+    }
+}
+
+fn issue_text<'a>(issue: Option<&'a Value>, path: &[&str]) -> Option<&'a str> {
+    let mut cur = issue?;
+    for segment in path {
+        cur = cur.get(*segment)?;
+    }
+    cur.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn issue_u64(issue: Option<&Value>, key: &str) -> Option<u64> {
+    let val = issue?.get(key)?;
+    val.as_u64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
 }
 
 /// Assemble the complete Draft ticket brief: Checklist-authored `"As imported <UTC>"` header

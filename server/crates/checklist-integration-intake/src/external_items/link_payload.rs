@@ -12,6 +12,7 @@ use crate::assemble::compute_item_content_sha256;
 use crate::error::IntakeError;
 use crate::external_items::types::ExternalItemLinkRequest;
 
+#[derive(Clone)]
 pub(super) struct ResolvedLinkPayload {
     pub link_id: Option<String>,
     pub host: String,

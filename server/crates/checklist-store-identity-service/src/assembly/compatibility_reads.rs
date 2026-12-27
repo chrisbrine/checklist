@@ -209,58 +209,69 @@ async fn diagnostics(
 }
 
 async fn load_integrations(db: &mut PgConnection, project: Option<&str>) -> Result<Value, Error> {
-    let diag = load_integrations_inner(db, project)
-        .await
-        .map_err(checklist_store_integrations::IntegrationStoreError::into_store_error)?;
-    serde_json::to_value(diag).map_err(|_| Error::Conflict)
-}
-
-async fn load_integrations_inner(
-    db: &mut PgConnection,
-    project: Option<&str>,
-) -> Result<
-    checklist_integration_runner::IntegrationDiagnostics,
-    checklist_store_integrations::IntegrationStoreError,
-> {
     use checklist_integration_runner::{DiagnosticsInput, build_integration_diagnostics};
     use checklist_store_integrations as si;
-    let settings = si::get_installation_settings(db).await?;
-    let connections = si::list_connections(db, None, None, 200).await?;
+    let map = si::IntegrationStoreError::into_store_error;
+    let (settings, connections) = (
+        si::get_installation_settings(db).await.map_err(map)?,
+        si::list_connections(db, None, None, 200)
+            .await
+            .map_err(map)?,
+    );
     let (links, scope) = match project {
-        Some(pid) => (
-            si::list_links_for_project(db, pid).await?,
+        Some(p) => (
+            si::list_links_for_project(db, p).await.map_err(map)?,
             si::CheckRunScopeKind::Project,
         ),
         None => (
-            si::list_active_links(db).await?,
+            si::list_all_non_removed_links(db).await.map_err(map)?,
             si::CheckRunScopeKind::Global,
         ),
     };
-    let latest = si::latest_check_run(db, scope, project).await?;
-    let input = DiagnosticsInput::from_latest(settings, latest, links, connections);
-    Ok(build_integration_diagnostics(
-        &input,
+    let latest = si::latest_check_run(db, scope, project)
+        .await
+        .map_err(map)?;
+    let (last_run, active_run) = match latest {
+        Some(r)
+            if !matches!(
+                r.state,
+                si::CheckRunState::Succeeded | si::CheckRunState::Failed
+            ) =>
+        {
+            (
+                si::latest_finished_check_run(db, scope, project)
+                    .await
+                    .map_err(map)?,
+                Some(r),
+            )
+        }
+        other => (other, None),
+    };
+    let diag = build_integration_diagnostics(
+        &DiagnosticsInput {
+            settings,
+            last_run,
+            active_run,
+            links,
+            connections,
+        },
         time::OffsetDateTime::now_utc(),
-    ))
+    );
+    serde_json::to_value(diag).map_err(|_| Error::Conflict)
 }
 
 fn build_diagnostics_response(
     snapshot: DiagnosticsSnapshot,
     proc_id: Option<&ProcessIdentity>,
 ) -> Value {
-    let executable_sha256 = proc_id.and_then(|id| id.executable_sha256.as_deref());
-    let started_at = proc_id.map(|id| id.started_at.as_str());
     let mut body = json!({
-        "schema_version": 1,
-        "observed_at": snapshot.observed_at,
+        "schema_version": 1, "observed_at": snapshot.observed_at,
         "record_counts": snapshot.record_counts,
         "service": {
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": env!("CARGO_PKG_VERSION"), "build_number": 0, "state": "responsive",
             "build_id": service_build_id(option_env!("CHECKLIST_BUILD_COMMIT")),
-            "executable_sha256": executable_sha256,
-            "started_at": started_at,
-            "build_number": 0,
-            "state": "responsive",
+            "executable_sha256": proc_id.and_then(|id| id.executable_sha256.as_deref()),
+            "started_at": proc_id.map(|id| id.started_at.as_str()),
         }
     });
     if let Some(backup) = snapshot.backup {
@@ -272,7 +283,7 @@ fn build_diagnostics_response(
 fn service_build_id(commit: Option<&str>) -> &str {
     commit
         .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|v| !v.is_empty())
         .unwrap_or("development")
 }
 

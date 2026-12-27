@@ -36,6 +36,7 @@ struct QueryRoutes {
 }
 
 pub fn router(core: RegistryCore, dispatch: Arc<dyn RegistryDispatch>) -> Router {
+    integrations::ensure_provider_meta_synced();
     let query_router = Router::new()
         .route("/v1/queries/{name}", get(query))
         .with_state(QueryRoutes {

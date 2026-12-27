@@ -1,25 +1,24 @@
 //! Bounded attachment downloading, `external-snapshot.json` assembly and staging (§4.3).
 
+mod snapshot;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use checklist_integration_core::{
     ATTACHMENT_MAX_BYTES, ExternalAttachmentRef, ExternalItem, IntegrationProviderManifest,
-    IntegrationReasonCode, SNAPSHOT_MAX_BYTES, TICKET_ATTACHMENTS_MAX_BYTES,
-    TICKET_MAX_ATTACHMENTS,
+    IntegrationReasonCode, TICKET_ATTACHMENTS_MAX_BYTES, TICKET_MAX_ATTACHMENTS,
 };
 use checklist_integration_edge::ManagedAttachmentTarget;
 use checklist_store_projects::new_id;
 use ring::digest;
-use serde_json::{Map, Value, json};
-use time::format_description::well_known::Rfc3339;
 
 use crate::error::IntakeError;
 use crate::fetcher::{EdgeItemFetcher, FetchLinkContext, IntakeFuture};
 use crate::types::{PreparedDownloadTarget, SkippedAttachment, StagedAttachment};
 
-/// Managed attachment filename reserved for full raw external payloads (§4.3).
-pub const SNAPSHOT_FILENAME: &str = "external-snapshot.json";
+pub use snapshot::{SNAPSHOT_FILENAME, build_inline_snapshot_summary, build_snapshot_json};
+
 const DEFAULT_MEDIA_TYPE: &str = "application/octet-stream";
 
 /// Managed attachment staging boundary executed strictly outside PostgreSQL write transactions.
@@ -103,6 +102,8 @@ impl AttachmentStager for MemoryAttachmentStager {
                 size,
                 sha256,
                 is_snapshot: filename == SNAPSHOT_FILENAME,
+                object_ref: None,
+                inline_snapshot_summary: None,
             })
         })
     }
@@ -212,6 +213,8 @@ async fn download_one(
         size: downloaded.bytes_written,
         sha256,
         is_snapshot: false,
+        object_ref: None,
+        inline_snapshot_summary: None,
     })
 }
 
@@ -225,64 +228,6 @@ fn map_attachment_error(err: IntakeError) -> IntegrationReasonCode {
         ) => code,
         _ => IntegrationReasonCode::ProviderUnreachable,
     }
-}
-
-/// Build `external-snapshot.json` bounded to `SNAPSHOT_MAX_BYTES` (16 MiB UTF-8 JSON, §4.3).
-pub fn build_snapshot_json(
-    item: &ExternalItem,
-    skipped_attachments: &[SkippedAttachment],
-) -> Result<Vec<u8>, IntakeError> {
-    let mut raw = item.raw_payloads.clone();
-    let mut omitted = Vec::new();
-    loop {
-        let doc = snapshot_document(item, &raw, skipped_attachments, &omitted);
-        let bytes = serde_json::to_vec(&doc)
-            .map_err(|err| IntakeError::invalid(format!("snapshot encode failed: {err}")))?;
-        if (bytes.len() as u64) <= SNAPSHOT_MAX_BYTES {
-            return Ok(bytes);
-        }
-        let Some(largest_key) = find_largest_payload_key(&raw) else {
-            return Err(IntakeError::invalid(
-                "external-snapshot.json metadata exceeds 16 MiB cap",
-            ));
-        };
-        raw.remove(&largest_key);
-        omitted.push(largest_key);
-    }
-}
-
-fn snapshot_document(
-    item: &ExternalItem,
-    raw_payloads: &BTreeMap<String, Value>,
-    skipped_attachments: &[SkippedAttachment],
-    omitted_payload_keys: &[String],
-) -> Value {
-    let mut obj = Map::new();
-    obj.insert("schema_version".into(), json!(1));
-    obj.insert("provider_id".into(), json!(item.provider_id));
-    obj.insert("host".into(), json!(item.host));
-    obj.insert("external_scope".into(), json!(item.external_scope));
-    obj.insert("external_id".into(), json!(item.external_id));
-    obj.insert("external_key".into(), json!(item.external_key));
-    obj.insert("short_ref".into(), json!(item.short_ref));
-    obj.insert("url".into(), json!(item.url));
-    obj.insert(
-        "observed_at".into(),
-        json!(item.observed_at.format(&Rfc3339).unwrap_or_default()),
-    );
-    obj.insert("raw_payloads".into(), json!(raw_payloads));
-    obj.insert("skipped_attachments".into(), json!(skipped_attachments));
-    if !omitted_payload_keys.is_empty() {
-        obj.insert("truncated".into(), json!(true));
-        obj.insert("omitted_payload_keys".into(), json!(omitted_payload_keys));
-    }
-    Value::Object(obj)
-}
-
-fn find_largest_payload_key(raw: &BTreeMap<String, Value>) -> Option<String> {
-    raw.iter()
-        .max_by_key(|(_, val)| serde_json::to_vec(val).map_or(0, |b| b.len()))
-        .map(|(k, _)| k.clone())
 }
 
 fn sha256_array(bytes: &[u8]) -> [u8; 32] {

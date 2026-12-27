@@ -1,21 +1,19 @@
 //! Optional Gitea webhook nudge HTTP route (`docs/external-integrations.md` §1.7, §7.2, §8.3).
 //!
-//! Mounts `POST /v1/integrations/webhooks/gitea/{link_id}`. Verifies `X-Gitea-Signature`
-//! (HMAC-SHA256) in constant time over raw HTTP body bytes before discarding the payload
-//! completely; never parses JSON or trusts payload fields, and only starts or joins a
-//! per-project check run for the linked project.
+//! Mounts `POST /v1/integrations/webhooks/gitea/{link_id}` on the dedicated raw-body webhook
+//! ingress lane. Verifies `X-Gitea-Signature` (HMAC-SHA256) in constant time over raw HTTP body
+//! bytes before checking pause state or discarding the payload completely; never parses JSON or
+//! trusts payload fields, encodes every response with `BudgetedOutput` + `no-store` + `nosniff`,
+//! and only starts or joins a per-project check run for the linked project.
 
-use std::future::Future;
-use std::path::PathBuf;
-use std::pin::Pin;
-use std::sync::Arc;
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Path, Request, State};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::post;
-use axum::{Extension, Json, Router};
+use axum::{Extension, Json, Router, routing::post};
+use checklist_api::base::framing::FrameBudget;
 use checklist_api_integrations::registry::shared_provider_registry;
 use checklist_api_registry_core::{RegistryCore, no_store};
 use checklist_domain::identity::identifier_valid;
@@ -76,8 +74,7 @@ impl WebhookSecretResolver for DirSecretResolver {
             .filter(|_| link.has_webhook_secret && is_safe_secret_filename(&link.id))
             .map(|root| root.join(&link.id));
         Box::pin(async move {
-            let path = target?;
-            let raw = read_private_file(&path, MAX_WEBHOOK_SECRET_BYTES).ok()?;
+            let raw = read_private_file(&target?, MAX_WEBHOOK_SECRET_BYTES).ok()?;
             let trimmed = raw.trim_ascii().to_vec();
             (!trimmed.is_empty()).then_some(trimmed)
         })
@@ -96,14 +93,13 @@ struct WebhookState {
 /// Build the Gitea webhook nudge router wired to `RegistryCore`'s bounded `IntegrationStore`.
 pub(crate) fn router(core: RegistryCore) -> Router {
     let cfg = core.config();
+    let spawn = RuntimeSpawn(cfg.store.primary(), shared_provider_registry());
     router_with_resolver(
         cfg.store.integrations().clone(),
         Arc::new(DirSecretResolver::from_env()),
     )
-    .layer(Extension(RuntimeSpawn(
-        cfg.store.primary(),
-        shared_provider_registry(),
-    )))
+    .layer(Extension(spawn))
+    .layer(Extension(core))
 }
 
 /// Build the Gitea webhook nudge router with an explicit per-link secret resolver.
@@ -111,38 +107,43 @@ pub(crate) fn router_with_resolver(
     store: IntegrationStore,
     resolver: Arc<dyn WebhookSecretResolver>,
 ) -> Router {
-    let state = WebhookState { store, resolver };
     Router::new()
         .route(ROUTE_PATH, post(handle_gitea_nudge))
-        .with_state(state)
+        .with_state(WebhookState { store, resolver })
 }
 
 async fn handle_gitea_nudge(
     State(state): State<WebhookState>,
-    spawn: Option<Extension<RuntimeSpawn>>,
     Path(link_id): Path<String>,
-    headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Response {
-    let raw_body = match read_bounded_body(body).await {
+    let (mut parts, body) = request.into_parts();
+    let spawn = parts.extensions.remove::<RuntimeSpawn>();
+    let ext = &parts.extensions;
+    let raw_body = match read_bounded_body(ext, body).await {
         Ok(bytes) => bytes,
         Err(resp) => return resp,
     };
-    let link = match load_eligible_gitea_link(&state.store, &link_id).await {
+    let link = match load_gitea_link(&state, ext, &link_id).await {
         Ok(link) => link,
         Err(resp) => return resp,
     };
-    if let Err(resp) = verify_nudge_signature(&state, &link, &headers, &raw_body).await {
+    if let Err(resp) = verify_nudge_signature(&state, ext, &link, &parts.headers, &raw_body).await {
         return resp;
     }
     // Discard the raw body immediately; webhook payloads are never parsed, trusted, or stored.
     drop(raw_body);
-    enqueue_or_join_project_check(&state.store, spawn.map(|Extension(s)| s), &link.project_id).await
+    if link.state == LinkState::PausedRestore {
+        let code = IntegrationRefusalCode::IntegrationLinkPausedRestore.as_str();
+        return error_response(ext, StatusCode::CONFLICT, code, json!({}));
+    }
+    enqueue_or_join_project_check(&state, ext, spawn, &link.project_id).await
 }
 
-async fn read_bounded_body(body: Body) -> Result<Bytes, Response> {
+async fn read_bounded_body(ext: &Extensions, body: Body) -> Result<Bytes, Response> {
     to_bytes(body, MAX_WEBHOOK_BODY_BYTES).await.map_err(|_| {
         error_response(
+            ext,
             StatusCode::PAYLOAD_TOO_LARGE,
             "PAYLOAD_TOO_LARGE",
             json!({ "max_bytes": MAX_WEBHOOK_BODY_BYTES }),
@@ -150,55 +151,45 @@ async fn read_bounded_body(body: Body) -> Result<Bytes, Response> {
     })
 }
 
-async fn load_eligible_gitea_link(
-    store: &IntegrationStore,
+async fn load_gitea_link(
+    state: &WebhookState,
+    ext: &Extensions,
     link_id: &str,
 ) -> Result<IntegrationLinkRecord, Response> {
     if !identifier_valid(link_id) {
-        return Err(not_found_response());
+        return Err(not_found_response(ext));
     }
-    let link = match store.get_link(link_id).await {
+    let link = match state.store.get_link(link_id).await {
         Ok(record) => record,
-        Err(IntegrationStoreError::NotFound) => return Err(not_found_response()),
+        Err(IntegrationStoreError::NotFound) => return Err(not_found_response(ext)),
         Err(_) => {
             return Err(error_response(
+                ext,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "SERVICE_UNAVAILABLE",
                 json!({}),
             ));
         }
     };
-    validate_link_eligibility(link)
-}
-
-fn validate_link_eligibility(
-    link: IntegrationLinkRecord,
-) -> Result<IntegrationLinkRecord, Response> {
     let disabled = link.removed_at.is_some()
         || link.provider_id != GITEA_PROVIDER_ID
         || !link.has_webhook_secret
         || link.state == LinkState::NoAccount;
     if disabled {
-        return Err(not_found_response());
-    }
-    if link.state == LinkState::PausedRestore {
-        return Err(error_response(
-            StatusCode::CONFLICT,
-            IntegrationRefusalCode::IntegrationLinkPausedRestore.as_str(),
-            json!({}),
-        ));
+        return Err(not_found_response(ext));
     }
     Ok(link)
 }
 
 async fn verify_nudge_signature(
     state: &WebhookState,
+    ext: &Extensions,
     link: &IntegrationLinkRecord,
     headers: &HeaderMap,
     raw_body: &[u8],
 ) -> Result<(), Response> {
     let Some(mut secret) = state.resolver.resolve_secret(link).await else {
-        return Err(invalid_signature_response());
+        return Err(invalid_signature_response(ext));
     };
     let webhook_headers = extract_gitea_headers(headers);
     let verified = verify_gitea_webhook_signature(&webhook_headers, raw_body, &secret);
@@ -206,7 +197,7 @@ async fn verify_nudge_signature(
     drop(secret);
     verified
         .map(|_| ())
-        .map_err(|_| invalid_signature_response())
+        .map_err(|_| invalid_signature_response(ext))
 }
 
 fn extract_gitea_headers(headers: &HeaderMap) -> WebhookHeaders {
@@ -224,7 +215,8 @@ fn extract_gitea_headers(headers: &HeaderMap) -> WebhookHeaders {
 }
 
 async fn enqueue_or_join_project_check(
-    store: &IntegrationStore,
+    state: &WebhookState,
+    ext: &Extensions,
     spawn: Option<RuntimeSpawn>,
     project_id: &str,
 ) -> Response {
@@ -234,29 +226,20 @@ async fn enqueue_or_join_project_check(
         triggered_by: WEBHOOK_TRIGGER_PRINCIPAL.to_owned(),
         observer_operation_id: None,
     };
-    match start_or_join_check(store, &request).await {
+    match start_or_join_check(&state.store, &request).await {
         Ok(accepted) => {
             if let Some(RuntimeSpawn(primary, registry)) = spawn {
-                spawn_check_run_for_store(
-                    primary,
-                    store.clone(),
-                    registry,
-                    accepted.run_id.clone(),
-                );
+                let run_id = accepted.run_id.clone();
+                spawn_check_run_for_store(primary, state.store.clone(), registry, run_id);
             }
-            json_no_store(
-                StatusCode::ACCEPTED,
-                json!({
-                    "ok": true,
-                    "joined": accepted.joined,
-                    "check_run_id": accepted.run_id,
-                }),
-            )
+            let body = json!({
+                "ok": true,
+                "joined": accepted.joined,
+                "check_run_id": accepted.run_id,
+            });
+            encode_json(ext, StatusCode::ACCEPTED, body)
         }
-        Err(err) => {
-            let status = runner_error_status(&err);
-            error_response(status, err.code(), json!({}))
-        }
+        Err(err) => error_response(ext, runner_error_status(&err), err.code(), json!({})),
     }
 }
 
@@ -279,27 +262,44 @@ fn is_safe_secret_filename(link_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn not_found_response() -> Response {
-    error_response(StatusCode::NOT_FOUND, "NOT_FOUND", json!({}))
+fn not_found_response(ext: &Extensions) -> Response {
+    error_response(ext, StatusCode::NOT_FOUND, "NOT_FOUND", json!({}))
 }
 
-fn invalid_signature_response() -> Response {
-    error_response(
-        StatusCode::UNAUTHORIZED,
-        IntegrationRefusalCode::IntegrationWebhookSignatureInvalid.as_str(),
-        json!({}),
-    )
+fn invalid_signature_response(ext: &Extensions) -> Response {
+    let code = IntegrationRefusalCode::IntegrationWebhookSignatureInvalid.as_str();
+    error_response(ext, StatusCode::UNAUTHORIZED, code, json!({}))
 }
 
-fn error_response(status: StatusCode, code: &str, details: Value) -> Response {
-    json_no_store(
+fn error_response(ext: &Extensions, status: StatusCode, code: &str, details: Value) -> Response {
+    encode_json(
+        ext,
         status,
         json!({ "error": { "code": code, "details": details } }),
     )
 }
 
-fn json_no_store(status: StatusCode, body: Value) -> Response {
-    let mut resp = (status, Json(body)).into_response();
-    no_store(&mut resp);
+fn encode_json(ext: &Extensions, status: StatusCode, body: Value) -> Response {
+    let mut resp = if let Some(core) = ext.get::<RegistryCore>() {
+        core.json(ext, &body, status)
+    } else if let Some(budget) = ext.get::<FrameBudget>() {
+        budget.project_json(&body).map_or_else(
+            |err| err.status().into_response(),
+            |proj| {
+                let mut r = proj.into_response();
+                *r.status_mut() = status;
+                no_store(&mut r);
+                r
+            },
+        )
+    } else {
+        let mut r = (status, Json(body)).into_response();
+        no_store(&mut r);
+        r
+    };
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     resp
 }

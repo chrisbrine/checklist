@@ -41,7 +41,10 @@ function progressLine(progress) {
 function ticketRowMeta(project, assignee, tags, source) {
   const parts = [project, assignee, tags && `Tags: ${tags}`].filter(Boolean);
   if (!source) return el("span", {className: "meta", text: parts.join(" · ")});
-  return el("span", {className: "meta"}, ...(parts.length ? [el("span", {text: `${parts.join(" · ")} · `}), source] : [source]));
+  const nodes = parts.length
+    ? [el("span", {className: "meta-prefix", text: parts.join(" · ")}), el("span", {className: "meta-sep", text: " · ", attrs: {"aria-hidden": "true"}}), source]
+    : [source];
+  return el("span", {className: "meta has-source"}, ...nodes);
 }
 
 function ticketRow(ticket, ctx) {

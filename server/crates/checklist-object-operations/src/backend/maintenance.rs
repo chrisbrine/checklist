@@ -1,13 +1,13 @@
-use super::{BucketNames, Error, Locator, keys::push_encoded_key, maintenance_client};
+use super::{BucketNames, Error, Locator, maintenance_client};
 use aws_sdk_s3::Client;
 #[cfg(feature = "difftest-fixture")]
 use aws_sdk_s3::types::{
     BucketLifecycleConfiguration, ExpirationStatus, LifecycleExpiration, LifecycleRule,
     LifecycleRuleFilter,
 };
-use ring::digest;
 use sqlx::PgPool;
 
+mod managed;
 mod ranges;
 
 #[cfg(feature = "difftest-fixture")]
@@ -52,43 +52,21 @@ impl Maintenance {
             endpoint.secret,
             endpoint.ca,
         )?;
-        Ok(Self {
-            client,
-            buckets,
-            primary,
-        })
+        Ok(Self { client, buckets, primary })
     }
 
-    /// Observe an exact catalog, immutable managed, or staging key. An
-    /// unsupported backend version, transport or authority error proves no absence.
     pub async fn present(&self, locator: &Locator, catalog: bool) -> Result<bool, Error> {
         let object = locator.is_final_managed() || locator.staging_upload().is_some();
         let allowed = (catalog && locator.is_import_blob()) || (!catalog && object);
         if locator.bucket() != self.buckets.managed() || !allowed {
             return Err(Error::InvalidKey);
         }
-        let observed = self
-            .client
-            .head_object()
-            .bucket(locator.bucket())
-            .key(locator.key())
-            .send()
-            .await;
+        let observed = self.client.head_object().bucket(locator.bucket()).key(locator.key()).send().await;
         match observed {
             Ok(_) => Ok(true),
-            Err(error)
-                if error
-                    .as_service_error()
-                    .is_some_and(|error| error.is_not_found()) =>
-            {
-                // HEAD can use the same 404 shape for a missing bucket and a
-                // missing key. The managed bucket must answer independently.
-                self.client
-                    .head_bucket()
-                    .bucket(locator.bucket())
-                    .send()
-                    .await
-                    .map_err(|_| Error::Store)?;
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_not_found()) => {
+                // HEAD can use the same 404 shape for a missing bucket and a missing key.
+                self.client.head_bucket().bucket(locator.bucket()).send().await.map_err(|_| Error::Store)?;
                 Ok(false)
             }
             Err(_) => Err(Error::Store),
@@ -110,20 +88,10 @@ impl Maintenance {
         proof: &ObjectProof,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        if locator.bucket() != self.buckets.managed()
-            || locator.staging_upload().is_none()
-            || bytes.len() as u64 != proof.bytes
-            || proof.bytes > 64_000
-            || digest::digest(&digest::SHA256, bytes).as_ref() != proof.sha256
-        {
+        if locator.staging_upload().is_none() || proof.bytes > 64_000 {
             return Err(Error::Unverified);
         }
-        match self.verify(locator, proof).await {
-            Ok(()) => return Ok(()),
-            Err(Error::Missing) => (),
-            Err(error) => return Err(error),
-        }
-        self.put_fresh(locator, proof, bytes.to_vec()).await
+        self.put_verified_if_absent(locator, proof, bytes).await
     }
 
     pub(crate) async fn read_staging(
@@ -156,22 +124,10 @@ impl Maintenance {
         self.put_fresh(destination, normalized, bytes).await
     }
 
-    async fn put_fresh(
-        &self,
-        locator: &Locator,
-        proof: &ObjectProof,
-        bytes: Vec<u8>,
-    ) -> Result<(), Error> {
-        let _reply = self
-            .client
-            .put_object()
-            .bucket(locator.bucket())
-            .key(locator.key())
-            .if_none_match("*")
-            .checksum_sha256(super::checksum(&proof.sha256))
-            .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
-            .send()
-            .await;
+    async fn put_fresh(&self, locator: &Locator, proof: &ObjectProof, bytes: Vec<u8>) -> Result<(), Error> {
+        let _reply = self.client.put_object().bucket(locator.bucket()).key(locator.key())
+            .if_none_match("*").checksum_sha256(super::checksum(&proof.sha256))
+            .body(aws_sdk_s3::primitives::ByteStream::from(bytes)).send().await;
         self.verify(locator, proof).await
     }
 
@@ -185,9 +141,7 @@ impl Maintenance {
         final_key: &Locator,
         expected: &ObjectProof,
     ) -> Result<(), Error> {
-        self.finalize_with_head(staging, final_key, expected, 0)
-            .await
-            .map(|_| ())
+        self.finalize_with_head(staging, final_key, expected, 0).await.map(|_| ())
     }
 
     pub async fn finalize_with_head(
@@ -215,7 +169,7 @@ impl Maintenance {
         }
         self.client
             .copy_object()
-            .copy_source(staging_path(staging))
+            .copy_source(managed::staging_path(staging))
             .copy_source_if_match(tag)
             .bucket(final_key.bucket())
             .key(final_key.key())
@@ -260,71 +214,40 @@ impl Maintenance {
         .map_err(|_| Error::Store)?
         .ok_or(Error::Conflict)?;
         let changed = sqlx::query(include_str!("copy_dispatch.sql"))
-        .bind(upload).bind(staging.key()).bind(final_key.bucket()).bind(final_key.key())
-        .bind(bytes).bind(expected.sha256.as_slice()).bind(object)
-        .execute(&mut *tx).await.map_err(|_| Error::Store)?;
+            .bind(upload).bind(staging.key()).bind(final_key.bucket()).bind(final_key.key())
+            .bind(bytes).bind(expected.sha256.as_slice()).bind(object)
+            .execute(&mut *tx).await.map_err(|_| Error::Store)?;
         if changed.rows_affected() != 1 {
             return Err(Error::Conflict);
         }
-
         if let Some(proof) = normalized {
             let bytes = i64::try_from(proof.bytes).map_err(|_| Error::Unverified)?;
             let changed = sqlx::query(
                 "UPDATE checklist.objects SET size=$2,sha256=$3,revision=revision+1,updated_at=clock_timestamp()
                  WHERE id=$1 AND kind='project_icon'",
             )
-            .bind(object)
-            .bind(bytes)
-            .bind(proof.sha256.as_slice())
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| Error::Store)?;
+            .bind(object).bind(bytes).bind(proof.sha256.as_slice())
+            .execute(&mut *tx).await.map_err(|_| Error::Store)?;
             if changed.rows_affected() != 1 {
                 return Err(Error::Conflict);
             }
         }
-
         tx.commit().await.map_err(|_| Error::Store)
     }
 
-    /// Provision this on the dedicated managed bucket. Replaces its lifecycle configuration.
     #[cfg(feature = "difftest-fixture")]
     pub async fn configure_released_trash_expiry(&self, days: i32) -> Result<(), Error> {
-        if days < 1 {
-            return Err(Error::InvalidConfiguration);
-        }
+        if days < 1 { return Err(Error::InvalidConfiguration); }
         let rule = LifecycleRule::builder()
-            .id("checklist-released-trash")
-            .status(ExpirationStatus::Enabled)
-            .filter(
-                LifecycleRuleFilter::builder()
-                    .prefix(RELEASED_TRASH)
-                    .build(),
-            )
+            .id("checklist-released-trash").status(ExpirationStatus::Enabled)
+            .filter(LifecycleRuleFilter::builder().prefix(RELEASED_TRASH).build())
             .expiration(LifecycleExpiration::builder().days(days).build())
-            .build()
+            .build().map_err(|_| Error::InvalidConfiguration)?;
+        let config = BucketLifecycleConfiguration::builder().rules(rule).build()
             .map_err(|_| Error::InvalidConfiguration)?;
-        let config = BucketLifecycleConfiguration::builder()
-            .rules(rule)
-            .build()
-            .map_err(|_| Error::InvalidConfiguration)?;
-        self.client
-            .put_bucket_lifecycle_configuration()
-            .bucket(self.buckets.managed())
-            .lifecycle_configuration(config)
-            .send()
-            .await
-            .map_err(|_| Error::Store)?;
+        self.client.put_bucket_lifecycle_configuration()
+            .bucket(self.buckets.managed()).lifecycle_configuration(config)
+            .send().await.map_err(|_| Error::Store)?;
         Ok(())
     }
-}
-
-fn staging_path(locator: &Locator) -> String {
-    // CopySource is a wire header with a percent-encoded path, without a query.
-    // The locator forbids raw percent, backslash, traversal and controls.
-    let mut path = String::with_capacity(locator.bucket().len() + locator.key().len() + 1);
-    path.push_str(locator.bucket());
-    path.push('/');
-    push_encoded_key(&mut path, locator.key());
-    path
 }

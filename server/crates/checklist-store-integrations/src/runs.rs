@@ -5,7 +5,8 @@ mod settings;
 
 pub use observers::list_run_observers;
 pub use settings::{
-    get_check_run, get_installation_settings, latest_check_run, save_installation_settings,
+    get_check_run, get_installation_settings, latest_check_run, latest_finished_check_run,
+    save_installation_settings,
 };
 
 use checklist_store_projects::new_id;

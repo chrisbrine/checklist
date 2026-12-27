@@ -154,13 +154,44 @@ test("multi-item collapse keeps failed items visible, shows per-item observed_at
   clearOpenExternalCards();
 });
 
+test("multi-item open cards show both on_done and on_cancel plans alongside receipts (CL-757 #2)", () => {
+  const multiRefs = [
+    makeRef({
+      provider_id: "github", provider_name: "GitHub", external_key: "acme/sudoku#101", short_ref: "#101",
+      planned: {on_done_text: "Closes issue when Done.", on_cancel_text: "Comments only when canceled."},
+      last_receipt: {state: "failed", text: "raw", at: "2026-12-26T18:00:00Z", reason_code: "credential_rejected"},
+    }),
+    makeRef({
+      provider_id: "sentry", provider_name: "Sentry", category: "error_monitor",
+      external_key: "SUDOKU-9F", short_ref: "SUDOKU-9F", url: "https://us.sentry.io/issues/99/",
+      planned: {on_done_text: "Resolves error when Done.", on_cancel_text: "Ignores error when canceled."},
+      last_receipt: null,
+    }),
+  ];
+  const openCard = externalItemsCard(multiRefs, {providers, isOpen: true});
+  const planTexts = openCard.querySelectorAll("P").filter(p => p.classes.has("ext-plan")).map(p => p.textContent);
+  assert.deepEqual(planTexts, [
+    "On Done: closes issue.",
+    "On cancel: comments only.",
+    "On Done: resolves error.",
+    "On cancel: ignores error.",
+  ]);
+  const receipts = openCard.querySelectorAll("P").filter(p => p.classes.has("ext-receipt"));
+  assert.equal(receipts.length, 1);
+  assert.match(receipts[0].textContent, /Could not update the issue\. GitHub refused the token\./);
+
+  const closedCard = externalItemsCard(multiRefs, {providers, isOpen: false});
+  assert.equal(closedCard.querySelectorAll("P").filter(p => p.classes.has("ext-plan")).length, 0);
+  assert.equal(closedCard.querySelectorAll("P").filter(p => p.classes.has("ext-receipt")).length, 1);
+});
+
 test("ticket list badge truncates cleanly, hides source:* tags, and live delta falls back when source filter fields are missing", () => {
   assert.deepEqual(hideSourceTags([{name: "bug"}, {name: "source:github"}], true).map(t => t.name), ["bug"]);
   const okTicket = baseSummary({
     id: "t-ok",
     source: {
       provider_id: "github", provider_name: "GitHub", category: "code_host", normalized_state: "open",
-      short_ref: "#123", external_key: "acme/sudoku#123", state_label: "Open", more_count: 1, update_failed: false,
+      short_ref: "#123", external_key: "acme/sudoku#123", state_label: "Open", more_count: 0, update_failed: false,
     },
   });
   const sparseTicket = baseSummary({

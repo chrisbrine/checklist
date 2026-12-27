@@ -8,25 +8,52 @@ use checklist_integration_core::{
 use checklist_store_integrations::{
     ExternalItemRecord, IntegrationActionRecord, IntegrationLinkRecord,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 /// Prior external state loaded from `external-snapshot.json` (or supplied by caller)
 /// so change detection can accurately diff comments and labels (§6.3).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PriorExternalSnapshot {
     #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default)]
     pub comment_ids: BTreeSet<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_opt_rfc3339",
+        deserialize_with = "deserialize_opt_rfc3339"
+    )]
     pub updated_at: Option<OffsetDateTime>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalized_state: Option<NormalizedExternalState>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_label: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<ExternalItemCounts>,
+}
+
+fn serialize_opt_rfc3339<S: Serializer>(
+    value: &Option<OffsetDateTime>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(ts) => {
+            serializer.serialize_some(&ts.format(&Rfc3339).map_err(serde::ser::Error::custom)?)
+        }
+        None => serializer.serialize_none(),
+    }
+}
+
+fn deserialize_opt_rfc3339<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<OffsetDateTime>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|raw| OffsetDateTime::parse(&raw, &Rfc3339).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 /// Inputs for pure external activity change detection (`detect_external_activity_changes`).

@@ -5,7 +5,14 @@ use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use axum_server::Handle;
+use checklist_api_base::headers::bearer;
+use checklist_domain::identity::Audience;
 use checklist_integration_core::{
     ExternalItem, ExternalScope, ExternalVisibility, FakeCredentialBehavior, FakeIssueSource,
     FakeItemRecord, FakeSourceConfig, IntegrationProviderRegistry, NormalizedExternalState,
@@ -20,6 +27,7 @@ use checklist_integration_gitea::gitea_manifest;
 use checklist_integration_github::github_manifest;
 use checklist_integration_sentry::sentry_manifest;
 use checklist_store_core::Identity;
+use checklist_store_runtime::identity::IdentityService;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -289,4 +297,55 @@ pub(crate) async fn spawn_api_router(router: axum::Router) -> (String, JoinHandl
     });
     tokio::time::sleep(Duration::from_millis(15)).await;
     (format!("http://127.0.0.1:{}", addr.port()), task)
+}
+
+pub(crate) fn command_admissions_router(identity: Arc<IdentityService>) -> Router {
+    Router::new()
+        .route("/v1/command-admissions", post(handle_mint_admission))
+        .with_state(identity)
+}
+
+async fn handle_mint_admission(
+    State(identity): State<Arc<IdentityService>>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if body != json!({}) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":{"code":"INVALID_INPUT"}})),
+        )
+            .into_response();
+    }
+    let Ok(token) = bearer(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":{"code":"UNAUTHENTICATED"}})),
+        )
+            .into_response();
+    };
+    let aud = match token.split_once('.').map(|(a, _)| a) {
+        Some("owner") => Audience::Owner,
+        Some("agent") => Audience::Agent,
+        Some("machine") => Audience::Machine,
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":{"code":"UNAUTHENTICATED"}})),
+            )
+                .into_response();
+        }
+    };
+    match identity.mint(token, aud).await {
+        Ok(adm) => (
+            StatusCode::OK,
+            Json(json!({"command_id": adm.command_id.as_uuid(), "command_admission": adm.proof()})),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"FORBIDDEN"}})),
+        )
+            .into_response(),
+    }
 }

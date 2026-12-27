@@ -35,16 +35,6 @@ WITH req AS (
 )
 SELECT a.project_id::text, a.task_id::text, jsonb_build_object(
     'provider_id', a.provider_id,
-    'provider_name', CASE a.provider_id
-        WHEN 'github' THEN 'GitHub'
-        WHEN 'sentry' THEN 'Sentry'
-        WHEN 'gitea' THEN 'Gitea'
-        ELSE a.provider_id END,
-    'category', CASE a.provider_id
-        WHEN 'github' THEN 'code_host'
-        WHEN 'gitea' THEN 'code_host'
-        WHEN 'sentry' THEN 'error_monitor'
-        ELSE 'issue_tracker' END,
     'short_ref', a.short_ref,
     'external_key', a.external_key,
     'normalized_state', a.normalized_state,

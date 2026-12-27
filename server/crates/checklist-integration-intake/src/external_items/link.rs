@@ -1,14 +1,16 @@
-//! Mutating `external_item_link` handler (`CL-755`).
+//! Mutating `external_item_link` handler with off-transaction edge preparation and
+//! single-transaction admission commit (`CL-755`).
 
 use checklist_integration_core::{IntegrationProviderManifest, IntegrationRefusalCode};
 use checklist_store_core::{Lane, lock_project_work};
-use checklist_store_events::finish_transaction;
+use checklist_store_events::EventDraft;
 use checklist_store_integrations::{
     ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord, IntegrationLinkRecord,
     IntegrationStoreError, LinkExistingTicketInput, link_existing_ticket, list_links_for_project,
     lookup_latest_external_item,
 };
 use serde_json::json;
+use sqlx::PgConnection;
 
 use crate::error::IntakeError;
 use crate::external_items::get::fetch_item_via_link;
@@ -16,13 +18,21 @@ use crate::external_items::link_payload::{
     ResolvedLinkPayload, manual_link_payload, payload_from_fetched, project_linked_ref,
 };
 use crate::external_items::types::{ExternalItemLinkRequest, ExternalItemLinkResult};
-use crate::external_items::unlink::{caller_actor, require_ticket};
+use crate::external_items::unlink::{caller_actor, require_ticket, resolve_task_id};
 use crate::service::IntegrationIntakeService;
 
-pub(super) async fn run_link(
+/// Pre-validated and edge-fetched `external_item_link` state prepared strictly outside any DB
+/// write transaction so `external_item_link_in_tx` holds zero locks during outbound HTTP I/O.
+#[derive(Clone)]
+pub struct PreparedExternalItemLink {
+    manifest: IntegrationProviderManifest,
+    payload: ResolvedLinkPayload,
+}
+
+pub(super) async fn prepare_link(
     svc: &IntegrationIntakeService,
     req: &ExternalItemLinkRequest,
-) -> Result<ExternalItemLinkResult, IntakeError> {
+) -> Result<PreparedExternalItemLink, IntakeError> {
     if [
         req.project_id.as_str(),
         req.task_id.as_str(),
@@ -58,7 +68,42 @@ pub(super) async fn run_link(
     } else {
         manual_link_payload(req, manifest, link.as_ref())?
     };
-    commit_link(svc, req, manifest, payload).await
+    Ok(PreparedExternalItemLink {
+        manifest: manifest.clone(),
+        payload,
+    })
+}
+
+pub(super) async fn commit_link_in_tx(
+    db: &mut PgConnection,
+    prepared: &PreparedExternalItemLink,
+    req: &ExternalItemLinkRequest,
+) -> Result<(ExternalItemLinkResult, Vec<EventDraft>), IntakeError> {
+    lock_project_work(db, &req.project_id).await?;
+    let task_id = resolve_task_id(db, &req.project_id, &req.task_id).await?;
+    let revision = require_ticket(db, &req.project_id, &task_id, true).await?;
+    let existing = lookup_latest_external_item(
+        db,
+        &req.provider_id,
+        &prepared.payload.host,
+        &prepared.payload.external_scope,
+        &prepared.payload.external_id,
+    )
+    .await?;
+    let generation = check_linkable_generation(existing.as_ref())?;
+    let input = build_link_input(req, &task_id, prepared.payload.clone(), generation);
+    let record = link_existing_ticket(db, &input).await?;
+    let events = link_history_events(req, &task_id, &record, revision);
+    let external_ref = project_linked_ref(&record, &prepared.manifest);
+    let host = record.identity.host.clone();
+    Ok((
+        ExternalItemLinkResult {
+            external_item: record.into(),
+            external_ref,
+            host,
+        },
+        events,
+    ))
 }
 
 async fn resolve_optional_link(
@@ -93,39 +138,9 @@ async fn resolve_optional_link(
     }))
 }
 
-async fn commit_link(
-    svc: &IntegrationIntakeService,
-    req: &ExternalItemLinkRequest,
-    manifest: &IntegrationProviderManifest,
-    payload: ResolvedLinkPayload,
-) -> Result<ExternalItemLinkResult, IntakeError> {
-    let (mut tx, _) = svc.primary.begin(Lane::Write).await?;
-    lock_project_work(&mut tx, &req.project_id).await?;
-    let revision = require_ticket(&mut tx, &req.project_id, &req.task_id, true).await?;
-    let existing = lookup_latest_external_item(
-        &mut tx,
-        &req.provider_id,
-        &payload.host,
-        &payload.external_scope,
-        &payload.external_id,
-    )
-    .await?;
-    let generation = check_linkable_generation(existing.as_ref())?;
-    let input = build_link_input(req, payload, generation);
-    let record = link_existing_ticket(&mut tx, &input).await?;
-    let events = link_history_events(req, &record, revision);
-    finish_transaction(tx, events, false).await?;
-    let external_ref = project_linked_ref(&record, manifest);
-    let host = record.identity.host.clone();
-    Ok(ExternalItemLinkResult {
-        external_item: record.into(),
-        external_ref,
-        host,
-    })
-}
-
 fn build_link_input(
     req: &ExternalItemLinkRequest,
+    task_id: &str,
     payload: ResolvedLinkPayload,
     generation: i32,
 ) -> LinkExistingTicketInput {
@@ -142,7 +157,7 @@ fn build_link_input(
         url: payload.url,
         project_id: req.project_id.clone(),
         link_id: payload.link_id,
-        task_id: req.task_id.clone(),
+        task_id: task_id.to_owned(),
         normalized_state: payload.normalized_state,
         state_label: payload.state_label,
         visibility: payload.visibility,
@@ -155,9 +170,10 @@ fn build_link_input(
 
 fn link_history_events(
     req: &ExternalItemLinkRequest,
+    task_id: &str,
     record: &ExternalItemRecord,
     revision: i64,
-) -> Vec<checklist_store_events::EventDraft> {
+) -> Vec<EventDraft> {
     let actor = caller_actor(&req.actor);
     let event_payload = json!({
         "origin": actor.origin(),
@@ -173,7 +189,7 @@ fn link_history_events(
     vec![
         actor.event(
             &req.project_id,
-            (&req.task_id, "ticket"),
+            (task_id, "ticket"),
             "external_item_linked",
             revision,
             event_payload.clone(),

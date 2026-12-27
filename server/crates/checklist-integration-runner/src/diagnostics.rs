@@ -15,7 +15,6 @@ use time::OffsetDateTime;
 use time::serde::rfc3339;
 use time::serde::rfc3339::option as opt_rfc3339;
 
-use crate::health::is_active_run_state;
 use crate::schedule::{compute_next_automatic_run_at, has_active_link_with_active_connection};
 
 /// Raw integration snapshot consumed by `build_integration_diagnostics`.
@@ -26,26 +25,6 @@ pub struct DiagnosticsInput {
     pub active_run: Option<CheckRunRecord>,
     pub links: Vec<IntegrationLinkRecord>,
     pub connections: Vec<ConnectionRecord>,
-}
-
-impl DiagnosticsInput {
-    /// Construct a `DiagnosticsInput` by splitting a single `latest_check_run` record
-    /// into `last_run` vs `active_run` based on run state.
-    pub fn from_latest(
-        settings: InstallationIntegrationSettings,
-        latest: Option<CheckRunRecord>,
-        links: Vec<IntegrationLinkRecord>,
-        connections: Vec<ConnectionRecord>,
-    ) -> Self {
-        let (last_run, active_run) = split_latest_run(latest);
-        Self {
-            settings,
-            last_run,
-            active_run,
-            links,
-            connections,
-        }
-    }
 }
 
 /// Top-level `diagnostics_summary.integrations` JSON structure (§3.3 #6).
@@ -138,15 +117,6 @@ pub fn build_integration_diagnostics(
         active_run: input.active_run.as_ref().map(project_run),
         paused_restore_count,
         links,
-    }
-}
-
-fn split_latest_run(
-    latest: Option<CheckRunRecord>,
-) -> (Option<CheckRunRecord>, Option<CheckRunRecord>) {
-    match latest {
-        Some(run) if is_active_run_state(run.state) => (None, Some(run)),
-        other => (other, None),
     }
 }
 

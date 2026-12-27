@@ -5,7 +5,7 @@ import {installDom} from "./testing/fake-dom.js";
 installDom();
 
 const {App} = await import("./app.js");
-const {ProjectionCache, affects} = await import("./cache.js");
+const {ProjectionCache, affects, resolveDeltaUpdates} = await import("./cache.js");
 const {replace} = await import("./dom.js");
 const {changeClasses} = await import("./events.js");
 const {
@@ -15,8 +15,9 @@ const {
 const {integrationsView} = await import("./integrations-view.js");
 const {renderRail, ui} = await import("./layout.js");
 const {refreshIntegrationsFlag} = await import("./live.js");
+const {applyTicketDeltas} = await import("./loader.js");
 const {MainPane} = await import("./main-pane.js");
-const {applySavedNav, extractNav, initialState, navToHash, parseNavHash} = await import("./navigation.js");
+const {applySavedNav, defaultFilters, extractNav, initialState, navToHash, parseNavHash} = await import("./navigation.js");
 const {AccessRequired, BrowserSession} = await import("./read.js");
 const {cacheable, describe, paths, projectSelector} = await import("./routes.js");
 
@@ -291,4 +292,39 @@ test("renderRail, adopt preservation, live integration events and refreshIntegra
   await refreshIntegrationsFlag(app, new AbortController().signal);
   assert.equal(app.state.hasIntegrations, false);
   assert.equal(ui.workspaceNav.querySelector('[data-key="nav:integrations"]'), null);
+});
+
+test("multi-item rows under active source filter trigger full reload instead of dropping matching secondary links (CL-757 #3)", () => {
+  const multiRow = {
+    id: "t-multi", project_id: projectA, key: "SH-90", title: "Dual-linked ticket",
+    status_id: "st-q", status_name: "Queued", status_category: "queued", readiness: "ready",
+    revision: "2", actual_assignee: null, planned_assignee: null, priority: "normal", kind: "bug",
+    epic_id: null, triage_id: null, archived: false, order: 1, updated_at: "2026-12-26T16:10:00Z", tags: [],
+    source: {
+      provider_id: "github", provider_name: "GitHub", category: "code_host", normalized_state: "open",
+      short_ref: "#90", external_key: "acme/sudoku#90", state_label: "Open", more_count: 1, update_failed: false,
+    },
+  };
+  const sentryClosed = {...defaultFilters(), source_provider: "sentry", external_state: "closed"};
+  const pageData = {
+    schema_version: 1,
+    tickets_page: {
+      project_id: projectA, has_more: false, next_cursor: null,
+      counts: {matched: "1", scoped: "1", categories: [{category: "queued", count: "1"}]},
+      facets: {statuses: [], tags: [], epics: [], triages: []},
+      units: [{kind: "ticket", ticket: multiRow}],
+    },
+  };
+  const selector = projectSelector(projectA);
+  const deltas = new Map([[selector, new Map([["t-multi", "3"]])]]);
+  const state = {projects: [{id: projectA, selector}], surface: "project", project: projectA, expanded: new Set(), filters: sentryClosed};
+
+  assert.equal(resolveDeltaUpdates(deltas, {kind: "tickets", data: pageData}, state), null, "resolveDeltaUpdates reloads when a loaded row has more_count > 0");
+  const patched = applyTicketDeltas(pageData, pageData, [`${projectA}:t-multi`], sentryClosed);
+  assert.equal(patched.applied, false, "applyTicketDeltas never drops a multi-item row under an active source filter");
+  assert.equal(patched.reason, "source_filter_ambiguous");
+
+  const emptyPage = {...pageData, tickets_page: {...pageData.tickets_page, units: [], counts: {matched: "0", scoped: "0", categories: []}}};
+  const entered = applyTicketDeltas(emptyPage, pageData, [`${projectA}:t-multi`], sentryClosed);
+  assert.equal(entered.applied, false, "newly returned multi-item delta also reloads so secondary matches are not missed");
 });

@@ -6,12 +6,12 @@ use std::io::Read;
 use checklist_integration_core::{CredentialKind, SetupMethodKind};
 use checklist_integration_edge::{StageCredentialResponse, StageMethodKind};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use crate::http::ROUTE_STAGE_CREDENTIAL;
 use crate::sanitize::zeroize_bytes;
 
 const MAX_BYTES: usize = 32 * 1024;
+const ROUTE_COMMAND_ADMISSIONS: &str = "/v1/command-admissions";
 type E = CliStdinError;
 
 pub struct ZeroizingSecret {
@@ -78,11 +78,8 @@ impl fmt::Display for E {
             Self::TokenTooLarge => f.write_str("stdin token exceeds 32 KiB"),
             Self::InvalidUtf8 => f.write_str("stdin token is not UTF-8"),
             Self::HttpStatus { status, body } => {
-                write!(
-                    f,
-                    "HTTP {status} ({})",
-                    body["error"]["code"].as_str().unwrap_or("ERR")
-                )
+                let code = body["error"]["code"].as_str().unwrap_or("ERR");
+                write!(f, "HTTP {status} ({code})")
             }
             Self::Transport(m) => write!(f, "transport error: {m}"),
             Self::InvalidResponse(m) => write!(f, "invalid response: {m}"),
@@ -126,10 +123,7 @@ pub async fn stage_and_connect_with_default_client<R: Read>(
     stage_and_connect_from_stdin(&client, opts, reader).await
 }
 
-fn build_stdin_client(
-    base_url: &str,
-    ca_cert_path: Option<&std::path::Path>,
-) -> Result<reqwest::Client, E> {
+fn build_stdin_client(base_url: &str, ca: Option<&std::path::Path>) -> Result<reqwest::Client, E> {
     let loopback = base_url.starts_with("http://127.0.0.1") || base_url.starts_with("http://[::1]");
     let mut b = reqwest::Client::builder()
         .https_only(!loopback)
@@ -137,16 +131,16 @@ fn build_stdin_client(
         .no_proxy()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(60));
-    let pem_path = ca_cert_path
+    let pem_path = ca
         .map(std::path::Path::to_path_buf)
         .or_else(|| std::env::var_os("SSL_CERT_FILE").map(std::path::PathBuf::from));
+    let tr = |e: Box<dyn std::error::Error>| E::Transport(e.to_string());
     if let Some(path) = pem_path {
-        let pem = std::fs::read(&path).map_err(|e| E::Transport(e.to_string()))?;
-        let certs =
-            reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| E::Transport(e.to_string()))?;
+        let pem = std::fs::read(&path).map_err(|e| tr(e.into()))?;
+        let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| tr(e.into()))?;
         b = b.tls_certs_only(certs);
     }
-    b.build().map_err(|e| E::Transport(e.to_string()))
+    b.build().map_err(|e| tr(e.into()))
 }
 
 pub async fn stage_and_connect_from_stdin<R: Read>(
@@ -162,21 +156,55 @@ pub async fn stage_and_connect_from_stdin<R: Read>(
     }))?;
     drop(secret);
     let base = o.base_url.trim_end_matches('/');
-    let url = format!("{base}{ROUTE_STAGE_CREDENTIAL}");
-    let s_resp = post_json(c, &url, &o.bearer_token, (None, None), s_body).await?;
+    let (cid, adm) = match (o.command_id.as_deref(), o.admission.as_deref()) {
+        (Some(id), Some(proof)) => (id.to_owned(), proof.to_owned()),
+        _ => mint_admission(c, base, &o.bearer_token).await?,
+    };
+    let s_resp = post_json(
+        c,
+        &format!("{base}{ROUTE_STAGE_CREDENTIAL}"),
+        &o.bearer_token,
+        (None, None),
+        s_body,
+    )
+    .await?;
     let staged: StageCredentialResponse = serde_json::from_value(s_resp["data"].clone())
         .map_err(|_| E::InvalidResponse("handle".into()))?;
     let (method, mut payload) = build_cmd(&o.target, &staged.credential_handle);
     if let Some(d) = disp {
         payload["account_display"] = json!(d);
     }
-    let cid = o
-        .command_id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let c_url = format!("{base}/v1/commands/{method}");
-    let hdr = (Some(cid.as_str()), o.admission.as_deref());
-    post_json(c, &c_url, &o.bearer_token, hdr, enc(&payload)?).await
+    let hdr = (Some(cid.as_str()), Some(adm.as_str()));
+    post_json(
+        c,
+        &format!("{base}/v1/commands/{method}"),
+        &o.bearer_token,
+        hdr,
+        enc(&payload)?,
+    )
+    .await
+}
+
+async fn mint_admission(
+    c: &reqwest::Client,
+    base: &str,
+    bearer: &str,
+) -> Result<(String, String), E> {
+    let url = format!("{base}{ROUTE_COMMAND_ADMISSIONS}");
+    let resp = post_json(c, &url, bearer, (None, None), b"{}".to_vec()).await?;
+    let src = if resp.get("command_id").is_some() {
+        &resp
+    } else {
+        &resp["data"]
+    };
+    let take = |k: &str| {
+        src[k]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| E::InvalidResponse(k.into()))
+    };
+    Ok((take("command_id")?, take("command_admission")?))
 }
 
 fn target_meta(t: &StdinTarget) -> (&str, Option<&str>, Option<CredentialKind>, Option<&str>) {

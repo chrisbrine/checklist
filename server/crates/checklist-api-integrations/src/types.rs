@@ -85,25 +85,30 @@ pub(crate) fn link_json(r: IntegrationLinkRecord) -> Value {
     Value::Object(m)
 }
 
-pub(crate) fn check_run_json(run: CheckRunRecord, allowed: Option<&[String]>) -> Value {
-    let (res, counts, sc) = match allowed {
-        None => (run.per_link_results, run.counts, run.current_scope),
-        Some(a) => {
+pub(crate) fn check_run_json(run: CheckRunRecord, allowed: Option<(&[String], i32)>) -> Value {
+    let (res, counts, pid, sc, total, done) = match allowed {
+        None => (
+            run.per_link_results,
+            run.counts,
+            run.project_id,
+            run.current_scope,
+            run.links_total,
+            run.links_done,
+        ),
+        Some((a, vis)) => {
             let (sl, c) = slice_run_results(run.per_link_results, a);
-            let s = run
-                .project_id
-                .as_deref()
-                .filter(|p| a.iter().any(|x| x == p))
-                .and(run.current_scope);
-            (sl, c, s)
+            let done = sl.len() as i32;
+            let pid = run.project_id.filter(|p| a.iter().any(|x| x == p));
+            let sc = pid.as_ref().and(run.current_scope);
+            (sl, c, pid, sc, vis.max(done), done)
         }
     };
     let mut m = obj(json!({
         "id": run.id, "scope_kind": run.scope_kind, "trigger": run.trigger, "state": run.state,
-        "links_total": run.links_total, "links_done": run.links_done, "counts": counts,
+        "links_total": total, "links_done": done, "counts": counts,
         "per_link_results": res, "created_at": fmt_ts(run.created_at),
     }));
-    opt(&mut m, "project_id", run.project_id);
+    opt(&mut m, "project_id", pid);
     opt(&mut m, "wait_reason", run.wait_reason);
     opt(&mut m, "current_scope", sc);
     opt_ts(&mut m, "started_at", run.started_at);

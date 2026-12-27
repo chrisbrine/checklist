@@ -17,7 +17,7 @@ use time::{Duration, OffsetDateTime};
 use super::fake_builders::{
     build_fake_source, fetch_from_fake, make_comment, sample_item, sample_scope, sentry_counts,
 };
-use super::fixture::{ActivityFixture, PROJECT_ID};
+use super::fixture::{ActivityFixture, PROJECT_ID, expect_posted};
 
 #[tokio::test]
 async fn comment_close_and_label_change_produce_one_bounded_note_without_mutating_ticket() {
@@ -353,13 +353,6 @@ async fn link_second_item(
         })
         .await
         .unwrap()
-}
-
-fn expect_posted(outcome: ActivityOutcome) -> PostedActivityNote {
-    match outcome {
-        ActivityOutcome::Posted(p) => *p,
-        other => panic!("expected Posted, got {other:?}"),
-    }
 }
 
 fn split_untrusted(body: &str) -> (&str, &str) {

@@ -6,11 +6,13 @@ mod config;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 
-use checklist_integration_activity::IntegrationActivityService;
+use checklist_integration_activity::{
+    IntegrationActivityService, PgDetailsSnapshotStore, SnapshotAttachmentStore,
+};
 use checklist_integration_core::IntegrationProviderRegistry;
 use checklist_integration_edge::IntegrationEdgeClient;
 use checklist_integration_intake::{
-    EdgeClientFetcher, IntegrationIntakeService, MemoryAttachmentStager,
+    AttachmentStager, EdgeClientFetcher, IntegrationIntakeService, MemoryAttachmentStager,
 };
 use checklist_store_core::{Identity, Primary};
 use checklist_store_integrations::{CheckRunScopeKind, CheckRunState, IntegrationStore};
@@ -22,8 +24,10 @@ use crate::error::RunnerError;
 use crate::event_sink::PgIntegrationEventSink;
 use crate::runner::IntegrationCheckRunner;
 use crate::schedule::{ScheduledCheckOutcome, maybe_enqueue_scheduled_global_check};
+use crate::snapshot_store::{DynSnapshotStore, RuntimeHooks, load_runtime_hooks};
 use config::{IntegrationRuntimeConfig, build_edge_client};
 
+pub use crate::snapshot_store::configure_runtime_hooks;
 pub use config::{ENV_EDGE_CA_FILE, ENV_EDGE_SECRET_FILE, ENV_EDGE_URL};
 
 /// Composed background runtime holding the check runner, admission gate, and edge client.
@@ -56,13 +60,16 @@ impl IntegrationRuntime {
     fn try_from_env(
         primary: Arc<Primary>,
         store: IntegrationStore,
-        quiescing: Arc<AtomicBool>,
+        hooks: Option<RuntimeHooks>,
         registry: Arc<IntegrationProviderRegistry>,
     ) -> Result<Option<Self>, RunnerError> {
         let Some(cfg) = IntegrationRuntimeConfig::from_env()? else {
             return Ok(None);
         };
         let edge_client = build_edge_client(&cfg)?;
+        let quiescing = hooks
+            .map(|h| h.quiescing)
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         Ok(Some(Self::from_edge_client(
             primary,
             store,
@@ -72,7 +79,9 @@ impl IntegrationRuntime {
         )))
     }
 
-    /// Build a runtime from an already-constructed `IntegrationEdgeClient`.
+    /// Build a runtime from an already-constructed `IntegrationEdgeClient`, using any
+    /// managed S3+PG stores registered via `configure_runtime_hooks` or falling back to
+    /// the safe shared-memory attachment & snapshot stores.
     pub fn from_edge_client(
         primary: Arc<Primary>,
         store: IntegrationStore,
@@ -85,14 +94,18 @@ impl IntegrationRuntime {
             quiescing,
         ));
         let fetcher = Arc::new(EdgeClientFetcher::new(edge_client.clone()));
-        let stager = Arc::new(MemoryAttachmentStager::new());
+        let (stager, snapshots) =
+            resolve_stores(Arc::clone(&primary), load_runtime_hooks(primary.identity()));
         let intake = IntegrationIntakeService::new(
             Arc::clone(&primary),
             Arc::clone(&registry),
             fetcher,
             stager,
         );
-        let activity = IntegrationActivityService::without_snapshots(Arc::clone(&primary));
+        let activity = IntegrationActivityService::new(
+            Arc::clone(&primary),
+            Arc::new(DynSnapshotStore::new(snapshots)),
+        );
         let event_sink = Arc::new(PgIntegrationEventSink::new(Arc::clone(&primary)));
         let processor = Arc::new(CompositeLinkProcessor::new(
             primary,
@@ -283,13 +296,25 @@ pub fn runtime_for_store(
     runtime
 }
 
+fn resolve_stores(
+    primary: Arc<Primary>,
+    hooks: Option<RuntimeHooks>,
+) -> (Arc<dyn AttachmentStager>, Arc<dyn SnapshotAttachmentStore>) {
+    let (opt_stager, opt_snapshots) = hooks.map_or((None, None), |h| (h.stager, h.snapshots));
+    let stager: Arc<dyn AttachmentStager> =
+        opt_stager.unwrap_or_else(|| Arc::new(MemoryAttachmentStager::new()));
+    let snapshots: Arc<dyn SnapshotAttachmentStore> =
+        opt_snapshots.unwrap_or_else(|| Arc::new(PgDetailsSnapshotStore::new(primary)));
+    (stager, snapshots)
+}
+
 fn init_runtime_from_env(
     primary: Arc<Primary>,
     store: IntegrationStore,
     registry: Arc<IntegrationProviderRegistry>,
 ) -> Option<Arc<IntegrationRuntime>> {
-    let quiescing = Arc::new(AtomicBool::new(false));
-    match IntegrationRuntime::try_from_env(primary, store, quiescing, registry) {
+    let hooks = load_runtime_hooks(primary.identity());
+    match IntegrationRuntime::try_from_env(primary, store, hooks, registry) {
         Ok(Some(rt)) => Some(Arc::new(rt)),
         Ok(None) => None,
         Err(err) => {

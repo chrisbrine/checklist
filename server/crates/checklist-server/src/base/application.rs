@@ -1,6 +1,7 @@
 mod backup_schedule;
 #[cfg(test)]
 mod held_maintenance_tests;
+mod integration_objects;
 mod listen;
 mod maintenance;
 pub(super) mod startup;
@@ -39,11 +40,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres, pool::PoolConnection};
 use startup::Startup;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::{
-    sync::{OwnedSemaphorePermit, watch},
-    task::JoinHandle,
-    time::timeout,
-};
+use tokio::{sync::watch, task::JoinHandle, time::timeout};
 use uuid::Uuid;
 
 const STARTUP_TIME: Duration = Duration::from_secs(60);
@@ -106,6 +103,7 @@ impl Application {
         )?;
         let (notify, wakes) = watch::channel(());
         let admin = browser_admin(settings, identity.clone(), operator)?;
+        let quiesce = integration_objects::wire(&startup.store, &objects, shutdown.clone());
         let (registry, delivery_hints, inactive_hints) = assemble_registry(
             pool,
             &startup,
@@ -120,7 +118,7 @@ impl Application {
             notify,
             settings.web_gateway_peer.is_some(),
         );
-        handles.extend(admin);
+        handles.extend(admin.into_iter().chain([quiesce]));
         let stores = [
             startup.store.clone(),
             startup.worker_store,
@@ -171,7 +169,9 @@ fn assemble_registry(
         super::host_hints::hint_router(hint_identity.clone(), wakes.clone(), shutdown, cursor);
     let inactive = super::host_hints::inactive_hint_router(hint_identity);
     (
-        Registry::new(config, wakes, project_json, project_raw, reserve),
+        Registry::new(config, wakes, project_json, project_raw, |e, b| {
+            e.get::<FrameBudget>()?.reserve(b).ok()
+        }),
         delivery,
         inactive,
     )
@@ -303,10 +303,6 @@ fn project_raw(extensions: &Extensions, data: &str) -> Response {
             .into_response(),
         Err(error) => error.status().into_response(),
     }
-}
-
-fn reserve(extensions: &Extensions, bytes: usize) -> Option<OwnedSemaphorePermit> {
-    extensions.get::<FrameBudget>()?.reserve(bytes).ok()
 }
 
 fn browser_admin(

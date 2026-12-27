@@ -18,6 +18,7 @@ mod protect_upgrade;
 mod routing;
 mod settings;
 mod tls;
+mod webhook_ingress;
 
 use axum::{Router, http::uri::Authority};
 use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
@@ -133,7 +134,7 @@ async fn serve(
         &probes,
         postgres,
     );
-    tracing::info!("server listening");
+    log_listening();
     tokio::select! {
         _result = &mut serve => { _result?; }
         () = shutdown => {
@@ -237,7 +238,7 @@ fn compose_routes(
     config: Option<&Settings>,
 ) -> (Router, Router) {
     let budget = FrameBudget::default();
-    let (application, documents, streams, mcp) = if let Some(runtime) = &runtime {
+    let (application, documents, streams, mcp, webhooks) = if let Some(runtime) = &runtime {
         let routes = runtime.registry.routers();
         probes.attach_store(runtime.store.clone());
         probes.finish_starting();
@@ -253,9 +254,11 @@ fn compose_routes(
             documents.merge(routes.documents),
             routes.streams.merge(runtime.delivery_hints.clone()),
             mcp,
+            routes.webhooks,
         )
     } else {
-        (application, documents, Router::new(), Router::new())
+        let empty = Router::new;
+        (application, documents, empty(), empty(), empty())
     };
     let client_routes = routing::health_ingress(probes.client_routes())
         .merge(routing::application_ingress(
@@ -269,6 +272,7 @@ fn compose_routes(
             FrameKind::Document,
         ))
         .merge(routing::stream_ingress(streams, budget.clone()))
+        .merge(webhook_ingress::webhook_ingress(webhooks, budget.clone()))
         .merge(mcp);
     let client_routes =
         browser_ingress::protect_client_routes(client_routes, runtime.as_ref(), config, budget);
@@ -315,4 +319,8 @@ fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
             }
         });
     }
+}
+
+fn log_listening() {
+    tracing::info!("server listening");
 }

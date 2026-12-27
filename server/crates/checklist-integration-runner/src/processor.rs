@@ -42,6 +42,15 @@ pub trait LinkItemProcessor: Send + Sync {
         &'a self,
         handoff: RetrievedItemHandoff,
     ) -> RunnerFuture<'a, Result<ItemProcessOutcome, RunnerError>>;
+
+    /// Flush any buffered per-run work (e.g. coalesced per-ticket activity notes)
+    /// after all links in `run_id` finish and before `finish_check_run`.
+    fn finish_run<'a>(&'a self, _run_id: &'a str) -> RunnerFuture<'a, Result<(), RunnerError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Discard buffered per-run state when a check run aborts early.
+    fn discard_run(&self, _run_id: &str) {}
 }
 
 /// Default `CL-747` handoff collector that records retrieved items for intake

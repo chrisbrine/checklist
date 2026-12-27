@@ -1,5 +1,5 @@
 //! End-to-end service coordinating prior-snapshot loading, pure change detection,
-//! over-16 KiB snapshot attachment refresh outside DB locks, transactional note posting
+//! `external-snapshot.json` refresh outside DB locks, transactional note posting
 //! and `external_items` observation updates (`CL-750`, §6.3).
 
 mod persist;
@@ -25,8 +25,8 @@ use crate::snapshot::{
 };
 
 use persist::{
-    classify_preflight_skip, commit_note_and_observations, persist_observation_only,
-    skipped_without_updates, validate_batch_request,
+    classify_preflight_skip, commit_note_and_observations, is_active_and_advanced,
+    persist_observation_only, skipped_without_updates, validate_batch_request,
 };
 
 const ACTIONS_READ_LIMIT: i64 = 200;
@@ -36,13 +36,6 @@ const ACTIONS_READ_LIMIT: i64 = 200;
 pub struct IntegrationActivityService<S = NoopSnapshotStore> {
     primary: Arc<Primary>,
     snapshots: Arc<S>,
-}
-
-impl IntegrationActivityService<NoopSnapshotStore> {
-    /// Construct a service without an external snapshot attachment store.
-    pub fn without_snapshots(primary: Arc<Primary>) -> Self {
-        Self::new(primary, Arc::new(NoopSnapshotStore))
-    }
 }
 
 impl<S: SnapshotAttachmentStore> IntegrationActivityService<S> {
@@ -96,7 +89,9 @@ impl<S: SnapshotAttachmentStore> IntegrationActivityService<S> {
 
         let (detected, skip_reason) = self.detect_batch_changes(&request, &actions).await?;
         if detected.is_empty() {
-            let updated_items = persist_observation_only(&self.primary, &request.items).await?;
+            let refreshed = self.refresh_advanced_skipped(&request).await?;
+            let updated_items =
+                persist_observation_only(&self.primary, &request.items, &refreshed).await?;
             return Ok(ActivityOutcome::Skipped {
                 reason: skip_reason,
                 updated_items,
@@ -216,23 +211,49 @@ impl<S: SnapshotAttachmentStore> IntegrationActivityService<S> {
         ),
         ActivityError,
     > {
-        if !draft.truncated {
+        if !draft.truncated && self.snapshots.is_noop() {
             return Ok((draft, BTreeMap::new(), Vec::new()));
         }
-        let (map, pointers) = self.refresh_snapshots(request, detected).await?;
-        let final_note = compose_multi_item_activity_note(pairs, &pointers);
+        let indices: Vec<usize> = detected.iter().map(|(idx, _)| *idx).collect();
+        let (map, pointers) = self.refresh_item_snapshots(request, &indices).await?;
+        let final_note = if draft.truncated {
+            compose_multi_item_activity_note(pairs, &pointers)
+        } else {
+            draft
+        };
         Ok((final_note, map, pointers))
     }
 
-    async fn refresh_snapshots(
+    async fn refresh_advanced_skipped(
         &self,
         request: &ProcessTicketActivityRequest,
-        detected: &[(usize, ExternalActivityChanges)],
+    ) -> Result<BTreeMap<String, String>, ActivityError> {
+        if self.snapshots.is_noop() {
+            return Ok(BTreeMap::new());
+        }
+        let indices: Vec<usize> = request
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| is_active_and_advanced(item))
+            .map(|(idx, _)| idx)
+            .collect();
+        if indices.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let (map, _) = self.refresh_item_snapshots(request, &indices).await?;
+        Ok(map)
+    }
+
+    async fn refresh_item_snapshots(
+        &self,
+        request: &ProcessTicketActivityRequest,
+        indices: &[usize],
     ) -> Result<(BTreeMap<String, String>, Vec<(String, String)>), ActivityError> {
         let mut by_item_id = BTreeMap::new();
-        let mut pointers = Vec::with_capacity(detected.len());
-        for (idx, changes) in detected {
-            let item = &request.items[*idx];
+        let mut pointers = Vec::with_capacity(indices.len());
+        for &idx in indices {
+            let item = &request.items[idx];
             let (bytes, sha256) = serialize_snapshot_bounded(&item.fetched)?;
             let stored = self
                 .snapshots
@@ -241,7 +262,7 @@ impl<S: SnapshotAttachmentStore> IntegrationActivityService<S> {
                     task_id: request.task_id.clone(),
                     provider_id: item.link.provider_id.clone(),
                     external_item_id: item.record.id.clone(),
-                    external_key: changes.external_key.clone(),
+                    external_key: item.fetched.external_key.clone(),
                     filename: SNAPSHOT_FILENAME.to_owned(),
                     bytes,
                     sha256,
@@ -249,7 +270,7 @@ impl<S: SnapshotAttachmentStore> IntegrationActivityService<S> {
                 })
                 .await?;
             by_item_id.insert(item.record.id.clone(), stored.attachment_id.clone());
-            pointers.push((changes.external_key.clone(), stored.attachment_id));
+            pointers.push((item.fetched.external_key.clone(), stored.attachment_id));
         }
         Ok((by_item_id, pointers))
     }

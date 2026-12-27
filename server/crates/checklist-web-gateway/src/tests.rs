@@ -268,7 +268,10 @@ fn reuses_only_active_same_login_sessions_and_fails_closed_at_capacity() {
         sessions.get(Some(&cookie), LOGIN, true).err(),
         Some(StatusCode::UNAUTHORIZED)
     );
-    assert_ne!(sessions.establish(Some(&cookie), LOGIN, false).unwrap().0, cookie);
+    assert_ne!(
+        sessions.establish(Some(&cookie), LOGIN, false).unwrap().0,
+        cookie
+    );
 }
 
 #[test]
@@ -286,6 +289,60 @@ fn validates_dedicated_port_browser_host_and_rejects_default_or_zero_port() {
     assert!(!crate::config::browser_host(
         "checklist-web.nalgrove.home.arpa:08444"
     ));
+}
+
+#[test]
+fn admits_exact_integrations_read_and_refuses_setup_check_and_app_flow_routes() {
+    let (config, headers) = (config(), headers());
+    for path in [
+        "/v1/integrations",
+        "/v1/integrations?limit=25",
+        "/v1/integrations?limit=50&cursor=cHJvai1hfGxpbmstMQ",
+    ] {
+        let uri: Uri = path.parse().unwrap();
+        assert!(admission::target_valid(&uri), "{path}");
+        let read = admission::read(&Method::GET, &uri, &headers, &config).unwrap();
+        assert_eq!(read.path, "/v1/integrations");
+    }
+    let (bad, forb, nf) = (
+        StatusCode::BAD_REQUEST,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+    );
+    assert_read_denials(
+        &config,
+        &headers,
+        [
+            (Method::GET, "/v1/integrations?limit=0", bad),
+            (Method::GET, "/v1/integrations?limit=51", bad),
+            (Method::GET, "/v1/integrations?provider_id=github", bad),
+            (Method::GET, "/v1/integrations?cursor=bad|pipe", bad),
+            (Method::POST, "/v1/integrations", forb),
+            (Method::POST, "/v1/integrations/credentials/stage", forb),
+            (Method::POST, "/v1/commands/integration_check_start", forb),
+            (Method::POST, "/v1/integrations/app-flow/start", forb),
+            (Method::POST, "/v1/integrations/webhooks/gitea/link-1", forb),
+            (Method::GET, "/v1/integrations/credentials/stage", nf),
+            (Method::GET, "/v1/integrations/app-flow/start", nf),
+            (Method::GET, "/v1/queries/integration_list", nf),
+        ],
+    );
+}
+
+#[test]
+fn refuses_probe_identity_on_integrations_route() {
+    let mut probe_cfg = config();
+    probe_cfg.probe_login = Some("Probe".into());
+    let mut probe_headers = headers();
+    probe_headers.insert(
+        "x-checklist-verified-user",
+        HeaderValue::from_static("Probe"),
+    );
+    let uri = Uri::from_static("/v1/integrations");
+    assert_eq!(
+        admission::read(&Method::GET, &uri, &probe_headers, &probe_cfg).err(),
+        Some(StatusCode::FORBIDDEN)
+    );
 }
 
 #[path = "tests_m2.rs"]

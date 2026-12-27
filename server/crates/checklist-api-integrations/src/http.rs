@@ -1,13 +1,13 @@
 //! Axum HTTP router for integration credential staging, app-flow start, queries, and commands (§7.1–§7.2).
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, StatusCode as S, request::Parts};
-use axum::response::{IntoResponse, Response};
+use axum::http::{Extensions, HeaderMap, StatusCode as S, request::Parts};
+use axum::response::Response;
 use axum::routing::{get, post};
-use axum::{Json, Router};
-use checklist_api_base::StrictJson;
 use checklist_api_base::headers::{bearer, field, owner_headers};
+use checklist_api_base::{ProjectResponse, StrictJson};
 use checklist_store_admission::CommandId;
 use checklist_store_core::Error as StoreError;
 use checklist_store_runtime::identity::Mutation;
@@ -20,7 +20,7 @@ use crate::app_flow::start_app_flow;
 use crate::auth::reject_browser_token;
 use crate::commands::checks::{check_start_wire_json, start_check_with_observer};
 use crate::commands::{CommandInput, dispatch_command};
-use crate::error::{ApiError, ApiRes, apply_no_store_headers, bad, bad_req};
+use crate::error::{ApiError, ApiRes, bad, bad_req, encode_json_response};
 use crate::queries::dispatch_query;
 use crate::sanitize::zeroize_bytes;
 use crate::staging::stage_credential;
@@ -79,10 +79,10 @@ pub fn router(service: Svc) -> Router {
     app.with_state(service)
 }
 
-fn ok_data(res: ApiRes) -> Response {
+fn ok_data(respond: Option<ProjectResponse>, ext: &Extensions, res: ApiRes) -> Response {
     match res {
-        Ok(data) => json_resp(S::OK, json!({ "data": data })),
-        Err(e) => e.into_http_response(),
+        Ok(data) => encode_json_response(respond, Some(ext), S::OK, json!({ "data": data })),
+        Err(e) => e.into_http_response_with(respond, Some(ext)),
     }
 }
 
@@ -98,7 +98,7 @@ async fn handle_ephemeral(svc: Svc, is_stage: bool, req: Request) -> Response {
         }
     }
     .await;
-    ok_data(res)
+    ok_data(svc.respond, &parts.extensions, res)
 }
 
 async fn handle_query(svc: Svc, method: &'static str, req: Request) -> Response {
@@ -110,28 +110,30 @@ async fn handle_query(svc: Svc, method: &'static str, req: Request) -> Response 
         dispatch_query(&svc, access, method, &query_pairs_to_json(method, pairs.0)?).await
     }
     .await;
-    ok_data(res)
+    ok_data(svc.respond, &parts.extensions, res)
 }
 
 async fn handle_command(svc: Svc, method: &'static str, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let mut cmd_id = None;
-    match run_command(svc, method, parts, body, &mut cmd_id).await {
-        Ok((st, wire)) => json_resp(st, wire),
-        Err(e) => e.into_command_response(cmd_id.as_deref()),
+    match run_command(&svc, method, &parts, body, &mut cmd_id).await {
+        Ok((st, wire)) => encode_json_response(svc.respond, Some(&parts.extensions), st, wire),
+        Err(e) => {
+            e.into_command_response_with(cmd_id.as_deref(), svc.respond, Some(&parts.extensions))
+        }
     }
 }
 
 async fn run_command(
-    svc: Svc,
+    svc: &Svc,
     method: &'static str,
-    parts: Parts,
+    parts: &Parts,
     body: Body,
     cmd_id_out: &mut Option<String>,
 ) -> ApiRes<(S, Value)> {
     let _ = client_bearer(&parts.headers)?;
     *cmd_id_out = header_command_id(&parts.headers);
-    let (access, val) = read_json_post(&parts, body, CMD_LIMIT, false).await?;
+    let (access, val) = read_json_post(parts, body, CMD_LIMIT, false).await?;
     let Value::Object(mut map) = val else {
         return Err(bad_req("body must be JSON object"));
     };
@@ -151,7 +153,7 @@ async fn run_command(
             signature: sig.as_ref(),
         },
     };
-    dispatch_or_start_check(&svc, method, input).await
+    dispatch_or_start_check(svc, method, input).await
 }
 
 fn header_command_id(headers: &HeaderMap) -> Option<String> {
@@ -245,10 +247,4 @@ fn extract_envelope(
         .or(b_id)
         .ok_or_else(|| ApiError::from(StoreError::AdmissionRequired))?;
     Ok((pid, id.to_string()))
-}
-
-fn json_resp(status: S, body: Value) -> Response {
-    let mut resp = (status, Json(body)).into_response();
-    apply_no_store_headers(&mut resp);
-    resp
 }

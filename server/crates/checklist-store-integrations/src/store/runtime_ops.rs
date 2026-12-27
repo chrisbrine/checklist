@@ -28,6 +28,7 @@ impl IntegrationStore {
         pub async fn finish_check_run(&self, run_id: &str, succeeded: bool, counts: CheckRunCounts, per_link_results: &[CheckRunLinkResult]) -> (CheckRunRecord, u64) => Lane::Write, runs::finish_check_run;
         pub async fn get_check_run(&self, run_id: &str) -> CheckRunRecord => Lane::Read, runs::get_check_run;
         pub async fn latest_check_run(&self, scope_kind: CheckRunScopeKind, project_id: Option<&str>) -> Option<CheckRunRecord> => Lane::Read, runs::latest_check_run;
+        pub async fn latest_finished_check_run(&self, scope_kind: CheckRunScopeKind, project_id: Option<&str>) -> Option<CheckRunRecord> => Lane::Read, runs::latest_finished_check_run;
         pub async fn list_run_observers(&self, run_id: &str) -> Vec<CheckRunObserverRecord> => Lane::Read, runs::list_run_observers;
         pub async fn get_installation_settings(&self) -> InstallationIntegrationSettings => Lane::Read, runs::get_installation_settings;
         pub async fn save_installation_settings(&self, check_interval_hours: Option<i32>, expected_revision: i64) -> InstallationIntegrationSettings => Lane::Write, runs::save_installation_settings;

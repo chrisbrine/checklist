@@ -120,6 +120,23 @@ impl IntegrationCheckRunner {
     ) -> Result<CheckRunRecord, RunnerError> {
         let mut counts = CheckRunCounts::default();
         let mut results = Vec::with_capacity(links.len());
+        match self
+            .run_links_and_complete(run, links, links_total, &mut counts, &mut results)
+            .await
+        {
+            Ok(finished) => Ok(finished),
+            Err(fatal) => self.abort_and_err(run, counts, &results, fatal).await,
+        }
+    }
+
+    async fn run_links_and_complete(
+        &self,
+        run: &CheckRunRecord,
+        links: &[IntegrationLinkRecord],
+        links_total: i32,
+        counts: &mut CheckRunCounts,
+        results: &mut Vec<CheckRunLinkResult>,
+    ) -> Result<CheckRunRecord, RunnerError> {
         let exec = LinkExecState {
             runner: self,
             run_id: &run.id,
@@ -127,21 +144,29 @@ impl IntegrationCheckRunner {
             links_total,
         };
         for (idx, link) in links.iter().enumerate() {
-            let link_res = match execute_single_link(&exec, link).await {
-                Ok(res) => res,
-                Err(fatal) => return self.abort_and_err(run, counts, &results, fatal).await,
-            };
-            accumulate_counts(&mut counts, &link_res);
+            let link_res = execute_single_link(&exec, link).await?;
+            accumulate_counts(counts, &link_res);
             results.push(link_res);
             let update = ProgressUpdate {
                 links_total,
                 links_done: i32::try_from(idx + 1).unwrap_or(i32::MAX),
                 current_scope: Some(&link.external_scope),
-                counts,
+                counts: *counts,
             };
-            self.record_progress(run, &update, &results).await?;
+            self.record_progress(run, &update, results).await?;
         }
-        self.complete_run(run, links_total, counts, &results).await
+        self.flush_processor(run, links_total).await?;
+        self.complete_run(run, links_total, *counts, results).await
+    }
+
+    async fn flush_processor(
+        &self,
+        run: &CheckRunRecord,
+        links_total: i32,
+    ) -> Result<(), RunnerError> {
+        self.wait_for_write_admission(&run.id, run.project_id.as_deref(), links_total)
+            .await?;
+        self.processor.finish_run(&run.id).await
     }
 
     async fn record_progress(
@@ -201,6 +226,7 @@ impl IntegrationCheckRunner {
         results: &[CheckRunLinkResult],
         fatal: RunnerError,
     ) -> Result<CheckRunRecord, RunnerError> {
+        self.processor.discard_run(&run.id);
         let _ = self
             .store
             .finish_check_run(&run.id, false, counts, results)

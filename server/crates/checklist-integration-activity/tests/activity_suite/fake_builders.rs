@@ -3,14 +3,20 @@
 use std::collections::BTreeMap;
 
 use checklist_integration_core::{
-    ApiVersionPin, CredentialKind, DisplayNoun, EdgeRequestContext, ExternalActor, ExternalComment,
-    ExternalItem, ExternalItemCounts, ExternalScope, ExternalVisibility, FakeCredentialBehavior,
-    FakeIssueSource, FakeItemRecord, FakeSourceConfig, HostMode, IntegrationProviderManifest,
-    IssueSource, NormalizedExternalState, ProviderCapabilities, ProviderCategory,
-    ProviderHostConfig, RateLimitHints, ResolvedCredential, ValidatedAccount,
+    ApiVersionPin, CredentialKind, DisplayNoun, EdgeRequestContext, ExternalAction,
+    ExternalActionKind, ExternalActor, ExternalComment, ExternalItem, ExternalItemCounts,
+    ExternalScope, ExternalVisibility, FakeCredentialBehavior, FakeIssueSource, FakeItemRecord,
+    FakeSourceConfig, HostMode, IntegrationProviderManifest, IssueSource, NormalizedExternalState,
+    ProviderCapabilities, ProviderCategory, ProviderHostConfig, RateLimitHints, ResolvedCredential,
+    ValidatedAccount,
+};
+use checklist_store_integrations::{
+    ActionTriggerEvent, EnqueueActionInput, ExternalItemRecord, IntegrationLinkRecord,
 };
 use serde_json::json;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+
+use super::fixture::{ActivityFixture, PROJECT_ID};
 
 pub(crate) fn fake_manifest(
     provider_id: &str,
@@ -216,4 +222,93 @@ pub(crate) fn sentry_counts(events: u64, users: u64, at: OffsetDateTime) -> Exte
         comments: None,
         reactions: None,
     }
+}
+
+pub(crate) struct FakeActionSpec<'a> {
+    pub(crate) trigger: ActionTriggerEvent,
+    pub(crate) kind: ExternalActionKind,
+    pub(crate) marker: &'a str,
+    pub(crate) body: &'a str,
+    pub(crate) worker: &'a str,
+    pub(crate) at: OffsetDateTime,
+}
+
+pub(crate) async fn apply_fake_outbox_action(
+    fx: &ActivityFixture,
+    refs: (&str, &IntegrationLinkRecord, &str, &ExternalItemRecord),
+    current: &ExternalItem,
+    spec: FakeActionSpec<'_>,
+) -> ExternalItem {
+    let action_id = enqueue_and_lease_fake_action(fx, refs, &spec).await;
+    let scope = sample_scope(&current.host, &current.external_scope);
+    let fake = build_fake_source(
+        &current.provider_id,
+        ProviderCategory::CodeHost,
+        scope.clone(),
+        vec![current.clone()],
+        false,
+    );
+    let ctx = EdgeRequestContext {
+        correlation_id: format!("corr-{}", spec.marker),
+        host: current.host.clone(),
+        observed_at: spec.at,
+        max_response_bytes: 8 * 1024 * 1024,
+    };
+    let cred = ResolvedCredential::new(CredentialKind::FineGrainedPat, "test-token", &current.host);
+    let action = ExternalAction {
+        kind: spec.kind,
+        idempotency_marker: spec.marker.into(),
+        comment_body: spec.body.into(),
+        commit_sha: None,
+        resolve_preference: None,
+    };
+    let receipt = fake
+        .apply_action(&ctx, &cred, &scope, &current.external_id, &action)
+        .await
+        .unwrap();
+    fx.store
+        .record_action_receipt(&action_id, spec.worker, &receipt)
+        .await
+        .unwrap();
+    fetch_from_fake(
+        &fake,
+        &scope,
+        &current.external_id,
+        spec.at + Duration::seconds(2),
+    )
+    .await
+}
+
+async fn enqueue_and_lease_fake_action(
+    fx: &ActivityFixture,
+    refs: (&str, &IntegrationLinkRecord, &str, &ExternalItemRecord),
+    spec: &FakeActionSpec<'_>,
+) -> String {
+    let (conn_id, link, task_id, record) = refs;
+    let action = fx
+        .store
+        .enqueue_action(&EnqueueActionInput {
+            project_id: PROJECT_ID.into(),
+            task_id: task_id.into(),
+            external_item_id: record.id.clone(),
+            link_id: link.id.clone(),
+            connection_id: conn_id.into(),
+            trigger_event: spec.trigger,
+            action_kind: spec.kind,
+            idempotency_marker: spec.marker.into(),
+            comment_body: spec.body.into(),
+            commit_sha: None,
+            max_attempts: 5,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.store
+            .lease_due_actions(spec.worker, 60, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    action.id
 }

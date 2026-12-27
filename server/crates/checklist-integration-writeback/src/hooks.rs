@@ -43,7 +43,14 @@ pub fn parse_external_note_arg(args: &Value) -> Result<Option<String>, String> {
 /// Extract a verified fixing commit SHA from `manifest.details["evidence"]["source_capture"]` if present.
 pub fn extract_commit_sha(manifest_details: &Value) -> Option<String> {
     let capture = &manifest_details["evidence"]["source_capture"];
-    for field in ["head_sha", "commit_sha", "git_head", "head", "base_sha"] {
+    for field in [
+        "base_revision",
+        "head_sha",
+        "commit_sha",
+        "git_head",
+        "head",
+        "base_sha",
+    ] {
         if let Some(sha) = capture.get(field).and_then(Value::as_str).map(str::trim)
             && is_hex_commit_sha(sha)
         {

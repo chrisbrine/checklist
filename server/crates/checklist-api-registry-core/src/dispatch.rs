@@ -11,7 +11,10 @@ pub trait RegistryDispatch: Send + Sync {
         method: &'a str,
         input: &'a Input,
         mutation: checklist_store_runtime::identity::Mutation<'a>,
-    ) -> BoxFuture<'a, Result<checklist_store_admission::Receipt, checklist_store_projects::ReadError>>;
+    ) -> BoxFuture<
+        'a,
+        Result<checklist_store_admission::Receipt, checklist_store_projects::ReadError>,
+    >;
 
     fn message_wire<'a>(
         &'a self,

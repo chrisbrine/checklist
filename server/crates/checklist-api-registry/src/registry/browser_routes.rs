@@ -113,7 +113,9 @@ async fn handle_browser_integrations(
     let svc = service_from_runtime(state.store.clone(), state.identity.clone());
     let read = match browser_integrations_read(&svc, &readable, &q, &binding).await {
         Ok(read) => read,
-        Err(err) => return err.into_http_response(),
+        Err(err) => {
+            return err.into_http_response_with(Some(state.respond), Some(&parts.extensions));
+        }
     };
     render_browser_integrations(&parts, state.respond, read)
 }

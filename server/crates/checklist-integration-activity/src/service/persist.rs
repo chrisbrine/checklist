@@ -63,6 +63,18 @@ pub(super) fn classify_preflight_skip(
         .then_some(ActivitySkipReason::Unchanged)
 }
 
+pub(super) fn is_active_and_advanced(item: &TicketActivityItemInput) -> bool {
+    let active = matches!(
+        item.record.disposition,
+        ExternalItemDisposition::Imported | ExternalItemDisposition::Linked
+    );
+    let prev = item
+        .record
+        .last_external_updated_at
+        .unwrap_or(item.record.observed_at);
+    active && crate::detect::timestamp_advanced(prev, item.fetched.updated_at)
+}
+
 pub(super) fn skipped_without_updates(reason: ActivitySkipReason) -> ActivityOutcome {
     ActivityOutcome::Skipped {
         reason,
@@ -73,10 +85,12 @@ pub(super) fn skipped_without_updates(reason: ActivitySkipReason) -> ActivityOut
 pub(super) async fn persist_observation_only(
     primary: &Primary,
     items: &[TicketActivityItemInput],
+    refreshed_snapshots: &BTreeMap<String, String>,
 ) -> Result<Vec<ExternalItemRecord>, ActivityError> {
     let (mut tx, _) = primary.begin(Lane::Write).await?;
     let empty_ids = BTreeSet::new();
-    let updated = update_batch_items(&mut tx, items, (&empty_ids, None), &BTreeMap::new()).await?;
+    let updated =
+        update_batch_items(&mut tx, items, (&empty_ids, None), refreshed_snapshots).await?;
     tx.commit().await?;
     Ok(updated)
 }

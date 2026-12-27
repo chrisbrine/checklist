@@ -253,7 +253,7 @@ export function rowDeltaPayload(batch, listed) {
 
 function canApplyDelta(page, {filters}, loadingMore) {
   if (page?.kind !== "tickets" || loadingMore || filters.text || (filters.assignee && filters.assignee !== "all")) return false;
-  if (!filters.source_provider || filters.source_provider === "none") return true;
+  if ((!filters.source_provider || filters.source_provider === "none") && !filters.external_state) return true;
   const units = page.data?.tickets_page?.units ?? [];
   return units.every(u => u.kind !== "ticket" || hasSourceFilterFields(u.ticket, filters));
 }

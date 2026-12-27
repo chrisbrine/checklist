@@ -89,9 +89,59 @@ async fn verify_link_create_and_edit_guards(h: &TestHarness, conn_id: &str) -> S
     let (st, dup) = h.create_github_link(&h.orch_token, conn_id).await;
     assert_eq!(st, 409);
     assert_eq!(dup["error"]["code"], "INTEGRATION_SCOPE_ALREADY_LINKED");
+    assert_eq!(dup["error"]["details"]["existing_project_name"], "Alpha");
 
+    verify_cross_project_scope_conflict(h, conn_id).await;
     verify_link_edit_guards(h, &link_id).await;
     link_id
+}
+
+async fn verify_cross_project_scope_conflict(h: &TestHarness, conn_id: &str) {
+    let (st, proj_b_link) = h
+        .owner_command(
+            "integration_link_create",
+            Some("proj-b"),
+            &json!({ "connection_id": conn_id, "external_scope": "acme/public-site" }),
+        )
+        .await;
+    assert_eq!(st, 200, "proj-b link failed: {proj_b_link}");
+    let (st, unauth_dup) = h
+        .call_mcp(
+            &h.agent_a_token,
+            "integration_link_create",
+            json!({ "project_id": "proj-a", "connection_id": conn_id, "external_scope": "acme/public-site" }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(st.as_u16(), 409);
+    assert_eq!(
+        unauth_dup["error"]["code"],
+        "INTEGRATION_SCOPE_ALREADY_LINKED"
+    );
+    assert!(
+        unauth_dup["error"]["details"]
+            .get("existing_project_name")
+            .is_none(),
+        "unauthorized agent must not learn hidden project name"
+    );
+    let (st, owner_dup) = h
+        .owner_command(
+            "integration_link_create",
+            Some("proj-a"),
+            &json!({ "connection_id": conn_id, "external_scope": "acme/public-site" }),
+        )
+        .await;
+    assert_eq!(st, 409);
+    assert_eq!(
+        owner_dup["error"]["code"],
+        "INTEGRATION_SCOPE_ALREADY_LINKED"
+    );
+    assert_eq!(
+        owner_dup["error"]["details"]["existing_project_name"],
+        "Beta"
+    );
 }
 
 async fn verify_link_edit_guards(h: &TestHarness, link_id: &str) {

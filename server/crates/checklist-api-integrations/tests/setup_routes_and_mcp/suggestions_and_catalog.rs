@@ -201,3 +201,39 @@ fn scope(id: &str, host: &str) -> ExternalScope {
         metadata: BTreeMap::new(),
     }
 }
+
+#[test]
+fn all_integration_refusal_codes_round_trip_through_read_error_and_status() {
+    use checklist_api_integrations::error::{ApiError, status_for_wire_code};
+    use checklist_integration_core::IntegrationRefusalCode as R;
+    use checklist_store_projects::ReadError;
+
+    let all = [
+        R::IntegrationProviderUnknown,
+        R::IntegrationProviderDisabled,
+        R::IntegrationCredentialInMcpArg,
+        R::IntegrationCredentialHandleInvalid,
+        R::IntegrationCredentialValidationFailed,
+        R::IntegrationScopeAlreadyLinked,
+        R::IntegrationItemAlreadyLinked,
+        R::IntegrationLinkPausedRestore,
+        R::IntegrationCheckIntervalInvalid,
+        R::IntegrationActionUnsupported,
+        R::IntegrationEdgeUnavailable,
+        R::IntegrationWebhookSignatureInvalid,
+        R::IntegrationOwnerOrOrchestratorRequired,
+        R::HumanChannelRequired,
+    ];
+    for code in all {
+        let err = ApiError::from(code).into_read_error();
+        let ReadError::Rule(wire, _) = err else {
+            panic!("expected ReadError::Rule for {code}");
+        };
+        assert_eq!(wire, code.as_str(), "static_wire_code dropped {code}");
+        assert_eq!(
+            status_for_wire_code(wire).as_u16(),
+            code.http_status(),
+            "status mismatch for {code}"
+        );
+    }
+}

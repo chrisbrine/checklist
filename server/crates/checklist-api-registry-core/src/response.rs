@@ -53,7 +53,9 @@ fn raw_stream(value: String, permit: OwnedSemaphorePermit) -> Response {
         bytes: value.into_bytes(),
         _permit: permit,
     });
-    let pages = futures_util::stream::unfold(bytes, |remaining| std::future::ready(next_raw_page(remaining)));
+    let pages = futures_util::stream::unfold(bytes, |remaining| {
+        std::future::ready(next_raw_page(remaining))
+    });
     let mut response = Response::new(Body::from_stream(pages));
     response.extensions_mut().insert(BoundedRawOutput);
     response.headers_mut().insert(
@@ -158,11 +160,17 @@ impl RegistryCore {
     pub fn refused_read(&self, extensions: &Extensions, error: ReadError) -> Response {
         match error {
             ReadError::Auth(error) => self.reject(extensions, error),
-            ReadError::Rule(code, details) => self.fail(extensions, read_rule_status(code), code, details),
+            ReadError::Rule(code, details) => {
+                self.fail(extensions, read_rule_status(code), code, details)
+            }
         }
     }
 
-    pub fn read_result(&self, extensions: &Extensions, result: Result<Value, ReadError>) -> Response {
+    pub fn read_result(
+        &self,
+        extensions: &Extensions,
+        result: Result<Value, ReadError>,
+    ) -> Response {
         match result {
             Ok(data) => self.json(extensions, &json!({"data":data}), StatusCode::OK),
             Err(error) => self.refused_read(extensions, error),
@@ -174,8 +182,11 @@ impl RegistryCore {
         access: &str,
         query: CommunicationRead<'_>,
     ) -> Result<Value, ReadError> {
-        let CommunicationProjection::Json(data) =
-            self.config().identity.communication_read(access, query).await?
+        let CommunicationProjection::Json(data) = self
+            .config()
+            .identity
+            .communication_read(access, query)
+            .await?
         else {
             return Err(Error::Conflict.into());
         };

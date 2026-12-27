@@ -11,5 +11,6 @@ mod intake {
     mod driver;
     mod fixture;
     mod reopen_regression;
+    mod rework_proofs;
     mod run_rules;
 }

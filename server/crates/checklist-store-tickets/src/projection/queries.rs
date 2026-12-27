@@ -1,4 +1,7 @@
-use checklist_domain::protocol::SourceFilter;
+use checklist_domain::protocol::{
+    SourceFilter,
+    dto::{enrich_source_facet, enrich_ticket_source, registered_provider_meta},
+};
 use checklist_store_core::Error;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -25,13 +28,17 @@ pub(super) async fn triage_attention_many(db: &mut PgConnection, p: &str, ids: &
 pub async fn external_sources_many(db: &mut PgConnection, p: &str, ids: &[&str]) -> Result<HashMap<String, Value>, Error> {
     if ids.is_empty() { return Ok(HashMap::new()); }
     let projects = vec![p; ids.len()];
+    let providers = registered_provider_meta();
     let rows: Vec<(String, String, Value)> = sqlx::query_as(include_str!("sources.sql")).bind(&projects).bind(ids).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(_, task_id, src)| (task_id, src)).collect())
+    Ok(rows.into_iter().map(|(_, task_id, mut src)| { enrich_ticket_source(&mut src, &providers); (task_id, src) }).collect())
 }
 
 pub async fn external_sources_facet(db: &mut PgConnection, project_ids: &[&str]) -> Result<Vec<Value>, Error> {
     if project_ids.is_empty() { return Ok(Vec::new()); }
-    Ok(sqlx::query_scalar(include_str!("sources_facet.sql")).bind(project_ids).fetch_all(db).await?)
+    let providers = registered_provider_meta();
+    let mut rows: Vec<Value> = sqlx::query_scalar(include_str!("sources_facet.sql")).bind(project_ids).fetch_all(db).await?;
+    for row in &mut rows { enrich_source_facet(row, &providers); }
+    Ok(rows)
 }
 
 pub async fn filter_tasks_by_source(db: &mut PgConnection, project_ids: &[&str], filter: &SourceFilter) -> Result<HashSet<(String, String)>, Error> {

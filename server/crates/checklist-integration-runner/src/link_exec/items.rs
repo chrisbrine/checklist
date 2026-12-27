@@ -52,7 +52,12 @@ async fn process_one_summary(
     let existing = exec
         .runner
         .store()
-        .lookup_external_item(&summary_identity(target.link, summary))
+        .lookup_latest_external_item(
+            &target.link.provider_id,
+            &target.link.host,
+            &target.link.external_scope,
+            &summary.external_id,
+        )
         .await?;
     match classify_summary(target.link, summary, existing, tallies.new) {
         SummaryDecision::SkipDeduplicated => tallies.skipped += 1,

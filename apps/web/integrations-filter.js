@@ -137,18 +137,24 @@ function ticketMatchesExternalState(ticket, wanted) {
   return false;
 }
 
+function sourceFilterActive(filters) {
+  const provider = filters?.source_provider;
+  return Boolean((provider && provider !== "none") || filters?.external_state);
+}
+
+function singleSourceHasFields(source, filters) {
+  if (filters.source_provider && filters.source_provider !== "none" && !source.provider_id) return false;
+  const state = filters.external_state;
+  if (state === "update_failed") return typeof source.update_failed === "boolean";
+  return (state !== "open" && state !== "closed") || Boolean(source.normalized_state);
+}
+
 /** True when a ticket row carries enough structured fields to evaluate active source filters locally. */
 export function hasSourceFilterFields(ticket, filters) {
-  const provider = filters?.source_provider;
-  if (!provider || provider === "none") return true;
-  if (!ticket?.source) return true;
-  if (!ticket.source.provider_id && !(Array.isArray(ticket.external_refs) && ticket.external_refs.length)) return false;
-  const state = filters?.external_state;
-  if (state === "open" || state === "closed") {
-    return Boolean(ticket.source.normalized_state)
-      || Boolean(Array.isArray(ticket.external_refs) && ticket.external_refs.length);
-  }
-  return true;
+  if (!sourceFilterActive(filters) || !ticket?.source) return true;
+  const more = Number(ticket.source.more_count ?? 0);
+  if (Array.isArray(ticket.external_refs) && ticket.external_refs.length > more) return true;
+  return more <= 0 && singleSourceHasFields(ticket.source, filters);
 }
 
 /** Local source-filter predicate used by `ticketMatchesFilters`. */

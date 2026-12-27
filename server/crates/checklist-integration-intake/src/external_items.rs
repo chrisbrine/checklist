@@ -6,12 +6,22 @@ mod get_lookup;
 mod get_view;
 mod link;
 mod link_payload;
+mod provider_meta;
+mod sanitize;
+mod snapshot_reader;
 mod types;
 mod unlink;
+
+use checklist_store_events::EventDraft;
+use sqlx::PgConnection;
 
 use crate::error::IntakeError;
 use crate::service::IntegrationIntakeService;
 
+pub use link::PreparedExternalItemLink;
+pub use provider_meta::sync_provider_meta_registry;
+pub use sanitize::reject_raw_credentials_in_json;
+pub use snapshot_reader::{ObjectPrefixReader, PgObjectSnapshotReader};
 pub use types::{
     EXTERNAL_ITEM_GET_MAX_BYTES, ExternalItemAttachmentRefView, ExternalItemCoordsView,
     ExternalItemGetRequest, ExternalItemGetResult, ExternalItemLinkRequest, ExternalItemLinkResult,
@@ -32,21 +42,33 @@ impl IntegrationIntakeService {
         get::run_get(self, req, snapshot_reader).await
     }
 
-    /// Attach an existing live Checklist ticket to an external item, refusing items already
-    /// linked to another live ticket (`INTEGRATION_ITEM_ALREADY_LINKED`) and recording history.
-    pub async fn external_item_link(
+    /// Validate and fetch any `fetch_from_edge` payload strictly outside a write transaction
+    /// before entering admission (`f-tx-atomicity`, §3.3).
+    pub async fn prepare_external_item_link(
         &self,
         req: &ExternalItemLinkRequest,
-    ) -> Result<ExternalItemLinkResult, IntakeError> {
-        link::run_link(self, req).await
+    ) -> Result<PreparedExternalItemLink, IntakeError> {
+        link::prepare_link(self, req).await
     }
 
-    /// Unlink an external item from its Checklist ticket, recording history, canceling any
-    /// pending outbox actions for that item, and preserving the `external_items` record.
-    pub async fn external_item_unlink(
+    /// Commit a prepared `external_item_link` strictly on an existing admission `&mut PgConnection`,
+    /// returning the result and domain events for atomic publication.
+    pub async fn external_item_link_in_tx(
         &self,
+        db: &mut PgConnection,
+        prepared: &PreparedExternalItemLink,
+        req: &ExternalItemLinkRequest,
+    ) -> Result<(ExternalItemLinkResult, Vec<EventDraft>), IntakeError> {
+        link::commit_link_in_tx(db, prepared, req).await
+    }
+
+    /// Execute `external_item_unlink` strictly on an existing admission `&mut PgConnection`,
+    /// returning the result and domain events for atomic publication.
+    pub async fn external_item_unlink_in_tx(
+        &self,
+        db: &mut PgConnection,
         req: &ExternalItemUnlinkRequest,
-    ) -> Result<ExternalItemUnlinkResult, IntakeError> {
-        unlink::run_unlink(self, req).await
+    ) -> Result<(ExternalItemUnlinkResult, Vec<EventDraft>), IntakeError> {
+        unlink::run_unlink_in_tx(db, req).await
     }
 }

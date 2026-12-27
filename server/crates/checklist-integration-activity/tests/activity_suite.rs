@@ -11,3 +11,5 @@ mod fake_builders;
 mod fixture;
 #[path = "activity_suite/sessions.rs"]
 mod sessions;
+#[path = "activity_suite/snapshot_refresh.rs"]
+mod snapshot_refresh;

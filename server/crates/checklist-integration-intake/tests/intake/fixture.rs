@@ -141,13 +141,11 @@ async fn seed_intake_project(pool: &PgPool, id: &str, name: &str, prefix: &str) 
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO checklist.project_removal_fences (project_id, generation) VALUES ($1, 0)",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO checklist.project_removal_fences (project_id, epoch) VALUES ($1, 0)")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO checklist.project_work_fences (project_id) VALUES ($1)")
         .bind(id)
         .execute(&mut *tx)

@@ -17,6 +17,29 @@
   white-space: nowrap;
 }
 .rows > li, .row > .meta { min-width: 0; }
+.row > .meta.has-source {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.row > .meta.has-source > .meta-prefix {
+  flex: 0 0 auto;
+  max-width: 55%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row > .meta.has-source > .meta-sep { flex: none; white-space: pre; }
+.row > .meta.has-source > .ext-row-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
 .ext-row-failed { color: var(--change); font-weight: 560; }
 .ext-active-filter { margin: 0; }
 

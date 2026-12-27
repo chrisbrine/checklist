@@ -38,7 +38,8 @@ pub use items::{
 };
 pub use links::{
     CreateLinkInput, EditLinkInput, RemoveLinkOutcome, create_link, edit_link, get_link,
-    list_active_links, list_links_for_project, remove_link, set_link_health, update_link_cursor,
+    list_active_links, list_all_non_removed_links, list_links_for_project, remove_link,
+    set_link_health, update_link_cursor,
 };
 pub use restore::{
     IncarnationReconcileOutcome, RestorePauseOutcome, pause_all_links_after_restore,
@@ -46,9 +47,9 @@ pub use restore::{
 };
 pub use runs::{
     StartCheckRunInput, StartCheckRunOutcome, finish_check_run, get_check_run,
-    get_installation_settings, latest_check_run, list_run_observers, mark_check_run_running,
-    mark_check_run_waiting, save_installation_settings, start_or_join_check_run,
-    update_check_run_progress,
+    get_installation_settings, latest_check_run, latest_finished_check_run, list_run_observers,
+    mark_check_run_running, mark_check_run_waiting, save_installation_settings,
+    start_or_join_check_run, update_check_run_progress,
 };
 pub use store::IntegrationStore;
 pub use types::{

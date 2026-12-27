@@ -157,7 +157,15 @@ fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
         .any(|token| token == needle)
 }
 
-/// Detect internal Checklist keys matching `[A-Z]{2,10}-([ET])?[0-9]+` at word boundaries.
+const EXEMPT_EXACT_KEYS: [&str; 18] = [
+    "UTF-8", "UTF-16", "UTF-32", "SHA-1", "SHA-256", "SHA-384", "SHA-512", "HTTP-2", "HTTP-3",
+    "TLS-1", "ISO-8601", "AES-128", "AES-256", "ED-25519", "HTML-5", "CSS-3", "SQL-92", "BCP-47",
+];
+
+const EXEMPT_NUMERIC_PREFIXES: [&str; 5] = ["RFC-", "CVE-", "POSIX-", "IEEE-", "PKCS-"];
+
+/// Detect internal Checklist keys matching `[A-Z]{2,10}-([ET])?[0-9]+` at word boundaries,
+/// exempting standard public technical acronyms (`UTF-8`, `SHA-256`, `RFC-*`, `CVE-*`, etc.).
 fn find_internal_ticket_key(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     for idx in 0..bytes.len() {
@@ -165,11 +173,23 @@ fn find_internal_ticket_key(text: &str) -> Option<String> {
         if before_ok
             && bytes[idx].is_ascii_uppercase()
             && let Some(candidate) = parse_key_at(text, idx)
+            && !is_exempt_technical_key(candidate)
         {
             return Some(candidate.to_owned());
         }
     }
     None
+}
+
+fn is_exempt_technical_key(candidate: &str) -> bool {
+    if EXEMPT_EXACT_KEYS.contains(&candidate) {
+        return true;
+    }
+    EXEMPT_NUMERIC_PREFIXES.iter().any(|prefix| {
+        candidate
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 fn parse_key_at(text: &str, start: usize) -> Option<&str> {

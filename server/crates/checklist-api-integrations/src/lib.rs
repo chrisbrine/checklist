@@ -21,6 +21,7 @@ pub mod types;
 use std::sync::Arc;
 
 use axum::Router;
+use checklist_api_base::ProjectResponse;
 use checklist_integration_core::IntegrationProviderRegistry;
 use checklist_integration_edge::IntegrationEdgeClient;
 use checklist_store_runtime::{Store, identity::IdentityService};
@@ -35,6 +36,7 @@ pub struct IntegrationApiService {
     pub edge: Arc<IntegrationEdgeClient>,
     pub registry: Arc<IntegrationProviderRegistry>,
     pub(crate) on_check_started: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    pub(crate) respond: Option<ProjectResponse>,
 }
 
 impl IntegrationApiService {
@@ -50,11 +52,17 @@ impl IntegrationApiService {
             edge,
             registry,
             on_check_started: None,
+            respond: None,
         }
     }
 
     pub fn with_on_check_started(mut self, hook: Arc<dyn Fn(String) + Send + Sync>) -> Self {
         self.on_check_started = Some(hook);
+        self
+    }
+
+    pub fn with_respond(mut self, respond: ProjectResponse) -> Self {
+        self.respond = Some(respond);
         self
     }
 

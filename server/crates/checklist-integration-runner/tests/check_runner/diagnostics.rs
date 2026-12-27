@@ -42,19 +42,35 @@ async fn collect_integration_diagnostics_reports_runs_schedule_and_per_link_stat
     let conn_id = fx
         .create_encrypted_connection("tok_diag_ok", "diag-bot")
         .await;
+    let revocable_conn = fx
+        .create_encrypted_connection("tok_diag_ok", "revocable-bot")
+        .await;
     let ok_link = fx
         .create_link(&conn_id, "proj-alpha", "acme/diag-ok", 25)
         .await;
     let missing_link = fx
         .create_link(&conn_id, "proj-beta", "acme/diag-missing", 25)
         .await;
+    let no_acct_link = fx
+        .create_link(&revocable_conn, "proj-beta", "acme/diag-revoked", 25)
+        .await;
+    let rev_rec = fx.store.get_connection(&revocable_conn).await.unwrap();
+    fx.store
+        .revoke_connection(&revocable_conn, rev_rec.revision)
+        .await
+        .expect("revoke connection so link becomes no_account");
 
     let accepted = fx.admit_owner_global_check().await;
     let runner = fx.open_runner(Arc::new(HandoffCollector::new()));
     let finished = runner.execute_run(&accepted.run_id).await.expect("run");
     assert_eq!(finished.state, CheckRunState::Succeeded);
 
-    assert_global_and_paused_diagnostics(&fx, &finished.id, &ok_link, &missing_link).await;
+    assert_global_and_paused_diagnostics(
+        &fx,
+        &finished.id,
+        (&ok_link, &missing_link, &no_acct_link),
+    )
+    .await;
     fx.teardown().await;
 }
 
@@ -70,23 +86,38 @@ async fn collect_diagnostics_via_store(
             CheckRunScopeKind::Project,
         ),
         None => (
-            store.list_active_links().await.unwrap(),
+            store.list_all_non_removed_links().await.unwrap(),
             CheckRunScopeKind::Global,
         ),
     };
-    let latest = store
+    let (last_run, active_run) = match store
         .latest_check_run(scope_kind, project_id)
         .await
-        .unwrap();
-    let input = DiagnosticsInput::from_latest(settings, latest, links, connections);
+        .unwrap()
+    {
+        Some(run) if !matches!(run.state, CheckRunState::Succeeded | CheckRunState::Failed) => (
+            store
+                .latest_finished_check_run(scope_kind, project_id)
+                .await
+                .unwrap(),
+            Some(run),
+        ),
+        other => (other, None),
+    };
+    let input = DiagnosticsInput {
+        settings,
+        last_run,
+        active_run,
+        links,
+        connections,
+    };
     build_integration_diagnostics(&input, OffsetDateTime::now_utc())
 }
 
 async fn assert_global_and_paused_diagnostics(
     fx: &TestHarness,
     run_id: &str,
-    ok_link: &str,
-    missing_link: &str,
+    (ok_link, missing_link, no_acct_link): (&str, &str, &str),
 ) {
     let global_diag = collect_diagnostics_via_store(&fx.store, None).await;
     let last_run = global_diag.last_run.as_ref().expect("last_run present");
@@ -103,36 +134,59 @@ async fn assert_global_and_paused_diagnostics(
         ),
         (Some(48), 1, true, true, 0, run_id, 1, 1)
     );
-    assert_eq!(global_diag.links.len(), 2);
+    assert_eq!(global_diag.links.len(), 3);
+    let ok_entry = global_diag
+        .links
+        .iter()
+        .find(|l| l.link_id == ok_link)
+        .unwrap();
+    assert_eq!(ok_entry.health_state, LinkHealthState::Healthy);
+    let missing_entry = global_diag
+        .links
+        .iter()
+        .find(|l| l.link_id == missing_link)
+        .unwrap();
     assert_eq!(
+        (missing_entry.health_state, missing_entry.reason_code),
         (
-            global_diag.links[0].link_id.as_str(),
-            global_diag.links[0].health_state
-        ),
-        (ok_link, LinkHealthState::Healthy)
-    );
-    assert_eq!(
-        (
-            global_diag.links[1].link_id.as_str(),
-            global_diag.links[1].health_state,
-            global_diag.links[1].reason_code,
-        ),
-        (
-            missing_link,
             LinkHealthState::NeedsAttention,
             Some(IntegrationReasonCode::ScopeNotFound),
         )
     );
+    let no_acct_entry = global_diag
+        .links
+        .iter()
+        .find(|l| l.link_id == no_acct_link)
+        .unwrap();
+    assert_eq!(no_acct_entry.state, LinkState::NoAccount);
     let json = serde_json::to_string(&global_diag).expect("serialize");
     assert!(!json.contains("tok_diag_ok") && !json.contains("https://"));
-    assert_paused_project_diagnostics(fx).await;
+    assert_paused_global_and_project_diagnostics(fx, run_id).await;
 }
 
-async fn assert_paused_project_diagnostics(fx: &TestHarness) {
+async fn assert_paused_global_and_project_diagnostics(fx: &TestHarness, finished_run_id: &str) {
     fx.store
         .pause_all_links_after_restore()
         .await
         .expect("pause links");
+    let queued = fx.admit_owner_global_check().await;
+    let global_paused = collect_diagnostics_via_store(&fx.store, None).await;
+    assert_eq!(global_paused.paused_restore_count, 2);
+    assert_eq!(global_paused.links.len(), 3);
+    assert!(
+        global_paused
+            .links
+            .iter()
+            .any(|l| l.state == LinkState::NoAccount)
+    );
+    assert_eq!(
+        global_paused.active_run.as_ref().map(|r| r.run_id.as_str()),
+        Some(queued.run_id.as_str())
+    );
+    assert_eq!(
+        global_paused.last_run.as_ref().map(|r| r.run_id.as_str()),
+        Some(finished_run_id)
+    );
     let proj_diag = collect_diagnostics_via_store(&fx.store, Some("proj-alpha")).await;
     assert_eq!(
         (

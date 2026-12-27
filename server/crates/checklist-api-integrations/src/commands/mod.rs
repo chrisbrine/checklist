@@ -9,6 +9,7 @@ pub(crate) mod helpers;
 pub(crate) mod link_create;
 pub(crate) mod link_manage;
 
+pub use checklist_store_integrations::CheckRunScopeKind;
 pub use checks::{CheckStartOutcome, check_start_wire_json, start_check_with_observer};
 pub(crate) use helpers::{
     connection_event_reply, create_connection_with_id, mk_event, validate_scope_and_cap,

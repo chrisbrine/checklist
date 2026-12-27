@@ -211,6 +211,15 @@ impl ActivityFixture {
     }
 }
 
+pub(crate) fn expect_posted(
+    outcome: ActivityOutcome,
+) -> checklist_integration_activity::PostedActivityNote {
+    match outcome {
+        ActivityOutcome::Posted(p) => *p,
+        other => panic!("expected Posted, got {other:?}"),
+    }
+}
+
 fn parse_loopback_port(raw: &str) -> String {
     let stripped = raw
         .trim_start_matches("postgresql://postgres@127.0.0.1:")

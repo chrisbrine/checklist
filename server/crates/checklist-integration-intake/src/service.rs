@@ -12,7 +12,8 @@ use checklist_store_integrations::{AtomicIntakeInput, IntegrationLinkRecord, Int
 
 use crate::assemble::{assemble_draft_brief, compute_item_content_sha256, map_item_for_intake};
 use crate::attachments::{
-    AttachmentStager, SNAPSHOT_FILENAME, build_snapshot_json, download_and_stage_attachments,
+    AttachmentStager, SNAPSHOT_FILENAME, build_inline_snapshot_summary, build_snapshot_json,
+    download_and_stage_attachments,
 };
 use crate::cross_refs::{find_cross_source_matches, load_project_cross_ref_candidates};
 use crate::error::IntakeError;
@@ -89,7 +90,7 @@ impl IntegrationIntakeService {
         )
         .await;
         let snapshot_bytes = build_snapshot_json(item, &skipped)?;
-        let snapshot = self
+        let mut snapshot = self
             .stager
             .stage_generated_bytes(
                 &link.project_id,
@@ -98,6 +99,7 @@ impl IntegrationIntakeService {
                 snapshot_bytes,
             )
             .await?;
+        snapshot.inline_snapshot_summary = Some(build_inline_snapshot_summary(item));
         let snapshot_id = snapshot.attachment_id.clone();
         staged.insert(0, snapshot);
         let mapped = map_item_for_intake(&self.registry, item, mapping_config);

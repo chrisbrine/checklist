@@ -65,10 +65,29 @@ pub struct Config {
     pub objects: Option<ObjectServices>,
 }
 
+#[derive(Clone)]
 pub struct ObjectServices {
     pub objects: Arc<Objects>,
     pub media: Arc<MediaObjects>,
     pub maintenance: Arc<Maintenance>,
+}
+
+impl ObjectServices {
+    pub async fn read_managed_prefix(
+        &self,
+        bucket: &str,
+        object_key: &str,
+        size: u64,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let locator = checklist_object_operations::backend::Locator::new(bucket, object_key)
+            .map_err(|e| format!("{e:?}"))?;
+        match self.maintenance.read_prefix(&locator, size, limit).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(checklist_object_operations::backend::Error::Missing) => Ok(None),
+            Err(err) => Err(format!("{err:?}")),
+        }
+    }
 }
 
 pub struct Routers {
@@ -76,6 +95,7 @@ pub struct Routers {
     pub documents: Router,
     pub streams: Router,
     pub mcp: Router,
+    pub webhooks: Router,
 }
 
 pub type ProjectRaw = fn(&Extensions, &str) -> Response;

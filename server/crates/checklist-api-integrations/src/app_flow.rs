@@ -62,10 +62,7 @@ pub(crate) async fn start_app_flow(
 }
 
 fn require_github_app_flow(svc: &IntegrationApiService, provider_id: &str) -> ApiRes<()> {
-    let m = svc
-        .registry
-        .require_enabled(provider_id)
-        .map_err(|_| bad("provider_id", "unknown provider"))?;
+    let m = svc.registry.require_enabled(provider_id)?;
     let supported = m.id == GITHUB_PROVIDER_ID
         && m.setup_methods
             .iter()

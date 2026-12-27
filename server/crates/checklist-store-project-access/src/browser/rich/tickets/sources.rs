@@ -1,5 +1,9 @@
 use super::*;
-use browser_protocol::{View, dto::DetailProviderDto, like_pattern, view_query_input};
+use browser_protocol::{
+    View,
+    dto::{DetailProviderDto, enrich_source_facet, enrich_ticket_source, registered_provider_meta},
+    like_pattern, view_query_input,
+};
 use checklist_store_project_service::projects::ticket_page::{
     BrowserUnits, KeyedUnit, TicketCursor, owner_visible_message,
 };
@@ -64,14 +68,16 @@ fn source_window_sql(owner_view: bool) -> &'static str {
 pub(crate) async fn load_sources_many(db: &mut PgConnection, keys: &[(&str, &str)]) -> Result<HashMap<(String, String), Value>, Error> {
     if keys.is_empty() { return Ok(HashMap::new()); }
     let (projects, ids): (Vec<&str>, Vec<&str>) = keys.iter().copied().unzip();
+    let providers = registered_provider_meta();
     let rows: Vec<(String, String, Value)> = sqlx::query_as(SHARED_SOURCES_SQL).bind(&projects).bind(&ids).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(p, id, s)| ((p, id), s)).collect())
+    Ok(rows.into_iter().map(|(p, id, mut s)| { enrich_ticket_source(&mut s, &providers); ((p, id), s) }).collect())
 }
 
 pub(crate) async fn load_sources_facet(db: &mut PgConnection, ids: &[&str]) -> Result<Vec<Value>, Error> {
     if ids.is_empty() { return Ok(Vec::new()); }
+    let providers = registered_provider_meta();
     let rows: Vec<Value> = sqlx::query_scalar(SHARED_SOURCES_FACET_SQL).bind(ids).fetch_all(db).await?;
-    rows.into_iter().map(|row| typed!(SourceFacet, row)).collect()
+    rows.into_iter().map(|mut row| { enrich_source_facet(&mut row, &providers); typed!(SourceFacet, row) }).collect()
 }
 
 pub(super) async fn attach_detail_integrations(db: &mut PgConnection, p: &str, t: &str, closed: bool, detail: &mut Value) -> Result<(), Error> {
@@ -80,11 +86,15 @@ pub(super) async fn attach_detail_integrations(db: &mut PgConnection, p: &str, t
     if closed { cards.iter_mut().for_each(|c| c.item.planned = None); }
     cards.truncate(50);
     let mut seen = BTreeSet::new();
-    let providers: Vec<_> = cards
-        .iter()
-        .filter(|c| seen.insert(c.item.provider_id.as_str()))
-        .map(|c| DetailProviderDto::minimal_for_id(&c.item.provider_id))
-        .collect();
+    let meta_map = registered_provider_meta();
+    let providers: Vec<_> = cards.iter().filter(|c| seen.insert(c.item.provider_id.as_str())).map(|c| {
+        if let Some(meta) = meta_map.get(&c.item.provider_id) {
+            DetailProviderDto::from_projection_meta(meta)
+        } else {
+            let cat = serde_json::to_value(c.item.category).ok().and_then(|v| v.as_str().map(str::to_owned));
+            DetailProviderDto::from_card_fallback(&c.item.provider_id, &c.item.provider_name, cat.as_deref().unwrap_or("issue_tracker"), &c.host)
+        }
+    }).collect();
     detail["external_refs"] = json!(cards);
     detail["providers"] = json!(providers);
     Ok(())

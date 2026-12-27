@@ -117,7 +117,7 @@ async fn integration_status(svc: &Svc, access: &str, args: &Value) -> ApiRes {
     let cfg = svc.store.integrations().get_installation_settings().await?;
     let links = load_scoped_links(svc, &pids, None).await?;
     let full = (caller.is_owner() || caller.is_orchestrator) && pid.is_none();
-    let allowed = (!full).then_some(pids.as_slice());
+    let allowed = (!full).then_some((pids.as_slice(), links.len() as i32));
     let (active, last, next) =
         load_status_runs(svc, pid, allowed, cfg.check_interval_hours).await?;
     let paused = links
@@ -135,7 +135,7 @@ async fn integration_status(svc: &Svc, access: &str, args: &Value) -> ApiRes {
 async fn load_status_runs(
     svc: &Svc,
     pid: Option<&str>,
-    allowed: Option<&[String]>,
+    allowed: Option<(&[String], i32)>,
     hours: Option<i32>,
 ) -> ApiRes<(Option<Value>, Option<Value>, Option<String>)> {
     let store = svc.store.integrations();
@@ -169,7 +169,7 @@ pub(crate) async fn load_scoped_links(
 fn select_runs(
     g: Option<CheckRunRecord>,
     p: Option<CheckRunRecord>,
-    allowed: Option<&[String]>,
+    allowed: Option<(&[String], i32)>,
 ) -> (Option<Value>, Option<Value>) {
     let cs = [p, g];
     let active = cs

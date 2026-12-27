@@ -1,13 +1,19 @@
-//! Tests for `external_item_link` and `external_item_unlink` (conflict refusal,
-//! history events, outbox cancellation, record preservation, and edge-backed link).
+//! Tests for `external_item_link` and `external_item_unlink` (single-tx atomicity,
+//! display key resolution, credential rejection, conflict refusal, history events,
+//! outbox cancellation, record preservation, and edge-backed link).
 
 use checklist_integration_core::{
     ExternalVisibility, IntegrationRefusalCode, NormalizedExternalState,
 };
+use checklist_integration_intake::external_items::reject_raw_credentials_in_json;
 use checklist_integration_intake::{
-    ExternalItemLinkRequest, ExternalItemUnlinkRequest, IntegrationIntakeService,
+    ExternalItemLinkRequest, ExternalItemLinkResult, ExternalItemUnlinkRequest,
+    ExternalItemUnlinkResult, IntakeError, IntegrationIntakeService,
 };
+use checklist_store_core::Lane;
+use checklist_store_events::finish_transaction;
 use checklist_store_integrations::{ExternalItemDisposition, lookup_latest_external_item};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use super::harness::{Cl755Fixture, PROJ, github_item};
@@ -29,6 +35,8 @@ async fn link_refuses_already_linked_and_unlink_preserves_record_and_cancels_out
     );
     let env = fx.seed_github_env(scope, "tok-cl755-link", item).await;
 
+    verify_credential_guard();
+    verify_tx_rollback_atomicity(&fx, &env.service, &env.link_id, scope).await;
     let ext_id = verify_manual_link_and_dup(&fx, &env.service, &env.link_id, scope).await;
     verify_unlink_preserves_record(
         &fx,
@@ -38,6 +46,50 @@ async fn link_refuses_already_linked_and_unlink_preserves_record_and_cancels_out
     .await;
     verify_edge_link_and_tombstone(&fx, &env.service, &env.link_id, scope).await;
     fx.teardown().await;
+}
+
+fn verify_credential_guard() {
+    for secret in [
+        "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+        "github_pat_11ABCDEF_secretvalue",
+        "sntrys_eyJpYXQiOjE3MDAwMDAwMDB9_secret",
+        "Bearer super-secret-token",
+    ] {
+        let err = reject_raw_credentials_in_json(&json!({"nested": {"note": secret}})).unwrap_err();
+        assert_eq!(
+            err.refusal_code(),
+            Some(IntegrationRefusalCode::IntegrationCredentialInMcpArg)
+        );
+        assert!(!err.to_string().contains(secret));
+    }
+    assert!(
+        reject_raw_credentials_in_json(&json!({"task_id": "EXT-1", "external_id": "77"})).is_ok()
+    );
+}
+
+async fn run_link_tx(
+    fx: &Cl755Fixture,
+    svc: &IntegrationIntakeService,
+    req: &ExternalItemLinkRequest,
+) -> Result<ExternalItemLinkResult, IntakeError> {
+    let prepared = svc.prepare_external_item_link(req).await?;
+    let (mut tx, _) = fx.primary.begin(Lane::Write).await?;
+    let (res, events) = svc
+        .external_item_link_in_tx(&mut tx, &prepared, req)
+        .await?;
+    finish_transaction(tx, events, false).await?;
+    Ok(res)
+}
+
+async fn run_unlink_tx(
+    fx: &Cl755Fixture,
+    svc: &IntegrationIntakeService,
+    req: &ExternalItemUnlinkRequest,
+) -> Result<ExternalItemUnlinkResult, IntakeError> {
+    let (mut tx, _) = fx.primary.begin(Lane::Write).await?;
+    let (res, events) = svc.external_item_unlink_in_tx(&mut tx, req).await?;
+    finish_transaction(tx, events, false).await?;
+    Ok(res)
 }
 
 fn manual_req(task_id: &str, link_id: &str, scope: &str, ext_id: &str) -> ExternalItemLinkRequest {
@@ -62,14 +114,42 @@ fn manual_req(task_id: &str, link_id: &str, scope: &str, ext_id: &str) -> Extern
     }
 }
 
+async fn verify_tx_rollback_atomicity(
+    fx: &Cl755Fixture,
+    svc: &IntegrationIntakeService,
+    link_id: &str,
+    scope: &str,
+) {
+    let req = manual_req("EXT-1", link_id, scope, "77");
+    let prepared = svc.prepare_external_item_link(&req).await.unwrap();
+    let (mut tx, _) = fx.primary.begin(Lane::Write).await.unwrap();
+    let (res, events) = svc
+        .external_item_link_in_tx(&mut tx, &prepared, &req)
+        .await
+        .unwrap();
+    assert_eq!(res.external_item.coords.task_id.as_deref(), Some("task-a"));
+    assert_eq!(events.len(), 2);
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        fx.count("SELECT count(*) FROM checklist.external_items")
+            .await,
+        0
+    );
+    assert_eq!(
+        fx.count("SELECT count(*) FROM checklist.events WHERE kind = 'external_item_linked'")
+            .await,
+        0
+    );
+}
+
 async fn verify_manual_link_and_dup(
     fx: &Cl755Fixture,
     svc: &IntegrationIntakeService,
     link_id: &str,
     scope: &str,
 ) -> String {
-    let linked = svc
-        .external_item_link(&manual_req("task-a", link_id, scope, "77"))
+    // Pass display keys ("EXT-1", "EXT-2") to prove key resolution into canonical IDs.
+    let linked = run_link_tx(fx, svc, &manual_req("EXT-1", link_id, scope, "77"))
         .await
         .unwrap();
     assert_eq!(
@@ -86,8 +166,7 @@ async fn verify_manual_link_and_dup(
             .await,
         2
     );
-    let dup = svc
-        .external_item_link(&manual_req("task-b", link_id, scope, "77"))
+    let dup = run_link_tx(fx, svc, &manual_req("EXT-2", link_id, scope, "77"))
         .await
         .unwrap_err();
     assert_eq!(
@@ -97,11 +176,7 @@ async fn verify_manual_link_and_dup(
     linked.external_item.id
 }
 
-async fn verify_unlink_preserves_record(
-    fx: &Cl755Fixture,
-    svc: &IntegrationIntakeService,
-    (ext_id, link_id, conn_id, scope): (&str, &str, &str, &str),
-) {
+async fn insert_pending_action(fx: &Cl755Fixture, ext_id: &str, link_id: &str, conn_id: &str) {
     sqlx::query(
         "INSERT INTO checklist.integration_actions (
              id, project_id, task_id, external_item_id, link_id, connection_id,
@@ -120,19 +195,31 @@ async fn verify_unlink_preserves_record(
     .execute(&fx.pool)
     .await
     .unwrap();
+}
 
-    let unlinked = svc
-        .external_item_unlink(&ExternalItemUnlinkRequest {
+async fn verify_unlink_preserves_record(
+    fx: &Cl755Fixture,
+    svc: &IntegrationIntakeService,
+    (ext_id, link_id, conn_id, scope): (&str, &str, &str, &str),
+) {
+    insert_pending_action(fx, ext_id, link_id, conn_id).await;
+
+    // Unlink using ticket display key "EXT-1" (resolves to canonical "task-a").
+    let unlinked = run_unlink_tx(
+        fx,
+        svc,
+        &ExternalItemUnlinkRequest {
             project_id: PROJ.into(),
-            task_id: "task-a".into(),
+            task_id: "EXT-1".into(),
             external_item_id: Some(ext_id.into()),
             provider_id: None,
             external_key: None,
             reason: Some("Linked to wrong ticket".into()),
             actor: "agent:worker-1".into(),
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         (
             unlinked.previous_task_id.as_str(),
@@ -165,13 +252,13 @@ async fn verify_edge_link_and_tombstone(
     link_id: &str,
     scope: &str,
 ) {
-    let mut req = manual_req("task-b", link_id, scope, "99");
+    let mut req = manual_req("EXT-2", link_id, scope, "99");
     req.fetch_from_edge = true;
     req.host = None;
     req.external_scope = None;
     req.external_key = None;
     req.url = None;
-    let edge_linked = svc.external_item_link(&req).await.unwrap();
+    let edge_linked = run_link_tx(fx, svc, &req).await.unwrap();
     assert_eq!(edge_linked.external_item.coords.external_key, "acme/api#99");
     assert_eq!(
         edge_linked.external_item.coords.task_id.as_deref(),
@@ -189,7 +276,7 @@ async fn verify_edge_link_and_tombstone(
     .await
     .unwrap();
     assert!(
-        svc.external_item_link(&manual_req("task-a", link_id, scope, "99"))
+        run_link_tx(fx, svc, &manual_req("EXT-1", link_id, scope, "99"))
             .await
             .is_err()
     );

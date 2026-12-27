@@ -13,10 +13,12 @@ pub mod error;
 mod event_sink;
 mod health;
 mod link_exec;
+mod object_storage;
 pub mod processor;
 pub mod runner;
 pub mod schedule;
 pub mod server_hook;
+mod snapshot_store;
 
 pub use admission::{
     PrimaryWriteAdmissionGate, RunnerFuture, WriteAdmissionGate, WriteAdmissionStatus,
@@ -29,6 +31,7 @@ pub use diagnostics::{
 };
 pub use error::RunnerError;
 pub use health::classify_edge_error;
+pub use object_storage::{ManagedObjectBackend, ObjectBackendFuture, build_managed_stores};
 pub use processor::{
     CheckRunEvent, CheckRunEventSink, HandoffCollector, ItemProcessOutcome, LinkItemProcessor,
     NoopEventSink, RetrievedItemHandoff,
@@ -41,6 +44,6 @@ pub use schedule::{
     has_active_link_with_active_connection, maybe_enqueue_scheduled_global_check,
 };
 pub use server_hook::{
-    ENV_EDGE_CA_FILE, ENV_EDGE_SECRET_FILE, ENV_EDGE_URL, IntegrationRuntime, runtime_for_store,
-    tick_for_store,
+    ENV_EDGE_CA_FILE, ENV_EDGE_SECRET_FILE, ENV_EDGE_URL, IntegrationRuntime,
+    configure_runtime_hooks, runtime_for_store, tick_for_store,
 };

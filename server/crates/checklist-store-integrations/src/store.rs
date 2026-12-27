@@ -89,11 +89,13 @@ impl IntegrationStore {
         pub async fn get_link(&self, id: &str) -> IntegrationLinkRecord => Lane::Read, links::get_link;
         pub async fn list_links_for_project(&self, project_id: &str) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_links_for_project;
         pub async fn list_active_links(&self) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_active_links;
+        pub async fn list_all_non_removed_links(&self) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_all_non_removed_links;
         pub async fn edit_link(&self, input: &EditLinkInput) -> IntegrationLinkRecord => Lane::Write, links::edit_link;
         pub async fn set_link_health(&self, id: &str, health_state: LinkHealthState, last_error_code: Option<IntegrationReasonCode>) -> IntegrationLinkRecord => Lane::Write, links::set_link_health;
         pub async fn update_link_cursor(&self, id: &str, cursor_state: &LinkCursorState, last_run_summary: Option<&Value>, lock_start_mode: bool) -> IntegrationLinkRecord => Lane::Write, links::update_link_cursor;
         pub async fn remove_link(&self, id: &str, expected_revision: i64) -> RemoveLinkOutcome => Lane::Write, links::remove_link;
         pub async fn lookup_external_item(&self, identity: &ExternalItemIdentity) -> Option<ExternalItemRecord> => Lane::Read, items::lookup_external_item;
+        pub async fn lookup_latest_external_item(&self, provider_id: &str, host: &str, external_scope: &str, external_id: &str) -> Option<ExternalItemRecord> => Lane::Read, items::lookup_latest_external_item;
         pub async fn list_ticket_external_items(&self, project_id: &str, task_id: &str) -> Vec<ExternalItemRecord> => Lane::Read, items::list_ticket_external_items;
         pub async fn record_skipped_item(&self, input: &RecordSkippedItemInput) -> ExternalItemRecord => Lane::Write, items::record_skipped_item;
         pub async fn link_existing_ticket(&self, input: &LinkExistingTicketInput) -> ExternalItemRecord => Lane::Write, items::link_existing_ticket;

@@ -315,7 +315,11 @@ fn assert_rejected_envelope(body: &Value, cid: &str, st: u16, want_st: u16, want
 }
 
 async fn assert_uncertain_store_error_uses_unknown_outcome(cid: &str) {
-    let resp = ApiError::from(StoreError::Database(None)).into_command_response(Some(cid));
+    let resp = ApiError::from(StoreError::Database(None)).into_command_response_with(
+        Some(cid),
+        None,
+        None,
+    );
     assert_eq!(resp.status().as_u16(), 503);
     let raw = to_bytes(resp.into_body(), 16 * 1024).await.unwrap();
     let body: Value = serde_json::from_slice(&raw).unwrap();

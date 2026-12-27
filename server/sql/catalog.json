@@ -890,7 +890,7 @@
       "sites": [
         {
           "crate": "checklist-integration-intake",
-          "file": "server/crates/checklist-integration-intake/src/persist.rs",
+          "file": "server/crates/checklist-integration-intake/src/persist/attachments.rs",
           "function": "insert_one_staged_attachment",
           "kind": "query"
         }
@@ -1619,24 +1619,6 @@
           "crate": "checklist-store-project-access",
           "file": "server/crates/checklist-store-project-access/src/related/db.rs",
           "function": "hydrate_evidence",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "0ed39071b391",
-      "sql": "WITH req AS ( SELECT DISTINCT project_id, task_id FROM unnest($1::text[], $2::text[]) AS r(project_id, task_id) ), active AS ( SELECT e.project_id, e.id, e.task_id, e.provider_id, e.external_key, e.short_ref, CASE WHEN e.normalized_state IN ('resolved', 'ignored') THEN 'closed' ELSE e.normalized_state END AS normalized_state, e.state_label, e.url, e.visibility, e.observed_at, row_number() OVER ( PARTITION BY e.project_id, e.task_id ORDER BY (e.relation_kind <> 'imported'), e.id ) AS rn, count(*) OVER (PARTITION BY e.project_id, e.task_id) AS item_count FROM req JOIN checklist.external_items e ON e.project_id = req.project_id AND e.task_id = req.task_id AND e.disposition IN ('imported', 'linked') ), latest_actions AS ( SELECT DISTINCT ON (a.project_id, a.task_id, a.external_item_id) a.project_id, a.task_id, a.external_item_id, a.state FROM req JOIN checklist.integration_actions a ON a.project_id = req.project_id AND a.task_id = req.task_id ORDER BY a.project_id, a.task_id, a.external_item_id, a.created_at DESC, a.id DESC ), failed_tasks AS ( SELECT DISTINCT la.project_id, la.task_id FROM latest_actions la JOIN active act ON act.project_id = la.project_id AND act.task_id = la.task_id AND act.id = la.external_item_id WHERE la.state = 'failed' ) SELECT a.project_id::text, a.task_id::text, jsonb_build_object( 'provider_id', a.provider_id, 'provider_name', CASE a.provider_id WHEN 'github' THEN 'GitHub' WHEN 'sentry' THEN 'Sentry' WHEN 'gitea' THEN 'Gitea' ELSE a.provider_id END, 'category', CASE a.provider_id WHEN 'github' THEN 'code_host' WHEN 'gitea' THEN 'code_host' WHEN 'sentry' THEN 'error_monitor' ELSE 'issue_tracker' END, 'short_ref', a.short_ref, 'external_key', a.external_key, 'normalized_state', a.normalized_state, 'state_label', a.state_label, 'url', a.url, 'visibility', a.visibility, 'observed_at', a.observed_at, 'more_count', GREATEST(a.item_count - 1, 0)::int, 'update_failed', (ft.task_id IS NOT NULL) ) FROM active a LEFT JOIN failed_tasks ft ON ft.project_id = a.project_id AND ft.task_id = a.task_id WHERE a.rn = 1",
-      "sites": [
-        {
-          "crate": "checklist-store-project-access",
-          "file": "server/crates/checklist-store-project-access/src/browser/rich/tickets/sources.rs",
-          "function": "load_sources_many",
-          "kind": "query_as"
-        },
-        {
-          "crate": "checklist-store-tickets",
-          "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
-          "function": "external_sources_many",
           "kind": "query_as"
         }
       ]
@@ -2732,6 +2714,24 @@
           "crate": "checklist-store-operations",
           "file": "server/crates/checklist-store-operations/src/maintenance/mod.rs",
           "function": "load_sweep",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "18915afc285b",
+      "sql": "SELECT jsonb_build_object( 'id', e.provider_id, 'count', count(DISTINCT (e.project_id, e.task_id))::bigint ) FROM checklist.external_items e JOIN checklist.tickets t ON t.project_id = e.project_id AND t.id = e.task_id WHERE e.project_id = ANY($1::text[]) AND e.disposition IN ('imported', 'linked') AND e.task_id IS NOT NULL AND NOT t.trashed AND NOT t.purged GROUP BY e.provider_id ORDER BY e.provider_id LIMIT 64",
+      "sites": [
+        {
+          "crate": "checklist-store-project-access",
+          "file": "server/crates/checklist-store-project-access/src/browser/rich/tickets/sources.rs",
+          "function": "load_sources_facet",
+          "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
+          "function": "external_sources_facet",
           "kind": "query_scalar"
         }
       ]
@@ -10310,6 +10310,18 @@
       ]
     },
     {
+      "id": "5f54a05fa433",
+      "sql": "SELECT id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at FROM checklist.integration_check_runs WHERE scope_kind = 'global' AND project_id IS NULL AND state IN ('succeeded', 'failed') ORDER BY created_at DESC, id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "query_latest_check_run",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "5fb354e746b4",
       "sql": "INSERT INTO checklist.internal_receipts(id,family,revision,state,created_at,details) VALUES ($1,'application_restore',1,'fenced',clock_timestamp(),$2)",
       "sites": [
@@ -10432,6 +10444,18 @@
           "file": "server/crates/checklist-store-tickets/src/mutations/relations.rs",
           "function": "reopen",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "60e14ae6d819",
+      "sql": "SELECT id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at FROM checklist.integration_check_runs WHERE scope_kind = 'project' AND project_id = $1 AND state IN ('succeeded', 'failed') ORDER BY created_at DESC, id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "query_latest_check_run",
+          "kind": "query_as"
         }
       ]
     },
@@ -10648,6 +10672,18 @@
           "file": "server/crates/checklist-store-native-service/src/impact/db.rs",
           "function": "load_candidates",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "61fc5a9b6d9c",
+      "sql": "SELECT details->'inline_snapshot_summary' FROM checklist.attachments WHERE project_id = $1 AND id = $2 AND unlinked = false",
+      "sites": [
+        {
+          "crate": "checklist-integration-intake",
+          "file": "server/crates/checklist-integration-intake/src/external_items/snapshot_reader.rs",
+          "function": "lookup_inline_summary",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -12411,6 +12447,18 @@
       ]
     },
     {
+      "id": "71ec1fc07007",
+      "sql": "SELECT id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at FROM checklist.integration_links WHERE removed_at IS NULL ORDER BY project_id, id",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links/row.rs",
+          "function": "list_all_non_removed_links",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "722b4ffc0ef1",
       "sql": "SELECT 1 FROM checklist.storage_holds WHERE id=$1 FOR UPDATE",
       "sites": [
@@ -13642,7 +13690,7 @@
         {
           "crate": "checklist-store-integrations",
           "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
-          "function": "latest_check_run",
+          "function": "query_latest_check_run",
           "kind": "query_as"
         }
       ]
@@ -14085,7 +14133,7 @@
       "sites": [
         {
           "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "file": "server/crates/checklist-store-integrations/src/links/row.rs",
           "function": "list_active_links",
           "kind": "query_as"
         }
@@ -15071,6 +15119,24 @@
       ]
     },
     {
+      "id": "8951468daad4",
+      "sql": "WITH req AS ( SELECT DISTINCT project_id, task_id FROM unnest($1::text[], $2::text[]) AS r(project_id, task_id) ), active AS ( SELECT e.project_id, e.id, e.task_id, e.provider_id, e.external_key, e.short_ref, CASE WHEN e.normalized_state IN ('resolved', 'ignored') THEN 'closed' ELSE e.normalized_state END AS normalized_state, e.state_label, e.url, e.visibility, e.observed_at, row_number() OVER ( PARTITION BY e.project_id, e.task_id ORDER BY (e.relation_kind <> 'imported'), e.id ) AS rn, count(*) OVER (PARTITION BY e.project_id, e.task_id) AS item_count FROM req JOIN checklist.external_items e ON e.project_id = req.project_id AND e.task_id = req.task_id AND e.disposition IN ('imported', 'linked') ), latest_actions AS ( SELECT DISTINCT ON (a.project_id, a.task_id, a.external_item_id) a.project_id, a.task_id, a.external_item_id, a.state FROM req JOIN checklist.integration_actions a ON a.project_id = req.project_id AND a.task_id = req.task_id ORDER BY a.project_id, a.task_id, a.external_item_id, a.created_at DESC, a.id DESC ), failed_tasks AS ( SELECT DISTINCT la.project_id, la.task_id FROM latest_actions la JOIN active act ON act.project_id = la.project_id AND act.task_id = la.task_id AND act.id = la.external_item_id WHERE la.state = 'failed' ) SELECT a.project_id::text, a.task_id::text, jsonb_build_object( 'provider_id', a.provider_id, 'short_ref', a.short_ref, 'external_key', a.external_key, 'normalized_state', a.normalized_state, 'state_label', a.state_label, 'url', a.url, 'visibility', a.visibility, 'observed_at', a.observed_at, 'more_count', GREATEST(a.item_count - 1, 0)::int, 'update_failed', (ft.task_id IS NOT NULL) ) FROM active a LEFT JOIN failed_tasks ft ON ft.project_id = a.project_id AND ft.task_id = a.task_id WHERE a.rn = 1",
+      "sites": [
+        {
+          "crate": "checklist-store-project-access",
+          "file": "server/crates/checklist-store-project-access/src/browser/rich/tickets/sources.rs",
+          "function": "load_sources_many",
+          "kind": "query_as"
+        },
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
+          "function": "external_sources_many",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "896fcbdadbdd",
       "sql": "WITH shared AS (SELECT s1.id AS session_id, (s2.id<>s1.id) AS is_other, (s1.native_subagent_id IS NULL AND EXISTS (SELECT 1 FROM checklist.attempts a WHERE a.session_id=s2.id AND a.state='active' AND NOT (a.project_id=$2 AND a.task_id=$3))) AS has_live FROM checklist.sessions s1 JOIN checklist.sessions s2 ON s2.machine_id=s1.machine_id AND s2.provider=s1.provider AND s2.native_installation IS NOT DISTINCT FROM s1.native_installation AND s2.native_conversation_id=s1.native_conversation_id AND s2.machine_id IS NOT NULL AND s2.native_conversation_id IS NOT NULL WHERE s1.id=ANY($1::text[]) AND s1.machine_id IS NOT NULL AND s1.native_conversation_id IS NOT NULL) SELECT session_id::text, COALESCE(bool_or(is_other),false), COALESCE(bool_or(has_live),false) FROM shared GROUP BY session_id",
       "sites": [
@@ -15500,6 +15566,18 @@
           "file": "server/crates/checklist-store-identity-access/src/broker/session.rs",
           "function": "reenroll_session",
           "kind": "query!"
+        }
+      ]
+    },
+    {
+      "id": "8d6f7ccb8f07",
+      "sql": "INSERT INTO checklist.object_references ( object_id, ref_kind, ref_id, representation, project_id, ticket_id, active ) VALUES ( $1, 'attachment', $2, 'original', $3, $4, true )",
+      "sites": [
+        {
+          "crate": "checklist-integration-intake",
+          "file": "server/crates/checklist-integration-intake/src/persist/attachments.rs",
+          "function": "insert_backing_object",
+          "kind": "query"
         }
       ]
     },
@@ -17385,7 +17463,7 @@
         {
           "crate": "checklist-store-integrations",
           "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
-          "function": "latest_check_run",
+          "function": "query_latest_check_run",
           "kind": "query_as"
         }
       ]
@@ -17591,6 +17669,18 @@
           "file": "server/crates/checklist-store-review/src/submit_prepare/db.rs",
           "function": "load_captures",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "a05c30cb4413",
+      "sql": "SELECT details->'inline_snapshot_summary' FROM checklist.attachments WHERE task_id = $3 AND id = $2 AND project_id = $1 AND unlinked = false",
+      "sites": [
+        {
+          "crate": "checklist-integration-activity",
+          "file": "server/crates/checklist-integration-activity/src/snapshot/pg_store.rs",
+          "function": "load_inline",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -21745,6 +21835,18 @@
       ]
     },
     {
+      "id": "c6bd36302770",
+      "sql": "INSERT INTO checklist.objects ( id, object_series_id, project_id, ticket_id, kind, revision, object_version, bucket, bucket_role, object_key, display_name, size, sha256, state, created_at, updated_at ) VALUES ( $1, $2, $3, $4, 'attachment', 1, 1, $5, 'managed', $6, $7, $8, $9, 'available', clock_timestamp(), clock_timestamp() )",
+      "sites": [
+        {
+          "crate": "checklist-integration-intake",
+          "file": "server/crates/checklist-integration-intake/src/persist/attachments.rs",
+          "function": "insert_backing_object",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "c6c7c64e997e",
       "sql": "DELETE FROM checklist.object_references WHERE project_id=$1 AND ref_kind='attachment' AND ref_id=$2",
       "sites": [
@@ -23713,6 +23815,18 @@
       ]
     },
     {
+      "id": "d922548cd9b1",
+      "sql": "SELECT o.bucket, o.object_key, o.size::bigint FROM checklist.object_references r JOIN checklist.objects o ON o.id = r.object_id WHERE r.project_id = $1 AND r.ref_kind = 'attachment' AND r.ref_id = $2 AND r.active = true AND r.representation = 'original' AND o.state = 'available' LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-integration-intake",
+          "file": "server/crates/checklist-integration-intake/src/external_items/snapshot_reader.rs",
+          "function": "lookup_object_locator",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "d9424bca6af4",
       "sql": "SELECT task_id::text AS task,target_manifest_id::text AS manifest,target_attachment_id::text AS attachment, encode(target_digest,'hex') AS digest,form,details FROM checklist.human_requests WHERE project_id=$1 AND id=$2 AND task_id IS NOT NULL AND target_manifest_id IS NOT NULL AND target_attachment_id IS NOT NULL AND target_digest IS NOT NULL FOR UPDATE",
       "sites": [
@@ -24945,6 +25059,18 @@
           "file": "server/crates/checklist-store-core/src/postgres.rs",
           "function": "check",
           "kind": "query!"
+        }
+      ]
+    },
+    {
+      "id": "e504bcf639a7",
+      "sql": "INSERT INTO checklist.attachments ( project_id, task_id, id, artifact_id, name, mode, availability, revision, sha256, size, details, created_at ) VALUES ( $1, $2, $3, $3, $4, 'managed', 'available', 1, $5, $6, $7, clock_timestamp() )",
+      "sites": [
+        {
+          "crate": "checklist-integration-activity",
+          "file": "server/crates/checklist-integration-activity/src/snapshot/pg_store.rs",
+          "function": "save_inline",
+          "kind": "query"
         }
       ]
     },
@@ -27168,24 +27294,6 @@
           "file": "server/crates/checklist-store-identity/src/browser/scope.rs",
           "function": "revoke_grant",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "f9b9c95a6725",
-      "sql": "SELECT jsonb_build_object( 'id', e.provider_id, 'name', CASE e.provider_id WHEN 'github' THEN 'GitHub' WHEN 'sentry' THEN 'Sentry' WHEN 'gitea' THEN 'Gitea' ELSE e.provider_id END, 'count', count(DISTINCT (e.project_id, e.task_id))::bigint ) FROM checklist.external_items e JOIN checklist.tickets t ON t.project_id = e.project_id AND t.id = e.task_id WHERE e.project_id = ANY($1::text[]) AND e.disposition IN ('imported', 'linked') AND e.task_id IS NOT NULL AND NOT t.trashed AND NOT t.purged GROUP BY e.provider_id ORDER BY e.provider_id LIMIT 64",
-      "sites": [
-        {
-          "crate": "checklist-store-project-access",
-          "file": "server/crates/checklist-store-project-access/src/browser/rich/tickets/sources.rs",
-          "function": "load_sources_facet",
-          "kind": "query_scalar"
-        },
-        {
-          "crate": "checklist-store-tickets",
-          "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
-          "function": "external_sources_facet",
-          "kind": "query_scalar"
         }
       ]
     },

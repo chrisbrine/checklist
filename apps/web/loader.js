@@ -1,5 +1,6 @@
 import {cachePageFacets, cachedRead, fetchProjectFacets, mergeFacets} from "./cache.js";
 import {categoryAliases, ticketMatchesFilters} from "./filters-view.js";
+import {hasSourceFilterFields} from "./integrations-filter.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
 import {describe, scopedKey} from "./routes.js";
 
@@ -328,16 +329,22 @@ function buildDeltaCounts(prevCounts, deltaCounts, removed, crossProject = false
   return {scoped: String(nextScoped), matched: String(nextMatched), categories: useDelta ? (deltaCounts.categories ?? prevCounts.categories) : prevCounts.categories};
 }
 
+function hasEnteredMembership(requested, existingKeys, returned, filters) {
+  for (const key of requested) {
+    if (!existingKeys.has(key) && returned.has(key) && ticketMatchesFilters(returned.get(key), filters)) return true;
+  }
+  return false;
+}
+
 /** Patch a loaded tickets page in place from a `?ids=` delta response. */
 export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters, options = null) {
   if (!canFilterDelta(filters)) return {applied: false, reason: "unsupported_filter"};
   const returned = new Map((deltaData?.tickets_page?.units ?? []).filter(u => u.kind === "ticket").map(u => [scopedKey(u.ticket.project_id, u.ticket.id), u.ticket]));
+  if ([...returned.values()].some(ticket => !hasSourceFilterFields(ticket, filters))) return {applied: false, reason: "source_filter_ambiguous"};
   const requested = new Set(requestedKeys);
   const patched = patchUnitList(pageData.tickets_page.units, returned, requested, filters);
   if (!patched) return {applied: false, reason: "order_or_group_changed"};
-  for (const key of requested) {
-    if (!patched.existingKeys.has(key) && returned.has(key) && ticketMatchesFilters(returned.get(key), filters)) return {applied: false, reason: "membership_entered"};
-  }
+  if (hasEnteredMembership(requested, patched.existingKeys, returned, filters)) return {applied: false, reason: "membership_entered"};
   const crossProject = Boolean(options?.crossProject) || (pageData.tickets_page.project_id ?? null) !== (deltaData?.tickets_page?.project_id ?? null);
   const counts = buildDeltaCounts(pageData.tickets_page.counts, deltaData?.tickets_page?.counts, patched.removed, crossProject);
   return {applied: true, data: {...pageData, tickets_page: {...pageData.tickets_page, units: patched.nextUnits, counts}}, updated: patched.updated, removed: patched.removed};

@@ -3,18 +3,11 @@
 //! delivery routing without granting authority (`CL-750`).
 
 use checklist_integration_activity::{ActivityOutcome, ActivitySkipReason};
-use checklist_integration_core::{
-    CredentialKind, EdgeRequestContext, ExternalAction, ExternalActionKind, ExternalItem,
-    IssueSource, NormalizedExternalState, ProviderCategory, ResolvedCredential,
-};
-use checklist_store_integrations::{
-    ActionTriggerEvent, EnqueueActionInput, ExternalItemRecord, IntegrationLinkRecord,
-};
+use checklist_integration_core::{ExternalActionKind, ExternalItem, NormalizedExternalState};
+use checklist_store_integrations::{ActionTriggerEvent, ExternalItemRecord, IntegrationLinkRecord};
 use time::{Duration, OffsetDateTime};
 
-use super::fake_builders::{
-    build_fake_source, fetch_from_fake, make_comment, sample_item, sample_scope,
-};
+use super::fake_builders::{FakeActionSpec, apply_fake_outbox_action, make_comment, sample_item};
 use super::fixture::{ActivityFixture, PROJECT_ID};
 use super::sessions::{
     assign_handler, orchestrate_triage, read_inbox, seed_live_session, set_ticket_status,
@@ -152,71 +145,20 @@ async fn apply_checklist_close(
     initial: &ExternalItem,
     at: OffsetDateTime,
 ) -> ExternalItem {
-    let marker = "act_marker_7001";
-    let action_id = enqueue_and_lease_close(fx, refs, marker).await;
-    let scope = sample_scope("github.com", "acme/self");
-    let fake = build_fake_source(
-        "github",
-        ProviderCategory::CodeHost,
-        scope.clone(),
-        vec![initial.clone()],
-        false,
-    );
-    let ctx = EdgeRequestContext {
-        correlation_id: "corr-act".into(),
-        host: "github.com".into(),
-        observed_at: at,
-        max_response_bytes: 8 * 1024 * 1024,
-    };
-    let cred = ResolvedCredential::new(CredentialKind::FineGrainedPat, "test-token", "github.com");
-    let action = ExternalAction {
-        kind: ExternalActionKind::CloseCompleted,
-        idempotency_marker: marker.into(),
-        comment_body: "Resolved cleanly.".into(),
-        commit_sha: None,
-        resolve_preference: None,
-    };
-    let receipt = fake
-        .apply_action(&ctx, &cred, &scope, "7", &action)
-        .await
-        .unwrap();
-    fx.store
-        .record_action_receipt(&action_id, "worker-1", &receipt)
-        .await
-        .unwrap();
-    fetch_from_fake(&fake, &scope, "7", at + Duration::seconds(5)).await
-}
-
-async fn enqueue_and_lease_close(
-    fx: &ActivityFixture,
-    refs: (&str, &IntegrationLinkRecord, &str, &ExternalItemRecord),
-    marker: &str,
-) -> String {
-    let (conn_id, link, task_id, record) = refs;
-    let action = fx
-        .store
-        .enqueue_action(&EnqueueActionInput {
-            project_id: PROJECT_ID.into(),
-            task_id: task_id.into(),
-            external_item_id: record.id.clone(),
-            link_id: link.id.clone(),
-            connection_id: conn_id.into(),
-            trigger_event: ActionTriggerEvent::Done,
-            action_kind: ExternalActionKind::CloseCompleted,
-            idempotency_marker: marker.into(),
-            comment_body: "Resolved cleanly.".into(),
-            commit_sha: None,
-            max_attempts: 5,
-        })
-        .await
-        .unwrap();
-    let leased = fx
-        .store
-        .lease_due_actions("worker-1", 60, 10)
-        .await
-        .unwrap();
-    assert_eq!(leased.len(), 1);
-    action.id
+    apply_fake_outbox_action(
+        fx,
+        refs,
+        initial,
+        FakeActionSpec {
+            trigger: ActionTriggerEvent::Done,
+            kind: ExternalActionKind::CloseCompleted,
+            marker: "act_marker_7001",
+            body: "Resolved cleanly.",
+            worker: "worker-1",
+            at,
+        },
+    )
+    .await
 }
 
 async fn assert_status_excluded(

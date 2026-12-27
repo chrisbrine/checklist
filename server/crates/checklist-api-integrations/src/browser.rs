@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use checklist_domain::identity::Digest;
+use checklist_domain::identity::{Digest, encode_secret};
 use checklist_integration_core::IntegrationReasonCode as Rc;
 use checklist_store_core::Error as StoreError;
 use checklist_store_integrations::{
@@ -97,14 +97,8 @@ fn paginate(
     limit: usize,
     cursor: Option<&str>,
 ) -> ApiRes<(Vec<IntegrationLinkRecord>, bool, Option<String>)> {
-    let pair = match cursor {
-        Some(raw) => Some(
-            raw.split_once('|')
-                .filter(|(p, i)| !p.is_empty() && !i.is_empty())
-                .ok_or_else(|| bad("cursor", "invalid cursor"))?,
-        ),
-        None => None,
-    };
+    let decoded = cursor.map(decode_cursor).transpose()?;
+    let pair = decoded.as_ref().map(|(p, i)| (p.as_str(), i.as_str()));
     let flt: Vec<_> = links
         .into_iter()
         .filter(|l| pair.is_none_or(|(p, i)| (l.project_id.as_str(), l.id.as_str()) > (p, i)))
@@ -112,9 +106,49 @@ fn paginate(
     let has_more = flt.len() > limit;
     let page: Vec<_> = flt.into_iter().take(limit).collect();
     let next = has_more
-        .then(|| page.last().map(|l| format!("{}|{}", l.project_id, l.id)))
+        .then(|| {
+            page.last()
+                .map(|l| encode_secret(format!("{}|{}", l.project_id, l.id).as_bytes()))
+        })
         .flatten();
     Ok((page, has_more, next))
+}
+
+fn decode_cursor(raw: &str) -> ApiRes<(String, String)> {
+    let bytes = decode_b64url(raw).ok_or_else(|| bad("cursor", "invalid cursor"))?;
+    let text = String::from_utf8(bytes).map_err(|_| bad("cursor", "invalid cursor"))?;
+    let (p, i) = text
+        .split_once('|')
+        .filter(|(p, i)| !p.is_empty() && !i.is_empty())
+        .ok_or_else(|| bad("cursor", "invalid cursor"))?;
+    Ok((p.to_owned(), i.to_owned()))
+}
+
+fn decode_b64url(s: &str) -> Option<Vec<u8>> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    if s.is_empty() || s.len() % 4 == 1 {
+        return None;
+    }
+    let vals: Option<Vec<u32>> = s
+        .bytes()
+        .map(|b| TABLE.iter().position(|&c| c == b).map(|i| i as u32))
+        .collect();
+    let vals = vals?;
+    let mut out = Vec::with_capacity(vals.len() * 3 / 4);
+    for ch in vals.chunks(4) {
+        let word = ch
+            .iter()
+            .enumerate()
+            .fold(0u32, |a, (i, &v)| a | (v << (18 - 6 * i)));
+        let keep = ch.len() - 1;
+        if keep < 3 && (word & ((1 << (24 - 8 * keep)) - 1)) != 0 {
+            return None;
+        }
+        for shift in [16, 8, 0].into_iter().take(keep) {
+            out.push(((word >> shift) & 0xff) as u8);
+        }
+    }
+    Some(out)
 }
 
 async fn load_accounts(

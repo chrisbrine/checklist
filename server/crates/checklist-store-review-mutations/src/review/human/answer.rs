@@ -157,15 +157,33 @@ async fn publish(
         json!({"review_id":review,"manifest_id":manifest.id,"attachment_id":source.attachment}),
     )?;
     if complete {
-        work.event(
-            "task_completed",
-            json!({"origin":"review_pass","review_id":review}),
-        )?;
+        finish_human_completion(db, work, manifest, &review).await?;
     }
 
     Ok(
         json!({"id":review,"task_id":work.task,"manifest_id":manifest.id,
         "verdict":verdict.label(),"completion":{"completed":complete}}),
+    )
+}
+async fn finish_human_completion(
+    db: &mut PgConnection,
+    work: &mut Review<'_>,
+    manifest: &targets::Manifest,
+    review: &str,
+) -> Result<()> {
+    checklist_integration_writeback::enqueue_done_for_manifest(
+        db,
+        work.project,
+        work.task,
+        work.revision()?,
+        &manifest.details,
+        None,
+    )
+    .await
+    .map_err(|_| Error::Conflict)?;
+    work.event(
+        "task_completed",
+        json!({"origin":"review_pass","review_id":review}),
     )
 }
 async fn transition(

@@ -3,6 +3,7 @@
 mod row;
 
 pub(crate) use row::{LinkRow, decode_link_row, link_columns};
+pub use row::{list_active_links, list_all_non_removed_links};
 use row::{
     map_scope_conflict, validate_create_link, validate_edit_preconditions, validate_link_fields,
 };
@@ -145,21 +146,6 @@ pub async fn list_links_for_project(
           WHERE project_id = $1 AND removed_at IS NULL ORDER BY id"
     ))
     .bind(project_id)
-    .fetch_all(db)
-    .await?;
-    rows.into_iter().map(decode_link_row).collect()
-}
-
-/// List all active links in deterministic `(project_id, id)` order (§3.3 #1).
-pub async fn list_active_links(
-    db: &mut PgConnection,
-) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {
-    let rows = sqlx::query_as::<_, LinkRow>(concat!(
-        "SELECT ",
-        link_columns!(),
-        " FROM checklist.integration_links
-          WHERE state = 'active' AND removed_at IS NULL ORDER BY project_id, id"
-    ))
     .fetch_all(db)
     .await?;
     rows.into_iter().map(decode_link_row).collect()
