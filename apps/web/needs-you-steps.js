@@ -43,11 +43,19 @@ export class PageSteps {
    * {segment: "tickets"} leads to the tickets, {project_id, request_id} opens a request, and with `opens: false` the page moves to its row and opens nothing. For the open
    * request it brings the newest form. On the way to a request the search and the project are set aside, and so is a state that could hide it.
    */
-  select({segment = "requests", project_id: project, request_id: id, opens = true}) {
+  select({segment = "requests", project_id: project, request_id: id, opens = true, query = ""}) {
     const {page} = this, row = {project_id: project, id, title: "", status: null}, key = requestKey(row), known = this.#rows[this.#place(key)] ?? row;
     this.reset();
     if (segment === "tickets") return this.#show(segment);
+    if (segment === "requests" && opens === false && id === undefined) return this.#list(project, query);
     return opens ? this.#open(known, key) : this.#lead(known, key);
+  }
+
+  #list(project, query) {
+    if (project !== undefined && !this.page.maySee(project)) return;
+    if (typeof query !== "string" || query.includes("\0") || new TextEncoder().encode(query).length > 4000) return;
+    this.#show("requests");
+    return this.page.showList(project ?? "", query);
   }
 
   /** The focus goes to the request before the list changes. Somebody who is in that request already stays where they are. */

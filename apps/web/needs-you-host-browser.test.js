@@ -187,6 +187,32 @@ test("the app moves, finds, shows a field and brings the page back to its place"
   assert.deepEqual([await tab.run(() => document.querySelector("#detail-heading").textContent), await tab.run(() => document.querySelector("[data-key='search']").value)], ["Set up the test server", ""]);
 });
 
+test("Overview opens the filtered list without a detail, pending search or saved text", {skip}, async () => {
+  await open();
+  await bench.press(server);
+  await ready(tab);
+  const list = () => tab.run(() => [window.page.filter, window.page.typed, window.page.pane.key]);
+  await tab.run(() => {
+    window.page.search("older text");
+    return window.__checklistPage.select({segment: "requests", opens: false, project_id: "beta", query: "server"});
+  });
+  await wait(400);
+  const scoped = [{status: "open", project: "beta", text: "server"}, "server", null];
+  assert.deepEqual(await list(), scoped);
+  assert.deepEqual(await bench.text(".ask-row"), []);
+  await tab.run(() => window.__checklistPage.refresh());
+  await tab.run(() => window.__checklistPage.select({segment: "requests", opens: false, project_id: "lost", query: "other"}));
+  await tab.run(() => window.__checklistPage.select({segment: "requests", opens: false, query: "é".repeat(2001)}));
+  assert.deepEqual(await list(), scoped);
+  assert.doesNotMatch(desk.kinds("place").at(-1).place, /"text"|"typed"|"query"/);
+  await tab.run(() => window.__checklistPage.select({segment: "requests", opens: false, query: "server"}));
+  assert.deepEqual(await list(), [{status: "open", project: "", text: "server"}, "server", null]);
+  assert.deepEqual(await bench.text(".ask-title"), ["Set up the test server"]);
+  await tab.run(() => window.__checklistPage.select({segment: "requests", opens: false}));
+  assert.deepEqual(await list(), [{status: "open", project: "", text: ""}, "", null]);
+  assert.equal(desk.kinds("request_selection").length, 1);
+});
+
 const presses = {
   "the list alone": [states.choice, async () => {}], "the tickets": [states.tickets, states.tickets.steps], "a short form": [states.choice, () => bench.press('request:["alpha","req-day"]')], "a review": [states.review, states.review.steps],
   "the long form": [states.form, async () => {

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {passesEdge} from "./testing/edge.js";
-import {cacheable, describe, paths, projectSelector} from "./routes.js";
+import {installDom} from "./testing/fake-dom.js";
+import {cacheable, describe, paths, projectSelector, scopedKey} from "./routes.js";
 
-globalThis.document ??= {getElementById: () => null};
-const {canShowVersions, overviewScope, pageSwitchTarget, workspaceHost} = await import("./workspace-pages.js");
+installDom();
+const {WorkspacePages, canShowVersions, overviewScope, pageSwitchTarget, workspaceHost} = await import("./workspace-pages.js");
+const {ui} = await import("./layout.js");
 
 const project = "project-alpha";
 const selector = projectSelector(project);
@@ -28,6 +30,8 @@ test("workspaceHost admits only advertised closed operations and strips unknown 
 
   await host.ask("open_ticket", {project_id: project, task_id: "CL-1", forged: "drop"});
   assert.deepEqual(calls[0], {kind: "open_ticket", args: {project_id: project, task_id: "CL-1"}});
+  await host.ask("clear_digest", {project_id: project, visit: "v", since: "forged", timestamp: "forged"});
+  assert.deepEqual(calls[1], {kind: "clear_digest", args: {project_id: project, visit: "v"}});
 
   await assert.rejects(() => host.ask("native_sheet", {sheet: "send_note"}), /does not offer/);
   await assert.rejects(() => host.ask("unknown_op", {}), /does not offer/);
@@ -121,4 +125,176 @@ test("overviewScope includes surface for focused Overview groups only", () => {
     project_id: project,
     parent_id: "req-1",
   });
+});
+
+const initial = {since: "2026-12-20T12:00:00.123456Z", first: "true", visit: "window_1"};
+const recorded = {since: "2026-12-21T12:00:00Z", first: "false", visit: "window_2"};
+const cleared = {since: "2026-12-21T12:01:00Z", first: "false", visit: "clear-1"};
+const control = key => ui.list.querySelector('[data-key="' + key + '"]');
+const click = key => control(key).listeners.get("click")[0]();
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("desktop Agents sends native sheets the exact project, computer, session and optional Received ticket", async t => {
+  const calls = [];
+  const host = workspaceHost({__checklistHost: {
+    version: 1, capabilities: ["native_sheet"],
+    request(kind, args) { calls.push([kind, args]); },
+  }});
+  const projects = [{id: "alpha", name: "Alpha"}, {id: project, name: "Beta"}];
+  const roster = projects.map(({id: project_id}) => ({
+    project_id, id: "mac", label: "Mac", name_source: "reported", session_count: "1",
+    sessions: [{project_id, id: "worker", machine_id: "mac", label: "Agent", provider: "codex",
+      lifecycle: "current", activity: "active", role: "worker", observation: "observed", work: []}],
+  }));
+  const notes = [{project_id: project, id: "one", session_id: "worker", task_id: "task", task_key: "B-1",
+    status_category: "active", message_id: "msg", sender: "Agent", origin: "agent", kind: "note",
+    created_at: "2026-12-20T12:00:00Z", text_preview: "Ready", delivery_state: "queued"}];
+  const reader = {async page(build, next, decoder) {
+    return {data: {rows: decoder === "decodeAgentsRoster" ? roster : notes, has_more: false}};
+  }};
+  const pages = new WorkspacePages({
+    state: {surface: "agents", projects}, reader, core: {decodeWorkspaceActivity: true},
+    projectName: id => id, notify() {}, run: (lane, read) => lane.run(read),
+  }, {host});
+  t.after(() => pages.clear());
+  await pages.load({clear() {}}, {kind: "agents"}, "enter");
+  await click("session:" + scopedKey(project, "worker"));
+  const press = key => ui.detailBody.querySelector('[data-key="' + key + '"]').listeners.get("click")[0]();
+  await press("session:send");
+  await press("group:" + scopedKey(project, "task") + ":send");
+  await press("session:details");
+  const controls = ["grant", "rename", "revoke"];
+  for (const kind of controls) await press("computer:" + kind + ":" + scopedKey(project, "mac"));
+  assert.deepEqual(calls, [
+    ["native_sheet", {sheet: "send_note", project_id: project, session_id: "worker"}],
+    ["native_sheet", {sheet: "send_note", project_id: project, session_id: "worker", task_id: "task"}],
+    ...controls.map(sheet => ["native_sheet", {sheet, project_id: project, machine_id: "mac"}]),
+  ]);
+});
+
+function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advance_digest", "clear_digest"]) {
+  const calls = [], reads = [];
+  const state = {surface: "overview", projects: [{id: project, name: "Alpha"}]};
+  const host = workspaceHost({__checklistHost: {
+    version: 1, capabilities: ["chrome", "open_project", ...digest],
+    request(kind, args) {
+      calls.push([kind, args]);
+      return respond(kind, args);
+    },
+  }});
+  const reader = {async json(path, decoder) {
+    if (decoder === "decodeWorkspaceSummary") return {data: {schema_version: 1, tickets_page: {
+      tickets_available: false, requests_available: true, overview_requests: [], overview_request_count: "0",
+    }}};
+    const query = Object.fromEntries(new URL(path, "https://fixture.invalid").searchParams);
+    reads.push(query);
+    const items = Array.from({length: rows}, (_, i) => ({
+      id: "task-" + i, project_id: project, title: "Done " + i, completed_at: "2026-12-21T11:00:00Z",
+    })).filter(row => Date.parse(row.completed_at) > Date.parse(query.since));
+    const page = {rows: items, total: String(items.length), has_more: false};
+    const base = {schema_version: 1, workspace_version: 1, surface: query.surface};
+    return {data: query.surface === "overview" ? {...base, groups: {completed_since: page}} : {...base, ...page}};
+  }};
+  const pages = new WorkspacePages({state, reader, session: {}}, {host});
+  const load = mode => pages.load({clear() {}}, {kind: "overview"}, mode);
+  t.after(() => pages.clear());
+  return {calls, reads, pages, load};
+}
+
+test("desktop uses the host cutoff, keeps it through refresh and reopens at the saved visit", async t => {
+  let saved = initial;
+  const f = overviewFixture(t, kind => {
+    if (kind === "begin_digest") return saved;
+    if (kind === "advance_digest") saved = recorded;
+    return {};
+  });
+  assert.equal(await f.load("enter"), true);
+  assert.match(ui.list.textContent, /Done 0/);
+  await f.load("passive");
+  assert.deepEqual(f.calls, [["begin_digest", {}], ["advance_digest", {visit: initial.visit}]]);
+  f.pages.clear();
+  await f.load("enter");
+  assert.deepEqual(f.reads.map(q => q.since), [initial.since, initial.since, recorded.since]);
+  assert.doesNotMatch(ui.list.textContent, /Done 0|Last 24 hours/);
+});
+
+test("a clipped digest survives reopen, then Clear uses a fresh visit after all rows are shown", async t => {
+  let saved = initial;
+  const f = overviewFixture(t, kind => {
+    if (kind === "clear_digest") saved = cleared;
+    return saved;
+  }, 4);
+  await f.load("enter");
+  assert.equal(control("clear"), null);
+  f.pages.clear();
+  await f.load("enter");
+  assert.match(ui.list.textContent, /Show all 4/);
+  click("completed_since");
+  await tick();
+  assert.match(ui.list.textContent, /Done 3/);
+  assert.deepEqual(f.calls, [["begin_digest", {}], ["begin_digest", {}]]);
+  assert.equal(f.reads.at(-1).since, initial.since);
+  await click("clear");
+  assert.deepEqual(f.calls[2], ["clear_digest", {visit: initial.visit}]);
+  assert.equal(f.reads.at(-1).since, cleared.since);
+  assert.doesNotMatch(ui.list.textContent, /Done 0/);
+  f.pages.clear();
+  await f.load("enter");
+  assert.equal(f.reads.at(-1).since, cleared.since);
+});
+
+test("a project change discards a late All projects cutoff and scopes both visit operations", async t => {
+  const held = Promise.withResolvers();
+  const f = overviewFixture(t, (kind, args) => args.project_id ? recorded : held.promise);
+  const old = f.load("enter");
+  const select = ui.list.querySelector("select");
+  await select.listeners.get("change")[0]({target: {value: project}});
+  held.resolve(initial);
+  await old;
+  await tick();
+  assert.deepEqual(f.calls, [
+    ["begin_digest", {}], ["begin_digest", {project_id: project}],
+    ["advance_digest", {project_id: project, visit: recorded.visit}],
+  ]);
+  assert.deepEqual(f.reads, [{surface: "overview", project_id: selector, since: recorded.since}]);
+});
+
+test("a late Clear for All projects cannot replace the selected project visit", async t => {
+  const held = Promise.withResolvers();
+  const f = overviewFixture(t, (kind, args) => {
+    if (kind === "clear_digest") return held.promise;
+    return args.project_id ? recorded : initial;
+  });
+  await f.load("enter");
+  const clear = click("clear");
+  await ui.list.querySelector("select").listeners.get("change")[0]({target: {value: project}});
+  held.resolve(cleared);
+  await clear;
+  await f.load("passive");
+  assert.deepEqual(f.reads.map(q => [q.project_id, q.since]), [
+    [undefined, initial.since], [selector, recorded.since], [selector, recorded.since],
+  ]);
+});
+
+test("a desktop without begin_digest cannot use a browser cutoff", async t => {
+  const f = overviewFixture(t, () => initial, 1, ["clear_digest"]);
+  assert.equal(await f.load("enter"), false);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.reads, []);
+});
+
+test("malformed host visits and an unconfirmed native Clear never substitute the page clock", async t => {
+  let reply;
+  const f = overviewFixture(t, () => reply);
+  for (reply of [{}, {...initial, first: "yes"}, {...initial, since: "2026-02-31T12:00:00Z"}, {...initial, visit: ""}]) {
+    assert.equal(await f.load("enter"), false);
+    assert.equal(f.reads.length, 0);
+  }
+  reply = initial;
+  await f.load("enter");
+  for (reply of [{offered: "native"}, {...cleared, visit: initial.visit}, {...cleared, first: "true"}]) {
+    await click("clear");
+    assert.match(ui.list.textContent, /Done 0/);
+    assert.equal(f.reads.length, 1);
+  }
 });

@@ -21,7 +21,9 @@ const hostOps = {
   open_work: ["project_id", "session_id"],
   open_inbox: ["project_id", "kind", "id", "query"],
   native_sheet: ["sheet", "project_id", "machine_id", "session_id", "task_id"],
-  clear_digest: ["project_id"],
+  begin_digest: ["project_id"],
+  advance_digest: ["project_id", "visit"],
+  clear_digest: ["project_id", "visit"],
   native_page: ["page"],
   place: ["place"],
 };
@@ -81,18 +83,45 @@ export function overviewScope(app, query) {
   return query.surface === "overview" || query.surface === "summary" ? base : {...base, surface: query.surface};
 }
 
+function digestReply({since, first, visit}, previous) {
+  if (typeof visit !== "string" || !/^[\w-]{1,128}$/.test(visit) || visit === previous ||
+      !["true", "false"].includes(first) || (previous && first !== "false")) throw Error("Invalid digest visit");
+  if (typeof since !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(since) ||
+      new Date(since).toISOString().slice(0, 19) !== since.slice(0, 19)) throw Error("Invalid digest cutoff");
+  return {since, first: first === "true", visit};
+}
+
+/** The host owns the clock and saved visit. Resolve it inside the Overview read deadline. */
 function desktopDigest(host) {
-  if (!host.can("clear_digest")) return null;
-  const begin = project => ({
-    since: new Date(Date.now() - 86400000).toISOString(),
-    first: true,
-    advance: () => Promise.resolve(),
-    async clear() {
-      const reply = await host.ask("clear_digest", project ? {project_id: project} : {});
-      return {since: typeof reply?.since === "string" ? reply.since : new Date().toISOString(), first: false, advance: () => Promise.resolve(), clear: () => begin(project).clear()};
-    },
-  });
-  return {begin, revoke: () => {}, reset: () => {}};
+  if (!host.active) return;
+  let current;
+  function begin(project, saved) {
+    const scope = project ? {project_id: project} : {};
+    const entry = {
+      ...saved, project,
+      advance: () => host.ask("advance_digest", {...scope, visit: entry.visit}),
+      async clear() {
+        const reply = await host.ask("clear_digest", {...scope, visit: entry.visit});
+        if (entry !== current) throw Error("Digest scope changed");
+        return begin(project, digestReply(reply, entry.visit));
+      },
+    };
+    current = entry;
+    return entry;
+  }
+  async function cutoff(project, signal) {
+    const entry = current;
+    if (!entry || project !== entry.project) throw Error("Digest scope changed");
+    if (!entry.visit) {
+      const reply = await host.ask("begin_digest", project ? {project_id: project} : {});
+      signal.throwIfAborted();
+      if (entry !== current) throw Error("Digest scope changed");
+      Object.assign(entry, digestReply(reply));
+    }
+    return entry.since;
+  }
+  const reset = () => { current = null; };
+  return {begin, cutoff, reset, revoke: reset};
 }
 
 /** Owns mounting, live refresh routing, grant pruning and teardown for CL-865 workspace pages. */
@@ -134,8 +163,10 @@ export class WorkspacePages {
         ? host.ask("open_inbox", {project_id: project, kind, id, query})
         : openInbox(app, project, kind, id, query)),
       composer: host.active ? null : agent => agentComposer(app, this.#agents.panel, agent),
-      sendNote: host.can("native_sheet") ? target => host.ask("native_sheet", {sheet: "send_note", ...target}) : null,
-      changeComputer: host.can("native_sheet") ? (kind, target) => host.ask("native_sheet", {sheet: kind, ...target}) : null,
+      sendNote: host.can("native_sheet") ? ({project, session, ticket}) =>
+        host.ask("native_sheet", {sheet: "send_note", project_id: project, session_id: session, task_id: ticket}) : null,
+      changeComputer: host.can("native_sheet") ? (sheet, {project, machine}) =>
+        host.ask("native_sheet", {sheet, project_id: project, machine_id: machine}) : null,
       openSettings: host.can("native_sheet") ? project => host.ask("native_sheet", {sheet: "project_settings", project_id: project}) : null,
     };
   }
@@ -154,18 +185,21 @@ export class WorkspacePages {
   }
 
   #mountOverview() {
-    const app = this.#app, ports = this.#ports();
+    const app = this.#app, ports = this.#ports(), digest = desktopDigest(this.#host);
     const read = async (query, signal) => {
+      if (digest && Object.hasOwn(query, "since")) {
+        query.since = await digest.cutoff(query.project_id ?? null, signal);
+        signal.throwIfAborted();
+      }
       const path = overviewPath(query);
       const res = await app.reader.json(path, overviewDecoder(query.surface), overviewScope(app, query), signal);
       return res.data;
     };
-    const digest = desktopDigest(this.#host);
     this.#overview = workspaceOverview(ui.list, {
       read, openTicket: ports.openTicket, openProject: ports.openProject, openInbox: ports.openInbox,
       onAccessLost: () => app.wipe("Checklist access is required. Use Refresh after signing in."),
-      chrome: this.#host.can("chrome") ? "host" : "web",
-      digest: digest ?? undefined, session: app.session, projects: app.state.projects,
+      // The window supplies the allowed list. Overview has its own All projects / project selection.
+      digest, session: app.session, projects: app.state.projects,
     });
     return this.#overview.ready;
   }
