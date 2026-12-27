@@ -1,5 +1,6 @@
 from pathlib import Path
 from contextlib import nullcontext
+import re
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,16 @@ MANIFEST = {"targets": [
 
 
 class AffectedChecksTests(unittest.TestCase):
+    def test_workspace_fixtures_select_their_surface_and_registry(self):
+        manifest = {"targets": [
+            {"name": f"ChecklistWorkspace{name}Tests", "type": "test", "dependencies": []}
+            for name in ("People", "Pages", "Summary", "Settings", "Admin")
+        ]}
+        for page in ("People", "Summary"):
+            fixture = f"Tests/Shared/workspace-{page.lower()}-cases.json"
+            self.assertEqual(affected_checks.affected_tests(manifest, {fixture}),
+                             ["ChecklistWorkspacePagesTests", f"ChecklistWorkspace{page}Tests"])
+
     def test_nested_source_owners_and_reverse_dependencies(self):
         checks = affected_checks.affected_tests
         self.assertEqual(checks(MANIFEST, {"Sources/Main/Network/Read.swift"}), ["AppTests", "TransportTests"])
@@ -77,3 +88,25 @@ class AffectedChecksTests(unittest.TestCase):
               self.assertRaisesRegex(RuntimeError, "failing check")):
             check_deploy.check_deploy(check_only=False)
         save.assert_called_once_with({"inputs": previous["inputs"], "verified": False})
+
+
+class WorkspaceBoundaryTests(unittest.TestCase):
+    source = Path(__file__).resolve().parents[1] / "Sources"
+    module = re.compile(
+        r"(?m)^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:package|public|internal|private|fileprivate)\s+)?"
+        r"import\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?(\w+)"
+    )
+
+    def test_workspace_imports_stay_within_their_native_or_shared_target(self):
+        surfaces = {"Foundation", "SwiftUI", "Observation", "ChecklistSharedWeb"}
+        settings = {"Foundation", "SwiftUI", "Observation", "AppKit", "ChecklistStyle", "ChecklistEvidence",
+                    "ChecklistWatchCore", "ChecklistTransport", "ChecklistOwner", "ChecklistProjectSettings"}
+        for name, allowed in (("People", surfaces), ("Summary", surfaces), ("Settings", settings)):
+            files = list((self.source / f"ChecklistWorkspace{name}").rglob("*.swift"))
+            self.assertTrue(files, name)
+            for file in files:
+                self.assertFalse(set(self.module.findall(file.read_text())) - allowed, file.name)
+
+    def test_import_scan_includes_qualified_and_selective_imports(self):
+        code = "@_exported import WebKit\npackage import struct ChecklistOwner.OwnerIntent"
+        self.assertEqual(self.module.findall(code), ["WebKit", "ChecklistOwner"])

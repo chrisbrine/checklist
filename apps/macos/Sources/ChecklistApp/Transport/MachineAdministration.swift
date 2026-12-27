@@ -3,7 +3,6 @@ import Foundation
 package struct MachineAdministration: Equatable, Sendable {
     package enum Kind: String, CaseIterable, Sendable {
         case associate, rename, grants
-
         var method: String {
             switch self {
             case .associate: "POST /v1/auth/issuers/{issuer_id}/host"
@@ -11,7 +10,6 @@ package struct MachineAdministration: Equatable, Sendable {
             case .grants: "POST /v1/auth/issuers/{issuer_id}/grants"
             }
         }
-
         var identityKey: String { self == .rename ? "computer_id" : "issuer_id" }
         var pathEntity: String { self == .rename ? "computers" : "issuers" }
         var operation: String { self == .associate ? "host" : rawValue }

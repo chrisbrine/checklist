@@ -17,3 +17,5 @@
 @_exported import ChecklistMedia
 @_exported import ChecklistSharedWeb
 @_exported import ChecklistTicketPages
+@_exported import ChecklistWorkspacePages
+@_exported import ChecklistWorkspaceSettings

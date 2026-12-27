@@ -23,7 +23,7 @@ let package = Package(
             dependencies: ["ChecklistTrustedControls", "ChecklistFileReferences", "ChecklistOwner",
                            "ChecklistEvidence", "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
+            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "NativeHandoff", "Style", "Transport",
                       "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
                       "NeedsYou/MediaCardRules.swift", "NeedsYou/MediaDecisionCard.swift", "NeedsYou/MediaDecisionForm.swift",
                       "NeedsYou/OwnerInspectionView.swift", "NeedsYou/OwnerMediaView.swift",
@@ -42,6 +42,23 @@ let package = Package(
         ]),
         // The page alone. It gets values and a desk protocol, never the client.
         .target(name: "ChecklistSharedNeedsYou", dependencies: ["ChecklistSharedWeb"]),
+        // Native Project Info, AgentRule confirmation, and settings handoff (ZERO web targets!).
+        .target(
+            name: "ChecklistWorkspaceSettings",
+            dependencies: ["ChecklistWatchCore", "ChecklistStyle", "ChecklistEvidence",
+                           "ChecklistProjectSettings", "ChecklistOwner", "ChecklistTransport"]
+        ),
+        // Shared Agents & Activity surfaces alone (NO WebKit, NO signing/owner/transport modules!).
+        .target(name: "ChecklistWorkspacePeople", dependencies: ["ChecklistSharedWeb"]),
+        // Shared Overview & Project Info surfaces alone (NO WebKit, NO signing/owner/transport modules!).
+        .target(name: "ChecklistWorkspaceSummary", dependencies: ["ChecklistSharedWeb"]),
+        // Per-page Shared|Native switches, registry, and typed desk bridge.
+        .target(
+            name: "ChecklistWorkspacePages",
+            dependencies: ["ChecklistSharedWeb", "ChecklistWorkspacePeople", "ChecklistWorkspaceSummary",
+                           "ChecklistWorkspaceSettings", "ChecklistOverview", "ChecklistOwner",
+                           "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore"]
+        ),
         .target(name: "ChecklistTransport", dependencies: ["ChecklistTransferQueue"], path: "Sources/ChecklistApp/Transport"),
         .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
         .target(name: "ChecklistIntegrations", dependencies: ["ChecklistStyle"]),
@@ -50,7 +67,7 @@ let package = Package(
             name: "ChecklistOwner",
             dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistEvidence"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
+            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "NativeHandoff", "Style", "Transport",
                       "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
                       "OwnerActions/RequestAction.swift", "NeedsYou/OwnerApprovalView.swift", "NeedsYou/OwnerRequestView.swift",
                       "NeedsYou/Requests"],
@@ -63,7 +80,7 @@ let package = Package(
             name: "ChecklistNativeHandoff",
             dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistOverview", "ChecklistTrustedControls"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Tickets", "Epics", "ProjectInfo", "Style", "Transport", "NeedsYou", "OwnerActions",
+            exclude: ["App", "Connection", "Tickets", "Epics", "Style", "Transport", "NeedsYou", "OwnerActions",
                       "Evidence", "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage",
                       "Agents/AgentNote.swift", "Agents/AgentNoteView.swift", "Agents/AgentReads.swift",
                       "Agents/AgentsModel.swift", "Agents/AgentsSection.swift"],
@@ -78,7 +95,7 @@ let package = Package(
             name: "ChecklistOverview",
             dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner", "ChecklistWatchCore"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
+            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "NativeHandoff", "Style", "Transport",
                       "NeedsYou", "OwnerActions", "Evidence", "Capture", "Media", "ProjectSettings", "Settings", "Storage"],
             sources: ["Overview", "Activity"]
         ),
@@ -88,7 +105,7 @@ let package = Package(
             dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner", "ChecklistIntegrations"],
             path: "Sources/ChecklistApp",
             exclude: ["Activity", "Agents", "App", "Capture", "Connection", "Epics", "Evidence", "Media", "NativeHandoff",
-                      "NeedsYou", "Overview", "OwnerActions", "ProjectInfo", "ProjectSettings", "Style", "Tickets", "Transport"],
+                      "NeedsYou", "Overview", "OwnerActions", "ProjectSettings", "Style", "Tickets", "Transport"],
             sources: ["Settings", "Storage"]
         ),
         .target(name: "ChecklistMedia", dependencies: ["ChecklistOwner", "ChecklistStyle", "ChecklistTransport"], path: "Sources/ChecklistApp/Media"),
@@ -98,7 +115,8 @@ let package = Package(
                            "ChecklistOverview", "ChecklistQuickCapture", "ChecklistNativeHandoff", "ChecklistGroups",
                            "ChecklistTicketActions", "ChecklistListOptions", "ChecklistWorkReview", "ChecklistDetailFeatures",
                            "ChecklistProjectSettings", "ChecklistPreferences", "ChecklistMedia", "ChecklistSharedWeb",
-                           "ChecklistNeedsYou", "ChecklistNeedsYouPlace", "ChecklistIntegrations", "ChecklistTicketPages"],
+                           "ChecklistNeedsYou", "ChecklistNeedsYouPlace", "ChecklistIntegrations", "ChecklistTicketPages",
+                           "ChecklistWorkspacePages", "ChecklistWorkspaceSettings"],
             path: "Sources/ChecklistApp",
             exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
                       "Activity", "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions", "Tickets/ListOptions",
@@ -144,6 +162,9 @@ let package = Package(
                       "ChecklistRichTextTests", "ChecklistSharedTicketsTests", "ChecklistSharedWebTests",
                       "ChecklistStorageSettingsTests", "ChecklistTestSurface", "ChecklistTestViews",
                       "ChecklistTicketPanelsTests", "ChecklistWatchTests", "ChecklistWorkPanelsTests",
+                      "ChecklistWorkspaceAdminTests", "ChecklistWorkspacePagesTests",
+                      "ChecklistWorkspacePeopleTests", "ChecklistWorkspaceSettingsTests",
+                      "ChecklistWorkspaceSummaryTests",
                       "ChecklistOwnerActionsTests/ApprovalAndNoteTests.swift", "ChecklistOwnerActionsTests/ConnectionUnlockRecoveryTests.swift",
                       "ChecklistOwnerActionsTests/Fixtures", "ChecklistOwnerActionsTests/Fixtures.swift",
                       "ChecklistOwnerActionsTests/MediaActionTests.swift", "ChecklistOwnerActionsTests/MediaContextActionTests.swift",
@@ -225,5 +246,28 @@ let package = Package(
         .testTarget(name: "ChecklistEditPanelsTests", dependencies: ["ChecklistEditPanels"] + panelTestBase),
         .testTarget(name: "ChecklistGroupPanelsTests", dependencies: ["ChecklistGroupPanels", "ChecklistGroups", "ChecklistListOptions"] + panelTestBase),
         .testTarget(name: "ChecklistWorkPanelsTests", dependencies: ["ChecklistWorkPanels", "ChecklistWorkReview", "ChecklistNativeHandoff"] + panelTestBase),
+        .testTarget(
+            name: "ChecklistWorkspacePagesTests",
+            dependencies: ["ChecklistWorkspacePages", "ChecklistWorkspacePeople", "ChecklistWorkspaceSummary",
+                           "ChecklistWorkspaceSettings", "ChecklistSharedWeb", "ChecklistWatchCore", "ChecklistTransport"]
+        ),
+        .testTarget(
+            name: "ChecklistWorkspacePeopleTests",
+            dependencies: ["ChecklistWorkspacePeople", "ChecklistSharedWeb"]
+        ),
+        .testTarget(
+            name: "ChecklistWorkspaceSummaryTests",
+            dependencies: ["ChecklistWorkspaceSummary", "ChecklistSharedWeb"]
+        ),
+        .testTarget(
+            name: "ChecklistWorkspaceSettingsTests",
+            dependencies: ["ChecklistWorkspaceSettings", "ChecklistWatchCore", "ChecklistTransport",
+                           "ChecklistOwner", "ChecklistProjectSettings"]
+        ),
+        .testTarget(
+            name: "ChecklistWorkspaceAdminTests",
+            dependencies: ["ChecklistWorkspaceSettings", "ChecklistPreferences", "ChecklistTransport",
+                           "ChecklistOwner", "ChecklistStyle", "ChecklistMedia"]
+        ),
     ]
 )

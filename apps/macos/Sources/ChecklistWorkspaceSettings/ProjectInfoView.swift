@@ -1,23 +1,38 @@
-import ChecklistTransport
-#if canImport(ChecklistProjectSettings)
+import ChecklistEvidence
 import ChecklistProjectSettings
-#endif
+import ChecklistStyle
+import ChecklistTransport
+import ChecklistWatchCore
 import SwiftUI
 
-struct ProjectInfoView: View {
+package struct ProjectInfoView: View {
     let project: WatchRow?
     let id: WatchID
     let detail: WatchDetail
     let client: ChecklistClient?
     let connected: Bool
     let refresh: () -> Void
-    var projectStorage: (() -> AnyView)? = nil
+    var projectStorage: (() -> AnyView)?
     @State private var choice: AgentRule?
     @State private var confirm = false
     @State private var issue: WatchIssue?
     @State private var saving = false
 
-    var body: some View {
+    package init(
+        project: WatchRow?,
+        id: WatchID,
+        detail: WatchDetail,
+        host: (client: ChecklistClient?, connected: Bool, refresh: () -> Void),
+        projectStorage: (() -> AnyView)? = nil
+    ) {
+        self.project = project
+        self.id = id
+        self.detail = detail
+        (self.client, self.connected, self.refresh) = host
+        self.projectStorage = projectStorage
+    }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             heading(project?.title ?? "Project info")
             if let project {
@@ -87,13 +102,14 @@ struct ProjectInfoView: View {
     }
 
     private func projectSettings(_ current: AgentRule) -> some View {
-        section("Project settings") {
+        let editable = WorkspaceSettingsHandoff.allowsRuleEdit(rule: current, connected: connected, hasClient: client != nil)
+        return section("Project settings") {
             Toggle("Agents may change this project’s rules and settings", isOn: Binding(
                 get: { (choice ?? current) == .allowed },
                 set: { choice = $0 ? .allowed : .ownerOnly }))
-                .disabled(!connected || saving || client == nil)
+                .disabled(!editable || saving)
             Button("Apply") { confirm = true }
-                .disabled(!connected || saving || client == nil || choice == nil || choice == current)
+                .disabled(!editable || saving || choice == nil || choice == current)
             if let issue { Text(issue.title).foregroundStyle(.secondary) }
         }
     }

@@ -1,15 +1,17 @@
+import ChecklistEvidence
 import ChecklistTransport
+import ChecklistWatchCore
 import Foundation
 
-enum AgentRule: String, Sendable {
+package enum AgentRule: String, Sendable {
     case allowed, ownerOnly = "owner_only"
 
-    init?(_ settings: WatchValue) {
+    package init?(_ settings: WatchValue) {
         guard let value = settings["policy"]["agent_rule_changes"].string else { return nil }
         self.init(rawValue: value)
     }
 
-    func save(_ client: ChecklistClient, project: WatchID, observed: WatchValue) async throws {
+    package func save(_ client: ChecklistClient, project: WatchID, observed: WatchValue) async throws {
         guard observed["id"].string.opaqueID == project.id.opaqueID, let revision = observed["revision"].integer, revision > 0,
               let previous = Self(observed) else { throw ClientError.invalidResponse }
         let scope = try await client.currentScope()

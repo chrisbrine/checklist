@@ -33,12 +33,18 @@ struct WatchDetailView: View {
 
     private func projectInfo(_ id: WatchID) -> some View {
         let row = model.projects.value?.first { $0.id == id }
-        return ProjectInfoView(project: row, id: id, detail: detail, client: model.client,
-                               connected: model.status == .current, refresh: model.refresh, projectStorage: {
-            guard let row, let client = currentClient, routes.runtime != nil else { return AnyView(EmptyView()) }
-            return AnyView(ProjectStorageSettingsView(client: StorageClient(client, namespace: ticketStorageReader),
-                project: .init(id: id.project, name: row.title), open: { routes.open($0) }))
-        })
+        let bridge = WorkspaceDeskBridge.projectInfo(visibleRows: model.projects.value ?? [], close: model.close,
+            settings: { routes.open(.projectSettings(WatchID($0, $0))) }, refresh: model.refresh)
+        return ProjectInfoPlace(project: PageProject(id: id.project, name: row?.title ?? id.project),
+            preference: routes.state?.workspacePages.projectInfo,
+            host: (currentClient, routes.runtime?.connection.desktopEvents), bridge: bridge) {
+            ProjectInfoView(project: row, id: id, detail: detail,
+                            host: (model.client, model.status == .current, model.refresh), projectStorage: {
+                guard let row, let client = currentClient, routes.runtime != nil else { return AnyView(EmptyView()) }
+                return AnyView(ProjectStorageSettingsView(client: StorageClient(client, namespace: ticketStorageReader),
+                    project: .init(id: id.project, name: row.title), open: { routes.open($0) }))
+            })
+        }
     }
 
     @ViewBuilder private func triage(_ id: WatchID) -> some View {
@@ -356,15 +362,6 @@ private extension WatchDetailView {
         return page.triages.first { row in
             row.id.project.opaqueID == id.project.opaqueID
                 && row.value["page_member_ids"].array.contains { $0.string.opaqueID == id.id.opaqueID }
-        }
-    }
-}
-
-@MainActor @ViewBuilder
-func facts(_ title: String, rows: [WatchValue], fields: [String]) -> some View {
-    if !rows.isEmpty {
-        section(title) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, value in facts(value, fields: fields) }
         }
     }
 }
