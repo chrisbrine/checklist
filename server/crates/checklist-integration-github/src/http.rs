@@ -11,6 +11,7 @@ use reqwest::{Client, Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
 
 use crate::manifest::GITHUB_API_VERSION;
+use crate::source::GitHubClientConfig;
 
 pub(crate) use errors::{
     encode_query_string, extract_https_host, header_str, parse_github_expiration_header,
@@ -53,16 +54,19 @@ pub(crate) struct GitHubHttpClient {
 
 impl GitHubHttpClient {
     pub(crate) fn new(
-        api_base_url: String,
-        attachment_base_url: Option<String>,
-        connect_timeout_secs: u64,
-        request_timeout_secs: u64,
+        config: GitHubClientConfig,
         manifest: IntegrationProviderManifest,
     ) -> Result<Self, SourceError> {
-        let client = Client::builder()
-            .connect_timeout(StdDuration::from_secs(connect_timeout_secs.max(1)))
-            .timeout(StdDuration::from_secs(request_timeout_secs.max(1)))
-            .redirect(reqwest::redirect::Policy::none())
+        let mut builder = Client::builder()
+            .no_proxy()
+            .https_only(config.api_base_url.starts_with("https://"))
+            .connect_timeout(StdDuration::from_secs(config.connect_timeout_secs.max(1)))
+            .timeout(StdDuration::from_secs(config.request_timeout_secs.max(1)))
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(pem) = &config.public_ca_pem {
+            builder = builder.tls_certs_only(parse_github_ca_pem(pem)?);
+        }
+        let client = builder
             .build()
             .map_err(|err| SourceError::ProviderUnreachable {
                 status: None,
@@ -70,8 +74,9 @@ impl GitHubHttpClient {
             })?;
         Ok(Self {
             client,
-            api_base_url: api_base_url.trim_end_matches('/').to_owned(),
-            attachment_base_url: attachment_base_url
+            api_base_url: config.api_base_url.trim_end_matches('/').to_owned(),
+            attachment_base_url: config
+                .attachment_base_url
                 .map(|url| url.trim_end_matches('/').to_owned()),
             manifest,
         })
@@ -178,6 +183,21 @@ impl GitHubHttpClient {
         let path_part = rest.find(['/', '?', '#']).map_or("", |idx| &rest[idx..]);
         Ok((format!("{override_base}/{host}{path_part}"), host))
     }
+}
+
+fn parse_github_ca_pem(pem: &[u8]) -> Result<Vec<reqwest::Certificate>, SourceError> {
+    let certs =
+        reqwest::Certificate::from_pem_bundle(pem).map_err(|err| SourceError::InvalidInput {
+            field: "public_ca_pem",
+            message: format!("invalid GitHub public CA bundle: {err}"),
+        })?;
+    if certs.is_empty() {
+        return Err(SourceError::InvalidInput {
+            field: "public_ca_pem",
+            message: "GitHub public CA bundle has no certificates".to_owned(),
+        });
+    }
+    Ok(certs)
 }
 
 async fn read_bounded_bytes(response: Response, max_bytes: u64) -> Result<Vec<u8>, SourceError> {

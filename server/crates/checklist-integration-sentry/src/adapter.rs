@@ -59,6 +59,17 @@ impl SentryIssueSource {
         }
     }
 
+    /// Construct a `SentryIssueSource`, failing fast if the supplied CA PEM bundle is invalid.
+    pub fn try_with_config(config: SentryConfig) -> Result<Self, SourceError> {
+        let manifest = sentry_manifest();
+        let http = SentryHttp::try_new(config, manifest.clone())?;
+        Ok(Self {
+            manifest,
+            http,
+            region_cache: RwLock::new(BTreeMap::new()),
+        })
+    }
+
     pub(crate) fn cache_region(&self, org_slug: &str, region_host: &str) {
         let key = org_slug.trim().to_ascii_lowercase();
         let val = region_host.trim().to_ascii_lowercase();

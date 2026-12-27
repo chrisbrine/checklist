@@ -38,17 +38,40 @@ pub(crate) struct SentryHttp {
 
 impl SentryHttp {
     pub(crate) fn new(config: SentryConfig, manifest: IntegrationProviderManifest) -> Self {
-        let client = Client::builder()
+        Self::try_new(config.clone(), manifest.clone()).unwrap_or_else(|_| Self {
+            client: Client::new(),
+            config,
+            manifest,
+        })
+    }
+
+    pub(crate) fn try_new(
+        config: SentryConfig,
+        manifest: IntegrationProviderManifest,
+    ) -> Result<Self, SourceError> {
+        let min_timeout = std::time::Duration::from_secs(1);
+        let mut builder = Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(config.connect_timeout)
-            .timeout(config.request_timeout)
+            .connect_timeout(config.connect_timeout.max(min_timeout))
+            .timeout(config.request_timeout.max(min_timeout));
+        if config.api_base_url.is_none() && config.regional_base_urls.is_empty() {
+            builder = builder.https_only(true);
+        }
+        if let Some(pem) = &config.public_ca_pem {
+            builder = builder.tls_certs_only(parse_sentry_ca_pem(pem)?);
+        }
+        let client = builder
             .build()
-            .unwrap_or_else(|_| Client::new());
-        Self {
+            .map_err(|err| SourceError::ProviderUnreachable {
+                status: None,
+                message: format!("failed to build Sentry HTTP client: {err}"),
+            })?;
+        Ok(Self {
             client,
             config,
             manifest,
-        }
+        })
     }
 
     pub(crate) fn validate_host(&self, host: &str) -> Result<String, SourceError> {
@@ -169,6 +192,21 @@ impl SentryHttp {
     ) -> Result<DownloadedAttachment, SourceError> {
         download::stream_attachment(self, ctx, credential, attachment, max_bytes, sink).await
     }
+}
+
+fn parse_sentry_ca_pem(pem: &[u8]) -> Result<Vec<reqwest::Certificate>, SourceError> {
+    let certs =
+        reqwest::Certificate::from_pem_bundle(pem).map_err(|err| SourceError::InvalidInput {
+            field: "public_ca_pem",
+            message: format!("invalid Sentry public CA bundle: {err}"),
+        })?;
+    if certs.is_empty() {
+        return Err(SourceError::InvalidInput {
+            field: "public_ca_pem",
+            message: "Sentry public CA bundle has no certificates".to_owned(),
+        });
+    }
+    Ok(certs)
 }
 
 pub(super) async fn read_bounded_bytes(

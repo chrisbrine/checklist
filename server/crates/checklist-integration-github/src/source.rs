@@ -26,6 +26,7 @@ const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 pub struct GitHubClientConfig {
     pub api_base_url: String,
     pub attachment_base_url: Option<String>,
+    pub public_ca_pem: Option<Vec<u8>>,
     pub connect_timeout_secs: u64,
     pub request_timeout_secs: u64,
 }
@@ -35,8 +36,19 @@ impl Default for GitHubClientConfig {
         Self {
             api_base_url: GITHUB_DEFAULT_API_BASE_URL.to_owned(),
             attachment_base_url: None,
+            public_ca_pem: None,
             connect_timeout_secs: DEFAULT_CONNECT_TIMEOUT_SECS,
             request_timeout_secs: DEFAULT_REQUEST_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl GitHubClientConfig {
+    /// Construct production config optionally trusting an explicit public CA PEM bundle.
+    pub fn with_public_ca(public_ca_pem: Option<&[u8]>) -> Self {
+        Self {
+            public_ca_pem: public_ca_pem.map(<[u8]>::to_vec),
+            ..Self::default()
         }
     }
 }
@@ -60,13 +72,7 @@ impl GitHubIssueSource {
     /// Construct a `GitHubIssueSource` with custom transport configuration.
     pub fn with_config(config: GitHubClientConfig) -> Result<Self, SourceError> {
         let manifest = github_manifest();
-        let http = GitHubHttpClient::new(
-            config.api_base_url,
-            config.attachment_base_url,
-            config.connect_timeout_secs,
-            config.request_timeout_secs,
-            manifest,
-        )?;
+        let http = GitHubHttpClient::new(config, manifest)?;
         Ok(Self {
             http,
             token_cache: TokenCache::default(),
