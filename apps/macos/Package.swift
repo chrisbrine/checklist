@@ -42,6 +42,7 @@ let package = Package(
         ]),
         // The page alone. It gets values and a desk protocol, never the client.
         .target(name: "ChecklistSharedNeedsYou", dependencies: ["ChecklistSharedWeb"]),
+        .target(name: "ChecklistWorkspaceAdminHost", dependencies: ["ChecklistSharedWeb", "ChecklistTransport"]),
         // Native Project Info, AgentRule confirmation, and settings handoff (ZERO web targets!).
         .target(
             name: "ChecklistWorkspaceSettings",
@@ -116,7 +117,7 @@ let package = Package(
                            "ChecklistTicketActions", "ChecklistListOptions", "ChecklistWorkReview", "ChecklistDetailFeatures",
                            "ChecklistProjectSettings", "ChecklistPreferences", "ChecklistMedia", "ChecklistSharedWeb",
                            "ChecklistNeedsYou", "ChecklistNeedsYouPlace", "ChecklistIntegrations", "ChecklistTicketPages",
-                           "ChecklistWorkspacePages", "ChecklistWorkspaceSettings"],
+                           "ChecklistWorkspacePages", "ChecklistWorkspaceSettings", "ChecklistWorkspaceAdminHost"],
             path: "Sources/ChecklistApp",
             exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
                       "Activity", "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions", "Tickets/ListOptions",
@@ -162,7 +163,7 @@ let package = Package(
                       "ChecklistRichTextTests", "ChecklistSharedTicketsTests", "ChecklistSharedWebTests",
                       "ChecklistStorageSettingsTests", "ChecklistTestSurface", "ChecklistTestViews",
                       "ChecklistTicketPanelsTests", "ChecklistWatchTests", "ChecklistWorkPanelsTests",
-                      "ChecklistWorkspaceAdminTests", "ChecklistWorkspacePagesTests",
+                      "ChecklistWorkspaceAdminHostTests", "ChecklistWorkspaceAdminTests", "ChecklistWorkspacePagesTests",
                       "ChecklistWorkspacePeopleTests", "ChecklistWorkspaceSettingsTests",
                       "ChecklistWorkspaceSummaryTests",
                       "ChecklistOwnerActionsTests/ApprovalAndNoteTests.swift", "ChecklistOwnerActionsTests/ConnectionUnlockRecoveryTests.swift",
@@ -263,6 +264,10 @@ let package = Package(
             name: "ChecklistWorkspaceSettingsTests",
             dependencies: ["ChecklistWorkspaceSettings", "ChecklistWatchCore", "ChecklistTransport",
                            "ChecklistOwner", "ChecklistProjectSettings"]
+        ),
+        .testTarget(
+            name: "ChecklistWorkspaceAdminHostTests",
+            dependencies: ["ChecklistWorkspaceAdminHost", "ChecklistSharedWeb", "ChecklistTransport"]
         ),
         .testTarget(
             name: "ChecklistWorkspaceAdminTests",

@@ -5,6 +5,7 @@ import {Workspace} from "./live.js";
 import {deadlineMilliseconds} from "./loader.js";
 import {desktop, offerPage} from "./media-host.js";
 import {loadWebCore} from "./read.js";
+import {startAdmin} from "./workspace-admin.js";
 
 let workspace;
 let app;
@@ -45,7 +46,7 @@ function wire(current) {
   });
 }
 
-try {
+async function startWorkspace() {
   ui.navToggle.prepend(glyph("menu"));
   ui.refresh.prepend(glyph("refresh"));
   document.querySelector(".brand").prepend(glyph("check"));
@@ -55,6 +56,10 @@ try {
   workspace = new Workspace(app);
   wire(app);
   void workspace.bootstrap(false);
+}
+
+try {
+  if (!await startAdmin()) await startWorkspace();
 } catch {
   setStatus("Checklist could not start. Reload the page to try again.");
 }

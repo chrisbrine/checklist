@@ -1,0 +1,6 @@
+[
+  {"area":"settings","draft":"edit_identity","field":"name","proposal":"save_identity"},
+  {"area":"storage","draft":"select_backup","field":"ref","proposal":"preview_prune"},
+  {"area":"intake","draft":"select_slot","field":"ref","proposal":"choose_files"},
+  {"area":"rounds","draft":"select_items","field":"items","proposal":"close_round"}
+]

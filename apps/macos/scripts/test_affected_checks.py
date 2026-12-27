@@ -18,6 +18,12 @@ MANIFEST = {"targets": [
 
 
 class AffectedChecksTests(unittest.TestCase):
+    def test_admin_contract_runs_host_fixture(self):
+        name = "ChecklistWorkspaceAdminHostTests"
+        manifest = {"targets": [{"name": name, "type": "test", "dependencies": []}]}
+        path = "Tests/Shared/workspace-admin-cases.json"
+        self.assertEqual(affected_checks.affected_tests(manifest, {path}), [name])
+
     def test_workspace_fixtures_select_their_surface_and_registry(self):
         manifest = {"targets": [
             {"name": f"ChecklistWorkspace{name}Tests", "type": "test", "dependencies": []}
@@ -101,7 +107,8 @@ class WorkspaceBoundaryTests(unittest.TestCase):
         surfaces = {"Foundation", "SwiftUI", "Observation", "ChecklistSharedWeb"}
         settings = {"Foundation", "SwiftUI", "Observation", "AppKit", "ChecklistStyle", "ChecklistEvidence",
                     "ChecklistWatchCore", "ChecklistTransport", "ChecklistOwner", "ChecklistProjectSettings"}
-        for name, allowed in (("People", surfaces), ("Summary", surfaces), ("Settings", settings)):
+        admin = surfaces | {"ChecklistTransport"}
+        for name, allowed in (("People", surfaces), ("Summary", surfaces), ("Settings", settings), ("AdminHost", admin)):
             files = list((self.source / f"ChecklistWorkspace{name}").rglob("*.swift"))
             self.assertTrue(files, name)
             for file in files:

@@ -1,0 +1,81 @@
+# Shared administration on the desktop
+
+On 27 December 2026 the owner chose “Share all seven areas.” Shared Project Settings, Storage and Media administration now join the four [workspace pages](shared-workspace-pages.md). Each starts in Native. Media setup and round management have separate switches, independent of Media review. The Mac owns the installation, project, displayed records, drafts, receipts, file pickers, confirmation and signing. Browser permissions do not change.
+
+## Pair interfaces for version 1
+
+CL-942 "Connect shared administration pages to trusted Mac controls" owns `apps/web/workspace-admin.js`, `workspace-admin-bridge.js`, `apps/macos/Sources/ChecklistWorkspaceAdminHost`, its tests and package registration. Each pair supplies the following entry module under `apps/web` and a desk under `apps/macos/Sources`. Use the same Swift module name plus `Tests` under `apps/macos/Tests`. Keep sibling helpers, tests and CSS under the same web prefix. Notify the host owner of any additional package dependencies and CSS entry file.
+
+| Area and Swift AdminArea case | Web entry | Swift module | Example displayed controls |
+| --- | --- | --- | --- |
+| settings | workspace-admin-settings-page.js | ChecklistWorkspaceProjectAdmin | edit_identity, save_identity |
+| storage | workspace-admin-storage-page.js | ChecklistWorkspaceStorageAdmin | select_backup, preview_prune |
+| intake | workspace-admin-intake-page.js | ChecklistWorkspaceMediaIntake | choose_files, publish |
+| rounds | workspace-admin-rounds-page.js | ChecklistWorkspaceMediaLifecycle | select_items, close_round |
+
+Pairs agree their own display DTO and exact control and field names. Put them in a pair-owned contract or fixture. The host treats those names as labels for controls the native desk has just offered. No label dispatches an API command.
+
+### Web
+
+Export synchronous `mountAdmin(root, port)` returning `{destroy()}`. The shell calls it once with a dedicated element and a frozen port. The page owns rendering, focus and loading states. The shell tears it down on close, revocation or failure. Ignore late results on destroy. Use only these methods. Each promise resolves to a fresh snapshot, including after a refusal by the desk. A rejected request never means the action succeeded. Read again before another attempt. Do not retry proposals automatically.
+
+```js
+export function mountAdmin(root, port) {
+  // port.area === "settings". The same shape applies to the other three areas.
+  let active = true;
+  async function show() {
+    const snapshot = await port.read();
+    if (active) root.textContent = snapshot.display.name;
+  }
+  void show().catch(() => { if (active) root.textContent = "Use Native to continue."; });
+  return {destroy() { active = false; root.replaceChildren(); }};
+}
+
+// From explicit user actions, with the last rendered snapshot
+const saved = await port.draft(snapshot.version, "edit_identity", {name: "Games"});
+const result = await port.propose(saved.version, "save_identity");
+// Similarly port.propose(version, "choose_files") or port.draft(version, "select_items", {items: "a,b"}).
+```
+
+A snapshot is `{version, display, drafts, proposals, status, message}`. The version is an opaque, single-use string. Display is the pair's JSON object. Drafts is an object mapping each offered draft name to an object of exact required field names and their UTF-8 byte limits, for example `{edit_identity:{name:200}}`. All draft values are strings. Proposals is an array of offered names. Only propose a name visible in this snapshot. A proposal has **no arguments**. Status is one of `ready`, `saved`, `pending`, `recorded`, `cancelled`, `stale`, `refused`. Message is plain display text, empty by default. Keep Native available through the shell switch. Never persist snapshots or ask for credentials, commands, paths, file bytes or transfer links.
+
+### Swift
+
+Import ChecklistWorkspaceAdminHost. Conform a feature-owned class to this package protocol. One instance serves one area and one fixed scope. Its owner keeps drafts and the journal outside the transient view.
+
+```swift
+@MainActor package protocol AdminDesk: AnyObject {
+    var area: AdminArea { get }
+    var projectID: String? { get } // nil only for installation Storage
+    var authorized: Bool { get } // live, same installation and grant generation
+    func read() async throws -> AdminSnapshot
+    func draft(_ name: String, values: [String: String]) async throws -> AdminSnapshot
+    func propose(_ name: String) async throws -> AdminSnapshot
+    func end()
+}
+
+struct Identity: Encodable { let name: String }
+let page = try AdminSnapshot(
+    display: Identity(name: "Games"), drafts: ["edit_identity": ["name": 200]],
+    proposals: ["save_identity"], status: .saved, message: "Draft saved."
+)
+```
+
+Only `display` is required. The other defaults are `[:]`, `[]`, `.ready` and `""`. Use a purpose-built Encodable display struct, never a server reply or a command. Names match `[a-z][a-z0-9_]{0,63}`. Allow at most 128 drafts and 128 proposals, 1–32 fields per draft, 1–32,768 bytes per field, 65,536 bytes per encoded draft, 256 KiB per encoded snapshot and 1,024 bytes per message. Use bounded paging for larger data. Use opaque references for selections and resolve them against the native displayed snapshot. Reject unknown names, stale underlying revisions, invalid values and changed access again in the desk, including after awaits and immediately before any trusted effect. Keep the exact revision, manifest or preview in the desk. Never sign a field dictionary. Rebuild a typed intent, confirm independently in native UI and reconcile uncertain outcomes through the existing journal. A draft never commits a signed change or opens a file. Make `end()` idempotent, invalidate outstanding callbacks and clear transient protected state while preserving recoverable native work.
+
+Compose the feature using `AdminPage(desk: desk, project: project, host: (client, events), preference: preference) { nativeView }`. Use a real authorized `PageProject` from ChecklistSharedWeb for the current window, including the window anchoring installation Storage. With no authorized project use the native view. Pass the corresponding `AdminPreferences(window: windowID, defaults: defaults).settings`, `.storage`, `.intake` or `.rounds` (each a PagePreference). Keep the desk and preferences stable in the parent. The host supplies the independent switch and fallback. Keep native confirmation controls outside the switched content.
+
+### Composition and transport
+
+The app owns one AdminPreferences per window. The four preference suffixes are `admin_settings`, `admin_storage`, `admin_intake` and `admin_rounds` under the existing window PagePreference key. Use the same ChecklistClient and DesktopEvents pair as the window. Replace the desk when its installation, authority generation or native selection changes. The feature factories on the main actor are
+
+- `ProjectAdminDesk(client:projectID:authorized:refresh:)` with a String project ID.
+- `StorageAdminDesk(client:projects:projectID:authorized:open:)` with authorized [StorageProject], including archived projects, optional fixed project ID and a native (StorageLink) -> Void callback.
+- `IntakeDesk(client:project:authorized:changed:destination:)` with a String project ID. The optional last argument defaults to `IntakeDestination.reviewTypes`. Direct destinations include `.newRound(type:)`, `.newItem(round:)`, `.linkTicket(round:item:)`, `.linkItemTicket(round:item:)`, `.intake(round:)` and `.publish(round:)`.
+- `MediaLifecycleDesk(client:project:round:place:authorized:changed:)` with String project and round IDs. The optional `MediaLifecyclePlace` defaults to nil. Opening a destination must never apply an action.
+
+The authorized closure must check the current window and selection. The refresh and changed closures request a native reread. Keep each closure on the main actor. CL-865 "Bring Overview, Activity, Agents, project settings, storage and the rare media sheets to the shared version" integrates these factories after the feature modules land.
+
+The trusted desktop v1 opening must specify `start = {surface:"administration", area}`, capability `admin_v1` and all three requests. Only the registered surface accepts them. A URL fragment cannot open administration. Every input contains `schema:"1"` and `area`. `admin_read` takes nothing else. `admin_draft` also requires `snapshot`, `control` and `values` (one JSON string object). `admin_propose` adds only `snapshot` and `control` to the common fields and requires a genuine press. For assistive input without a recognized press, use the Native alternative. The common desktop adapter checks the main frame, view, increasing request number and exact field set. Replies carry schema, area, a fresh snapshot identifier and a bounded JSON payload. Native consumes the identifier before awaiting work and invalidates it on replacement, relevant live changes or close. Never replay an uncertain proposal.
+
+The shell loads only the matching entry and stylesheet. The Settings and Intake styles end in `-style.css`, Storage and Rounds in `-page.css`. No browser endpoint, grant, transferable handle or new owner command is part of this contract.

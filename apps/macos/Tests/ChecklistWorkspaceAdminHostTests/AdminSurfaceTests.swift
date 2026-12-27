@@ -1,0 +1,160 @@
+import Foundation
+import XCTest
+@testable import ChecklistSharedWeb
+@testable import ChecklistWorkspaceAdminHost
+
+@MainActor
+final class AdminSurfaceTests: XCTestCase {
+    let project = PageProject(id: "p", name: "Project")
+    let view = UUID()
+
+    private func request(_ kind: String, area: String = "settings", _ fields: [String: String] = [:]) -> PageRequest {
+        let args = ["area": area, "schema": "1"].merging(fields) { _, field in field }
+        return PageRequest(kind: kind, fields: args, view: view, number: 1)
+    }
+
+    private func refused(_ page: AdminSurface, _ request: PageRequest) async {
+        do { _ = try await page.perform(request); XCTFail("Unexpected delivery") } catch {}
+    }
+
+    private func read(_ page: AdminSurface) async throws -> String {
+        let reply = try await page.perform(request("admin_read", area: page.desk.area.rawValue))
+        return try XCTUnwrap(reply["snapshot"])
+    }
+
+    func testRegistryUsesOnlyOneAreaAndRotatesTheDisplayedVersion() async throws {
+        let cases = try AdminCase.load()
+        XCTAssertEqual(cases.map(\.area), AdminArea.allCases.map(\.rawValue))
+        for item in cases {
+            let desk = try FixtureDesk(item)
+            let registry = AdminRegistry.page(desk: desk, project: project)
+            XCTAssertNotNil(registry.page(item.area))
+            XCTAssertNil(registry.page("media"))
+            let page = AdminSurface(desk: desk, project: project)
+            XCTAssertTrue(page.routes.isEmpty)
+            XCTAssertFalse(page.accepts(PageAddress("/v1/projects/p")))
+            XCTAssertEqual(page.start, ["surface": "administration", "area": item.area])
+            XCTAssertEqual(page.requests["admin_propose"]?.press, true)
+            let initial = try await read(page)
+            let draft = request("admin_draft", area: item.area, [
+                "snapshot": initial, "control": item.draft, "values": #"{"\#(item.field)":"Games"}"#,
+            ])
+            let saved = try await page.perform(draft)
+            let version = try XCTUnwrap(saved["snapshot"])
+            XCTAssertNotEqual(initial, version)
+            XCTAssertEqual(desk.title, "Games")
+            await refused(page, draft)
+            let proposal = request("admin_propose", area: item.area, ["snapshot": version, "control": item.proposal])
+            let receipt = try await page.perform(proposal)
+            XCTAssertTrue(receipt["payload"]?.contains("recorded") == true)
+            await refused(page, proposal)
+            XCTAssertEqual(desk.saves, 1)
+            XCTAssertEqual(desk.proposals, 1)
+            page.end()
+        }
+    }
+
+    func testClosedRequestFieldsAndReplayAtTheDesktopBoundary() throws {
+        let desk = try FixtureDesk(AdminCase.load()[0])
+        let page = AdminSurface(desk: desk, project: project)
+        let fields = ["operation": "admin_read", "schema": "1", "area": "settings",
+                      "view": view.uuidString, "version": "1", "number": "5"]
+        func decode(_ message: [String: String], after: Int = 4) throws -> DesktopRequest {
+            try DesktopRequest(message, view: view.uuidString, after: after, rules: page.requests)
+        }
+        XCTAssertNoThrow(try decode(fields))
+        XCTAssertThrowsError(try decode(fields, after: 5))
+        for (key, value) in ["method": "write", "path": "/v1", "command": "mutate", "area": "too_long_name",
+                             "version": "2", "view": UUID().uuidString, "operation": "admin_delete"] {
+            var changed = fields
+            changed[key] = value
+            XCTAssertThrowsError(try decode(changed))
+        }
+    }
+
+    func testDeskAndWindowScopeMustMatchAtEntryAndAfterAwait() async throws {
+        let desk = try FixtureDesk(AdminCase.load()[0])
+        desk.projectID = nil
+        XCTAssertFalse(AdminSurface.canOpen(desk, project: project))
+        desk.projectID = "other"
+        let other = AdminSurface(desk: desk, project: project)
+        await refused(other, request("admin_read"))
+        XCTAssertEqual(desk.reads, 0)
+        desk.projectID = "p"
+        let page = AdminSurface(desk: desk, project: project)
+        await refused(page, request("admin_read", area: "rounds"))
+        await refused(page, request("admin_read", ["schema": "2"]))
+        XCTAssertEqual(desk.reads, 0)
+        desk.beforeReply = { [weak desk] in desk?.authorized = false }
+        await refused(page, request("admin_read"))
+        desk.authorized = true
+        await refused(page, request("admin_read"))
+        XCTAssertEqual(desk.reads, 1)
+        page.end()
+        XCTAssertEqual(desk.ends, 2)
+        let installation = try FixtureDesk(AdminCase.load()[1])
+        installation.projectID = nil
+        XCTAssertTrue(AdminSurface.canOpen(installation, project: project))
+        let storage = AdminSurface(desk: installation, project: project)
+        installation.projectID = project.id
+        await refused(storage, request("admin_read", area: "storage"))
+        XCTAssertEqual(installation.reads, 0)
+    }
+
+    func testReentrantProposalAndLateReceiptCannotReplaceLiveData() async throws {
+        let desk = try FixtureDesk(AdminCase.load()[0])
+        let page = AdminSurface(desk: desk, project: project)
+        let first = try await read(page)
+        page.changed()
+        await refused(page, request("admin_propose", ["snapshot": first, "control": desk.item.proposal]))
+        let second = try await read(page)
+        await refused(page, request("admin_propose", ["snapshot": second, "control": "not_offered"]))
+        let third = try await read(page)
+        let proposal = request("admin_propose", ["snapshot": third, "control": desk.item.proposal])
+        desk.beforeReply = {
+            await self.refused(page, proposal)
+            await self.refused(page, self.request("admin_read"))
+            page.changed()
+        }
+        await refused(page, proposal)
+        desk.beforeReply = {}
+        XCTAssertEqual(desk.proposals, 1)
+        page.scope(to: [])
+        await refused(page, request("admin_read"))
+        XCTAssertEqual(desk.ends, 1)
+    }
+
+    func testBoundedDisplayAndExactUTF8Drafts() throws {
+        for key in ["command_id", "credentials", "path", "filePath", "route", "signature", "signed_url", "token"] {
+            XCTAssertThrowsError(try AdminSnapshot(display: ["outer": [[key: "private"]]]))
+            XCTAssertThrowsError(try AdminSnapshot(display: ["ok": true], drafts: ["edit": [key: 10]]))
+        }
+        for draft in [#"{"name":"🌲🌲"}"#, #"{"name":true}"#, #"{"name":"a","name":"b"}"#,
+                      #"{"name":"a","extra":""}"#, #"{"name":"/x"}"#, #"{"name":"~/x"}"#, #"{"name":"file:x"}"#] {
+            XCTAssertThrowsError(try AdminFields.decode(draft, limits: ["name": 4]))
+        }
+        XCTAssertThrowsError(try AdminSnapshot(display: ["title": String(repeating: "x", count: 262_144)]))
+        XCTAssertThrowsError(try AdminSnapshot(display: ["ok": true], proposals: ["same", "same"]))
+        XCTAssertThrowsError(try AdminSnapshot(display: ["ok": true], proposals: ["bad/name"]))
+        XCTAssertThrowsError(try AdminSnapshot(display: ["ok": true], drafts: ["edit": ["field": 32_769]]))
+        XCTAssertThrowsError(try AdminSnapshot(display: ["ok": true], message: String(repeating: "x", count: 1_025)))
+        XCTAssertThrowsError(try AdminSnapshot(display: ["not an object"]))
+    }
+
+    func testIndependentNativeDefaultsAndFallback() throws {
+        let key = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let prefs = AdminPreferences(window: nil, defaults: defaults)
+        let choices = [prefs.settings, prefs.storage, prefs.intake, prefs.rounds]
+        XCTAssertTrue(choices.allSatisfy { !$0.shared })
+        prefs.intake.shared = true
+        XCTAssertEqual(choices.map(\.shared), [false, false, true, false])
+        XCTAssertTrue(AdminPreferences(window: nil, defaults: defaults).intake.shared)
+        XCTAssertFalse(AdminPreferences(window: UUID(), defaults: defaults).intake.shared)
+        prefs.intake.fallback(.handshake)
+        XCTAssertFalse(prefs.intake.shared)
+        XCTAssertNotNil(prefs.intake.reason)
+        XCTAssertFalse(AdminPreferences(window: nil, defaults: defaults).intake.shared)
+    }
+}

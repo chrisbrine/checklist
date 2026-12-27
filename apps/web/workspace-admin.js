@@ -1,0 +1,102 @@
+import {readEvents} from "./events.js";
+import {host} from "./host.js";
+import {adminBridge} from "./workspace-admin-bridge.js";
+
+// No URL, project link or browser capability selects this registry.
+const pages = Object.freeze({
+  settings: ["Project Settings", "workspace-admin-settings-style.css", () => import("./workspace-admin-settings-page.js")],
+  storage: ["Storage and backups", "workspace-admin-storage-page.css", () => import("./workspace-admin-storage-page.js")],
+  intake: ["Media setup and intake", "workspace-admin-intake-style.css", () => import("./workspace-admin-intake-page.js")],
+  rounds: ["Media round management", "workspace-admin-rounds-page.css", () => import("./workspace-admin-rounds-page.js")],
+});
+
+function stylesheet(href) {
+  return new Promise((resolve, reject) => {
+    const link = document.createElement("link");
+    Object.assign(link, {rel: "stylesheet", href, onload: resolve, onerror: reject});
+    document.head.append(link);
+  });
+}
+
+function supported(opening, desktop) {
+  const required = ["admin_read", "admin_draft", "admin_propose"];
+  return opening.version === "1" && desktop?.version === 1 && typeof desktop.request === "function" &&
+    Array.isArray(opening.requests) && Array.isArray(desktop.capabilities) &&
+    desktop.capabilities.includes("admin_v1") &&
+    required.every(name => opening.requests.includes(name) && desktop.capabilities.includes(name));
+}
+
+function session(area, transport, desktop) {
+  const lifetime = new AbortController();
+  const {signal} = lifetime;
+  let page, bridge, draining, serial = 0;
+  function detach() {
+    if (bridge) draining = bridge.close();
+    bridge = null;
+    const previous = page;
+    page = null;
+    document.body.replaceChildren();
+    try { previous?.destroy(); } catch { /* Detached controls have no live port. */ }
+    return draining;
+  }
+  function close() {
+    if (signal.aborted) return;
+    lifetime.abort();
+    detach();
+    delete window.__checklistPage;
+  }
+  function fail() {
+    if (signal.aborted) return;
+    close();
+    document.body.textContent = "Use Native to continue.";
+    void transport.request("failed").catch(() => {});
+  }
+  window.addEventListener("pagehide", close, {once: true, signal});
+
+  function start({mountAdmin}, title) {
+    async function refresh() {
+      const visit = ++serial;
+      try {
+        await detach()?.catch(() => {});
+        if (signal.aborted || visit !== serial) return;
+        const root = document.createElement("main");
+        root.setAttribute("aria-label", title);
+        root.dataset.admin = area;
+        document.body.replaceChildren(back, reload, root);
+        bridge = adminBridge(area, desktop, fail);
+        page = mountAdmin(root, bridge.port);
+        if (typeof page?.destroy !== "function") fail();
+      } catch { fail(); }
+    }
+    document.title = title;
+    const back = Object.assign(document.createElement("button"), {id: "back", hidden: true});
+    back.addEventListener("click", () => void desktop.request("native_page").catch(fail));
+    const reload = Object.assign(document.createElement("button"), {id: "refresh", hidden: true});
+    reload.addEventListener("click", refresh);
+    window.__checklistPage = Object.freeze({version: 1, refresh});
+    void readEvents("view_0", signal, frame => {
+      if (frame.type === "change" || frame.type === "reset") void refresh();
+      return !signal.aborted;
+    }).then(fail, fail);
+    return refresh();
+  }
+  return {start, fail, signal};
+}
+
+/** Called before normal workspace startup. Unsupported desktop administration returns to Native. */
+export async function startAdmin() {
+  const transport = host(), opening = transport.capabilities;
+  if (transport.kind !== "desktop" || opening?.start?.surface !== "administration") return false;
+  const area = opening.start.area, desktop = window.__checklistHost;
+  const screen = session(area, transport, desktop);
+  if (!Object.hasOwn(pages, area) || !supported(opening, desktop)) {
+    screen.fail();
+    return true;
+  }
+  const [title, css, load] = pages[area];
+  try {
+    const [module] = await Promise.all([load(), stylesheet(css)]);
+    if (!screen.signal.aborted) await screen.start(module, title);
+  } catch { screen.fail(); }
+  return true;
+}
