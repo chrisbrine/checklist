@@ -48,35 +48,89 @@ struct ParsedRequest {
     account_display: Option<String>,
 }
 
+/// Validated `checklist/integration_stdin` request holding its zeroizing secret until staged.
+pub struct ParsedIntegrationStdin {
+    id: Value,
+    parsed: ParsedRequest,
+    secret: ZeroizingSecret,
+}
+
+/// Staged `checklist/integration_stdin` request whose raw secret has already been zeroized.
+pub struct StagedIntegrationStdin {
+    id: Value,
+    parsed: ParsedRequest,
+    handle: String,
+}
+
+impl ParsedIntegrationStdin {
+    /// Validate `request` and move its secret into zeroizing storage before any verification.
+    pub fn parse(mut request: Value) -> Result<Self, Value> {
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        let (parsed, secret) =
+            parse_request(&mut request).map_err(|msg| rpc_error(id.clone(), -32602, msg))?;
+        Ok(Self { id, parsed, secret })
+    }
+
+    /// Consume the parsed request (zeroizing its secret) and return its JSON-RPC id.
+    pub fn into_id(self) -> Value {
+        self.id
+    }
+
+    /// Stage the secret over `session` and immediately drop/zeroize it before returning the handle.
+    pub async fn stage(self, session: &Session) -> Result<StagedIntegrationStdin, Value> {
+        let Self { id, parsed, secret } = self;
+        let staged = stage_token(session, &parsed, &secret).await;
+        drop(secret);
+        match staged {
+            Ok(StageOutcome::Handle(handle)) => Ok(StagedIntegrationStdin { id, parsed, handle }),
+            Ok(StageOutcome::Refused(body)) => Err(ok_result(id, body)),
+            Err(err) => Err(transport_error(id, err)),
+        }
+    }
+}
+
+impl StagedIntegrationStdin {
+    /// Consume the staged request and return its JSON-RPC id.
+    pub fn into_id(self) -> Value {
+        self.id
+    }
+
+    /// Execute `integration_connect` or `integration_connection_edit` using the staged handle.
+    pub async fn submit(self, session: &Session) -> Value {
+        match submit_command(session, &self.parsed, &self.handle).await {
+            Ok(reply) => ok_result(self.id, reply),
+            Err(err) => transport_error(self.id, err),
+        }
+    }
+}
+
+/// Build the broker JSON-RPC reply for a failed live channel verification.
+pub fn channel_verification_error(id: Value, message: &str) -> Value {
+    broker_error(id, "CHANNEL_VERIFICATION_FAILED", message)
+}
+
 /// Stage a stdin credential over `session` and execute `integration_connect` or
 /// `integration_connection_edit` without leaking the raw token to logs or command bodies.
 pub async fn execute_integration_stdin(
     session: &Session,
-    mut request: Value,
+    request: Value,
     verify: &mut impl AsyncFnMut() -> io::Result<()>,
 ) -> Value {
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let (parsed, secret) = match parse_request(&mut request) {
-        Ok(parts) => parts,
-        Err(msg) => return rpc_error(id, -32602, msg),
+    let parsed = match ParsedIntegrationStdin::parse(request) {
+        Ok(parsed) => parsed,
+        Err(reply) => return reply,
     };
     if let Err(err) = verify().await {
-        return broker_error(id, "CHANNEL_VERIFICATION_FAILED", &err.to_string());
+        return channel_verification_error(parsed.into_id(), &err.to_string());
     }
-    let staged = stage_token(session, &parsed, &secret).await;
-    drop(secret);
-    let handle = match staged {
-        Ok(StageOutcome::Handle(handle)) => handle,
-        Ok(StageOutcome::Refused(body)) => return ok_result(id, body),
-        Err(err) => return transport_error(id, err),
+    let staged = match parsed.stage(session).await {
+        Ok(staged) => staged,
+        Err(reply) => return reply,
     };
     if let Err(err) = verify().await {
-        return broker_error(id, "CHANNEL_VERIFICATION_FAILED", &err.to_string());
+        return channel_verification_error(staged.into_id(), &err.to_string());
     }
-    match submit_command(session, &parsed, &handle).await {
-        Ok(reply) => ok_result(id, reply),
-        Err(err) => transport_error(id, err),
-    }
+    staged.submit(session).await
 }
 
 fn parse_request(request: &mut Value) -> Result<(ParsedRequest, ZeroizingSecret), &'static str> {
