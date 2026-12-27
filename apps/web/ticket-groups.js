@@ -187,6 +187,9 @@ export function mergeInPlacePage(page, inPlace) {
   return {...page, data, pageBuckets};
 }
 
+/** Find index of a scoped ticket key (`["proj","id"]`) inside `orderedTickets`. */
+export const findTicketIndex = (ordered, ticketKey) => (ordered ?? []).findIndex(t => scopedKey(t.project_id, t.id) === ticketKey);
+
 /** Compute next/previous ticket in visible order (through open Triages and ordinary sections). */
 export function adjacentTicket(ordered, currentKey, delta) {
   if (!ordered.length) return null;

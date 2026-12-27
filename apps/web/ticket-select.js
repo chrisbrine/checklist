@@ -5,6 +5,7 @@ import {activeScrollBox} from "./row-heights.js";
 import {checkFilterBudget} from "./ticket-filter.js";
 import {TicketSelection, adjacentTicket, maxBulkSelection} from "./ticket-groups.js";
 import {hasSecondLine} from "./ticket-row.js";
+import {composeHostTextScale, handleViewportAnchorChange, rememberVisibleAnchor} from "./ticket-stability.js";
 import {reportDesktopView, saveTicketsPlace} from "./ticket-views.js";
 
 export {TicketSelection, adjacentTicket, maxBulkSelection};
@@ -130,23 +131,28 @@ export function wireTicketPane(pane) {
     const k = e.target?.closest?.("[data-key]")?.dataset?.key;
     if (k?.startsWith("ticket:")) { pane.activeRowKey = k; pane.lastFocusedTicketKey = k; }
   });
-  list?.addEventListener?.("focusout", e => { if (!list.contains(e.relatedTarget)) held.setReason("focus", false); });
+  list?.addEventListener?.("focusout", e => { if (!pane._preservingFocus && !list.contains(e.relatedTarget)) held.setReason("focus", false); });
   list?.addEventListener?.("touchstart", () => held.touchStart(), {passive: true});
   list?.addEventListener?.("touchend", () => held.touchEnd(), {passive: true});
   list?.addEventListener?.("touchcancel", () => held.touchEnd(), {passive: true});
+  const cancelPlace = () => { pane.pendingPlaceRestore = null; };
+  const trackScroll = () => rememberVisibleAnchor(pane, list, activeScrollBox(main));
+  for (const ev of ["wheel", "touchmove", "pointerdown"]) { main?.addEventListener?.(ev, cancelPlace, {passive: true}); window.addEventListener?.(ev, cancelPlace, {passive: true}); }
+  main?.addEventListener?.("scroll", trackScroll, {passive: true});
+  window.addEventListener?.("scroll", trackScroll, {passive: true});
   main?.addEventListener?.("click", e => {
     const empty = e.target === main || e.target === list || e.target.classList?.contains?.("ticket-list-root");
     if (shell?.dataset.view === "detail" && empty) pane.closeDetail();
   });
   window.addEventListener?.("keydown", e => dispatchPaneKeydown(pane, e));
-  window.addEventListener?.("resize", () => {
-    if (heights.syncEnvironment(list, pane.viewport().isNarrow) && pane.page?.kind === "tickets") pane.render("scroll");
-  });
+  const onResize = () => handleViewportAnchorChange(pane);
+  window.addEventListener?.("resize", onResize);
+  window.visualViewport?.addEventListener?.("resize", onResize);
   offerHostCommands(pane);
   queueMicrotask(() => offerHostCommands(pane));
 }
 
-/** Compose desktop host commands over any media-page registration so `find`, `back`, `close`, `preview` and `move` survive `main.js`. */
+/** Compose desktop host commands over any media-page registration so `find`, `back`, `close`, `preview`, `setTextScale` and `move` survive `main.js`. */
 export function offerHostCommands(pane) {
   if (!pane.host?.available) return;
   const cur = globalThis.window?.__checklistPage;
@@ -161,9 +167,8 @@ export function offerHostCommands(pane) {
     close: () => pane.closeDetail(),
     preview: () => { const k = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? pane.activeRowKey; const t = k && pane.findOrderedTicket(k); if (t) panePreviewTicket(pane, t); },
   });
-  if (media?.playAll && globalThis.window?.__checklistPage) {
-    globalThis.window.__checklistPage = Object.freeze({...globalThis.window.__checklistPage, playAll: media.playAll});
-  }
+  const curPage = globalThis.window?.__checklistPage;
+  if (curPage) globalThis.window.__checklistPage = composeHostTextScale(pane, media, curPage);
 }
 
 function dispatchPaneKeydown(pane, event) {
@@ -273,25 +278,17 @@ export function paneStepTicket(pane, delta) {
   pane.activeRowKey = hit.key; pane.lastFocusedTicketKey = hit.key;
   const btn = list?.querySelector(`[data-key="${CSS.escape(hit.key)}"]`) ?? (list ? mountRowForStep(pane, list, hit) : null);
   if (!btn) return;
-  for (const prev of list?.querySelectorAll?.('.row.ticket[tabindex="0"], .row-more[tabindex="0"]') ?? []) prev.setAttribute("tabindex", "-1");
+  for (const prev of list?.querySelectorAll?.('.row.ticket[tabindex="0"]') ?? []) prev.setAttribute("tabindex", "-1");
   btn.setAttribute("tabindex", "0");
-  btn.closest?.(".row-cell")?.querySelector?.(".row-more")?.setAttribute("tabindex", "0");
   btn.focus();
   btn.scrollIntoView?.({block: "nearest"});
 }
 
-export function paneApplyFilter(pane, nextFilters, {keepActiveView = false} = {}) {
+export function paneApplyFilter(pane, nextFilters) {
   clearTimeout(pane.filterPop.debounce.timer);
-  const normalized = {
-    ...nextFilters,
-    epic_id: nextFilters.epic === "none" || nextFilters.epic_id === "none" ? "none" : "",
-    triage_id: nextFilters.triage === "none" || nextFilters.triage_id === "none" ? "none" : "",
-  };
+  const normalized = {...nextFilters, epic_id: nextFilters.epic === "none" || nextFilters.epic_id === "none" ? "none" : "", triage_id: nextFilters.triage === "none" || nextFilters.triage_id === "none" ? "none" : ""};
   const projectId = pane.app.state.surface === "project" ? pane.app.state.project : null;
   const check = checkFilterBudget(projectId, normalized);
   if (!check.ok) { pane.budgetError = check.message; pane.render("toolbar"); return; }
-  pane.budgetError = null;
-  if (!keepActiveView) pane.viewPop.activeViewId = null;
-  reportDesktopView(pane, normalized);
-  void pane.app.filter(normalized);
+  pane.budgetError = null; reportDesktopView(pane, normalized); void pane.app.filter(normalized);
 }

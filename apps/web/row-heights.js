@@ -5,13 +5,15 @@ export const estimateForms = Object.freeze(["wide-1", "wide-2", "narrow-1", "nar
 const fineDefaults = Object.freeze({"wide-1": 35, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
 const coarseDefaults = Object.freeze({"wide-1": 44, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
 const wideCharPattern = /[\u3000-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g;
+const wideLatinPattern = /[MW@#%&]/g;
 
-/** Estimate whether a title wraps onto two lines in narrow mode, accounting for wide CJK glyphs. */
+/** Estimate whether a title wraps onto two lines in narrow mode, accounting for wide CJK and uppercase glyphs. */
 export function titleLineCount(title, isNarrow) {
   if (!isNarrow) return 1;
   const text = String(title ?? "");
   const wideCount = (text.match(wideCharPattern) ?? []).length;
-  return text.length + wideCount > 30 ? 2 : 1;
+  const wideLatin = (text.match(wideLatinPattern) ?? []).length * 0.5;
+  return text.length + wideCount + wideLatin > 26 ? 2 : 1;
 }
 
 /** Pick one of the five row height forms from width class, title wrap and second line presence. */
@@ -22,18 +24,12 @@ export function rowFormFor(ticket, hasSecondLine, isNarrow) {
   return lines > 1 ? "narrow-2" : "narrow-1";
 }
 
-function isCoarsePointer() {
-  return Boolean(globalThis.window?.matchMedia?.("(pointer: coarse)")?.matches);
-}
-
-function rootFontPx() {
-  const raw = globalThis.getComputedStyle?.(globalThis.document?.documentElement)?.fontSize;
-  return Number.parseFloat(raw) || 15;
-}
+const isTouchHit = () => Boolean(globalThis.window?.matchMedia?.("(pointer: coarse), (max-width: 28.7rem)")?.matches);
+const rootFontPx = () => Number.parseFloat(globalThis.getComputedStyle?.(globalThis.document?.documentElement)?.fontSize) || 15;
 
 function layoutSignature(isNarrow) {
   const dpr = Math.round((globalThis.window?.devicePixelRatio ?? 1) * 100);
-  return `${isNarrow ? "n" : "w"}:${Math.round(rootFontPx() * 10)}:${isCoarsePointer() ? "c" : "f"}:${dpr}`;
+  return `${isNarrow ? "n" : "w"}:${Math.round(rootFontPx() * 10)}:${isTouchHit() ? "c" : "f"}:${dpr}`;
 }
 
 const mk = (tag, cls, text = "") => { const n = document.createElement(tag); n.className = cls; if (text) n.textContent = text; return n; };
@@ -45,7 +41,13 @@ export function activeScrollBox(mainEl) {
   return globalThis.document?.scrollingElement ?? globalThis.document?.documentElement ?? null;
 }
 
-const isDocBox = box => box === globalThis.document?.documentElement || box === globalThis.document?.scrollingElement;
+export const isDocBox = box => box === globalThis.document?.documentElement || box === globalThis.document?.scrollingElement;
+
+function nudgeScroll(box, delta) {
+  if (!box || !delta) return;
+  if (isDocBox(box) && typeof globalThis.window?.scrollBy === "function") globalThis.window.scrollBy(0, delta);
+  else if (typeof box.scrollTop === "number") box.scrollTop = Math.max(0, box.scrollTop + delta);
+}
 
 function restoreScrollPos(box, top, pageY) {
   if (typeof box.scrollTop === "number" && Math.abs(box.scrollTop - top) >= 1) box.scrollTop = top;
@@ -119,7 +121,7 @@ export class RowHeightStore {
     if (sig === this.#signature) return false;
     this.#signature = sig;
     this.#measured.clear();
-    const defaults = isCoarsePointer() ? coarseDefaults : fineDefaults;
+    const defaults = isTouchHit() ? coarseDefaults : fineDefaults;
     const scale = rootFontPx() / 15;
     this.#samples = Object.fromEntries(estimateForms.map(f => [f, Math.max(defaults[f], Math.round(defaults[f] * scale))]));
     if (container && typeof document?.createElement === "function") this.#measureSamples(container);
@@ -127,17 +129,18 @@ export class RowHeightStore {
   }
 
   #measureSamples(container) {
-    const probe = document.createElement("ul");
-    probe.className = "rows height-probe";
-    probe.setAttribute("aria-hidden", "true");
+    const root = container.querySelector?.(".ticket-list-root");
+    const probe = mk("ul", root ? "rows height-probe" : "rows"), wrap = root ? probe : mk("div", "ticket-list-root height-probe");
+    wrap.setAttribute("aria-hidden", "true");
     const items = estimateForms.map(form => [form, buildSampleNode(form)]);
     for (const [, node] of items) probe.append(node);
-    container.append(probe);
+    if (!root) wrap.append(probe);
+    (root ?? container).append(wrap);
     for (const [form, node] of items) {
       const box = typeof node.getBoundingClientRect === "function" ? node.getBoundingClientRect() : null;
       if (box && box.height > 10) this.#samples[form] = box.height;
     }
-    probe.remove();
+    wrap.remove();
   }
 
   /** Compute visible slice `[start, end)` and top/bottom spacers using measured/estimated heights. */
@@ -182,7 +185,8 @@ export class RowHeightStore {
     const nowTop = node?.getBoundingClientRect?.()?.top;
     if (!Number.isFinite(nowTop)) return 0;
     const delta = nowTop - anchor.top;
-    if (Math.abs(delta) >= 0.5 && typeof scrollBox.scrollTop === "number") scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop + delta);
+    if (Math.abs(delta) < 0.5) return delta;
+    nudgeScroll(scrollBox, delta);
     return delta;
   }
 
@@ -202,7 +206,7 @@ export class RowHeightStore {
         changed = true;
         if (anchor && entry.target.getBoundingClientRect().top < anchor.top - 1) aboveDelta += delta;
       }
-      if (aboveDelta && scrollBox && typeof scrollBox.scrollTop === "number") scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop + aboveDelta);
+      nudgeScroll(scrollBox, aboveDelta);
       if (changed) onMeasure?.(aboveDelta);
     });
     for (const node of container.querySelectorAll(".ticket-item[data-ticket-key]:not(.pinned-offscreen)")) this.#observer.observe(node);
@@ -321,8 +325,8 @@ export class HeldListController {
     return payload;
   }
 
-  clear() {
-    clearTimeout(this.#touchTimer); clearTimeout(this.#scrollTimer);
-    this.#reasons.clear(); this.#pending = null; this.#pendingCount = 0; this.#announcedCount = 0;
-  }
+  /** Drop any older deferred update once a newer authoritative read supersedes it, keeping active hold reasons. */
+  dropPending() { this.#pending = null; this.#pendingCount = 0; this.#announcedCount = 0; }
+
+  clear() { clearTimeout(this.#touchTimer); clearTimeout(this.#scrollTimer); this.#reasons.clear(); this.dropPending(); }
 }

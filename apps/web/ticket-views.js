@@ -7,6 +7,7 @@ import {applyPendingPlace, reportDesktopView, restoreTicketsPlace, saveTicketsPl
 import {defaultFilters} from "./routes.js";
 import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
+import {captureFocusedRow, reattachFocusedRow, rememberVisibleAnchor} from "./ticket-stability.js";
 
 export {applyPendingPlace, reportDesktopView, restoreTicketsPlace, saveTicketsPlace};
 
@@ -218,12 +219,13 @@ export class ViewPopoverController {
   #build() {
     const ctx = this.#latest, refresh = () => this.#pop?.refresh();
     const views = ctx.getViews ? ctx.getViews() : ctx.views;
+    const activeId = views.some(v => v.id === this.activeViewId) ? this.activeViewId : null;
     const shortcutsBtn = el("button", {
       className: "setting", attrs: {type: "button", role: "switch", "aria-checked": ctx.singleKeyShortcuts ? "true" : "false"},
       data: {key: "view:shortcuts"}, on: {click: () => { ctx.onToggleShortcuts(); refresh(); }},
     }, el("span", {text: "Single-key shortcuts"}), el("span", {className: "switch", attrs: {"aria-hidden": "true"}}));
     return [
-      renderSavedSection({...ctx, views, activeViewId: this.activeViewId, notice: this.notice}, this.#state, refresh),
+      renderSavedSection({...ctx, views, activeViewId: activeId, notice: this.notice}, this.#state, refresh),
       el("hr"),
       renderRadioGroup("Group by", "group", groupOptions, ctx.filters.group || "status", v => { ctx.onGroup(v); refresh(); }),
       renderRadioGroup("Sort by", "order", orderOptions, ctx.filters.order || "manual", v => { ctx.onOrder(v); refresh(); }),
@@ -236,23 +238,26 @@ export class ViewPopoverController {
   }
 }
 
-/** Prepare ticket-pane environment and anchor before rendering; compose desktop host commands if overwritten. */
+/** Prepare ticket-pane environment, focused row reference and anchor before rendering; compose desktop host commands if overwritten. */
 export function prepareTicketsRender(pane, mode, seen, listEl, box, offerCommands) {
+  captureFocusedRow(pane, listEl, mode);
   pane.heights.syncEnvironment(listEl, seen.isNarrow);
   if (pane.host.available && !globalThis.window?.__checklistPage?.find) offerCommands(pane);
   return mode === "passive" ? pane.heights.captureAnchor(listEl, box) : null;
 }
 
-/** Restore anchor, attach ResizeObserver, and apply any pending restored place scroll/anchor after rendering. */
+/** Reattach preserved focused row, restore anchor, observe heights, and apply pending place after rendering. */
 export function finishTicketsRender(pane, anchor, listEl, box) {
+  reattachFocusedRow(pane, listEl);
   pane.heights.restoreAnchor(listEl, anchor, box);
   pane.heights.observe(listEl, box);
   applyPendingPlace(pane, listEl, box);
+  rememberVisibleAnchor(pane, listEl, box);
 }
 
-/** Debounce saving the `tickets` place note during rapid scrolling. */
+/** Debounce saving the `tickets` place note during rapid scrolling (suppressed while restoring a deep place). */
 export function schedulePlaceSave(pane) {
-  if (pane.page?.kind !== "tickets" || !pane.host.can("place")) return;
+  if (pane.page?.kind !== "tickets" || !pane.host.can("place") || pane.pendingPlaceRestore || pane._restoringPlace) return;
   clearTimeout(pane._placeTimer);
   pane._placeTimer = setTimeout(() => { pane._placeTimer = null; if (pane.page?.kind === "tickets") saveTicketsPlace(pane); }, 150);
 }
@@ -277,6 +282,7 @@ export function buildViewPopoverArgs(pane, projectId, announce) {
     onToggleField: field => { pane.rowFieldsOverride = {...rowFields, [field]: !rowFields[field]}; saveListPrefs({rowFields: pane.rowFieldsOverride, singleKeyShortcuts: pane.singleKeyShortcuts}); pane.render("passive"); },
     onToggleShortcuts: () => { pane.singleKeyShortcuts = !pane.singleKeyShortcuts; saveListPrefs({rowFields: pane.rowFieldsOverride, singleKeyShortcuts: pane.singleKeyShortcuts}); },
     onUseDefaults: async () => {
+      pane.viewPop.activeViewId = null;
       if (pane.viewsStore.usesHost) return pane.viewsStore.applyDefaultsHost(projectId);
       const dv = await loadProjectDefaultView(pane.app.reader, projectId, new AbortController().signal);
       if (dv) pane.applyTicketFilter({...state.filters, group: dv.group_by, order: dv.order_by});

@@ -7,7 +7,8 @@ import {ReadRefused} from "./read.js";
 import {scopedKey, scopedParts} from "./routes.js";
 import {activeScrollBox} from "./row-heights.js";
 import {selectedTagIds} from "./ticket-filter.js";
-import {triageStateCounts} from "./ticket-groups.js";
+import {findTicketIndex, triageStateCounts} from "./ticket-groups.js";
+import {canRestorePlaceNow, scrollBoxTo, snapTicketAnchor} from "./ticket-stability.js";
 import {writeTicketsPlace} from "./ticket-intents.js";
 import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
@@ -166,7 +167,7 @@ function pastTriagesBody(controller, {app, onRender, onOpenTriage, onFilterTriag
 /** Render the folded "Past and empty Triages" disclosure at the bottom of the ticket list. */
 export function renderPastTriages(controller, options) {
   const toggle = el("button", {
-    className: "fold-press past-triages-toggle",
+    className: "triage-fold-press past-triages-toggle",
     attrs: {type: "button", "aria-expanded": controller.open ? "true" : "false", "aria-controls": "past-triages-body"},
     data: {key: "past-triages:toggle"},
     on: {click: () => { void controller.toggle(options.app, options.onRender); }},
@@ -236,19 +237,21 @@ export function restoreTicketsPlace(pane) {
   if (curProject || !place.project) pane.placeRestored = true;
 }
 
-/** Apply pending `scrollTop` and `anchors` from a restored `tickets` place note once the list renders. */
+/** Apply pending `scrollTop` and `anchors` once loaded pages reach the target anchor/offset. */
 export function applyPendingPlace(pane, listEl, box) {
   const pending = pane.pendingPlaceRestore;
-  if (!pending || !box) return;
+  if (!pending || !box || !canRestorePlaceNow(pane, pending, box)) return;
   pane.pendingPlaceRestore = null;
-  if (pending.scrollTop > 0 && typeof box.scrollTop === "number") { box.scrollTop = pending.scrollTop; pane.render("scroll"); }
+  pane._restoringPlace = true;
   const first = pending.anchors?.find(a => a.item?.startsWith("ticket:"));
-  if (first) pane.heights.restoreAnchor(listEl, {key: first.item.slice(7), top: first.top}, box);
+  if (pending.scrollTop > 0) { scrollBoxTo(box, pending.scrollTop); pane.render("scroll"); }
+  if (first) snapTicketAnchor(pane, listEl, box, {key: first.item.slice(7), top: first.top, index: findTicketIndex(pane.orderedTickets, first.item.slice(7))});
+  queueMicrotask(() => { pane._restoringPlace = false; });
 }
 
 /** Persist unified `tickets` place note (`project`, `tab`, `openTriages`, `paneWidth`, `scrollTop`, `anchors`, `open`). */
 export function saveTicketsPlace(pane) {
-  if (!pane.host.can("place")) return;
+  if (!pane.host.can("place") || pane.pendingPlaceRestore || pane._restoringPlace) return;
   const openTriages = [...pane.app.state.expanded].filter(k => k.startsWith("triage:")).map(k => {
     try { const [project, id] = JSON.parse(k.slice(7)); return project && id ? {project, id} : null; } catch { return null; }
   }).filter(Boolean);
