@@ -100,8 +100,8 @@ So a title is visible at most twice: once to find it and once to answer it. A te
 - **Requests** and **Your tickets** are two segments with their counts. The count of Requests is the number of open requests, also while the list shows another filter.
 - A row has the title in at most two lines, then project, ticket key and age. An open row has no "Open" badge, because the filter says it.
 - **Blocks work** is a filled diamond with the words, in `--change`. **Draft** in `--ink-2` marks a row with saved text that was not sent. Only the desktop knows drafts.
-- The order is newest first, as in the browser today. The native list sorts by project and ID, which says nothing to a reader.
-- A heading such as **Reviews** appears only when the page shows more than one kind.
+- The order is newest first across the list, keyboard navigation, host movement and advancement after an answer, as in the browser today. The native list sorts by project and ID, which says nothing to a reader.
+- When the list holds more than one kind under that single newest-first order, a row adds an inline **Review** or **Notice** label to its metadata line instead of grouping rows under repeated kind headings; an ordinary question adds no label.
 - [Search](#search) covers titles, explanations, questions, options, notes and saved answers.
 - More rows load on scrolling, 50 at a time.
 - **Answered** ends with one quiet line on the desktop when this Mac has them: **Media decisions saved on this Mac…** It opens the present native list. Nothing else about media appears here.
@@ -794,6 +794,7 @@ The browser never answers a protected request or one with a requested file. It g
     var replyFields: Set<String> { get }                       // every name that may reach the page, at every depth
     var cursorNames: [String: String] { get }                  // field of a reply → query name: next_cursor → cursor
     var requests: [String: PageRequestRule] { get }            // kind → exact fields, byte limits, needs a real press
+    func prepare() async                                       // optional short read before the page hears its capabilities (default no-op)
     func accepts(_ address: PageAddress) -> Bool               // what a pattern cannot judge, as the one fixed filter
     func delivered(_ reply: PageValue, for address: PageAddress) throws
     func lists(_ file: PageFile) -> Bool                       // only what a delivered reply named
@@ -813,6 +814,7 @@ package final class PageRegistry {                             // the app fills 
 ```
 
 - **The host decides first, a surface can only narrow.** The host checks sender, origin, generation, number, kind, fields and sizes, then the address, then the project. Only then it asks the surface. Nothing that a surface answers can widen this.
+- **`prepare()` is optional** (default no-op in `PageSurface`). The host awaits it during page startup before sending `capabilities` to the page, so a surface can run a short read that its capabilities depend on (such as checking whether native sheets apply) while the web view initializes.
 - **Routes belong to the surface, addresses to the host.** `NativeProjection` stays the one parser: printable ASCII, canonical selectors, allowed escapes, sizes, no repeated name. A new read is a line in the surface, and what an address may contain does not change with it.
 - **Cursors are masked by the host** for every name in `cursorNames`, at every depth: `next_cursor`, `previous_cursor`, `more_members` or another. A mask is bound to view, generation, route, list, scope and query, and is refused for any other list before anything leaves the app.
 - **A reader belongs to one surface of one view.** It refuses an address outside `routes` and `projects`, a file that `lists` does not name, and everything after `end()`.

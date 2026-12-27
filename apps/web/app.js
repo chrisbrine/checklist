@@ -141,7 +141,7 @@ export class App {
     if (missing) return this.go({surface: "all"});
     this.paintRail();
     void this.pages.applyGrants(projects);
-    return true;
+    return this.main.needsYou ? this.main.needsYou.applyGrants() : true;
   }
 
   /** Close the inspector and blank every protected media element, for auth refusal and pagehide. */
@@ -240,6 +240,9 @@ export class App {
   }
 
   open(view, trigger) {
+    if (view.kind === "request" && this.main.needsYou) {
+      return this.main.needsYou.openRow({...view.row, id: view.id, project_id: view.project}, true);
+    }
     const opening = this.detail.show(view, trigger.dataset.key);
     this.main.render();
     return quiet(opening);
@@ -309,10 +312,10 @@ export class App {
   filterInbox(filters) {
     this.state.inbox = filters;
     this.persistNav();
-    return this.reread("filter");
+    return this.main.needsYou ? this.main.needsYou.setFilter(filters) : this.reread("filter");
   }
 
   loadMore(manual = false) {
-    return quiet(this.main.loadMore(manual));
+    return quiet(this.main.needsYou ? this.main.needsYou.more().then(() => true) : this.main.loadMore(manual));
   }
 }

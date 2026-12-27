@@ -4,7 +4,7 @@ import {note, replace} from "./dom.js";
 import {buildSharedToolbar, initTicketControllers} from "./filters-view.js";
 import {integrationsPath} from "./integrations-model.js";
 import {loadIntegrations} from "./integrations-view.js";
-import {spec, views} from "./list-page.js";
+import {canReadList, leaveNeedsYou, mountNeedsYou, spec, views} from "./list-page.js";
 import {announce, nameMain, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchLoadedPages, interrupted, loadSurfacePage, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {reconcilePendingSourceFilter} from "./navigation.js";
@@ -24,7 +24,7 @@ export class MainPane {
   constructor(app) {
     this.app = app;
     this.lane = new Lane(); this.moreLane = new Lane(); this.roster = new Roster(app); this.triageLane = new Lane();
-    this.page = this.next = this.loadMoreError = this.viewportOverride = null;
+    this.needsYou = this.page = this.next = this.loadMoreError = this.viewportOverride = null;
     this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.triageLoads = new Map();
     initTicketControllers(this);
   }
@@ -37,7 +37,7 @@ export class MainPane {
   }
 
   clear(place = null) {
-    clearTimeout(this._placeTimer); this._placeTimer = null;
+    clearTimeout(this._placeTimer); this._placeTimer = null; leaveNeedsYou(this);
     this.page = this.next = this.loadMoreError = this.#lastVirtualBand = this.budgetError = null;
     this.#listed = place; this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.orderedTickets = [];
     this.triageLoads.clear(); this.#facetCache.clear(); this.held.clear(); this.selection.exit();
@@ -97,6 +97,7 @@ export class MainPane {
 
   paths() {
     const current = this.#currentSpec(), workspacePaths = this.app.pages?.paths(current.kind);
+    if (current.kind === "inbox") return this.needsYou?.paths() ?? [];
     if (workspacePaths) return workspacePaths;
     if (current.kind === "integrations") return [integrationsPath(null)];
     if (current.kind === "rounds") return this.app.rounds.paths();
@@ -115,14 +116,14 @@ export class MainPane {
   }
 
   async load(mode) {
+    if (this.app.state.surface === "inbox") return mountNeedsYou(this, mode, c => this.#name(c), p => { this.#listed = p; });
+    leaveNeedsYou(this);
     if (mode === "enter" || mode === "initial") { this.invalidateFacets(this.app.state.surface === "project" ? this.app.state.project : null); this.pastTriages.reset(); }
     const current = this.#currentSpec();
     this.#name(current);
     if (mode !== "passive") this.#resetBeforeLoad();
     else if (document.hidden && this.page?.pagesLoaded > 1) return true;
-    const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
-      || this.app.state.projects.find(p => p.id === this.app.state.project)?.tickets_readable;
-    if (!readable) { this.lane.abort(); return this.#failed(new Unavailable("tickets_read", false), mode); }
+    if (!canReadList(this.app.state, current.kind)) { this.lane.abort(); return this.#failed(new Unavailable("tickets_read", false), mode); }
     if (this.app.pages?.handles(current.kind)) return this.app.pages.load(this, current, mode);
     this.app.pages?.clear();
     return current.kind === "rounds" ? this.#rounds(mode) : this.app.run(this.lane, s =>

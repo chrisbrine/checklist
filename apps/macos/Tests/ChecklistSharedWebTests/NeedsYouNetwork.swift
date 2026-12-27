@@ -117,7 +117,7 @@ final class NeedsYouNetwork: @unchecked Sendable {
         let fields = [field("notes", "text"), field("choice", "choice", [["id": "one", "label": "First"], ["id": "two", "label": "Second"]])]
         return ["schema_version": 1, "item": [
             "summary": summary(project, number).merging(["purpose": "question", "task_key": "PX-1", "requester": "Painter", "withheld": []]) { $1 },
-            "description": "Read this first.", "fields": fields, "answers": [], "target": NSNull(),
+            "description": forms.values.last ?? "Read this first.", "fields": fields, "answers": [], "target": NSNull(),
             "form_identity": String(repeating: String(1 + forms.values.count), count: 64),
             "protected": false, "actions": ["answer", "partial", "snooze", "cancel"], "withheld": [], "files": [], "forms": [], "answer_total": "0",
             "file_totals": ["submitted": "0", "earlier_request": "0", "earlier_review": "0"],

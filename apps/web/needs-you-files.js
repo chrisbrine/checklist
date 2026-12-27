@@ -43,6 +43,7 @@ async function compareNewest(pane, trigger) {
     await pane.readList(name);
     if (pane.row !== row) return null; // Another request is open now, or another page.
     if (pane.lists.get(name)?.error) return pane.app.notify("The earlier version could not be read. Try once more.");
+    if (!pane.lists.get(name)?.isRead) return null; // Another press started a fresh read.
   }
   const at = rowsOf(pane, list).findIndex(file => file.kept);
   return at < 0 ? pane.app.notify("No earlier version was kept.") : compare(pane, list, at, trigger);

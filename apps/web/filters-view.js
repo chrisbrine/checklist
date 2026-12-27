@@ -225,17 +225,6 @@ export function ticketToolbar(filters, facets, onFilter, projectName = null, opt
     : legacyTicketToolbar(filters, facets, onFilter, projectName);
 }
 
-/** Status, project and search controls for Needs You. */
-export function inboxToolbar(filters, projects, counts, onFilter) {
-  const change = (name, value) => onFilter({...filters, [name]: value});
-  const statuses = [["open", `Open · ${counts?.open_count ?? "–"}`], ["snoozed", `Snoozed · ${counts?.snoozed_count ?? "–"}`],
-    ["answered", `Answered · ${counts?.answered_count ?? "–"}`], ["all", "All"]];
-  return el("div", {className: "filters"},
-    searchForm([textField("text", "Search requests", filters.text)], values => onFilter({...filters, ...values}), "Search requests"),
-    el("div", {className: "toolbar facets"},
-      select("status", "Status", statuses, filters.status || "open", change),
-      select("project", "Project", [["", "All projects"], ...projects.map(project => [project.id, project.name])], filters.project, change)));
-}
 
 const scopedId = value => scopedParts(value)?.[1] || value || "";
 const matchesGroupFilter = (filterValue, actual) => { const want = scopedId(filterValue); return !want || want === "all" ? true : want === "none" ? !actual : actual === want; };

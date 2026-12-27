@@ -88,7 +88,6 @@ extension WebPageTests {
 
     @MainActor
     func testTheSharedListGoesToABlockerOnItsSecondPage() async throws {
-        try requireNewPage()
         try await needsYou(NeedsYouNetwork(count: 60, blocks: [5])) { window, _ in
             window.state.needsYou.preference.shared = true
             window.state.needsYou.arrive()
@@ -100,7 +99,6 @@ extension WebPageTests {
 
     @MainActor
     func testAnOldAlertBringsTheSharedListBackFromEveryView() async throws {
-        try requireNewPage()
         try await needsYou(NeedsYouNetwork(["p", "q"])) { window, fixture in
             let visit = window.state.needsYou, form = "document.querySelector(\"[data-key='field:notes:text']\")"
             visit.preference.shared = true
@@ -123,7 +121,6 @@ extension WebPageTests {
     /// The agent sends a new form twice. The owner takes the first one on the strip, and the second one with another alert.
     @MainActor
     func testANewFormComesToPageAndStripTogether() async throws {
-        try requireNewPage()
         let network = NeedsYouNetwork(["q"])
         try await needsYou(network) { window, fixture in
             let visit = window.state.needsYou, desk = RequestDesk.of(fixture.client, alert), form = "document.querySelector(\"[data-key='field:notes:text']\")"
@@ -146,23 +143,22 @@ extension WebPageTests {
             try await desk.showNewVersion(revision: 12, form: 8)
             try await Task.sleep(for: .milliseconds(300))
             network.pageReads.goOn()
-            try await window.wait("the page to follow the strip") { try await window.holds("globalThis.needsYou.pane.detail.summary.form_revision === '8' && !\(form).readOnly && \(form).value === 'Night'") }
+            try await window.wait("the page to follow the strip") { try await window.holds("document.body.innerText.includes('one more') && !\(form).readOnly && \(form).value === 'Night'") }
             try await type(" sky")
             try await window.wait("the longer text") { written == "Night sky" }
 
             _ = network.forms.add("and another")
             network.tell("form-9", project: "q")
-            try await window.wait("the next change") { try await window.holds("globalThis.needsYou.pane.newer") && desk.changed }
+            try await window.wait("the next change") { try await window.holds("\(form).readOnly && document.body.innerText.includes('one more')") && desk.changed }
             visit.follow(alert)
             try await window.wait("the strip to follow the page") { desk.formRevision == 9 && !desk.changed }
-            try await window.wait("the page") { try await window.holds("globalThis.needsYou.pane.detail.summary.form_revision === '9' && !\(form).readOnly && \(form).value === 'Night sky'") }
+            try await window.wait("the page") { try await window.holds("document.body.innerText.includes('and another') && !\(form).readOnly && \(form).value === 'Night sky'") }
         }
     }
 
     /// The app still reads the request when its project goes away. Neither the strip nor a draft may come after that.
     @MainActor
     func testAProjectThatLeavesDuringTheFirstReadLeavesTheOtherUsable() async throws {
-        try requireNewPage()
         let network = NeedsYouNetwork(["p", "q"])
         try await needsYou(network) { window, fixture in
             let visit = window.state.needsYou, view = try HostedView(of: window.window), form = "document.querySelector(\"[data-key='field:notes:text']\")"

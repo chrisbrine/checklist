@@ -6,9 +6,9 @@ import {installDom} from "./testing/fake-dom.js";
 import {loadWebCore} from "./testing/web-core.js";
 
 /*
- * Needs You request detail through the real App, DetailPane, owner writes and WebAssembly decoders: an
- * unconfirmed action keeps its exact Retry/Discard choice across refreshes that remove the request or its
- * eligibility.
+ * Needs You through the real App, MainPane, NeedsYouPage, OwnerWrites and WebAssembly decoders:
+ * unconfirmed actions keep exact Retry/Discard across refreshes, answers and snoozes update the queue,
+ * and pending Media review takes stay in Media review.
  */
 installDom();
 const {App} = await import("./app.js");
@@ -22,119 +22,115 @@ const summary = {id: "ask", project_id: project, task_id: "ticket", revision: "1
   target_id: null, round_id: null, title: "Question", status: "open", blocking: true, created_at: "2026-12-01T00:00:00Z"};
 const ownerActions = ["human_request_answer", "human_request_cancel", "human_request_snooze", "message_send"];
 const textField = {id: "f", label: "Pick", kind: "text", required: true, multiple: false, allow_custom: false, options: []};
+const emptyTickets = wrap({schema_version: 1, tickets_page: {project_id: null, has_more: false, next_cursor: null,
+  facets: {statuses: [], tags: [], epics: [], triages: []}, units: [], counts: {scoped: "0", matched: "0", categories: []}}});
+const inboxBody = (rows, counts = {}) => wrap({schema_version: 1, project_id: counts.project ?? null, parent_id: null, has_more: false, next_cursor: null,
+  rows, open_count: String(counts.open ?? rows.length), snoozed_count: String(counts.snoozed ?? 0), answered_count: String(counts.answered ?? 0)});
 const requestBody = (extra = {}) => wrap({schema_version: 1, item: {summary, description: "Choose", target: null,
-  fields: [textField], answers: [], ...extra}});
+  fields: [textField], answers: [], protected: false, form_identity: digest, actions: ["answer", "partial", "clarification", "cannot_do", "snooze", "cancel"],
+  withheld: [], task_title: "Ticket", command: null, files: [], file_totals: {submitted: "0", earlier_request: "0", earlier_review: "0"},
+  forms: [], answer_total: "0", ...extra}});
 const jsonReply = (body, status = 200) => new Response(body, {status, headers: {"Content-Type": "application/json"}});
 const cancelReceipt = id => Response.json({command_id: id, status: "succeeded", proof_kind: "browser_authelia_session",
   result: {project_id: project, request_id: "ask", state: "canceled", revision: "2", owner_snoozed: false}});
 const requestKey = `request:${project}:ask`;
 
-/** A real App with an open browser session; opens request `ask` by default, or Needs You when `inbox` is true. */
-async function requestPane(t, answer, {inbox = false} = {}) {
+async function setupApp(t, answer, writable = ownerActions) {
   const posts = [];
   t.mock.method(globalThis, "fetch", async (path, init) => {
     if (path === "/v1/web/session") return Response.json({data: {csrf_token: `${"D".repeat(42)}A`}});
     if (path === "/v1/workspace/bootstrap") return Response.json({data: {projects: []}, events_covered: false, event_cursor: null});
+    if (path.startsWith("/v1/tickets")) return jsonReply(emptyTickets);
     if (init?.method === "POST") posts.push({path, body: JSON.parse(init.body)});
     return answer(path, posts);
   });
   useHost(new WebHost());
   t.after(() => useHost(null));
   const app = new App(core, () => {});
+  t.after(() => app.main.clear());
   await app.session.bootstrap(new AbortController().signal, core.decodeBootstrap);
-  app.state.projects = [{id: project, selector: projectSelector(project), name: "Project", tickets_readable: true,
-    writable_actions: ownerActions}];
-  if (inbox) {
-    await app.go({surface: "inbox"});
-    return {app, posts};
-  }
-  app.main.load = async () => true;
-  app.detail.view = {kind: "request", project, id: "ask", title: "Question", row: {kind: "request"}};
-  assert.equal(await app.detail.load("enter"), true);
+  app.state.projects = [{id: project, selector: projectSelector(project), name: "Project", tickets_readable: true, writable_actions: writable}];
   return {app, posts};
 }
 
-const shown = key => ui.detailBody.querySelector(`[data-key="${key}"]`);
-const press = (key, event = "click") => shown(key).listeners.get(event)[0]({preventDefault() {}});
-
-/** Cancel request `ask` from its detail; every command POST answers with `outcomes[n]`, then the request is gone. */
-async function lostCancel(t, outcomes) {
-  const pane = await requestPane(t, (path, posts) => {
-    if (path.startsWith("/v1/commands/")) return outcomes[posts.length - 1](posts.at(-1).body);
-    return posts.length ? jsonReply('{"error":{"code":"NOT_FOUND"}}', 404) : jsonReply(requestBody());
-  });
-  await press(`${requestKey}:cancel`);
-  await press(`${requestKey}:cancel-confirm`);
-  assert.equal(await pane.app.detail.load("passive"), true, "a missing request is settled, not retried");
-  assert.match(ui.detailBody.textContent, /This item is no longer available\./);
-  assert.match(ui.detailBody.textContent, /Previous cancel was not confirmed/);
-  assert.equal(shown(`${requestKey}:manage:unresolved`).getAttribute("aria-label"), "Unconfirmed cancel");
-  return pane;
+async function inboxApp(t, answer) {
+  const {app, posts} = await setupApp(t, answer);
+  await app.go({surface: "inbox"});
+  await app.main.needsYou.open(`request:${JSON.stringify([project, "ask"])}`);
+  return {app, page: app.main.needsYou, posts};
 }
+
+const shown = key => ui.detailBody.querySelector(`[data-key="${key}"]`);
+
+test("a link from ticket details opens the named request even when it is off the first page", {skip}, async t => {
+  const {openRequestInInbox} = await import("./detail-links.js");
+  const {app} = await setupApp(t, path => path.startsWith("/v1/workspace?")
+    ? jsonReply(inboxBody([], {project})) : jsonReply(requestBody()));
+  await openRequestInInbox(app.detail, summary);
+  assert.equal(app.state.surface, "inbox");
+  assert.equal(app.main.needsYou.pane.detail.summary.id, "ask");
+  assert.match(ui.detailBody.textContent, /Choose/);
+});
 
 test("a canceled request whose reply was lost settles its 404 and keeps the exact Retry or Discard", {skip}, async t => {
   const lost = () => Promise.reject(new TypeError("reply lost"));
-  const {posts} = await lostCancel(t, [lost, body => cancelReceipt(body.command_id)]);
+  let outcomes = [lost, body => cancelReceipt(body.command_id)];
+  const {page, posts} = await inboxApp(t, (path, sent) => {
+    if (path.startsWith("/v1/commands/")) return outcomes[sent.length - 1](sent.at(-1).body);
+    if (path.startsWith("/v1/workspace")) return jsonReply(inboxBody(sent.length ? [] : [summary]));
+    return sent.length ? jsonReply('{"error":{"code":"NOT_FOUND"}}', 404) : jsonReply(requestBody());
+  });
+  await page.pane.commands.send("cancel");
   assert.deepEqual(posts[0].body.args, {request_id: "ask", expected_revision: 1, form_revision: 1});
-  await press(`${requestKey}:manage:retry`);
+  assert.equal(await page.load("passive"), true);
+  assert.match(ui.detailBody.textContent, /This request is no longer available\./);
+  assert.match(ui.detailBody.textContent, /Previous cancel was not confirmed/);
+  await page.pane.commands.retry(`${requestKey}:manage`);
   assert.deepEqual(posts[1], posts[0], "Retry resends the exact command ID, method and arguments");
-  assert.match(ui.detailBody.textContent, /This item is no longer available\.[\s\S]*Request canceled\./);
-  assert.doesNotMatch(ui.detailBody.textContent, /not confirmed/);
-  t.mock.restoreAll();
-
-  const discarded = await lostCancel(t, [lost]);
-  press(`${requestKey}:manage:discard`);
-  assert.equal(discarded.app.writes.unresolved(`${requestKey}:manage`), null);
-  assert.match(ui.detailBody.textContent, /This item is no longer available\./);
-  assert.doesNotMatch(ui.detailBody.textContent, /not confirmed|Retry exact request/);
-  assert.equal(discarded.posts.length, 1);
+  assert.equal(page.app.writes.unresolved(`${requestKey}:manage`), null);
 });
 
 test("unconfirmed answer and snooze keep Retry when a refresh revokes grants, binds a target or adds a file", {skip}, async t => {
   let body = requestBody();
-  const {app, posts} = await requestPane(t, path => path.startsWith("/v1/commands/")
-    ? Promise.reject(new TypeError("reply lost")) : jsonReply(body));
-  await press(`${requestKey}:snooze`);
-  shown(`${requestKey}:answer-f`).listeners.get("input")[0]({currentTarget: {value: "Yes"}});
-  await ui.detailBody.querySelector("form").listeners.get("submit")[0]({preventDefault() {}});
+  const {app, page, posts} = await inboxApp(t, path => {
+    if (path.startsWith("/v1/commands/")) return Promise.reject(new TypeError("reply lost"));
+    if (path.startsWith("/v1/workspace")) return jsonReply(inboxBody([summary]));
+    return jsonReply(body);
+  });
+  await page.pane.commands.send("snooze");
+  page.pane.write("f", {text: "Yes"});
+  await page.pane.commands.send("answer");
   assert.deepEqual(posts.map(post => post.path), ["/v1/commands/human_request_snooze", "/v1/commands/human_request_answer"]);
   const [snooze, answer] = posts.map(post => post.body);
   const variants = [
     () => { app.state.projects[0].writable_actions = []; },
-    () => { app.state.projects[0].writable_actions = ownerActions; body = requestBody({target: {manifest_id: "m", attachment_id: null, sha256: digest}}); },
+    () => { app.state.projects[0].writable_actions = ownerActions; body = requestBody({protected: true, actions: [], target: {manifest_id: "m", attachment_id: null, sha256: digest}}); },
     () => { body = requestBody({fields: [textField, {...textField, id: "file", kind: "file"}]}); },
   ];
   for (const change of variants) {
     change();
-    assert.equal(await app.detail.load("passive"), true);
+    assert.equal(await page.load("passive"), true);
     assert.equal(shown(`${requestKey}:manage:unresolved`).getAttribute("aria-label"), "Unconfirmed snooze");
     assert.equal(shown(`${requestKey}:answer:unresolved`).getAttribute("aria-label"), "Unconfirmed answer");
-    await press(`${requestKey}:manage:retry`);
-    await press(`${requestKey}:answer:retry`);
+    await page.pane.commands.retry(`${requestKey}:manage`);
+    await page.pane.commands.retry(`${requestKey}:answer`);
     assert.deepEqual(posts.slice(-2).map(post => post.body), [snooze, answer], "each Retry resends its exact command");
   }
-  press(`${requestKey}:manage:discard`);
-  press(`${requestKey}:answer:discard`);
+  app.writes.discard(`${requestKey}:manage`);
+  app.writes.discard(`${requestKey}:answer`);
+  page.draw();
   assert.doesNotMatch(ui.detailBody.textContent, /not confirmed/);
 });
 
-const takeRow = {...summary, id: "take", task_id: null, kind: "media", target_id: "target", round_id: "round",
-  title: "Fishing idle", blocking: false};
-const inboxBody = (rows, counts = {}) => wrap({schema_version: 1, project_id: counts.project ?? null, parent_id: null, has_more: false, next_cursor: null,
-  rows, open_count: String(counts.open ?? rows.length), snoozed_count: String(counts.snoozed ?? 0),
-  answered_count: String(counts.answered ?? 0)});
+const takeRow = {...summary, id: "take", task_id: null, kind: "media", target_id: "target", round_id: "round", title: "Fishing idle", blocking: false};
 
 test("a pending take lists in Media review and opens there", {skip}, async t => {
   const reads = [];
-  t.mock.method(globalThis, "fetch", async path => {
+  const {app} = await setupApp(t, path => {
     reads.push(path);
     if (!path.startsWith("/v1/workspace")) return jsonReply('{"error":{"code":"NOT_FOUND"}}', 404);
     return jsonReply(inboxBody(path.includes("owner_inbox_kind=media") ? [takeRow] : [], {project: path.includes("project_id=") ? project : null}));
-  });
-  useHost(new WebHost());
-  t.after(() => useHost(null));
-  const app = new App(core, () => {});
-  app.state.projects = [{id: project, selector: projectSelector(project), name: "Project", tickets_readable: true, writable_actions: []}];
+  }, []);
   await app.go({surface: "inbox"});
   assert.match(ui.list.textContent, /Nothing needs you/);
   await app.go({surface: "project", project, tab: "media"});
@@ -153,7 +149,7 @@ const approvalField = {id: "approve", label: "Approve change", kind: "approval",
 
 test("answering a single-select custom request clears Open Needs You selection and refreshes the queue", {skip}, async t => {
   let answered = false;
-  const {app, posts} = await requestPane(t, (path, sent) => {
+  const {page, posts} = await inboxApp(t, (path, sent) => {
     if (path === "/v1/commands/human_request_answer") {
       answered = true;
       return Response.json({command_id: sent.at(-1).body.command_id, status: "succeeded", proof_kind: "browser_authelia_session",
@@ -161,27 +157,24 @@ test("answering a single-select custom request clears Open Needs You selection a
     }
     if (path.startsWith("/v1/workspace")) return jsonReply(inboxBody(answered ? [] : [summary], {answered: answered ? 1 : 0}));
     return jsonReply(requestBody({fields: [customChoice, approvalField]}));
-  }, {inbox: true});
-  await app.select(summary, {dataset: {key: `request:["${project}","ask"]`}});
-  shown(`${requestKey}:answer-route-opt_a`).listeners.get("change")[0]({currentTarget: {checked: true}});
-  shown(`${requestKey}:answer-route:custom`).listeners.get("input")[0]({currentTarget: {value: "Pick the cleanest option"}});
-  assert.equal(shown(`${requestKey}:answer-route-opt_a`).checked, false);
-  shown(`${requestKey}:answer-approve-approved`).listeners.get("change")[0]({currentTarget: {checked: true}});
-  await ui.detailBody.querySelector("form").listeners.get("submit")[0]({preventDefault() {}});
+  });
+  page.pane.write("route", {chosen: ["opt_a"]});
+  page.pane.write("route", {text: "Pick the cleanest option"});
+  assert.deepEqual(page.pane.draft.chosen("route"), []);
+  page.pane.write("approve", {chosen: ["approved"]});
+  await page.pane.commands.send("answer");
   assert.deepEqual(posts[0].body.args.answers, [
     {question_id: "route", option_ids: [], custom_text: "Pick the cleanest option"},
     {question_id: "approve", result: "approved"},
   ]);
-  assert.equal(app.detail.view, null);
-  assert.equal(app.state.selected, null);
+  assert.equal(page.pane.row, null);
   assert.equal(ui.shell.dataset.view, "list");
   assert.match(ui.list.textContent, /Nothing needs you/);
-  assert.match(ui.detailBody.textContent, /Select a ticket, request or agent/);
 });
 
-test("snoozing or passive resolution clears Open selection while pending Not checked stays open", {skip}, async t => {
+test("snoozing clears Open selection while pending Not checked stays open", {skip}, async t => {
   let status = "open";
-  const {app} = await requestPane(t, (path, sent) => {
+  const {page} = await inboxApp(t, (path, sent) => {
     if (path === "/v1/commands/human_request_answer") {
       return Response.json({command_id: sent.at(-1).body.command_id, status: "succeeded", proof_kind: "browser_authelia_session",
         result: {project_id: project, request_id: "ask", state: "pending", revision: "2", owner_snoozed: false}});
@@ -193,22 +186,11 @@ test("snoozing or passive resolution clears Open selection while pending Not che
     }
     if (path.startsWith("/v1/workspace")) return jsonReply(inboxBody(status === "open" ? [summary] : [], {snoozed: status === "snoozed" ? 1 : 0}));
     return jsonReply(requestBody({summary: {...summary, status}, fields: [approvalField]}));
-  }, {inbox: true});
-  await app.select(summary, {dataset: {key: `request:["${project}","ask"]`}});
-  shown(`${requestKey}:answer-approve-not_checked`).listeners.get("change")[0]({currentTarget: {checked: true}});
-  shown(`${requestKey}:answer-explanation`).listeners.get("input")[0]({currentTarget: {value: "Will check tomorrow"}});
-  await ui.detailBody.querySelector("form").listeners.get("submit")[0]({preventDefault() {}});
-  assert.equal(app.detail.view?.id, "ask", "pending Not checked keeps the request open");
-  assert.deepEqual(app.writes.form(`${requestKey}:answer`).draft, {});
-  await press(`${requestKey}:snooze`);
-  assert.equal(app.detail.view, null, "snoozing clears the Open selection");
-  assert.equal(app.state.selected, null);
-
-  status = "open";
-  await app.go({surface: "inbox"});
-  await app.select(summary, {dataset: {key: `request:["${project}","ask"]`}});
-  status = "answered";
-  assert.equal(await app.detail.load("passive"), true);
-  assert.equal(app.detail.view, null, "passive refresh clears selection once another client resolves it");
-  assert.equal(app.state.selected, null);
+  });
+  page.pane.write("approve", {chosen: ["not_checked"]});
+  page.pane.writeNote("Will check tomorrow");
+  await page.pane.commands.send("answer");
+  assert.equal(page.pane.row?.id, "ask", "pending Not checked keeps the request open");
+  await page.pane.commands.send("snooze");
+  assert.equal(page.pane.row, null, "snoozing clears the Open selection");
 });

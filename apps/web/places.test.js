@@ -58,13 +58,15 @@ const events = {
   "a live change of the project before": ({send}) => send(change({project_id: project, projection: "tickets"})),
   "a wish for more rows": ({app}) => { void app.loadMore(true); },
 };
-const rowsOf = ({page}) => (page?.kind === "tickets" ? page.data.tickets_page.units.map(unit => unit.ticket) : page?.data.rows ?? []);
+const rowsOf = ({needsYou, page}) => (needsYou ? needsYou.list.rows : page?.kind === "tickets" ? page.data.tickets_page.units.map(unit => unit.ticket) : page?.data.rows ?? []);
 
 for (const [move, {kind, from, to, only}] of Object.entries(moves)) for (const [event, interrupt] of Object.entries(events)) {
   test(`${move}, with ${event} in between`, {skip}, async t => {
     let held = null;
     const live = makeLiveHarness(t, async path => {
-      if (held && kindOf(new URL(path, "http://localhost")) === kind) await new Promise(done => { held.push(done); });
+      const reqKind = kindOf(new URL(path, "http://localhost"));
+      if (kind === "inbox" && reqKind === "tickets") return okJson({schema_version: 1, tickets_page: {project_id: null, has_more: false, next_cursor: null, facets: emptyFacets, units: [], counts: {scoped: "0", matched: "0", categories: []}}});
+      if (held && reqKind === kind) await new Promise(done => { held.push(done); });
       return answer(path);
     }), {app, workspace} = live;
     app.main.viewportOverride = {scrollTop: 0, height: 100, rowHeight: 46, overscan: 0, threshold: 1000};
@@ -97,7 +99,7 @@ for (const [move, {kind, from, to, only}] of Object.entries(moves)) for (const [
       assert.ok(rows.length >= perPage, `${rows.length} rows`);
       if (only) assert.ok(!ui.list.textContent.includes(`${project} `), "the screen shows the project before");
       else assert.deepEqual([...new Set(rows.map(row => row.project_id))].sort(), [project, otherProject].sort());
-    } finally { workspace.stop(); }
+    } finally { workspace.stop(); app.main.clear(); }
   });
 }
 

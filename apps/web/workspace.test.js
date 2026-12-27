@@ -93,10 +93,17 @@ test("never caches sessions, events, request forms or full messages", async t =>
   const excluded = ["/v1/web/session", "/v1/events", "/v1/projects", paths.request(project, "ask"),
     paths.message(project, "agent", "message")];
   for (const path of excluded) assert.equal(cacheable(path), false, path);
+  assert.equal(cacheable(`${paths.request(project, "ask")}?more=1`), false);
   for (const path of [paths.received(project, "agent", null), paths.roster(null), paths.inbox({}, null),
+    `${paths.request(project, "ask")}/answers`, `${paths.request(project, "ask")}/files?kind=submitted`,
+    `${paths.request(project, "ask")}/recipients?answer=a1`,
     paths.ticket(project, "ticket"), paths.history(project, "ticket", null)]) {
     assert.equal(cacheable(path), true, path);
   }
+  assert.deepEqual(describe(paths.inbox({}, null)).classes, ["needs_you"]);
+  assert.deepEqual(describe(paths.inbox({text: "sienna"}, null)).classes, ["needs_you", "history", "agents"]);
+  assert.deepEqual(describe(`${paths.request(project, "ask")}/files?kind=submitted`).classes, ["needs_you", "tickets"]);
+  assert.deepEqual(describe(`${paths.request(project, "ask")}/recipients?answer=a1`).classes, ["needs_you", "agents"]);
   const cache = new ProjectionCache("v");
   const calls = serve(t, () => reply("{}", '"form"'));
   await cachedRead(cache, paths.request(project, "ask"), signal);

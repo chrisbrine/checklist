@@ -261,7 +261,9 @@ const routeTable = [
   [/^\/v1\/projects\/[^/]+\/taxonomy$/, ["taxonomy"], "projects_read"],
   [/^\/v1\/projects\/[^/]+\/history$/, ["tickets", "received", "history"], "ticket_detail_read"],
   [/^\/v1\/projects\/[^/]+\/tickets\/[^/]+(\/(attempts|review|relations|attachments))?$/, ["tickets", "taxonomy", "integration"], "ticket_detail_read"],
-  [/^\/v1\/projects\/[^/]+\/requests\/[^/]+$/, ["needs_you"], "needs_you_read"],
+  [/^\/v1\/projects\/[^/]+\/requests\/[^/]+(\/answers)?$/, ["needs_you", "tickets", "agents"], "needs_you_read"],
+  [/^\/v1\/projects\/[^/]+\/requests\/[^/]+\/files$/, ["needs_you", "tickets"], "ticket_detail_read"],
+  [/^\/v1\/projects\/[^/]+\/requests\/[^/]+\/recipients$/, ["needs_you", "agents"], "needs_you_read"],
   [/^\/v1\/projects\/[^/]+\/media\/(types|rounds(\/[^/]+(\/counts|\/items(\/[^/]+(\/examples)?)?)?)?)$/, ["media"], "media_read"],
 ];
 
@@ -273,8 +275,10 @@ export function describe(path) {
   if (!ticketMatch && !match) return null;
   const project = url.pathname.match(/^\/v1\/projects\/([^/]+)/)?.[1] ?? url.searchParams.get("project_id");
   if (ticketMatch) return {project, classes: ticketMatch.classes, capability: ticketMatch.capability};
-  const classes = /^\/v1\/agents(\/roster)?$/.test(url.pathname) && url.searchParams.get("view") === "work"
-    ? ["agents", "tickets", "triages"] : match[1];
+  const classes = url.pathname === "/v1/workspace" && url.searchParams.get("text")
+    ? ["needs_you", "history", "agents"]
+    : /^\/v1\/agents(\/roster)?$/.test(url.pathname) && url.searchParams.get("view") === "work"
+      ? ["agents", "tickets", "triages"] : match[1];
   return {project, classes, capability: match[2]};
 }
 
@@ -292,7 +296,7 @@ export function cacheable(path) {
     "/v1/web/session", "/v1/events", "/v1/projects", "/v1/workspace/bootstrap",
     "/v1/workspace/activity", "/v1/workspace/overview", "/v1/workspace/overview/summary",
   ].includes(url.pathname)) return false;
-  if (/^\/v1\/projects\/[^/]+\/requests\//.test(url.pathname)) return false;
+  if (/^\/v1\/projects\/[^/]+\/requests\/[^/]+$/.test(url.pathname)) return false;
   if (isUncacheableTicketRoute(url.pathname)) return false;
   return !url.searchParams.has("message_id") && !url.searchParams.has("ids") && describe(path) !== null;
 }

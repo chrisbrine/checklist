@@ -1,5 +1,5 @@
 import {badge, button, el, facts, note, paragraphs, released, releaseMedia} from "./dom.js";
-import {requestKey} from "./inbox-view.js";
+import {requestKey} from "./needs-you-reads.js";
 import {nextCursor} from "./loader.js";
 import {downloadLink, isStill, projectIcon, takePieces, typeFromName, unavailableText} from "./media-view.js";
 import {scopedKey} from "./routes.js";

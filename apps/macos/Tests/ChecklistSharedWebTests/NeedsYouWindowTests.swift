@@ -92,15 +92,9 @@ extension WebPageTests {
         }
     }
 
-    func requireNewPage() throws {
-        let main = try String(contentsOf: builtPage().root.appendingPathComponent("main-pane.js"), encoding: .utf8)
-        try XCTSkipUnless(main.contains("NeedsYouPage"), "This web package does not open the shared Needs You page yet")
-    }
-
-    /// The page of CL-923 on the desk of CL-924. A package without that page skips this.
+    /// The page of CL-923 on the desk of CL-924.
     @MainActor
     func testTheRealPageWritesIntoTheDeskAndTheStripShowsTheRequest() async throws {
-        try requireNewPage()
         try await needsYou(NeedsYouNetwork(["p", "q"])) { window, fixture in
             let visit = window.state.needsYou, field = "document.querySelector(\"[data-key='field:notes:text']\")"
             visit.preference.shared = true

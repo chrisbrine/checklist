@@ -1,13 +1,19 @@
 import {rosterView} from "./agents-view.js";
 import {ticketToolbar} from "./filters-view.js";
-import {inboxPage} from "./inbox-view.js";
 import {integrationsView} from "./integrations-view.js";
+import {setPager, setStatus, ui} from "./layout.js";
 import {nextCursor} from "./loader.js";
+import {NeedsYouPage} from "./needs-you.js";
 import {epicRows, mediaPage} from "./project-view.js";
-import {isUnfilteredTickets, paths, scopedKey} from "./routes.js";
+import {isUnfilteredTickets, paths, placeOf, scopedKey} from "./routes.js";
 import {ticketSections} from "./tickets-view.js";
 
 const workspaceTitles = {overview: "Overview", activity: "Activity"};
+
+export function canReadList(state, kind) {
+  return state.surface !== "project" || kind !== "tickets"
+    || state.projects.some(project => project.id === state.project && project.tickets_readable);
+}
 
 export function spec(app, ticketOptions = null) {
   const {state} = app;
@@ -17,7 +23,7 @@ export function spec(app, ticketOptions = null) {
   const refreshFacets = ticketOptions?.facets !== "none";
   if (Object.hasOwn(workspaceTitles, state.surface)) return {kind: state.surface, title: workspaceTitles[state.surface]};
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
-  if (state.surface === "inbox") return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope: state.inbox.project ? {project_id: state.inbox.project} : all};
+  if (state.surface === "inbox") return {kind: "inbox", title: "Needs You"};
   if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
   if (state.tab === "epics") return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
   if (state.tab === "media" && !app.rounds.isOld) return {kind: "rounds", title: `${name} · Media review`};
@@ -33,7 +39,6 @@ export const views = {
     next: nextCursor("tickets", data),
   }),
   epics: (data, app) => ({nodes: epicRows(data, app.listContext()), next: nextCursor("epics", data)}),
-  inbox: inboxPage,
   media: mediaPage,
   rounds: (_data, app) => app.reviewPage.view(),
   agents: (data, app) => ({nodes: rosterView(data, app.listContext()), next: nextCursor("agents", data)}),
@@ -63,4 +68,30 @@ export function listContext(app, quiet) {
     onMachine: computer => quiet(app.main.roster.toggle(computer)),
     onSession: (agent, trigger) => app.open({kind: "session", project: agent.project_id, id: agent.id, title: agent.label, row: agent}, trigger),
   };
+}
+
+/** Open a ticket linked from Needs You by navigating to its project Tickets tab. */
+async function openNeedsYouTicket(app, project, id) {
+  await app.go({surface: "project", project, tab: "tickets"});
+  if (app.state.surface !== "project" || app.state.project !== project || app.state.tab !== "tickets") return;
+  return app.open({kind: "ticket", project, id, title: "Ticket", row: {id}}, {dataset: {key: ""}});
+}
+
+/** Mount or refresh the shared Needs You page inside MainPane, releasing any Media review canvases on entry. */
+export function mountNeedsYou(pane, mode, nameMainFn, setListed) {
+  const {app} = pane, isNew = !pane.needsYou;
+  pane.needsYou ??= new NeedsYouPage(app, {openTicket: (project, id) => openNeedsYouTicket(app, project, id)});
+  if (mode === "passive" && !isNew) return pane.needsYou.applyGrants();
+  pane.abort(); app.pages?.clear(); app.deck.clear(); app.reviewPage.sounds.clear();
+  nameMainFn({kind: "inbox", title: "Needs You"});
+  setListed(placeOf(app.state)); pane.page = pane.next = null;
+  setPager({hasMore: false}); setStatus("");
+  return pane.needsYou.enter();
+}
+
+/** Tear down the Needs You page when switching to another surface or clearing the pane. */
+export function leaveNeedsYou(pane) {
+  if (!pane.needsYou) return;
+  pane.needsYou.clear(); pane.needsYou = null;
+  delete ui.shell.dataset.request;
 }

@@ -220,3 +220,15 @@ test("Compare says what happened: the read failed, or the owner went on to anoth
   await rest(100);
   assert.deepEqual([await tab.run(() => window.said.filter(text => /version/.test(text))), await tab.run(() => document.querySelector("dialog"))], [[], null]);
 });
+
+test("double-clicking Compare during a slow files load never announces No earlier version was kept", {skip}, async () => {
+  await openReview();
+  await tab.run(() => { window.said.length = 0; });
+  await begin(1, () => bench.press("file:compare"));
+  await bench.press("file:compare");
+  await rest(50);
+  assert.deepEqual(await tab.run(() => window.said.filter(text => /No earlier version/.test(text))), []);
+  bench.release("", true);
+  await tab.until("both versions", () => document.querySelectorAll(".ask-stage img").length === 2);
+  assert.deepEqual(await tab.run(() => window.said.filter(text => /No earlier version/.test(text))), []);
+});

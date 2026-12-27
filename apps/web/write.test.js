@@ -27,8 +27,8 @@ class Element {
   find(test) { return this.all().find(test) ?? null; }
 }
 globalThis.document = {createElement: tag => new Element(tag)};
-const {OwnerWrites, commandId, composer, failure, receiptText, requestArgs} = await import("./write-view.js");
-const {answerArgs, browserAnswerable, requestDetail} = await import("./inbox-view.js");
+const {OwnerWrites, commandId, composer, failure, receiptText, requestArgs, unresolvedNotice} = await import("./write-view.js");
+const {browserActions, commandFor, rulesOf} = await import("./needs-you-model.js");
 
 function packageDirectory() {
   if (process.env.CHECKLIST_WEB_PACKAGE) return process.env.CHECKLIST_WEB_PACKAGE;
@@ -183,93 +183,37 @@ test("receipt text reports delivery honestly and never claims acknowledgment", (
   assert.equal(receiptText("human_request_snooze", {owner_snoozed: false}, {}), "Request is back in Needs You.");
 });
 
-const field = (id, kind, extra = {}) => ({id, label: `Q ${id}`, kind, required: true, multiple: false, allow_custom: false, options: [], ...extra});
+const field = (id, kind, extra = {}) => ({id, label: `Q ${id}`, kind, required: true, multiple: false, allow_custom: false, options: [], explains_file: false, ...extra});
 const options = [{id: "a", label: "Alpha"}, {id: "b", label: "Beta"}];
 function request(fields, extra = {}) {
   return {summary: {id: "ask", project_id: project, status: "open", revision: "7", form_revision: "3", blocking: true, task_id: "ticket",
-    created_at: null}, description: "", fields, answers: [], target: null, ...extra};
+    kind: "request", target_id: null, round_id: null, title: "Question", created_at: "2026-12-26T09:00:00Z", purpose: "question", withheld: []},
+    description: "", fields, answers: [], target: null, protected: false, actions: ["answer", "partial", "clarification", "cannot_do", "snooze", "cancel"],
+    files: [], file_totals: {submitted: "0", earlier_request: "0", earlier_review: "0"}, forms: [], answer_total: "0", withheld: [], ...extra};
 }
+const byKey = (nodes, key) => nodes.filter(Boolean).flatMap(node => [node, ...node.all()]).find(node => node.dataset.key === key);
 
-test("answer arguments follow the native human_request_answer contract", () => {
+test("shared request rules and commandFor follow the native human_request_answer contract", () => {
   const detail = request([field("t", "text"), field("c", "choice", {multiple: true, allow_custom: true, options}),
     field("ap", "approval"), field("opt", "check", {required: false})]);
-  assert.deepEqual(answerArgs(detail, {}).missing, ["Q t", "Q c", "Q ap"]);
-  const draft = {t: "Yes", c: ["a", "b"], "c:custom": " more ", ap: "not_checked"};
-  assert.deepEqual(answerArgs(detail, draft).missing, ["Explanation for Not checked"]);
-  assert.deepEqual(answerArgs(detail, {...draft, explanation: " checked later "}).args, {
-    request_id: "ask", expected_revision: 7, form_revision: 3, explanation: "checked later",
+  assert.deepEqual(rulesOf(core, detail, {}).missing.map(item => item.field_id), ["t", "c", "ap"]);
+  const draft = {text: {t: "Yes", c: " more "}, selections: {c: ["a", "b"], ap: ["not_checked"]}, files: {}, explanation: "", inspected: []};
+  assert.equal(rulesOf(core, detail, draft).actions.answer, "note");
+  const ready = rulesOf(core, detail, {...draft, explanation: " checked later "});
+  assert.equal(ready.actions.answer, null);
+  assert.deepEqual(commandFor("answer", detail, ready.answers, " checked later ").args, {
+    request_id: "ask", expected_revision: 7, form_revision: 3, response: "answered", explanation: "checked later",
     answers: [{question_id: "t", text: "Yes"}, {question_id: "c", option_ids: ["a", "b"], custom_text: "more"},
       {question_id: "ap", result: "not_checked"}],
   });
-  assert.ok(browserAnswerable(detail));
-  assert.equal(browserAnswerable(request([field("f", "file")])), false);
-  assert.equal(browserAnswerable(request([field("t", "text")], {target: {sha256: "a"}})), false);
-  const notice = request([]);
+  const canAll = action => allActions.includes(action);
+  assert.equal(browserActions(detail, canAll).has("answer"), true);
+  assert.equal(browserActions(request([field("f", "either")]), canAll).has("answer"), false);
+  assert.equal(browserActions(request([field("t", "text")], {protected: true, actions: []}), canAll).size, 0);
+  const notice = request([], {actions: ["snooze", "cancel"]});
   notice.summary.task_id = null;
-  assert.equal(browserAnswerable(notice), false);
-});
-
-function context(granted, calls = []) {
-  const writes = new OwnerWrites({state: {projects: [{id: project, writable_actions: granted}]}});
-  return {writes, projectName: () => "Project", can: action => writes.allowed(project, action), render: () => calls.push("render"),
-    answer: args => calls.push(["answer", args]), snooze: value => calls.push(["snooze", value]), cancel: reason => calls.push(["cancel", reason])};
-}
-
-const text = nodes => nodes.filter(Boolean).map(node => node.textContent).join("\n");
-const byKey = (nodes, key) => nodes.filter(Boolean).flatMap(node => [node, ...node.all()]).find(node => node.dataset.key === key);
-
-test("request detail shows only granted owner actions and the honest Mac notice", () => {
-  assert.match(text(requestDetail(request([field("t", "text")]), context([]))), /Read-only\. This browser session cannot change/);
-  const files = text(requestDetail(request([field("f", "either")]), context(allActions)));
-  assert.match(files, /File uploads and protected approvals require the Mac app\./);
-  assert.doesNotMatch(files, /Send answer/);
-  assert.match(text(requestDetail(request([field("t", "text")], {target: {sha256: "a"}}), context(allActions))), /require the Mac app/);
-  const snoozed = request([field("t", "text")]);
-  snoozed.summary.status = "snoozed";
-  const nodes = requestDetail(snoozed, context(["human_request_snooze"]));
-  assert.match(text(nodes), /Unsnooze/);
-  assert.doesNotMatch(text(nodes), /Send answer|Cancel request/);
-  assert.doesNotMatch(text(requestDetail({...snoozed, summary: {...snoozed.summary, status: "answered"}}, context(allActions))), /Snooze|Send answer/);
-  const notice = request([]);
-  notice.summary.task_id = null;
-  const noticeText = text(requestDetail(notice, context(allActions)));
-  assert.match(noticeText, /Snooze/);
-  assert.match(noticeText, /Cancel request/);
-  assert.doesNotMatch(noticeText, /Send answer|require the Mac app/);
-  assert.match(text(requestDetail(notice, context(["human_request_answer"]))), /Read-only/);
-});
-
-test("the answer form validates required questions before sending and submits typed answers", () => {
-  const calls = [];
-  const ctx = context(allActions, calls);
-  const detail = request([field("t", "text"), field("c", "choice", {options})]);
-  const key = "request:project-a:ask:answer";
-  const form = requestDetail(detail, ctx).find(node => node?.tag === "form");
-  form.handlers.submit({preventDefault() {}});
-  assert.match(ctx.writes.form(key).message, /Answer the required questions first: Q t; Q c\./);
-  const nodes = [form];
-  const textArea = byKey(nodes, `${key}-t`);
-  textArea.handlers.input({currentTarget: {value: "Ship it"}});
-  byKey(nodes, `${key}-c-b`).handlers.change({currentTarget: {checked: true}});
-  form.handlers.submit({preventDefault() {}});
-  assert.deepEqual(calls.at(-1), ["answer", {request_id: "ask", expected_revision: 7, form_revision: 3,
-    answers: [{question_id: "t", text: "Ship it"}, {question_id: "c", option_ids: ["b"]}]}]);
-  assert.equal(byKey(nodes, `${key}-c-b`).attrs.type, "radio");
-});
-
-test("cancel needs an explicit second step and sends the optional reason", () => {
-  const calls = [];
-  const ctx = context(allActions, calls);
-  const detail = request([field("t", "text")]);
-  const key = "request:project-a:ask";
-  byKey(requestDetail(detail, ctx), `${key}:cancel`).handlers.click();
-  assert.equal(calls.filter(call => call[0] === "cancel").length, 0);
-  const confirming = requestDetail(detail, ctx);
-  byKey(confirming, `${key}-cancel-reason`).handlers.input({currentTarget: {value: " duplicate "}});
-  byKey(confirming, `${key}:cancel-confirm`).handlers.click();
-  assert.deepEqual(calls.at(-1), ["cancel", "duplicate"]);
-  byKey(requestDetail(detail, ctx), `${key}:snooze`).handlers.click();
-  assert.deepEqual(calls.at(-1), ["snooze", true]);
+  assert.deepEqual([...browserActions(notice, canAll)].sort(), ["cancel", "snooze"]);
+  assert.equal(browserActions(notice, action => action === "human_request_answer").size, 0);
 });
 
 test("the composer refuses an empty body, sends trimmed text and keeps its draft on failure", async () => {
@@ -295,102 +239,24 @@ test("an agent message reports queued delivery from the decoded receipt", async 
   assert.equal(writes.form("m").message, "Message queued for pickup. The agent has not acknowledged it yet.");
 });
 
-/** A request detail wired to real owner writes, as the detail pane wires it; `current()` is the latest read. */
-function wiredContext(writes, current) {
-  const key = "request:project-a:ask";
-  const send = (form, method, args) => writes.submit(`${key}:${form}`, method, project, args, () => {});
-  return {writes, projectName: () => "Project", can: () => true, render: () => {},
-    retry: formKey => writes.retry(formKey, () => {}),
-    answer: args => send("answer", "human_request_answer", args),
-    snooze: snoozed => send("manage", "human_request_snooze", requestArgs(current().summary, {snoozed})),
-    cancel: reason => send("manage", "human_request_cancel", requestArgs(current().summary, reason ? {reason} : {}))};
-}
-
-function revised(revision, status) {
-  const detail = request([field("t", "text")]);
-  detail.summary = {...detail.summary, revision: String(revision), form_revision: "1", status};
-  return detail;
-}
-
-test("an unconfirmed snooze survives a passive refresh and resends its exact command until discarded", async t => {
-  const {writes, calls} = await owner(t, () => Promise.reject(new TypeError("reply lost")));
-  const key = "request:project-a:ask";
-  let current = revised(1, "open");
-  const ctx = wiredContext(writes, () => current);
-  await byKey(requestDetail(current, ctx), `${key}:snooze`).handlers.click();
-  const original = {command_id: calls[0].body.command_id, args: {request_id: "ask", expected_revision: 1, form_revision: 1, snoozed: true}};
-  assert.deepEqual(calls[0].body.args, original.args);
-
-  current = revised(2, "snoozed");
-  const refreshed = requestDetail(current, ctx);
-  assert.doesNotMatch(text(refreshed), /Unsnooze/, "the refresh does not flip the unresolved snooze");
-  assert.equal(byKey(refreshed, `${key}:snooze`), undefined);
-  assert.match(text(refreshed), /Previous snooze was not confirmed\. Retry the exact request to check its receipt, or discard/);
-  assert.equal(byKey(refreshed, `${key}:manage:unresolved`).attrs["aria-label"], "Unconfirmed snooze");
-  assert.deepEqual({command_id: writes.unresolved(`${key}:manage`).commandId, args: writes.unresolved(`${key}:manage`).args}, original);
-
-  await byKey(refreshed, `${key}:manage:retry`).handlers.click();
-  assert.deepEqual({command_id: calls[1].body.command_id, args: calls[1].body.args}, original, "the retry is the exact command");
-  assert.equal(calls[1].path, "/v1/commands/human_request_snooze");
-
-  byKey(requestDetail(current, ctx), `${key}:manage:discard`).handlers.click();
-  assert.equal(writes.unresolved(`${key}:manage`), null);
-  const fresh = requestDetail(current, ctx);
-  assert.doesNotMatch(text(fresh), /not confirmed/);
-  await byKey(fresh, `${key}:snooze`).handlers.click();
-  assert.notEqual(calls[2].body.command_id, original.command_id, "only an explicit discard starts a new command");
-  assert.deepEqual(calls[2].body.args, {request_id: "ask", expected_revision: 2, form_revision: 1, snoozed: false});
-  assert.equal(calls.length, 3);
-});
-
-test("an unconfirmed answer replaces the answer form until its exact retry confirms the receipt", async t => {
-  const outcomes = [() => new Response(null, {status: 503}), body => Response.json(requestReceipt(body.command_id, {state: "answered"}))];
+test("unresolvedNotice preserves exact Retry and explicit Discard for unconfirmed request commands", async t => {
+  const outcomes = [() => Promise.reject(new TypeError("reply lost")), () => Promise.reject(new TypeError("reply lost")),
+    body => Response.json(requestReceipt(body.command_id, {state: "answered"}))];
   const {writes, calls} = await owner(t, (body, count) => outcomes[count - 1](body));
-  const key = "request:project-a:ask:answer";
-  const ctx = wiredContext(writes, () => revised(1, "open"));
-  await ctx.answer({...requestArgs(revised(1, "open").summary), answers: [{question_id: "t", text: "Yes"}]});
-  const closed = requestDetail(revised(2, "answered"), ctx);
-  assert.match(text(closed), /Previous answer was not confirmed/, "the notice stays after the request closed");
-  assert.equal(closed.find(node => node?.tag === "form"), undefined);
-  assert.ok(await byKey(closed, `${key}:retry`).handlers.click());
-  assert.equal(calls[1].body.command_id, calls[0].body.command_id);
-  assert.deepEqual(calls[1].body.args, calls[0].body.args);
-  assert.equal(writes.unresolved(key), null);
-  assert.match(text(requestDetail(revised(2, "answered"), ctx)), /Answer sent\./);
-});
-
-test("single-select allow_custom clears radio on custom text, clears custom on radio, and updates validation live", () => {
-  const calls = [];
-  const ctx = context(allActions, calls);
-  const detail = request([field("c", "choice", {allow_custom: true, options}), field("ap", "approval")]);
-  const key = "request:project-a:ask:answer";
-  const form = requestDetail(detail, ctx).find(node => node?.tag === "form");
-  const radioA = byKey([form], `${key}-c-a`);
-  const radioB = byKey([form], `${key}-c-b`);
-  const custom = byKey([form], `${key}-c:custom`);
-  radioA.handlers.change({currentTarget: {checked: true}});
-  assert.deepEqual(ctx.writes.form(key).draft.c, ["a"]);
-  custom.handlers.input({currentTarget: {value: "Do what you think is best"}});
-  assert.deepEqual(ctx.writes.form(key).draft.c, []);
-  assert.equal(radioA.checked, false);
-  assert.equal(radioA.attrs.checked, undefined);
-  form.handlers.submit({preventDefault() {}});
-  assert.match(ctx.writes.form(key).message, /Answer the required questions first: Q ap\./);
-  const rerendered = requestDetail(detail, ctx).find(node => node?.tag === "form");
-  assert.equal(byKey([rerendered], `${key}-c-a`).attrs.checked, undefined);
-  assert.equal(byKey([rerendered], `${key}-c:custom`).value, "Do what you think is best");
-  byKey([rerendered], `${key}-ap-approved`).handlers.change({currentTarget: {checked: true}});
-  assert.equal(ctx.writes.form(key).message, null);
-  rerendered.handlers.submit({preventDefault() {}});
-  assert.deepEqual(calls.at(-1), ["answer", {request_id: "ask", expected_revision: 7, form_revision: 3,
-    answers: [{question_id: "c", option_ids: [], custom_text: "Do what you think is best"}, {question_id: "ap", result: "approved"}]}]);
-  byKey([rerendered], `${key}-c-b`).handlers.change({currentTarget: {checked: true}});
-  assert.deepEqual(ctx.writes.form(key).draft.c, ["b"]);
-  assert.equal(ctx.writes.form(key).draft["c:custom"], "");
-  assert.equal(byKey([rerendered], `${key}-c:custom`).value, "");
-  assert.deepEqual(answerArgs(detail, {c: ["a"], "c:custom": "Override", ap: "approved"}).args.answers[0],
-    {question_id: "c", option_ids: [], custom_text: "Override"});
-  assert.equal(radioB.attrs.type, "radio");
+  const manageKey = "request:project-a:ask:manage", answerKey = "request:project-a:ask:answer";
+  const ctx = {writes, render: () => {}, retry: key => writes.retry(key, () => {})};
+  await writes.submit(manageKey, "human_request_snooze", project, requestArgs({id: "ask", revision: "1", form_revision: "1"}, {snoozed: true}), () => {});
+  const original = {command_id: calls[0].body.command_id, args: calls[0].body.args};
+  const notice = unresolvedNotice(manageKey, ctx);
+  assert.equal(notice.attrs["aria-label"], "Unconfirmed snooze");
+  await byKey([notice], `${manageKey}:retry`).handlers.click();
+  assert.deepEqual({command_id: calls[1].body.command_id, args: calls[1].body.args}, original);
+  byKey([notice], `${manageKey}:discard`).handlers.click();
+  assert.equal(writes.unresolved(manageKey), null);
+  assert.equal(unresolvedNotice(manageKey, ctx), null);
+  await writes.submit(answerKey, "human_request_answer", project, {request_id: "ask", expected_revision: 1, form_revision: 1, response: "answered", answers: [{question_id: "t", text: "Yes"}]}, () => {});
+  assert.equal(calls[2].path, "/v1/commands/human_request_answer");
+  assert.equal(writes.unresolved(answerKey), null);
 });
 
 test("the Home Screen manifest is fetched with the session cookie", () => {

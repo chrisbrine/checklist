@@ -69,9 +69,17 @@ export class NeedsYouPage {
     this.draw();
   }
 
+  #restoreFilters() {
+    if (this.host.hasStrip || !this.app.state.inbox) return;
+    this.filter = {...everything, ...this.app.state.inbox};
+    if (!this.maySee(this.filter.project)) this.filter.project = "";
+    this.typed = this.filter.text;
+  }
+
   /** Opens the page: at one request {project, id}, where a page before this one was, or at the first thing that waits. */
   async enter(request = null) {
     this.#forget();
+    this.#restoreFilters();
     const before = this.place.read();
     if (before && !request) Object.assign(this, {segment: before.segment, filter: {...everything, status: before.filter.status, project: this.maySee(before.filter.project) ? before.filter.project : ""}});
     ui.list.replaceChildren(this.rows);
@@ -189,6 +197,10 @@ export class NeedsYouPage {
 
   setFilter(change) {
     this.filter = {...this.filter, ...change};
+    if (!this.host.hasStrip && this.app.state.inbox) {
+      this.app.state.inbox = this.filter;
+      this.app.persistNav();
+    }
     this.list.abort();
     this.list = this.#newList(); // Rows of another filter would stand under the wrong name.
     return this.#ask(this.#readList());

@@ -5,7 +5,7 @@ import {NotesPanelState, bindNotesContext} from "./detail-notes.js";
 import {DetailSegmentState} from "./detail-segments.js";
 import {TextFileInspector, buildTicketPaneContext, loadOptionalTicketReads, loadWorkSubmissions, sections, ticketDetail} from "./detail-view.js";
 import {button, note, replace} from "./dom.js";
-import {mediaSummary, missingRequestNotices, requestDetail} from "./inbox-view.js";
+import {mediaSummary} from "./inbox-media.js";
 import {announce, showDetail, showList, ui} from "./layout.js";
 import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
 import {openEmbeddedMedia} from "./media-view.js";
@@ -15,7 +15,6 @@ import {stripBidi} from "./rich-text.js";
 import {paths, scopedKey} from "./routes.js";
 import {TicketHost} from "./ticket-intents.js";
 import {ticketReads} from "./ticket-routes.js";
-import {requestLeftInbox} from "./write-view.js";
 
 const placeholder = "Select a ticket, request or agent to see its details.";
 const emptyPage = () => ({rows: [], next: null, status: "loading", error: null});
@@ -24,7 +23,7 @@ const emptyPage = () => ({rows: [], next: null, status: "loading", error: null})
 export class DetailPane {
   lane = new Lane(); lanes = new Map(); view = null; open = new Set(); openSources = new Set(); sections = new Map();
   history = new BackStack(); deps = new TicketDependencyTracker(); segmentState = new DetailSegmentState();
-  textInspector = new TextFileInspector(); notesState = new NotesPanelState(); data = null; message = null; received = null; request = null; missing = null;
+  textInspector = new TextFileInspector(); notesState = new NotesPanelState(); data = null; message = null; received = null;
   extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
   flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   #quietTimer = null;
@@ -47,7 +46,7 @@ export class DetailPane {
 
   #reset() {
     this.abort(); this.textInspector.teardown(); this.notesState.reset(); this.lanes.clear(); this.open = new Set(); this.openSources = new Set(); this.sections = new Map(); this.deps.clear();
-    this.data = this.message = this.received = this.request = this.missing = null;
+    this.data = this.message = this.received = null;
     this.extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
     this.flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   }
@@ -70,7 +69,7 @@ export class DetailPane {
     if (!v || v.kind === "round") return [];
     if (v.kind === "item") return [this.app.rounds.details.itemPath(v)];
     if (v.kind === "session") return [paths.received(v.project, v.id, null)];
-    if (v.kind === "request") return v.row.kind === "media" ? [] : [paths.request(v.project, v.id)];
+    if (v.kind === "request") return [];
     return [paths.ticket(v.project, v.id), paths.section(v.project, v.id, "relations", null),
       ...[...this.#activeSectionIds()].map(id => this.#sectionPath(id, null)), ...this.#workPaths(v)];
   }
@@ -137,7 +136,6 @@ export class DetailPane {
   }
 
   #handleLoadError(view, error, mode) {
-    if (this.#missingRequest(view, error)) { this.#render(this.#missingNodes(), mode); return true; }
     if (view.kind === "ticket" && error instanceof ReadRefused && error.status === 404) {
       this.#render([note("This ticket was permanently removed.", "warning"), button("Close", () => this.close(), {data: {key: "detail:close-missing"}})], mode);
       return true;
@@ -151,21 +149,17 @@ export class DetailPane {
     const view = this.view;
     if (!view) return true;
     if (view.kind === "request" && view.row.kind === "media") { this.#render(mediaSummary(view.row, this.app, this.app.media(view.project)), mode); return true; }
-    const read = {ticket: s => this.#ticket(s, mode), request: s => this.#request(s), session: s => this.#session(s),
+    const read = {ticket: s => this.#ticket(s, mode), session: s => this.#session(s),
       item: s => this.app.rounds.details.itemPane(s, view), round: async () => this.app.rounds.details.roundPane()}[view.kind];
+    if (!read) return true;
     try {
       const made = await this.app.run(this.lane, read), nodes = typeof made === "function" ? made() : made;
-      if (this.view === view) this.#renderLoaded(view, nodes, mode);
+      if (this.view === view) this.#render(nodes, mode);
       return true;
     } catch (error) {
       if (interrupted(error)) throw error;
       return this.#handleLoadError(view, error, mode);
     }
-  }
-
-  #renderLoaded(view, nodes, mode) {
-    if (mode === "passive" && this.request && requestLeftInbox(this.app, view, this.request.summary.status)) { this.close(); this.app.main.render("passive"); return; }
-    this.#render(nodes, mode);
   }
 
   #render(nodes, mode) { replace(ui.detailBody, nodes, {passive: mode === "passive", announce}); }
@@ -245,24 +239,9 @@ export class DetailPane {
     if (this.view === view) this.#render(this.#ticketNodes(), "passive");
   }
 
-  async #request(signal) {
-    const {project, id} = this.view;
-    this.request = (await this.app.reader.json(paths.request(project, id), "decodeRequestDetail", {project_id: project, parent_id: id}, signal)).data.item;
-    this.missing = null; return requestDetail(this.request, this.actions.requestContext());
-  }
-
-  #missingRequest(view, error) {
-    if (view.kind !== "request" || !(error instanceof ReadRefused) || error.status !== 404 || this.view !== view) return false;
-    this.request = null; this.missing = failureText(error); return true;
-  }
-
-  #missingNodes() { return [note(this.missing, "warning"), ...missingRequestNotices(this.view.project, this.view.id, this.actions.formContext())]; }
-
   repaint() {
     const kind = this.view?.kind;
     if (kind === "ticket" && this.data) this.#render(this.#ticketNodes(), "passive");
-    if (kind === "request" && this.request) this.#render(requestDetail(this.request, this.actions.requestContext()), "passive");
-    else if (kind === "request" && this.missing) this.#render(this.#missingNodes(), "passive");
     if (kind === "session") this.#render(this.#sessionNodes(), "passive");
   }
 

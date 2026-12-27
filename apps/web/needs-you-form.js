@@ -18,7 +18,7 @@ function safety(pane, field, id) {
 }
 
 function textArea(pane, field, {label, rows, describedBy}) {
-  return textField("textarea", {className: "ask-text", attrs: {rows, "aria-label": label, "aria-describedby": describedBy, readonly: !pane.draft.isReady || pane.commands.isBusy},
+  return textField("textarea", {className: "ask-text", attrs: {rows, "aria-label": label, "aria-describedby": describedBy, readonly: !pane.draft.isReady || pane.commands.isBusy || Boolean(pane.newer)},
     data: {key: `field:${field.id}:text`}, on: {input: event => pane.write(field.id, {text: event.currentTarget.value})}},
   () => pane.draft.text(field.id));
 }
@@ -32,7 +32,7 @@ function pick(pane, field, value, isOn) {
 /** One choice. The whole row is its target. */
 function optionRow(pane, field, [value, text], name) {
   const type = field.multiple && field.kind === "choice" ? "checkbox" : "radio";
-  const input = choiceField({attrs: {type, name, checked: pane.draft.chosen(field.id).includes(value), disabled: !pane.draft.isReady || pane.commands.isBusy}, data: {key: `field:${field.id}:${value}`},
+  const input = choiceField({attrs: {type, name, checked: pane.draft.chosen(field.id).includes(value), disabled: !pane.draft.isReady || pane.commands.isBusy || Boolean(pane.newer)}, data: {key: `field:${field.id}:${value}`},
     on: {change: event => pane.write(field.id, {chosen: pick(pane, field, value, event.currentTarget.checked)})}});
   return el("label", {className: "ask-option"}, input, el("span", {text}));
 }

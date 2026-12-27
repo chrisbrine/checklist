@@ -55,6 +55,21 @@ test("the web edge refuses a query name that it does not know", () => {
     `/v1/projects/${projectSelector(id)}/policy?limit=5`, "/v1/unknown"]) assert.equal(passesEdge(path), false, path);
 });
 
+test("the web edge allows Needs You detail more=1 and paged answer, file and recipient reads and refuses invalid variants", () => {
+  const root = "/v1/projects/p1_61/requests/first%20question";
+  for (const suffix of ["", "?more=1", "/answers", "/answers?cursor=x&limit=10", "/files?kind=submitted",
+    "/files?limit=50&kind=earlier_review&cursor=x", "/files?cursor=y&kind=earlier_request", "/recipients?answer=a",
+    "/recipients?limit=1&cursor=abc&answer=a%20b"]) {
+    assert.ok(passesEdge(root + suffix), root + suffix);
+  }
+  for (const suffix of ["?more=0", "?more=1&more=1", "/files", "/files?kind=earlier", "/answers?limit=51",
+    "/answers?unknown=x", "/answers?cursor=x&cursor=y", "/files?kind=submitted&kind=submitted", "/recipients",
+    "/recipients?answer=", "/recipients?answer=x&answer=y", "/recipients?answer=x&limit=1&limit=2",
+    "/recipients?answer=x&kind=submitted", "/answers?more=1", "/answer"]) {
+    assert.equal(passesEdge(root + suffix), false, root + suffix);
+  }
+});
+
 test("the web edge allows GET /v1/integrations with limit and cursor only and refuses setup, check, webhook and mutation routes", () => {
   for (const ok of ["/v1/integrations", "/v1/integrations?limit=25", "/v1/integrations?limit=50",
     `/v1/integrations?cursor=${cursor}`, "/v1/integrations?limit=50&cursor=cHJvai0xfGxpbmstMQ"]) {
