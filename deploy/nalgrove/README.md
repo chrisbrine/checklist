@@ -848,3 +848,115 @@ so neither waits on the other while holding it:
   is active, then takes the lock and checks again under it.
 - A job that already runs under the lock delays a deploy by at most 15 minutes;
   after that the deploy goes on beside it, since both run under their caps.
+
+
+## External integration edge (CL-759)
+
+External integrations (GitHub, Sentry and Fleet Gitea; [external-integrations.md](../../docs/external-integrations.md))
+run all credential encryption/decryption and outbound HTTPS requests inside the
+dedicated `checklist-integration-edge` container (`stacks/checklist/compose.yml`,
+`--profile integrations`) rather than in `checklist-server`.
+
+### Network topology and egress isolation
+
+`manage.sh prepare` (`ensure_checklist_integration_networks` in Fleet's
+`lib/common.sh`) creates three dedicated bridges enforced by
+`host/app-access.nft` (`checklist_integration_forward`,
+`checklist_integration_output` and `host_input`):
+
+| Network | Bridge | Subnet | Internal | Allowed traffic |
+| --- | --- | --- | --- | --- |
+| `checklist-integration-bridge` | `fl-cl-int-br` | `10.203.7.0/29` | Yes | `checklist-server` (`10.203.7.2`) -> `checklist-integration-edge` (`10.203.7.3`) TCP `8445` only (TLS + HMAC) |
+| `checklist-integration-egress` | `fl-cl-int-eg` | `10.203.8.0/29` | No | `checklist-integration-edge` (`10.203.8.2`) -> public IPv4 TCP `443` only, plus Docker-DNATed Fleet Caddy (`@LAN_IP@:443` on `@PROXY_BRIDGE@` for Fleet Gitea) and AdGuard DNS (`@LAN_IP@:53` on `@PROXY_BRIDGE@`). Drops IPv6, non-443 ports, LAN, host ports, other Docker bridges, Tailscale CGNAT (`100.64.0.0/10`), metadata (`169.254.0.0/16`) and all RFC 1918 / bogon / multicast ranges. |
+| `checklist-integration-vault` | `fl-cl-int-vt` | `10.203.9.0/29` | Yes | `checklist-integration-edge` (`10.203.9.2`) -> `checklist-integration-vault` (`10.203.9.3`) TCP `8446` only (TLS + bearer token) |
+
+`checklist-server` keeps zero internet route, never joins `integration-egress`
+or `integration-vault`, and never mounts `integration-key` or the public CA
+bundle. `checklist-integration-edge` runs as UID/GID `65530`, `read_only: true`,
+`cap_drop: [ALL]`, `no-new-privileges:true`, `mem_limit: 256m`, `memswap_limit: 256m`,
+and mounts `/etc/ssl/certs/ca-certificates.crt` read-only solely inside the edge.
+
+### Secret custody, Backrest backup and vault machine identity
+
+- **`integration_key_file`:** Fleet's `stacks/checklist/init.sh` idempotently
+  generates `/srv/appdata/.secrets/checklist/integration-key` (mode `0600`,
+  UID/GID `65530:65530`, versioned `v1:<base64url-no-pad 32 bytes>` keyring)
+  outside git. It is mounted read-only at `/run/fleet-integration-key` ONLY in
+  `checklist-integration-edge`. Because Nalgrove's nightly Backrest `appdata`
+  plan snapshots `/sources/appdata` (`/srv/appdata`) excluding only `immich/*`,
+  `backrest/cache` and `sillytavern.img`, this key file and
+  `/srv/appdata/.secrets/checklist/integration-vault/` are included in encrypted
+  Backrest restic snapshots automatically.
+- **Per-slot bridge secret and TLS:** `manage.sh integration-edge-init-slot`
+  (`stacks/checklist/integration_edge.py init-slot`) provisions a per-slot
+  `bridge-secret` (mode `0600` in both `integration-edge/bridge-secret` for UID
+  `65530` and `server/integration-bridge-secret` for UID `65532`), a Fleet-CA
+  leaf for `checklist-integration-edge` (`10.203.7.3`), `edge.env`, and
+  `server/integration-edge.env` (consumed by `checklist-server` via `env_file`
+  to wire `CHECKLIST_INTEGRATION_EDGE_URL`,
+  `CHECKLIST_INTEGRATION_EDGE_SECRET_FILE` and
+  `CHECKLIST_INTEGRATION_EDGE_CA_FILE`). Subsequent deploys carry the slot
+  files forward via `integration_edge.py carry-slot`.
+  `manage.sh integration-edge-verify <slot>` fails closed if any edge-only file
+  (`integration-key`, `public-ca.pem`, `vault-token`, `vault-identity.env`)
+  appears in `server/`.
+- **Optional Fleet Secrets (Infisical) machine identity:** When using `vault_ref`
+  credentials, create a Viewer-only Infisical machine identity
+  (`checklist-integration-vault`, org role `no-access`, project role `viewer`
+  only on the `checklist-integrations` project, `prod` environment), write its
+  credentials into `/srv/appdata/.secrets/checklist/integration-vault/vault-identity.env`
+  (mode `0600`, UID/GID `65529:65529`, outside git), run
+  `integration_edge.py init-vault /srv/appdata/.secrets/checklist/integration-vault <slot>`,
+  and start `--profile integrations-vault` (`checklist-integration-vault-1`).
+  The adapter translates `GET /v1/secrets/<name>` to Infisical Universal Auth
+  with `Cache-Control: no-store` and redacted JSON audit logs.
+
+### PostgreSQL connections, Gitea webhooks and GitHub write exception
+
+- **PostgreSQL `max_connections >= 64`:** Live Nalgrove previously ran at
+  `max_connections = 50` (47 non-superuser slots, ~40 observed connections).
+  `stacks/checklist/compose.yml` raises `max_connections=64` (61 non-superuser
+  slots) as a prerequisite before enabling `checklist-server`'s dedicated
+  4-connection `integration_pool`. Because `compose.yml` and `host/app-access.nft`
+  are pinned in `prepare-object-release.py` (`PUBLIC_PINS`) and `web_release.py`
+  (`PROFILE_FILES`), roll out the Fleet update in a planned window and re-stamp
+  and qualify a standalone web release before activating `checklist-integration-edge`.
+- **Gitea webhook allowlist (`CL-754`):** Fleet's `stacks/gitea/init.sh` sets
+  `[webhook] ALLOWED_HOST_LIST = checklist.${DOMAIN}` and
+  `SKIP_TLS_VERIFY = false` (no other webhook host is opened). `stacks/gitea/entrypoint.sh`
+  already combines `/run/fleet/ca.pem` (Fleet CA) into `SSL_CERT_FILE`, and
+  `host/app-access.nft` admits `@GITEA_EGRESS_BRIDGE@` in `checklist_api_sources`
+  to reach `https://checklist.${DOMAIN}:8443/v1/integrations/webhooks/gitea/{link_id}`.
+- **GitHub issue-write exception:** Fleet's `stacks/ai-agents/shared/AGENTS.md`
+  records the narrow dated owner exception (19 December 2026: *"For git I
+  primarily want to support github"*): only the Checklist service, through its
+  own GitHub App or configured token, may comment on, close or reopen GitHub
+  issues of linked repos; agents still never write to GitHub with `git` or `gh`.
+
+### Deploy runner, Uptime Kuma and live probes
+
+- **Deploy runner:** `deploy_build.py`, `deploy_common.py`, `deploy_runner.py`,
+  `deploy_switch.sh` and `manage.sh` build (when the release exports
+  `checklist-integration-edge`), install at mode `0555`, verify secret custody,
+  start `--profile integrations`, run `--probe-health` and check
+  `severe_log_count=0` during switches, and stop `integration-edge` cleanly on
+  fence/rollback.
+- **Web edge & route-set probes:** `web-active.caddy.tmpl` (`@M4@`) allows
+  `GET /v1/integrations` with closed `limit` (`1..50`) and `cursor` parameters
+  while unconditionally returning `403` on `/v1/integrations/credentials/*`,
+  `/v1/integrations/app-flow/*`, `/v1/integrations/webhooks/*`,
+  `/v1/commands/integration_*` and `/internal/*`.
+  Run `stacks/checklist/probe-integration-routes.py` after deploy to verify the
+  Client API (`:8443`), Web (`:8444`) and Maintenance (`:443`) route-set and
+  browser-token `403` refusals.
+- **Uptime Kuma & §8.4 log filtering:** `manage.sh monitors` registers the 8th
+  push monitor `"Checklist integration edge"` (`7200 s` interval, `122`-beat
+  resend, default notifications). Install `checklist-integration-edge-probe.{service,timer}`
+  to run `manage.sh integration-edge-probe --push` every minute (container
+  liveness, authenticated `--probe-health` readiness and §8.4 log-boundary check).
+- **Live egress/SSRF verification:** Once `checklist-integration-edge-1` is live
+  on Nalgrove, run `sudo /opt/fleet/stacks/checklist/probe-integration-edge-egress.sh`
+  to prove public HTTPS 443 and Fleet Gitea succeed while non-443 ports, LAN,
+  host services, Docker bridges, Tailscale CGNAT, metadata `169.254.169.254`,
+  reverse `edge -> server` connections, and `checklist-server` internet egress
+  are all refused.
