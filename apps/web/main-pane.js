@@ -268,7 +268,12 @@ export class MainPane {
     setPager({hasMore: Boolean(this.next), loading: this.loadingMore || this.wantsMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
   }
 
-  #keepToolbar(mode) { return mode === "scroll" || (mode === "passive" && document.activeElement?.dataset?.key === "filter:text"); }
+  #keepToolbar(mode) {
+    if (mode !== "passive") return mode === "scroll";
+    // Media appends late groups to the focused picker and sorts them only on blur.
+    if (this.page.kind === "rounds") return ui.toolbar.contains(document.activeElement);
+    return document.activeElement?.dataset?.key === "filter:text";
+  }
 
   #view(viewport, withToolbar = true, scrollList = null) {
     if (this.page.kind !== "tickets") return views[this.page.kind](this.page.data, this.app, viewport);
