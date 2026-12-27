@@ -168,6 +168,7 @@ export function initTicketControllers(pane) {
     pastTriages: new PastTriagesController(), workers: new WorkerCatalog(),
     rowFieldsOverride: prefs.rowFields, singleKeyShortcuts: prefs.singleKeyShortcuts, budgetError: null, orderedTickets: [],
     activeRowKey: null, lastFocusedTicketKey: null, pendingPlaceRestore: null, placeRestored: false, _mediaPage: null,
+    _focusedRow: null, _preservingFocus: false, _restoringPlace: false, _restoringAnchor: false, _lastAnchor: null, _lastScrollBox: null,
   });
   pane.viewsStore = new SavedViewsStore(pane.host);
   pane.rail = new RailController({onDetailResize: () => saveTicketsPlace(pane)});
