@@ -2,6 +2,7 @@
 
 mod decode;
 mod dto;
+mod validate;
 
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,6 @@ pub use decode::{
 };
 pub use dto::{
     ActiveAttemptRow, GroupPage, OverviewEnvelope, OverviewGroups, OverviewRequestRow,
-    OverviewSummaryEnvelope, OverviewSummaryPage, OverviewTicketRow, ProjectCountRow,
-    ProjectInfo, RecentReviewRow,
+    OverviewSummaryEnvelope, OverviewSummaryPage, OverviewTicketRow, ProjectCountRow, ProjectInfo,
+    RecentReviewRow,
 };

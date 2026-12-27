@@ -16,7 +16,9 @@ pub(super) async fn read_external(
     validator: Option<&str>,
 ) -> Result<Option<BrowserResponse>, Error> {
     if checklist_store_workspace_overview::is_overview_kind(scope.kind) {
-        return read_overview(scope, db).await.map(Some);
+        return read_overview(scope, db, &OverviewCursor(key, binding))
+            .await
+            .map(Some);
     }
     if scope.kind == ReadKind::WorkspaceActivity {
         let codec = ActivityCursor(key, binding);
@@ -235,7 +237,23 @@ pub(super) async fn prepare_received(
     Ok(None)
 }
 
-async fn read_overview(scope: &Scope<'_>, db: &mut PgConnection) -> Result<BrowserResponse, Error> {
+struct OverviewCursor<'a>(&'a CursorKey, &'a Value);
+
+impl checklist_store_workspace_overview::OverviewCursorCodec for OverviewCursor<'_> {
+    fn open(&self, query: &Value, now: i64, token: &str) -> Result<Vec<u8>, Error> {
+        Cursor::new(self.0, now, "workspace-overview-v1", self.1, query)?.open_payload(token)
+    }
+
+    fn seal(&self, query: &Value, now: i64, bytes: &[u8]) -> Result<String, Error> {
+        Cursor::new(self.0, now, "workspace-overview-v1", self.1, query)?.seal_payload(bytes)
+    }
+}
+
+async fn read_overview(
+    scope: &Scope<'_>,
+    db: &mut PgConnection,
+    codec: &OverviewCursor<'_>,
+) -> Result<BrowserResponse, Error> {
     let slice = |cap| {
         scope
             .reader
@@ -267,7 +285,7 @@ async fn read_overview(scope: &Scope<'_>, db: &mut PgConnection) -> Result<Brows
             requests: &requests,
         },
     };
-    let value = checklist_store_workspace_overview::read_workspace(db, &overview).await?;
+    let value = checklist_store_workspace_overview::read_workspace(db, &overview, codec).await?;
     scope.wrap_detail(value, None)
 }
 

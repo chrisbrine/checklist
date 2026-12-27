@@ -207,7 +207,9 @@ async fn read_project_detail(
         return Ok(not_modified_response(matched));
     }
     let value = projects::detail(db, scope).await?;
-    let state = if scope.query.has("more") {
+    let state = if scope.query.has("view") {
+        value["item"].clone()
+    } else if scope.query.has("more") {
         json!([
             value["item"]["revision"],
             value["item"]["icon"],
@@ -217,5 +219,8 @@ async fn read_project_detail(
         json!([value["item"]["revision"], value["item"]["icon"]])
     };
     let etag = detail_tag(binding, &scope.selector(), "project", &state)?;
+    if scope.query.has("view") && validator == Some(etag.as_str()) {
+        return Ok(not_modified_response(etag));
+    }
     scope.wrap_detail(value, Some(etag))
 }

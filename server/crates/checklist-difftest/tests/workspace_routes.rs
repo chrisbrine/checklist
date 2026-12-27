@@ -1,5 +1,5 @@
 //! Integration checks for CL-865 F workspace read route registration, query
-//! bounds, decoder boundaries, capability refusals and live stub behavior.
+//! bounds, decoder boundaries, capability refusals and live projections.
 
 #[path = "identity_support/agent.rs"]
 pub mod fixtures;
@@ -150,7 +150,7 @@ async fn live_workspace_routes_preserve_moved_reads_and_enforce_f_boundaries() {
     let sel = browser_selector::encode(PROJECT).unwrap();
 
     assert_moved_reads_ok(&http, &f, &full, &sel).await;
-    assert_f_stubs_refuse_explicitly(&http, &f, &full, &sel).await;
+    assert_shared_reads(&http, &f, &full, &sel).await;
     assert_capability_refusals(&http, &projects_only, &sel).await;
 }
 
@@ -217,34 +217,53 @@ async fn assert_moved_reads_ok(http: &Http, f: &Fixture, full: &reader::Reader, 
     assert!(checklist_web_core::decode_agents_roster(&roster_text, &multi).is_ok());
 }
 
-async fn assert_f_stubs_refuse_explicitly(
-    http: &Http,
-    f: &Fixture,
-    full: &reader::Reader,
-    sel: &str,
-) {
-    for path in ["/v1/workspace/activity", "/v1/agents/roster?view=work"] {
+async fn assert_shared_reads(http: &Http, f: &Fixture, full: &reader::Reader, sel: &str) {
+    let multi = json!({"allowed_projects": [PROJECT, fixtures::OTHER_PROJECT]}).to_string();
+    for (path, decode) in [
+        (
+            "/v1/workspace/activity",
+            checklist_web_core::decode_workspace_activity as fn(&str, &str) -> _,
+        ),
+        (
+            "/v1/agents/roster?view=work",
+            checklist_web_core::decode_agents_roster,
+        ),
+        (
+            "/v1/workspace/overview?surface=overview",
+            checklist_web_core::decode_workspace_overview,
+        ),
+        (
+            "/v1/workspace/overview/summary",
+            checklist_web_core::decode_workspace_summary,
+        ),
+    ] {
         for reply in [
             send_browser(http, path, full).await,
             send_owner_web(http, f, path).await,
         ] {
             assert_eq!(reply.status(), StatusCode::OK, "{path}");
             assert!(reply.headers().get(header::ETAG).is_none(), "{path}");
+            assert!(
+                decode(&reply.text().await.unwrap(), &multi).is_ok(),
+                "{path}"
+            );
         }
     }
-    let stubs = [
-        "/v1/workspace/overview?surface=overview".to_owned(),
-        "/v1/workspace/overview/summary".to_owned(),
-        format!("/v1/projects/{sel}?view=info"),
-    ];
-    for path in stubs {
-        let browser = send_browser(http, &path, full).await;
-        assert_eq!(browser.status(), StatusCode::BAD_REQUEST, "browser {path}");
-        assert!(browser.headers().get(header::ETAG).is_none(), "{path}");
+    assert_project_info(http, f, full, sel).await;
+}
 
-        let owner = send_owner_web(http, f, &path).await;
-        assert_eq!(owner.status(), StatusCode::BAD_REQUEST, "owner {path}");
-        assert!(owner.headers().get(header::ETAG).is_none(), "owner {path}");
+async fn assert_project_info(http: &Http, f: &Fixture, full: &Reader, sel: &str) {
+    let path = format!("/v1/projects/{sel}?view=info");
+    let scope = json!({"project_id": PROJECT}).to_string();
+    for reply in [
+        send_browser(http, &path, full).await,
+        send_owner_web(http, f, &path).await,
+    ] {
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert!(reply.headers().contains_key(header::ETAG));
+        assert!(
+            checklist_web_core::decode_project_detail(&reply.text().await.unwrap(), &scope).is_ok()
+        );
     }
 }
 

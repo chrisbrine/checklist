@@ -5,8 +5,7 @@ pub(super) async fn taxonomy_detail(
     project: &str,
     revision: &str,
 ) -> Result<Value, Error> {
-    let (statuses, tags) =
-        checklist_store_ticket_browser::facets::taxonomy(db, &[project]).await?;
+    let (statuses, tags) = checklist_store_ticket_browser::facets::taxonomy(db, &[project]).await?;
     detail!(
         Taxonomy,
         json!({"project_id":project,"revision":revision,"statuses":statuses,"tags":tags})
@@ -17,11 +16,20 @@ pub(super) async fn detail(db: &mut PgConnection, scope: &Scope<'_>) -> Result<V
     let project = scope.project()?;
     match scope.kind {
         ReadKind::Project => {
+            let label = if scope.reader.is_owner() && scope.query.has("view") {
+                checklist_store_projects::workspace::current(db, project, false)
+                    .await?
+                    .map(|w| w.label)
+            } else {
+                None
+            };
             checklist_store_workspace_overview::project_detail(
                 db,
                 project,
                 scope.query,
                 dispatch::audience(scope),
+                label,
+                checklist_store_projects::effective_policy,
             )
             .await
         }

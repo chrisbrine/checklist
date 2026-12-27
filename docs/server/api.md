@@ -148,12 +148,25 @@ paths):
   `events_read`. Non-cacheable (`Cache-Control: no-store`, no `ETag`).
 - `GET /v1/workspace/overview` requires `surface` (`overview` or one of the 8
   focused groups) and accepts optional `project_id`, `since` (with `overview`
-  or `completed_since`), `limit` and `cursor` (focused groups only). Non-cacheable.
+  or `completed_since`), `limit` and `cursor` (focused groups only). Requires
+  `projects_read` and `tickets_read`. Work health and recent reviews also
+  require `ticket_detail_read`. In a combined read a denied group returns only
+  `{"available":false}`. A focused read of a denied group is forbidden.
+  Project counts sort by open tickets descending, then natural project name,
+  insertion order and ID before the 20-project preview or focused page.
+  Focused groups default to 50 rows. Non-cacheable.
 - `GET /v1/workspace/overview/summary` accepts optional `project_id`, `text`,
   `limit` and `cursor`. Requires `projects_read` plus `tickets_read` and/or
-  `needs_you_read`, scoping each slice independently. Non-cacheable.
+  `needs_you_read`, scoping each slice independently. Ticket search defaults
+  to 25 rows, excludes Triage units and only searches briefs and visible notes
+  with detail access. The first three matching requests accompany the full
+  `overview_request_count`, including `overview_snoozed_count`. The matching
+  `overview_actionable_count` does not replace the global Needs You badge.
+  Non-cacheable.
 - `GET /v1/projects/{p}` accepts optional `view=info` (mutually exclusive with
   `more=1`) for authorized display facts without settings or policy editing.
+  Only owner-web receives origin, verified workspace label and cleanup facts.
+  Revalidation includes the complete authorized representation.
 
 The shared list counts open requests in active projects, with the same owner rule as the native inbox and the browser's installation exclusions. Neither spelling of canceled enters any list, search or count. Extended detail maps both to `canceled` with no actions. Old detail gives 404 for canceled requests and for protected requests that lack a truthful target. A form change cannot relabel a saved answer. Missing and oversized historical forms are reported as `not_kept` and `too_large`.
 

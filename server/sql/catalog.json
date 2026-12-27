@@ -661,7 +661,7 @@
       "sites": [
         {
           "crate": "checklist-store-workspace-overview",
-          "file": "server/crates/checklist-store-workspace-overview/src/lib.rs",
+          "file": "server/crates/checklist-store-workspace-overview/src/info.rs",
           "function": "project_detail",
           "kind": "query_scalar"
         }
@@ -893,6 +893,18 @@
           "file": "server/crates/checklist-integration-intake/src/persist/attachments.rs",
           "function": "insert_one_staged_attachment",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "098f3aee0f7c",
+      "sql": "SELECT jsonb_build_object( 'id', p.id, 'selector', 'p1_' || encode(convert_to(p.id, 'UTF8'), 'hex'), 'revision', p.revision::text, 'name', p.name, 'archived', p.archived, 'brief', COALESCE(p.details->>'brief', ''), 'pinned_decisions', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', pin->>'id', 'text', pin->>'body')) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.details->'pinned_decisions') = 'array' THEN p.details->'pinned_decisions' ELSE '[]'::jsonb END) pin WHERE pin->>'id' IS NOT NULL AND pin->>'body' IS NOT NULL), '[]'::jsonb), 'icon', (SELECT jsonb_build_object('object_id', o.id, 'version', o.object_version::text, 'sha256', encode(o.sha256, 'hex')) FROM checklist.object_references r JOIN checklist.objects o ON o.id = r.object_id WHERE r.project_id = p.id AND r.ref_kind = 'project' AND r.ref_id = p.id AND r.representation = 'icon' AND r.active AND o.project_id = p.id AND o.state = 'available' ORDER BY o.object_version DESC, o.id LIMIT 1) ) AS base, p.key_prefix::text AS key_prefix, nullif(btrim(COALESCE(p.details->>'icon', p.details->'icon_asset'->>'fallback_symbol')), '') AS symbol, nullif(btrim(p.details->>'origin'), '') AS origin, COALESCE(CASE WHEN jsonb_typeof(p.details->'policy') = 'object' THEN p.details->'policy' END, '{}'::jsonb) AS policy, p.closed_days AS closed_days, p.closed_purge_enabled AS closed_purge_enabled, p.done_evidence_enabled AS done_evidence_enabled, CASE WHEN jsonb_typeof(p.details->'archive_storage') = 'object' THEN p.details->'archive_storage' END AS archive_storage FROM checklist.projects p WHERE p.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-overview",
+          "file": "server/crates/checklist-store-workspace-overview/src/info.rs",
+          "function": "project_info_detail",
+          "kind": "query_as"
         }
       ]
     },
@@ -2216,6 +2228,18 @@
           "file": "server/crates/checklist-store-identity-service/src/assembly/compatibility/policy_acknowledge.rs",
           "function": "require_manifest_policy",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "13dd26d2866e",
+      "sql": "WITH open_tickets AS MATERIALIZED ( SELECT t.project_id, t.id, t.key, t.revision, t.title, CASE WHEN t.project_id = ANY($2::text[]) THEN t.brief END AS brief, t.readiness, t.sort_order, t.created_at, t.status_id, s.category, s.name AS status_name, p.name AS project_name, checklist.ticket_counter_category(t.readiness, s.category) AS display_category FROM checklist.tickets t JOIN checklist.projects p ON p.id = t.project_id JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id) WHERE t.project_id = ANY($1::text[]) AND NOT p.archived AND NOT t.purged AND NOT t.trashed AND NOT t.archived AND COALESCE(s.category, '') NOT IN ('done', 'completed', 'canceled', 'cancelled') ), search_notes AS MATERIALIZED ( SELECT n.*, octet_length(n.body)::bigint + 1 AS bytes FROM open_tickets f CROSS JOIN LATERAL ( SELECT m.project_id, m.task_id, m.storage_order, m.body FROM checklist.messages m LEFT JOIN checklist.conversations c ON (c.project_id, c.id) = (m.project_id, m.conversation_id) WHERE (m.project_id, m.task_id) = (f.project_id, f.id) AND m.triage_id IS NULL AND m.epic_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid' = 'true'::jsonb, false) AND ((m.author_kind='owner' OR c.owner_participant OR m.audience='owner' OR EXISTS (SELECT FROM checklist.events addressed WHERE addressed.project_id=m.project_id AND addressed.occurred_at>=m.created_at AND addressed.entity_id=m.id AND addressed.entity_kind='message' AND addressed.kind='message_saved' AND addressed.visibility='owner') OR (m.conversation_id IS NULL AND m.effective_audience='all' AND COALESCE(m.details->>'recipient_kind','') NOT IN ('session','principal') AND NOT EXISTS (SELECT FROM checklist.events saved WHERE saved.project_id=m.project_id AND saved.entity_id=m.id AND saved.occurred_at>=m.created_at AND saved.entity_kind='message' AND saved.kind='message_saved' AND saved.visibility NOT IN ('owner','project')))) ) LIMIT 10001 ) n WHERE $3::text <> '' AND f.project_id = ANY($2::text[]) LIMIT 10001 ), search_budget AS MATERIALIZED ( SELECT count(*) <= 10000 AND COALESCE(sum(bytes), 0) <= 16 * 1024 * 1024 AS fits FROM search_notes ), note_bodies AS MATERIALIZED ( SELECT sn.project_id, sn.task_id, string_agg(sn.body, ' ' ORDER BY sn.storage_order) AS bodies FROM search_notes sn, search_budget b WHERE b.fits GROUP BY sn.project_id, sn.task_id ), needle AS MATERIALIZED ( SELECT $3::text AS text, plan.folded, plan.gaps, plan.wide, plan.pieces FROM checklist.ticket_search_plan($3::text, $5::text) plan ), matching AS MATERIALIZED ( SELECT f.project_id::text AS project_id, f.id::text AS id, f.revision::bigint AS revision, COALESCE(f.key, '')::text AS ticket_key, COALESCE(f.sort_order, 1)::bigint AS sort_order, f.created_at AS created_at, (CASE f.display_category WHEN 'active' THEN 0 WHEN 'review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3 WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6 WHEN 'done' THEN 7 WHEN 'canceled' THEN 8 ELSE 99 END)::smallint AS category_rank, CASE WHEN f.display_category = 'draft' THEN 'Drafts' WHEN f.display_category = 'active' THEN 'Active' ELSE COALESCE(f.status_name, f.category, '') END AS group_label FROM open_tickets f CROSS JOIN needle LEFT JOIN note_bodies nb ON needle.text <> '' AND nb.project_id = f.project_id AND nb.task_id = f.id WHERE needle.text = '' OR checklist.ticket_matches( COALESCE(f.title, '') || ' ' || COALESCE(f.key, '') || ' ' || COALESCE(f.brief, '') || ' ' || f.project_name || COALESCE(' ' || nb.bodies, ''), needle.folded, $4::text, needle.gaps, $5::text, needle.wide, needle.pieces ) ), ranked AS ( SELECT project_id, id, revision, row_number() OVER (ORDER BY category_rank, group_label COLLATE \"C\", sort_order, created_at ASC NULLS FIRST, ticket_key COLLATE checklist.ticket_label_order, id COLLATE \"C\", project_id COLLATE \"C\") AS ordinal FROM matching ) SELECT count(*) AS matched, coalesce(encode(checklist.owner_inbox_digest( sha256(convert_to(jsonb_build_array(project_id, id, revision)::text, 'UTF8')) ORDER BY ordinal), 'hex'), '') AS basis, coalesce(jsonb_agg(jsonb_build_array(project_id, id) ORDER BY ordinal) FILTER (WHERE ordinal > $6 AND ordinal <= $6 + $7), '[]'::jsonb) AS \"window\", (SELECT fits FROM search_budget) AS search_fits FROM ranked",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-overview",
+          "file": "server/crates/checklist-store-workspace-overview/src/summary.rs",
+          "function": "load_tickets",
+          "kind": "query_as"
         }
       ]
     },
@@ -8132,6 +8156,12 @@
           "crate": "checklist-store-owner-service",
           "file": "server/crates/checklist-store-owner-service/src/owner_inbox/overview.rs",
           "function": "workspace_overview",
+          "kind": "query_as"
+        },
+        {
+          "crate": "checklist-store-workspace-overview",
+          "file": "server/crates/checklist-store-workspace-overview/src/queries.rs",
+          "function": "fetch_overview_groups",
           "kind": "query_as"
         }
       ]
@@ -15527,6 +15557,18 @@
       ]
     },
     {
+      "id": "8b5d0ccc67ff",
+      "sql": "WITH matching AS MATERIALIZED ( SELECT r.storage_order, r.owner_snoozed, jsonb_strip_nulls(jsonb_build_object( 'project_id', r.project_id, 'id', r.id, 'kind', 'request', 'title', left( COALESCE( NULLIF(r.form->>'title', ''), NULLIF(r.details->>'title', ''), 'Human Request' ), 256 ), 'state', CASE WHEN r.owner_snoozed THEN 'snoozed' ELSE 'open' END, 'project_name', left(p.name, 256), 'task_key', CASE WHEN r.project_id = ANY($5::text[]) THEN nullif(left(t.key, 128), '') END )) AS row_data FROM checklist.human_requests r CROSS JOIN (SELECT $6::boolean AS owner) scope JOIN checklist.projects p ON p.id = r.project_id LEFT JOIN checklist.tickets t ON (t.project_id, t.id) = (r.project_id, r.task_id) WHERE r.project_id = ANY($1::text[]) AND NOT p.archived AND r.state NOT IN ('answered', 'canceled', 'cancelled', 'superseded', 'resolved') AND (scope.owner OR ((r.task_id IS NULL OR EXISTS (SELECT FROM checklist.tickets rt WHERE (rt.project_id,rt.id)=(r.project_id,r.task_id) AND NOT rt.trashed AND NOT rt.purged)) AND r.state IN ('open','pending','answered','resolved','canceled','cancelled') AND (scope.owner OR COALESCE(r.details->>'kind',r.form->>'kind','') NOT IN ('backup','recovery','owner_admission','configuration')) )) AND ($2::text = '' OR checklist.ticket_contains( COALESCE(r.form->>'title', r.details->>'title', '') || ' ' || CASE WHEN r.project_id = ANY($5::text[]) THEN COALESCE(t.key, '') ELSE '' END || ' ' || p.name, $3::text, $4::text )) ) SELECT count(*)::bigint AS total, count(*) FILTER (WHERE owner_snoozed)::bigint AS snoozed, count(*) FILTER (WHERE NOT owner_snoozed)::bigint AS actionable, COALESCE( (SELECT jsonb_agg(preview.row_data ORDER BY preview.storage_order) FROM ( SELECT storage_order, row_data FROM matching ORDER BY storage_order ASC LIMIT 3 ) preview), '[]'::jsonb ) AS rows FROM matching",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-overview",
+          "file": "server/crates/checklist-store-workspace-overview/src/summary.rs",
+          "function": "load_requests",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "8b65efcc1ad9",
       "sql": "SELECT rr.task_id::text, rr.id::text AS review_request_id, rr.gate, rr.state, rr.manifest_id::text, (SELECT a.session_id::text FROM checklist.attempts a WHERE a.project_id=rr.project_id AND a.task_id=rr.task_id AND a.review_request_id=rr.id AND a.phase='review' AND a.state='active' LIMIT 1) AS reviewer_session_id FROM checklist.review_requests rr WHERE rr.project_id=$1 AND rr.task_id=ANY($2::text[]) AND rr.closed_at IS NULL ORDER BY rr.created_at ASC, rr.id ASC",
       "sites": [
@@ -16267,6 +16309,12 @@
           "crate": "checklist-store-project-access",
           "file": "server/crates/checklist-store-project-access/src/reads/ticket_sources.rs",
           "function": "run_filtered_page",
+          "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-workspace-overview",
+          "file": "server/crates/checklist-store-workspace-overview/src/cursor.rs",
+          "function": "snapshot_now",
           "kind": "query_scalar"
         }
       ]
@@ -17366,7 +17414,7 @@
       "sites": [
         {
           "crate": "checklist-store-workspace-overview",
-          "file": "server/crates/checklist-store-workspace-overview/src/lib.rs",
+          "file": "server/crates/checklist-store-workspace-overview/src/info.rs",
           "function": "project_detail",
           "kind": "query_scalar"
         }
@@ -22988,6 +23036,18 @@
           "crate": "checklist-object-operations",
           "file": "server/crates/checklist-object-operations/src/reads/browser.rs",
           "function": "attachment",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "ce9458b3e284",
+      "sql": "WITH open_counts AS ( SELECT t.project_id, count(*)::bigint AS ticket_count FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id) WHERE t.project_id = ANY($1::text[]) AND NOT t.purged AND NOT t.trashed AND NOT t.archived AND COALESCE(s.category, '') NOT IN ('done', 'completed', 'canceled', 'cancelled') GROUP BY t.project_id ), ranked AS ( SELECT p.id::text AS id, COALESCE(c.ticket_count, 0)::bigint AS ticket_count, row_number() OVER ( ORDER BY COALESCE(c.ticket_count, 0) DESC, p.name COLLATE checklist.ticket_label_order ASC, p.storage_order ASC, p.id COLLATE \"C\" ASC ) AS ordinal FROM checklist.projects p LEFT JOIN open_counts c ON c.project_id = p.id WHERE p.id = ANY($1::text[]) ), projected AS ( SELECT r.ordinal, jsonb_build_object( 'id', r.id, 'project_id', r.id, 'ticket_count', r.ticket_count::text ) AS row_data FROM ranked r ) SELECT count(*)::bigint AS total, COALESCE( encode( checklist.owner_inbox_digest( sha256(convert_to(p.row_data::text, 'UTF8')) ORDER BY p.ordinal ), 'hex' ), '' ) AS basis, COALESCE( jsonb_agg(p.row_data ORDER BY p.ordinal) FILTER (WHERE p.ordinal > $2 AND p.ordinal <= $2 + $3), '[]'::jsonb ) AS rows FROM projected p",
+      "sites": [
+        {
+          "crate": "checklist-store-workspace-overview",
+          "file": "server/crates/checklist-store-workspace-overview/src/queries.rs",
+          "function": "fetch_project_counts",
           "kind": "query_as"
         }
       ]
