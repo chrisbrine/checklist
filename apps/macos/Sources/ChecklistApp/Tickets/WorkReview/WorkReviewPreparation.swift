@@ -3,7 +3,7 @@ import ChecklistTransport
 import Foundation
 
 extension WorkReviewRequest {
-    var canPrepareInstruction: Bool { gate != "human_approval" && state == "queued" }
+    package var canPrepareInstruction: Bool { gate != "human_approval" && state == "queued" }
 }
 
 extension WorkReviewRead {
@@ -37,7 +37,7 @@ extension WorkReviewRead {
     }
 }
 
-struct WorkReviewPreparation: Equatable, Sendable {
+package struct WorkReviewPreparation: Equatable, Sendable {
     let provider: String
     let instruction: String
     let contract: WatchValue
@@ -74,14 +74,14 @@ struct WorkReviewPreparation: Equatable, Sendable {
         return contract
     }
 
-    static func providers(in contract: WatchValue) -> [String] {
+    package static func providers(in contract: WatchValue) -> [String] {
         let policy = contract["review_policy"]
         let allowed = policy["allowed_providers"].array.compactMap(\.string)
         let reviewers = policy["roles"]["reviewer"]["providers"].array.compactMap(\.string)
         return ["codex", "claude", "gemini"].filter { allowed.contains($0) && reviewers.contains($0) }
     }
 
-    static func providerTitle(_ provider: String) -> String {
+    package static func providerTitle(_ provider: String) -> String {
         switch provider {
         case "codex": "Codex"
         case "gemini": "Gemini"

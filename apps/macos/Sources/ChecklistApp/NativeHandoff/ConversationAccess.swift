@@ -2,8 +2,8 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct ConversationAccess: Equatable, Sendable {
-    enum Operation: String, Sendable {
+package struct ConversationAccess: Equatable, Sendable {
+    package enum Operation: String, Sendable {
         case disconnect = "connection_revoke"
         case allow = "connection_allow"
 
@@ -39,10 +39,10 @@ struct ConversationAccess: Equatable, Sendable {
         }
     }
 
-    let address: ConversationAddress
-    let operation: Operation
+    package let address: ConversationAddress
+    package let operation: Operation
 
-    init?(ticket: WatchID, record: WatchValue) {
+    package init?(ticket: WatchID, record: WatchValue) {
         guard let address = ConversationAddress(ticket: ticket, record: record),
               let operation = Self.operation(for: record) else { return nil }
         self.address = address

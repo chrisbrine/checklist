@@ -1,10 +1,10 @@
 import AppKit
 
-@MainActor enum NativeApplication {
-    enum Issue: LocalizedError {
+@MainActor package enum NativeApplication {
+    package enum Issue: LocalizedError {
         case appUnavailable(String), openFailed(String), clipboard
 
-        var errorDescription: String? {
+        package var errorDescription: String? {
             switch self {
             case .appUnavailable(let provider): "\(provider) is unavailable on this Mac."
             case .openFailed(let provider): "Could not open \(provider)."
@@ -13,8 +13,9 @@ import AppKit
         }
     }
 
-    static func open(_ provider: ContinuationProvider, link: URL? = nil) async throws {
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: provider.bundleID) else {
+    package static func open(_ provider: ContinuationProvider, link: URL? = nil) async throws {
+        guard let bundleID = provider.bundleID,
+              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             throw Issue.appUnavailable(provider.title)
         }
         let configuration = NSWorkspace.OpenConfiguration()
@@ -28,7 +29,7 @@ import AppKit
         catch { throw Issue.openFailed(provider.title) }
     }
 
-    static func copy(_ text: String) throws {
+    package static func copy(_ text: String) throws {
         NSPasteboard.general.clearContents()
         guard NSPasteboard.general.setString(text, forType: .string) else { throw Issue.clipboard }
     }

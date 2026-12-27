@@ -1,14 +1,37 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct WorkReviewPrompt: Identifiable {
-    let id = UUID()
-    let kind: Kind
-    let revision: Int64?
+@MainActor
+final class WorkFormCancelAction {
+    let call: () -> Void
+    init(_ call: @escaping () -> Void) { self.call = call }
+}
 
-    enum Kind {
+private struct WorkFormCancelKey: EnvironmentKey {
+    static let defaultValue: WorkFormCancelAction? = nil
+}
+
+extension EnvironmentValues {
+    var workFormCancel: WorkFormCancelAction? {
+        get { self[WorkFormCancelKey.self] }
+        set { self[WorkFormCancelKey.self] = newValue }
+    }
+}
+
+package struct WorkReviewPrompt: Identifiable {
+    package let id = UUID()
+    package let kind: Kind
+    package let revision: Int64?
+
+    package init(kind: Kind, revision: Int64?) {
+        self.kind = kind
+        self.revision = revision
+    }
+
+    package enum Kind {
         case checkpoint(WorkCredential)
         case release(WorkCredential)
         case artifacts(WorkCredential)
@@ -21,20 +44,36 @@ struct WorkReviewPrompt: Identifiable {
     }
 }
 
-struct WorkReviewPromptView: View {
+package struct WorkReviewPromptView: View {
     let prompt: WorkReviewPrompt
     let read: WorkReviewRead
     let enabled: Bool
+    let onCancel: (() -> Void)?
     let submit: (WorkReviewCommand) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    var body: some View {
+    package init(
+        prompt: WorkReviewPrompt,
+        read: WorkReviewRead,
+        enabled: Bool,
+        onCancel: (() -> Void)? = nil,
+        submit: @escaping (WorkReviewCommand) -> Void
+    ) {
+        self.prompt = prompt
+        self.read = read
+        self.enabled = enabled
+        self.onCancel = onCancel
+        self.submit = submit
+    }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             if !enabled {
                 Text("The selected ticket changed or is unavailable. Reopen this form before applying.")
                     .checklistFont(.caption).foregroundStyle(.secondary)
             }
             form
+                .environment(\.workFormCancel, onCancel.map(WorkFormCancelAction.init))
         }
         .padding(Spacing.page)
         .frame(width: 510)
@@ -84,7 +123,7 @@ struct WorkReviewPromptView: View {
     private func send(_ command: WorkReviewCommand) {
         guard enabled else { return }
         submit(command)
-        dismiss()
+        if onCancel == nil { dismiss() }
     }
 }
 
@@ -120,17 +159,25 @@ private struct CompletionPrompt: View {
     }
 }
 
-struct WorkFormActions: View {
+package struct WorkFormActions: View {
     let title: String
     let enabled: Bool
+    let onCancel: (() -> Void)?
     let apply: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workFormCancel) private var envCancel
 
-    var body: some View {
+    package init(title: String, enabled: Bool, onCancel: (() -> Void)? = nil, apply: @escaping () -> Void) {
+        (self.title, self.enabled, self.onCancel, self.apply) = (title, enabled, onCancel, apply)
+    }
+
+    package var body: some View {
         HStack {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Cancel") {
+                if let onCancel { onCancel() } else if let envCancel { envCancel.call() } else { dismiss() }
+            }.keyboardShortcut(.cancelAction)
             Spacer()
-            Button(title, action: apply).buttonStyle(.borderedProminent).disabled(!enabled)
+            CommitButton(title, key: title, style: (true, false, enabled), action: apply)
         }
     }
 }

@@ -3,15 +3,19 @@ import ChecklistStyle
 import ChecklistWatchCore
 import SwiftUI
 
-struct WorkSubmissionEvidence: View {
+package struct WorkSubmissionEvidence: View {
     let manifest: WatchValue
     let ticket: WatchID
     let historical: Bool
     let open: (EvidenceTarget) -> Void
 
+    package init(manifest: WatchValue, ticket: WatchID, historical: Bool, open: @escaping (EvidenceTarget) -> Void) {
+        (self.manifest, self.ticket, self.historical, self.open) = (manifest, ticket, historical, open)
+    }
+
     private var evidence: WatchValue { manifest["evidence"] }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             WorkRecordFacts(value: manifest, keys: [
                 "digest", "acceptance_revision", "attempt_id", "author_principal", "author_session_id", "created_at",

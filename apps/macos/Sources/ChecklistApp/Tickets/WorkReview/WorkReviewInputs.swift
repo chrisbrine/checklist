@@ -3,7 +3,7 @@ import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
 
-struct ReviewRequestDraft: Sendable {
+package struct ReviewRequestDraft: Sendable {
     let manifest: String
     let gate: String
     let prior: WorkReviewRequest?
@@ -40,7 +40,7 @@ struct ReviewRequestDraft: Sendable {
         }
     }
 }
-struct FindingWaiver: Sendable {
+package struct FindingWaiver: Sendable {
     let finding: WatchValue
     let reason: String
 

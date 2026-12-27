@@ -5,9 +5,9 @@ import Foundation
 
 public struct WorkReviewSnapshot: Sendable {
     public let ticket: WatchID
-    let task: WatchValue
-    let context: WatchValue
-    let health: WatchValue
+    package let task: WatchValue
+    package let context: WatchValue
+    package let health: WatchValue
 
     public init(ticket: WatchID, task: WatchValue, context: WatchValue, health: WatchValue) {
         self.ticket = ticket
@@ -16,26 +16,26 @@ public struct WorkReviewSnapshot: Sendable {
         self.health = health
     }
 
-    var exactTicket: Bool {
+    package var exactTicket: Bool {
         task["id"].string.opaqueID == ticket.id.opaqueID &&
             task["project_id"].string.opaqueID == ticket.project.opaqueID
     }
 
-    var revision: Int64? { task["revision"].integer }
-    var activeAttempt: String? { task.identifier("active_attempt_id") }
-    var manifest: String? { task.identifier("current_manifest_id") }
-    var isClosed: Bool {
+    package var revision: Int64? { task["revision"].integer }
+    package var activeAttempt: String? { task.identifier("active_attempt_id") }
+    package var manifest: String? { task.identifier("current_manifest_id") }
+    package var isClosed: Bool {
         task["archived"].bool == true || task["trashed"].bool == true ||
             task["purged"].bool == true || ["done", "canceled", "cancelled"].contains(task["status_category"].string ?? "")
     }
 
-    var ownerAssigned: Bool {
+    package var ownerAssigned: Bool {
         let planned = task["planned_assignee"]
         let assignment = planned == .null ? task["assignee"] : planned
         return task["assigned_owner"].bool == true || assignment.string == "human" || assignment["kind"].string == "human"
     }
 
-    var canStart: Bool {
+    package var canStart: Bool {
         exactTicket && (ownerAssigned || manifest == nil) && !isClosed && activeAttempt == nil &&
             task["active_verification_request_id"] == .null && task["readiness"].string == "ready" &&
             ["queued", "blocked"].contains(task["status_category"].string ?? "") &&
@@ -43,18 +43,18 @@ public struct WorkReviewSnapshot: Sendable {
             task["dependency_blockers"].array.isEmpty && task["disposition"].string != "superseded"
     }
 
-    var canAcknowledge: Bool {
+    package var canAcknowledge: Bool {
         exactTicket && !isClosed && activeAttempt == nil && task["pending_policy_revision"].integer != nil
     }
 
-    func canRecordDecision(policy: WatchValue) -> Bool {
+    package func canRecordDecision(policy: WatchValue) -> Bool {
         let kind = task["kind"].string ?? "work"
         let override = policy["task_kind_overrides"].array.first { $0["kind"].string == kind }
         let allowed = override?["allow_human_decision_evidence"].bool ?? policy["allow_human_decision_evidence"].bool
         return kind == "question" || (ownerAssigned && allowed == true)
     }
 
-    func rows(_ collection: String) -> [WatchValue] {
+    package func rows(_ collection: String) -> [WatchValue] {
         if case .object = context["collections"] {
             return context["collections"][collection].array.filter { OwnerTicketContext.contains($0, on: ticket) }
         }
@@ -69,7 +69,7 @@ public struct WorkReviewSnapshot: Sendable {
         }
     }
 
-    func canWaive(_ finding: WatchValue) -> Bool {
+    package func canWaive(_ finding: WatchValue) -> Bool {
         OwnerTicketContext.contains(finding, on: ticket) && finding["state"].string == "open" &&
             finding.identifier("id") != nil && (finding["revision"].integer ?? 0) > 0 &&
             context["collections"]["findings"].array.contains(finding)
@@ -81,11 +81,11 @@ public struct WorkReviewSnapshot: Sendable {
     }
 }
 
-struct WorkReviewRecord: Identifiable, Sendable {
-    let id: OpaqueID
-    let raw: WatchValue
+package struct WorkReviewRecord: Identifiable, Sendable {
+    package let id: OpaqueID
+    package let raw: WatchValue
 
-    init?(_ value: WatchValue) {
+    package init?(_ value: WatchValue) {
         let record = workRecord(value)
         guard let id = record.identifier("id") else { return nil }
         self.id = id.opaqueID
@@ -107,8 +107,8 @@ extension WatchValue {
     }
 }
 
-struct WorkArtifact: Hashable, Identifiable, Sendable {
-    let id: OpaqueID
+package struct WorkArtifact: Hashable, Identifiable, Sendable {
+    package let id: OpaqueID
     let sha256: String
     let revision: Int64
     let version: Int64?
@@ -134,15 +134,15 @@ struct WorkArtifact: Hashable, Identifiable, Sendable {
     }
 }
 
-struct WorkReviewRequest: Equatable, Identifiable, Sendable {
-    let id: OpaqueID
-    let manifest: OpaqueID
-    let gate: String
-    let state: String
-    let revision: Int64
-    let raw: WatchValue
+package struct WorkReviewRequest: Equatable, Identifiable, Sendable {
+    package let id: OpaqueID
+    package let manifest: OpaqueID
+    package let gate: String
+    package let state: String
+    package let revision: Int64
+    package let raw: WatchValue
 
-    init?(_ value: WatchValue, ticket: WatchID, manifest: String) {
+    package init?(_ value: WatchValue, ticket: WatchID, manifest: String) {
         guard let id = value.identifier("id"), let gate = value.identifier("gate"),
               let state = value.identifier("state"), let revision = value["revision"].integer, revision > 0,
               value["task_id"].string.opaqueID == ticket.id.opaqueID,
@@ -157,8 +157,8 @@ struct WorkReviewRequest: Equatable, Identifiable, Sendable {
         raw = value
     }
 
-    var canPrepare: Bool { gate != "human_approval" && ["queued", "active", "blocked"].contains(state) }
-    var canRetry: Bool { gate != "human_approval" && ["blocked", "evidence_requested"].contains(state) }
+    package var canPrepare: Bool { gate != "human_approval" && ["queued", "active", "blocked"].contains(state) }
+    package var canRetry: Bool { gate != "human_approval" && ["blocked", "evidence_requested"].contains(state) }
 
     var label: String { gate.workLabel }
 }

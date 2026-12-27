@@ -2,12 +2,16 @@ import ChecklistOwner
 import ChecklistStyle
 import SwiftUI
 
-struct WorkReviewRequirementsSummary: View {
+package struct WorkReviewRequirementsSummary: View {
     let policy: WatchValue?
     let kind: String?
     let edit: (() -> Void)?
 
-    var body: some View {
+    package init(policy: WatchValue?, kind: String?, edit: (() -> Void)?) {
+        (self.policy, self.kind, self.edit) = (policy, kind, edit)
+    }
+
+    package var body: some View {
         section("Review requirements") {
             if let policy { effectiveRequirements(policy["review_requirements"]) }
             else { Text("Project review requirements are unavailable.").foregroundStyle(.secondary).checklistFont(.caption) }

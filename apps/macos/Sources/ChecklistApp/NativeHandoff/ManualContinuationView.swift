@@ -1,12 +1,17 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct ManualContinuationView: View {
+package struct ManualContinuationView: View {
     let target: NativeTicketTarget
     let client: ChecklistClient
     let selected: @MainActor () -> WatchValue?
+
+    package init(target: NativeTicketTarget, client: ChecklistClient, selected: @escaping @MainActor () -> WatchValue?) {
+        (self.target, self.client, self.selected) = (target, client, selected)
+    }
 
     @State private var provider: ContinuationProvider = .codex
     @State private var instruction: String?
@@ -15,7 +20,7 @@ struct ManualContinuationView: View {
     @State private var issue: String?
     @State private var notice: String?
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.row) {
             Text("Continue in another conversation").checklistFont(.captionStrong)
             Picker("Provider", selection: $provider) {
@@ -49,10 +54,17 @@ struct ManualContinuationView: View {
 
     private var instructionButtons: some View {
         HStack {
-            Button("Copy instruction") { Task { await useInstruction(copy: true) } }
-            Button("Open \(provider.title) app") { Task { await useInstruction(copy: false) } }
-        }.disabled(busy)
+            CommitButton("Copy instruction", key: "copy-manual-instruction", style: (true, false, !busy), action: triggerCopy)
+            if provider.bundleID != nil { openAppButton }
+        }
     }
+
+    private var openAppButton: some View {
+        CommitButton("Open \(provider.title) app", key: "open-provider-app", style: (false, false, !busy), action: triggerOpen)
+    }
+
+    private func triggerCopy() { Task { await useInstruction(copy: true) } }
+    private func triggerOpen() { Task { await useInstruction(copy: false) } }
 
     private func prepare() async {
         await perform {

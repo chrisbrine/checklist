@@ -30,13 +30,18 @@ struct WorkFindingsView: View {
     }
 }
 
-struct WorkVerdictRows: View {
+package struct WorkVerdictRows: View {
     let records: [WorkReviewRecord]
     let events: [WorkReviewRecord]
     let ticket: WatchID
     let open: (EvidenceTarget) -> Void
 
-    var body: some View {
+    package init(records: [WorkReviewRecord], events: [WorkReviewRecord],
+                 ticket: WatchID, open: @escaping (EvidenceTarget) -> Void) {
+        (self.records, self.events, self.ticket, self.open) = (records, events, ticket, open)
+    }
+
+    package var body: some View {
         ForEach(records) { row in record(row.raw) }
         ForEach(unexpandedEvents) { event in
             DisclosureGroup(verdictTitle(event.raw)) {

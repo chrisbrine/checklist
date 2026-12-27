@@ -2,7 +2,7 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-enum WorkReviewCommand: Sendable {
+package enum WorkReviewCommand: Sendable {
     case start(policyRevision: Int64)
     case claimRecovery(WorkAttemptTarget, original: WorkOriginalClaim)
     case checkpoint(WorkCredential, progress: String)
@@ -14,7 +14,7 @@ enum WorkReviewCommand: Sendable {
     case waive(FindingWaiver)
     case recover(WorkAttemptTarget)
 
-    var method: String {
+    package var method: String {
         switch self {
         case .start: "work_claim"
         case .claimRecovery: "work_claim_recover"
@@ -45,7 +45,7 @@ enum WorkReviewCommand: Sendable {
         }
     }
 
-    func fields(snapshot: WorkReviewSnapshot, direction: String?) throws -> [String: WatchValue] {
+    package func fields(snapshot: WorkReviewSnapshot, direction: String?) throws -> [String: WatchValue] {
         guard snapshot.exactTicket, !snapshot.isClosed, let revision = snapshot.revision, revision > 0 else {
             throw ClientError.stale
         }
@@ -153,13 +153,13 @@ enum WorkReviewCommand: Sendable {
     }
 }
 
-struct WorkCredential: Codable, Equatable, Sendable {
-    let attempt: String
-    let phase: String
+package struct WorkCredential: Codable, Equatable, Sendable {
+    package let attempt: String
+    package let phase: String
     private let token: String
-    let policy: WatchValue
+    package let policy: WatchValue
 
-    init?(_ value: WatchValue, ticket: WatchID) {
+    package init?(_ value: WatchValue, ticket: WatchID) {
         self.init(value, ticket: ticket, recoveredPhase: nil, recoveredPolicy: nil)
     }
 
@@ -177,7 +177,7 @@ struct WorkCredential: Codable, Equatable, Sendable {
         policy = recoveredPolicy ?? value["policy_snapshot"]
     }
 
-    func fields(_ snapshot: WorkReviewSnapshot, implementation: Bool = false) throws -> [String: WatchValue] {
+    package func fields(_ snapshot: WorkReviewSnapshot, implementation: Bool = false) throws -> [String: WatchValue] {
         guard snapshot.activeAttempt.opaqueID == attempt.opaqueID, !implementation || phase == "implementation" else {
             throw ClientError.stale
         }
@@ -185,7 +185,7 @@ struct WorkCredential: Codable, Equatable, Sendable {
     }
 }
 
-enum WorkSubmission: Sendable {
+package enum WorkSubmission: Sendable {
     case files([WorkArtifact])
     case decision(String)
 

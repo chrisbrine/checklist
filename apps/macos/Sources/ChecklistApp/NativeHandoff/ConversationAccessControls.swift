@@ -1,14 +1,16 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct ConversationAccessControls: View {
+package struct ConversationAccessControls: View {
     let access: ConversationAccess
     let client: ChecklistClient
     let selected: @MainActor @Sendable () -> Bool
     let committed: @MainActor (String) async -> Void
 
+    @Environment(\.commitEntry) private var commitEntry
     @State private var showConfirmation = false
     @State private var busy = false
     @State private var checkingOriginal = true
@@ -16,22 +18,53 @@ struct ConversationAccessControls: View {
     @State private var issue: String?
     @State private var unavailable = false
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             controls
+            if commitEntry == .page, showConfirmation { inlineConfirmation }
             if let issue { Text(issue).checklistFont(.caption).foregroundStyle(.secondary) }
         }
         .task(id: access.commandFeature.content) { await restore() }
-        .confirmationDialog(access.operation.label + " this conversation?", isPresented: $showConfirmation) {
+        .confirmationDialog(
+            access.operation.label + " this conversation?",
+            isPresented: Binding(get: { commitEntry == .native && showConfirmation }, set: { showConfirmation = $0 })
+        ) {
             confirm
         } message: {
             Text(access.operation.confirmation)
         }
     }
 
+    private var inlineConfirmation: some View {
+        VStack(alignment: .leading, spacing: Spacing.compact) {
+            Text(access.operation.confirmation).checklistFont(.caption)
+            inlineConfirmButtons
+        }
+    }
+
+    private var inlineConfirmButtons: some View {
+        HStack {
+            Button("Cancel") { showConfirmation = false }
+            CommitButton(
+                access.operation.label,
+                key: "confirm-\(access.operation.rawValue)",
+                style: (true, access.operation == .disconnect, !busy),
+                action: triggerConfirmed
+            )
+        }
+    }
+
+    private func triggerConfirmed() {
+        showConfirmation = false
+        let step = pending.map { Step.retry($0.id) } ?? .submit
+        Task { await perform(step) }
+    }
+
     @ViewBuilder private var controls: some View {
         if let pending {
-            Button("Check access result") { Task { await perform(.check(pending.id)) } }.disabled(busy)
+            CommitButton("Check access result", key: "check-access", style: (false, false, !busy)) {
+                Task { await perform(.check(pending.id)) }
+            }
             if pending.original == access.commandFeature.content {
                 Button("Retry original access change…") { showConfirmation = true }.disabled(busy)
             }

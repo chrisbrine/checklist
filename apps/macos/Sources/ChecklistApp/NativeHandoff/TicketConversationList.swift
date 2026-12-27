@@ -1,13 +1,18 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct TicketConversationList: View {
+package struct TicketConversationList: View {
     let ticket: WatchID
     let revision: Int64?
     let client: ChecklistClient
     let selected: @MainActor () -> WatchValue?
+
+    package init(ticket: WatchID, revision: Int64?, client: ChecklistClient, selected: @escaping @MainActor () -> WatchValue?) {
+        (self.ticket, self.revision, self.client, self.selected) = (ticket, revision, client, selected)
+    }
 
     @State private var sessions: [TicketConversation]?
     @State private var readID: UUID?
@@ -16,7 +21,7 @@ struct TicketConversationList: View {
     @State private var visible = false
     @State private var opening = false
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.row) {
             heading
             rows
@@ -64,7 +69,7 @@ struct TicketConversationList: View {
                 ConversationReadinessView(address: address, provider: session.provider, client: client,
                                           selected: { visible && stillSelected }).id(address)
             }
-            if let provider { openAppButton(provider, session: session) }
+            if let provider, provider.bundleID != nil { openAppButton(provider, session: session) }
             if let access = session.access {
                 ConversationAccessControls(access: access, client: client, selected: { visible && stillSelected }) {
                     notice = $0
@@ -87,7 +92,9 @@ struct TicketConversationList: View {
     }
 
     private func openAppButton(_ provider: ContinuationProvider, session: TicketConversation) -> some View {
-        Button("Open \(provider.title) app") { Task { await openApp(provider, session: session) } }.disabled(opening)
+        CommitButton("Open \(provider.title) app", key: "open-\(session.id.rawValue)", style: (false, false, !opening)) {
+            Task { await openApp(provider, session: session) }
+        }
     }
 
     private func openApp(_ provider: ContinuationProvider, session: TicketConversation) async {

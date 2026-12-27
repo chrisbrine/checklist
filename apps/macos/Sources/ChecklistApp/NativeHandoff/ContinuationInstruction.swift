@@ -2,20 +2,32 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-enum ContinuationProvider: String, CaseIterable, Identifiable {
-    case codex, claude
+package enum ContinuationProvider: String, CaseIterable, Identifiable, Sendable {
+    case codex, claude, gemini
 
-    var id: Self { self }
-    var title: String { self == .codex ? "Codex" : "Claude" }
-    var bundleID: String { self == .codex ? "com.openai.codex" : "com.anthropic.claudefordesktop" }
+    package var id: Self { self }
+    package var title: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude"
+        case .gemini: "Gemini"
+        }
+    }
+    package var bundleID: String? {
+        switch self {
+        case .codex: "com.openai.codex"
+        case .claude: "com.anthropic.claudefordesktop"
+        case .gemini: nil
+        }
+    }
 }
 
-struct NativeTicketTarget: Equatable, Hashable, Sendable {
-    let ticket: WatchID
-    let revision: Int64
-    let key: OpaqueID
+package struct NativeTicketTarget: Equatable, Hashable, Sendable {
+    package let ticket: WatchID
+    package let revision: Int64
+    package let key: OpaqueID
 
-    init?(id: WatchID, record: WatchValue) {
+    package init?(id: WatchID, record: WatchValue) {
         let open = ["draft", "ready", "queued", "active", "in_progress", "working", "review", "blocked", "parked"]
         guard Self.matches(id, record), record["archived"].bool != true, record["trashed"].bool != true,
               let category = record["status_category"].string, open.contains(category),
@@ -27,22 +39,22 @@ struct NativeTicketTarget: Equatable, Hashable, Sendable {
         self.key = key.opaqueID
     }
 
-    static func matches(_ id: WatchID, _ record: WatchValue) -> Bool {
+    package static func matches(_ id: WatchID, _ record: WatchValue) -> Bool {
         record["project_id"].string.opaqueID == id.project.opaqueID && record["id"].string.opaqueID == id.id.opaqueID
     }
 
-    static func read(_ id: WatchID, using client: ChecklistClient) async throws -> WatchValue {
+    package static func read(_ id: WatchID, using client: ChecklistClient) async throws -> WatchValue {
         let page = try await client.ownerRead(["v1", "projects", id.project, "tickets", id.id], project: id.project)
         let ticket = page["task"].fields.isEmpty ? page : page["task"]
         guard matches(id, ticket) else { throw ClientError.invalidResponse }
         return ticket
     }
 
-    func requireCurrent(_ current: Self?) throws {
+    package func requireCurrent(_ current: Self?) throws {
         guard current == self else { throw WatchIssue.changed }
     }
 
-    func instruction(origin: ServerOrigin) throws -> String {
+    package func instruction(origin: ServerOrigin) throws -> String {
         let identifiers = [ticket.project, ticket.id]
         guard identifiers.allSatisfy({ value in
             !value.isEmpty && value != "." && value != ".." && !value.contains("/") && !value.contains("\\") &&

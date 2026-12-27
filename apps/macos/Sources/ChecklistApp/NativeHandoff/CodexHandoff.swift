@@ -2,8 +2,8 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct CodexHandoff: Sendable {
-    enum Failure: String, Hashable, Sendable {
+package struct CodexHandoff: Sendable {
+    package enum Failure: String, Hashable, Sendable {
         case unavailable, refused, failed
 
         var label: String {
@@ -15,7 +15,7 @@ struct CodexHandoff: Sendable {
         }
     }
 
-    struct Target: Hashable, Sendable {
+    package struct Target: Hashable, Sendable {
         let ticketTarget: NativeTicketTarget
         var ticket: WatchID { ticketTarget.ticket }
         var revision: Int64 { ticketTarget.revision }
@@ -57,7 +57,7 @@ struct CodexHandoff: Sendable {
         }
     }
 
-    struct SendReceipt: Equatable, Sendable {
+    package struct SendReceipt: Equatable, Sendable {
         let id: UUID
         let preparation: UUID
         let thread: UUID
@@ -76,7 +76,7 @@ struct CodexHandoff: Sendable {
     let target: Target
     let sendReceipt: SendReceipt?
 
-    init?(id: WatchID, record: WatchValue) {
+    package init?(id: WatchID, record: WatchValue) {
         let projection = record["codex_handoff"]
         guard let ticket = NativeTicketTarget(id: id, record: record),
               let attempt = try? projection.requiredText("attempt_id"),
@@ -100,7 +100,7 @@ struct CodexHandoff: Sendable {
     }
 }
 
-struct CodexComposerDraft {
+package struct CodexComposerDraft {
     let target: CodexHandoff.Target
     let preparation: UUID
     let prompt: String

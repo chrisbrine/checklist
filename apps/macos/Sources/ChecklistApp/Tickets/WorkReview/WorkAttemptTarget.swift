@@ -3,11 +3,11 @@ import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
 
-struct WorkAttemptTarget: Equatable, Sendable {
-    let id: OpaqueID
-    let revision: Int64
-    let phase: String
-    let state: String
+package struct WorkAttemptTarget: Equatable, Sendable {
+    package let id: OpaqueID
+    package let revision: Int64
+    package let phase: String
+    package let state: String
     let sessionID: OpaqueID?
     let parentID: OpaqueID?
     let request: OpaqueID?
@@ -48,22 +48,22 @@ struct WorkAttemptTarget: Equatable, Sendable {
 }
 
 extension WorkReviewSnapshot {
-    var activeWorkAttempt: WorkAttemptTarget? { activeAttempt.opaqueID.flatMap(workAttempt) }
+    package var activeWorkAttempt: WorkAttemptTarget? { activeAttempt.opaqueID.flatMap(workAttempt) }
 
-    func workAttempt(_ id: OpaqueID) -> WorkAttemptTarget? {
+    package func workAttempt(_ id: OpaqueID) -> WorkAttemptTarget? {
         let matches = rows("attempts").filter { $0["id"].string.opaqueID == id }
         guard matches.count == 1 else { return nil }
         return WorkAttemptTarget(matches[0], ticket: ticket)
     }
 
-    func pendingPolicy(for credential: WorkCredential) -> Int64? {
+    package func pendingPolicy(for credential: WorkCredential) -> Int64? {
         guard let attempt = activeWorkAttempt, attempt.isOwnerCandidate, attempt.phase == "implementation",
               credential.phase == attempt.phase, credential.attempt.opaqueID == attempt.id,
               let version = task["pending_policy_revision"].integer, version > 0 else { return nil }
         return version
     }
 
-    func canReleasePriorReview(_ credential: WorkCredential) -> Bool {
+    package func canReleasePriorReview(_ credential: WorkCredential) -> Bool {
         guard let attempt = activeWorkAttempt, attempt.isOwnerCandidate, attempt.phase == "review",
               credential.phase == "review", credential.attempt.opaqueID == attempt.id else { return false }
         return attempt.request != nil && attempt.manifest != nil && attempt.gate != nil
@@ -94,7 +94,7 @@ extension WorkReviewRead {
 
 struct WorkRouteUnavailable: Error {}
 
-struct WorkOriginalClaim: Codable, Sendable {
+package struct WorkOriginalClaim: Codable, Sendable {
     let command: String
     let attempt: String
     let phase: String
@@ -113,7 +113,7 @@ struct WorkOriginalClaim: Codable, Sendable {
         policy = reply["policy_snapshot"]
     }
 
-    func matches(_ target: WorkAttemptTarget) -> Bool {
+    package func matches(_ target: WorkAttemptTarget) -> Bool {
         target.isOwnerCandidate && target.id == attempt.opaqueID && target.phase == phase
     }
 

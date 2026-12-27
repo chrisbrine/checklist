@@ -2,8 +2,8 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct TicketConversation: Identifiable, Sendable {
-    let id: OpaqueID
+package struct TicketConversation: Identifiable, Sendable {
+    package let id: OpaqueID
     let revision: Int64
     let generation: OpaqueID
     let label: String

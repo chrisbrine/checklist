@@ -1,12 +1,17 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct CodexHandoffPanel: View {
+package struct CodexHandoffPanel: View {
     let handoff: CodexHandoff
     let client: ChecklistClient
     let selected: @MainActor () -> WatchValue?
+
+    package init(handoff: CodexHandoff, client: ChecklistClient, selected: @escaping @MainActor () -> WatchValue?) {
+        (self.handoff, self.client, self.selected) = (handoff, client, selected)
+    }
 
     @State private var visible = false
     @State private var busy = false
@@ -16,18 +21,22 @@ struct CodexHandoffPanel: View {
     @State private var issue: String?
     @State private var copied = false
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.row) {
             Text("Codex continuation").checklistFont(.captionStrong)
             Text(handoff.target.failure.label).checklistFont(.callout).foregroundStyle(.secondary)
             if let receipt = handoff.sendReceipt {
                 sentReceipt(receipt)
             } else if let pending {
-                Button("Recover Codex preparation") { Task { await recover(pending) } }.disabled(busy)
+                CommitButton("Recover Codex preparation", key: "codex-recover", style: (false, false, !busy)) {
+                    Task { await recover(pending) }
+                }
             } else if let draft {
                 prepared(draft)
             } else {
-                Button("Prepare Codex draft") { Task { await prepare() } }.disabled(busy)
+                CommitButton("Prepare Codex draft", key: "codex-prepare", style: (true, false, !busy)) {
+                    Task { await prepare() }
+                }
             }
             if let issue { Text(issue).checklistFont(.caption).foregroundStyle(.secondary) }
         }
@@ -113,16 +122,22 @@ struct CodexHandoffPanel: View {
 
     private func draftButtons(_ draft: CodexComposerDraft) -> some View {
         HStack {
-            Button(copied ? "Copied" : "Copy instruction") { Task { await use(draft, copy: true) } }
-            Button("Open Codex draft") { Task { await use(draft, copy: false) } }
-        }.disabled(busy)
+            CommitButton(copied ? "Copied" : "Copy instruction", key: "codex-copy", style: (false, false, !busy)) {
+                Task { await use(draft, copy: true) }
+            }
+            CommitButton("Open Codex draft", key: "codex-open-draft", style: (true, false, !busy)) {
+                Task { await use(draft, copy: false) }
+            }
+        }
     }
 
     private func sentReceipt(_ receipt: CodexHandoff.SendReceipt) -> some View {
         VStack(alignment: .leading, spacing: Spacing.row) {
             LabeledContent("Codex owner Send receipt", value: receipt.id.uuidString.lowercased())
                 .checklistFont(.caption).textSelection(.enabled)
-            Button("Open verified Codex conversation") { Task { await openConversation(receipt) } }.disabled(busy)
+            CommitButton("Open verified Codex conversation", key: "codex-open-thread", style: (true, false, !busy)) {
+                Task { await openConversation(receipt) }
+            }
         }
     }
 

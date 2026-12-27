@@ -1,14 +1,14 @@
 import ChecklistTransport
 import Foundation
 
-struct ConversationAddress: Hashable, Sendable {
+package struct ConversationAddress: Hashable, Sendable {
     let ticket: WatchID
     let session: OpaqueID
     let installation: OpaqueID
     let generation: Int64
     let revision: Int64
 
-    init?(ticket: WatchID, record: WatchValue) {
+    package init?(ticket: WatchID, record: WatchValue) {
         guard record["project_id"].string.opaqueID == ticket.project.opaqueID,
               record["role"].string == "worker",
               let provider = record["provider"].string, ContinuationProvider(rawValue: provider) != nil,

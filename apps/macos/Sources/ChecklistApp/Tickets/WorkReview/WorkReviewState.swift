@@ -4,21 +4,23 @@ import Foundation
 import Observation
 
 @MainActor @Observable
-final class WorkReviewState {
-    var credential: WorkCredential?
-    var originalClaim: WorkOriginalClaim?
-    var pending: WorkReviewTransactions.Pending?
-    var message: String?
-    var busy = false
+package final class WorkReviewState {
+    package var credential: WorkCredential?
+    package var originalClaim: WorkOriginalClaim?
+    package var pending: WorkReviewTransactions.Pending?
+    package var message: String?
+    package var busy = false
     var timeline = WorkReviewTimeline()
     var sessions: [WorkReviewRecord] = []
     var historyError: String?
     var sessionError: String?
-    private(set) var unavailable = Set<String>()
+    package private(set) var unavailable = Set<String>()
+
+    package init() {}
     private(set) var loadingHistory = false
     private var historyLoadID = UUID()
 
-    func restore(snapshot: WorkReviewSnapshot, transactions: WorkReviewTransactions) async {
+    package func restore(snapshot: WorkReviewSnapshot, transactions: WorkReviewTransactions) async {
         do {
             let saved = try await transactions.credential(on: snapshot)
             let original = try await transactions.originalClaim(on: snapshot)
@@ -61,13 +63,13 @@ final class WorkReviewState {
         }
     }
 
-    func run(_ command: WorkReviewCommand, using snapshot: WorkReviewSnapshot,
+    package func run(_ command: WorkReviewCommand, using snapshot: WorkReviewSnapshot,
              transactions: WorkReviewTransactions, completed: () -> Void) async {
         guard !busy, pending == nil else { return }
         await act(command.method, completed: completed) { try await transactions.run(command, snapshot: snapshot) }
     }
 
-    func recover(using transactions: WorkReviewTransactions, completed: () -> Void) async {
+    package func recover(using transactions: WorkReviewTransactions, completed: () -> Void) async {
         guard !busy, let pending else { return }
         await act(pending.method, completed: completed) { try await transactions.recover(pending) }
         if self.pending != nil && message != nil {
@@ -100,7 +102,7 @@ final class WorkReviewState {
     }
 }
 
-func workIssue(_ error: Error) -> String {
+package func workIssue(_ error: Error) -> String {
     if case ClientError.refused(_, "CHECKPOINT_REQUIRED") = error {
         return "Save a checkpoint under the pending review rules before acknowledging them."
     }

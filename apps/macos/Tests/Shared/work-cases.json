@@ -1,0 +1,35 @@
+{
+  "about": "Shared CL-864 T7 command parity, limitation, closure-proof and secret-canary cases (rows 139-156).",
+  "forbidden_secret_fields": [
+    "claim_token", "attempt_token", "session_token", "direction_cursor", "destination_token",
+    "authorization_secret", "authorization_token", "owner_signature", "signature",
+    "lease_id", "hold_id", "membership_snapshot", "object_key", "proof_id",
+    "host_path", "workspace_path", "working_directory", "local_path"
+  ],
+  "supported_providers": ["codex", "claude", "gemini"],
+  "hidden_t3_controls": ["Start in T3", "Open in T3"],
+  "cases": [
+    {"name": "start_work", "intent_kind": "work_form", "form": "start", "method": "work_claim", "required_fields": ["task_id", "expected_revision", "phase", "policy_revision"]},
+    {"name": "recover_claim", "intent_kind": "work_form", "form": "recover_claim", "method": "work_claim_recover", "required_fields": ["task_id", "attempt_id", "expected_revision", "expected_attempt_revision", "original_command_id"]},
+    {"name": "checkpoint", "intent_kind": "work_form", "form": "checkpoint", "method": "work_checkpoint", "required_fields": ["task_id", "attempt_id", "claim_token", "direction_cursor", "progress"]},
+    {"name": "submit_files", "intent_kind": "work_form", "form": "submit", "method": "work_submit", "required_fields": ["task_id", "attempt_id", "claim_token", "direction_cursor", "acceptance_revision", "evidence_manifest"]},
+    {"name": "submit_decision", "intent_kind": "work_form", "form": "decision", "method": "work_submit", "required_fields": ["task_id", "attempt_id", "claim_token", "direction_cursor", "acceptance_revision", "evidence_manifest"]},
+    {"name": "release_work", "intent_kind": "work_form", "form": "release", "method": "work_release", "required_fields": ["task_id", "attempt_id", "claim_token", "direction_cursor", "reason", "continuation"]},
+    {"name": "acknowledge_rules", "intent_kind": "work_form", "form": "acknowledge", "method": "policy_acknowledge", "required_fields": ["task_id", "expected_revision", "reason"]},
+    {"name": "check_stopped", "intent_kind": "work_form", "form": "check_stopped", "method": "work_recover", "required_fields": ["task_id", "attempt_id", "expected_revision", "expected_attempt_revision", "action", "reason"]},
+    {"name": "complete_ticket", "intent_kind": "work_form", "form": "complete", "method": "task_complete", "required_fields": ["task_id", "expected_revision", "current_manifest_id", "direction_cursor"]},
+    {"name": "retry_review", "intent_kind": "review_form", "form": "retry", "method": "review_request", "required_fields": ["task_id", "target_manifest_id", "gate", "expected_revision", "supersedes_request_id", "reason"]},
+    {"name": "waive_finding", "intent_kind": "review_form", "form": "waive", "method": "finding_waive", "required_fields": ["finding_id", "expected_revision", "reason"]},
+    {"name": "release_prior_review", "intent_kind": "review_form", "form": "release", "method": "work_release", "required_fields": ["task_id", "attempt_id", "claim_token", "direction_cursor", "reason", "continuation"]},
+    {"name": "codex_handoff", "intent_kind": "handoff_form", "form": "codex", "method": "task_handoff_prepare", "required_fields": ["task_id", "expected_revision", "provider", "attempt_id"]},
+    {"name": "disconnect_conversation", "intent_kind": "handoff_form", "form": "access", "method": "connection_revoke", "required_fields": ["task_id", "session_id", "installation", "authorization_generation", "expected_revision"]},
+    {"name": "allow_conversation", "intent_kind": "handoff_form", "form": "access", "method": "connection_allow", "required_fields": ["task_id", "session_id", "installation", "authorization_generation", "expected_revision"]}
+  ],
+  "closure_cases": [
+    {"name": "proved_released", "state": "released", "error_code": null, "missing_capability": null, "observation_ref": "obs-1", "blocked_on": null, "expected": "confirmed_closed"},
+    {"name": "released_without_receipt", "state": "released", "error_code": null, "missing_capability": null, "observation_ref": null, "blocked_on": null, "expected": "unproven"},
+    {"name": "pending_source_executions", "state": "release_pending", "error_code": "NATIVE_CLOSURE_PENDING", "missing_capability": null, "observation_ref": "obs-2", "blocked_on": "source_executions", "expected": "release_pending"},
+    {"name": "unproven_host_closure", "state": "unknown", "error_code": "NATIVE_CLOSURE_UNPROVEN", "missing_capability": "host_process_and_registry_closure", "observation_ref": null, "blocked_on": null, "expected": "unproven"},
+    {"name": "unproven_missing_binding", "state": "unknown", "error_code": "NATIVE_CLOSURE_UNPROVEN", "missing_capability": "native_conversation_binding", "observation_ref": null, "blocked_on": null, "expected": "unproven"}
+  ]
+}

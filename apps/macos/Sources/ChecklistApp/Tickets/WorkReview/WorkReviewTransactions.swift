@@ -2,33 +2,37 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
-struct WorkReviewTransactions: Sendable {
-    let read: WorkReviewRead
+package struct WorkReviewTransactions: Sendable {
+    package let read: WorkReviewRead
+
+    package init(read: WorkReviewRead) {
+        self.read = read
+    }
 
     private var ownerDraft: DraftScope {
         .init(projectID: read.ticket.project, form: "ticket-work:" + Data(read.ticket.id.utf8).ownerDigest)
     }
 
-    struct Pending: Sendable {
-        let id: String
-        let command: Command
+    package struct Pending: Sendable {
+        package let id: String
+        package let command: Command
 
-        var method: String { command.method }
+        package var method: String { command.method }
     }
 
-    struct Command: Codable, Sendable {
-        let method: String
-        let attempt: String?
-        var policyRevision: Int64? = nil
+    package struct Command: Codable, Sendable {
+        package let method: String
+        package let attempt: String?
+        package var policyRevision: Int64? = nil
     }
 
-    enum Result: Sendable {
+    package enum Result: Sendable {
         case pending(Pending)
         case applied(String)
         case observed(String)
     }
 
-    func pending() async throws -> Pending? {
+    package func pending() async throws -> Pending? {
         guard let item = try await read.client.featureCommand(for: ownerDraft), let data = item.content
         else { return nil }
         if let command = try? JSONDecoder().decode(Command.self, from: data) {
@@ -38,13 +42,13 @@ struct WorkReviewTransactions: Sendable {
         return Pending(id: item.id, command: .init(method: method, attempt: nil))
     }
 
-    func credential(on snapshot: WorkReviewSnapshot) async throws -> WorkCredential? {
+    package func credential(on snapshot: WorkReviewSnapshot) async throws -> WorkCredential? {
         guard let stored = try await claimRecord(), let credential = stored.credential,
               snapshot.activeAttempt.opaqueID == credential.attempt.opaqueID else { return nil }
         return credential
     }
 
-    func originalClaim(on snapshot: WorkReviewSnapshot) async throws -> WorkOriginalClaim? {
+    package func originalClaim(on snapshot: WorkReviewSnapshot) async throws -> WorkOriginalClaim? {
         guard let attempt = snapshot.activeWorkAttempt, let original = try await claimRecord()?.original,
               original.matches(attempt) else { return nil }
         return original
@@ -74,7 +78,7 @@ struct WorkReviewTransactions: Sendable {
         return record
     }
 
-    func run(_ operation: WorkReviewCommand, snapshot: WorkReviewSnapshot) async throws -> Result {
+    package func run(_ operation: WorkReviewCommand, snapshot: WorkReviewSnapshot) async throws -> Result {
         let scope = try await read.scope()
         if let pending = try await pending() { return .pending(pending) }
         if case .claimRecovery(_, let original) = operation {
@@ -97,7 +101,7 @@ struct WorkReviewTransactions: Sendable {
         }
     }
 
-    func recover(_ pending: Pending) async throws -> Result {
+    package func recover(_ pending: Pending) async throws -> Result {
         let scope = try await read.scope()
         guard let receipt = try await read.client.recoverCommand(pending.id) else { return .pending(pending) }
         return try await finish(receipt, command: pending.command, scope: scope)

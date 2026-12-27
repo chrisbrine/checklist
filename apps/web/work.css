@@ -1,1 +1,81 @@
-/* CL-864 T7 shell: shared attempts, submissions, reviews and conversations styles. */
+/* Shared Work panel styles (CL-864 T7: attempts, health, submissions, reviews, conversations, sources).
+ * Token-only (tokens.css); >= 4.5:1 contrast in light & dark; zero horizontal overflow at 320 px and 180% text. */
+
+.work-panel { display: grid; gap: var(--s5); min-width: 0; }
+.work-section { display: grid; gap: var(--s3); min-width: 0; }
+.work-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
+.work-section-head h3 { margin: 0; }
+.work-subsection { display: grid; gap: var(--s2); min-width: 0; }
+.work-subsection h4 { margin: var(--s2) 0 0; }
+
+.work-health-banner, .work-card {
+  display: grid; gap: var(--s2); min-width: 0;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line); border-radius: var(--r-sheet); background: var(--sheet);
+}
+.work-health-banner { background: var(--well); }
+.work-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
+.work-row-title { font-size: .9rem; font-weight: 560; color: var(--ink); overflow-wrap: anywhere; }
+.work-subline { margin: 0; overflow-wrap: anywhere; }
+.work-warning-line { margin: 0; overflow-wrap: anywhere; }
+.work-checkpoint { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+
+.work-actions-row, .work-chooser { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
+.work-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--s2);
+  min-height: var(--hit); padding: var(--s1) var(--s3);
+  border: 1px solid var(--edge); border-radius: var(--r-control);
+  background: var(--sheet); color: var(--ink); font-size: .8667rem; font-weight: 520; cursor: pointer;
+}
+.work-btn:hover { background: var(--well); }
+.work-quiet-btn { border-color: transparent; background: transparent; color: var(--ink-2); }
+.work-quiet-btn:hover { background: var(--well); color: var(--ink); border-color: var(--line); }
+.work-primary { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+.work-primary:hover { opacity: .92; background: var(--ink); color: var(--on-ink); }
+
+.work-pill {
+  display: inline-flex; align-items: center; min-height: var(--hit); padding: var(--s1) var(--s3);
+  border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: var(--sheet); color: var(--ink-2); font-size: .8667rem; font-weight: 520; cursor: pointer;
+}
+.work-pill:hover { background: var(--well); color: var(--ink); }
+.work-pill-active {
+  --ink-3: var(--ink-2); --out: var(--wait);
+  border-color: var(--accent); background: var(--accent-soft); color: var(--ink);
+}
+
+.work-chip {
+  display: inline-flex; align-items: center; padding: var(--s1) var(--s2);
+  border-radius: var(--r-pill); background: var(--well); color: var(--ink-2);
+}
+
+.work-list, .work-compact-list, .work-findings-list { display: grid; gap: var(--s2); min-width: 0; }
+.work-compact-row, .work-finding-row {
+  display: grid; gap: var(--s1); min-width: 0;
+  padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet);
+}
+.work-req-checks { display: grid; gap: var(--s1); padding-left: var(--s4); list-style: disc; color: var(--ink); }
+.work-decision-quote {
+  margin: 0; padding: var(--s2) var(--s3);
+  border-left: 3px solid var(--edge); border-radius: 0 var(--r-control) var(--r-control) 0;
+  background: var(--well); color: var(--ink); font-size: .9rem; overflow-wrap: anywhere;
+}
+
+.work-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); }
+.work-table { width: 100%; border-collapse: collapse; font-size: .8667rem; font-variant-numeric: tabular-nums; }
+.work-table th, .work-table td { padding: var(--s2) var(--s3); text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.work-table th { font-weight: 620; color: var(--ink); background: var(--well); }
+.work-table tr:last-child td { border-bottom: 0; }
+.work-browser-hint { margin: 0; }
+
+@container detail (max-width: 28rem) {
+  .work-health-banner, .work-card { padding: var(--s3); }
+  .work-actions-row .work-btn { max-width: 100%; }
+}
+
+@media (forced-colors: active) {
+  .work-health-banner, .work-card, .work-compact-row, .work-finding-row, .work-pill, .work-btn, .work-table-wrap {
+    border: 1px solid CanvasText;
+  }
+  .work-pill-active { outline: 2px solid Highlight; }
+}

@@ -2,12 +2,20 @@ import AppKit
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistTrustedControls
 import SwiftUI
 
-struct WorkPrepareReview: View {
+package struct WorkPrepareReview: View {
     let read: WorkReviewRead
     let request: WorkReviewRequest
+    let onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+
+    package init(read: WorkReviewRead, request: WorkReviewRequest, onClose: (() -> Void)? = nil) {
+        self.read = read
+        self.request = request
+        self.onClose = onClose
+    }
     @State private var scope: InstallationScope?
     @State private var providers: [String] = []
     @State private var provider: String?
@@ -23,7 +31,7 @@ struct WorkPrepareReview: View {
         preparation.flatMap { $0.provider == provider ? $0 : nil }
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             Text("Prepare independent review").checklistFont(.title)
             LabeledContent("Gate", value: request.label)
@@ -64,11 +72,11 @@ struct WorkPrepareReview: View {
 
     private var actions: some View {
         HStack {
-            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Close") { if let onClose { onClose() } else { dismiss() } }.keyboardShortcut(.cancelAction)
             Spacer()
             if current != nil {
-                Button(copied ? "Copied" : "Copy instruction", action: copy)
-                    .disabled(preparing || copying)
+                CommitButton(copied ? "Copied" : "Copy instruction", key: "copy-review-instruction",
+                             style: (true, false, !preparing && !copying), action: copy)
             } else if let provider, !preparing, issue != nil, issue != unavailable {
                 Button("Retry preparation") { retry(provider) }
             }

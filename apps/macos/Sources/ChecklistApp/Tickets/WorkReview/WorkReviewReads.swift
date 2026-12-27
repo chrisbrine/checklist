@@ -3,14 +3,19 @@ import ChecklistTransport
 import ChecklistWatchCore
 import Foundation
 
-struct WorkReviewRead: Sendable {
-    let client: ChecklistClient
-    let ticket: WatchID
+package struct WorkReviewRead: Sendable {
+    package let client: ChecklistClient
+    package let ticket: WatchID
 
-    var project: [String] { ["v1", "projects", ticket.project] }
-    var ticketPath: [String] { project + ["tickets", ticket.id] }
+    package init(client: ChecklistClient, ticket: WatchID) {
+        self.client = client
+        self.ticket = ticket
+    }
 
-    func task() async throws -> WatchValue {
+    package var project: [String] { ["v1", "projects", ticket.project] }
+    package var ticketPath: [String] { project + ["tickets", ticket.id] }
+
+    package func task() async throws -> WatchValue {
         let value = try await client.ownerRead(ticketPath, project: ticket.project)
         let task = value["task"].fields.isEmpty ? value : value["task"]
         guard
@@ -89,7 +94,7 @@ struct WorkReviewPage: Sendable {
 }
 
 extension WorkReviewRead {
-    func policy() async throws -> WatchValue {
+    package func policy() async throws -> WatchValue {
         try await client.ownerRead(project + ["policy"], project: ticket.project,
                                    arguments: [.init(name: "task_id", value: ticket.id)])
     }

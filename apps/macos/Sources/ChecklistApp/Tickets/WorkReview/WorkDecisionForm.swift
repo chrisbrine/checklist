@@ -1,7 +1,8 @@
 import ChecklistStyle
+import ChecklistTrustedControls
 import SwiftUI
 
-struct WorkDecisionForm: View {
+package struct WorkDecisionForm: View {
     let credential: WorkCredential
     let transactions: WorkReviewTransactions
     let enabled: Bool
@@ -12,8 +13,14 @@ struct WorkDecisionForm: View {
     @State private var finishing = false
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workFormCancel) private var envCancel
 
-    var body: some View {
+    package init(credential: WorkCredential, transactions: WorkReviewTransactions,
+                 enabled: Bool, submit: @escaping (String) -> Void) {
+        (self.credential, self.transactions, self.enabled, self.submit) = (credential, transactions, enabled, submit)
+    }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             Text("Submit recorded decision").checklistFont(.title)
             Text("This decision becomes the submitted evidence.").checklistFont(.callout)
@@ -33,9 +40,9 @@ struct WorkDecisionForm: View {
         HStack {
             Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(finishing)
             Spacer()
-            Button("Submit decision", action: submitDecision)
-                .buttonStyle(.borderedProminent)
-                .disabled(!enabled || saved == nil || decision.workText.isEmpty || finishing)
+            CommitButton("Submit decision", key: "submit-decision",
+                         style: (true, false, enabled && saved != nil && !decision.workText.isEmpty && !finishing),
+                         action: submitDecision)
         }
     }
 
@@ -79,7 +86,7 @@ struct WorkDecisionForm: View {
         defer { finishing = false }
         do {
             if let saved, decision != saved { try await save(decision) }
-            dismiss()
+            if let envCancel { envCancel.call() } else { dismiss() }
         } catch { unavailable = workIssue(error) }
     }
 
