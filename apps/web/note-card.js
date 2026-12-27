@@ -107,6 +107,16 @@ function revisionWord(state) {
 
 const pick = (first, second, fallback = null) => (first !== undefined && first !== null ? first : (second ?? fallback));
 
+// Revisions are append-only. Either read can see the retraction first.
+function revisionState(row, detail) {
+  if (row.revision_state === "retracted") return "retracted";
+  return detail?.revision_state ?? row.revision_state ?? null;
+}
+
+export function noteDetailBehind(row, detail) {
+  return revisionState(row, detail) !== (detail.revision_state ?? null);
+}
+
 function resolvedFields(row, detail) {
   const src = detail ?? {};
   return {
@@ -115,7 +125,7 @@ function resolvedFields(row, detail) {
     origin: pick(src.origin, row.origin),
     purpose: pick(src.purpose, row.purpose),
     replyState: pick(row.expected_response_state, src.reply_state),
-    revisionState: pick(row.revision_state, src.revision_state),
+    revisionState: revisionState(row, detail),
     actionRequested: pick(src.action_requested, row.action_requested),
     isOwn: Boolean(pick(src.is_own, row.is_own, false)),
     bodyText: detail ? detail.text : (row.text_preview ?? ""),
@@ -139,7 +149,7 @@ function cardHeader({fields, deliveryTrigger}) {
 
 function fullNoteButton({messageId, row, detail, detailLoading, detailStale, detailError, onLoadDetail}) {
   if (!onLoadDetail) return null;
-  const needsReload = Boolean(detail && (detailStale || detailError || (row.revision_state && detail.revision_state !== row.revision_state)));
+  const needsReload = detail && (detailStale || detailError || noteDetailBehind(row, detail));
   if (!needsReload && (detail || !(row.truncated || row.rich))) return null;
   return button(detailLoading ? "Loading…" : (needsReload ? "Reload note" : "Show full note"), () => onLoadDetail(row),
     {className: "link micro", data: {key: `note-full:${messageId}`}, attrs: {disabled: Boolean(detailLoading)}});

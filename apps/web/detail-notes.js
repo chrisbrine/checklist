@@ -3,7 +3,7 @@
 import {detailSegments} from "./detail-segments.js";
 import {button, el, note} from "./dom.js";
 import {Lane, failureText, interrupted} from "./loader.js";
-import {renderNoteCard} from "./note-card.js";
+import {noteDetailBehind, renderNoteCard} from "./note-card.js";
 import {formatStamp, loadNoteDeliveries, plainText} from "./note-delivery.js";
 import {ticketReads} from "./ticket-routes.js";
 
@@ -40,14 +40,16 @@ const historySignature = rows => rows.map(rowSignature).join("\n");
 
 function collectStaleNotes(state, rows, changed) {
   const byId = new Map(rows.filter(r => r.kind === "message").map(r => [r.id, r])), stale = [];
-  for (const [id, detail] of [...state.details.entries()]) {
+  for (const [id, detail] of state.details) {
     const row = byId.get(id);
     if (!row) { state.details.delete(id); state.detailStale.delete(id); state.detailErrors.delete(id); state.detailRowSig.delete(id); continue; }
     const sig = rowSignature(row), prev = state.detailRowSig.get(id);
-    const revMismatch = Boolean(row.revision_state && (detail.revision_state ?? null) !== row.revision_state);
-    if (changed || state.detailStale.has(id) || revMismatch || (prev !== undefined && prev !== sig)) {
-      state.detailStale.add(id); stale.push({id, sig});
-    } else if (prev === undefined) state.detailRowSig.set(id, sig);
+    // Remember the observed row even on failure. detailStale tracks recovery by either read path.
+    state.detailRowSig.set(id, sig);
+    if (changed || state.detailStale.has(id) || noteDetailBehind(row, detail) || (prev !== undefined && prev !== sig)) {
+      state.detailStale.add(id);
+      stale.push(id);
+    }
   }
   return stale;
 }
@@ -81,9 +83,10 @@ export class NotesPanelState {
       const item = reply?.data?.item ?? reply?.item ?? null;
       if (!item) return null;
       assertNoteParent(item, parentKind, parentId);
-      this.details.set(messageId, item);
+      const previous = this.details.get(messageId);
+      if (!previous || !noteDetailBehind(previous, item)) this.details.set(messageId, item);
       this.detailStale.delete(messageId);
-      return item;
+      return this.details.get(messageId);
     } catch (error) {
       if (!interrupted(error)) this.detailErrors.set(messageId, failureText(error));
       throw error;
@@ -98,8 +101,8 @@ export class NotesPanelState {
     const stale = collectStaleNotes(this, list, !opts.more && this.historySig !== null && sig !== this.historySig);
     this.historySig = sig;
     if (!opts.reader || !opts.project) return;
-    for (const entry of stale) {
-      try { await this.loadNoteDetail({...opts, messageId: entry.id}); this.detailRowSig.set(entry.id, entry.sig); }
+    for (const messageId of stale) {
+      try { await this.loadNoteDetail({...opts, messageId}); }
       catch (error) { if (interrupted(error)) throw error; }
     }
   }

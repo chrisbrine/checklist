@@ -205,15 +205,38 @@ test("production Notes opens Wasm NoteDetail with rich Source and page-2 MediaIn
   assert.equal(pane.notesState.details.size, 0, "removed History row evicts cached detail");
 });
 
-test("stale note retraction shows Retracted + Reload note and Desktop Acceptance Copy omits Brief intent", async () => {
+test("a note offers Reload only when History is ahead or the detail read failed", async () => {
   const {renderNoteCard} = await import("./note-card.js");
-  const staleCard = renderNoteCard({...readReply("ticket-history.json").rows[1], revision_state: "retracted"}, {
-    detail: readReply("note-detail.json").item, detailStale: true, detailError: "Temporary error", onLoadDetail: () => {},
-  });
-  assert.match(staleCard.textContent, /Retracted · original retained/);
-  assert.doesNotMatch(staleCard.textContent, /Corrected · original retained/);
-  assert.equal(byKey(staleCard, "note-full:msg-1")?.textContent, "Reload note");
+  const row = readReply("ticket-history.json").rows[1], item = readReply("note-detail.json").item;
+  const host = {can: action => action === "note_correct"};
+  for (const [history, detail, label, reload] of [
+    [null, "corrected", "Corrected", false], ["corrected", null, "Corrected", true],
+    ["corrected", "retracted", "Retracted", false], ["retracted", "corrected", "Retracted", true],
+    ["retracted", "retracted", "Retracted", false],
+  ]) {
+    const card = renderNoteCard({...row, revision_state: history}, {
+      detail: {...item, revision_state: detail, is_own: true}, host, onCorrect: () => {}, onLoadDetail: () => {},
+    });
+    assert.equal(byKey(card, "note-rev:msg-1")?.textContent, label + " · original retained");
+    assert.equal(byKey(card, "note-full:msg-1")?.textContent, reload ? "Reload note" : undefined);
+    assert.equal(Boolean(byKey(card, "note-correct:msg-1")), label !== "Retracted");
+  }
+});
 
+test("a late corrected detail cannot replace a confirmed retraction on the open note", async () => {
+  const {NotesPanelState} = await import("./detail-notes.js");
+  const notes = new NotesPanelState(), item = readReply("note-detail.json").item;
+  const withdrawn = {...item, revision_state: "retracted", revisions: [...item.revisions, {kind: "retraction", text: "Withdrawn"}]};
+  const {app} = createPanelRig({noteDetails: () => ({item})});
+  const opts = {reader: app.reader, project: "proj-demo", messageId: item.id, parentKind: "ticket", parentId: item.parent_id};
+  notes.details.set(item.id, withdrawn);
+  assert.deepEqual(await notes.loadNoteDetail(opts), withdrawn);
+  assert.deepEqual(notes.details.get(item.id), withdrawn);
+  notes.reset();
+  assert.deepEqual(await notes.loadNoteDetail(opts), item);
+});
+
+test("Desktop Acceptance Copy omits Brief intent", () => {
   const copied = [], bWrap = globalThis.document.createElement("div"), dWrap = globalThis.document.createElement("div");
   bWrap.append(...renderTicketDetail(readReply("ticket-detail.json").item, {openSources: new Set(["source:acceptance:acc-1"]), onCopySource: raw => copied.push(raw)}));
   byKey(bWrap, "source:acceptance:acc-1:copy").listeners.get("click")[0]();

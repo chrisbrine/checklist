@@ -10,7 +10,7 @@ import {projectSelector} from "./routes.js";
 import {Tab, findBrowser} from "./testing/browser.js";
 import {packageDirectory} from "./testing/web-core.js";
 
-const webDir = fileURLToPath(new URL("./", import.meta.url));
+const webDir = process.env.CHECKLIST_WEB_PACKAGE ?? fileURLToPath(new URL("./", import.meta.url));
 const repliesDir = fileURLToPath(new URL("../../server/crates/checklist-web-core/tests/ticket-replies/", import.meta.url));
 const chromeBin = findBrowser();
 const pkgDir = packageDirectory();
@@ -87,31 +87,35 @@ async function runProductionFlow() {
   document.querySelector("dialog.inspector[open]").dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
   const escClosedOnlyInspector = !document.querySelector("dialog.inspector[open]") && app.detail.view?.id === "task-1";
 
-  await fetch("/__ctrl?noteMode=retracted503");
-  await app.detail.load("passive");
-  const card503 = document.querySelector('[data-key="note:msg-1"]').innerText;
-  const reloadBtn = document.querySelector('[data-key="note-full:msg-1"]');
-  const retractAfter503 = {
-    showsRetracted: card503.includes("Retracted · original retained") && !card503.includes("Corrected · original retained"),
-    hasReloadBtn: reloadBtn?.textContent === "Reload note",
-    hasWarning: Boolean(document.querySelector('[data-key="note:msg-1"] .warning')),
-    separateRowVisible: Boolean(document.querySelector('[data-key="note:msg-2"]')),
-  };
-
-  await fetch("/__ctrl?noteMode=retracted200");
-  await app.detail.load("passive");
-  await app.detail.load("passive");
-  document.querySelector('[data-key="note-rev:msg-1"]').click();
-  const card200 = document.querySelector('[data-key="note:msg-1"]').innerText;
-  const retractRecovered = {
-    showsRetracted: card200.includes("Retracted · original retained") && !card200.includes("Corrected · original retained"),
-    bothRevisions: card200.includes("180% text and 200% zoom") && card200.includes("Withdrawn after fresh measurements."),
-    reloadCleared: !document.querySelector('[data-key="note-full:msg-1"]') && !document.querySelector('[data-key="note:msg-1"] .warning'),
-  };
-  return {workBefore, workAfter503, workAfterRetry, noteSourcePreserved, inspectorWidth, escClosedOnlyInspector, retractAfter503, retractRecovered};
+  return {workBefore, workAfter503, workAfterRetry, noteSourcePreserved, inspectorWidth, escClosedOnlyInspector};
 }
 
-window.__t3Prod = {runProductionFlow};
+const fullButton = () => document.querySelector('[data-key="note-full:msg-1"]');
+async function openNotes() {
+  await app.detail.show({kind: "ticket", project: "proj-demo", id: "task-1", title: "CL-101"}, "ticket:1");
+  document.querySelector('[data-key="segment:ticket:notes"]').click();
+  await wait("Show full note", fullButton);
+}
+
+async function readNote(action) {
+  if (action === "refresh") await app.detail.load("passive");
+  else {
+    fullButton().click();
+    await wait("full note response", () => !fullButton()?.disabled && !app.detail.notesState.detailLoading.has("msg-1"));
+  }
+  const revisions = document.querySelector('[data-key="note-rev:msg-1"]');
+  if (revisions.getAttribute("aria-expanded") !== "true") revisions.click();
+  const card = document.querySelector('[data-key="note:msg-1"]');
+  return {
+    badge: card.querySelector(".note-card-head .stale")?.textContent,
+    disclosure: card.querySelector('[data-key="note-rev:msg-1"]').textContent,
+    bothRevisions: card.innerText.includes("180% text and 200% zoom") && card.innerText.includes("Withdrawn after fresh measurements."),
+    button: fullButton()?.textContent ?? null, warning: Boolean(card.querySelector(".warning")),
+    separateRow: Boolean(document.querySelector('[data-key="note:msg-2"]')),
+  };
+}
+
+window.__t3Prod = {runProductionFlow, openNotes, readNote};
 `;
 
 function submissionPayload(path, state) {
@@ -143,9 +147,11 @@ function attachmentsPayload(cursor) {
 
 function historyPayload(state) {
   const raw = readJson("ticket-history.json");
-  if (state.noteMode === "initial") return {status: 200, body: raw};
-  raw.data.rows[1] = {...raw.data.rows[1], revision_state: "retracted"};
-  raw.data.rows.push({...raw.data.rows[1], id: "msg-2", text_preview: "Withdrawn after fresh measurements.", rich: false, revision_state: null});
+  if (state.history === "event") raw.data.rows.push({...raw.data.rows[0], id: "evt-2"});
+  if (state.history === "retracted") {
+    raw.data.rows[1].revision_state = "retracted";
+    raw.data.rows.push({...raw.data.rows[1], id: "msg-2", text_preview: "Withdrawn after fresh measurements.", rich: false, revision_state: null});
+  }
   return {status: 200, body: raw};
 }
 
@@ -191,7 +197,7 @@ function serveStatic(path, res, headers) {
 }
 
 let srv = null, tab = null;
-const state = {subMode: "initial", noteMode: "initial"}, counts = {noteReads: 0, pngReads: 0};
+const state = {subMode: "initial", history: "initial", noteMode: "initial"}, counts = {noteReads: 0, pngReads: 0};
 
 before(async () => {
   if (skip) return;
@@ -200,7 +206,6 @@ before(async () => {
     const url = new URL(req.url, "http://127.0.0.1");
     if (url.pathname === "/__ctrl") {
       if (url.searchParams.has("subMode")) state.subMode = url.searchParams.get("subMode");
-      if (url.searchParams.has("noteMode")) state.noteMode = url.searchParams.get("noteMode");
       return res.writeHead(200, headers).end("ok");
     }
     if (url.pathname === `/v1/web/projects/${sel}/tickets/task-1/attachments/img-2/original`
@@ -219,17 +224,54 @@ before(async () => {
 });
 after(async () => { if (tab) await tab.close(); if (srv) srv.close(); });
 
-test("packaged App + DetailPane + Wasm clears replaced Work 503, opens Note media and reconciles retraction", {skip}, async () => {
+const readNote = action => tab.run(value => window.__t3Prod.readNote(value), action);
+const retracted = {badge: "Retracted", disclosure: "Retracted · original retained", bothRevisions: true, button: null, warning: false, separateRow: true};
+
+test("packaged App + DetailPane + Wasm clears replaced Work 503 and sees newer NoteDetail after media and a History event", {skip}, async () => {
   const got = await tab.run(() => window.__t3Prod.runProductionFlow());
   assert.deepEqual(got, {
     workBefore: {hasSub1Path: true, hasPlaytest: true},
     workAfter503: {staleCheckGone: true, stalePlaytestGone: true, hasRetry: true, noFalseEmpty: true, pathsHasSub2: true, pathsDropsSub1: true},
     workAfterRetry: {hasSub2Check: true, staleStillGone: true, pathsHasSub2: true},
     noteSourcePreserved: true, inspectorWidth: 4, escClosedOnlyInspector: true,
-    retractAfter503: {showsRetracted: true, hasReloadBtn: true, hasWarning: true, separateRowVisible: true},
-    retractRecovered: {showsRetracted: true, bothRevisions: true, reloadCleared: true},
   });
-  assert.equal(counts.noteReads, 3, "initial + 503 attempt + recovered read; zero redundant fetch on 2nd passive refresh");
+  state.history = "event";
+  state.noteMode = "retracted200";
+  assert.deepEqual(await readNote("refresh"), {...retracted, separateRow: false});
+  assert.deepEqual(await readNote("refresh"), {...retracted, separateRow: false});
+  assert.equal(counts.noteReads, 2, "only the changed page needs a read");
   assert.equal(counts.pngReads, 1, "original PNG requested once for MediaInspector");
   assert.deepEqual(tab.problems, [], "zero CSP or runtime exceptions");
 });
+
+for (const [scenario, history, failedRead, action] of [
+  ["detail first", "initial", null, "open"],
+  ["history first", "retracted", null, "refresh"],
+  ["manual recovery", "retracted", "retracted503", "reload"],
+  ["passive recovery", "retracted", "retracted503", "refresh"],
+  ["older detail", "retracted", "initial", "reload"],
+  ["manual recovery ahead of History", "event", "retracted503", "reload"],
+]) {
+  test(`packaged Notes retraction — ${scenario}`, {skip}, async () => {
+    state.history = state.noteMode = "initial";
+    counts.noteReads = 0;
+    await tab.run(() => window.__t3Prod.openNotes());
+    if (action !== "open") {
+      assert.equal((await readNote("open")).badge, "Corrected");
+      assert.equal((await readNote("refresh")).badge, "Corrected");
+    }
+    state.history = history;
+    const expected = {...retracted, separateRow: history === "retracted"};
+    if (failedRead) {
+      state.noteMode = failedRead;
+      const badge = expected.separateRow ? "Retracted" : "Corrected";
+      assert.deepEqual(await readNote("refresh"), {...expected, badge, disclosure: badge + " · original retained",
+        bothRevisions: false, button: "Reload note", warning: failedRead === "retracted503"});
+    }
+    state.noteMode = "retracted200";
+    assert.deepEqual(await readNote(action), expected);
+    assert.deepEqual(await readNote("refresh"), expected);
+    assert.equal(counts.noteReads, action === "open" ? 1 : failedRead ? 3 : 2);
+    assert.deepEqual(tab.problems, []);
+  });
+}
