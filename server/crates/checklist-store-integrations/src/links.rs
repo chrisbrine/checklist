@@ -97,9 +97,9 @@ pub async fn create_link_with_id(
              created_at, created_by, updated_at, removed_at
          ) VALUES (
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-             $13, $14, false, CASE WHEN $15 THEN clock_timestamp() ELSE NULL END,
+             $13, $14, false, CASE WHEN $15 THEN statement_timestamp() END,
              $16, $17, $18, $19, 'active', 'healthy', NULL,
-             '{}'::jsonb, NULL, 1, clock_timestamp(), $20, clock_timestamp(), NULL
+             '{}'::jsonb, NULL, 1, statement_timestamp(), $20, statement_timestamp(), NULL
          ) RETURNING ",
         link_columns!()
     ))
@@ -180,12 +180,22 @@ pub async fn edit_link(
     let filters = serde_json::to_value(input.filters.as_ref().unwrap_or(&current.filters))
         .map_err(|_| IntegrationStoreError::invalid("invalid filters"))?;
     let start_mode = input.start_mode.unwrap_or(current.start_mode);
+    let notes_enabled = input
+        .activity_notes_enabled
+        .unwrap_or(current.activity_notes_enabled);
+    let write_back = input
+        .write_back_config
+        .as_ref()
+        .unwrap_or(&current.write_back_config);
     let row = sqlx::query_as::<_, LinkRow>(concat!(
         "UPDATE checklist.integration_links
          SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6,
-             start_mode = $7, write_back_config = $8, activity_notes_enabled = $9,
+             start_mode = $7,
+             initial_cutoff_at = CASE WHEN $7 = 'only_new' THEN COALESCE(initial_cutoff_at, created_at) END,
+             write_back_config = $8, activity_notes_enabled = $9,
              per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp()
          WHERE id = $1 AND revision = $2 AND removed_at IS NULL
+           AND (NOT start_mode_locked OR start_mode = $7)
          RETURNING ",
         link_columns!()
     ))
@@ -196,17 +206,8 @@ pub async fn edit_link(
     .bind(epic_template.as_deref())
     .bind(filters)
     .bind(enum_to_wire(&start_mode)?)
-    .bind(
-        input
-            .write_back_config
-            .as_ref()
-            .unwrap_or(&current.write_back_config),
-    )
-    .bind(
-        input
-            .activity_notes_enabled
-            .unwrap_or(current.activity_notes_enabled),
-    )
+    .bind(write_back)
+    .bind(notes_enabled)
     .bind(per_run_cap)
     .fetch_optional(db)
     .await?

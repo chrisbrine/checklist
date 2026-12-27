@@ -365,15 +365,9 @@ async fn assert_link_remove_and_relink(fx: &PgFixture, conn_id: &str, link_id: &
     .unwrap();
     assert!(secret_cleared);
 
-    let relinked = fx
-        .store
-        .create_link(&sample_link_input(
-            conn_id,
-            "proj-b",
-            "acme/unique-repo",
-            None,
-        ))
-        .await
-        .unwrap();
+    let mut input = sample_link_input(conn_id, "proj-b", "acme/unique-repo", None);
+    input.start_mode = StartMode::OnlyNew;
+    let relinked = fx.store.create_link(&input).await.unwrap();
     assert_eq!(relinked.project_id, "proj-b");
+    assert_eq!(relinked.initial_cutoff_at, Some(relinked.created_at));
 }

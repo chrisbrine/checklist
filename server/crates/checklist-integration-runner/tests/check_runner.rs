@@ -10,5 +10,6 @@ mod check_runner {
     mod regression_generations;
     mod safety_and_faults;
     mod schedule_and_admit;
+    mod start_mode;
     mod write_admission;
 }

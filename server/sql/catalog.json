@@ -6216,6 +6216,18 @@
       ]
     },
     {
+      "id": "3610337a232a",
+      "sql": "INSERT INTO checklist.integration_links ( id, connection_id, provider_id, host, external_scope, scope_display, visibility, project_id, epic_mode, epic_id, epic_name_template, triage_id, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, webhook_secret_ciphertext, state, health_state, last_error_code, cursor_state, last_run_summary, revision, created_at, created_by, updated_at, removed_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false, CASE WHEN $15 THEN statement_timestamp() END, $16, $17, $18, $19, 'active', 'healthy', NULL, '{}'::jsonb, NULL, 1, statement_timestamp(), $20, statement_timestamp(), NULL ) RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "create_link_with_id",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "365ac939dd80",
       "sql": "UPDATE checklist.backup_capture_locators SET released_at=clock_timestamp() WHERE backup_id=$1::checklist.entity_id AND released_at IS NULL",
       "sites": [
@@ -13204,6 +13216,18 @@
       ]
     },
     {
+      "id": "7720b81bdda5",
+      "sql": "UPDATE checklist.integration_links SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6, start_mode = $7, initial_cutoff_at = CASE WHEN $7 = 'only_new' THEN COALESCE(initial_cutoff_at, created_at) END, write_back_config = $8, activity_notes_enabled = $9, per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND removed_at IS NULL AND (NOT start_mode_locked OR start_mode = $7) RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "edit_link",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "772e52b8e379",
       "sql": "SELECT task_id::text FROM checklist.attempts WHERE project_id=$1 AND details->>'batch_id'=$2 AND details->>'batch_digest'=$3 AND phase=$4 AND state='active'",
       "sites": [
@@ -18940,18 +18964,6 @@
       ]
     },
     {
-      "id": "a96d8638a528",
-      "sql": "UPDATE checklist.integration_links SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6, start_mode = $7, write_back_config = $8, activity_notes_enabled = $9, per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND removed_at IS NULL RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
-      "sites": [
-        {
-          "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/links.rs",
-          "function": "edit_link",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "a9e0480cd022",
       "sql": "UPDATE checklist.uploads SET state='copying',commit_command_id=$2,revision=revision+1 WHERE id=$1",
       "sites": [
@@ -23271,18 +23283,6 @@
           "file": "server/crates/checklist-store-activity-service/src/activity/health/reply.rs",
           "function": "verify_recipient",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "d1a717a04213",
-      "sql": "INSERT INTO checklist.integration_links ( id, connection_id, provider_id, host, external_scope, scope_display, visibility, project_id, epic_mode, epic_id, epic_name_template, triage_id, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, webhook_secret_ciphertext, state, health_state, last_error_code, cursor_state, last_run_summary, revision, created_at, created_by, updated_at, removed_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false, CASE WHEN $15 THEN clock_timestamp() ELSE NULL END, $16, $17, $18, $19, 'active', 'healthy', NULL, '{}'::jsonb, NULL, 1, clock_timestamp(), $20, clock_timestamp(), NULL ) RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
-      "sites": [
-        {
-          "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/links.rs",
-          "function": "create_link_with_id",
-          "kind": "query_as"
         }
       ]
     },
