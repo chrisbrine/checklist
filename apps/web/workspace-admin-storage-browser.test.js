@@ -11,7 +11,7 @@ import {packageDirectory} from "./testing/web-core.js";
 const app = fileURLToPath(new URL(".", import.meta.url));
 const folder = packageDirectory(), browser = findBrowser();
 const skip = !browser || !folder ? "Build the web package and install Chromium" : false;
-const files = ["tokens.css", "style.css", "dom.js", "workspace-admin-storage-page.css",
+const files = ["tokens.css", "style.css", "dom.js", "workspace-admin-bridge.js", "workspace-admin-storage-page.css",
   "workspace-admin-storage-view.js", "workspace-admin-storage-page.js"];
 
 async function fixture(scale) {
@@ -69,6 +69,8 @@ async function install() {
       state.calls.push(args);
       if (state.pause) await new Promise(resolve => { state.resume = resolve; });
       state.keep = args[2].keep ?? state.keep;
+      const section = state.groups?.find(g => g.editor === args[1]);
+      if (section) section.values = args[2];
       return snapshot(state.reject ? "stale" : "saved");
     },
     async propose(...args) {
@@ -123,6 +125,7 @@ for (const [width, scale, theme] of [[900, 1, "light"], [350, 1.5, "dark"]]) {
     await controls(tab);
     await policies(tab);
     await recovery(tab);
+    await bridgeChecks(tab);
     assert.deepEqual(tab.problems, []);
   });
 }
@@ -152,6 +155,7 @@ async function editing(tab) {
 async function review(tab, theme) {
   await tab.run(() => {
     state.reject = false;
+    edit("keep", "4");
     root.querySelector('[data-key="preview_prune"]').focus();
   });
   await pressEnter(tab);
@@ -160,9 +164,9 @@ async function review(tab, theme) {
   assert.equal(await tab.run(() => root.querySelectorAll("button button").length), 0);
   await proof(tab, theme + "-prune");
   await tab.run(() => press("opaque-row"));
-  assert.deepEqual(await tab.run(() => state.calls.at(-1)), ["v6", "select_backup", {ref: "opaque-row"}]);
+  assert.deepEqual(await tab.run(() => state.calls.at(-1)), ["v7", "select_backup", {ref: "opaque-row"}]);
   await tab.run(() => press("apply_prune"));
-  assert.deepEqual(await tab.run(() => state.calls.at(-1)), ["v7", "apply_prune"]);
+  assert.deepEqual(await tab.run(() => state.calls.at(-1)), ["v8", "apply_prune"]);
 }
 
 async function controls(tab) {
@@ -232,4 +236,110 @@ async function recovery(tab) {
     await new Promise(r => setTimeout(r, 0));
     return !root.hasChildNodes();
   }), true);
+}
+
+// Production version checks and byte limits, with synthetic native responses.
+async function bridgeChecks(tab) {
+  const result = await tab.run(async () => {
+    const {adminBridge} = await import("./workspace-admin-bridge.js");
+    const wait = () => new Promise(resolve => setTimeout(resolve, 0));
+    const records = [];
+    let target = "A", status = "ready", keep = "2", saving = true, release, delay, scope = "desk";
+    const desktop = {async request(kind, fields) {
+      records.push([kind, fields.control, fields.snapshot]);
+      if (kind === "admin_draft") {
+        if (delay) await new Promise(resolve => { release = resolve; });
+        if (status === "saved") keep = JSON.parse(fields.values).keep;
+      }
+      const actions = ["apply_prune", "prepare_restore", "open_ticket"];
+      if (saving) actions.push("save_retention");
+      const display = {title: "Backups", scope, groups: [group("Retention", actions, {
+        editor: "edit_retention", values: {keep}, facts: [{label: "Digest", value: target.repeat(64)}],
+        rows: [{title: "Backup " + target, detail: "Eligible"}],
+      })]};
+      const payload = {display, status, message: "", drafts: {edit_retention: {keep: 10}}, proposals: actions};
+      return {schema: "1", area: "storage", snapshot: crypto.randomUUID(), payload: JSON.stringify(payload)};
+    }};
+    const bridge = adminBridge("storage", desktop, () => { throw Error("Bridge closed"); });
+    const mounted = mountAdmin(root, bridge.port);
+    const input = () => root.querySelector("input");
+    const notice = () => root.querySelector('[role="status"]').textContent;
+    const controls = () => !!root.querySelector('[data-key="save_retention"]');
+    const calls = () => records.filter(([kind]) => kind === "admin_propose").map(([, name]) => name);
+    await wait();
+    edit("keep", "１２３４");
+    press("save_retention");
+    await wait();
+    const invalid = records.length === 1 && input().value === "１２３４" && notice().includes("too long");
+    status = "saved";
+    edit("keep", "6");
+    press("save_retention");
+    await wait();
+    const corrected = calls().length === 1 && keep === "6";
+    delay = true;
+    async function retarget() {
+      const changed = [];
+      for (const action of ["apply_prune", "prepare_restore", "open_ticket"]) {
+        const before = calls().length;
+        input().focus();
+        edit("keep", "34");
+        input().setSelectionRange(1, 1);
+        press(action);
+        target = target === "A" ? "B" : "A";
+        if (action !== "prepare_restore") saving = !saving;
+        release();
+        await wait();
+        const cancelled = calls().length === before && controls() === saving;
+        const updated = root.textContent.includes("Backup " + target) && root.textContent.includes(target.repeat(64));
+        press(action);
+        await wait();
+        changed.push(cancelled && updated && calls().length === before + 1);
+      }
+      return changed;
+    }
+    const changed = await retarget();
+    async function refusedEdits() {
+      const stale = [];
+      for (const state of ["stale", "refused"]) {
+        const before = calls().length;
+        status = state;
+        edit("keep", "3");
+        edit("keep", "35");
+        input().focus();
+        input().setSelectionRange(1, 1);
+        press("prepare_restore");
+        release();
+        await wait();
+        stale.push(input().value === "35" && !!notice() && calls().length === before);
+      }
+      return stale;
+    }
+    const stale = await refusedEdits();
+    scope = "other";
+    keep = "7";
+    edit("keep", "91");
+    release();
+    await wait();
+    const cleared = input().value === "7";
+    delay = false;
+    status = "saved";
+    edit("keep", "19");
+    input().focus();
+    input().setSelectionRange(1, 1);
+    await wait();
+    const caret = document.activeElement === input() && input().selectionStart === 1;
+    target = "Z";
+    edit("keep", "12");
+    await wait();
+    const changedAfter = root.textContent.includes("Backup Z") && input().value === "12";
+    status = "pending";
+    press("apply_prune");
+    await wait();
+    const pending = notice().includes("Waiting");
+    mounted.destroy();
+    bridge.close();
+    return {invalid, corrected, changed, stale, cleared, caret, changedAfter, pending};
+  });
+  assert.deepEqual(result, {invalid: true, corrected: true, changed: [true, true, true], stale: [true, true],
+    cleared: true, caret: true, changedAfter: true, pending: true});
 }

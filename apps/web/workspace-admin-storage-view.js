@@ -51,7 +51,8 @@ function field([name, title, options], group, limit) {
   return el("label", {className: "field"}, title, input);
 }
 
-function editor(group, {snapshot, change, propose}) {
+function editor(group, {snapshot, local, change, propose}) {
+  if (local.has(group.editor)) group = {...group, values: local.get(group.editor)};
   const fields = editors.get(group.editor), limits = snapshot.drafts[group.editor];
   if (!fields || !limits || !fields.every(([name]) => limits[name])) return null;
   const save = group.editor.replace("edit_", "save_");
@@ -86,7 +87,7 @@ function rows(group, ui) {
   const select = selections.has(name) && ui.snapshot.drafts[name]?.ref;
   return el("ul", {className: "storage-rows"}, ...group.rows.map(row => {
     const text = [el("strong", {text: row.title}), el("span", {className: "small", text: row.detail})];
-    const selectable = select && row.ref && row.ref.length <= select;
+    const selectable = select && row.ref && new TextEncoder().encode(row.ref).length <= select;
     const control = selectable ? el("button", {attrs: {type: "button"}, data: {key: row.ref},
       on: {click: () => ui.select(name, row.ref)}}, ...text) : el("div", {}, ...text);
     return el("li", {}, control);
