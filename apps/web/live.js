@@ -1,9 +1,10 @@
 import {affects, cachedAuxRead, cachedRead, invalidateBatchFacets, rowDeltaPayload} from "./cache.js";
-import {Backoff, changeClasses, minimumDelay, readEvents} from "./events.js";
-import {batchHasIntegration, integrationsPath, normalizeIntegrationsPayload, setIntegrationsAvailability} from "./integrations-model.js";
+import {Backoff, changeClasses, minimumDelay} from "./events.js";
+import {integrationsPath, normalizeIntegrationsPayload, setIntegrationsAvailability} from "./integrations-model.js";
 import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
+import {LiveConnection, batchDelay, pause} from "./live-refresh.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
@@ -18,7 +19,7 @@ export async function refreshIntegrationsFlag(app, signal) {
     const parsed = normalizeIntegrationsPayload(JSON.parse(text), allowed);
     setIntegrationsAvailability(app, true, parsed.links.length > 0);
   } catch (error) {
-    if (interrupted(error)) throw error;
+    if (interrupted(error) || error instanceof TemporaryReadFailure) throw error;
     if (error instanceof ReadRefused && error.status === 404) setIntegrationsAvailability(app, false, false);
   }
   return true;
@@ -28,6 +29,13 @@ const projectsInfo = {project: null, classes: ["projects"], capability: "project
 
 function projectsChanged(batch) {
   return batch.all || [...batch.changes.values()].some(classes => classes.has("projects"));
+}
+
+// Only project links change rail availability. Installation checks update the status page alone.
+function refreshFlagFor(batch, state) {
+  if (state.surface === "integrations") return false;
+  if (batch.all && batch.cursor !== null && typeof state.hasIntegrations === "boolean") return true;
+  return [...batch.changes.values()].some(classes => classes.has("integration"));
 }
 
 /** Why the visible lists are not current. A detail settles its own 404, so here a list was refused, and it is read again. */
@@ -52,11 +60,12 @@ export class Workspace {
   boot = new Lane();
   rail = new Lane();
   integrationsLane = new Lane();
-  #stream = null;
+  #connection = null;
+  #flush = null;
   #retry = null;
   #pause = null;
   #running = false;
-  #disconnected = false;
+  disconnected = false;
   #epoch = 0;
   #backoff = new Backoff();
   #rest = null;
@@ -86,7 +95,7 @@ export class Workspace {
   #tryAgain(error) {
     if (!this.app.session.active) return;
     this.app.status(waitText(error, this.app), true);
-    this.frontier.restore({...emptyBatch(this.frontier.generation), cursor: this.frontier.applied, all: true});
+    this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
     this.#retry ??= setTimeout(() => {
       this.#retry = null;
       void this.#reconcile();
@@ -104,15 +113,17 @@ export class Workspace {
 
   /** Stop the event stream and any pending retry; forget both frontiers. */
   stop() {
-    this.#stream?.abort();
-    this.#stream = null;
+    this.#connection?.stop();
+    this.#connection = null;
+    clearTimeout(this.#flush);
+    this.#flush = null;
     clearTimeout(this.#retry);
-    clearTimeout(this.#pause);
+    this.#pause?.abort();
     clearTimeout(this.#rest);
     this.#rest = null;
     this.#retry = null;
     this.#pause = null;
-    this.#disconnected = false;
+    this.disconnected = false;
     this.#epoch += 1;
     this.#backoff.reset();
     this.frontier.reset(null);
@@ -121,9 +132,12 @@ export class Workspace {
   /** Establish the browser session and render the workspace. `preserve` keeps navigation. */
   async bootstrap(preserve) {
     this.rail.abort();
+    this.integrationsLane.abort();
     this.app.abort();
     this.stop();
+    this.#pause = new AbortController();
     this.app.cache.clear();
+    this.app.reader?.clear();
     this.app.main.invalidateFacets?.(null);
     if (!preserve) this.app.detail.clear();
     this.app.status("Loading Checklist…");
@@ -141,7 +155,7 @@ export class Workspace {
         if (interrupted(error) || epoch !== this.#epoch) return;
         if (error instanceof TemporaryReadFailure) {
           this.app.status(waitText(error, this.app), true);
-          await new Promise(resolve => { this.#pause = setTimeout(resolve, backoff.next()); });
+          await pause(backoff.next(), this.#pause.signal);
           if (epoch !== this.#epoch) return;
           continue;
         }
@@ -162,14 +176,15 @@ export class Workspace {
       } catch (error) {
         if (error instanceof AccessRequired || epoch !== this.#epoch) return;
         this.app.status(waitText(error, this.app), true);
-        await new Promise(resolve => { this.#pause = setTimeout(resolve, backoff.next()); });
+        await pause(backoff.next(), this.#pause.signal);
         if (epoch !== this.#epoch) return;
         mode = "passive";
       }
     }
     if (epoch !== this.#epoch) return;
     this.frontier.reset(cursor);
-    if (cursor !== null) this.#startLive();
+    this.#connection = new LiveConnection(this);
+    this.#connection.resume();
   }
 
   async #visibleCurrent(mode) {
@@ -187,7 +202,7 @@ export class Workspace {
 
   async #refreshMain(batch, listed, detailed) {
     const deltas = typeof this.app.main.applyDeltas === "function" ? rowDeltaPayload(batch, listed) : null;
-    if (deltas) {
+    if (deltas?.size === 1) {
       const handled = await this.app.main.applyDeltas(deltas);
       if (handled === true) {
         const keep = new Set(detailed.map(normalize));
@@ -203,24 +218,24 @@ export class Workspace {
     return hit(detailed) || Boolean(this.app.detail.touches?.(batch));
   }
 
-  #queueIntegrationsFlag(batch, work) {
-    if (batchHasIntegration(batch) && this.app.state.surface !== "integrations") {
-      work.push(this.app.run(this.integrationsLane, signal => refreshIntegrationsFlag(this.app, signal)));
-    }
+  #invalidateHidden(batch, visible, updateFlag) {
+    const keep = new Set(visible.map(normalize));
+    if (projectsChanged(batch)) keep.add("/v1/projects");
+    if (updateFlag) keep.add(normalize(integrationsPath(null, 1)));
+    this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
   }
 
   /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */
   async #refreshVisible(batch) {
     const facets = invalidateBatchFacets(this.app.main, batch);
     const listed = this.app.main.paths(), detailed = this.app.detail.paths(), counted = this.app.reviewPaths?.() ?? [];
-    const keep = new Set([...listed, ...detailed, ...counted].map(normalize));
-    if (projectsChanged(batch)) keep.add("/v1/projects");
-    this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
+    const updateFlag = refreshFlagFor(batch, this.app.state);
+    this.#invalidateHidden(batch, [...listed, ...detailed, ...counted], updateFlag);
     const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
     const mainHit = hit(listed) || (this.app.main.page?.kind === "rounds" && this.app.rounds.touches(batch));
     const detailHit = this.#detailTouched(batch, detailed, hit), work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
-    this.#queueIntegrationsFlag(batch, work);
+    if (updateFlag) work.push(this.app.run(this.integrationsLane, signal => refreshIntegrationsFlag(this.app, signal)));
     if (hit(counted)) work.push(this.app.loadReviews());
     if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));
     if (facets && mainHit && detailHit) { await allCurrent(work); return allCurrent([this.app.detail.load("passive")]); }
@@ -228,32 +243,42 @@ export class Workspace {
     await allCurrent(work);
   }
 
+  #schedule() {
+    if (this.#flush !== null || this.#running || this.#retry !== null || !this.frontier.pending) return;
+    this.#flush = setTimeout(() => {
+      this.#flush = null;
+      void this.#reconcile();
+    }, batchDelay);
+  }
+
   async #reconcile() {
-    if (this.#running || this.#retry !== null || !this.frontier.pending) return;
+    if (this.#running || this.#retry !== null || !this.frontier.pending || this.#connection?.suspended) return;
     const batch = this.frontier.take();
     const epoch = this.#epoch;
     this.#running = true;
     try {
       await this.#refreshVisible(batch);
+      if (epoch !== this.#epoch) return;
       this.frontier.complete(batch);
       this.#backoff.reset();
-      if (this.#disconnected) {
-        this.#disconnected = false;
+      if (this.disconnected) {
+        this.disconnected = false;
         this.app.status("Connected", false);
       }
       this.app.markStale(false);
     } catch (error) {
       if (error instanceof AccessRequired || epoch !== this.#epoch) return;
       this.frontier.restore(batch);
-      if (error?.name !== "AbortError") this.app.status(waitText(error, this.app), true);
+      if (error?.name === "AbortError") return;
+      this.app.status(waitText(error, this.app), true);
       this.#retry = setTimeout(() => {
         this.#retry = null;
         void this.#reconcile();
       }, this.#backoff.next());
     } finally {
       this.#running = false;
+      this.#schedule();
     }
-    void this.#reconcile();
   }
 
   #decodeChange(data) {
@@ -261,50 +286,22 @@ export class Workspace {
     return JSON.parse(this.app.core.decodeChange(data, scope));
   }
 
-  #receive(frame, data) {
+  receive(frame, data) {
     if (frame.type === "reset") {
       this.app.notify("Live updates restarted. Reloading the current view.");
       void this.bootstrap(true);
       return false;
     }
     this.frontier.receive(frame, data, text => this.#decodeChange(text));
-    void this.#reconcile();
+    this.#schedule();
     return true;
   }
 
-  async #follow(signal) {
-    const backoff = new Backoff();
-    while (!signal.aborted) {
-      try {
-        await this.app.session.protect(signal, () => readEvents(this.frontier.applied, signal, (frame, data) => {
-          backoff.reset();
-          return this.#receive(frame, data);
-        }));
-      } catch (error) {
-        if (signal.aborted || error instanceof AccessRequired) return;
-        this.#disconnected = true;
-        if (error instanceof TemporaryReadFailure) this.app.status("Live updates are temporarily unavailable. Retrying…", true);
-      }
-      if (signal.aborted) return;
-      this.#disconnected = true;
-      await new Promise(resolve => setTimeout(resolve, backoff.next()));
-    }
-  }
-
-  #startLive() {
-    if (this.#stream) return;
-    this.#stream = new AbortController();
-    void this.#follow(this.#stream.signal);
-  }
-
-  /** Visibility return or a restored page: recheck visible data without moving the live frontier. */
+  /** Refresh the visible views once and resume replay at the last successfully applied change. */
   recheck() {
-    if (!this.app.session.active) return;
-    // A running read may have left out what a hidden tab does not read.
-    if (this.#running) return this.frontier.restore({...emptyBatch(this.frontier.generation), cursor: this.frontier.applied, all: true});
-    void this.#refreshVisible({all: true, changes: new Map()}).catch(error => {
-      if (error instanceof TemporaryReadFailure || error instanceof ReadRefused) this.#tryAgain(error);
-      else if (!interrupted(error)) this.app.status(failureText(error, true), true);
-    });
+    if (!this.app.session.active || this.#connection?.suspended) return;
+    this.#connection?.resume();
+    this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
+    void this.#reconcile();
   }
 }

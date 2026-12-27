@@ -74,8 +74,6 @@ test("live.js consults detail.touches(batch) so prerequisite changes refresh an 
   const selector = projectSelector(project);
   const runCase = async touches => {
     let detailLoads = 0;
-    let resolveLoad;
-    const loaded = new Promise(resolve => { resolveLoad = resolve; });
     t.mock.method(globalThis, "fetch", async path => {
       if (path === "/v1/events") {
         const frame = `event: change\nid: c1\ndata: {"project_id":"${project}","projection":"tickets","tickets":["task-A"]}\n\n`;
@@ -99,19 +97,17 @@ test("live.js consults detail.touches(batch) so prerequisite changes refresh an 
         paths: () => [`/v1/projects/${selector}/tickets/task-B`],
         touches,
         clear() {},
-        load: async () => { detailLoads += 1; resolveLoad(); return true; },
+        load: async () => { detailLoads += 1; return true; },
       },
       core: {decodeBootstrap: x => x, decodeProjects: x => x, decodeChange: x => x},
       adopt() {}, status() {}, markStale() {}, notify() {}, abort() {},
     };
     const workspace = new Workspace(app);
     await workspace.bootstrap(true); // initial detail.load => 1
-    if (touches({tickets: new Map([[selector, new Map([["task-A", null]])]])})) {
-      await Promise.race([loaded, new Promise(resolve => setTimeout(resolve, 200))]);
-      await new Promise(resolve => setTimeout(resolve, 40));
-    } else {
-      await new Promise(resolve => setTimeout(resolve, 80));
+    for (let attempt = 0; attempt < 100 && workspace.frontier.applied !== "c1"; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
     }
+    assert.equal(workspace.frontier.applied, "c1", "both cases wait for live reconciliation");
     workspace.stop();
     t.mock.restoreAll();
     return detailLoads;

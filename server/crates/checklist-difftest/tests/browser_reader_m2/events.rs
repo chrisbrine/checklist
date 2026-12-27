@@ -111,6 +111,10 @@ async fn change_frames(stream: &mut reqwest::Response) -> Vec<serde_json::Value>
         let chunk = stream.chunk().await.unwrap().unwrap();
         output.push_str(std::str::from_utf8(&chunk).unwrap());
     }
+    parse_changes(&output)
+}
+
+fn parse_changes(output: &str) -> Vec<serde_json::Value> {
     output
         .split("\n\n")
         .filter(|frame| frame.starts_with("event: change\n"))
@@ -138,4 +142,95 @@ fn event(project: &str, family: &str, id: &str) -> EventDraft {
         owner_proof_id: None,
         payload: json!({}),
     }
+}
+
+async fn seed_link(f: &Fixture) {
+    sqlx::query(
+        "INSERT INTO checklist.integration_connections
+         (id, provider_id, host, account_display, setup_method, credential_kind, state,
+          revoked_at, created_at, created_by, updated_at)
+         VALUES ('visible-account','fixture','example.invalid','Example','token','token',
+                 'revoked',now(),now(),'fixture',now())",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.integration_links
+         (id, connection_id, provider_id, host, external_scope, scope_display, visibility,
+          project_id, epic_mode, start_mode, write_back_config, state, health_state,
+          created_at, created_by, updated_at)
+         VALUES ('link','visible-account','fixture','example.invalid','fixture','Demo','private',
+                 $1,'create_on_first_item','only_new','{}','no_account','healthy',now(),'fixture',now())",
+    )
+    .bind(PROJECT)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+}
+
+fn global_change(kind: &str, id: &str) -> EventDraft {
+    let mut row = event(PROJECT, "integration", id);
+    row.project_id = None;
+    row.visibility = "owner".into();
+    row.kind = kind.into();
+    row.payload = json!({"project_id":OTHER_PROJECT,"seq":9000});
+    row
+}
+
+#[tokio::test]
+async fn integration_changes_are_scoped_live_and_on_replay() {
+    let (f, _, http, _running) = start_m2_http().await;
+    seed_link(&f).await;
+    let reader = enroll_scope(
+        &f,
+        json!([
+            {"project_id":PROJECT,"capabilities":["projects_read","events_read"]},
+            {"project_id":OTHER_PROJECT,"capabilities":["projects_read"]}
+        ]),
+    )
+    .await;
+    let target = Target {
+        http: &http,
+        reader: &reader,
+        project: String::new(),
+        caddy: None,
+    };
+    let bootstrap = body(target.get("/v1/workspace/bootstrap")).await;
+    let connect = || {
+        target
+            .get("/v1/events")
+            .header("Last-Event-ID", bootstrap["event_cursor"].as_str().unwrap())
+            .send()
+    };
+    let mut live = connect().await.unwrap();
+    assert!(change_frames(&mut live).await.is_empty());
+    let events = vec![
+        event(OTHER_PROJECT, "integration", "hidden-link"),
+        global_change("integration_connection_edited", "hidden-account"),
+        global_change("unrelated_owner_event", "visible-account"),
+        event(PROJECT, "integration", "link"),
+        global_change("integration_connection_disconnected", "visible-account"),
+        global_change("integration_check_progress", "run"),
+    ];
+    finish_transaction(f.pool.begin().await.unwrap(), events, false)
+        .await
+        .unwrap();
+    let expected = [
+        json!({"project_id":PROJECT,"projection":"integration"}),
+        json!({"project_id":"","projection":"integration"}),
+        json!({"project_id":"","projection":"integration"}),
+    ];
+    let received = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let mut output = String::new();
+        while output.matches("\n\n").count() < expected.len() {
+            let chunk = live.chunk().await.unwrap().unwrap();
+            output.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+        parse_changes(&output)
+    })
+    .await
+    .unwrap();
+    assert_eq!(received, expected);
+    assert_eq!(change_frames(&mut connect().await.unwrap()).await, expected);
 }

@@ -1,4 +1,4 @@
-SELECT e.seq, e.project_id::text AS project_id, classes.projections,
+SELECT e.seq, COALESCE(e.project_id::text, '') AS project_id, classes.projections,
        CASE e.entity_kind
          WHEN 'task' THEN CASE WHEN EXISTS (
            SELECT 1 FROM checklist.tickets t

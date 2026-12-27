@@ -1,6 +1,9 @@
 import {changeClasses} from "./events.js";
 import {projectSelector} from "./routes.js";
 
+const maxTicketIds = 50;
+const maxProjects = 2048 + 1; // Includes the installation integration sentinel.
+
 export function emptyBatch(generation) {
   return {cursor: null, generation, all: false, changes: new Map(), facets: new Set(), tickets: new Map(), ticketScopeComplete: new Map()};
 }
@@ -24,7 +27,8 @@ export class LiveFrontier {
     try {
       const change = decode(data);
       const selector = projectSelector(change.project_id);
-      const classes = changeClasses(change);
+      const classes = change.project_id === "" && change.projection === "integration"
+        ? new Set(["integrations"]) : changeClasses(change);
       batch.changes.set(selector, classes);
       const deltas = classes.has("tickets") || classes.has("history") ? extractTicketDeltas(change, data) : null;
       if (deltas?.size) batch.tickets.set(selector, deltas);
@@ -49,11 +53,12 @@ export class LiveFrontier {
       this.pending = batch;
       return;
     }
+    this.pending.cursor ??= batch.cursor;
     mergeBatch(this.pending, batch);
   }
 
   complete(batch) {
-    if (batch.generation === this.generation) this.applied = batch.cursor;
+    if (batch.generation === this.generation && batch.cursor !== null) this.applied = batch.cursor;
   }
 
   reset(cursor = null) {
@@ -121,17 +126,46 @@ export function facetChanged(change, deltas = null) {
 
 /** Merge two coalesced SSE invalidation batches without dropping scope completeness guarantees. */
 export function mergeBatch(target, source) {
-  target.all ||= source.all;
+  if (target.all || source.all) return resync(target);
   mergeNested(target.changes, source.changes, () => new Set(), (set, value) => set.add(value));
+  if (target.changes.size > maxProjects) return resync(target);
   if (source.facets?.size) { target.facets ??= new Set(); for (const s of source.facets) target.facets.add(s); }
-  if (source.tickets) {
+  mergeHints(target, source);
+}
+
+function mergeHints(target, source) {
+  if (source.tickets && !target.broad && !source.broad) {
     target.tickets ??= new Map();
     mergeNested(target.tickets, source.tickets, () => new Map(), (map, [id, rev]) => map.set(id, rev));
   }
+  if (target.broad || source.broad || tooManyTickets(target.tickets)) {
+    target.broad = true;
+    target.tickets.clear();
+    target.ticketScopeComplete.clear();
+    return;
+  }
+  mergeCompleteness(target, source);
+}
+
+function mergeCompleteness(target, source) {
   if (!source.ticketScopeComplete) return;
   target.ticketScopeComplete ??= new Map();
   for (const [project, complete] of source.ticketScopeComplete) {
     const prev = target.ticketScopeComplete.get(project);
     target.ticketScopeComplete.set(project, prev === undefined ? complete : prev && complete);
   }
+}
+
+// Fall back to conditional reads of just the affected projects, even after a failed batch is restored.
+function tooManyTickets(tickets) {
+  let size = 0;
+  for (const items of tickets.values()) {
+    size += items.size;
+    if (size > maxTicketIds) return true;
+  }
+  return false;
+}
+
+function resync(target) {
+  if (!target.all) Object.assign(target, emptyBatch(target.generation), {all: true, cursor: target.cursor});
 }

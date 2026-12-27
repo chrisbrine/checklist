@@ -137,7 +137,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("/v1/projects/{p}/tickets/ticket-one/attachments", "rows"),
     ("/v1/projects/{p}/history?task_id=ticket-one", "rows"),
     ("/v1/workspace?surface=requests", "rows"),
-    ("/v1/projects/{p}/requests/ask", "item"),
+    ("/v1/projects/{p}/requests/ask?more=1", "item"),
     ("/v1/agents/roster?project_id={p}", "rows"),
     ("/v1/agents?project_id={p}&machine_id=machine-test", "rows"),
     ("/v1/agents/agent/received?project_id={p}", "rows"),
@@ -148,6 +148,13 @@ async fn assert_routes(target: &Target<'_>) {
         let value = body(target.get(path)).await;
         assert_envelope(path, field, &value);
     }
+    // The fixture approval has no verifiable attachment target. Only the extended view is safe.
+    let approval = target
+        .get("/v1/projects/{p}/requests/ask")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approval.status(), StatusCode::NOT_FOUND);
     assert_rich_facets(target).await;
     assert_ticket_content(target).await;
     assert_communication(target).await;

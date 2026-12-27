@@ -13,7 +13,12 @@ const GATEWAY: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 78));
 
 pub async fn body(request: RequestBuilder) -> Value {
     let response = request.send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        response.url().path()
+    );
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
 }
 
@@ -28,12 +33,14 @@ pub struct Http {
 pub struct Running {
     server: JoinHandle<()>,
     wake: JoinHandle<()>,
+    changes: JoinHandle<()>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.server.abort();
         self.wake.abort();
+        self.changes.abort();
     }
 }
 
@@ -65,7 +72,14 @@ impl Http {
         let (notify, wakes) = watch::channel(Some(1));
         let listener = WakeListener::connect_browser_pool(&f.pool).await.unwrap();
         let wake = tokio::spawn(forward_wakes(listener, notify));
-        let registry = fixture_registry(f, objects);
+        let (changed, changes_rx) = watch::channel(());
+        let mut listener = WakeListener::connect_pool(&f.pool).await.unwrap();
+        let changes = tokio::spawn(async move {
+            while let Ok(Wake::Changes | Wake::Jobs) = listener.next().await {
+                changed.send_replace(());
+            }
+        });
+        let registry = registry_with_wakes(f, objects, changes_rx);
         let server = tokio::spawn(async move {
             checklist_server::base::serve_browser_ingress_fixture(
                 socket,
@@ -86,7 +100,11 @@ impl Http {
                 endpoint: address,
                 certificate: pem,
             },
-            Running { server, wake },
+            Running {
+                server,
+                wake,
+                changes,
+            },
         )
     }
 
@@ -136,6 +154,14 @@ pub fn fixture_registry(
     f: &Fixture,
     objects: Option<ObjectServices>,
 ) -> checklist_api_registry::registry::Registry {
+    registry_with_wakes(f, objects, watch::channel(()).1)
+}
+
+fn registry_with_wakes(
+    f: &Fixture,
+    objects: Option<ObjectServices>,
+    wakes: watch::Receiver<()>,
+) -> checklist_api_registry::registry::Registry {
     use axum::{Json, response::IntoResponse};
     use checklist_api_registry::registry::{Config, Registry};
 
@@ -150,7 +176,6 @@ pub fn fixture_registry(
         transfer_origin: None,
         objects,
     };
-    let (_, wakes) = watch::channel(());
     Registry::new(
         config,
         wakes,

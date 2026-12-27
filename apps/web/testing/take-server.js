@@ -210,6 +210,7 @@ export async function servePage(packageFolder, clips, source = app) {
       state.refused.push(request.url);
       return response.writeHead(404).end();
     }
+    if (path.startsWith("/v1/") && state.read?.(request, response, url)) return;
     if (answers[path]) return answers[path](response, url);
     return path.startsWith("/v1/") ? rounds(response, url) : asset(response, path.slice(1) || "index.html");
   };

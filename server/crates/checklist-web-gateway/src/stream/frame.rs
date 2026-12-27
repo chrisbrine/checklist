@@ -116,17 +116,16 @@ fn event_fields_valid(event: Option<&str>, id: Option<&str>, data: Option<&str>)
                 && crate::wire::decode::<crate::browser_protocol::dto::Change>(data.as_bytes())
                     .is_ok_and(|change| change.valid())
         }
-        (Some("ready"), Some(data)) => id.is_some_and(cursor_valid) && object(data),
-        (Some("reset"), Some(data)) => id.is_none() && object(data),
+        (Some("ready"), Some(data)) => id.is_some_and(cursor_valid) && data == "{}",
+        (Some("reset"), Some(data)) => {
+            id.is_none()
+                && matches!(
+                    data,
+                    r#"{"reason":"scope_or_window_changed"}"# | r#"{"reason":"CURSOR_RESET"}"#
+                )
+        }
         _ => false,
     }
-}
-
-fn object(data: &str) -> bool {
-    matches!(
-        crate::wire::decode::<serde_json::Value>(data.as_bytes()),
-        Ok(serde_json::Value::Object(_))
-    )
 }
 
 #[cfg(test)]
@@ -140,11 +139,16 @@ mod tests {
             b"event: ready\r\nid: sealed_1\r\ndata: {}\r\n\r\n",
             b"event: change\nid: sealed_2\ndata: {\"project_id\":\"p\",\"projection\":\"projects\"}\n\n",
             b"event: change\nid: sealed_3\ndata: {\"project_id\":\"p\",\"projection\":\"history\"}\n\n",
+            b"event: change\nid: sealed_4\ndata: {\"project_id\":\"\",\"projection\":\"integration\"}\n\n",
+            b"event: reset\ndata: {\"reason\":\"scope_or_window_changed\"}\n\n",
             b"event: reset\ndata: {\"reason\":\"CURSOR_RESET\"}\n\n",
         ];
         assert!(accepted.iter().all(|frame| valid_frame(frame)));
         let rejected: &[&[u8]] = &[
             b"event: change\nid: c\ndata: {}\n",
+            b"event: ready\nid: c\ndata: {\"seq\":42}\n\n",
+            b"event: reset\ndata: {\"project_id\":\"outside\"}\n\n",
+            b"event: change\nid: c\ndata: {\"project_id\":\"p\",\"projection\":\"tickets\",\"seq\":42}\n\n",
             b"event: checkpoint\nid: c\ndata: {}\n\n",
             b"event: ready\nid: a b\ndata: {}\n\n",
             b"event: change\nid: c\nid: d\ndata: {}\n\n",
