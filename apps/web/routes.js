@@ -144,6 +144,7 @@ export const paths = {
   triage: (project, triage, cursor) => projectPath(project, `/triages${query({limit: pageLimit, cursor, triage_id: triage})}`),
   epics: (project, cursor) => projectPath(project, `/epics${query({limit: pageLimit, cursor})}`),
   project: project => projectPath(project),
+  projectInfo: project => projectPath(project, "?view=info"),
   policy: project => projectPath(project, "/policy"),
   taxonomy: project => projectPath(project, "/taxonomy"),
   ticket: (project, ticket) => projectPath(project, `/tickets/${segment(ticket)}`),
@@ -167,6 +168,25 @@ export const paths = {
     `/v1/agents/${segment(session)}/received${query({project_id: projectSelector(project), limit: pageLimit, cursor})}`,
   message: (project, session, message) =>
     `/v1/agents/${segment(session)}/received${query({project_id: projectSelector(project), message_id: message})}`,
+  activity: ({project_id, text, limit, cursor} = {}) => `/v1/workspace/activity${query({
+    project_id: project_id ? projectSelector(project_id) : null,
+    text: clampText(text ?? ""),
+    limit: limit ? String(limit) : null,
+    cursor,
+  })}`,
+  overview: ({surface = "overview", project_id, since, limit, cursor} = {}) => `/v1/workspace/overview${query({
+    surface,
+    project_id: project_id ? projectSelector(project_id) : null,
+    since,
+    limit: limit ? String(limit) : null,
+    cursor,
+  })}`,
+  overviewSummary: ({project_id, text, limit, cursor} = {}) => `/v1/workspace/overview/summary${query({
+    project_id: project_id ? projectSelector(project_id) : null,
+    text: clampText(text ?? ""),
+    limit: limit ? String(limit) : null,
+    cursor,
+  })}`,
   integrations: (cursor, limit = 50) =>
     `/v1/integrations${query({limit: String(Math.max(1, Math.min(50, Number(limit) || 50))), cursor})}`,
 };
@@ -228,6 +248,9 @@ const routeTable = [
   [/^\/v1\/tickets$/, ticketClasses, "tickets_read"],
   [/^\/v1\/integrations$/, ["integration", "integrations"], "projects_read"],
   [/^\/v1\/workspace$/, ["needs_you"], "needs_you_read"],
+  [/^\/v1\/workspace\/activity$/, ["history", "tickets", "received"], "ticket_detail_read"],
+  [/^\/v1\/workspace\/overview$/, ["projects", "tickets", "triages", "epics", "needs_you"], "projects_read"],
+  [/^\/v1\/workspace\/overview\/summary$/, ["tickets", "needs_you"], "projects_read"],
   [/^\/v1\/agents(\/roster)?$/, ["agents"], "agents_read"],
   [/^\/v1\/agents\/[^/]+\/received$/, ["received"], "agents_read"],
   [/^\/v1\/projects\/[^/]+\/tickets$/, ticketClasses, "tickets_read"],
@@ -249,9 +272,10 @@ export function describe(path) {
   const match = ticketMatch ? null : routeTable.find(([pattern]) => pattern.test(url.pathname));
   if (!ticketMatch && !match) return null;
   const project = url.pathname.match(/^\/v1\/projects\/([^/]+)/)?.[1] ?? url.searchParams.get("project_id");
-  return ticketMatch
-    ? {project, classes: ticketMatch.classes, capability: ticketMatch.capability}
-    : {project, classes: match[1], capability: match[2]};
+  if (ticketMatch) return {project, classes: ticketMatch.classes, capability: ticketMatch.capability};
+  const classes = /^\/v1\/agents(\/roster)?$/.test(url.pathname) && url.searchParams.get("view") === "work"
+    ? ["agents", "tickets", "triages"] : match[1];
+  return {project, classes, capability: match[2]};
 }
 
 /** Normalize a read path: sorted query keys so equivalent reads share one cache key. */
@@ -264,7 +288,10 @@ export function normalize(path) {
 /** ETag-cacheable projections exclude session, events, request forms, full messages and row deltas. */
 export function cacheable(path) {
   const url = new URL(path, "https://checklist.invalid");
-  if (["/v1/web/session", "/v1/events", "/v1/projects", "/v1/workspace/bootstrap"].includes(url.pathname)) return false;
+  if ([
+    "/v1/web/session", "/v1/events", "/v1/projects", "/v1/workspace/bootstrap",
+    "/v1/workspace/activity", "/v1/workspace/overview", "/v1/workspace/overview/summary",
+  ].includes(url.pathname)) return false;
   if (/^\/v1\/projects\/[^/]+\/requests\//.test(url.pathname)) return false;
   if (isUncacheableTicketRoute(url.pathname)) return false;
   return !url.searchParams.has("message_id") && !url.searchParams.has("ids") && describe(path) !== null;

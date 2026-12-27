@@ -111,6 +111,7 @@ const expansions = {
   triages: ["triages", "tickets"],
   epics: ["epics", "tickets"],
   projects: ["projects", "policy"],
+  history: ["history"],
 };
 
 /** Projection classes a decoded change invalidates, including dependent Triage/Epic headers. */

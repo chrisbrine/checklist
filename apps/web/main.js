@@ -19,18 +19,23 @@ function clearAccess() {
 function wire(current) {
   ui.refresh.disabled = false;
   ui.refresh.addEventListener("click", () => void workspace.bootstrap(true));
-  ui.back.addEventListener("click", () => current.detail.close());
+  ui.back.addEventListener("click", () => { if (!current.pages.closeDetail()) current.detail.close(); });
   ui.navToggle.addEventListener("click", () => setNav(ui.shell.dataset.nav !== "open"));
   ui.loadMore.addEventListener("click", () => current.loadMore(true));
   current.main.observeScroll();
   current.reviewPage.observe();
   ui.native.addEventListener("click", () => {
+    if (current.pages.openNative()) return;
     if (current.state.surface === "project" && current.state.tab === "media") return current.reviewPage.openNative();
     const page = current.state.surface === "project" && current.state.tab === "epics" ? "epics" : "tickets";
     void desktop().request("native_page", {project_id: current.state.project, page}).catch(() => {});
   });
   offerPage(window, {refresh: () => void workspace.bootstrap(true), move: delta => current.rounds.move(Math.sign(delta)),
     select: item => void current.rounds.jump(String(item)), playAll: () => current.reviewPage.playAll()});
+  if (!current.main.host?.available && window.__checklistPage) {
+    const page = window.__checklistPage;
+    window.__checklistPage = Object.freeze({...page, find: () => current.pages.find(), back: () => current.pages.closeDetail()});
+  }
   window.addEventListener("hashchange", () => current.syncFromHash());
   window.addEventListener("pagehide", () => workspace.revoke("Checklist closed this page's data. Reload to continue."));
   window.addEventListener("pageshow", event => { if (event.persisted) void workspace.bootstrap(false); });

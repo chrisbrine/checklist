@@ -2,7 +2,6 @@ import {Roster} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
 import {buildSharedToolbar, initTicketControllers} from "./filters-view.js";
-import {loadInfo} from "./info-page.js";
 import {integrationsPath} from "./integrations-model.js";
 import {loadIntegrations} from "./integrations-view.js";
 import {spec, views} from "./list-page.js";
@@ -33,7 +32,7 @@ export class MainPane {
 
   abort() {
     clearTimeout(this._placeTimer); this._placeTimer = null;
-    for (const lane of [this.lane, this.moreLane, this.roster.lane, this.triageLane, this.pastTriages]) lane.abort();
+    for (const part of [this.lane, this.moreLane, this.roster.lane, this.triageLane, this.pastTriages, this.app.pages]) part?.abort();
     this.loadingMore = false;
   }
 
@@ -97,8 +96,8 @@ export class MainPane {
   }
 
   paths() {
-    const {state} = this.app, current = this.#currentSpec();
-    if (current.kind === "info") return [paths.project(state.project), paths.policy(state.project), paths.taxonomy(state.project)];
+    const current = this.#currentSpec(), workspacePaths = this.app.pages?.paths(current.kind);
+    if (workspacePaths) return workspacePaths;
     if (current.kind === "integrations") return [integrationsPath(null)];
     if (current.kind === "rounds") return this.app.rounds.paths();
     const loaded = this.page?.kind === current.kind && this.page.loadedPaths?.length ? this.page.loadedPaths : [current.build(null)];
@@ -124,10 +123,10 @@ export class MainPane {
     const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
       || this.app.state.projects.find(p => p.id === this.app.state.project)?.tickets_readable;
     if (!readable) { this.lane.abort(); return this.#failed(new Unavailable("tickets_read", false), mode); }
-    return current.kind === "rounds" ? this.#rounds(mode) : this.app.run(this.lane, signal =>
-      current.kind === "info" ? loadInfo(this, signal, mode)
-        : current.kind === "integrations" ? loadIntegrations(this, signal, mode)
-          : this.#page(current, signal, mode));
+    if (this.app.pages?.handles(current.kind)) return this.app.pages.load(this, current, mode);
+    this.app.pages?.clear();
+    return current.kind === "rounds" ? this.#rounds(mode) : this.app.run(this.lane, s =>
+      current.kind === "integrations" ? loadIntegrations(this, s, mode) : this.#page(current, s, mode));
   }
 
   async #rounds(mode) {

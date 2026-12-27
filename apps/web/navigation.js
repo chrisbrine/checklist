@@ -1,4 +1,4 @@
-const validSurfaces = new Set(["all", "inbox", "agents", "integrations", "project"]);
+const validSurfaces = new Set(["overview", "all", "inbox", "agents", "activity", "integrations", "project"]);
 const validTabs = new Set(["tickets", "epics", "media", "info"]);
 const validGroups = new Set(["status", "epic", "none"]);
 const validOrders = new Set(["manual", "priority", "updated_desc"]);

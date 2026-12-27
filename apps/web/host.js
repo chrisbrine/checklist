@@ -134,6 +134,7 @@ export class MacHost {
 
   async fetch(path, init = {}) {
     if (new URL(path, "https://checklist.invalid").pathname === "/v1/events") return this.#events(init);
+    // Workspace reads (/v1/workspace/{activity,overview,overview/summary}, view=work/info) pass through unchanged.
     return bridgeResponse(await this.#send({kind: "read", path}, init.signal));
   }
 

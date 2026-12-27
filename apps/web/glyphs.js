@@ -25,6 +25,8 @@ const shapes = {
   list: [path("M2.6 4h.1M2.6 8h.1M2.6 12h.1M5.6 4h8M5.6 8h8M5.6 12h8")],
   bell: [path("M4 11V7.4a4 4 0 0 1 8 0V11l1.2 1.4H2.8zM6.8 14h2.4")],
   people: [["circle", {cx: 6, cy: 5.4, r: 2.4}], path("M1.8 13c.3-2.8 2-4.2 4.2-4.2s3.9 1.4 4.2 4.2M10.8 3.4a2.3 2.3 0 0 1 0 4.2M12 9.2c1.3.5 2.1 1.8 2.3 3.8")],
+  overview: [["rect", {x: 2.4, y: 2.6, width: 4.8, height: 4.8, rx: 1}], ["rect", {x: 8.8, y: 2.6, width: 4.8, height: 4.8, rx: 1}], ["rect", {x: 2.4, y: 8.8, width: 11.2, height: 4.6, rx: 1}]],
+  activity: [path("M2 8.4h2.8l1.9-4.4 2.6 8 1.9-3.6H14")],
   active: [circle(5.8), path("M8 2.2a5.8 5.8 0 0 0 0 11.6z", solid)],
   ready: [circle(5.8), circle(2.2, solid)],
   parked: [path("M5.6 3.6v8.8M10.4 3.6v8.8", {"stroke-width": 2.2})],

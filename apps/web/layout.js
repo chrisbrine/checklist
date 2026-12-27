@@ -3,6 +3,7 @@ import {glyph} from "./glyphs.js";
 import {integrationGlyph} from "./integrations-model.js";
 import {desktop} from "./media-host.js";
 import {navToHash, parseNavHash} from "./routes.js";
+import {canShowVersions} from "./workspace-pages.js";
 
 const navStorageKey = "checklist.nav.v1";
 
@@ -105,9 +106,11 @@ export function setHeadingIcon(node) {
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
   const surfaces = [
+    ["overview", "Overview", "overview"],
     ["all", "All Tickets", "list"],
     ["inbox", "Needs You", "bell"],
     ["agents", "Agents", "people"],
+    ["activity", "Activity", "activity"],
     ...(state.hasIntegrations && state.integrationsSupported !== false ? [["integrations", "Integrations", "link"]] : []),
   ];
   ui.workspaceNav.replaceChildren(...surfaces.map(([surface, label, sign]) =>
@@ -125,9 +128,10 @@ export function renderRail(state, go, icon = () => null) {
 /** Project tabs: Tickets, Epics, Media review in a project with review types, and Info. */
 export function renderTabs(state, go) {
   const isProject = state.surface === "project", isMedia = isProject && state.tab === "media", reviews = state.reviews.get(state.project);
-  ui.shell.dataset.surface = isMedia ? "media" : state.surface;
+  const isInfo = isProject && state.tab === "info";
+  ui.shell.dataset.surface = isMedia ? "media" : isInfo ? "info" : state.surface;
   ui.tabs.hidden = !isProject;
-  showVersions(state, isMedia);
+  showVersions(state);
   const label = reviews?.count ? `Media review (${reviews.count})` : "Media review";
   const words = text => (text.startsWith("Media review") ? [el("span", {text: "Media"}), el("span", {className: "wide", text: " review"}), el("span", {className: "visually-hidden", text: text.slice(12)})] : [el("span", {text})]);
   const tabs = !isProject ? [] : [["tickets", "Tickets"], ["epics", "Epics"], ...(isMedia || reviews?.isShown ? [["media", label]] : []), ["info", "Info"]];
@@ -140,11 +144,11 @@ export function renderTabs(state, go) {
 }
 
 /** In the desktop app a page can also be the app's own one. The switch is there only when the app offers it. */
-function showVersions(state, isMedia) {
+function showVersions(state) {
   if (!ui.versions) return;
   const host = desktop();
   const isTicketsOrEpics = state.surface === "all" || (state.surface === "project" && (state.tab === "tickets" || state.tab === "epics"));
-  const canSwitch = isMedia ? host.can("native_page") : isTicketsOrEpics && host.can("native_page") && host.can("ticket_selection");
+  const canSwitch = canShowVersions(state) || (isTicketsOrEpics && host.can("native_page") && host.can("ticket_selection"));
   ui.versions.hidden = !canSwitch;
 }
 

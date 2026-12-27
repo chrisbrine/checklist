@@ -318,6 +318,12 @@ button.danger { border-color: var(--danger); color: var(--danger); font-weight: 
   .form-actions > button { flex: 1 1 8rem; }
 }
 
+/* Shared Overview and Project Info surfaces own their own full-pane layouts without the list pager or outer detail pane. */
+.shell:is([data-surface="overview"], [data-surface="info"]) :is(.pager, .read-only, .detail-pane) { display: none; }
+@container page (min-width: 73.3rem) {
+  .shell:is([data-surface="overview"], [data-surface="info"]) { grid-template: "rail bar" auto "rail main" minmax(0, 1fr) / 13rem minmax(0, 1fr); }
+  .shell:is([data-surface="overview"], [data-surface="info"]) .detail-pane { display: none; }
+}
 
 @media (forced-colors: active) {
   .badge::before { forced-color-adjust: none; background: CanvasText; }

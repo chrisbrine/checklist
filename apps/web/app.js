@@ -20,6 +20,7 @@ import {
 import {changedLocation, initialState, mediaPlace} from "./navigation.js";
 import {Rounds} from "./rounds.js";
 import {TakeDeck} from "./take-deck.js";
+import {WorkspacePages} from "./workspace-pages.js";
 import {OwnerWrites} from "./write-view.js";
 
 const decoderVersion = "checklist-web-core/3";
@@ -46,6 +47,7 @@ export class App {
     this.shelf = new MediaShelf(probe);
     this.deck = new TakeDeck(probe);
     this.reviewPage = new MediaPage(this);
+    this.pages = new WorkspacePages(this);
     this.iconLane = new Lane();
     this.reviewLane = new Lane();
     this.probeLane = new Lane();
@@ -66,12 +68,7 @@ export class App {
   }
 
   abort() {
-    this.main.abort();
-    this.rounds.abort();
-    this.detail.abort();
-    this.iconLane.abort();
-    this.reviewLane.abort();
-    this.probeLane.abort();
+    for (const part of [this.main, this.rounds, this.detail, this.pages, this.iconLane, this.reviewLane, this.probeLane]) part.abort();
   }
 
   persistNav() { writeStoredNav(extractNav(this.state)); }
@@ -91,16 +88,10 @@ export class App {
   wipe(message) {
     this.releaseMedia();
     this.abort();
-    this.cache.clear();
-    this.reader.clear();
-    this.session.clear();
-    this.writes.clear();
+    for (const part of [this.cache, this.reader, this.session, this.writes]) part.clear();
     clearOpenExternalCards();
     this.state = initialState();
-    this.detail.clear();
-    this.main.clear();
-    this.rounds.clear();
-    this.reviewPage.clear();
+    for (const part of [this.detail, this.main, this.rounds, this.reviewPage, this.pages]) part.clear();
     releaseMedia(ui.shell);
     ui.shell.dataset.view = "list";
     ui.mainHeading.textContent = "Checklist";
@@ -149,6 +140,7 @@ export class App {
     state.icons.clear();
     if (missing) return this.go({surface: "all"});
     this.paintRail();
+    void this.pages.applyGrants(projects);
     return true;
   }
 

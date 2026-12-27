@@ -7,12 +7,15 @@ import {epicRows, mediaPage} from "./project-view.js";
 import {isUnfilteredTickets, paths, scopedKey} from "./routes.js";
 import {ticketSections} from "./tickets-view.js";
 
+const workspaceTitles = {overview: "Overview", activity: "Activity"};
+
 export function spec(app, ticketOptions = null) {
   const {state} = app;
   const all = {allowed_projects: state.projects.map(project => project.id)};
   const local = {project_id: state.project};
   const name = app.projectName(state.project);
   const refreshFacets = ticketOptions?.facets !== "none";
+  if (Object.hasOwn(workspaceTitles, state.surface)) return {kind: state.surface, title: workspaceTitles[state.surface]};
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope: state.inbox.project ? {project_id: state.inbox.project} : all};
   if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
