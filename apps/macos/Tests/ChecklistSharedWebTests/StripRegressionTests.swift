@@ -60,6 +60,8 @@ final class StripRegressionTests: XCTestCase {
         XCTAssertEqual(review.keepLabel(pick), "Keep · Pick 1 “Changes requested”")
         XCTAssertEqual(review.keepLabel(other), "Keep · Pick 2 “Needs look”")
         XCTAssertEqual(review.keepLabel(flag), "Keep · Changes requested")
+        XCTAssertEqual(StripText.pick(1, name: "Candidate 1"), "Pick 1")
+        XCTAssertEqual(StripText.pick(2, name: "Warm"), "Pick 2 “Warm”")
     }
 
     func testEveryPictureCanEarnPickWithoutCloserLook() throws {
@@ -160,6 +162,8 @@ final class StripRegressionTests: XCTestCase {
             }
             XCTAssertGreaterThanOrEqual(contrast(ink.title, ink.button), 4.5)
             XCTAssertGreaterThanOrEqual(contrast(ink.detail, ink.inactive), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(ink.inactiveText, ink.inactive), 4.5)
+            XCTAssertNotEqual(ink.inactive, ink.button)
             XCTAssertGreaterThanOrEqual(contrast(.white, ink.fill), 4.5)
         }
     }

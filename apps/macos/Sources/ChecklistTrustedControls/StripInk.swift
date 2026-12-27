@@ -17,5 +17,6 @@ package struct StripInk {
     package var link: NSColor { color(dark ? 0xA3D4FF : 0x004E94) }
     package var fill: NSColor { color(0x0659AE) }
     package var button: NSColor { color(dark ? 0x45454A : 0xFFFFFF) }
-    package var inactive: NSColor { color(dark ? 0x333336 : 0xE5E5E8) }
+    package var inactive: NSColor { color(dark ? 0x222226 : 0xF7F7F9) }
+    package var inactiveText: NSColor { color(dark ? 0xA6A8B3 : 0x595A63) }
 }

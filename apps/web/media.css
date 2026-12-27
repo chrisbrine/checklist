@@ -124,7 +124,7 @@
 @container page (max-width: 47.99rem) {
   .wide { display: none; }
   .shell[data-surface="media"][data-view="list"]:not([data-nav="open"]) .list-pane { display: flex; flex-direction: column; }
-  .shell[data-surface="media"] #list { flex: 1; }
+  .shell[data-surface="media"] #list { flex: 1; padding-top: var(--s3); }
   .shell[data-surface="media"] .list-pane { --side-room: var(--s4); }
   .shell[data-surface="media"] .list-pane > .pane-head { padding-top: .55rem; }
   .pill { padding: 0 .4rem; gap: .3rem; }

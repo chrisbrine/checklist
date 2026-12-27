@@ -176,7 +176,7 @@ enum StripText {
     }
 
     static func pick(_ number: Int, name: String) -> String {
-        "Pick \(number) " + quoted(name)
+        plain(name) == "Candidate \(number)" ? "Pick \(number)" : "Pick \(number) " + quoted(name)
     }
 
     static func quoted(_ name: String) -> String { "“" + plain(name) + "”" }

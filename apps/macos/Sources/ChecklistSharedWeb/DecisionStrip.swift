@@ -47,62 +47,79 @@ struct StripContents: View {
     @State private var fullNote = false
     @State private var shortWindow = false
     @State var noteWidth: CGFloat = 512
-    @State private var showExclude = false
+    @State var showExclude = false
     @Environment(\.colorScheme) private var scheme
-    private var ink: StripInk { StripInk(dark: scheme == .dark) }
+    var ink: StripInk { StripInk(dark: scheme == .dark) }
     @Environment(\.accessibilityReduceMotion) private var reduced
-    private var title: String { review.displayTitle }
+    var title: String { review.displayTitle }
     private var schema: WatchValue { review.round["type_revision"]["schema"] }
-    private var loop: Bool { schema["layout"]["loop"].bool == true }
-    private var pictures: [MediaOriginal] { review.stripPictures }
+    var loop: Bool { schema["layout"]["loop"].bool == true }
+    var pictures: [MediaOriginal] { review.stripPictures }
     private var inspected: Bool { review.inspection != nil && Set(review.evidence).isSubset(of: displayed.seen) }
     var eligible: Bool { !displayed.busy && card.state.outdated == nil && !review.hasContextAttention }
     var ready: Bool { inspected && eligible }
     private var needsPlay: Bool { (!loop || reduced) && pictures.contains { TakeKind(name: $0.name) == .movie } }
-    private var compact: Bool { shortWindow && noteWidth < 620 && pictures.count > 2 }
-    private var noteLines: Int { compact ? (fullNote ? 3 : 2) : (fullNote ? 9 : 4) }
-    private var overflow: Bool { StripText.overflow(card.note, width: noteWidth, lines: noteLines) }
+    var compact: Bool { shortWindow && noteWidth < 660 }
+    var inlineAdvice: Bool { displayed.advice.map { !$0.isFlag && card.advice.count == 1 && noteWidth >= 520 } ?? false }
+    var horizontalActions: Bool {
+        !fullNote && !showExclude && review.state != "draft" && noteWidth >= 560 && review.candidates.count <= 1
+    }
+    private var noteLines: Int { fullNote ? (compact ? 3 : 9) : (compact ? 2 : (horizontalActions ? 2 : 4)) }
+    private var noteFieldWidth: CGFloat { horizontalActions ? max(180, noteWidth - 380) : noteWidth }
+    private var overflow: Bool { StripText.overflow(card.note, width: noteFieldWidth, lines: noteLines) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 4 : 7) {
-            Divider()
-            previousReceipt
-            HStack(spacing: 12) { previews; heading; more }
-            if card.verifying { verification }
-            if let problem {
-                Text(verbatim: problem).foregroundStyle(Color(nsColor: ink.warning)).font(.callout).accessibilityAddTraits(.isStaticText)
-            }
-            if card.state.decision.isUnknown { uncertain }
-            else if review.recorded { receipt }
-            else { advice; note; choices }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { noteWidth = $0 }
-        .foregroundStyle(Color(nsColor: ink.title))
-        .padding(.horizontal, 16).padding(.bottom, 12)
-        .background(.background)
-        .background(StripSurface(gate: card.gate))
-        .onChange(of: displayed, initial: true, update)
-        .onChange(of: card.state.changes) {
-            // The sending strip refreshes once, after it has bound its receipt.
-            if !card.state.isSending, card.session?.pendingReceipt !== card { card.session?.refresh() }
-        }
-        .onChange(of: card.editing) { writing = card.editing }
-        .onChange(of: writing) { card.editing = writing; card.gate.reset() }
-        .onChange(of: [fullNote, card.verifying]) { card.gate.reset() }
-        .onChange(of: card.feedback) { card.gate.reset() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { change in
-            if let window = change.object as? NSWindow, window === card.gate.surface?.window { fit(window) }
-        }
-        .task {
-            await Task.yield()
-            if let window = card.gate.surface?.window { fit(window) }
-            card.gate.neutral()
-        }
-        .sheet(isPresented: $card.inspecting) { closerLook }
+        stripRows
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { noteWidth = $0 }
+            .foregroundStyle(Color(nsColor: ink.title))
+            .background(.background)
+            .background(StripSurface(gate: card.gate))
+            .onChange(of: displayed, initial: true, update)
+            .onChange(of: card.state.changes, syncSession)
+            .onChange(of: card.editing) { writing = card.editing }
+            .onChange(of: writing) { card.editing = writing; card.gate.reset() }
+            .onChange(of: [fullNote, card.verifying]) { card.gate.reset() }
+            .onChange(of: card.feedback) { card.gate.reset() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification), perform: windowResized)
+            .task { await Task.yield(); if let window = card.gate.surface?.window { fit(window) }; card.gate.neutral() }
+            .sheet(isPresented: $card.inspecting) { closerLook }
     }
 }
 
 extension StripContents {
+    private var stripRows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider()
+            VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+                previousReceipt
+                HStack(spacing: compact ? 10 : 12) { previews; heading; more }
+                if card.verifying { verification }
+                if let problem {
+                    Text(verbatim: problem).foregroundStyle(Color(nsColor: ink.warning)).font(.callout).accessibilityAddTraits(.isStaticText)
+                }
+                stripBody
+            }
+            .padding(.horizontal, compact ? 12 : 16).padding(.top, compact ? 6 : 8).padding(.bottom, compact ? 8 : 10)
+        }
+    }
+
+    @ViewBuilder private var stripBody: some View {
+        if card.state.decision.isUnknown { uncertain }
+        else if review.recorded { receipt }
+        else {
+            if !inlineAdvice { advice }
+            decisionRow
+        }
+    }
+
+    private func syncSession() {
+        // The sending strip refreshes once, after it has bound its receipt.
+        if !card.state.isSending, card.session?.pendingReceipt !== card { card.session?.refresh() }
+    }
+
+    private func windowResized(_ change: Notification) {
+        if let window = change.object as? NSWindow, window === card.gate.surface?.window { fit(window) }
+    }
     private func fit(_ window: NSWindow) {
         let short = window.contentLayoutRect.height < 580
         if short != shortWindow { card.gate.reset(); shortWindow = short }
@@ -126,10 +143,34 @@ extension StripContents {
     /// The room for the status stays, so that nothing moves when the take is ready.
     private var heading: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HostButton(gate: card.gate, key: "title", title: title, help: displayed.identity)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let status { Text(status).foregroundStyle(Color(nsColor: ink.detail)).font(.callout) }
-        }.frame(minHeight: 42)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HostButton(gate: card.gate, key: "title", title: title, help: displayed.identity)
+                    .fixedSize(horizontal: false, vertical: true)
+                if inlineAdvice, let shown = displayed.advice {
+                    adviceLabel(shown).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                if let status {
+                    Text(status).foregroundStyle(Color(nsColor: card.failed ? ink.warning : ink.detail)).font(.callout)
+                }
+                if card.failed {
+                    Button("Retry", action: retryPreview)
+                        .buttonStyle(.link)
+                        .foregroundStyle(Color(nsColor: ink.link))
+                        .font(.callout.weight(.medium))
+                        .accessibilityHint("Retry loading the verified preview.")
+                }
+            }.frame(minHeight: 18, alignment: .leading)
+        }.frame(minHeight: compact ? 38 : 42)
+    }
+
+    private func retryPreview() {
+        card.invalidate()
+        card.failed = false
+        card.seen = []
+        previewID = UUID()
     }
 
     private var decided: Bool { review.recorded && !card.state.decision.isUnknown }
@@ -138,11 +179,11 @@ extension StripContents {
     private var status: String? {
         if card.state.isSending { return "Sending…" }
         if review.hasContextAttention { return "The round’s context changed. An agent must update it first." }
-        if card.failed { return "Preview unavailable. Inspect the verified original in Closer look." }
+        if card.failed { return "Preview unavailable. Retry or inspect in Closer look." }
         if inspected || decided { return nil }
-        if needsPlay && !card.play { return "Play the verified preview first." }
+        if needsPlay && !card.play { return "Press Play to watch the verified preview." }
         if pictures.count != review.evidence.count { return "Inspect each original in Closer look." }
-        return "Watching verified originals…"
+        return waitingCopy
     }
 
     /// The exact target, basis and suggestion of the next press, whole and only on request.
@@ -208,48 +249,7 @@ extension StripContents {
         }.labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
     }
 
-    private var closerLook: some View {
-        VStack {
-            Text(verbatim: title).font(.headline)
-            TextField("Decision note", text: .init(get: { card.state.note.own }, set: {
-                card.write($0, displayed: card.state.note.own)
-            }), axis: .vertical)
-                .lineLimit(1...4).accessibilityLabel("Decision note for \(title)")
-            ScrollView {
-                OwnerInspectionView(targets: review.evidence, client: card.client, inspected: $card.seen, openingInspects: true)
-            }
-            Button("Done") { card.inspecting = false }.keyboardShortcut(.cancelAction)
-        }.padding().frame(width: 680, height: 500)
-    }
-
-    @ViewBuilder private var suggestions: some View {
-        if card.advice.count > 1 {
-            HStack(spacing: 6) {
-                Button { card.cycle(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous suggestion")
-                Text("\(card.index + 1) of \(card.advice.count)").fontWeight(.medium)
-                    .accessibilityLabel("Suggestion \(card.index + 1) of \(card.advice.count)")
-                Button { card.cycle(1) } label: { Image(systemName: "chevron.right") }.accessibilityLabel("Next suggestion")
-            }
-        }
-    }
-
-    @ViewBuilder private var advice: some View {
-        if let shown = displayed.advice {
-            WatchFlowLayout {
-                suggestions
-                Label(StripText.attribution(shown, in: displayed.item), systemImage: "text.bubble")
-                    .foregroundStyle(Color(nsColor: ink.suggestion))
-                    .frame(maxWidth: max(200, noteWidth - 40), minHeight: 22, alignment: .leading)
-                    .help("Suggestion " + StripText.plain(shown.id))
-                if shown.isFlag {
-                    let count = card.advice.filter(\.isFlag).count
-                    button("clear", count > 1 ? "Clear \(count) flags" : "Clear flag", .clear(shown), enabled: eligible)
-                }
-            }.font(.callout)
-        }
-    }
-
-    private var note: some View {
+    var note: some View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("", text: .init(get: { card.note }, set: card.type),
                       prompt: Text("Decision note").foregroundColor(Color(nsColor: ink.detail)), axis: .vertical)
@@ -265,56 +265,5 @@ extension StripContents {
                     .keyboardShortcut(.return, modifiers: .command).buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
             }
         }
-    }
-
-    var openChoices: some View {
-        WatchFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
-            if let keep = card.keep {
-                decision("keep", review.keepLabel(keep), keep)
-            }
-            if review.candidates.count > 1 && review.dispositions.contains("accepted") {
-                picks
-            }
-            ForEach(availableVerbs, id: \.self) { verb in
-                decision(verb, StripText.verb(verb), card.own(verb))
-            }
-        }
-    }
-
-    private var picks: some View {
-        ForEach(Array(review.choices.enumerated()), id: \.offset) { i, choice in
-            if i != review.keptIndex(card.keep) {
-                decision(String(i + 1), StripText.pick(i + 1, name: choice.name), card.own("accepted", winner: choice.id))
-            }
-        }
-    }
-
-    private var availableVerbs: [String] {
-        review.dispositions.filter { verb in
-            if verb == "excluded" && !showExclude { return false }
-            if verb == "accepted" && review.candidates.count > 1 { return false }
-            return card.keep?.disposition != verb
-        }
-    }
-
-    private func decision(_ key: String, _ label: String, _ choice: MediaDecisionConfirmation) -> some View {
-        let missing = ["changes_requested", "excluded"].contains(key) && choice.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let canSend = MediaDecisionStep.decision(review, inspected: card.seen, choice: choice) == nil
-        return HostButton(gate: card.gate, key: key, title: label, style: (key == "keep", ready && (missing || canSend))) {
-            if missing { card.requireNote(key) } else { card.press(.decide(choice), displayed: displayed) }
-        }.fixedSize()
-    }
-
-}
-
-enum StripGrid {
-    static func columns(width: CGFloat) -> Int {
-        if width < 440 { return 2 }
-        if width < 840 { return 4 }
-        return 8
-    }
-
-    static func rows<T>(_ items: [T], columns: Int) -> [[T]] {
-        stride(from: 0, to: items.count, by: columns).map { Array(items.dropFirst($0).prefix(columns)) }
     }
 }

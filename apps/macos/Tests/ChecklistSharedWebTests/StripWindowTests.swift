@@ -58,6 +58,28 @@ import XCTest
         XCTAssertEqual(next.first?.number, 1)
     }
 
+    func testWitnessViewSkipsOffscreenLoopAndCompletesWhenVisible() async throws {
+        _ = NSApplication.shared
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("witness-\(UUID()).mp4")
+        defer { try? FileManager.default.trashItem(at: url, resultingItemURL: nil) }
+        try await PageClip.movie(1, size: (128, 128)).write(to: url)
+        let view = WitnessView(frame: NSRect(x: 0, y: 0, width: 36, height: 36))
+        let window = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        let offscreen = try await TakeReel.open(url)
+        let hidden = try await view.play(offscreen, rate: 8, autoplay: true, isVisible: { _ in false })
+        XCTAssertFalse(hidden)
+        XCTAssertNotNil(view.drawn)
+        let nextFrame = try await offscreen.next(1).first?.number
+        XCTAssertEqual(nextFrame, 1, "Offscreen witness must stop after frame 0")
+        let onscreen = try await TakeReel.open(url)
+        let seen = try await view.play(onscreen, rate: 8, autoplay: true, isVisible: { _ in true })
+        XCTAssertTrue(seen)
+        XCTAssertNotNil(view.drawn)
+    }
+
     private func create(_ key: String, _ x: CGFloat, _ gate: StripGuard, _ surface: NSView, activate: @escaping () -> Void) -> DecisionButton {
         let button = DecisionButton(frame: NSRect(x: x, y: 10, width: 130, height: 28))
         button.key = key

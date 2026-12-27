@@ -28,9 +28,10 @@ package final class DecisionButton: NSButton {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
         style.alignment = heading ? .left : .center
-        let face = NSFont.systemFont(ofSize: (heading ? 14 : 13) * (textScale ?? 1), weight: heading ? .semibold : .medium)
+        let weight: NSFont.Weight = heading ? .semibold : (isEnabled ? .medium : .regular)
+        let face = NSFont.systemFont(ofSize: (heading ? 14 : 13) * (textScale ?? 1), weight: weight)
         let text = NSAttributedString(string: title, attributes: [
-            .font: face, .foregroundColor: isEnabled ? (primary ? NSColor.white : ink.title) : ink.detail,
+            .font: face, .foregroundColor: isEnabled ? (primary ? NSColor.white : ink.title) : ink.inactiveText,
             .paragraphStyle: style,
         ])
         let limit = CGSize(width: max(1, bounds.width - 14), height: .greatestFiniteMagnitude)
@@ -44,8 +45,12 @@ package final class DecisionButton: NSButton {
         let fill = isEnabled ? (primary ? ink.fill : ink.button) : ink.inactive
         (isHighlighted ? fill.shadow(withLevel: 0.12) ?? fill : fill).setFill()
         path.fill()
-        if !primary || !isEnabled {
-            ink.detail.withAlphaComponent(0.28).setStroke()
+        if !isEnabled {
+            path.setLineDash([4, 3], count: 2, phase: 0)
+            ink.detail.withAlphaComponent(0.38).setStroke()
+            path.stroke()
+        } else if !primary {
+            ink.detail.withAlphaComponent(0.42).setStroke()
             path.stroke()
         }
     }

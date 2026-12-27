@@ -65,6 +65,30 @@ test("the pictures of an item stand side by side at the sizes of the design, and
   }
 });
 
+test("a single take is at least 350 px wide at normal desktop height and stays unclipped at the smallest window", {skip}, async () => {
+  const solo = () => R.round("solo", {title: "Forest crossing · The first jump", items: [R.item("t1", {title: "Take 1", hint: "Watch the tail and the pause just before landing.",
+    facts: {character: "Juniper", animation_label: "Jump", direction: "SE", take: 1, frame_rate: 8},
+    files: [R.file("take.mp4", bytes("take.mp4"), {id: "solo1"})]})]});
+  const host = {capabilities: ["native_page", "chrome", "strip"]};
+  const inspect = () => tab.run(() => {
+    const screen = document.querySelector(".card .take-screen").getBoundingClientRect();
+    const caption = document.querySelector(".card figcaption").getBoundingClientRect();
+    const toggle = document.querySelector(".card .take-toggle").getBoundingClientRect();
+    return {top: Math.round(screen.top), width: Math.round(screen.width), height: Math.round(screen.height),
+      bottom: Math.round(Math.max(caption.bottom, toggle.bottom)), limit: innerHeight};
+  });
+  await page.openRounds([solo()], {width: 1100, height: 600, host});
+  await page.drawing(1);
+  const normal = await inspect();
+  assert.ok(normal.width >= 350 && normal.bottom <= normal.limit, `normal desktop single take: ${JSON.stringify(normal)}`);
+  await page.openRounds([solo()], {width: 600, height: 300, host});
+  await page.drawing(1);
+  await tab.run(() => document.querySelector(".card").scrollIntoView({block: "start"}));
+  const small = await inspect();
+  assert.ok(small.top >= 0 && small.height >= 200 && small.bottom <= small.limit, `smallest desktop single take: ${JSON.stringify(small)}`);
+  assert.deepEqual(await sideways(), []);
+});
+
 test("large text changes to the narrower layout, and nothing gets lost", {skip}, async () => {
   await page.openRounds([takes()], {host: {capabilities: ["native_page", "strip"]}, hash: "&round=takes&item=tS"});
   const inView = () => tab.run(() => { const {top, bottom} = document.querySelector(".card[aria-current=true]").getBoundingClientRect(); return top < innerHeight && bottom > 0; });

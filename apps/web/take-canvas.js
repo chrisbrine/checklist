@@ -239,6 +239,7 @@ export class CanvasStage extends TakeStage {
     this.#building = null;
     this.#reel?.players.forEach(player => player.dispose());
     this.#reel = null;
+    this.pieces.forEach(empty);
     this.element.classList.toggle("running", false);
   }
 

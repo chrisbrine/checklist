@@ -15,7 +15,7 @@
 
 /* Pictures get smaller before the names below them leave the screen. All of a card have one size. */
 .card .take-stage, .card .take-stage[data-count="2"] {
-  --gap: .8rem; --least: 180px; --side: max(var(--least), var(--room, 40rem) - 9.6rem); --gaps: calc((var(--count) - 1) * var(--gap));
+  --gap: .8rem; --least: 180px; --side: min(34.133rem, max(var(--least), var(--room, 40rem) - 8.2rem)); --gaps: calc((var(--count) - 1) * var(--gap));
   --column: max((100% - var(--gaps)) / var(--count) - 1px, min((100% - var(--gap)) / 2 - 1px, (var(--count) * var(--least) + var(--gaps) - 100%) * 999));
   gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(var(--column), 1fr)); max-width: calc(var(--count) * var(--side) + var(--gaps));
 }
@@ -35,7 +35,7 @@
 .take-toggle { display: inline-grid; place-items: center; }
 .card .take-toggle { width: 1.65rem; min-height: 1.65rem; padding: 0; font-size: 0; color: var(--ink-2); border-radius: var(--r-control); }
 .card .take-toggle:hover { background: var(--well); color: var(--ink); }
-.card .take-toggle::before { content: ""; width: .8rem; height: .8rem; background: currentColor; clip-path: polygon(14% 4%, 96% 50%, 14% 96%); }
+.card .take-toggle::before { content: ""; width: .8rem; height: .8rem; margin-top: .08rem; background: currentColor; clip-path: polygon(14% 4%, 96% 50%, 14% 96%); }
 .card .take-toggle[data-sign="pause"]::before { clip-path: polygon(12% 6%, 38% 6%, 38% 94%, 12% 94%, 12% 6%, 62% 6%, 88% 6%, 88% 94%, 62% 94%, 62% 6%); }
 .card .reference .take-label { color: var(--ink-3); font-weight: 480; }
 .main > .take-slot > .still .reference::before { content: ""; position: absolute; inset: 0 auto .3rem calc(var(--gap) / -2 - .5px); width: 1px; background: var(--edge); }
@@ -123,8 +123,11 @@
   .card.take > .body:has(.notes) { grid-template-columns: minmax(0, 1fr) minmax(10rem, 13rem); }
 }
 @container page (max-width: 47.99rem) {
-  .card { padding: .5rem .75rem .75rem; }
+  .card { padding: .45rem .7rem .55rem; }
+  .card > header { min-height: 1.65rem; margin-bottom: .35rem; }
   .links { margin-left: 0; flex-basis: 100%; }
+  .links .link { min-height: 1.4rem; }
+  .card .take-stage figcaption { min-height: 1.65rem; padding-top: .2rem; }
   .card.take > .body:has(.notes) { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
   .card .take-stage, .card .take-stage[data-count="2"] { --gap: .7rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .main > .take-slot > .still .reference::before { display: none; }

@@ -38,15 +38,13 @@ package struct MediaPage: View {
             if let reason = preference?.reason {
                 Text(reason).foregroundStyle(.secondary).padding(8).accessibilityAddTraits(.isStaticText)
             }
-            // Preserve the existing SwiftUI identity, desk, drafts and in-flight work.
-            // A collapsed native viewport cannot credit playback under the shared page.
-            native.environment(\.mediaReviewLink, selection ?? link)
-                .onPreferenceChange(CurrentMediaTake.self) { nativeTake = $0 }
-                .frame(width: shared ? 0 : nil, height: shared ? 0 : nil)
-                .clipped().opacity(shared ? 0 : 1)
-                .disabled(shared).accessibilityHidden(shared).allowsHitTesting(!shared)
+            // Mount only the active page so Shared carries no hidden native view tree or duplicate reads.
+            // MediaRoundDesk and the owner journal keep drafts and in-flight work across switches.
             if shared, let preference, let events, let row = watcher.project {
                 sharedView(row, preference: preference, events: events).id(row.id.project.opaqueID)
+            } else {
+                native.environment(\.mediaReviewLink, selection ?? link)
+                    .onPreferenceChange(CurrentMediaTake.self) { nativeTake = $0 }
             }
         }
         .onChange(of: link) { _, value in selection = value }
@@ -110,7 +108,7 @@ package struct MediaPage: View {
     }
 
     private func sharedView(_ row: WatchRow, preference: PagePreference, events: DesktopEvents) -> some View {
-        VStack {
+        VStack(spacing: 0) {
             if commands.finding { findBar }
             SharedPage("media", in: registry(row, preference: preference), projects: [.init(id: row.id.project, name: row.title)],
                        host: (client, events), window: (preference, commands))

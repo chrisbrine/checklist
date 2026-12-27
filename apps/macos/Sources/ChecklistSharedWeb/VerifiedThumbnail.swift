@@ -39,10 +39,13 @@ struct VisibleLoop {
 }
 
 final class WitnessView: NSView {
+    private enum Dwell { case next, done, hidden }
     private var pending: CGImage?
-    private var drawn: CGImage?
+    private(set) var drawn: CGImage?
     private var loop = VisibleLoop()
     private var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    func clear() { (pending, drawn) = (nil, nil); needsDisplay = true }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let image = pending, let context = NSGraphicsContext.current?.cgContext else { return }
@@ -54,33 +57,53 @@ final class WitnessView: NSView {
         drawn = image
     }
 
-    func play(_ reel: TakeReel, rate: Double?, autoplay: Bool) async throws -> Bool {
+    /// Release large decoder pixel buffers while keeping a crisp small thumbnail on screen.
+    private func retainThumb(_ image: CGImage) {
+        let side = max(Int(ceil(max(bounds.width, bounds.height) * (window?.backingScaleFactor ?? 2))), 72)
+        guard max(image.width, image.height) > side, let color = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        let scale = min(CGFloat(side) / CGFloat(image.width), CGFloat(side) / CGFloat(image.height))
+        let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(x: (CGFloat(side) - width) / 2, y: (CGFloat(side) - height) / 2, width: width, height: height))
+        if let small = ctx.makeImage() { show(small) }
+    }
+
+    private func show(_ image: CGImage) { pending = image; drawn = nil; display() }
+
+    func showPoster(_ url: URL) async throws {
+        let reel = try await TakeReel.open(url)
+        guard let first = try await reel.next(1).first else { return }
+        try Task.checkCancellation()
+        show(first.image); retainThumb(first.image)
+    }
+
+    func play(_ reel: TakeReel, rate: Double?, autoplay: Bool,
+              isVisible: @MainActor (NSView) -> Bool = StripVisibility.clear) async throws -> Bool {
         loop = VisibleLoop()
         while !Task.isCancelled {
             guard let frame = try await reel.next(1).first else { return false }
             try Task.checkCancellation()
-            pending = frame.image
-            drawn = nil
-            display()
+            show(frame.image)
             let duration = reel.isStill ? 1 : rate.map { 1 / $0 } ?? frame.seconds
-            guard autoplay || reel.isStill else { return false }
-            let visible = StripVisibility.clear(self)
+            guard (autoplay || reel.isStill) && isVisible(self) else { retainThumb(frame.image); return false }
             let start = now
-            loop.present(frame.number, last: frame.isLast, seconds: duration, at: start,
-                         witnessed: visible && drawn === frame.image)
-            if try await dwell(frame.image, to: start + duration) { return true }
-            if !visible { try await Task.sleep(for: .milliseconds(125)) }
+            loop.present(frame.number, last: frame.isLast, seconds: duration, at: start, witnessed: drawn === frame.image)
+            let outcome = try await dwell(frame.image, to: start + duration, isVisible: isVisible)
+            if outcome != .next { retainThumb(frame.image); return outcome == .done }
         }
         return false
     }
 
-    private func dwell(_ image: CGImage, to end: Double) async throws -> Bool {
+    private func dwell(_ image: CGImage, to end: Double, isVisible: @MainActor (NSView) -> Bool) async throws -> Dwell {
         repeat {
             try await Task.sleep(for: .seconds(min(0.040, max(end - now, 0))))
-            let visible = drawn === image && StripVisibility.clear(self)
-            if loop.seen(at: now, visible: visible) { return true }
+            let clear = drawn === image && isVisible(self)
+            if loop.seen(at: now, visible: clear) { return .done }
+            if !clear { return .hidden }
         } while now < end
-        return false
+        return .next
     }
 }
 
@@ -100,16 +123,35 @@ struct VerifiedThumbnail: NSViewRepresentable {
         view.setAccessibilityLabel("Verified original · " + StripText.plain(file.name))
         context.coordinator.task = Task {
             do {
-                let lease = try await file.readOriginal(using: client)
+                let lease = try await readFile()
                 defer { lease.discard() }
                 guard lease.version == file.objectVersion, lease.sha256 == file.sha256 else { throw WatchIssue.changed }
-                let reel = try await TakeReel.open(lease.url)
-                if try await view.play(reel, rate: rate, autoplay: play), !Task.isCancelled { finished(true) }
+                if try await watch(view, url: lease.url), !Task.isCancelled { finished(true) }
             } catch { if !Task.isCancelled { finished(false) } }
         }
         return view
     }
 
+    private func readFile() async throws -> EvidenceFile {
+        try await OwnerReadNamespace.$current.withValue("strip-" + UUID().uuidString) {
+            do { return try await file.readOriginal(using: client) }
+            catch WatchIssue.expired { try Task.checkCancellation(); return try await file.readOriginal(using: client) }
+        }
+    }
+
+    private func watch(_ view: WitnessView, url: URL) async throws -> Bool {
+        if StripVisibility.clear(view) || !play {
+            let reel = try await TakeReel.open(url)
+            if try await view.play(reel, rate: rate, autoplay: play) { return true }
+            guard play || reel.isStill else { return false }
+        } else { try await view.showPoster(url) }
+        while !Task.isCancelled {
+            while !StripVisibility.clear(view) { try await Task.sleep(for: .milliseconds(125)) }
+            if try await view.play(try await TakeReel.open(url), rate: rate, autoplay: play) { return true }
+        }
+        return false
+    }
+
     func updateNSView(_ view: WitnessView, context: Context) {}
-    static func dismantleNSView(_ view: WitnessView, coordinator: Loader) { coordinator.task?.cancel() }
+    static func dismantleNSView(_ view: WitnessView, coordinator: Loader) { coordinator.task?.cancel(); view.clear() }
 }

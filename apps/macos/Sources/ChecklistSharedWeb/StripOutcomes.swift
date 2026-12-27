@@ -11,6 +11,105 @@ extension StripContents {
         }.fixedSize()
     }
 
+    @ViewBuilder var decisionRow: some View {
+        if horizontalActions {
+            HStack(alignment: .top, spacing: 8) { note; inlineChoices }
+        } else {
+            note
+            choices
+        }
+    }
+
+    private var inlineChoices: some View {
+        HStack(spacing: 6) {
+            if let keep = card.keep { decision("keep", review.keepLabel(keep), keep) }
+            ForEach(availableVerbs, id: \.self) { verb in decision(verb, StripText.verb(verb), card.own(verb)) }
+        }.fixedSize()
+    }
+
+    var waitingCopy: String {
+        let unseen = pictures.filter { !displayed.seen.contains($0) }
+        if unseen.contains(where: { TakeKind(name: $0.name) == .movie }) {
+            if !loop { return "Watch the preview to the end." }
+            return pictures.count > 1 ? "Watch one full loop of each take." : "Watch one full loop."
+        }
+        if unseen.contains(where: { $0.name.lowercased().hasSuffix(".gif") }) {
+            return pictures.count > 1 ? "Watch one full loop of each picture." : "Watch one full loop."
+        }
+        return pictures.count > 1 ? "Look at each picture for a second." : "Look at the picture for a second."
+    }
+
+    var closerLook: some View {
+        VStack {
+            Text(verbatim: title).font(.headline)
+            TextField("Decision note", text: .init(get: { card.state.note.own }, set: { card.write($0, displayed: card.state.note.own) }), axis: .vertical)
+                .lineLimit(1...4).accessibilityLabel("Decision note for \(title)")
+            ScrollView { OwnerInspectionView(targets: review.evidence, client: card.client, inspected: $card.seen, openingInspects: true) }
+            Button("Done") { card.inspecting = false }.keyboardShortcut(.cancelAction)
+        }.padding().frame(width: 680, height: 500)
+    }
+
+    @ViewBuilder private var suggestions: some View {
+        if card.advice.count > 1 {
+            HStack(spacing: 6) {
+                Button { card.cycle(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous suggestion")
+                Text("\(card.index + 1) of \(card.advice.count)").fontWeight(.medium)
+                    .accessibilityLabel("Suggestion \(card.index + 1) of \(card.advice.count)")
+                Button { card.cycle(1) } label: { Image(systemName: "chevron.right") }.accessibilityLabel("Next suggestion")
+            }
+        }
+    }
+
+    func adviceLabel(_ shown: MediaSuggestion) -> some View {
+        Label(StripText.attribution(shown, in: displayed.item), systemImage: "text.bubble")
+            .font(.callout).foregroundStyle(Color(nsColor: ink.suggestion)).help("Suggestion " + StripText.plain(shown.id))
+    }
+
+    @ViewBuilder var advice: some View {
+        if let shown = displayed.advice {
+            WatchFlowLayout {
+                suggestions
+                adviceLabel(shown).frame(maxWidth: max(200, noteWidth - 40), minHeight: 22, alignment: .leading)
+                if shown.isFlag {
+                    let count = card.advice.filter(\.isFlag).count
+                    button("clear", count > 1 ? "Clear \(count) flags" : "Clear flag", .clear(shown), enabled: eligible)
+                }
+            }.font(.callout)
+        }
+    }
+
+    var openChoices: some View {
+        WatchFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+            if let keep = card.keep { decision("keep", review.keepLabel(keep), keep) }
+            if review.candidates.count > 1 && review.dispositions.contains("accepted") { picks }
+            ForEach(availableVerbs, id: \.self) { verb in decision(verb, StripText.verb(verb), card.own(verb)) }
+        }
+    }
+
+    private var picks: some View {
+        ForEach(Array(review.choices.enumerated()), id: \.offset) { i, choice in
+            if i != review.keptIndex(card.keep) {
+                decision(String(i + 1), StripText.pick(i + 1, name: choice.name), card.own("accepted", winner: choice.id))
+            }
+        }
+    }
+
+    var availableVerbs: [String] {
+        review.dispositions.filter { verb in
+            if verb == "excluded" && !showExclude { return false }
+            if verb == "accepted" && review.candidates.count > 1 { return false }
+            return card.keep?.disposition != verb
+        }
+    }
+
+    func decision(_ key: String, _ label: String, _ choice: MediaDecisionConfirmation) -> some View {
+        let missing = ["changes_requested", "excluded"].contains(key) && choice.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = MediaDecisionStep.decision(review, inspected: card.seen, choice: choice) == nil
+        return HostButton(gate: card.gate, key: key, title: label, style: (key == "keep", ready && (missing || canSend))) {
+            if missing { card.requireNote(key) } else { card.press(.decide(choice), displayed: displayed) }
+        }.fixedSize()
+    }
+
     @ViewBuilder var choices: some View {
         if review.state == "draft" {
             if let plan = displayed.plan {
@@ -109,5 +208,13 @@ extension StripSelection {
     var nextTitle: String {
         guard let title = nextRound?["title"].string else { return "Create next round…" }
         return "Next round · " + StripText.plain(title)
+    }
+}
+
+enum StripGrid {
+    static func columns(width: CGFloat) -> Int { width < 440 ? 2 : (width < 840 ? 4 : 8) }
+
+    static func rows<T>(_ items: [T], columns: Int) -> [[T]] {
+        stride(from: 0, to: items.count, by: columns).map { Array(items.dropFirst($0).prefix(columns)) }
     }
 }
