@@ -37,6 +37,9 @@
 .detail-link-reason { flex: 1 0 100%; margin: 0; }
 
 .detail-meta-facts { margin-top: var(--s3); }
+.detail-verification { margin-top: var(--s2); }
+.detail-verification > summary { cursor: pointer; font-size: .8rem; color: var(--ink-2); min-height: var(--hit); display: inline-flex; align-items: center; }
+.detail-tabpanel { min-width: 0; }
 .detail-id-dd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-family: var(--font-mono); font-size: .8rem; word-break: break-all; }
 .detail-overflow-menu {
   position: relative; display: grid; gap: var(--s1); padding: var(--s2); margin-bottom: var(--s3);
@@ -48,6 +51,7 @@
 @container detail (max-width: 28rem) {
   .detail-head-actions { margin-left: 0; }
   .detail-next-step { flex-direction: column; align-items: stretch; }
+  .next-step-text { flex: 0 1 auto; }
   .detail-link-role { min-width: 0; }
 }
 

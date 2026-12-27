@@ -267,7 +267,9 @@ function renderRichBlock(block, ctx) {
   if (block.type === "html") return renderRichHtml(block, ctx, fallback, unavailable);
   if (block.type === "media") {
     return el("div", {className: "rich-media-block"}, fallback(),
-      block.reference && ctx.onOpenMedia ? button("Inspect attachment", () => ctx.onOpenMedia(block.reference), {className: "link"}) : note("Attachment preview unavailable", "small quiet"));
+      block.reference && ctx.onOpenMedia
+        ? button("Inspect attachment", e => ctx.onOpenMedia(block.reference, e.currentTarget), {className: "link", data: {key: `rich-media:${block.reference.attachmentId}`}})
+        : note("Attachment preview unavailable", "small quiet"));
   }
   return unavailable();
 }

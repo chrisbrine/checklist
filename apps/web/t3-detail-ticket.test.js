@@ -8,11 +8,13 @@ import {installDom} from "./testing/fake-dom.js";
 installDom();
 const {
   BackStack, TicketDependencyTracker, anchorRect, dispatchFactChange,
-  dispatchNextStep, handleTicketKeydown, handleTicketOutsideClick, indexHostHandles,
+  dispatchNextStep, handleTicketKeydown, handleTicketOutsideClick, indexHostHandles, openRequestInInbox,
 } = await import("./detail-links.js");
+const {DetailPane} = await import("./detail-pane.js");
 const {DetailSegmentState} = await import("./detail-segments.js");
 const {renderTicketDetail} = await import("./detail-ticket.js");
-const {ticketDetail} = await import("./detail-view.js");
+const {reviewRows, ticketDetail} = await import("./detail-view.js");
+const {TemporaryReadFailure} = await import("./read.js");
 const {projectSelector} = await import("./routes.js");
 const {TicketHost, writeTicketsPlace} = await import("./ticket-intents.js");
 const {ticketChangeFamilies} = await import("./ticket-routes.js");
@@ -154,4 +156,214 @@ test("no SHA-256 digest, manifest ID or raw ID leaks outside folded Details acro
   const desktopNodes = renderTicketDetail(withExt, {...baseCtx, metaOpen: true, host: {available: true, can: () => true}, onNextStepAction: () => {}});
   assert.equal(desktopNodes.find(n => n.classes?.has("detail-next-step")).querySelectorAll("BUTTON").length, 1);
   assert.match(desktopNodes.map(n => n.textContent).join("\n"), /a{64}/, "expanded Details shows SHA-256");
+});
+
+function makePaneHarness({detailsById = {}, relationsById = {}, attachmentsById = {}, earlierById = {}, requestsById = {}, failRelations = null, place = null} = {}) {
+  const navCalls = [], openedMedia = [], failed = [], readerCalls = [];
+  const prevHost = globalThis.window?.__checklistHost;
+  if (place !== null) globalThis.window.__checklistHost = {version: 1, capabilities: ["place"], place, request: () => ({})};
+  const app = {
+    state: {projects: [{id: "proj-demo", selector}], surface: "project", project: "proj-demo", selected: null, inbox: {status: "open", project: "", text: ""}},
+    main: {singleKeyShortcuts: true, filterPop: {isOpen: false}, viewPop: {isOpen: false}, selection: {active: false}, render: () => {}},
+    inspector: {open: false, close() { this.open = false; }},
+    onFailed: err => failed.push(err),
+    facetName: (k, _, id) => (k === "epics" ? "Shared Web" : id),
+    media: () => ({selector, shelf: {image: () => null}, open: (items, idx, trig, mode) => openedMedia.push({items, idx, trig, mode})}),
+    go: nav => { navCalls.push({nav, inbox: {...app.state.inbox}}); pane.clear(); },
+    run: (_, fn) => fn(new AbortController().signal),
+    reader: {
+      json: async (path, decoder) => {
+        readerCalls.push({path, decoder});
+        const id = path.split("/tickets/")[1]?.split("/")[0]?.split("?")[0];
+        if (decoder === "decodeTicketDetail") return {data: {item: detailsById[id] ?? readReply("ticket-detail.json").item}};
+        if (decoder === "decodeTicketRequests") return {data: requestsById[id] ?? {rows: []}};
+        if (decoder === "decodeEarlierFiles") return {data: earlierById[id] ?? {rows: []}};
+        return {data: {rows: []}};
+      },
+      page: async (build, cursor, decoder) => {
+        const path = build(cursor);
+        readerCalls.push({path, decoder});
+        const id = path.split("/tickets/")[1]?.split("/")[0]?.split("?")[0];
+        if (decoder === "decodeTicketRelations") {
+          if (failRelations?.()) throw failRelations();
+          return {data: relationsById[id] ?? {rows: [], has_more: false, next_cursor: null}, reset: false};
+        }
+        if (decoder === "decodeTicketAttachments") {
+          return {data: attachmentsById[id] ?? readReply("ticket-attachments-more.json"), reset: false};
+        }
+        return {data: {rows: [], has_more: false, next_cursor: null}, reset: false};
+      },
+    },
+  };
+  const pane = new DetailPane(app);
+  if (place !== null) globalThis.window.__checklistHost = prevHost;
+  return {pane, app, navCalls, openedMedia, failed, readerCalls};
+}
+
+test("Back preserves all 16 related tickets; Escape consumes once and respects singleKeyShortcuts (F01, F02)", async () => {
+  const detailsById = {};
+  for (let i = 0; i <= 17; i += 1) {
+    const base = readReply("ticket-detail.json").item;
+    detailsById[`t-${i}`] = {...base, summary: {...base.summary, id: `t-${i}`, key: `CL-${i}`, title: `Ticket ${i}`}};
+  }
+  const {pane, app} = makePaneHarness({detailsById});
+  await pane.show({kind: "ticket", project: "proj-demo", id: "t-0", title: "CL-0"}, "ticket:0");
+  for (let i = 1; i <= 17; i += 1) await pane.openRelated({project_id: "proj-demo", id: `t-${i}`, key: `CL-${i}`, title: `Ticket ${i}`});
+  assert.equal(pane.view.id, "t-17");
+  assert.equal(pane.history.items.length, 16);
+  for (let i = 16; i >= 1; i -= 1) {
+    await pane.back();
+    assert.equal(pane.view.id, `t-${i}`, `back should reach t-${i} without clearing remaining stack`);
+  }
+  assert.equal(pane.canBack, false);
+  await pane.back();
+  assert.equal(pane.view, null, "final Back closes detail");
+
+  await pane.show({kind: "ticket", project: "proj-demo", id: "t-0", title: "CL-0"}, "ticket:0");
+  pane.flags.menu = true;
+  let stopped = 0;
+  handleTicketKeydown(pane, {key: "Escape", preventDefault() {}, stopPropagation() { stopped += 1; }, stopImmediatePropagation() { stopped += 1; }});
+  assert.equal(pane.flags.menu, false, "Escape closes menu");
+  assert.equal(pane.view?.id, "t-0", "ticket remains open after closing menu");
+  assert.equal(stopped, 2, "Escape stops propagation so window list handler does not also close ticket");
+
+  app.main.filterPop.isOpen = true;
+  handleTicketKeydown(pane, {key: "Escape", preventDefault() {}, stopPropagation() {}});
+  assert.equal(pane.view?.id, "t-0", "Escape yields to open list popover instead of closing ticket");
+  app.main.filterPop.isOpen = false;
+
+  app.main.singleKeyShortcuts = false;
+  handleTicketKeydown(pane, {key: "3", target: {tagName: "DIV"}, preventDefault() {}});
+  assert.equal(pane.segmentState.activeFor("ticket"), "ticket", "single-key 3 ignored when preference is off");
+  app.main.singleKeyShortcuts = true;
+  handleTicketKeydown(pane, {key: "3", target: {tagName: "DIV"}, preventDefault() {}});
+  assert.equal(pane.segmentState.activeFor("ticket"), "files", "single-key 3 opens Files when preference is on");
+});
+
+test("restored Files loads attachments, surfaces errors/Load more and removes Inspect on missing files (F03)", async () => {
+  const {pane, readerCalls} = makePaneHarness({
+    place: writeTicketsPlace({project: "proj-demo", segment: "files"}),
+    attachmentsById: {
+      "task-1": {
+        rows: [
+          ...readReply("ticket-attachments-more.json").rows,
+          {id: "att-miss", project_id: "proj-demo", task_id: "task-1", version: "1", sha256: "c".repeat(64),
+            media_type: "text/plain", display_name: "gone.txt", preview_available: false, availability: "missing", size: "120"},
+        ],
+        has_more: true, next_cursor: "att-page-2",
+      },
+    },
+    earlierById: {"task-1": readReply("earlier-files.json")},
+  });
+  await pane.show({kind: "ticket", project: "proj-demo", id: "task-1", title: "CL-101"}, "ticket:1");
+  assert.ok(readerCalls.some(c => c.decoder === "decodeTicketAttachments"), "restored files segment fetches attachments on enter");
+  assert.ok(pane.paths().some(p => p.includes("/attachments")), "paths() includes attachments for active files segment");
+  const body = globalThis.document.getElementById("detail-body");
+  assert.match(body.textContent, /layout-check\.txt/, "real attachment renders");
+  assert.doesNotMatch(body.textContent, /No files linked\./, "never shows false empty state");
+  const byKey = (root, key) => root.querySelectorAll("BUTTON").find(b => b.dataset?.key === key) ?? null;
+  assert.ok(byKey(body, "more:attachments"), "Load more button renders when next cursor exists");
+  assert.ok(byKey(body, "text:att-1"), "available text file offers Inspect");
+  assert.equal(byKey(body, "text:att-miss"), null, "missing file does not offer Inspect");
+
+  readerCalls.length = 0;
+  await pane.load("passive");
+  assert.ok(readerCalls.some(c => c.decoder === "decodeTicketAttachments"), "passive refresh refreshes active Files segment");
+
+  const errNodes = renderTicketDetail(readReply("ticket-detail.json").item, {
+    segment: "files", onSegment: () => {},
+    state: new Map([["attachments", {rows: [], next: null, status: "error", error: "Temporary failure"}]]),
+  });
+  const errText = errNodes.map(n => n.textContent).join("\n");
+  assert.match(errText, /Temporary failure/);
+  assert.doesNotMatch(errText, /No files linked\./);
+});
+
+test("failed relations refresh keeps known dependencies, stays incomplete and triggers retry (F04)", async () => {
+  let fail = false;
+  const relRow = {id: "rel-1", project_id: "proj-demo", source_id: "task-1", target_id: "task-99", relation: "blocks",
+    required: true, state: "open", other: {id: "task-99", project_id: "proj-demo", key: "CL-99", title: "Linked", status_name: "Queued", status_category: "queued"}};
+  const {pane, failed} = makePaneHarness({
+    relationsById: {"task-1": {rows: [relRow], has_more: false, next_cursor: null}},
+    failRelations: () => (fail ? new TemporaryReadFailure() : null),
+  });
+  await pane.show({kind: "ticket", project: "proj-demo", id: "task-1", title: "CL-101"}, "ticket:1");
+  assert.equal(pane.touches(batchOf(selector, ["tickets"], ["task-99"], true)), true, "loaded related ticket touches");
+  assert.equal(pane.touches(batchOf(selector, ["tickets"], ["task-other"], true)), false, "unrelated ticket ignored when complete");
+
+  fail = true;
+  await assert.rejects(() => pane.load("passive"), TemporaryReadFailure);
+  assert.equal(pane.deps.dependencyIds().has("task-99"), true, "known dependency preserved after failure");
+  assert.equal(pane.deps.relationsLoaded, false, "relations marked incomplete");
+  assert.equal(pane.touches(batchOf(selector, ["tickets"], ["task-99"], true)), true, "failed relations read still touches related ticket");
+  assert.equal(pane.sections.get("relations").rows.length, 1, "previously rendered link rows kept");
+  assert.equal(pane.sections.get("relations").status, "error");
+
+  await pane.load("enter");
+  assert.ok(failed.some(e => e instanceof TemporaryReadFailure), "enter failure schedules retry via app.onFailed");
+});
+
+test("tabpanels match all four aria-controls and Acceptance Source + embedded media open only authorized files (F11, F12)", async () => {
+  const {pane, openedMedia} = makePaneHarness({
+    attachmentsById: {
+      "task-1": {
+        rows: [
+          {id: "att-img", project_id: "proj-demo", task_id: "task-1", version: "1", sha256: "d".repeat(64),
+            media_type: "image/png", display_name: "shot.png", preview_available: false, availability: "available", size: "512"},
+        ],
+        has_more: false, next_cursor: null,
+      },
+    },
+  });
+  await pane.show({kind: "ticket", project: "proj-demo", id: "task-1", title: "CL-101"}, "ticket:1");
+  const body = globalThis.document.getElementById("detail-body");
+  const tabs = body.querySelectorAll("BUTTON").filter(b => b.getAttribute("role") === "tab");
+  assert.equal(tabs.length, 4);
+  const panels = body.querySelectorAll("DIV").filter(d => d.getAttribute("role") === "tabpanel");
+  for (const tab of tabs) {
+    const panelId = tab.getAttribute("aria-controls");
+    const panel = panels.find(d => d.getAttribute("id") === panelId);
+    assert.ok(panel, `panel ${panelId} must exist for tab ${tab.getAttribute("id")}`);
+    assert.equal(panel.getAttribute("aria-labelledby"), tab.getAttribute("id"));
+  }
+  const mediaEnv = JSON.stringify({
+    schema_version: 1,
+    blocks: [{block_id: "m1", type: "media", fallback: "Attached screenshot", attachment_ref: {attachment_id: "att-img", sha256: "d".repeat(64), representation: "original"}}],
+  });
+  pane.data = {...readReply("ticket-detail.json").item, brief: "Attached screenshot", content_json: mediaEnv, acceptance: [{id: "acc-1", text: "Acceptance text with source", content_json: null}]};
+  pane.repaint();
+  const findBtn = key => body.querySelectorAll("BUTTON").find(b => b.dataset?.key === key) ?? null;
+  assert.ok(findBtn("source:acceptance:acc-1"), "Acceptance item exposes Source disclosure");
+  const mediaBtn = findBtn("rich-media:att-img");
+  assert.ok(mediaBtn, "Stored media block renders Inspect attachment button");
+  assert.equal(await pane.openEmbeddedMedia({attachmentId: "att-img", sha256: "d".repeat(64)}, mediaBtn), true);
+  assert.equal(openedMedia.length, 1);
+  assert.equal(openedMedia[0].items[0].sha256, "d".repeat(64));
+  assert.equal(await pane.openEmbeddedMedia({attachmentId: "att-img", sha256: "e".repeat(64)}, mediaBtn), false, "mismatched SHA-256 is refused");
+  assert.equal(openedMedia.length, 1);
+});
+
+test("Work folds verification info and Request buttons carry project, status and request ID to Needs You (F05, F06)", async () => {
+  const reqs = readReply("ticket-requests.json").rows;
+  const {pane, navCalls} = makePaneHarness({requestsById: {"task-1": {rows: reqs}}});
+  await pane.show({kind: "ticket", project: "proj-demo", id: "task-1", title: "CL-101"}, "ticket:1");
+
+  const reviewNodes = reviewRows(readReply("ticket-review.json").rows);
+  const detailsEls = reviewNodes.flatMap(n => n.querySelectorAll("DETAILS"));
+  assert.ok(detailsEls.length >= 2, "gate and finding each fold technical metadata in <details>");
+  for (const d of detailsEls) assert.equal(Boolean(d.getAttribute("open")), false, "Verification info starts collapsed");
+  const visibleOutsideDetails = node => {
+    if (node.tagName === "DETAILS") return "";
+    return node.childNodes?.length ? node.childNodes.map(visibleOutsideDetails).join(" ") : (node.textContent ?? "");
+  };
+  const outsideText = reviewNodes.map(visibleOutsideDetails).join("\n");
+  assert.doesNotMatch(outsideText, /\bsub-1\b|aaaaaaaaaaaa|Revision/i, "technical metadata must stay inside collapsed Verification info");
+  assert.match(outsideText, /Auditor/, "human reviewer remains visible");
+
+  openRequestInInbox(pane, reqs[0]);
+  assert.deepEqual(navCalls.at(-1).inbox, {status: "open", project: "proj-demo", text: ""});
+  assert.deepEqual([pane.view.kind, pane.view.project, pane.view.id], ["request", "proj-demo", "req-1"]);
+  openRequestInInbox(pane, reqs[1]);
+  assert.deepEqual(navCalls.at(-1).inbox, {status: "answered", project: "proj-demo", text: ""});
+  assert.deepEqual([pane.view.kind, pane.view.project, pane.view.id], ["request", "proj-demo", "req-0"]);
 });

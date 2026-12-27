@@ -1,4 +1,4 @@
-import {dispatchFactChange, dispatchNextStep, indexHostHandles} from "./detail-links.js";
+import {dispatchFactChange, dispatchNextStep, indexHostHandles, openRequestInInbox} from "./detail-links.js";
 import {renderTicketDetail} from "./detail-ticket.js";
 import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
 import {applicationFetch, host} from "./host.js";
@@ -6,18 +6,16 @@ import {InspectorModel} from "./inspector-model.js";
 import {interrupted} from "./loader.js";
 import {attachmentItem, downloadLink, mediaCards} from "./media-view.js";
 import {renderRichText} from "./rich-draw.js";
-import {stripBidi} from "./rich-text.js";
+import {decodeUtf8Preview, stripBidi} from "./rich-text.js";
 import {scopedKey} from "./routes.js";
 import {isTestResultFileName, maxResultBytes, parseTestResults, renderTestResults} from "./test-results.js";
 import {ticketReads} from "./ticket-routes.js";
 
 const maxPreviewTextBytes = 128 * 1024;
-const utf8Decoder = new TextDecoder("utf-8", {fatal: true});
 
 export function when(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  const date = value ? new Date(value) : null;
+  return !date ? null : Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
 const digest = value => (value ? `${value.slice(0, 12)}…${value.slice(-8)}` : null);
@@ -26,15 +24,12 @@ const digest = value => (value ? `${value.slice(0, 12)}…${value.slice(-8)}` : 
 export function record({title, badges = [], pairs = [], text, truncated, children = []}) {
   return el("li", {className: "record"},
     el("div", {className: "record-head"}, el("span", {className: "record-title", text: title}), ...badges.filter(Boolean)),
-    pairs.length ? facts(pairs) : null,
-    text ? paragraphs(text, "prose excerpt") : null,
-    truncated ? note("Preview truncated.", "hint") : null,
-    ...children);
+    pairs.length ? facts(pairs) : null, text ? paragraphs(text, "prose excerpt") : null,
+    truncated ? note("Preview truncated.", "hint") : null, ...children);
 }
 
 const attempt = row => record({
-  title: `${row.phase} · ${row.state}`,
-  badges: [row.outcome && badge(row.outcome, "neutral")],
+  title: `${row.phase} · ${row.state}`, badges: [row.outcome && badge(row.outcome, "neutral")],
   pairs: [["Holder", row.holder], ["Started", when(row.started_at)], ["Ended", when(row.ended_at)], ["Last checkpoint", when(row.last_checkpoint_at)]],
   text: row.checkpoint,
 });
@@ -46,10 +41,8 @@ const relation = row => record({
 });
 
 const attachment = (row, card) => record({
-  title: row.display_name,
-  badges: [badge(row.preview_available ? "Preview available" : "No preview", "neutral"), badge(row.availability, "neutral")],
-  pairs: [["Type", row.media_type]],
-  children: [card],
+  title: row.display_name, badges: [badge(row.preview_available ? "Preview available" : "No preview", "neutral"), badge(row.availability, "neutral")],
+  pairs: [["Type", row.media_type]], children: [card],
 });
 
 function attachmentRows(rows, ctx) {
@@ -80,11 +73,17 @@ const history = row => record({
   truncated: row.truncated,
 });
 
+function verificationFold(pairs) {
+  const kept = pairs.filter(([, value]) => value !== null && value !== undefined && value !== "");
+  return kept.length ? el("details", {className: "detail-verification"}, el("summary", {text: "Verification info"}), facts(kept)) : null;
+}
+
 const finding = row => record({
   title: `Finding · ${row.severity}`,
   badges: [badge(`Disposition: ${row.disposition}`, "neutral")],
-  pairs: [["Revision", row.revision]],
+  pairs: [["Waived reason", row.waived_reason], ["Resolution", row.resolution]],
   text: row.text,
+  children: [verificationFold([["Revision", row.revision], ["Target manifest", row.manifest_id], ["Target digest", digest(row.sha256)]])],
 });
 
 const findingList = findings => (findings.length ? [el("ul", {className: "records nested", attrs: {"aria-label": "Findings"}}, ...findings.map(finding))] : []);
@@ -92,15 +91,14 @@ const findingList = findings => (findings.length ? [el("ul", {className: "record
 const gate = (row, findings) => record({
   title: `Gate ${row.gate} · ${row.state}`,
   badges: [badge(row.verdict ? `Verdict: ${row.verdict}` : "No verdict", row.verdict === "pass" ? "done" : "neutral")],
-  pairs: [["Target manifest", row.manifest_id], ["Target digest", digest(row.sha256)], ["Revision", row.revision]],
-  children: findingList(findings),
+  pairs: [["Reviewer", row.reviewer], ["Decided", when(row.decided_at)], ["Rationale", row.rationale], ["Report", row.report]],
+  children: [verificationFold([["Target manifest", row.manifest_id], ["Target digest", digest(row.sha256)], ["Revision", row.revision]]), ...findingList(findings)],
 });
 
 const parentGate = (parent, findings) => record({
   title: `Gate ${parent.gate}`,
   badges: [badge("Gate details not loaded", "neutral")],
-  pairs: [["Target manifest", parent.manifest_id], ["Target digest", digest(parent.sha256)]],
-  children: findingList(findings),
+  children: [verificationFold([["Target manifest", parent.manifest_id], ["Target digest", digest(parent.sha256)]]), ...findingList(findings)],
 });
 
 /** Gates with their findings in first-seen order across loaded pages. */
@@ -145,40 +143,33 @@ export function legacySectionDisclosures(pane, ids) {
 }
 
 /** Ticket detail entry point delegating to CL-864 T3 `renderTicketDetail` while keeping `.ext-card` top-level. */
-export function ticketDetail(detail, ctx) {
-  return renderTicketDetail(detail, ctx);
-}
+export const ticketDetail = (detail, ctx) => renderTicketDetail(detail, ctx);
 
-function copyFeedback(text, label, notify) {
-  void globalThis.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
-  notify?.(`Copied ${label}`);
-}
-
-function copyOrIntent(pane, part, value, label, notify) {
-  if (pane.host.can("copy_text")) return void pane.host.ask("copy_text", {project_id: pane.view.project, task_id: pane.view.id, part}).catch(() => {});
-  copyFeedback(value, label, notify);
-}
+const copyFeedback = (text, label, notify) => { void globalThis.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {}); notify?.(`Copied ${label}`); };
+const copyOrIntent = (pane, part, value, label, notify) => (pane.host.can("copy_text")
+  ? void pane.host.ask("copy_text", {project_id: pane.view.project, task_id: pane.view.id, part}).catch(() => {})
+  : copyFeedback(value, label, notify));
 
 /** Build the `renderTicketDetail` context wired to `DetailPane` state, host intents and browser fallbacks. */
 export function buildTicketPaneContext(pane, repaint, notify = null) {
   const flip = name => value => { pane.flags[name] = value; repaint(); };
   return {
-    open: pane.open, state: pane.sections, host: pane.host, handles: pane.extras.handles,
-    segment: pane.segmentState.activeFor("ticket"), canBack: pane.canBack, menuOpen: pane.flags.menu,
+    open: pane.open, state: pane.sections, host: pane.host, handles: pane.extras.handles, openSources: pane.openSources,
+    segment: pane.segmentState.activeFor("ticket"), canBack: pane.canBack, menuOpen: pane.flags.menu, submissionLoading: pane.flags.submissionLoading,
     requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submission: pane.extras.submission,
     metaOpen: pane.flags.meta, briefSourceOpen: pane.flags.briefSource, earlierOpen: pane.flags.earlier,
     facetName: (kind, id) => pane.app.facetName(kind, pane.view.project, id), media: pane.app.media(pane.view.project),
     onSegment: id => pane.selectSegment(id), onBack: () => void pane.back(), onClose: () => pane.close(),
-    onMenu: () => flip("menu")(!pane.flags.menu), onToggleMenu: flip("menu"),
-    onOpenTicket: ref => void pane.openRelated(ref),
-    onFactChange: (what, node) => dispatchFactChange(pane, what, node),
-    onNextStepAction: (step, node) => dispatchNextStep(pane, step, node),
+    onMenu: () => flip("menu")(!pane.flags.menu), onToggleMenu: flip("menu"), onOpenTicket: ref => void pane.openRelated(ref),
+    onFactChange: (what, node) => dispatchFactChange(pane, what, node), onNextStepAction: (step, node) => dispatchNextStep(pane, step, node),
     onCopyKey: key => copyFeedback(key, key, notify), onCopyUrl: url => copyFeedback(url, "link", notify),
     onCopySource: raw => copyOrIntent(pane, "source", raw, "source", notify), onCopyId: (v, label) => copyOrIntent(pane, "id", v, label, notify),
     onOpenLink: handle => void pane.host.ask("hand_out", {project_id: pane.view.project, handle}).catch(() => {}),
+    onOpenMedia: (ref, trigger) => void pane.openEmbeddedMedia(ref, trigger),
     onInspectText: (item, trigger) => pane.textInspector.show(item, trigger),
-    onOpenRequest: req => (pane.host.can("open_request") ? void pane.host.ask("open_request", {project_id: pane.view.project, request_id: req.id}).catch(() => {}) : void pane.app.go({surface: "inbox"})),
+    onOpenRequest: req => void openRequestInInbox(pane, req),
     onToggleMeta: flip("meta"), onToggleBriefSource: flip("briefSource"), onToggleEarlier: flip("earlier"),
+    onToggleSource: (key, next) => { if (next) pane.openSources.add(key); else pane.openSources.delete(key); repaint(); },
     onSection: id => pane.toggleSection(id), onMore: id => pane.loadSection(id, true),
     legacyNotesSections: () => legacySectionDisclosures(pane, ["history"]),
     legacyWorkSections: () => legacySectionDisclosures(pane, ["attempts", "review"]),
@@ -238,7 +229,8 @@ export class TextFileInspector {
     this.#abort = new AbortController();
     this.#state = {loading: true, error: null, bytes: null, text: "", truncated: false, results: null, resultError: null, showFailures: false};
     this.#dialog = el("dialog", {className: "inspector", attrs: {role: "dialog", "aria-modal": "true", "aria-labelledby": "text-inspector-title"},
-      on: {cancel: e => { e.preventDefault(); this.close(); }}});
+      on: {cancel: e => { e.preventDefault(); e.stopPropagation?.(); this.close(); },
+        keydown: e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); this.close(); } }}});
     document.body.append(this.#dialog);
     this.#dialog.showModal();
     this.#render();
@@ -248,8 +240,8 @@ export class TextFileInspector {
   async #load(item, fetcher) {
     try {
       const bytes = await verifyFileBytes(item, {fetcher, signal: this.#abort.signal});
-      const slice = bytes.byteLength > maxPreviewTextBytes ? bytes.subarray(0, maxPreviewTextBytes) : bytes;
-      this.#state = {...this.#state, loading: false, bytes, text: utf8Decoder.decode(slice), truncated: bytes.byteLength > maxPreviewTextBytes};
+      const preview = decodeUtf8Preview(bytes, maxPreviewTextBytes);
+      this.#state = {...this.#state, loading: false, bytes, text: preview.text, truncated: preview.truncated};
     } catch (error) {
       if (error?.name === "AbortError") return;
       this.#state = {...this.#state, loading: false, error: error?.message ?? "Could not read file."};

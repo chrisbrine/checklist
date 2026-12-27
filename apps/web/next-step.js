@@ -24,8 +24,9 @@ function formatDuration(deltaMs) {
   return `${days} day${days === 1 ? "" : "s"}`;
 }
 
-const reasonString = reason => (typeof reason === "string" ? reason.trim() : typeof reason?.text === "string" ? reason.text.trim() : "");
-const cleanName = value => (typeof value === "string" ? value.replace(/[\p{Bidi_Control}\0]/gu, "").trim() || null : null);
+const stripControls = value => value.replace(/[\p{Bidi_Control}\0]/gu, "").trim();
+const reasonString = reason => stripControls(typeof reason === "string" ? reason : typeof reason?.text === "string" ? reason.text : "");
+const cleanName = value => (typeof value === "string" ? stripControls(value) || null : null);
 const makeStep = (kind, sentence, button = null, action = null, extra = {}) => ({
   kind, sentence, button, action, target_id: extra.target_id ?? null, primary: Boolean(extra.primary), ...extra,
 });

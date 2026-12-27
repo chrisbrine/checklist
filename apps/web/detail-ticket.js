@@ -1,7 +1,7 @@
 /* Shared Ticket detail renderer (CL-864 T3: rows 24, 79, 80, 82, 89, 90, 98, 99, 101, 117, 120, 155).
  * Enforces "say each thing once", zero raw digests/IDs outside folded Details, and CL-757 external card placement below Links. */
 import {renderDetailLinks} from "./detail-links.js";
-import {detailSegments, renderDetailSegments, ticketSegmentCounts} from "./detail-segments.js";
+import {detailSegments, renderDetailSegments, ticketDetailSegments, ticketSegmentCounts} from "./detail-segments.js";
 import {button, disclosure, el, facts, note} from "./dom.js";
 import {ticketStateMark} from "./glyphs.js";
 import {externalItemsCard} from "./integrations-card.js";
@@ -158,25 +158,10 @@ function fileStateText(row) {
   return null;
 }
 
-function renderFilesSegment(ctx) {
-  const custom = detailSegments.get("ticket", "files");
-  if (custom) return [custom(ctx)];
-  const attState = ctx.state?.get?.("attachments");
-  const rows = attState?.rows ?? [];
-  const items = rows.map(row => attachmentItem(row, ctx.media?.selector));
-  const cards = ctx.media ? mediaCards(items, ctx.media) : [];
-  const list = rows.length ? el("ul", {className: "records"}, ...rows.map((row, idx) => {
-    const issue = fileStateText(row), size = humanSize(row.size), meta = [size, row.description ? stripBidi(row.description) : null].filter(Boolean).join(" · ");
-    const textBtn = items[idx]?.textKind && items[idx]?.path && ctx.onInspectText
-      ? button(isTestResultFileName(row.display_name) ? "Read & inspect" : "Inspect text", e => ctx.onInspectText(items[idx], e.currentTarget), {className: "link", data: {key: `text:${row.id}`}}) : null;
-    return el("li", {className: "record"},
-      el("div", {className: "record-head"}, el("span", {className: "record-title", text: stripBidi(row.display_name)}),
-        row.kept === false ? el("span", {className: "micro quiet", text: "Original removed"}) : null),
-      meta ? el("p", {className: "small quiet", text: meta}) : null,
-      issue ? note(issue, "warning small") : cards[idx], textBtn);
-  })) : note(attState?.status === "loading" ? "Loading files…" : "No files linked.", "hint");
+function earlierFilesDisclosure(ctx) {
   const earlierRows = ctx.earlierFiles?.rows ?? [];
-  const earlierFold = earlierRows.length ? disclosure({
+  if (!earlierRows.length) return null;
+  return disclosure({
     label: `Earlier files (${earlierRows.length})`, key: "files:earlier", expanded: Boolean(ctx.earlierOpen),
     onToggle: (_, next) => ctx.onToggleEarlier?.(next),
     content: () => [el("ul", {className: "records"}, ...earlierRows.map(f => el("li", {className: "record"},
@@ -184,8 +169,30 @@ function renderFilesSegment(ctx) {
         f.size ? el("span", {className: "micro quiet", text: humanSize(f.size)}) : null),
       f.description ? el("p", {className: "small quiet", text: stripBidi(f.description)}) : null,
       f.reason ? note(stripBidi(f.reason), "small quiet") : null)))],
-  }) : null;
-  return [el("section", {className: "detail-section", attrs: {"aria-label": "Files"}}, list, earlierFold)];
+  });
+}
+
+function fileRowNode(row, item, card, ctx) {
+  const issue = fileStateText(row), meta = [humanSize(row.size), row.description ? stripBidi(row.description) : null].filter(Boolean).join(" · ");
+  const textBtn = !issue && item?.textKind && item?.path && ctx.onInspectText
+    ? button(isTestResultFileName(row.display_name) ? "Read & inspect" : "Inspect text", e => ctx.onInspectText(item, e.currentTarget), {className: "link", data: {key: `text:${row.id}`}}) : null;
+  return el("li", {className: "record"},
+    el("div", {className: "record-head"}, el("span", {className: "record-title", text: stripBidi(row.display_name)}),
+      row.kept === false ? el("span", {className: "micro quiet", text: "Original removed"}) : null),
+    meta ? el("p", {className: "small quiet", text: meta}) : null,
+    issue ? note(issue, "warning small") : card, textBtn);
+}
+
+function renderFilesSegment(ctx) {
+  const custom = detailSegments.get("ticket", "files");
+  if (custom) return [custom(ctx)];
+  const attState = ctx.state?.get?.("attachments"), rows = attState?.rows ?? [];
+  const items = rows.map(row => attachmentItem(row, ctx.media?.selector)), cards = ctx.media ? mediaCards(items, ctx.media) : [];
+  const emptyNote = attState?.error ? null : note(attState?.status === "ready" ? "No files linked." : "Loading files…", "hint");
+  const list = rows.length ? el("ul", {className: "records"}, ...rows.map((row, idx) => fileRowNode(row, items[idx], cards[idx], ctx))) : emptyNote;
+  const moreBtn = attState?.next && ctx.onMore
+    ? button(attState.status === "loading" ? "Loading…" : "Load more", () => ctx.onMore("attachments"), {data: {key: "more:attachments"}}) : null;
+  return [el("section", {className: "detail-section", attrs: {"aria-label": "Files"}}, attState?.error ? note(attState.error, "warning") : null, list, moreBtn, earlierFilesDisclosure(ctx))];
 }
 
 function renderWorkSegment(ctx) {
@@ -198,17 +205,27 @@ function renderWorkSegment(ctx) {
   ];
 }
 
+function isSourceOpen(key, ctx) {
+  return Boolean(ctx.openSources?.has?.(key) || (key.startsWith("source:brief:") && ctx.briefSourceOpen));
+}
+
+function richOpts(sourceKey, contentJson, ctx) {
+  return {
+    baseHeadingLevel: 4, showSource: true, sourceKey, contentJson: contentJson ?? null, sourceOpen: isSourceOpen(sourceKey, ctx),
+    onToggleSource: next => (ctx.onToggleSource ? ctx.onToggleSource(sourceKey, next) : sourceKey.startsWith("source:brief:") && ctx.onToggleBriefSource?.(next)),
+    onCopySource: ctx.onCopySource, onCopyUrl: ctx.onCopyUrl, handles: ctx.handles ?? null,
+    onOpenLink: ctx.onOpenLink, onOpenMedia: ctx.onOpenMedia, allowHtml: Boolean(ctx.host?.can?.("html_blocks")),
+  };
+}
+
 function renderTicketSegment(detail, externalCard, ctx) {
+  const briefJson = detail.content_json ?? detail.brief_content_json ?? detail.content ?? null;
   const briefNode = detail.brief
-    ? renderRichText(detail.brief, {
-      baseHeadingLevel: 4, showSource: true, sourceKey: `source:brief:${detail.summary.id}`,
-      sourceOpen: Boolean(ctx.briefSourceOpen), onToggleSource: ctx.onToggleBriefSource,
-      onCopySource: ctx.onCopySource, onCopyUrl: ctx.onCopyUrl,
-      handles: ctx.handles ?? null, onOpenLink: ctx.onOpenLink, allowHtml: Boolean(ctx.host?.can?.("html_blocks")),
-    })
+    ? renderRichText(detail.brief, richOpts(`source:brief:${detail.summary.id}`, briefJson, ctx))
     : note("No brief.", "hint");
   const acceptanceNode = detail.acceptance?.length
-    ? el("ol", {className: "acceptance"}, ...detail.acceptance.map(item => el("li", {}, renderRichText(item.text, {baseHeadingLevel: 4, handles: ctx.handles ?? null, onOpenLink: ctx.onOpenLink, onCopyUrl: ctx.onCopyUrl}))))
+    ? el("ol", {className: "acceptance"}, ...detail.acceptance.map((item, idx) =>
+      el("li", {}, renderRichText(item.text, richOpts(`source:acceptance:${item.id ?? idx}`, item.content_json ?? item.content ?? null, ctx)))))
     : note("No acceptance criteria.", "hint");
   const linksNode = renderDetailLinks({
     detail, relations: ctx.state?.get?.("relations") ?? null,
@@ -249,7 +266,7 @@ function overflowMenu(summary, ctx) {
   return el("div", {className: "detail-overflow-menu", attrs: {role: "menu", "aria-label": "Ticket actions"}}, ...items);
 }
 
-/** Render the full shared Ticket detail (top-level array keeps `.ext-card` directly discoverable for CL-757 tests). */
+/** Render the full shared Ticket detail (keeps `.ext-card` top-level when called without segment tabs for CL-757 tests). */
 export function renderTicketDetail(detail, ctx = {}) {
   const {summary} = detail;
   const refs = detail.external_refs ?? summary.external_refs ?? [];
@@ -259,5 +276,9 @@ export function renderTicketDetail(detail, ctx = {}) {
   const counts = ticketSegmentCounts({notes: ctx.counts?.notes, files: ctx.counts?.files ?? summary.file_count, work: ctx.counts?.work});
   const segBar = ctx.onSegment ? renderDetailSegments({kind: "ticket", active, counts, onSelect: ctx.onSegment}) : null;
   const bodyNodes = renderActiveSegment(active, detail, externalCard, ctx);
-  return [detailHeadBar(summary, ctx), overflowMenu(summary, ctx), factLine(summary, ctx, Boolean(externalCard)), nextStepBar(detail, ctx), segBar, ...bodyNodes].filter(Boolean);
+  const panels = segBar ? ticketDetailSegments.map(seg => el("div", {
+    className: "detail-tabpanel",
+    attrs: {role: "tabpanel", id: `detail-panel-${seg.id}`, "aria-labelledby": `detail-panel-tab-${seg.id}`, ...(seg.id === active ? {tabindex: "0"} : {hidden: true})},
+  }, ...(seg.id === active ? bodyNodes : []))) : bodyNodes;
+  return [detailHeadBar(summary, ctx), overflowMenu(summary, ctx), factLine(summary, ctx, Boolean(externalCard)), nextStepBar(detail, ctx), segBar, ...panels].filter(Boolean);
 }

@@ -2,6 +2,7 @@
  * Produces a closed tree only; never emits raw HTML and enforces exact limits matching Swift DetailRichContent/DetailMarkdown. */
 
 const encoder = new TextEncoder();
+const strictUtf8 = new TextDecoder("utf-8", {fatal: true});
 const bidiAndNull = /[\p{Bidi_Control}\0]/gu;
 const unsafeUrlChars = /[\x00-\x1f\x7f\s\p{Bidi_Control}]/u;
 const trailingPunct = new Set([".", ",", ";", ":", "!", "?"]);
@@ -12,6 +13,14 @@ const maxRichBlocks = 32, maxTableCols = 20, maxTableRows = 200, maxChartSeries 
 
 export const utf8Bytes = text => encoder.encode(String(text ?? "")).byteLength;
 export const stripBidi = text => String(text ?? "").replace(bidiAndNull, "");
+
+/** Decode UTF-8 bytes up to `limit`, stepping back past any split multi-byte sequence so valid UTF-8 never fails. */
+export function decodeUtf8Preview(bytes, limit = 128 * 1024) {
+  if (bytes.byteLength <= limit) return {text: strictUtf8.decode(bytes), truncated: false};
+  let end = limit;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return {text: strictUtf8.decode(bytes.subarray(0, end)), truncated: true};
+}
 
 /** Validate an `https://` address with no userinfo, control chars, bidi marks or excess length. */
 export function isSafeHttpsUrl(raw) {
@@ -126,22 +135,44 @@ function tryReadGfmTable(lines, start) {
   return {block: {type: "table", headers, rows, caption: null}, nextIndex: index};
 }
 
-const inlinePattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>'"`]+))/gi;
+const inlinePattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[([^\]\n]+)\]\(|(https?:\/\/[^\s<>'"`]+))/gi;
 
 function inlineLinkToken(raw, label, urlRaw) {
-  const url = trimCandidate(urlRaw);
+  const url = label ? urlRaw : trimCandidate(urlRaw);
   return isSafeHttpsUrl(url)
     ? {kind: "link", label: stripBidi(label ?? url), url: `https${url.slice(5)}`, trail: label ? "" : raw.slice(url.length)}
     : {kind: "text", text: stripBidi(raw)};
 }
 
-function inlineToken(match) {
+function scanBalancedMarkdownUrl(input, start) {
+  let depth = 0, pos = start;
+  while (pos < input.length) {
+    const ch = input[pos];
+    if (/\s|\n/.test(ch)) return null;
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      if (depth === 0) return pos > start ? {url: input.slice(start, pos), end: pos + 1} : null;
+      depth -= 1;
+    }
+    pos += 1;
+  }
+  return null;
+}
+
+function inlineToken(match, input) {
   const raw = match[0];
-  if (raw.startsWith("`")) return {kind: "code", text: stripBidi(raw.slice(1, -1))};
-  if (raw.startsWith("**")) return {kind: "bold", text: stripBidi(raw.slice(2, -2))};
-  if (raw.startsWith("~~")) return {kind: "strike", text: stripBidi(raw.slice(2, -2))};
-  if (raw.startsWith("*")) return {kind: "italic", text: stripBidi(raw.slice(1, -1))};
-  return raw.startsWith("[") ? inlineLinkToken(raw, match[2], match[3]) : inlineLinkToken(raw, null, raw);
+  if (raw.startsWith("`")) return {token: {kind: "code", text: stripBidi(raw.slice(1, -1))}, nextIndex: match.index + raw.length};
+  if (raw.startsWith("**")) return {token: {kind: "bold", text: stripBidi(raw.slice(2, -2))}, nextIndex: match.index + raw.length};
+  if (raw.startsWith("~~")) return {token: {kind: "strike", text: stripBidi(raw.slice(2, -2))}, nextIndex: match.index + raw.length};
+  if (raw.startsWith("*")) return {token: {kind: "italic", text: stripBidi(raw.slice(1, -1))}, nextIndex: match.index + raw.length};
+  if (raw.startsWith("[")) {
+    const found = scanBalancedMarkdownUrl(input, match.index + raw.length);
+    if (!found) return {token: {kind: "text", text: stripBidi(raw)}, nextIndex: match.index + raw.length};
+    const full = input.slice(match.index, found.end);
+    return {token: inlineLinkToken(full, match[2], found.url), nextIndex: found.end};
+  }
+  if (match.index > 0 && /[A-Za-z0-9]/.test(input[match.index - 1])) return {token: {kind: "text", text: stripBidi(raw)}, nextIndex: match.index + raw.length};
+  return {token: inlineLinkToken(raw, null, raw), nextIndex: match.index + raw.length};
 }
 
 /** Inline markdown tokens matching `DetailInline`: `<` and `![` disable inline parsing and stay plain text. */
@@ -154,10 +185,11 @@ export function parseInline(text) {
   inlinePattern.lastIndex = 0;
   for (let match = inlinePattern.exec(input); match; match = inlinePattern.exec(input)) {
     if (match.index > last) runs.push({kind: "text", text: stripBidi(input.slice(last, match.index))});
-    const token = inlineToken(match);
+    const {token, nextIndex} = inlineToken(match, input);
     runs.push(token);
     if (token.trail) runs.push({kind: "text", text: stripBidi(token.trail)});
-    last = match.index + match[0].length;
+    last = nextIndex;
+    inlinePattern.lastIndex = nextIndex;
   }
   if (last < input.length) runs.push({kind: "text", text: stripBidi(input.slice(last))});
   return runs;

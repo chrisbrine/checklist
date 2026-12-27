@@ -7,7 +7,7 @@ const svgNs = "http://www.w3.org/2000/svg";
 const inks = ["var(--accent)", "var(--change)", "var(--look)", "var(--ink-2)"];
 const dashes = ["", "6 3", "2 2", "8 3 2 3", "10 2 2 2 2 2"];
 const markers = ["circle", "square", "diamond", "triangle", "ring"];
-const maxDiagramNodes = 40, maxDiagramEdges = 80;
+const maxDiagramNodes = 40, maxDiagramEdges = 80, maxChartSeries = 20, maxChartPoints = 1_000, minLabelGap = 18;
 
 function svgEl(tag, attrs = {}, text = null) {
   const node = document.createElementNS(svgNs, tag);
@@ -47,6 +47,22 @@ function axisFrame(svg, chart, box) {
   );
 }
 
+function placeDirectLabels(entries, top, bottom) {
+  const placed = entries.map(item => ({...item, labelY: item.y})).sort((a, b) => a.labelY - b.labelY);
+  const low = top + 10, high = bottom - 2;
+  for (let i = 0; i < placed.length; i += 1) {
+    placed[i].labelY = Math.max(i === 0 ? low : placed[i - 1].labelY + minLabelGap, placed[i].labelY);
+  }
+  const over = placed.length ? placed.at(-1).labelY - high : 0;
+  if (over > 0) {
+    for (let i = placed.length - 1; i >= 0; i -= 1) {
+      const cap = i === placed.length - 1 ? high : placed[i + 1].labelY - minLabelGap;
+      placed[i].labelY = Math.max(low, Math.min(cap, placed[i].labelY));
+    }
+  }
+  return placed;
+}
+
 function drawNumericSeries(svg, chart, box) {
   const [minX, maxX] = extent(chart.points.map(p => p.x));
   const [minY, maxY] = extent(chart.points.map(p => p.y));
@@ -56,7 +72,9 @@ function drawNumericSeries(svg, chart, box) {
     svgEl("text", {x: box.left - 6, y: box.top + 4, "text-anchor": "end", class: "chart-tick"}, maxY.toFixed(1)),
     svgEl("text", {x: box.left - 6, y: box.bottom, "text-anchor": "end", class: "chart-tick"}, minY.toFixed(1)),
   );
+  const labels = [];
   chart.series.forEach((series, idx) => {
+    if (!series.points.length) return;
     const style = styleFor(idx), coords = series.points.map(pt => [mapX(pt.x), mapY(pt.y)]);
     if (chart.kind === "line" && coords.length > 1) {
       svg.append(svgEl("polyline", {
@@ -66,8 +84,15 @@ function drawNumericSeries(svg, chart, box) {
     }
     for (const [x, y] of coords) svg.append(drawPointMark(x, y, style));
     const [lastX, lastY] = coords[coords.length - 1];
-    svg.append(svgEl("text", {x: Math.min(box.right + 6, lastX + 6), y: lastY + 3, fill: style.ink, class: "chart-direct-label"}, series.label));
+    labels.push({x: lastX, y: lastY, ink: style.ink, text: series.label});
   });
+  for (const item of placeDirectLabels(labels, box.top, box.bottom)) {
+    const labelX = Math.min(box.right + 8, item.x + 8);
+    if (Math.abs(item.labelY - item.y) > 4) {
+      svg.append(svgEl("line", {x1: item.x + 4, y1: item.y, x2: labelX - 2, y2: item.labelY, stroke: "var(--edge)", "stroke-width": 0.75}));
+    }
+    svg.append(svgEl("text", {x: labelX, y: item.labelY + 3, fill: item.ink, class: "chart-direct-label"}, item.text));
+  }
 }
 
 function drawBarSeries(svg, chart, box) {
@@ -97,7 +122,9 @@ function drawBarSeries(svg, chart, box) {
 }
 
 function chartSvg(chart) {
-  const box = {width: 560, height: 220, left: 56, right: 446, top: 18, bottom: 176};
+  const nonEmpty = chart.series.filter(s => s.points.length > 0).length;
+  const plotH = chart.kind === "bar" ? 158 : Math.max(158, nonEmpty * 22);
+  const box = {width: 560, height: plotH + 62, left: 56, right: 446, top: 18, bottom: 18 + plotH};
   const label = `${chart.caption ? `${chart.caption}. ` : ""}${chart.kind} chart with ${chart.series.length} series and ${chart.points.length} points.`;
   const svg = svgEl("svg", {class: "rich-svg", viewBox: `0 0 ${box.width} ${box.height}`, role: "img", "aria-label": label});
   axisFrame(svg, chart, box);
@@ -155,11 +182,12 @@ function parseMermaidXy(lines) {
     const line = raw.trim();
     if (line && !line.startsWith("%%")) applyXyLine(state, line);
   }
-  if (!state.series.length) return null;
+  const totalPts = state.series.reduce((sum, item) => sum + item.values.length, 0);
+  if (!state.series.length || state.series.length > maxChartSeries || totalPts < 1 || totalPts > maxChartPoints) return null;
   const labels = state.xVals ?? state.series[0].values.map((_, i) => String(i + 1));
   const built = state.series.map((item, idx) => ({
     label: `Series ${idx + 1}`,
-    points: item.values.map((y, i) => ({id: idx * 100 + i, label: `Series ${idx + 1}`, xLabel: labels[i] ?? String(i + 1), x: i + 1, y})),
+    points: item.values.map((y, i) => ({id: idx * maxChartPoints + i, label: `Series ${idx + 1}`, xLabel: labels[i] ?? String(i + 1), x: i + 1, y})),
   }));
   return {type: "chart", kind: state.series[0].kind, series: built, points: built.flatMap(s => s.points), x: "Category", y: state.yLabel, caption: state.caption};
 }

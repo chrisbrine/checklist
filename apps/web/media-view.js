@@ -46,18 +46,24 @@ function mediaItem(meta, build, thumb) {
   return {...meta, kind, src: kind ? src : null, path: src, thumb: image, download: src ? attempt(() => build(true)) : null};
 }
 
-/** A ticket attachment; the thumbnail uses its exact preview when one is available, and retains `more=1` metadata. */
+const isUnavailableRow = row => Boolean(row.cleaned_at || (row.availability && row.availability !== "available"));
+
+function attachmentMeta(row, blocked) {
+  return {
+    key: `attachment:${row.project_id}:${row.id}`, label: row.display_name, mime: row.media_type, size: row.size ?? null,
+    version: row.version, sha256: row.sha256, description: row.description ?? null, availability: row.availability ?? "available",
+    cleaned_at: row.cleaned_at ?? null, kept: row.kept ?? true, revision: row.revision ?? null, added_at: row.added_at ?? null,
+    is_reference: row.is_reference ?? false, textKind: blocked ? null : textFileKind(row.display_name),
+  };
+}
+
+/** A ticket attachment; unavailable or cleaned rows carry no media path so they never offer Inspect or Download. */
 export function attachmentItem(row, selector) {
-  const target = {selector, ticket: row.task_id, attachment: row.id};
-  const preview = row.preview_available && row.preview
-    ? () => mediaPaths.attachment({...target, representation: "preview", version: row.preview.version, sha256: row.preview.sha256})
-    : null;
-  return mediaItem(
-    {key: `attachment:${row.project_id}:${row.id}`, label: row.display_name, mime: row.media_type, size: row.size ?? null,
-      version: row.version, sha256: row.sha256, description: row.description ?? null, availability: row.availability ?? "available",
-      cleaned_at: row.cleaned_at ?? null, kept: row.kept ?? true, revision: row.revision ?? null, added_at: row.added_at ?? null,
-      is_reference: row.is_reference ?? false, textKind: textFileKind(row.display_name)},
-    download => mediaPaths.attachment({...target, representation: "original", version: row.version, sha256: row.sha256}, download),
+  const blocked = isUnavailableRow(row), target = {selector, ticket: row.task_id, attachment: row.id};
+  const preview = !blocked && row.preview_available && row.preview
+    ? () => mediaPaths.attachment({...target, representation: "preview", version: row.preview.version, sha256: row.preview.sha256}) : null;
+  return mediaItem(attachmentMeta(row, blocked),
+    download => (blocked ? null : mediaPaths.attachment({...target, representation: "original", version: row.version, sha256: row.sha256}, download)),
     preview);
 }
 
@@ -228,7 +234,8 @@ export class MediaInspector {
     this.model.open(items, index, mode);
     this.#trigger = {node: trigger ?? null, key: trigger?.dataset?.key ?? null};
     this.#dialog = el("dialog", {className: "inspector", attrs: {role: "dialog", "aria-modal": "true", "aria-labelledby": "inspector-title"},
-      on: {cancel: event => { event.preventDefault(); this.close(); }}});
+      on: {cancel: event => { event.preventDefault(); event.stopPropagation?.(); this.close(); },
+        keydown: event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.(); this.close(); } }}});
     document.body.append(this.#dialog);
     this.#dialog.showModal();
     this.#render("inspector:close");
@@ -301,4 +308,20 @@ export class MediaInspector {
     if (dialog.open) dialog.close();
     dialog.remove();
   }
+}
+
+/** Verify and open an embedded rich-content attachment reference through the ticket's authorized attachments list. */
+export async function openEmbeddedMedia(pane, ref, trigger, notify) {
+  const view = pane.view;
+  if (view?.kind !== "ticket" || !ref?.attachmentId || !ref?.sha256) return false;
+  const att = pane.sections.get("attachments");
+  if (!att || att.status === "error") await pane.loadSection("attachments", false);
+  if (pane.view !== view) return false;
+  const row = (pane.sections.get("attachments")?.rows ?? []).find(r => r.id === ref.attachmentId && r.sha256?.toLowerCase() === ref.sha256.toLowerCase());
+  const media = pane.app.media(view.project), item = row ? attachmentItem(row, media.selector) : null;
+  if (!item?.path) { notify?.("Embedded attachment is unavailable."); return false; }
+  if (item.kind) { media.open([item], 0, trigger, "single"); return true; }
+  if (item.textKind) { pane.textInspector.show(item, trigger); return true; }
+  notify?.("This attachment cannot be inspected inline.");
+  return false;
 }

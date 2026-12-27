@@ -6,10 +6,10 @@ import {fileURLToPath} from "node:url";
 import {installDom} from "./testing/fake-dom.js";
 
 installDom();
-const {renderChart, renderMermaidDiagram} = await import("./rich-chart.js");
+const {parseMermaid, renderChart, renderMermaidDiagram} = await import("./rich-chart.js");
 const {parseHtmlBlock, renderRichText} = await import("./rich-draw.js");
 const {
-  isSafeHttpsUrl, parseChartBlock, parseInline, parseMarkdownBlocks,
+  decodeUtf8Preview, isSafeHttpsUrl, parseChartBlock, parseInline, parseMarkdownBlocks,
   parseRichContent, parseRichText, parseTableBlock, scanLinks, stripBidi,
 } = await import("./rich-text.js");
 
@@ -129,4 +129,70 @@ test("hostile markdown/HTML/XSS/bidi/handles enforcement and failing-rule mutati
   // Failing-rule mutation proof
   const brokenLinkAllow = url => url.startsWith("http");
   assert.ok(richFixture.inline_links.some(c => brokenLinkAllow(c.url) !== c.allowed), "mutation allowing http:// must fail fixture");
+});
+
+test("rendered Copy buttons and desktop handles match every case in shared Tests/Shared/links.json including balanced parens (F08)", () => {
+  for (const item of linksFixture.cases) {
+    const copied = [];
+    const browserNode = renderRichText(item.text, {onCopyUrl: url => copied.push(url)});
+    const copyBtns = browserNode.querySelectorAll("BUTTON").filter(b => b.classes.has("rich-copy-url"));
+    for (const btn of copyBtns) btn.listeners.get("click")[0]();
+    if (!item.text.includes("<") && !item.text.includes("![")) {
+      assert.deepEqual([...new Set(copied)], item.links, `${item.name}: browser Copy URLs match shared fixture`);
+      if (item.name === "markdown_link_and_balanced_parens") {
+        assert.ok(copied.includes("https://en.wikipedia.org/wiki/Swift_(programming_language)"), "closing paren preserved");
+      }
+    }
+    const handles = new Map(item.links.map((url, idx) => [url, `${idx}`.padStart(32, "a")]));
+    const opened = [];
+    const desktopNode = renderRichText(item.text, {handles, onOpenLink: h => opened.push(h)});
+    const openBtns = desktopNode.querySelectorAll("BUTTON").filter(b => b.classes.has("rich-link"));
+    for (const btn of openBtns) btn.listeners.get("click")[0]();
+    if (!item.text.includes("<") && !item.text.includes("![")) {
+      assert.deepEqual([...new Set(opened)], item.links.map((_, idx) => `${idx}`.padStart(32, "a")), `${item.name}: desktop handles match shared fixture`);
+    }
+  }
+});
+
+test("charts space 20 direct labels without collision, tolerate empty series and cap Mermaid bounds (F07)", () => {
+  const twenty = parseChartBlock({
+    chart_kind: "line", caption: "20 series", x_label: "Run", y_label: "ms",
+    series: Array.from({length: 20}, (_, i) => ({label: `Series ${i + 1}`, points: [{x: 1, y: 10 + i * 0.05}, {x: 2, y: 10 + i * 0.05}]})),
+  });
+  const svg = renderChart(twenty).querySelector("SVG");
+  const labelYs = svg.querySelectorAll("TEXT").filter(n => n.getAttribute("class") === "chart-direct-label").map(n => Number(n.getAttribute("y"))).sort((a, b) => a - b);
+  assert.equal(labelYs.length, 20);
+  for (let i = 1; i < labelYs.length; i += 1) {
+    assert.ok(labelYs[i] - labelYs[i - 1] >= 18, `adjacent direct labels ${i - 1} and ${i} must stay >= 18 units apart (got ${labelYs[i] - labelYs[i - 1]})`);
+  }
+
+  const withEmpty = parseChartBlock({
+    chart_kind: "line", x_label: "X", y_label: "Y",
+    series: [{label: "Empty", points: []}, {label: "Populated", points: [{x: 1, y: 2}, {x: 2, y: 4}]}],
+  });
+  assert.ok(withEmpty, "empty + populated series passes parseChartBlock");
+  const renderedEmpty = renderChart(withEmpty);
+  assert.equal(renderedEmpty.querySelectorAll("POLYLINE").length, 1);
+
+  const mermaid21 = ["xychart-beta", "  x-axis [a, b]", ...Array.from({length: 21}, (_, i) => `  line [${i}, ${i + 1}]`)].join("\n");
+  assert.equal(parseMermaid(mermaid21), null, "Mermaid > 20 series refused");
+  assert.equal(renderMermaidDiagram(mermaid21).querySelectorAll("SVG").length, 0);
+
+  const vals1001 = Array.from({length: 1001}, (_, i) => String(i)).join(", ");
+  assert.equal(parseMermaid(`xychart-beta\n  line [${vals1001}]`), null, "Mermaid > 1000 points refused");
+  const vals1000 = Array.from({length: 1000}, (_, i) => String(i)).join(", ");
+  assert.ok(parseMermaid(`xychart-beta\n  line [${vals1000}]`), "Mermaid 1000 points allowed");
+});
+
+test("decodeUtf8Preview trims before split multi-byte UTF-8 boundary without throwing (F10)", () => {
+  const prefix = new Uint8Array(131_071).fill(0x61);
+  const kanji = new TextEncoder().encode("文"); // 3 bytes: 0xE6 0x96 0x87
+  const full = new Uint8Array(prefix.length + kanji.length);
+  full.set(prefix, 0);
+  full.set(kanji, prefix.length);
+  const preview = decodeUtf8Preview(full, 131_072);
+  assert.equal(preview.truncated, true);
+  assert.equal(preview.text.length, 131_071);
+  assert.equal(preview.text.endsWith("aaa"), true);
+  assert.throws(() => decodeUtf8Preview(new Uint8Array([0x61, 0xff, 0x62]), 131_072), "real invalid UTF-8 still fails");
 });

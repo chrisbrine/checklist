@@ -3,9 +3,10 @@
 import {button, el, note} from "./dom.js";
 import {ticketStateMark} from "./glyphs.js";
 import {stripBidi} from "./rich-text.js";
-import {projectSelector} from "./routes.js";
+import {projectSelector, scopedKey} from "./routes.js";
 
 const projectWideClasses = new Set(["policy", "projects", "taxonomy", "integration", "integrations", "needs_you"]);
+const validInboxStatuses = new Set(["open", "snoozed", "answered"]);
 
 function addId(set, value) {
   if (typeof value === "string" && value) set.add(value);
@@ -26,19 +27,41 @@ export class BackStack {
   clear() { this.items = []; }
 }
 
+function consumeKey(event) { event.preventDefault?.(); event.stopPropagation?.(); event.stopImmediatePropagation?.(); }
+
+function singleKeysEnabled(pane) {
+  if (typeof pane.singleKeyShortcuts === "boolean") return pane.singleKeyShortcuts;
+  if (typeof pane.app?.main?.singleKeyShortcuts === "boolean") return pane.app.main.singleKeyShortcuts;
+  return true;
+}
+
+function handleTicketEscape(pane, event) {
+  if (pane.flags?.menu) {
+    consumeKey(event);
+    pane.flags.menu = false;
+    pane.repaint?.();
+    globalThis.document?.querySelector?.('[data-key="detail:more"]')?.focus?.();
+    return;
+  }
+  if (pane.textInspector.open) { consumeKey(event); pane.textInspector.close(); return; }
+  if (pane.app?.inspector?.open) { consumeKey(event); pane.app.inspector.close(); return; }
+  if (globalThis.document?.querySelector?.("dialog[open]")) return;
+  const main = pane.app?.main;
+  if (main?.filterPop?.isOpen || main?.viewPop?.isOpen || main?.selection?.active) return;
+  consumeKey(event);
+  pane.close();
+}
+
 /** Keyboard handler for Escape, Back (`Meta+[` / `Alt+ArrowLeft`) and 1-4 segment switching (rows 24, 117). */
 export function handleTicketKeydown(pane, event) {
-  if (pane.view?.kind !== "ticket") return;
-  if (event.key === "Escape") {
-    if (pane.flags?.menu) { pane.flags.menu = false; pane.repaint?.(); return; }
-    return void (pane.textInspector.open ? pane.textInspector.close() : pane.close());
-  }
+  if (pane.view?.kind !== "ticket" || event?.defaultPrevented) return;
+  if (event.key === "Escape") return void handleTicketEscape(pane, event);
   if ((event.metaKey && event.key === "[") || (event.altKey && event.key === "ArrowLeft")) {
-    event.preventDefault?.();
+    consumeKey(event);
     return void pane.back();
   }
-  const seg = pane.segmentState.segmentFromKey("ticket", event);
-  if (seg) { event.preventDefault?.(); pane.selectSegment(seg); }
+  const seg = pane.segmentState.segmentFromKey("ticket", event, {singleKeyShortcuts: singleKeysEnabled(pane)});
+  if (seg) { consumeKey(event); pane.selectSegment(seg); }
 }
 
 /** Pressing an empty part of the list closes details while keeping typed drafts safe (row 117). */
@@ -92,16 +115,31 @@ function askFormIntent(host, summary, kind, form) {
   void host.ask(kind, payload).catch(() => {});
 }
 
+function requestTarget(pane, req) {
+  const project = req?.project_id || pane.view?.project || pane.data?.summary?.project_id || "";
+  const id = req?.id || req?.request_id || "";
+  return project && id ? {project, id, status: validInboxStatuses.has(req?.status) ? req.status : "all"} : null;
+}
+
+/** Open a specific Needs You request: desktop host intent, or browser Needs You filtered to its project/status and opened. */
+export function openRequestInInbox(pane, req) {
+  const hit = requestTarget(pane, req);
+  if (!hit) return null;
+  if (pane.host?.can?.("open_request")) return pane.host.ask("open_request", {project_id: hit.project, request_id: hit.id}).catch(() => {});
+  if (pane.app?.state) pane.app.state.inbox = {status: hit.status, project: hit.project, text: ""};
+  void pane.app?.go?.({surface: "inbox"});
+  const view = {kind: "request", project: hit.project, id: hit.id, title: stripBidi(req?.title || "Request"), row: {kind: "request", project_id: hit.project, id: hit.id, ...req}};
+  const key = `request:${scopedKey(hit.project, hit.id)}`;
+  return typeof pane.app?.open === "function" ? pane.app.open(view, {dataset: {key}}) : pane.show?.(view, key);
+}
+
 /** Dispatch a desktop next-step button action matching `Tests/Shared/next-step.json` and `ticket-intents.js`. */
 export function dispatchNextStep(pane, step, trigger = null) {
   const summary = pane.data?.summary;
   if (!summary || !step?.action) return;
   if (step.action === "open_ticket") return void (step.target && pane.openRelated(step.target));
   if (step.action === "open_request") {
-    if (step.target_id && pane.host?.can?.("open_request")) {
-      void pane.host.ask("open_request", {project_id: summary.project_id, request_id: step.target_id}).catch(() => {});
-    }
-    return;
+    return void (step.target_id && openRequestInInbox(pane, {project_id: summary.project_id, id: step.target_id, status: "open", title: step.button || "Request"}));
   }
   const [kind, detail] = step.action.split(":");
   if (kind === "ticket_change" && detail) return dispatchFactChange(pane, detail, trigger);
@@ -144,6 +182,8 @@ export class TicketDependencyTracker {
     addId(this.#detailIds, detail?.step?.waits_for?.id);
     addId(this.#detailIds, detail?.step?.canonical?.id);
   }
+
+  markRelationsIncomplete() { this.relationsLoaded = false; }
 
   updateRelations(rows = [], hasMore = false) {
     this.relationsLoaded = true;

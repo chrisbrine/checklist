@@ -7,6 +7,7 @@ import {button, note, replace} from "./dom.js";
 import {mediaSummary, missingRequestNotices, requestDetail} from "./inbox-view.js";
 import {announce, showDetail, showList, ui} from "./layout.js";
 import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
+import {openEmbeddedMedia} from "./media-view.js";
 import {nextStepRefreshAt} from "./next-step.js";
 import {ReadRefused} from "./read.js";
 import {stripBidi} from "./rich-text.js";
@@ -20,11 +21,11 @@ const emptyPage = () => ({rows: [], next: null, status: "loading", error: null})
 
 /** The detail pane: one ticket, request or agent session at a time, with 16-record Back stack and live dependency tracking. */
 export class DetailPane {
-  lane = new Lane(); lanes = new Map(); view = null; open = new Set(); sections = new Map();
+  lane = new Lane(); lanes = new Map(); view = null; open = new Set(); openSources = new Set(); sections = new Map();
   history = new BackStack(); deps = new TicketDependencyTracker(); segmentState = new DetailSegmentState();
   textInspector = new TextFileInspector(); data = null; message = null; received = null; request = null; missing = null;
   extras = {requests: null, earlierFiles: null, submission: null, handles: null};
-  flags = {meta: false, briefSource: false, earlier: false, menu: false};
+  flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   #quietTimer = null;
 
   constructor(app) {
@@ -41,17 +42,20 @@ export class DetailPane {
   handleKeydown(event) { handleTicketKeydown(this, event); }
   handleOutsideClick(event) { handleTicketOutsideClick(this, event); }
 
-  abort() {
-    clearTimeout(this.#quietTimer); this.#quietTimer = null;
-    for (const lane of this.lanes.values()) lane.abort();
-    this.lane.abort();
-  }
+  abort() { clearTimeout(this.#quietTimer); this.#quietTimer = null; for (const lane of this.lanes.values()) lane.abort(); this.lane.abort(); }
 
   #reset() {
-    this.abort(); this.textInspector.teardown(); this.lanes.clear(); this.open = new Set(); this.sections = new Map(); this.deps.clear();
+    this.abort(); this.textInspector.teardown(); this.lanes.clear(); this.open = new Set(); this.openSources = new Set(); this.sections = new Map(); this.deps.clear();
     this.data = this.message = this.received = this.request = this.missing = null;
     this.extras = {requests: null, earlierFiles: null, submission: null, handles: null};
-    this.flags = {meta: false, briefSource: false, earlier: false, menu: false};
+    this.flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
+  }
+
+  #activeSectionIds(includeOpen = true) {
+    const ids = new Set(includeOpen ? this.open : []), seg = this.segmentState.activeFor("ticket");
+    if (seg === "files") ids.add("attachments");
+    if (seg === "notes") ids.add("history");
+    return ids;
   }
 
   paths() {
@@ -60,20 +64,18 @@ export class DetailPane {
     if (v.kind === "item") return [this.app.rounds.details.itemPath(v)];
     if (v.kind === "session") return [paths.received(v.project, v.id, null)];
     if (v.kind === "request") return v.row.kind === "media" ? [] : [paths.request(v.project, v.id)];
-    return [paths.ticket(v.project, v.id), paths.section(v.project, v.id, "relations", null), ...[...this.open].map(id => this.#sectionPath(id, null))];
+    return [paths.ticket(v.project, v.id), paths.section(v.project, v.id, "relations", null), ...[...this.#activeSectionIds()].map(id => this.#sectionPath(id, null))];
   }
 
   #sectionPath(id, cursor) {
     const {project, id: ticket} = this.view;
-    if (id === "history") return paths.history(project, ticket, cursor);
-    return id === "attachments" ? ticketReads.attachmentsMore(project, ticket, cursor) : paths.section(project, ticket, id, cursor);
+    return id === "history" ? paths.history(project, ticket, cursor) : id === "attachments" ? ticketReads.attachmentsMore(project, ticket, cursor) : paths.section(project, ticket, id, cursor);
   }
 
-  show(view, trigger, {pushHistory = false} = {}) {
+  show(view, trigger, {pushHistory = false, preserveHistory = false} = {}) {
     if (pushHistory && this.view) this.history.push({view: this.view, trigger: this.trigger});
-    else if (!pushHistory) this.history.clear();
-    this.#reset();
-    this.view = view; this.trigger = trigger;
+    else if (!pushHistory && !preserveHistory) this.history.clear();
+    this.#reset(); this.view = view; this.trigger = trigger;
     if (view.kind === "ticket") this.deps.reset(view.project, view.id);
     this.app.state.selected = `${view.kind}:${scopedKey(view.project, view.id)}`;
     replace(ui.detailBody, [note("Loading…", "hint")], {passive: false});
@@ -81,43 +83,35 @@ export class DetailPane {
     return this.load("enter");
   }
 
-  back() {
-    const prev = this.history.pop();
-    return prev ? this.show(prev.view, prev.trigger, {pushHistory: false}) : (this.close(), null);
-  }
-
-  openRelated(ref) {
-    if (!ref?.id || !ref?.project_id) return null;
-    return this.show({kind: "ticket", project: ref.project_id, id: ref.id, title: ref.title || ref.key || "Ticket", row: ref}, this.trigger, {pushHistory: true});
-  }
+  back() { const prev = this.history.pop(); return prev ? this.show(prev.view, prev.trigger, {preserveHistory: true}) : (this.close(), null); }
+  openRelated(ref) { return ref?.id && ref?.project_id ? this.show({kind: "ticket", project: ref.project_id, id: ref.id, title: ref.title || ref.key || "Ticket", row: ref}, this.trigger, {pushHistory: true}) : null; }
 
   close() {
-    if (this.view?.kind === "ticket" && this.host.can("deselect")) {
-      void this.host.ask("deselect", {project_id: this.view.project}).catch(() => {});
-    }
+    if (this.view?.kind === "ticket" && this.host.can("deselect")) void this.host.ask("deselect", {project_id: this.view.project}).catch(() => {});
     this.clear(); this.app.state.selected = null; showList(this.trigger);
   }
 
-  clear() {
-    this.history.clear(); this.#reset(); this.view = null;
-    ui.detailHeading.textContent = "Details";
-    ui.detailBody.replaceChildren(note(placeholder, "hint"));
-  }
+  clear() { this.history.clear(); this.#reset(); this.view = null; ui.detailHeading.textContent = "Details"; ui.detailBody.replaceChildren(note(placeholder, "hint")); }
 
   selectSegment(id) {
     if (!this.segmentState.select("ticket", id)) return;
-    if (id === "files" && !this.sections.has("attachments")) { void this.loadSection("attachments", false); void this.#loadExtra("files"); }
-    if (id === "notes" && !this.sections.has("history")) void this.loadSection("history", false);
+    const missing = name => !this.sections.get(name) || this.sections.get(name).status === "error";
+    if (id === "files") { if (missing("attachments")) void this.loadSection("attachments", false); if (!this.extras.earlierFiles) void this.#loadExtra("files"); }
+    if (id === "notes" && missing("history")) void this.loadSection("history", false);
     if (id === "work" && !this.extras.submission) void this.#loadExtra("work");
     this.repaint();
   }
+
+  openEmbeddedMedia(ref, trigger) { return openEmbeddedMedia(this, ref, trigger, announce); }
 
   async #loadExtra(kind) {
     const view = this.view, lane = this.lanes.get(`extra:${kind}`) ?? new Lane();
     if (view?.kind !== "ticket") return;
     this.lanes.set(`extra:${kind}`, lane);
+    if (kind === "work") this.flags.submissionLoading = true;
     try { await this.app.run(lane, signal => loadOptionalTicketReads(this, kind, signal)); }
     catch (error) { if (interrupted(error)) return; }
+    finally { if (this.view === view && kind === "work") this.flags.submissionLoading = false; }
     if (this.view === view) this.repaint();
   }
 
@@ -163,37 +157,39 @@ export class DetailPane {
     this.#quietTimer.unref?.();
   }
 
+  #sectionError(id, error) {
+    if (id === "relations") this.deps.markRelationsIncomplete();
+    this.sections.set(id, {...(this.sections.get(id) ?? emptyPage()), status: "error", error: failureText(error)});
+    return settledFailure(error) ? null : error;
+  }
+
+  async #readRelations(signal) {
+    try { await this.#readSection("relations", false, signal); const rel = this.sections.get("relations"); this.deps.updateRelations(rel?.rows ?? [], Boolean(rel?.next)); return null; }
+    catch (error) { if (interrupted(error)) throw error; return this.#sectionError("relations", error); }
+  }
+
   async #ticket(signal, mode) {
     const {project, id} = this.view;
     this.data = (await this.app.reader.json(paths.ticket(project, id), "decodeTicketDetail", {project_id: project, parent_id: id}, signal)).data.item;
     ui.detailHeading.textContent = stripBidi(this.data.summary.title);
     this.deps.updateDetail(this.data);
-    if (this.host.can("ticket_selection")) {
-      void this.host.ask("ticket_selection", {project_id: project, task_id: id, revision: String(this.data.summary.revision)}).catch(() => {});
-    }
+    if (this.host.can("ticket_selection")) void this.host.ask("ticket_selection", {project_id: project, task_id: id, revision: String(this.data.summary.revision)}).catch(() => {});
     this.#scheduleQuietCheck();
-    try {
-      await this.#readSection("relations", false, signal);
-      const rel = this.sections.get("relations");
-      this.deps.updateRelations(rel?.rows ?? [], Boolean(rel?.next));
-    } catch (error) { if (interrupted(error)) throw error; this.deps.updateRelations([], false); }
+    const relFailure = await this.#readRelations(signal);
     await loadOptionalTicketReads(this, "ticket", signal);
-    const failure = mode === "passive" ? await this.#refreshOpenSections(signal) : null;
-    const nodes = this.#ticketNodes();
-    if (failure) { this.#render(nodes, mode); throw failure; }
+    const failure = (await this.#loadActiveSegment(signal, mode)) ?? relFailure, nodes = this.#ticketNodes();
+    if (failure) { this.#render(nodes, mode); if (mode === "passive") throw failure; this.app.onFailed?.(failure); }
     return nodes;
   }
 
-  async #refreshOpenSections(signal) {
+  async #loadActiveSegment(signal, mode) {
     let failure = null;
-    for (const section of this.open) {
+    for (const section of this.#activeSectionIds(mode === "passive")) {
       try { await this.#readSection(section, false, signal); }
-      catch (error) {
-        if (interrupted(error)) throw error;
-        if (!settledFailure(error)) failure ??= error;
-        this.sections.set(section, {...(this.sections.get(section) ?? emptyPage()), status: "error", error: failureText(error)});
-      }
+      catch (error) { if (interrupted(error)) throw error; failure ??= this.#sectionError(section, error); }
     }
+    const seg = this.segmentState.activeFor("ticket");
+    if (seg === "files" || seg === "work") await loadOptionalTicketReads(this, seg, signal);
     return failure;
   }
 
@@ -209,30 +205,24 @@ export class DetailPane {
 
   toggleSection(id) {
     if (this.open.has(id)) { this.open.delete(id); this.lanes.get(id)?.abort(); this.sections.delete(id); return this.#render(this.#ticketNodes(), "passive"); }
-    this.open.add(id);
-    return this.loadSection(id, false);
+    this.open.add(id); return this.loadSection(id, false);
   }
 
   async loadSection(id, more) {
     const view = this.view, lane = this.lanes.get(id) ?? new Lane();
-    this.lanes.set(id, lane);
-    this.sections.set(id, {...(this.sections.get(id) ?? emptyPage()), status: "loading"});
+    this.lanes.set(id, lane); this.sections.set(id, {...(this.sections.get(id) ?? emptyPage()), status: "loading"});
     this.#render(this.#ticketNodes(), "passive");
     try {
       await this.app.run(lane, signal => this.#readSection(id, more, signal));
       if (id === "relations") { const rel = this.sections.get("relations"); this.deps.updateRelations(rel?.rows ?? [], Boolean(rel?.next)); }
-    } catch (error) {
-      if (interrupted(error)) return;
-      this.sections.set(id, {...this.sections.get(id), status: "error", error: failureText(error)});
-    }
+    } catch (error) { if (interrupted(error)) return; const fail = this.#sectionError(id, error); if (fail) this.app.onFailed?.(fail); }
     if (this.view === view) this.#render(this.#ticketNodes(), "passive");
   }
 
   async #request(signal) {
     const {project, id} = this.view;
     this.request = (await this.app.reader.json(paths.request(project, id), "decodeRequestDetail", {project_id: project, parent_id: id}, signal)).data.item;
-    this.missing = null;
-    return requestDetail(this.request, this.actions.requestContext());
+    this.missing = null; return requestDetail(this.request, this.actions.requestContext());
   }
 
   #missingRequest(view, error) {
@@ -267,8 +257,7 @@ export class DetailPane {
   async moreReceived() {
     const {project, id} = this.view, view = this.view;
     try {
-      const result = await this.app.run(this.lane, signal => this.app.reader.page(cursor => paths.received(project, id, cursor),
-        this.received.next, "decodeAgentReceived", {project_id: project, parent_id: id}, signal));
+      const result = await this.app.run(this.lane, signal => this.app.reader.page(cursor => paths.received(project, id, cursor), this.received.next, "decodeAgentReceived", {project_id: project, parent_id: id}, signal));
       this.received = {rows: result.reset ? result.data.rows : [...this.received.rows, ...result.data.rows], next: result.data.has_more ? result.data.next_cursor : null, status: "ready"};
     } catch (error) { if (interrupted(error)) return; this.received = {...this.received, error: failureText(error)}; }
     if (this.view === view) this.#render(this.#sessionNodes(), "passive");
@@ -279,14 +268,8 @@ export class DetailPane {
     this.message = {text: null}; this.#render(this.#sessionNodes(), "passive"); this.lanes.set("message", lane);
     try { this.message = {text: await this.app.run(lane, signal => this.app.reader.text(paths.message(project, id, row.message_id), signal))}; }
     catch (error) { if (interrupted(error)) return; this.message = {error: failureText(error)}; }
-    if (this.view !== view) return;
-    this.#render(this.#sessionNodes(), "passive");
-    ui.detailBody.querySelector("[data-key='message:full']")?.focus();
+    if (this.view === view) { this.#render(this.#sessionNodes(), "passive"); ui.detailBody.querySelector("[data-key='message:full']")?.focus(); }
   }
 
-  closeMessage() {
-    this.message = null;
-    this.#render(this.#sessionNodes(), "passive");
-    ui.detailBody.querySelector("[data-key='more:received'], .records button")?.focus();
-  }
+  closeMessage() { this.message = null; this.#render(this.#sessionNodes(), "passive"); ui.detailBody.querySelector("[data-key='more:received'], .records button")?.focus(); }
 }

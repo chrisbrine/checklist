@@ -104,3 +104,34 @@ test("failing-rule mutation proofs: wrong precedence or unknown-as-zero faults m
   const mutatedCancel = {...canceledCase.step, closed_as: "done"};
   assert.notEqual(selectNextStep(mutatedCancel, {now: canceledCase.now})?.kind ?? null, canceledCase.expected.kind, "Treating canceled as done must diverge");
 });
+
+test("strips bidi direction controls from canceled and fallback reasons in displayed Next Step text (F09)", async () => {
+  const {installDom} = await import("./testing/fake-dom.js");
+  installDom();
+  const {renderTicketDetail} = await import("./detail-ticket.js");
+  const bidiReason = "Superseded \u202Egnilr\u2066 by CL-916\u2069.";
+  const canceledStep = {
+    as_of: sampleNow, known: ["owner_requests", "life", "canonical", "closed_as", "ended_at"],
+    owner_requests: "0", life: "closed", canonical: null, closed_as: "canceled", ended_at: "2026-12-25T10:00:00Z",
+  };
+  const detail = {
+    summary: {id: "t-bidi", project_id: "p", key: "CL-920", title: "Canceled", status_name: "Canceled", status_category: "canceled", revision: "1"},
+    status_reason: {text: bidiReason, actor: "Owner", at: "2026-12-25T10:00:00Z"},
+    step: canceledStep,
+  };
+  const nodes = renderTicketDetail(detail, {now: sampleNow});
+  const nextStepEl = nodes.find(n => n.classes?.has("detail-next-step"));
+  const displayed = nextStepEl.querySelectorAll("P").find(p => p.classes?.has("next-step-text")).textContent;
+  assert.doesNotMatch(displayed, /[\u202A-\u202E\u2066-\u2069\0]/, "canceled .next-step-text must strip bidi controls");
+  assert.match(displayed, /Superseded gnilr by CL-916\./);
+
+  const fallbackStep = selectNextStep({
+    as_of: sampleNow,
+    known: ["owner_requests", "life", "canonical", "closed_as", "readiness", "has_brief", "waits_for", "holder", "owner_can_start", "release_hold", "gates", "can_complete", "can_pick_up"],
+    owner_requests: "0", life: "open", canonical: null, closed_as: null, readiness: "ready", has_brief: true,
+    waits_for: null, holder: null, owner_can_start: false, release_hold: null,
+    gates: {required: "0", open: "0", passed: "0", failed: "0"}, can_complete: false, can_pick_up: false,
+  }, {statusName: "Parked\u202E", statusReason: `Wait\u202Ereason`, now: sampleNow});
+  assert.doesNotMatch(fallbackStep.sentence, /[\u202A-\u202E\u2066-\u2069\0]/, "fallback status/reason must strip bidi controls");
+  assert.equal(fallbackStep.sentence, "Waitreason");
+});
