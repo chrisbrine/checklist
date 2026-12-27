@@ -29,7 +29,7 @@ function scenario(mountAdmin) {
   const log = [];
   const labels = {type: "Animation takes", state: "Draft", round: "Forest walk", slot: "Take",
     item: "Round", ticket: "ST-7 · Review silhouettes", starter: "Story text", intake: "Partial · 2", source: "TSV"};
-  let version = 0, state;
+  let version = 0, state, accepted, slot;
   function snapshot(status = "ready", message = "") {
     const [picks, actions, editor, inputs] = cases[state];
     const choices = {}, drafts = {};
@@ -40,6 +40,8 @@ function scenario(mountAdmin) {
     if (editor) drafts[editor] = Object.fromEntries(inputs.split(" ").map(key => [key, 256]));
     const section = {files: "source", capture: "plan", retired: "home", empty: "home"}[state] ?? state;
     const fields = {title: "Forest walk", definition: '{"name":"Story text"}', rubric: "Brief", text: "", mapping: "false"};
+    Object.assign(fields, accepted);
+    if (choices.slot) for (const option of choices.slot) option.selected = option.ref === slot;
     const rows = [
       {title: "Wren · Walk north", detail: "Included · Take", ref: "a", selected: true},
       {title: "Wren · Walk south", detail: "Skipped", ref: "b", selected: false, problem: "Choose a slot to include this row."},
@@ -49,7 +51,17 @@ function scenario(mountAdmin) {
     const display = {section, typeName: "Animation takes", roundName: "Forest walk", choices, fields, summary,
       rows: section === "plan" ? rows : section === "ready" ? rows.slice(0, 2).map(({title}) => ({title})) : []};
     const proposals = [...actions.split(" "), ...(section === "home" ? [] : ["home"])];
+    varyOffers(section, fields, rows, proposals);
     return {version: "v" + ++version, proposals, drafts, status, message, display};
+  }
+  function varyOffers(section, fields, rows, proposals) {
+    if (window.dynamic) {
+      if (section === "plan") {
+        if (!fields.group) proposals.splice(proposals.indexOf("confirm"), 1);
+        else rows[0].detail = "Included · " + fields.group;
+      }
+      if (section === "source" && !fields.text) proposals.splice(proposals.indexOf("preview"), 1);
+    }
   }
   async function step(...args) {
     const [shown, name, values] = args;
@@ -58,6 +70,10 @@ function scenario(mountAdmin) {
     if (window.pause) await new Promise(resolve => { window.release = resolve; });
     if (window.rejectReply) throw Error("private failure");
     if (window.stale) return snapshot("stale", "This plan changed.");
+    if (window.refusal) return snapshot(window.refusal);
+    if (name === "select_slot") slot = values.ref;
+    if (name === "include") window.effect = [slot, accepted.group];
+    if (values && !name.startsWith("select_")) Object.assign(accepted, values);
     if (values) return snapshot("saved");
     return snapshot(name === "publish" ? "pending" : "ready");
   }
@@ -73,6 +89,8 @@ function scenario(mountAdmin) {
   window.show = key => {
     window.page?.destroy();
     state = key;
+    accepted = {};
+    slot = "a";
     window.page = mountAdmin(root, key && {area: "intake", read: () => snapshot(), draft: step, propose: step});
   };
   show("home");
@@ -206,4 +224,55 @@ test("Receipt loss removes protected content, reads once, never replays, ignores
   assert.match(await tab.run(() => document.body.innerText), /Loading/);
   await tab.run(() => { loading.destroy(); show(null); });
   assert.match(await tab.run(() => document.body.innerText), /Use Native/);
+});
+
+test("An over-limit group never leaves a different slot selected from the one used by Include", {skip: !browser}, async t => {
+  const tab = await setup(t);
+  await tab.run(() => show("plan"));
+  await tab.run(() => {
+    edit("group", "🍂".repeat(65));
+    at("select_slot").value = "b";
+    at("select_slot").dispatchEvent(new Event("change", {bubbles: true}));
+  });
+  await tab.until("group needs correction", () => document.body.innerText.includes("Shorten"));
+  assert.deepEqual(await tab.run(() => [at("select_slot").value, at("input-group").value, log.length]), ["a", "🍂".repeat(65), 0]);
+  await tab.run(() => { edit("group", "Bird"); press("include"); });
+  await tab.until("Include", () => !!window.effect);
+  assert.deepEqual(await tab.run(() => effect), ["a", "Bird"]);
+  await tab.run(() => {
+    at("select_slot").value = "b";
+    at("select_slot").dispatchEvent(new Event("change", {bubbles: true}));
+  });
+  await tab.until("Alternate", () => at("select_slot").value === "b");
+  await tab.run(() => press("include"));
+  await tab.until("new slot", () => effect[0] === "b");
+});
+
+test("A changed draft shows fresh row details and offers before any new proposal", {skip: !browser}, async t => {
+  const tab = await setup(t);
+  await tab.run(() => { window.dynamic = true; show("plan"); });
+  assert.equal(await tab.run(() => !!at("confirm")), false);
+  await tab.run(() => { edit("group", "Bird"); press("include"); });
+  await tab.until("new offer", () => !!at("confirm"));
+  assert.match(await tab.run(() => document.body.innerText), /Included · Bird/);
+  assert.equal(await tab.run(() => log.length), 1);
+  await tab.run(() => show("source"));
+  await tab.run(() => { edit("text", "Tab\tseparated"); at("input-text").focus(); at("input-text").setSelectionRange(2, 5); });
+  await tab.until("Preview", () => !!at("preview"));
+  assert.deepEqual(await tab.run(() => [document.activeElement.dataset.key, at("input-text").selectionEnd]), ["input-text", 5]);
+  await tab.run(() => edit("text", ""));
+  await tab.until("Preview withdrawn", () => !at("preview"));
+});
+
+test("Stale and refused draft replies keep newer typing and show fallback feedback without replay", {skip: !browser}, async t => {
+  const tab = await setup(t);
+  for (const status of ["stale", "refused"]) {
+    await tab.run(value => { window.pause = true; window.release = null; window.refusal = value; show("source"); }, status);
+    await tab.run(() => { at("input-text").focus(); edit("text", "first"); });
+    await tab.until("saving", () => !!window.release);
+    await tab.run(() => { edit("text", "newer"); window.pause = false; release(); });
+    await tab.until("notice", () => !!document.querySelector('[role="alert"]')?.textContent);
+    assert.deepEqual(await tab.run(() => [document.activeElement.dataset.key, at("input-text").value]), ["input-text", "newer"]);
+  }
+  assert.deepEqual(await tab.run(() => log.map(call => call[1])), ["edit_source", "edit_source"]);
 });

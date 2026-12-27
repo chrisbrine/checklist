@@ -22,6 +22,48 @@ function readDraft(view, name, limits) {
   return values;
 }
 
+const defaults = {
+  refused: "Draft refused. Check the values and try again.", stale: "The selection changed. Check the current values.",
+  pending: "Waiting for a receipt.", cancelled: "Cancelled.", recorded: "Recorded.",
+};
+
+// Ignore object key order, including the order of Swift dictionary fields.
+function equivalent(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => Object.hasOwn(b, k) && equivalent(a[k], b[k]));
+}
+
+function echoed(previous, values, next) {
+  const fields = {...previous.display.fields, ...values};
+  return next.status === "saved" && equivalent(previous.proposals, next.proposals) &&
+    equivalent(previous.drafts, next.drafts) && equivalent({...previous.display, fields}, next.display);
+}
+
+function target({section, typeName, roundName, choices, rows}) {
+  const selected = Object.fromEntries(Object.entries(choices).map(([name, options]) =>
+    [name, options.find(choice => choice.selected)]));
+  return {section, typeName, roundName, selected, row: rows.find(value => value.selected)?.ref};
+}
+
+function typing(content, name) {
+  return [...content.querySelectorAll("[data-draft]")].filter(input => input.dataset.draft === name).map(input => ({
+    key: input.dataset.key, value: input.value, checked: input.checked, from: input.selectionStart, to: input.selectionEnd,
+    focused: input === document.activeElement,
+  }));
+}
+
+function restoreTyping(content, edits) {
+  for (const edit of edits) {
+    const input = content.querySelector('[data-key="' + edit.key + '"]');
+    if (!input) continue;
+    input.value = edit.value;
+    if (input.type === "checkbox") input.checked = edit.checked;
+    if (edit.from != null) input.setSelectionRange(edit.from, edit.to);
+    if (edit.focused) input.focus({preventScroll: true});
+  }
+}
+
 // One in-flight port call per page, including autosaves. Edits made during
 // a save stay in the editor and are flushed before the next user action.
 export function mountAdmin(root, port) {
@@ -43,7 +85,7 @@ export function mountAdmin(root, port) {
     const view = renderIntake({...next, edit: e => current() && edit(e), enter: e => current() && enter(e),
       act: name => current() && perform(name), select: (name, ref) => current() && perform(name, ref)});
     content.replaceChildren(view);
-    status.textContent = next.message || (next.status === "pending" ? "Waiting for a receipt." : "");
+    status.textContent = next.message || defaults[next.status] || "";
     status.setAttribute("role", ["refused", "stale"].includes(next.status) ? "alert" : "status");
     if (focus) {
       const same = prior === next.display.section && [...view.querySelectorAll("[data-key]")].find(node => node.dataset.key === focus);
@@ -99,13 +141,36 @@ export function mountAdmin(root, port) {
     dirty = null;
     const next = await port.draft(snapshot.version, name, values);
     if (!active) return false;
-    if (next.status !== "saved" || next.display.section !== snapshot.display.section) {
-      paint(next);
-      return false;
+    if (echoed(snapshot, values, next)) {
+      snapshot = next;
+      status.textContent = next.message;
+      status.setAttribute("role", "status");
+      return true;
     }
-    snapshot = next;
-    status.textContent = next.message;
-    return true;
+    reconcile(next, name);
+    return false;
+  }
+
+  function reconcile(next, name) {
+    const edits = typing(content, name);
+    const same = equivalent(target(snapshot.display), target(next.display)) &&
+      equivalent(snapshot.drafts[name], next.drafts[name]);
+    const unsaved = dirty || next.status !== "saved";
+    const focused = document.activeElement?.dataset.key;
+    paint(next, focused);
+    if (!status.textContent) status.textContent = "The details changed. Check them before continuing.";
+    if (same && unsaved) {
+      restoreTyping(content, edits);
+      dirty = name;
+    } else if (unsaved) {
+      const text = edits.map(edit => edit.value).filter(Boolean).join("\n");
+      if (text) content.append(el("label", {className: "field"}, "Unsaved text from the previous selection",
+        el("textarea", {text, attrs: {readonly: true}})));
+    } else if (same) {
+      const original = edits.find(edit => edit.focused);
+      const input = document.activeElement;
+      if (original?.from != null && input.dataset.key === original.key) input.setSelectionRange(original.from, original.to);
+    }
   }
 
   async function flush() {

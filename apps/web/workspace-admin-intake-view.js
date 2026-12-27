@@ -34,8 +34,13 @@ function picker(view, key) {
   const name = "select_" + key;
   const options = view.display.choices[key];
   if (!view.drafts[name] || !options?.length) return;
-  const select = el("select", {data: {key: name}, on: {change: e => view.select(name, e.target.value)}});
-  if (!options.some(option => option.selected)) select.append(el("option", {text: "Choose…", attrs: {disabled: true, selected: true}}));
+  const select = el("select", {data: {key: name}, on: {change: event => {
+    const requested = event.target.value;
+    // Keep displaying the accepted slot until the desk confirms a change.
+    event.target.value = options.find(option => option.selected)?.ref ?? "";
+    view.select(name, requested);
+  }}});
+  if (!options.some(option => option.selected)) select.append(el("option", {text: "Choose…", attrs: {disabled: true, selected: true, value: ""}}));
   for (const {label, ref, selected} of options) select.append(el("option", {text: label, attrs: {value: ref, selected}}));
   return wrap(choices[key], select);
 }
