@@ -1,0 +1,39 @@
+[Unit]
+Description=Checklist headless relay for local agent containers
+Wants=docker.service network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/python3 -IB /usr/local/lib/checklist-relay/relay.py verify
+ExecStart=/opt/fleet/ai-agents/shared/run/checklist-relay/current/checklist container-host --config /opt/fleet/ai-agents/shared/run/checklist-relay/current/config.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=checklist-container-host
+StateDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths=/opt/fleet/ai-agents/shared/run /var/lib/checklist-container-host
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=net
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount
+LimitNOFILE=8192
+TasksMax=512
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_KILL
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
