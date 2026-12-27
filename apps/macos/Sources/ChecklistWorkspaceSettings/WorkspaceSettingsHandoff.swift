@@ -9,7 +9,7 @@ package struct WorkspaceSettingsTarget: Equatable, Sendable, Identifiable {
     package var projectID: String { id.project }
     package var title: String { row.title }
 
-    func refreshed(using client: ChecklistClient) async throws -> Self {
+    package func refreshed(using client: ChecklistClient) async throws -> Self {
         let scope = try await client.currentProjectScope(projectID)
         let catalog = try await client.ownerRead(["v1", "projects"], arguments: [
             URLQueryItem(name: "include_archived", value: "true")

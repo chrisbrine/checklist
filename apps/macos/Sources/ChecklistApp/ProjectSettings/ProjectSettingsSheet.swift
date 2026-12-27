@@ -82,13 +82,23 @@ public struct ProjectSettingsSheet<Storage: View>: View {
 
     @ViewBuilder
     private var pane: some View {
+        let id = project["id"].string
         if tab == .storage {
             Form { storage() }.formStyle(.grouped)
+                .administration(.storage, client: client, project: id)
         } else if tab == .media, let mediaSettings {
             mediaSettings.render(project)
+                .administration(.reviewTypes, client: client, project: id)
         } else {
             scrollingPane
+                .administration(.settings, client: client, project: id, changed: reloadSettings)
+                .disabled(operation.blocked)
         }
+    }
+
+    private func reloadSettings() {
+        guard let client, let id = project["id"].string else { return }
+        Task { await reload(client, id: id) }
     }
 
     private var availableTabs: [ProjectSettingsTab] {
