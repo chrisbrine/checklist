@@ -226,6 +226,7 @@ export class DetailPane {
       section.decoder, {project_id: this.view.project, parent_id: this.view.id}, signal);
     const rows = more && !result.reset ? [...current.rows, ...result.data.rows] : result.data.rows;
     this.sections.set(id, {rows, next: result.data.has_more ? result.data.next_cursor : null, status: "ready", error: null});
+    if (id === "history") await this.notesState.reconcileHistory(rows, {reader: this.app.reader, project: this.view.project, parentKind: "ticket", parentId: this.view.id, signal, more});
   }
 
   toggleSection(id) {

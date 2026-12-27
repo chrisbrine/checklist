@@ -114,8 +114,8 @@ function resolvedFields(row, detail) {
     rawTime: pick(src.created_at, row.occurred_at, ""),
     origin: pick(src.origin, row.origin),
     purpose: pick(src.purpose, row.purpose),
-    replyState: pick(src.reply_state, row.expected_response_state),
-    revisionState: pick(src.revision_state, row.revision_state),
+    replyState: pick(row.expected_response_state, src.reply_state),
+    revisionState: pick(row.revision_state, src.revision_state),
     actionRequested: pick(src.action_requested, row.action_requested),
     isOwn: Boolean(pick(src.is_own, row.is_own, false)),
     bodyText: detail ? detail.text : (row.text_preview ?? ""),
@@ -137,9 +137,11 @@ function cardHeader({fields, deliveryTrigger}) {
     deliveryTrigger);
 }
 
-function fullNoteButton({messageId, row, detail, detailLoading, onLoadDetail}) {
-  if (detail || !(row.truncated || row.rich) || !onLoadDetail) return null;
-  return button(detailLoading ? "Loading…" : "Show full note", () => onLoadDetail(row),
+function fullNoteButton({messageId, row, detail, detailLoading, detailStale, detailError, onLoadDetail}) {
+  if (!onLoadDetail) return null;
+  const needsReload = Boolean(detail && (detailStale || detailError || (row.revision_state && detail.revision_state !== row.revision_state)));
+  if (!needsReload && (detail || !(row.truncated || row.rich))) return null;
+  return button(detailLoading ? "Loading…" : (needsReload ? "Reload note" : "Show full note"), () => onLoadDetail(row),
     {className: "link micro", data: {key: `note-full:${messageId}`}, attrs: {disabled: Boolean(detailLoading)}});
 }
 
@@ -156,7 +158,7 @@ function desktopCardButtons({messageId, fields, ctx}) {
 
 function cardActions({messageId, row, detail, fields, ctx}) {
   const items = [
-    fullNoteButton({messageId, row, detail, detailLoading: ctx.detailLoading, onLoadDetail: ctx.onLoadDetail}),
+    fullNoteButton({messageId, row, detail, detailLoading: ctx.detailLoading, detailStale: ctx.detailStale, detailError: ctx.detailError, onLoadDetail: ctx.onLoadDetail}),
     ...desktopCardButtons({messageId, fields, ctx}),
   ].filter(Boolean);
   return items.length ? el("div", {className: "note-card-actions"}, ...items) : null;
@@ -176,6 +178,7 @@ function renderNoteBody(detail, fields, messageId, ctx) {
   const unverified = detail.content_verified === false && Boolean(detail.content_json);
   const sourceKey = `source:note:${messageId}`;
   return el("div", {className: "note-body"},
+    ctx.detailError ? note(plainText(ctx.detailError), "warning small") : null,
     unverified ? note("Rich view unavailable", "small quiet") : null,
     renderRichText(fields.bodyText, {
       baseHeadingLevel: 4, contentJson: unverified ? null : (detail.content_json ?? null),

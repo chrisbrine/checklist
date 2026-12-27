@@ -86,7 +86,29 @@ async function runProductionFlow() {
   const inspectorWidth = img.naturalWidth;
   document.querySelector("dialog.inspector[open]").dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
   const escClosedOnlyInspector = !document.querySelector("dialog.inspector[open]") && app.detail.view?.id === "task-1";
-  return {workBefore, workAfter503, workAfterRetry, noteSourcePreserved, inspectorWidth, escClosedOnlyInspector};
+
+  await fetch("/__ctrl?noteMode=retracted503");
+  await app.detail.load("passive");
+  const card503 = document.querySelector('[data-key="note:msg-1"]').innerText;
+  const reloadBtn = document.querySelector('[data-key="note-full:msg-1"]');
+  const retractAfter503 = {
+    showsRetracted: card503.includes("Retracted · original retained") && !card503.includes("Corrected · original retained"),
+    hasReloadBtn: reloadBtn?.textContent === "Reload note",
+    hasWarning: Boolean(document.querySelector('[data-key="note:msg-1"] .warning')),
+    separateRowVisible: Boolean(document.querySelector('[data-key="note:msg-2"]')),
+  };
+
+  await fetch("/__ctrl?noteMode=retracted200");
+  await app.detail.load("passive");
+  await app.detail.load("passive");
+  document.querySelector('[data-key="note-rev:msg-1"]').click();
+  const card200 = document.querySelector('[data-key="note:msg-1"]').innerText;
+  const retractRecovered = {
+    showsRetracted: card200.includes("Retracted · original retained") && !card200.includes("Corrected · original retained"),
+    bothRevisions: card200.includes("180% text and 200% zoom") && card200.includes("Withdrawn after fresh measurements."),
+    reloadCleared: !document.querySelector('[data-key="note-full:msg-1"]') && !document.querySelector('[data-key="note:msg-1"] .warning'),
+  };
+  return {workBefore, workAfter503, workAfterRetry, noteSourcePreserved, inspectorWidth, escClosedOnlyInspector, retractAfter503, retractRecovered};
 }
 
 window.__t3Prod = {runProductionFlow};
@@ -119,21 +141,35 @@ function attachmentsPayload(cursor) {
   return {status: 200, body: page1};
 }
 
+function historyPayload(state) {
+  const raw = readJson("ticket-history.json");
+  if (state.noteMode === "initial") return {status: 200, body: raw};
+  raw.data.rows[1] = {...raw.data.rows[1], revision_state: "retracted"};
+  raw.data.rows.push({...raw.data.rows[1], id: "msg-2", text_preview: "Withdrawn after fresh measurements.", rich: false, revision_state: null});
+  return {status: 200, body: raw};
+}
+
+function notePayload(state, counts) {
+  counts.noteReads += 1;
+  if (state.noteMode === "retracted503") return {status: 503, body: {error: {code: "TEMPORARY_FAILURE"}}};
+  const raw = readJson("note-detail.json");
+  const extra = state.noteMode === "retracted200"
+    ? {revision_state: "retracted", revisions: [...raw.data.item.revisions,
+      {id: "rev-2", kind: "retraction", text: "Withdrawn after fresh measurements.", content_json: null, author: "Painter", created_at: "2026-12-26T17:45:00Z"}]} : {};
+  raw.data.item = {...raw.data.item, text: "See verified page-2 capture.", content_json: noteEnvelope, content_verified: true, ...extra};
+  return {status: 200, body: raw};
+}
+
 function apiPayload(url, state, counts) {
   const path = url.pathname;
   const staticRoutes = {
     [`/v1/projects/${sel}/tickets/task-1`]: "ticket-detail.json",
     [`/v1/projects/${sel}/tickets/task-1/relations`]: "ticket-relations.json",
     [`/v1/projects/${sel}/tickets/task-1/requests`]: "ticket-requests.json",
-    [`/v1/projects/${sel}/history`]: "ticket-history.json",
   };
   if (Object.hasOwn(staticRoutes, path)) return {status: 200, body: readJson(staticRoutes[path])};
-  if (path === `/v1/projects/${sel}/messages/msg-1`) {
-    counts.noteReads += 1;
-    const raw = readJson("note-detail.json");
-    raw.data.item = {...raw.data.item, text: "See verified page-2 capture.", content_json: noteEnvelope, content_verified: true};
-    return {status: 200, body: raw};
-  }
+  if (path === `/v1/projects/${sel}/history`) return historyPayload(state);
+  if (path === `/v1/projects/${sel}/messages/msg-1`) return notePayload(state, counts);
   if (path === `/v1/projects/${sel}/tickets/task-1/attachments`) return attachmentsPayload(url.searchParams.get("cursor"));
   return submissionPayload(path, state);
 }
@@ -155,14 +191,18 @@ function serveStatic(path, res, headers) {
 }
 
 let srv = null, tab = null;
-const state = {subMode: "initial"}, counts = {noteReads: 0, pngReads: 0};
+const state = {subMode: "initial", noteMode: "initial"}, counts = {noteReads: 0, pngReads: 0};
 
 before(async () => {
   if (skip) return;
   const headers = {"Content-Security-Policy": csp, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"};
   srv = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
-    if (url.pathname === "/__ctrl") { state.subMode = url.searchParams.get("subMode") || "initial"; return res.writeHead(200, headers).end("ok"); }
+    if (url.pathname === "/__ctrl") {
+      if (url.searchParams.has("subMode")) state.subMode = url.searchParams.get("subMode");
+      if (url.searchParams.has("noteMode")) state.noteMode = url.searchParams.get("noteMode");
+      return res.writeHead(200, headers).end("ok");
+    }
     if (url.pathname === `/v1/web/projects/${sel}/tickets/task-1/attachments/img-2/original`
       && url.searchParams.get("object_version") === "1" && url.searchParams.get("sha256") === pngSha) {
       counts.pngReads += 1;
@@ -179,15 +219,17 @@ before(async () => {
 });
 after(async () => { if (tab) await tab.close(); if (srv) srv.close(); });
 
-test("packaged App + DetailPane + Wasm clears replaced Work 503 and opens page-2 Note media in MediaInspector", {skip}, async () => {
+test("packaged App + DetailPane + Wasm clears replaced Work 503, opens Note media and reconciles retraction", {skip}, async () => {
   const got = await tab.run(() => window.__t3Prod.runProductionFlow());
   assert.deepEqual(got, {
     workBefore: {hasSub1Path: true, hasPlaytest: true},
     workAfter503: {staleCheckGone: true, stalePlaytestGone: true, hasRetry: true, noFalseEmpty: true, pathsHasSub2: true, pathsDropsSub1: true},
     workAfterRetry: {hasSub2Check: true, staleStillGone: true, pathsHasSub2: true},
     noteSourcePreserved: true, inspectorWidth: 4, escClosedOnlyInspector: true,
+    retractAfter503: {showsRetracted: true, hasReloadBtn: true, hasWarning: true, separateRowVisible: true},
+    retractRecovered: {showsRetracted: true, bothRevisions: true, reloadCleared: true},
   });
-  assert.equal(counts.noteReads, 1, "exactly one uncacheable NoteDetail read");
+  assert.equal(counts.noteReads, 3, "initial + 503 attempt + recovered read; zero redundant fetch on 2nd passive refresh");
   assert.equal(counts.pngReads, 1, "original PNG requested once for MediaInspector");
   assert.deepEqual(tab.problems, [], "zero CSP or runtime exceptions");
 });

@@ -35,25 +35,33 @@ function assertNoteParent(item, parentKind, parentId) {
   }
 }
 
+const rowSignature = r => `${r.id}:${r.revision_state ?? ""}:${r.expected_response_state ?? ""}:${r.delivery_state ?? ""}:${r.text_preview ?? ""}`;
+const historySignature = rows => rows.map(rowSignature).join("\n");
+
+function collectStaleNotes(state, rows, changed) {
+  const byId = new Map(rows.filter(r => r.kind === "message").map(r => [r.id, r])), stale = [];
+  for (const [id, detail] of [...state.details.entries()]) {
+    const row = byId.get(id);
+    if (!row) { state.details.delete(id); state.detailStale.delete(id); state.detailErrors.delete(id); state.detailRowSig.delete(id); continue; }
+    const sig = rowSignature(row), prev = state.detailRowSig.get(id);
+    const revMismatch = Boolean(row.revision_state && (detail.revision_state ?? null) !== row.revision_state);
+    if (changed || state.detailStale.has(id) || revMismatch || (prev !== undefined && prev !== sig)) {
+      state.detailStale.add(id); stale.push({id, sig});
+    } else if (prev === undefined) state.detailRowSig.set(id, sig);
+  }
+  return stale;
+}
+
 /** Per-view state for the Notes panel: active filter, loaded full notes, delivery receipts and disclosures. */
 export class NotesPanelState {
-  mode = "all";
-  details = new Map();
-  detailLoading = new Set();
-  detailErrors = new Map();
-  deliveries = new Map();
-  deliveryOpen = new Set();
-  revisionsOpen = new Set();
-  sourcesOpen = new Set();
+  mode = "all"; historySig = null;
+  details = new Map(); detailLoading = new Set(); detailErrors = new Map(); detailStale = new Set(); detailRowSig = new Map();
+  deliveries = new Map(); deliveryOpen = new Set(); revisionsOpen = new Set(); sourcesOpen = new Set();
 
   reset() {
-    this.details.clear();
-    this.detailLoading.clear();
-    this.detailErrors.clear();
-    this.deliveries.clear();
-    this.deliveryOpen.clear();
-    this.revisionsOpen.clear();
-    this.sourcesOpen.clear();
+    this.details.clear(); this.detailLoading.clear(); this.detailErrors.clear(); this.detailStale.clear(); this.detailRowSig.clear();
+    this.deliveries.clear(); this.deliveryOpen.clear(); this.revisionsOpen.clear(); this.sourcesOpen.clear();
+    this.historySig = null;
   }
 
   setMode(mode) {
@@ -74,12 +82,25 @@ export class NotesPanelState {
       if (!item) return null;
       assertNoteParent(item, parentKind, parentId);
       this.details.set(messageId, item);
+      this.detailStale.delete(messageId);
       return item;
     } catch (error) {
       if (!interrupted(error)) this.detailErrors.set(messageId, failureText(error));
       throw error;
     } finally {
       this.detailLoading.delete(messageId);
+    }
+  }
+
+  /** Reconcile cached full notes with refreshed History rows, reloading stale entries and evicting removed ones. */
+  async reconcileHistory(rows, opts = {}) {
+    const list = Array.isArray(rows) ? rows : [], sig = opts.more ? this.historySig : historySignature(list);
+    const stale = collectStaleNotes(this, list, !opts.more && this.historySig !== null && sig !== this.historySig);
+    this.historySig = sig;
+    if (!opts.reader || !opts.project) return;
+    for (const entry of stale) {
+      try { await this.loadNoteDetail({...opts, messageId: entry.id}); this.detailRowSig.set(entry.id, entry.sig); }
+      catch (error) { if (interrupted(error)) throw error; }
     }
   }
 
@@ -164,6 +185,7 @@ function noteCardState(id, ctx, panelState) {
     detail: panelState?.details.get(id) ?? ctx.noteDetails?.get?.(id) ?? null,
     detailLoading: Boolean(panelState?.detailLoading.has(id)),
     detailError: panelState?.detailErrors?.get?.(id) ?? null,
+    detailStale: Boolean(panelState?.detailStale?.has?.(id)),
     sourceOpen: Boolean(ctx.openSources?.has?.(sourceKey) || panelState?.sourcesOpen?.has?.(id)),
     deliveryOpen: Boolean(panelState?.deliveryOpen.has(id)),
     deliveryState: panelState?.deliveries.get(id) ?? null,

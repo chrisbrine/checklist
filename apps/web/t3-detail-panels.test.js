@@ -201,6 +201,18 @@ test("production Notes opens Wasm NoteDetail with rich Source and page-2 MediaIn
   const unverified = renderNoteCard(decodedHistory.rows[1], {detail: {...decodedNote.item, content_verified: false}, onOpenMedia: () => {}});
   assert.match(unverified.textContent, /Rich view unavailable/);
   assert.equal(byKey(unverified, "rich-media:att-p2-img"), null, "unverified rich JSON must not expose Inspect");
+  await pane.notesState.reconcileHistory([], {});
+  assert.equal(pane.notesState.details.size, 0, "removed History row evicts cached detail");
+});
+
+test("stale note retraction shows Retracted + Reload note and Desktop Acceptance Copy omits Brief intent", async () => {
+  const {renderNoteCard} = await import("./note-card.js");
+  const staleCard = renderNoteCard({...readReply("ticket-history.json").rows[1], revision_state: "retracted"}, {
+    detail: readReply("note-detail.json").item, detailStale: true, detailError: "Temporary error", onLoadDetail: () => {},
+  });
+  assert.match(staleCard.textContent, /Retracted · original retained/);
+  assert.doesNotMatch(staleCard.textContent, /Corrected · original retained/);
+  assert.equal(byKey(staleCard, "note-full:msg-1")?.textContent, "Reload note");
 
   const copied = [], bWrap = globalThis.document.createElement("div"), dWrap = globalThis.document.createElement("div");
   bWrap.append(...renderTicketDetail(readReply("ticket-detail.json").item, {openSources: new Set(["source:acceptance:acc-1"]), onCopySource: raw => copied.push(raw)}));
