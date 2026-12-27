@@ -4,10 +4,11 @@ import {installDom} from "./testing/fake-dom.js";
 import {scopedKey} from "./routes.js";
 
 installDom();
-const {HeldListController, RowHeightStore, classifyHeldUpdate, estimateForms, rowFormFor, titleLineCount} = await import("./row-heights.js");
+const {HeldListController, RowHeightStore, classifyHeldUpdate, estimateForms, keepScroll, rowFormFor, titleLineCount} = await import("./row-heights.js");
 const {activeAttempt, createTicketRow, formatAge, formatFullDate, hasSecondLine, openRowMenu, patchTicketRow, secondLineParts, stripBidi} = await import("./ticket-row.js");
+const {summaryText} = await import("./ticket-groups.js");
 const {TicketHost} = await import("./ticket-intents.js");
-const {ticketSections, triageDisclosureKey} = await import("./tickets-view.js");
+const {commitTicketUpdate, ticketSections, triageDisclosureKey} = await import("./tickets-view.js");
 
 const project = "proj-demo";
 const digest = "a".repeat(64);
@@ -155,4 +156,40 @@ test("ticket-row strips bidi marks, orders second line and accessible name, omit
   const browserMenu = openRowMenu(row, btn, {host: new TicketHost({}), onSelect() {}});
   assert.equal(browserMenu.mode, "browser");
   assert.deepEqual(browserMenu.items.map(i => i.id), ["open", "copy_key"]);
+});
+
+test("rework regressions: keepScroll preserves WebKit offset, commitTicketUpdate patches in place, and singular summary", () => {
+  // F1: keepScroll pins listEl.minHeight across replacement and restores scrollTop if engine resets it to 0.
+  const listEl = {offsetHeight: 80000, style: {minHeight: ""}}, box = {scrollTop: 51070};
+  let pinnedDuringRun = "";
+  keepScroll(listEl, box, () => { pinnedDuringRun = listEl.style.minHeight; box.scrollTop = 0; }, {scroll: true});
+  assert.equal(pinnedDuringRun, "80000px");
+  assert.equal(listEl.style.minHeight, "");
+  assert.equal(box.scrollTop, 51070);
+
+  // F2: commitTicketUpdate patches safe rows in place without disconnecting buttons and updates .held-slot in place.
+  const t1 = baseTicket(1, {title: "Initial 1"}), t2 = baseTicket(2, {title: "Initial 2"});
+  const mkPage = units => ({kind: "tickets", next: null, data: {tickets_page: {project_id: project, units, facets: {statuses: [], tags: [], epics: [], triages: []}, counts: {scoped: "2", matched: "2", categories: []}, has_more: false, next_cursor: null}}});
+  const ctx = {shared: true, selected: null, expanded: new Set(), group: "status", showProject: false, projectName: () => "Demo", onSelect() {}, onToggle() {}};
+  const root = ticketSections(mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: t2}]).data, ctx)[0];
+  const origBtn = root.querySelectorAll("BUTTON").find(b => b.dataset.key?.startsWith("ticket:"));
+  const held = new HeldListController();
+  held.setReason("focus", true);
+  let renders = 0;
+  const pane = {
+    page: mkPage([{kind: "ticket", ticket: t1}, {kind: "ticket", ticket: t2}]),
+    next: null, held, heights: new RowHeightStore(), host: new TicketHost({}),
+    selection: {active: false, has: () => false}, triageLoads: new Map(), pastTriages: null,
+    app: {state: {filters: {group: "status"}, expanded: new Set()}, listContext: () => ctx},
+    viewport: () => ({isNarrow: false}), currentRowFields: () => ({}), render: () => { renders += 1; }, flushHeld() {},
+  };
+  commitTicketUpdate(pane, mkPage([{kind: "ticket", ticket: {...t1, title: "Patched 1"}}, {kind: "ticket", ticket: {...t2, status_reason: "New second line"}}]), "passive", root, () => {});
+  assert.equal(renders, 0, "no full re-render while held");
+  assert.equal(root.querySelectorAll("BUTTON").find(b => b.dataset.key?.startsWith("ticket:")), origBtn, "button identity preserved");
+  assert.match(origBtn.textContent, /Patched 1/);
+  assert.match(root.querySelectorAll("DIV").find(d => d.classes.has("held-slot")).textContent, /1 change.*Show/);
+
+  // Advice 1: Singular "1 ticket" vs plural "3 tickets".
+  assert.equal(summaryText({counts: {scoped: "1", matched: "1"}, has_more: false}, 1), "1 ticket");
+  assert.equal(summaryText({counts: {scoped: "3", matched: "3"}, has_more: false}, 3), "3 tickets");
 });

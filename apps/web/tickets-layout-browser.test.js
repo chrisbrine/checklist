@@ -82,17 +82,25 @@ function measurePage(minHitPx) {
   };
   const clear = n => /^transparent$|,\s*0\)$/.test(getComputedStyle(n).backgroundColor);
   const bg = n => (n && clear(n) ? bg(n.parentElement) : getComputedStyle(n ?? document.body).backgroundColor);
-  const ratio = n => { const [a, b] = [lum(getComputedStyle(n).color), lum(bg(n))].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05); };
+  const ratioOf = (fg, bgColor) => { const [a, b] = [lum(fg), lum(bgColor)].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05); };
+  const ratio = n => ratioOf(getComputedStyle(n).color, bg(n));
   const isShown = n => Boolean(n.checkVisibility?.()) && !n.closest(".visually-hidden, .height-probe, svg");
   const hasText = n => [...n.childNodes].some(c => c.nodeType === 3 && c.textContent.trim());
   const weak = [...document.querySelectorAll("#main *")].filter(n => isShown(n) && hasText(n))
     .map(n => [n.textContent.trim().slice(0, 28), ratio(n)]).filter(([, r]) => r < 4.5).map(([t, r]) => `${t}:${r.toFixed(2)}`);
+  for (const inp of [...document.querySelectorAll("#main input[placeholder]")].filter(isShown)) {
+    const r = ratioOf(getComputedStyle(inp, "::placeholder").color, bg(inp));
+    if (r < 4.5) weak.push(`placeholder:${r.toFixed(2)}`);
+  }
   const overlaps = [...document.querySelectorAll(".row-cell")].flatMap(cell => {
     const row = cell.querySelector(".row.ticket")?.getBoundingClientRect(), more = cell.querySelector(".row-more")?.getBoundingClientRect();
     return row && more && row.right > more.left + 0.5 ? [`overlap:${Math.round(row.right - more.left)}`] : [];
   });
-  const small = [...document.querySelectorAll("#main .row.ticket, #main .row-more")].filter(isShown)
-    .map(b => [b.className, b.getBoundingClientRect().height]).filter(([, h]) => h < minHitPx - 0.5).map(([c, h]) => `${c}:${Math.round(h)}`);
+  const hitSel = "#main .ticket-toolbar button, #main .ticket-toolbar input, #main .ticket-toolbar .pill, #main .ticket-toolbar .segments button, #main .row.ticket, #main .row-more";
+  const small = [...document.querySelectorAll(hitSel)].filter(isShown)
+    .map(b => [b.dataset?.key || b.className, b.getBoundingClientRect()])
+    .filter(([, r]) => r.height < minHitPx - 0.5 || r.width < minHitPx - 0.5)
+    .map(([c, r]) => `${c}:${Math.round(r.width)}x${Math.round(r.height)}`);
   return {overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, weak, overlaps, small};
 }
 
@@ -121,7 +129,7 @@ test("responsive layouts (320px, 375px, 700px, 1100px, 200% zoom, 180% text) pas
     {width: 375, height: 812, scale: 1, minHit: 44, mobile: true},
     {width: 320, height: 640, scale: 1, minHit: 44, mobile: true},
     {width: 640, height: 400, scale: 1, minHit: 24, mobile: false},
-    {width: 1440, height: 900, scale: 1.8, minHit: 24, mobile: false},
+    {width: 1440, height: 900, scale: 1.8, minHit: 44, mobile: false},
   ];
   for (const scheme of ["light", "dark"]) {
     await tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: scheme}]});
@@ -158,20 +166,38 @@ test("row menu, Filter/View popovers, Trash scope and 1,500 tickets + 30 open Tr
   await tab.until("row menu", () => document.querySelector(".pop.row-menu-pop:popover-open"));
   assert.match(await tab.run(() => document.querySelector(".pop.row-menu-pop").textContent), /Open.*Copy key/);
 
-  // 1,500 tickets + 30 open Triages stay virtualized and smooth on scroll.
+  // 1,500 tickets + 30 open Triages stay virtualized and preserve settled scroll position & visible indices.
   server.state.units = largeBoardUnits();
   server.state.version += 1;
-  await tab.send("Page.navigate", {url: `${server.origin}/#project=${project}&tab=tickets`});
-  await tab.until("30 triages", () => document.querySelectorAll(".triage").length >= 1);
-  // Load all pages and open Triages.
-  for (let i = 0; i < 40; i += 1) {
-    const more = await tab.run(() => { const b = document.getElementById("load-more"); if (b && !b.hidden) { b.click(); return true; } return false; });
-    if (!more) break;
-    await wait(30);
+  await tab.send("Page.reload", {ignoreCache: true});
+  await tab.until("1500 tickets board", () => document.querySelector(".summary")?.textContent?.includes("1500"));
+  for (let i = 0; i < 140; i += 1) {
+    const st = await tab.run(() => {
+      const b = document.getElementById("load-more"), s = document.getElementById("pager-status")?.textContent ?? "", sum = document.querySelector(".summary")?.textContent ?? "";
+      if (b && !b.hidden && !b.disabled) { b.click(); return "clicked"; }
+      return s.startsWith("Loading") || sum.includes("loaded") ? "wait" : "done";
+    });
+    if (st === "done") break;
+    await wait(25);
   }
   await tab.run(() => { for (const btn of document.querySelectorAll(".triage .disclosure")) if (btn.getAttribute("aria-expanded") !== "true") btn.click(); });
-  await wait(80);
+  await wait(120);
   const mounted = await tab.run(() => document.querySelectorAll(".ticket-item:not(.ticket-row-sample)").length);
   assert.ok(mounted > 0 && mounted < 140, `expected virtualized DOM rows for 1500 tickets + 30 open Triages, got ${mounted}`);
+  // Scroll mid-board and to bottom: assert settled scrollTop and visible aria-rowindex stay positioned (never reset to 0).
+  await tab.run(() => { document.getElementById("main").scrollTop = 51070; });
+  await wait(250);
+  const mid = await tab.run(() => {
+    const rows = [...document.querySelectorAll(".ticket-item:not(.pinned-offscreen)")].map(n => Number(n.getAttribute("aria-rowindex")));
+    return {top: Math.round(document.getElementById("main").scrollTop), first: rows[0], last: rows.at(-1)};
+  });
+  assert.ok(mid.top > 40000 && mid.first > 500, `expected settled mid scroll, got ${JSON.stringify(mid)}`);
+  await tab.run(() => { const m = document.getElementById("main"); m.scrollTop = m.scrollHeight - m.clientHeight; });
+  await wait(250);
+  const bot = await tab.run(() => {
+    const rows = [...document.querySelectorAll(".ticket-item:not(.pinned-offscreen)")].map(n => Number(n.getAttribute("aria-rowindex")));
+    return {top: Math.round(document.getElementById("main").scrollTop), last: rows.at(-1)};
+  });
+  assert.equal(bot.last, 1500, `expected bottom row 1500, got ${JSON.stringify(bot)}`);
   assert.deepEqual(tab.problems, []);
 });

@@ -40,8 +40,25 @@ const mk = (tag, cls, text = "") => { const n = document.createElement(tag); n.c
 
 /** Active scroll element: `#main` when wide pane scrolls independently, else the document scroller. */
 export function activeScrollBox(mainEl) {
-  if (mainEl && globalThis.getComputedStyle?.(mainEl)?.overflowY === "auto") return mainEl;
+  const ov = mainEl ? globalThis.getComputedStyle?.(mainEl)?.overflowY : null;
+  if (mainEl && (ov === "auto" || ov === "scroll")) return mainEl;
   return globalThis.document?.scrollingElement ?? globalThis.document?.documentElement ?? null;
+}
+
+const isDocBox = box => box === globalThis.document?.documentElement || box === globalThis.document?.scrollingElement;
+
+function restoreScrollPos(box, top, pageY) {
+  if (typeof box.scrollTop === "number" && Math.abs(box.scrollTop - top) >= 1) box.scrollTop = top;
+  const win = globalThis.window;
+  if (isDocBox(box) && typeof win?.scrollTo === "function" && Math.abs((win.scrollY ?? 0) - pageY) >= 1) win.scrollTo({top: pageY});
+}
+
+/** Preserve scroll offset across DOM replacement (prevents WebKit from collapsing scrollHeight and snapping to 0). */
+export function keepScroll(listEl, box, run, {scroll = false} = {}) {
+  const top = box?.scrollTop ?? 0, pageY = globalThis.window?.scrollY ?? 0, minH = listEl?.offsetHeight ?? 0;
+  if (listEl?.style && minH > 0) listEl.style.minHeight = `${minH}px`;
+  try { run(); } finally { if (listEl?.style) listEl.style.minHeight = ""; }
+  if (scroll && box) restoreScrollPos(box, top, pageY);
 }
 
 function buildSampleNode(form) {
@@ -74,7 +91,6 @@ export class RowHeightStore {
   #samples = {...fineDefaults};
   #signature = null;
   #observer = null;
-  #anchorTops = new Map();
 
   get signature() { return this.#signature; }
 
@@ -150,19 +166,13 @@ export class RowHeightStore {
 
   /** Capture current visible/focused anchor row top so height corrections above it adjust scroll in the same frame. */
   captureAnchor(container, scrollBox) {
-    this.#anchorTops.clear();
     if (!container || typeof container.querySelectorAll !== "function") return null;
-    const isDoc = scrollBox === globalThis.document?.documentElement || scrollBox === globalThis.document?.scrollingElement;
-    const boxTop = !isDoc && typeof scrollBox?.getBoundingClientRect === "function" ? Math.max(0, scrollBox.getBoundingClientRect().top) : 0;
-    const rows = [...container.querySelectorAll(".ticket-item[data-ticket-key]")];
-    const focused = document.activeElement?.closest?.(".ticket-item[data-ticket-key]");
-    const visible = rows.filter(node => {
-      const rect = node.getBoundingClientRect?.();
-      return rect && rect.top >= boxTop && rect.top < (globalThis.window?.innerHeight || 900);
-    });
+    const boxTop = !isDocBox(scrollBox) && typeof scrollBox?.getBoundingClientRect === "function" ? Math.max(0, scrollBox.getBoundingClientRect().top) : 0;
+    const rows = [...container.querySelectorAll(".ticket-item[data-ticket-key]:not(.pinned-offscreen)")];
+    const focused = document.activeElement?.closest?.(".ticket-item[data-ticket-key]:not(.pinned-offscreen)");
+    const visible = rows.filter(n => { const r = n.getBoundingClientRect?.(); return r && r.top >= boxTop && r.top < (globalThis.window?.innerHeight || 900); });
     const anchor = focused && visible.includes(focused) ? focused : visible[0] ?? null;
-    if (!anchor) return null;
-    return {key: anchor.dataset.ticketKey, top: anchor.getBoundingClientRect().top};
+    return anchor ? {key: anchor.dataset.ticketKey, top: anchor.getBoundingClientRect().top} : null;
   }
 
   /** Keep the captured anchor row at the exact same viewport top after a re-render in the same frame. */
@@ -195,7 +205,14 @@ export class RowHeightStore {
       if (aboveDelta && scrollBox && typeof scrollBox.scrollTop === "number") scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop + aboveDelta);
       if (changed) onMeasure?.(aboveDelta);
     });
-    for (const node of container.querySelectorAll(".ticket-item[data-ticket-key]")) this.#observer.observe(node);
+    for (const node of container.querySelectorAll(".ticket-item[data-ticket-key]:not(.pinned-offscreen)")) this.#observer.observe(node);
+  }
+
+  /** Estimate vertical scroll offset of `targetIndex` within `items` (for arrow navigation to unmounted rows). */
+  estimateOffset(items, targetIndex, hasSubLine, isNarrow) {
+    let y = 0;
+    for (let i = 0; i < Math.min(targetIndex, items.length); i += 1) y += this.heightOf(items[i], hasSubLine(items[i]), isNarrow);
+    return y;
   }
 
   disconnect() { this.#observer?.disconnect(); this.#observer = null; }
@@ -223,11 +240,13 @@ function findPinned(items, keepKey, start, end) {
  * Safe in-place updates (same position, same height form) apply immediately; structural or height-growing changes wait.
  */
 export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine}) {
+  const prevTriages = prevUnits.filter(u => u.kind === "triage").map(u => u.triage);
+  const nextTriages = nextUnits.filter(u => u.kind === "triage").map(u => u.triage);
+  let waitingCount = JSON.stringify(prevTriages) === JSON.stringify(nextTriages) ? 0 : 1;
   const prevTickets = prevUnits.filter(u => u.kind === "ticket").map(u => u.ticket);
   const nextTickets = nextUnits.filter(u => u.kind === "ticket").map(u => u.ticket);
   const prevByKey = new Map(prevTickets.map((t, idx) => [scopedKey(t.project_id, t.id), {t, idx}]));
   const nextByKey = new Map(nextTickets.map((t, idx) => [scopedKey(t.project_id, t.id), {t, idx}]));
-  let waitingCount = 0;
   const inPlace = new Map();
   for (const [key, {t: prev, idx: prevIdx}] of prevByKey) {
     const hit = nextByKey.get(key);
@@ -235,7 +254,7 @@ export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine})
     const samePlace = hit.idx === prevIdx && prev.triage_id === hit.t.triage_id && prev.status_category === hit.t.status_category;
     const sameForm = rowFormFor(prev, hasSubLine(prev), isNarrow) === rowFormFor(hit.t, hasSubLine(hit.t), isNarrow);
     if (!samePlace || !sameForm) { waitingCount += 1; continue; }
-    if (prev.revision !== hit.t.revision || prev.title !== hit.t.title || prev.status_name !== hit.t.status_name) inPlace.set(key, hit.t);
+    if (JSON.stringify(prev) !== JSON.stringify(hit.t)) inPlace.set(key, hit.t);
   }
   for (const key of nextByKey.keys()) if (!prevByKey.has(key)) waitingCount += 1;
   return {waitingCount, inPlace, hasStructural: waitingCount > 0};
@@ -303,11 +322,7 @@ export class HeldListController {
   }
 
   clear() {
-    clearTimeout(this.#touchTimer);
-    clearTimeout(this.#scrollTimer);
-    this.#reasons.clear();
-    this.#pending = null;
-    this.#pendingCount = 0;
-    this.#announcedCount = 0;
+    clearTimeout(this.#touchTimer); clearTimeout(this.#scrollTimer);
+    this.#reasons.clear(); this.#pending = null; this.#pendingCount = 0; this.#announcedCount = 0;
   }
 }

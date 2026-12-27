@@ -248,30 +248,32 @@ function findByClass(root, tag, cls) {
 
 /** Update an existing row element in place so focus and VoiceOver cursor never reset on live updates. */
 export function patchTicketRow(li, ticket, ctx, rowIndex = null) {
-  const scoped = scopedKey(ticket.project_id, ticket.id);
-  const key = `ticket:${scoped}`;
+  const scoped = scopedKey(ticket.project_id, ticket.id), key = `ticket:${scoped}`;
+  const isTabStop = ctx.activeRowKey ? ctx.activeRowKey === key : rowIndex === 1;
   if (rowIndex !== null) li.setAttribute("aria-rowindex", String(rowIndex));
   li.dataset.ticketKey = scoped;
+  li.classList?.toggle?.("is-checked", Boolean(ctx.isSelected?.(ticket)));
   const btn = findByClass(li, "button", "ticket");
   if (!btn) return li;
   if (ctx.selected === key) btn.setAttribute("aria-current", "true");
   else btn.removeAttribute("aria-current");
+  if (ctx.shared) btn.setAttribute("tabindex", isTabStop ? "0" : "-1");
   const check = findByClass(li, "input", "row-checkbox");
   if (check) check.checked = Boolean(ctx.isSelected?.(ticket));
   rowButtonContent(btn, ticket, ctx);
   const more = findByClass(li, "button", "row-more");
-  if (more) more.setAttribute("aria-label", `Actions for ${stripBidi(ticket.key)}`);
+  if (more) { more.setAttribute("aria-label", `Actions for ${stripBidi(ticket.key)}`); if (ctx.shared) more.setAttribute("tabindex", isTabStop ? "0" : "-1"); }
   return li;
 }
 
-/** Create one accessible shared ticket row (`role="row"`, non-overlapping checkbox, main button and `⋯` menu). */
+/** Create one accessible shared ticket row (`role="row"`, one grid tab stop via roving tabindex, and `⋯` menu). */
 export function createTicketRow(ticket, ctx, rowIndex = null) {
-  const scoped = scopedKey(ticket.project_id, ticket.id);
-  const key = `ticket:${scoped}`;
+  const scoped = scopedKey(ticket.project_id, ticket.id), key = `ticket:${scoped}`;
   const isChecked = Boolean(ctx.isSelected?.(ticket));
+  const tabIndex = ctx.shared ? ((ctx.activeRowKey ? ctx.activeRowKey === key : rowIndex === 1) ? "0" : "-1") : null;
   const btn = el("button", {
     className: "row ticket",
-    attrs: {type: "button", "aria-current": ctx.selected === key ? "true" : null},
+    attrs: {type: "button", tabindex: tabIndex, "aria-current": ctx.selected === key ? "true" : null},
     data: {key},
     on: {
       click: event => (ctx.onRowClick ? ctx.onRowClick(ticket, event.currentTarget, event) : ctx.onSelect(ticket, event.currentTarget)),
@@ -282,7 +284,7 @@ export function createTicketRow(ticket, ctx, rowIndex = null) {
   rowButtonContent(btn, ticket, ctx);
   const more = el("button", {
     className: "row-more icon",
-    attrs: {type: "button", "aria-label": `Actions for ${stripBidi(ticket.key)}`, "aria-haspopup": "menu"},
+    attrs: {type: "button", tabindex: tabIndex, "aria-label": `Actions for ${stripBidi(ticket.key)}`, "aria-haspopup": "menu"},
     data: {rowMenu: key},
     on: {click: event => { event.stopPropagation(); openRowMenu(ticket, event.currentTarget, ctx); }},
   }, glyph("more"));

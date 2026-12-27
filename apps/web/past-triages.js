@@ -4,8 +4,11 @@ import {button, el, note} from "./dom.js";
 import {glyph, ticketStates} from "./glyphs.js";
 import {Lane, failureText, interrupted} from "./loader.js";
 import {ReadRefused} from "./read.js";
-import {scopedKey} from "./routes.js";
+import {scopedKey, scopedParts} from "./routes.js";
+import {activeScrollBox} from "./row-heights.js";
+import {selectedTagIds} from "./ticket-filter.js";
 import {triageStateCounts} from "./ticket-groups.js";
+import {writeTicketsPlace} from "./ticket-intents.js";
 import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
 
@@ -201,4 +204,84 @@ export async function reloadOpenTriagesFor(pane, signal, fetchRows) {
       pane.triageLoads.set(key, {...entry, status: "error", error: failureText(error)});
     }
   }
+}
+
+const rawId = val => scopedParts(val)?.[1] || (val && val !== "all" ? val : "");
+const openRecordKinds = new Set(["ticket", "triage", "batch", "epic", "project"]);
+const placeTriageKey = (entry, fallback) => {
+  const pid = typeof entry === "string" ? fallback : entry?.project;
+  const id = typeof entry === "string" ? entry : entry?.id;
+  return pid && id ? `triage:${scopedKey(pid, id)}` : null;
+};
+
+function restoreOpenTriages(expanded, entries, fallback) {
+  for (const entry of entries ?? []) {
+    const k = placeTriageKey(entry, fallback);
+    if (k) expanded.add(k);
+  }
+}
+
+const pendingPlace = place => (place.scrollTop > 0 || place.anchors?.length ? {scrollTop: place.scrollTop ?? 0, anchors: place.anchors ?? []} : null);
+
+/** Restore unified `tickets` place note (`paneWidth`, `openTriages`, `scrollTop`, `anchors`; never search text). */
+export function restoreTicketsPlace(pane) {
+  const place = pane.host.place;
+  if (!place) return;
+  if (place.paneWidth) pane.rail.setDetailWidth(place.paneWidth);
+  const curProject = pane.app.state.project;
+  if (place.project && curProject && place.project !== curProject) return;
+  restoreOpenTriages(pane.app.state.expanded, place.openTriages, curProject || place.project);
+  const pending = pendingPlace(place);
+  if (pending) pane.pendingPlaceRestore = pending;
+  if (curProject || !place.project) pane.placeRestored = true;
+}
+
+/** Apply pending `scrollTop` and `anchors` from a restored `tickets` place note once the list renders. */
+export function applyPendingPlace(pane, listEl, box) {
+  const pending = pane.pendingPlaceRestore;
+  if (!pending || !box) return;
+  pane.pendingPlaceRestore = null;
+  if (pending.scrollTop > 0 && typeof box.scrollTop === "number") { box.scrollTop = pending.scrollTop; pane.render("scroll"); }
+  const first = pending.anchors?.find(a => a.item?.startsWith("ticket:"));
+  if (first) pane.heights.restoreAnchor(listEl, {key: first.item.slice(7), top: first.top}, box);
+}
+
+/** Persist unified `tickets` place note (`project`, `tab`, `openTriages`, `paneWidth`, `scrollTop`, `anchors`, `open`). */
+export function saveTicketsPlace(pane) {
+  if (!pane.host.can("place")) return;
+  const openTriages = [...pane.app.state.expanded].filter(k => k.startsWith("triage:")).map(k => {
+    try { const [project, id] = JSON.parse(k.slice(7)); return project && id ? {project, id} : null; } catch { return null; }
+  }).filter(Boolean);
+  const {project, tab} = pane.app.state, open = pane.app.detail?.view;
+  const listEl = globalThis.document?.getElementById?.("list"), box = activeScrollBox(globalThis.document?.getElementById?.("main"));
+  const anchor = pane.heights?.captureAnchor?.(listEl, box);
+  const place = writeTicketsPlace({
+    project: project || "", tab: tab === "epics" ? "epics" : "tickets", openTriages,
+    paneWidth: pane.rail.detailWidth, scrollTop: Math.max(0, Math.round(box?.scrollTop ?? pane.viewport().scrollTop ?? 0)),
+    anchors: anchor ? [{item: `ticket:${anchor.key}`, top: Math.round(anchor.top)}] : [],
+    ...(open?.id && open?.project && open?.kind ? {open: {kind: open.kind, project: open.project, id: open.id}} : {}),
+  });
+  void pane.host.ask("place", {place}).catch(() => {});
+}
+
+function desktopQuery(projectId, filters = {}) {
+  const surface = filters.surface === "trash" ? "trash" : filters.archived ? "closed" : "current";
+  const query = {surface, status: rawId(filters.status) || "all", grouping: filters.group || "status", order: filters.order || "manual", tag_mode: filters.tag_mode || "any"};
+  const tags = selectedTagIds(filters).map(rawId).filter(Boolean).slice(0, 64);
+  if (tags.length) query.tag_ids = tags;
+  const pairs = [
+    ["project", projectId], ["search", filters.text], ["epic", rawId(filters.epic)], ["triage", rawId(filters.triage)],
+    ["planned_assignee", filters.planned_assignee], ["actual_assignee", filters.actual_assignee || filters.assignee],
+  ];
+  for (const [k, v] of pairs) if (v) query[k] = v;
+  return query;
+}
+
+/** Report current filters and open record to the desktop host (`view.{project_id, query, open}` canonical array). */
+export function reportDesktopView(pane, filters = pane.app.state.filters) {
+  if (!pane.host?.can("view")) return;
+  const projectId = pane.app.state.surface === "project" ? pane.app.state.project : null;
+  const v = pane.app.detail?.view;
+  const open = v?.project && v?.id && openRecordKinds.has(v.kind) ? [{kind: v.kind, project: v.project, id: v.id}] : null;
+  void pane.host.ask("view", {...(projectId ? {project_id: projectId} : {}), query: desktopQuery(projectId, filters), ...(open ? {open} : {})}).catch(() => {});
 }

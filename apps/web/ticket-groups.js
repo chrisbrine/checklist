@@ -1,4 +1,8 @@
 import {scopedKey} from "./routes.js";
+import {bulkMaxTickets} from "./ticket-intents.js";
+
+export const maxBulkSelection = bulkMaxTickets;
+export const defaultRowHeight = 46;
 
 const rank = ["active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"];
 export const aliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
@@ -150,4 +154,113 @@ export function arrange(window, group, extraMembers = null) {
     sections: [...sections.values()].sort((a, b) => a.order - b.order),
     loadedTickets: seenTickets.size,
   };
+}
+
+/** Compute the visible slice `[start, end)` and spacer heights for one ticket section (uniform fallback). */
+export function virtualRange(total, offsetTop, scrollTop, viewportHeight, rowHeight = defaultRowHeight, overscan = 10) {
+  if (!viewportHeight || viewportHeight <= 0 || total <= 0) return {start: 0, end: total, topPx: 0, bottomPx: 0, virtualized: false};
+  const relTop = Math.max(0, scrollTop - offsetTop), relBottom = scrollTop + viewportHeight - offsetTop;
+  if (relBottom < -overscan * rowHeight) return {start: 0, end: 0, topPx: 0, bottomPx: total * rowHeight, virtualized: true};
+  if (relTop > (total + overscan) * rowHeight) return {start: total, end: total, topPx: total * rowHeight, bottomPx: 0, virtualized: true};
+  const start = Math.max(0, Math.floor(relTop / rowHeight) - overscan);
+  const end = Math.min(total, start + Math.ceil(viewportHeight / rowHeight) + overscan * 2);
+  return {start, end, topPx: start * rowHeight, bottomPx: Math.max(0, total - end) * rowHeight, virtualized: true};
+}
+
+/** Format singular/plural ticket count summary for the shared list header. */
+export function summaryText(window, loadedTickets) {
+  const {matched, scoped} = window.counts;
+  const word = Number(scoped) === 1 ? "ticket" : "tickets";
+  const base = matched === scoped ? `${matched} ${word}` : `${matched} of ${scoped} ${word} match`;
+  return `${base}${window.has_more ? ` · ${loadedTickets} loaded` : ""}`;
+}
+
+/** Merge safe same-height ticket updates into an existing page snapshot without replacing structural layout. */
+export function mergeInPlacePage(page, inPlace) {
+  const patchUnits = units => units.map(u => {
+    if (u.kind !== "ticket") return u;
+    const hit = inPlace.get(scopedKey(u.ticket.project_id, u.ticket.id));
+    return hit ? {...u, ticket: hit} : u;
+  });
+  const data = {...page.data, tickets_page: {...page.data.tickets_page, units: patchUnits(page.data.tickets_page.units)}};
+  const pageBuckets = (page.pageBuckets ?? [page.data]).map(b => ({...b, tickets_page: {...b.tickets_page, units: patchUnits(b.tickets_page.units)}}));
+  return {...page, data, pageBuckets};
+}
+
+/** Compute next/previous ticket in visible order (through open Triages and ordinary sections). */
+export function adjacentTicket(ordered, currentKey, delta) {
+  if (!ordered.length) return null;
+  const keys = ordered.map(t => `ticket:${scopedKey(t.project_id, t.id)}`);
+  const idx = currentKey ? keys.indexOf(currentKey) : -1;
+  const nextIdx = idx < 0 ? (delta < 0 ? ordered.length - 1 : 0) : Math.max(0, Math.min(ordered.length - 1, idx + delta));
+  return {ticket: ordered[nextIdx], key: keys[nextIdx], index: nextIdx};
+}
+
+/** Selection state over displayed tickets, supporting single toggles, ⇧-ranges, Select shown and 200-ticket project scope. */
+export class TicketSelection {
+  #active = false;
+  #items = new Map();
+  #anchorKey = null;
+
+  get active() { return this.#active; }
+  get count() { return this.#items.size; }
+  get anchorKey() { return this.#anchorKey; }
+  has(ticket) { return this.#items.has(scopedKey(ticket.project_id, ticket.id)); }
+  enter() { this.#active = true; }
+  clear() { this.#items.clear(); this.#anchorKey = null; }
+  exit() { this.clear(); this.#active = false; }
+
+  toggle(ticket) {
+    this.#active = true;
+    const key = scopedKey(ticket.project_id, ticket.id);
+    if (this.#items.has(key)) this.#items.delete(key);
+    else this.#items.set(key, {id: ticket.id, project_id: ticket.project_id, key: ticket.key});
+    this.#anchorKey = key;
+    return this.#items.has(key);
+  }
+
+  selectRange(ticket, orderedTickets) {
+    this.#active = true;
+    const targetKey = scopedKey(ticket.project_id, ticket.id);
+    const keys = orderedTickets.map(item => scopedKey(item.project_id, item.id));
+    const endIdx = keys.indexOf(targetKey);
+    if (endIdx < 0) return this.toggle(ticket);
+    const startIdx = this.#anchorKey ? keys.indexOf(this.#anchorKey) : endIdx;
+    const [from, to] = startIdx >= 0 ? [Math.min(startIdx, endIdx), Math.max(startIdx, endIdx)] : [endIdx, endIdx];
+    for (let i = from; i <= to; i += 1) {
+      const row = orderedTickets[i];
+      this.#items.set(keys[i], {id: row.id, project_id: row.project_id, key: row.key});
+    }
+    this.#anchorKey = targetKey;
+    return this.#items.size;
+  }
+
+  selectShown(orderedTickets, preferredProjectId = null) {
+    this.#active = true;
+    const targetProject = preferredProjectId || this.#primaryProject() || orderedTickets[0]?.project_id || null;
+    if (!targetProject) return 0;
+    for (const row of orderedTickets) {
+      if (row.project_id !== targetProject) continue;
+      if (this.#items.size >= maxBulkSelection) break;
+      this.#items.set(scopedKey(row.project_id, row.id), {id: row.id, project_id: row.project_id, key: row.key});
+    }
+    return this.#items.size;
+  }
+
+  retain(validKeys) {
+    if (!validKeys) return;
+    for (const key of [...this.#items.keys()]) if (!validKeys.has(key)) this.#items.delete(key);
+  }
+
+  #primaryProject() { return this.#items.values().next().value?.project_id ?? null; }
+
+  eligible(preferredProjectId = null) {
+    const all = [...this.#items.values()], projectId = preferredProjectId || this.#primaryProject();
+    const sameProject = projectId ? all.filter(item => item.project_id === projectId) : [];
+    const ids = sameProject.slice(0, maxBulkSelection).map(item => item.id);
+    return {
+      projectId, ids, totalSelected: all.length, eligibleCount: ids.length,
+      crossProject: all.length > sameProject.length, capped: sameProject.length > maxBulkSelection,
+    };
+  }
 }

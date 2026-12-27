@@ -8,7 +8,7 @@ import {HeldListController, RowHeightStore} from "./row-heights.js";
 import {FilterPopoverController, WorkerCatalog, activeFilterCount, renderActiveChips, selectedTagIds} from "./ticket-filter.js";
 import {aliases, categoryLabels, categoryOrder} from "./ticket-groups.js";
 import {TicketHost} from "./ticket-intents.js";
-import {TicketSelection, paneApplyFilter, paneOpenNewTicket, paneToggleSelectMode, renderSelectionBar} from "./ticket-select.js";
+import {TicketSelection, paneApplyFilter, paneFlushHeld, paneOpenNewTicket, paneToggleSelectMode, renderSelectionBar} from "./ticket-select.js";
 import {SavedViewsStore, ViewPopoverController, buildViewPopoverArgs, loadListPrefs, restoreTicketsPlace, saveTicketsPlace} from "./ticket-views.js";
 
 export const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
@@ -79,9 +79,10 @@ export function renderSearchBox(filters, {onSearch, onClear, debounceState}) {
 }
 
 /** Open | Closed | Trash segmented surface switch (rows 53, 54). */
-export function renderSurfaceSegments(filters, onFilter) {
+export function renderSurfaceSegments(filters, onFilter, debounceState = null) {
   const mode = filters.surface === "trash" ? "trash" : filters.archived ? "closed" : "open";
   const pick = next => {
+    if (debounceState) clearTimeout(debounceState.timer);
     const base = {...filters, status: "all"};
     if (next === "trash") onFilter({...base, surface: "trash", archived: false});
     else if (next === "closed") onFilter({...base, surface: "archived", archived: true});
@@ -142,13 +143,15 @@ function sharedTicketToolbar(filters, facets, onFilter, projectName, options) {
   const newBtn = options.host?.can("new_ticket") && options.projectId ? button("New ticket…", () => options.onNewTicket?.(), {
     className: "primary", data: {key: "toolbar:new-ticket"},
   }) : null;
+  const debounceState = options.debounceState ?? {timer: null};
+  const liveFilters = () => options.getFilters?.() ?? filters;
   const topRow = el("div", {className: "ticket-bar-top"},
-    renderSearchBox(filters, {onSearch: text => onFilter({...filters, text}), onClear: () => onFilter({...filters, text: ""}), debounceState: options.debounceState ?? {timer: null}}),
+    renderSearchBox(filters, {onSearch: text => onFilter({...liveFilters(), text}), onClear: () => onFilter({...liveFilters(), text: ""}), debounceState}),
     el("div", {className: "ticket-bar-actions"}, filterBtn, viewBtn, selectBtn, newBtn));
   const secondRow = options.selection?.active
     ? renderSelectionBar(options.selection, options.ordered ?? [], {projectId: options.projectId, host: options.host, onChange: options.onSelectionChange})
-    : el("div", {className: "ticket-bar-second"}, renderStatePills(options.counts, filters, onFilter), renderSurfaceSegments(filters, onFilter));
-  const clearAll = options.onClearAll ?? (() => onFilter({...defaultFilters(), group: filters.group, order: filters.order}));
+    : el("div", {className: "ticket-bar-second"}, renderStatePills(options.counts, filters, onFilter), renderSurfaceSegments(filters, onFilter, debounceState));
+  const clearAll = options.onClearAll ?? (() => onFilter({...defaultFilters(), epic_id: "", triage_id: "", group: filters.group, order: filters.order}));
   const chips = renderActiveChips(filters, facets, {workers: options.workers, onFilter, onClearAll: clearAll});
   return el("div", {className: "ticket-toolbar"},
     renderArchivedBanner(options.project, options.host),
@@ -164,10 +167,11 @@ export function initTicketControllers(pane) {
     filterPop: new FilterPopoverController(), viewPop: new ViewPopoverController(), selection: new TicketSelection(),
     pastTriages: new PastTriagesController(), workers: new WorkerCatalog(),
     rowFieldsOverride: prefs.rowFields, singleKeyShortcuts: prefs.singleKeyShortcuts, budgetError: null, orderedTickets: [],
+    activeRowKey: null, lastFocusedTicketKey: null, pendingPlaceRestore: null, placeRestored: false, _mediaPage: null,
   });
   pane.viewsStore = new SavedViewsStore(pane.host);
   pane.rail = new RailController({onDetailResize: () => saveTicketsPlace(pane)});
-  pane.held.onFlush(nextPage => { pane.page = nextPage; pane.render("passive"); });
+  pane.held.onFlush(nextPage => paneFlushHeld(pane, nextPage));
   restoreTicketsPlace(pane);
 }
 
@@ -181,14 +185,14 @@ export function buildSharedToolbar(pane, data, ordered, announce) {
       shared: true, projectId, project, host: pane.host, announce, counts: data.tickets_page.counts,
       filterPop: pane.filterPop, viewPop: pane.viewPop, viewArgs: buildViewPopoverArgs(pane, projectId, announce),
       selection: pane.selection, canSelect: pane.host.can("bulk_form"), ordered, workers,
-      budgetError: pane.budgetError, debounceState: pane.filterPop.debounce,
+      budgetError: pane.budgetError, debounceState: pane.filterPop.debounce, getFilters: () => pane.app.state.filters,
       onPrimeWorkers: () => { if (projectId) void pane.workers.load(pane.app, projectId, null, () => pane.filterPop.refresh(pane.workers.stateFor(projectId))); },
-      onPrimeViews: () => { if (pane.viewsStore.usesHost) void pane.viewsStore.syncHost(projectId).then(views => pane.viewPop.refresh(views)); },
-      onLoadMoreWorkers: () => { if (workers?.next) void pane.workers.load(pane.app, projectId, workers.next, () => pane.filterPop.refresh(pane.workers.stateFor(projectId))); },
+      onPrimeViews: () => { if (pane.viewsStore.usesHost) void pane.viewsStore.syncHost(projectId).then(() => pane.viewPop.refresh()); },
+      onLoadMoreWorkers: () => { const cur = projectId ? pane.workers.stateFor(projectId) : null; if (cur?.next) void pane.workers.load(pane.app, projectId, cur.next, () => pane.filterPop.refresh(pane.workers.stateFor(projectId))); },
       onToggleSelect: () => paneToggleSelectMode(pane),
-      onSelectionChange: () => { pane.held.setReason("select", pane.selection.active); pane.render("passive"); },
+      onSelectionChange: () => { pane.held.setReason("select", pane.selection.active); pane.render("toolbar"); },
       onNewTicket: () => paneOpenNewTicket(pane),
-      onClearAll: () => paneApplyFilter(pane, {...defaultFilters(), group: state.filters.group, order: state.filters.order}),
+      onClearAll: () => paneApplyFilter(pane, {...defaultFilters(), epic_id: "", triage_id: "", group: state.filters.group, order: state.filters.order}),
     });
 }
 
@@ -264,8 +268,8 @@ function matchesStatusFilter(ticket, status, closed) {
 
 function matchesNonStatusFacets(ticket, filters) {
   return matchesTags(ticket, filters)
-    && matchesGroupFilter(filters?.epic, ticket.epic_id)
-    && matchesGroupFilter(filters?.triage, ticket.triage_id)
+    && matchesGroupFilter(filters?.epic || filters?.epic_id, ticket.epic_id)
+    && matchesGroupFilter(filters?.triage || filters?.triage_id, ticket.triage_id)
     && matchesAssignee(ticket.actual_assignee, filters?.actual_assignee || filters?.assignee)
     && matchesAssignee(ticket.planned_assignee, filters?.planned_assignee)
     && matchesSourceFilters(ticket, filters);
@@ -275,7 +279,7 @@ function matchesNonStatusFacets(ticket, filters) {
 export function ticketMatchesFilters(ticket, filters) {
   const wantTrash = filters?.surface === "trash" || Boolean(filters?.trash);
   if (Boolean(ticket.trashed) !== wantTrash) return false;
-  if (wantTrash) return true;
+  if (wantTrash) return matchesNonStatusFacets(ticket, filters);
   const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
   const closed = Boolean(ticket.archived) || closedCategories.has(raw);
   return closed === Boolean(filters?.archived)

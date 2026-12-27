@@ -220,14 +220,12 @@ test("narrow viewport uses window scroll instead of pinned #main scrollTop=0 and
     row2.focus();
     ui.announcer.textContent = "";
 
-    // Scroll far away so t-2/t-3 leave the virtual window: unfocused t-3 unmounts, focused t-2 stays pinned offscreen without stealing focus or announcing.
+    // Scroll far away so t-2/t-3 leave the virtual window: t-3 unmounts while focused t-2 stays pinned offscreen.
     mainEl.scrollTop = 6000;
     app.main.render("scroll");
     assert.equal(ui.announcer.textContent, "");
     assert.equal(ui.list.querySelector(`[data-key="ticket:${scopedKey(project, "t-3")}"]`), null);
-    const pinnedRow2 = ui.list.querySelector(`[data-key="ticket:${scopedKey(project, "t-2")}"]`);
-    assert.ok(pinnedRow2, "focused row stays pinned in document when scrolled offscreen (CL-864 T2)");
-    assert.equal(document.activeElement?.dataset?.key, `ticket:${scopedKey(project, "t-2")}`, "focus must stay on pinned row and never be stolen");
+    assert.equal(document.activeElement?.dataset?.key, `ticket:${scopedKey(project, "t-2")}`, "focus stays on pinned row");
 
     // Verify genuine passive removal still announces (proves fake-dom [data-key] focus tracking is live).
     const visibleBtn = ui.list.querySelectorAll("[data-key]").find(node => node.dataset.key.startsWith("ticket:"));

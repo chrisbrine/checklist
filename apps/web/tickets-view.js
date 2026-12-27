@@ -3,26 +3,15 @@ import {glyph, ticketStates} from "./glyphs.js";
 import {renderPastTriages} from "./past-triages.js";
 import {defaultFilters, isUnfilteredTickets, scopedKey} from "./routes.js";
 import {classifyHeldUpdate} from "./row-heights.js";
-import {aliases, arrange, categoryLabels, categoryOrder, displayCategory, triageMatchSummary, triageStateCounts, visibleOrder} from "./ticket-groups.js";
+import {activeFilterCount} from "./ticket-filter.js";
+import {aliases, arrange, categoryLabels, categoryOrder, defaultRowHeight, displayCategory, mergeInPlacePage, summaryText, triageMatchSummary, triageStateCounts, virtualRange, visibleOrder} from "./ticket-groups.js";
 import {activeAttempt, createTicketRow, hasSecondLine, patchTicketRow, stripBidi} from "./ticket-row.js";
 import {paneApplyFilter, paneOpenNewTicket, paneToggleSelected, routeRowClick} from "./ticket-select.js";
 import {saveTicketsPlace} from "./ticket-views.js";
 
-export {activeAttempt, arrange, categoryLabels, displayCategory};
+export {activeAttempt, arrange, categoryLabels, defaultRowHeight, displayCategory, virtualRange};
 export const virtualThreshold = 80;
-export const defaultRowHeight = 46;
 const sectionHeaderPx = 36, triageItemPx = 56, triageStatusHeadPx = 32, triageControlPx = 36, dividerPx = 24;
-
-/** Compute the visible slice `[start, end)` and spacer heights for one ticket section (uniform fallback). */
-export function virtualRange(total, offsetTop, scrollTop, viewportHeight, rowHeight = defaultRowHeight, overscan = 10) {
-  if (!viewportHeight || viewportHeight <= 0 || total <= 0) return {start: 0, end: total, topPx: 0, bottomPx: 0, virtualized: false};
-  const relTop = Math.max(0, scrollTop - offsetTop), relBottom = scrollTop + viewportHeight - offsetTop;
-  if (relBottom < -overscan * rowHeight) return {start: 0, end: 0, topPx: 0, bottomPx: total * rowHeight, virtualized: true};
-  if (relTop > (total + overscan) * rowHeight) return {start: total, end: total, topPx: total * rowHeight, bottomPx: 0, virtualized: true};
-  const start = Math.max(0, Math.floor(relTop / rowHeight) - overscan);
-  const end = Math.min(total, start + Math.ceil(viewportHeight / rowHeight) + overscan * 2);
-  return {start, end, topPx: start * rowHeight, bottomPx: Math.max(0, total - end) * rowHeight, virtualized: true};
-}
 
 export const triageDisclosureKey = triage => `triage:${scopedKey(triage.project_id, triage.id)}`;
 
@@ -134,11 +123,26 @@ function triageBlock(entry, ctx, cursorRef, vp, virtualize) {
   return el("li", {className: "triage"}, block);
 }
 
+function heldContent(count, onShow) {
+  if (!count) return [];
+  return [el("div", {className: "held-bar", attrs: {role: "status"}},
+    el("span", {text: count === 1 ? "1 change" : `${count} changes`}),
+    button("Show", () => onShow?.(), {className: "link", data: {key: "held:show"}}))];
+}
+
+/** Update the reserved inline held-list slot in place without rebuilding rows or shifting layout. */
+export function updateHeldBar(listEl, count, onShow) {
+  const slot = listEl?.querySelector?.('[data-key="held:slot"]');
+  if (slot) slot.replaceChildren(...heldContent(count, onShow));
+}
+
 function summaryBar(window, loadedTickets, ctx) {
-  const {matched, scoped} = window.counts;
-  const base = matched === scoped ? `${matched} tickets` : `${matched} of ${scoped} tickets match`;
-  const text = `${base}${window.has_more ? ` · ${loadedTickets} loaded` : ""}`;
-  if (ctx.shared) return el("div", {className: "summary-bar"}, note(text, "summary"));
+  const text = summaryText(window, loadedTickets);
+  if (ctx.shared) {
+    return el("div", {className: "summary-bar"},
+      el("p", {className: "summary", text, data: {key: "tickets:summary"}}),
+      el("div", {className: "held-slot", data: {key: "held:slot"}}, ...heldContent(ctx.heldCount, ctx.onShowHeld)));
+  }
   const categories = [...(window.counts.categories ?? [])]
     .map(item => ({category: aliases[item.category] ?? item.category, count: item.count}))
     .sort((a, b) => categoryOrder(a.category) - categoryOrder(b.category));
@@ -162,13 +166,6 @@ function emptyState(window, ctx) {
   return el("div", {className: "ticket-empty"}, note("No ticket matches."), el("div", {className: "ticket-empty-actions"},
     ctx.onClearFilters ? button("Clear all", () => ctx.onClearFilters(), {className: "quiet-button", data: {key: "empty:clear"}}) : null,
     ctx.onShowClosed && !ctx.filters?.archived ? button("Show closed", () => ctx.onShowClosed(), {className: "quiet-button", data: {key: "empty:closed"}}) : null));
-}
-
-function heldBar(ctx) {
-  if (!ctx.heldCount) return null;
-  return el("div", {className: "held-bar", attrs: {role: "status"}},
-    el("span", {text: ctx.heldCount === 1 ? "1 change" : `${ctx.heldCount} changes`}),
-    button("Show", () => ctx.onShowHeld?.(), {className: "link", data: {key: "held:show"}}));
 }
 
 /** Estimate the rendered vertical height of one Triage item, including expanded member rows. */
@@ -199,40 +196,59 @@ export function buildSharedRowContext(pane, data, viewport, announce) {
   const {state} = pane.app, canSelect = pane.host.can("bulk_form");
   const arranged = arrange(data.tickets_page, state.filters.group, pane.triageLoads);
   const ordered = visibleOrder(arranged, state.expanded);
+  const firstKey = ordered[0] ? `ticket:${scopedKey(ordered[0].project_id, ordered[0].id)}` : null;
+  const activeRowKey = pane.activeRowKey && ordered.some(t => `ticket:${scopedKey(t.project_id, t.id)}` === pane.activeRowKey) ? pane.activeRowKey : firstKey;
   const ctx = {
     ...pane.app.listContext(), shared: true, viewport, heights: pane.heights, host: pane.host, isDesktop: pane.host.available,
-    announce, filters: state.filters, filtered: !isUnfilteredTickets(state.filters), rowFields: pane.currentRowFields(),
-    selecting: canSelect && pane.selection.active, isSelected: t => pane.selection.has(t),
-    keepKey: document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? null,
-    heldCount: pane.held.pendingCount, onShowHeld: () => pane.held.flush(),
+    arranged, announce, filters: state.filters, filtered: !isUnfilteredTickets(state.filters) || activeFilterCount(state.filters) > 0, rowFields: pane.currentRowFields(),
+    selecting: canSelect && pane.selection.active, isSelected: t => pane.selection.has(t), activeRowKey,
+    keepKey: pane.activeRowKey ?? document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? null,
+    heldCount: pane.held.pendingCount, onShowHeld: () => pane.flushHeld(),
     pastTriages: pane.pastTriages, app: pane.app, onPastRender: () => pane.render("passive"),
     onToggleSelect: t => paneToggleSelected(pane, t),
     onToggle: (key, open, triage) => { pane.app.toggle(key, open, triage); saveTicketsPlace(pane); },
     onRowClick: (t, node, ev) => routeRowClick(t, node, ev, {
       canSelect, selection: pane.selection, ordered, onSelect: (r, elNode) => pane.app.select(r, elNode),
-      onSelectionChange: () => { pane.held.setReason("select", pane.selection.active); pane.render("passive"); },
+      onSelectionChange: () => { pane.held.setReason("select", pane.selection.active); pane.render("toolbar"); },
     }),
     onNewTicket: () => paneOpenNewTicket(pane),
-    onClearFilters: () => paneApplyFilter(pane, {...defaultFilters(), group: state.filters.group, order: state.filters.order}),
+    onClearFilters: () => paneApplyFilter(pane, {...defaultFilters(), epic_id: "", triage_id: "", group: state.filters.group, order: state.filters.order}),
     onShowClosed: () => paneApplyFilter(pane, {...state.filters, surface: "archived", archived: true, status: "all"}),
     onOpenTriage: (triage, node) => pane.app.open({kind: "triage", project: triage.project_id, id: triage.id, title: `${triage.key} · ${triage.name}`, row: triage}, node),
   };
   return {ctx, ordered};
 }
 
-/** Commit an incoming ticket page update, applying safe in-place row patches immediately and holding structural changes while held. */
-export function commitTicketUpdate(pane, nextPage, mode, listEl, announce) {
-  if (mode === "passive" && pane.held.isHeld && pane.page?.kind === "tickets" && nextPage?.kind === "tickets") {
-    const cls = classifyHeldUpdate(pane.page.data.tickets_page.units, nextPage.data.tickets_page.units, {isNarrow: pane.viewport().isNarrow, hasSubLine: hasSecondLine});
-    if (cls.inPlace.size) patchRenderedRows(listEl, cls.inPlace, buildSharedRowContext(pane, pane.page.data, pane.viewport(), announce).ctx);
-    if (cls.hasStructural) {
-      if (pane.held.hold(nextPage, cls.waitingCount)) announce(cls.waitingCount === 1 ? "1 change waiting" : `${cls.waitingCount} changes waiting`);
-      pane.render("passive");
-      return;
-    }
+function applyInPlaceTicketUpdate(pane, nextPage, inPlace, ctx, listEl) {
+  const prev = pane.page.data.tickets_page, next = nextPage.data.tickets_page;
+  const toolbarStale = JSON.stringify(prev.facets) !== JSON.stringify(next.facets) || JSON.stringify(prev.counts) !== JSON.stringify(next.counts);
+  pane.page = nextPage; pane.next = nextPage.next;
+  if (inPlace.size) patchRenderedRows(listEl, inPlace, ctx);
+  const sumEl = listEl?.querySelector?.('[data-key="tickets:summary"]');
+  if (sumEl) sumEl.textContent = summaryText(next, next.units.filter(u => u.kind === "ticket").length);
+  if (toolbarStale) pane.refreshToolbar?.();
+  pane.syncSummary?.();
+}
+
+function holdStructuralUpdate(pane, nextPage, cls, ctx, listEl, announce) {
+  if (cls.inPlace.size) { pane.page = mergeInPlacePage(pane.page, cls.inPlace); patchRenderedRows(listEl, cls.inPlace, ctx); }
+  if (pane.held.hold(nextPage, cls.waitingCount)) announce(cls.waitingCount === 1 ? "1 change waiting" : `${cls.waitingCount} changes waiting`);
+  updateHeldBar(listEl, pane.held.pendingCount, () => pane.flushHeld());
+}
+
+/** Commit an incoming ticket update: patch safe same-height rows in place (never disconnecting buttons), hold layout changes while held. */
+export function commitTicketUpdate(pane, nextPage, mode, listEl, announce, fallbackRender = true) {
+  if (mode === "passive" && pane.page?.kind === "tickets" && nextPage?.kind === "tickets") {
+    const vp = pane.viewport();
+    const cls = classifyHeldUpdate(pane.page.data.tickets_page.units, nextPage.data.tickets_page.units, {isNarrow: vp.isNarrow, hasSubLine: hasSecondLine});
+    const ctx = cls.inPlace.size ? buildSharedRowContext(pane, pane.page.data, vp, announce).ctx : null;
+    if (!cls.hasStructural) { applyInPlaceTicketUpdate(pane, nextPage, cls.inPlace, ctx, listEl); return true; }
+    if (pane.held.isHeld) { holdStructuralUpdate(pane, nextPage, cls, ctx, listEl, announce); return true; }
   }
+  if (!fallbackRender) return false;
   pane.page = nextPage;
   pane.render(mode);
+  return true;
 }
 
 function buildSectionBlocks(triages, sections, window, scoped, vp, virtualize) {
@@ -260,7 +276,7 @@ function buildSectionBlocks(triages, sections, window, scoped, vp, virtualize) {
 /** Render accumulated ticket units as top-level Triages plus ungrouped status/Epic sections inside a `role="grid"`. */
 export function ticketSections(page, ctx) {
   const window = page.tickets_page, scoped = {...ctx, facets: window.facets};
-  const {triages, sections, loadedTickets} = arrange(window, scoped.group, scoped.triageLoads);
+  const {triages, sections, loadedTickets} = scoped.arranged ?? arrange(window, scoped.group, scoped.triageLoads);
   const vp = scoped.viewport ? {rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold, ...scoped.viewport} : null;
   const totalVisible = triages.reduce((s, e) => s + (scoped.expanded?.has(triageDisclosureKey(e.triage)) ? e.members.length : 0), 0)
     + sections.reduce((s, sec) => s + sec.entries.length, 0);
@@ -273,5 +289,5 @@ export function ticketSections(page, ctx) {
     app: scoped.app, onRender: scoped.onPastRender, onOpenTriage: scoped.onOpenTriage, onFilterTriage: scoped.onTriage,
   }) : null;
   return [el("div", {className: "ticket-list-root", attrs: {role: "grid", "aria-label": "Tickets", "aria-rowcount": String(totalVisible)}},
-    heldBar(scoped), summary, ...blocks, past)];
+    summary, ...blocks, past)];
 }

@@ -3,11 +3,12 @@
 import {button, el, note} from "./dom.js";
 import {Popover, menuHead, menuRow} from "./popover.js";
 import {interrupted} from "./loader.js";
-import {defaultFilters, scopedKey, scopedParts} from "./routes.js";
-import {selectedTagIds} from "./ticket-filter.js";
-import {writeTicketsPlace} from "./ticket-intents.js";
+import {applyPendingPlace, reportDesktopView, restoreTicketsPlace, saveTicketsPlace} from "./past-triages.js";
+import {defaultFilters} from "./routes.js";
 import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
+
+export {applyPendingPlace, reportDesktopView, restoreTicketsPlace, saveTicketsPlace};
 
 export const maxSavedViews = 10;
 export const maxViewNameLength = 80;
@@ -29,7 +30,11 @@ const stringFilterKeys = [
 /** Strip search text so saved views in a browser never persist search queries. */
 export function sanitizeSavedFilters(filters = {}) {
   const surface = filters.surface === "trash" ? "trash" : filters.archived ? "archived" : "tickets";
-  const out = {surface, archived: Boolean(filters.archived), tag_ids: Array.isArray(filters.tag_ids) ? [...filters.tag_ids] : []};
+  const out = {
+    surface, archived: Boolean(filters.archived), tag_ids: Array.isArray(filters.tag_ids) ? [...filters.tag_ids] : [],
+    epic_id: filters.epic === "none" || filters.epic_id === "none" ? "none" : "",
+    triage_id: filters.triage === "none" || filters.triage_id === "none" ? "none" : "",
+  };
   for (const [key, fallback] of stringFilterKeys) out[key] = filters[key] || fallback;
   return out;
 }
@@ -211,14 +216,14 @@ export class ViewPopoverController {
   }
 
   #build() {
-    const ctx = this.#latest;
-    const refresh = () => this.#pop?.refresh();
+    const ctx = this.#latest, refresh = () => this.#pop?.refresh();
+    const views = ctx.getViews ? ctx.getViews() : ctx.views;
     const shortcutsBtn = el("button", {
       className: "setting", attrs: {type: "button", role: "switch", "aria-checked": ctx.singleKeyShortcuts ? "true" : "false"},
       data: {key: "view:shortcuts"}, on: {click: () => { ctx.onToggleShortcuts(); refresh(); }},
     }, el("span", {text: "Single-key shortcuts"}), el("span", {className: "switch", attrs: {"aria-hidden": "true"}}));
     return [
-      renderSavedSection({...ctx, activeViewId: this.activeViewId, notice: this.notice}, this.#state, refresh),
+      renderSavedSection({...ctx, views, activeViewId: this.activeViewId, notice: this.notice}, this.#state, refresh),
       el("hr"),
       renderRadioGroup("Group by", "group", groupOptions, ctx.filters.group || "status", v => { ctx.onGroup(v); refresh(); }),
       renderRadioGroup("Sort by", "order", orderOptions, ctx.filters.order || "manual", v => { ctx.onOrder(v); refresh(); }),
@@ -231,56 +236,25 @@ export class ViewPopoverController {
   }
 }
 
-/** Restore unified `tickets` place note (`paneWidth`, `openTriages: [{id, project}]`; never search text). */
-export function restoreTicketsPlace(pane) {
-  const place = pane.host.place;
-  if (!place) return;
-  if (place.paneWidth) pane.rail.setDetailWidth(place.paneWidth);
-  for (const entry of place.openTriages ?? []) {
-    const pid = typeof entry === "string" ? pane.app.state.project : entry?.project;
-    const id = typeof entry === "string" ? entry : entry?.id;
-    if (pid && id) pane.app.state.expanded.add(`triage:${scopedKey(pid, id)}`);
-  }
+/** Prepare ticket-pane environment and anchor before rendering; compose desktop host commands if overwritten. */
+export function prepareTicketsRender(pane, mode, seen, listEl, box, offerCommands) {
+  pane.heights.syncEnvironment(listEl, seen.isNarrow);
+  if (pane.host.available && !globalThis.window?.__checklistPage?.find) offerCommands(pane);
+  return mode === "passive" ? pane.heights.captureAnchor(listEl, box) : null;
 }
 
-/** Persist unified `tickets` place note (`project`, `tab`, `openTriages`, `paneWidth`, `scrollTop`, `open`) via desktop host. */
-export function saveTicketsPlace(pane) {
-  if (!pane.host.can("place")) return;
-  const openTriages = [...pane.app.state.expanded].filter(k => k.startsWith("triage:")).map(k => {
-    try { const [project, id] = JSON.parse(k.slice(7)); return project && id ? {project, id} : null; } catch { return null; }
-  }).filter(Boolean);
-  const {project, tab} = pane.app.state, open = pane.app.detail?.view;
-  const place = writeTicketsPlace({
-    project: project || "", tab: tab === "epics" ? "epics" : "tickets",
-    openTriages, paneWidth: pane.rail.detailWidth, scrollTop: pane.viewport().scrollTop,
-    ...(open?.id && open?.project && open?.kind ? {open: {kind: open.kind, project: open.project, id: open.id}} : {}),
-  });
-  void pane.host.ask("place", {place}).catch(() => {});
+/** Restore anchor, attach ResizeObserver, and apply any pending restored place scroll/anchor after rendering. */
+export function finishTicketsRender(pane, anchor, listEl, box) {
+  pane.heights.restoreAnchor(listEl, anchor, box);
+  pane.heights.observe(listEl, box);
+  applyPendingPlace(pane, listEl, box);
 }
 
-const rawId = val => scopedParts(val)?.[1] || (val && val !== "all" ? val : "");
-const openRecordKinds = new Set(["ticket", "triage", "batch", "epic", "project"]);
-
-function desktopQuery(projectId, filters = {}) {
-  const surface = filters.surface === "trash" ? "trash" : filters.archived ? "closed" : "current";
-  const query = {surface, status: rawId(filters.status) || "all", grouping: filters.group || "status", order: filters.order || "manual", tag_mode: filters.tag_mode || "any"};
-  const tags = selectedTagIds(filters).map(rawId).filter(Boolean).slice(0, 64);
-  if (tags.length) query.tag_ids = tags;
-  const pairs = [
-    ["project", projectId], ["search", filters.text], ["epic", rawId(filters.epic)], ["triage", rawId(filters.triage)],
-    ["planned_assignee", filters.planned_assignee], ["actual_assignee", filters.actual_assignee || filters.assignee],
-  ];
-  for (const [k, v] of pairs) if (v) query[k] = v;
-  return query;
-}
-
-/** Report current filters and open record to the desktop host (`view.{project_id, query, open}` canonical array). */
-export function reportDesktopView(pane, filters = pane.app.state.filters) {
-  if (!pane.host?.can("view")) return;
-  const projectId = pane.app.state.surface === "project" ? pane.app.state.project : null;
-  const v = pane.app.detail?.view;
-  const open = v?.project && v?.id && openRecordKinds.has(v.kind) ? [{kind: v.kind, project: v.project, id: v.id}] : null;
-  void pane.host.ask("view", {...viewScope(projectId), query: desktopQuery(projectId, filters), ...(open ? {open} : {})}).catch(() => {});
+/** Debounce saving the `tickets` place note during rapid scrolling. */
+export function schedulePlaceSave(pane) {
+  if (pane.page?.kind !== "tickets" || !pane.host.can("place")) return;
+  clearTimeout(pane._placeTimer);
+  pane._placeTimer = setTimeout(() => { pane._placeTimer = null; if (pane.page?.kind === "tickets") saveTicketsPlace(pane); }, 150);
 }
 
 /** Build the View ▾ popover callback bundle for `MainPane`. */
@@ -288,12 +262,12 @@ export function buildViewPopoverArgs(pane, projectId, announce) {
   const {state} = pane.app, rowFields = pane.currentRowFields();
   return {
     announce, filters: state.filters, rowFields, singleKeyShortcuts: pane.singleKeyShortcuts,
-    views: pane.viewsStore.list(projectId), canUseDefaults: Boolean(projectId),
+    getViews: () => pane.viewsStore.list(projectId), canUseDefaults: Boolean(projectId),
     onApply: async view => {
       pane.viewPop.activeViewId = view.id;
       if (pane.viewsStore.usesHost) { await pane.viewsStore.applyHost(projectId, view.id); pane.viewPop.close(); return; }
       if (view.rowFields) { pane.rowFieldsOverride = view.rowFields; saveListPrefs({rowFields: view.rowFields, singleKeyShortcuts: pane.singleKeyShortcuts}); }
-      pane.applyTicketFilter({...defaultFilters(), ...view.filters}); pane.viewPop.close();
+      pane.applyTicketFilter({...defaultFilters(), ...view.filters}, {keepActiveView: true}); pane.viewPop.close();
     },
     onSave: async name => { const res = await pane.viewsStore.save(projectId, name, state.filters, rowFields); pane.viewPop.notice = res.notice || res.error || null; if (res.view) pane.viewPop.activeViewId = res.view.id; return res; },
     onUpdate: async id => { pane.viewPop.notice = (await pane.viewsStore.update(projectId, id, state.filters, rowFields)).notice || null; },

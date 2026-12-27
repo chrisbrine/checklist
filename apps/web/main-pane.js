@@ -13,9 +13,9 @@ import {loadTriageMembersFor, reloadOpenTriagesFor} from "./past-triages.js";
 import {followReview} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
-import {activeScrollBox} from "./row-heights.js";
-import {paneApplyFilter, paneCloseDetail, paneStepTicket, wireTicketPane} from "./ticket-select.js";
-import {defaultRowFields} from "./ticket-views.js";
+import {activeScrollBox, keepScroll} from "./row-heights.js";
+import {offerHostCommands, paneApplyFilter, paneCloseDetail, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
+import {defaultRowFields, finishTicketsRender, prepareTicketsRender, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
 import {buildSharedRowContext, commitTicketUpdate, defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
 
 const maxAutoFills = 12, preloadMarginPx = 450;
@@ -32,11 +32,13 @@ export class MainPane {
   #facetCache = new Map(); #raf = null; #scrollRaf = null; #lastVirtualBand = null; #listed = null; #wired = false;
 
   abort() {
+    clearTimeout(this._placeTimer); this._placeTimer = null;
     for (const lane of [this.lane, this.moreLane, this.roster.lane, this.triageLane, this.pastTriages]) lane.abort();
     this.loadingMore = false;
   }
 
   clear(place = null) {
+    clearTimeout(this._placeTimer); this._placeTimer = null;
     this.page = this.next = this.loadMoreError = this.#lastVirtualBand = this.budgetError = null;
     this.#listed = place; this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.orderedTickets = [];
     this.triageLoads.clear(); this.#facetCache.clear(); this.held.clear(); this.selection.exit();
@@ -61,7 +63,7 @@ export class MainPane {
     this.rail.mount(this.app);
     if (!this.#wired) { this.#wired = true; wireTicketPane(this); }
     observePager(preloadMarginPx, () => { void this.loadMore(); }, () => {
-      this.autoFills = 0; this.held.noteScroll(); this.#scheduleAutoFill(); this.#scheduleVirtualRender();
+      this.autoFills = 0; this.held.noteScroll(); this.#scheduleAutoFill(); this.#scheduleVirtualRender(); schedulePlaceSave(this);
     });
   }
 
@@ -71,9 +73,14 @@ export class MainPane {
   }
 
   findOrderedTicket(key) { return this.orderedTickets.find(t => `ticket:${scopedKey(t.project_id, t.id)}` === key) ?? null; }
-  applyTicketFilter(nextFilters) { paneApplyFilter(this, nextFilters); }
+  applyTicketFilter(nextFilters, opts) { paneApplyFilter(this, nextFilters, opts); }
   stepTicket(delta) { paneStepTicket(this, delta); }
+  previewTicket(ticket) { panePreviewTicket(this, ticket); }
+  selectById(id) { paneSelectById(this, id); }
   closeDetail() { paneCloseDetail(this); }
+  flushHeld() { this.held.flush(); }
+  syncSummary() { this.#updatePager(); }
+  refreshToolbar() { if (this.page?.kind === "tickets") this.#paintToolbar(buildSharedToolbar(this, this.page.data, this.orderedTickets, announce), "passive", true); }
   #facetKey() { return this.app.state.surface === "project" ? this.app.state.project : "__all__"; }
   #applyCachedFacets(page) { return cachePageFacets(this.#facetCache, this.#facetKey(), page); }
   #currentSpec() { return this.app.state.surface === "integrations" ? {kind: "integrations", title: "Integrations"} : spec(this.app, this.#facetCache.has(this.#facetKey()) ? {facets: "none"} : null); }
@@ -82,9 +89,9 @@ export class MainPane {
     if (this.page?.kind !== "tickets" || this.#scrollRaf !== null) return;
     const vp = this.viewport();
     if (!vp.height || this.page.data.tickets_page.units.length <= (vp.threshold ?? virtualThreshold)) return;
-    const band = Math.floor(vp.scrollTop / ((vp.rowHeight ?? defaultRowHeight) * 4));
+    const band = Math.floor(vp.scrollTop / ((vp.rowHeight ?? defaultRowHeight) * 6));
     if (band === this.#lastVirtualBand) return;
-    const run = () => { this.#scrollRaf = null; const cur = this.viewport(); this.#lastVirtualBand = Math.floor(cur.scrollTop / ((cur.rowHeight ?? defaultRowHeight) * 4)); this.render("scroll"); };
+    const run = () => { this.#scrollRaf = null; const cur = this.viewport(); this.#lastVirtualBand = Math.floor(cur.scrollTop / ((cur.rowHeight ?? defaultRowHeight) * 6)); this.render("scroll"); };
     if (typeof window?.requestAnimationFrame === "function") this.#scrollRaf = window.requestAnimationFrame(run);
     else run();
   }
@@ -136,8 +143,7 @@ export class MainPane {
   }
 
   async #applyDeltaBatch(updates, signal) {
-    const {state} = this.app;
-    let nextPage = this.page;
+    const {state} = this.app; let nextPage = this.page;
     for (const {projectId, ids} of updates) {
       try {
         const res = await this.app.reader.json(paths.ticketDelta(projectId, ids, state.filters), "decodeRichTickets", {project_id: projectId}, signal);
@@ -148,18 +154,15 @@ export class MainPane {
     commitTicketUpdate(this, nextPage, "passive", ui.list, announce); this.#planMore(); return true;
   }
 
-  async applyDeltas(deltas) {
-    const updates = resolveDeltaUpdates(deltas, this.page, this.app.state, this);
-    return !updates ? false : updates.length ? this.app.run(this.lane, signal => this.#applyDeltaBatch(updates, signal)) : true;
-  }
+  async applyDeltas(deltas) { const u = resolveDeltaUpdates(deltas, this.page, this.app.state, this); return !u ? false : u.length ? this.app.run(this.lane, s => this.#applyDeltaBatch(u, s)) : true; }
 
-  async applyTicketDelta(projectId, ticketChanges, signal) {
-    const ids = new Map((ticketChanges ?? []).map(item => [typeof item === "string" ? item : item?.id, null]).filter(([id]) => Boolean(id)));
-    const updates = resolveDeltaUpdates(new Map([[projectId, ids]]), this.page, this.app.state, this);
-    return !updates ? false : updates.length ? this.#applyDeltaBatch(updates, signal) : true;
+  async applyTicketDelta(projectId, ticketChanges) {
+    const ids = new Map((ticketChanges ?? []).map(i => [typeof i === "string" ? i : i?.id, null]).filter(([id]) => Boolean(id)));
+    return this.applyDeltas(new Map([[projectId, ids]]));
   }
 
   #resetBeforeLoad() {
+    clearTimeout(this.filterPop.debounce.timer);
     this.moreLane.abort(); this.triageLane.abort(); this.triageLoads.clear(); this.held.clear();
     this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null; setStatus("Loading…");
   }
@@ -174,6 +177,7 @@ export class MainPane {
 
   async #afterPage(current, signal, mode) {
     this.next = this.page.next; this.loadMoreError = null; this.#listed = placeOf(this.app.state);
+    if (current.kind === "tickets" && !this.placeRestored) restoreTicketsPlace(this);
     if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
     if (mode === "passive" && current.kind === "agents") await this.roster.reload(signal);
     if (mode === "passive" && current.kind === "tickets") await reloadOpenTriagesFor(this, signal, (t, s) => this.#fetchTriage(t, s));
@@ -189,9 +193,9 @@ export class MainPane {
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, signal);
       this.wantsMore ||= mode === "passive" && this.page !== before;
       const hydrated = this.#applyCachedFacets(next);
-      if (mode === "passive" && this.held.isHeld && current.kind === "tickets" && this.page?.kind === "tickets") {
-        commitTicketUpdate(this, hydrated, "passive", ui.list, announce);
-        return true;
+      if (mode === "passive" && current.kind === "tickets" && this.page?.kind === "tickets"
+          && commitTicketUpdate(this, hydrated, "passive", ui.list, announce, false)) {
+        this.#listed = placeOf(this.app.state); this.#planMore(); return true;
       }
       this.page = hydrated;
       if (this.#adoptSourceFilter(current)) return this.#page(this.#currentSpec(), signal, mode);
@@ -242,7 +246,7 @@ export class MainPane {
     setPager({hasMore: Boolean(this.next), loading: this.loadingMore || this.wantsMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
   }
 
-  #keepToolbar(mode) { return mode === "scroll" || (mode === "passive" && ui.toolbar.contains(document.activeElement)); }
+  #keepToolbar(mode) { return mode === "scroll" || (mode === "passive" && document.activeElement?.dataset?.key === "filter:text"); }
 
   #view(viewport, withToolbar = true) {
     if (this.page.kind !== "tickets") return views[this.page.kind](this.page.data, this.app, viewport);
@@ -253,28 +257,26 @@ export class MainPane {
 
   #placeRows(seen, drawn) {
     const now = this.viewport();
-    if (now.triagesHeight !== seen.triagesHeight && ui.list.querySelector(".virtual-spacer")) replace(ui.list, this.#view(now, false).nodes, {passive: true, scroll: true, ...drawn});
+    if (Math.abs(now.triagesHeight - seen.triagesHeight) >= 2 && ui.list.querySelector(".virtual-spacer")) replace(ui.list, this.#view(now, false).nodes, {passive: true, scroll: true, ...drawn});
   }
 
   #paintToolbar(toolbar, mode, passive) {
     if (!toolbar || this.#keepToolbar(mode)) return;
-    const active = document.activeElement?.dataset?.key === "filter:text" ? document.activeElement : null;
-    const caret = active ? [active.selectionStart, active.selectionEnd] : null;
+    const el = document.activeElement?.dataset?.key === "filter:text" ? document.activeElement : null, caret = el ? [el.selectionStart, el.selectionEnd] : null;
     replace(ui.toolbar, [toolbar], {passive, announce});
-    if (caret) { const next = ui.toolbar.querySelector?.('[data-key="filter:text"]'); next?.focus?.(); next?.setSelectionRange?.(caret[0], caret[1]); }
+    const next = caret ? ui.toolbar.querySelector?.('[data-key="filter:text"]') : null;
+    if (next) { next.focus?.(); next.setSelectionRange?.(caret[0], caret[1]); }
   }
 
   render(mode = "passive") {
     if (!this.page) return;
-    const scroll = mode === "scroll", passive = mode === "passive" || mode === "filter" || scroll;
-    const seen = this.viewport(), box = activeScrollBox(ui.main);
-    const anchor = mode === "passive" && this.page.kind === "tickets" ? this.heights.captureAnchor(ui.list, box) : null;
-    if (this.page.kind === "tickets") this.heights.syncEnvironment(ui.list, seen.isNarrow);
+    const scroll = mode === "scroll", passive = mode !== "enter" && mode !== "initial";
+    const seen = this.viewport(), box = activeScrollBox(ui.main), isTickets = this.page.kind === "tickets";
+    const anchor = isTickets ? prepareTicketsRender(this, mode, seen, ui.list, box, offerHostCommands) : null;
     const view = this.#view(seen, !this.#keepToolbar(mode)), drawn = {announce, placed: () => this.app.deck.place()};
     this.#paintToolbar(view.toolbar, mode, passive);
-    replace(ui.list, view.nodes, {passive, scroll, ...drawn});
-    this.#placeRows(seen, drawn);
-    if (this.page.kind === "tickets") { this.heights.restoreAnchor(ui.list, anchor, box); this.heights.observe(ui.list, box); }
+    keepScroll(ui.list, box, () => { replace(ui.list, view.nodes, {passive, scroll, ...drawn}); this.#placeRows(seen, drawn); }, {scroll});
+    if (isTickets) finishTicketsRender(this, anchor, ui.list, box);
     else if (this.page.kind === "rounds") this.app.reviewPage.placed();
     this.next = view.next;
     if (!scroll) this.#summarize(view);

@@ -6,7 +6,7 @@ import {applyTicketDeltas} from "./loader.js";
 import {ReadRefused} from "./read.js";
 import {projectSelector, scopedKey} from "./routes.js";
 import {TicketHost, readTicketsPlace, writeTicketsPlace} from "./ticket-intents.js";
-import {restoreTicketsPlace, saveTicketsPlace} from "./ticket-views.js";
+import {applyPendingPlace, restoreTicketsPlace, saveTicketsPlace} from "./ticket-views.js";
 
 installDom();
 const {RailController, createSeparator, projectSearchThreshold, renderArchivedBanner} = await import("./rail.js");
@@ -155,4 +155,50 @@ test("tickets place note aligns with CL-913 unified schema (openTriages, paneWid
   assert.equal(saved.paneWidth, 512);
   assert.deepEqual(saved.openTriages, [{id: "tri-1", project}, {id: "tri-2", project}]);
   assert.deepEqual(saved.open, {id: "t-1", kind: "ticket", project});
+  // F8: applyPendingPlace restores scrollTop and invokes anchor restoration once rendered.
+  let anchorRestored = null, scrollRendered = false;
+  const box = {scrollTop: 0};
+  pane.heights = {restoreAnchor: (_l, a) => { anchorRestored = a; return 0; }};
+  pane.render = m => { if (m === "scroll") scrollRendered = true; };
+  applyPendingPlace(pane, document.getElementById("list"), box);
+  assert.equal(box.scrollTop, 840);
+  assert.equal(scrollRendered, true);
+  assert.deepEqual(anchorRestored, {key: scopedKey(project, "t-1"), top: 14});
+});
+
+test("F10: rail search filters both active and archived projects and opening archived never duplicates into active list", async () => {
+  const railEl = document.getElementById("rail"), projectsEl = document.getElementById("projects");
+  railEl.replaceChildren(projectsEl);
+  const active12 = Array.from({length: 12}, (_, i) => ({id: `p-${i}`, name: `Other ${i}`, archived: false}));
+  const paintActive = list => {
+    projectsEl.replaceChildren(...list.map(p => {
+      const li = document.createElement("li"), btn = document.createElement("button");
+      btn.textContent = p.name; btn.dataset.key = `project:${p.id}`; li.append(btn); return li;
+    }));
+  };
+  paintActive(active12);
+  const ctrl = new RailController();
+  const app = {
+    state: {surface: "all", project: null, projects: [...active12]},
+    run: async (_lane, fn) => fn(new AbortController().signal),
+    reader: {json: async () => ({data: {projects: [{id: "arch-1", name: "Old work", archived: true}], has_more: false}})},
+    go: async () => { paintActive(app.state.projects); ctrl.sync(app); },
+  };
+  ctrl.mount(app);
+  const archBtn = railEl.querySelectorAll("BUTTON").find(b => b.dataset.key === "rail:archived-toggle");
+  archBtn.listeners.get("click")[0]();
+  await ctrl.loadArchived(app, null);
+  // Searching "Other 10" hides "Old work" inside archived projects list.
+  const search = railEl.querySelectorAll("INPUT").find(i => i.dataset.key === "rail:search");
+  search.value = "Other 10";
+  search.listeners.get("input")[0]({currentTarget: search});
+  const archHost = railEl.querySelectorAll("DIV").find(n => n.classes.has("rail-archived-host"));
+  const archLi = archHost.querySelectorAll("LI")[0];
+  assert.equal(archLi.hidden, true, "archived project hidden when search does not match");
+  // Clear search and open Old work -> active #projects keeps 12 active entries with zero duplicate.
+  search.value = "";
+  search.listeners.get("input")[0]({currentTarget: search});
+  const openArch = railEl.querySelectorAll("BUTTON").find(b => b.dataset.key === "archived-project:arch-1");
+  openArch.listeners.get("click")[0]();
+  assert.equal(projectsEl.querySelectorAll("LI").length, 12, "archived project never duplicated in active #projects");
 });

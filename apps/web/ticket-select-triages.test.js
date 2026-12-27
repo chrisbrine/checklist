@@ -7,7 +7,8 @@ import {scopedKey} from "./routes.js";
 installDom();
 const {arrange, triageMatchSummary, triageStateCounts, visibleOrder} = await import("./ticket-groups.js");
 const {TicketHost} = await import("./ticket-intents.js");
-const {TicketSelection, adjacentTicket, handleTicketKeydown, maxBulkSelection, paneCloseDetail, paneOpenNewTicket, renderSelectionBar, routeRowClick} = await import("./ticket-select.js");
+const {TicketSelection, adjacentTicket, handleTicketKeydown, maxBulkSelection, offerHostCommands, paneCloseDetail, paneOpenNewTicket, panePreviewTicket, paneStepTicket, paneToggleSelectMode, renderSelectionBar, routeRowClick} = await import("./ticket-select.js");
+const {createTicketRow} = await import("./ticket-row.js");
 const {PastTriagesController, renderPastTriages} = await import("./past-triages.js");
 const {ticketSections, triageDisclosureKey} = await import("./tickets-view.js");
 
@@ -195,4 +196,53 @@ test("PastTriagesController fetches only when opened, asks for project in All Ti
   app.reader.json = async () => { throw new ReadRefused(404, "NOT_FOUND"); };
   await oldCtrl.toggle(app);
   assert.equal(oldCtrl.status, "unsupported");
+});
+
+test("rework regressions: roving tabindex, multi-step arrow nav, safe Space preview, composed host commands and Select toolbar", async () => {
+  // F7: Single grid tab stop via roving tabindex on createTicketRow.
+  const t1 = makeTicket(1), t2 = makeTicket(2), t3 = makeTicket(3);
+  const k1 = `ticket:${scopedKey(project, "t-1")}`;
+  const r1 = createTicketRow(t1, {shared: true, group: "status", activeRowKey: k1, onSelect() {}}, 1);
+  const r2 = createTicketRow(t2, {shared: true, group: "status", activeRowKey: k1, onSelect() {}}, 2);
+  assert.equal(r1.querySelectorAll("BUTTON")[0].getAttribute("tabindex"), "0");
+  assert.equal(r2.querySelectorAll("BUTTON")[0].getAttribute("tabindex"), "-1");
+
+  // F7: Multi-step ArrowDown advances through visible rows without stealing focus via app.select, and Space opens Files after detail loads.
+  const listEl = document.getElementById("list");
+  listEl.replaceChildren(r1, r2, createTicketRow(t3, {shared: true, group: "status", activeRowKey: k1, onSelect() {}}, 3));
+  let selectedCalls = 0, segChosen = null, renders = [];
+  const detail = {view: null, data: null, selectSegment: id => { segChosen = id; }, clear() {}};
+  const pane = {
+    page: {kind: "tickets"}, orderedTickets: [t1, t2, t3], activeRowKey: k1, lastFocusedTicketKey: k1,
+    selection: new TicketSelection(), held: {setReason() {}},
+    heights: {estimateOffset: () => 0}, viewport: () => ({height: 600, isNarrow: false}),
+    app: {state: {selected: null}, detail, select: async t => { selectedCalls += 1; detail.view = {kind: "ticket", id: t.id}; detail.data = {summary: t}; }},
+    render: m => renders.push(m),
+  };
+  paneStepTicket(pane, 1);
+  paneStepTicket(pane, 1);
+  assert.equal(selectedCalls, 0, "arrow stepping keeps focus in list without calling app.select");
+  assert.equal(pane.activeRowKey, `ticket:${scopedKey(project, "t-3")}`);
+  panePreviewTicket(pane, t3);
+  await Promise.resolve();
+  assert.equal(segChosen, "files", "Space preview switches to files after detail data loads");
+
+  // F8: offerHostCommands composes over media offerPage so find, back, close, preview, move & playAll all exist.
+  const prevPage = globalThis.window.__checklistPage;
+  let mediaPlayed = false;
+  globalThis.window.__checklistPage = Object.freeze({version: 1, refresh() {}, move() {}, select() {}, playAll() { mediaPlayed = true; }});
+  const host = new TicketHost({__checklistHost: {version: 1, capabilities: ["bulk_form"], request: async () => ({})}});
+  offerHostCommands({...pane, host, _mediaPage: null, stepTicket() {}, closeDetail() {}});
+  for (const fn of ["refresh", "move", "select", "find", "back", "close", "preview", "playAll"]) {
+    assert.equal(typeof globalThis.window.__checklistPage[fn], "function", `missing desktop command ${fn}`);
+  }
+  globalThis.window.__checklistPage.playAll();
+  assert.equal(mediaPlayed, true);
+  globalThis.window.__checklistPage = prevPage;
+
+  // F9: Clicking Select explicitly re-renders the toolbar immediately even while focus is inside the toolbar.
+  renders = [];
+  paneToggleSelectMode(pane);
+  assert.equal(pane.selection.active, true);
+  assert.deepEqual(renders, ["toolbar"]);
 });

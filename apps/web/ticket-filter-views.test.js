@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
-import {defaultFilters, scopedKey} from "./routes.js";
+import {defaultFilters, encodeFilter, scopedKey} from "./routes.js";
 
 installDom();
-const {renderStatePills, renderSurfaceSegments, ticketMatchesFilters, ticketToolbar} = await import("./filters-view.js");
+const {renderSearchBox, renderStatePills, renderSurfaceSegments, ticketMatchesFilters, ticketToolbar} = await import("./filters-view.js");
 const {WorkerCatalog, activeFilterCount, buildFilterPopover, checkFilterBudget, renderActiveChips} = await import("./ticket-filter.js");
-const {SavedViewsStore, defaultRowFields, loadProjectDefaultView, maxSavedViews, reportDesktopView, sanitizeSavedFilters} = await import("./ticket-views.js");
+const {SavedViewsStore, ViewPopoverController, buildViewPopoverArgs, defaultRowFields, loadProjectDefaultView, maxSavedViews, reportDesktopView, sanitizeSavedFilters} = await import("./ticket-views.js");
 const {TicketHost} = await import("./ticket-intents.js");
 
 const project = "proj-demo";
@@ -194,4 +194,60 @@ test("SavedViewsStore never persists search text in browser, enforces 10-view ca
   assert.deepEqual(dv, {group_by: "epic", order_by: "priority"});
   const oldDv = await loadProjectDefaultView({json: async () => { throw new Error("404"); }}, project, new AbortController().signal);
   assert.equal(oldDv, null);
+});
+
+test("rework regressions: No Epic/No Triage sentinels, Any worker, search+Trash timer cancel, and live View popover", async () => {
+  const storage = installLocalStorage();
+  let picked = defaultFilters();
+  const pop = buildFilterPopover({
+    filters: picked, facets, projectName: null, workers: {rows: [], next: null},
+    searchMap: new Map(), onFilter: f => { picked = f; }, onRefresh: () => {}, onLoadMoreWorkers: () => {},
+  });
+  // F3: No Epic & No Triage preserve native "none" sentinel through encodeFilter and ticketMatchesFilters.
+  const findBtn = key => pop.flatMap(s => s.querySelectorAll("BUTTON")).find(b => b.dataset.key === key);
+  findBtn("f:epic:none").listeners.get("click")[0]();
+  const pop2 = buildFilterPopover({filters: picked, facets, projectName: null, workers: {rows: [], next: null}, searchMap: new Map(), onFilter: f => { picked = f; }, onRefresh: () => {}, onLoadMoreWorkers: () => {}});
+  pop2.flatMap(s => s.querySelectorAll("BUTTON")).find(b => b.dataset.key === "f:triage:none").listeners.get("click")[0]();
+  const decoded = JSON.parse(Buffer.from(encodeFilter(picked), "base64url").toString("utf8"));
+  assert.equal(decoded.view.epic_id, "none");
+  assert.equal(decoded.view.triage_id, "none");
+  assert.equal(ticketMatchesFilters(makeTicket({epic_id: "ep-1", triage_id: null}), picked), false);
+  assert.equal(ticketMatchesFilters(makeTicket({epic_id: null, triage_id: null}), picked), true);
+  assert.equal(sanitizeSavedFilters(picked).epic_id, "none");
+
+  // F4: Native "Any worker" (agent) choice present & matches assigned tickets only.
+  assert.ok(findBtn("f:planned_assignee:agent"), "Any worker choice present");
+  assert.equal(ticketMatchesFilters(makeTicket({planned_assignee: "Painter"}), {planned_assignee: "agent"}), true);
+  assert.equal(ticketMatchesFilters(makeTicket({planned_assignee: null}), {planned_assignee: "agent"}), false);
+
+  // F5: Pending 300ms search timer is canceled when switching to Trash so Open never overwrites Trash.
+  const debounce = {timer: null}, applied = [];
+  const searchForm = renderSearchBox(defaultFilters(), {onSearch: t => applied.push({surface: "tickets", text: t}), onClear: () => {}, debounceState: debounce});
+  const searchInput = searchForm.querySelector("INPUT");
+  searchInput.value = "late";
+  searchInput.listeners.get("input")[0]({currentTarget: searchInput});
+  const segs = renderSurfaceSegments(defaultFilters(), f => applied.push(f), debounce);
+  segs.querySelector('[data-key="surface:trash"]').listeners.get("click")[0]();
+  await new Promise(r => setTimeout(r, 340));
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].surface, "trash");
+
+  // F6: Saved view shows immediately via live getViews() and retains activeViewId after apply.
+  const store = new SavedViewsStore(null), viewPop = new ViewPopoverController();
+  let lastOpts = null;
+  const pane = {
+    app: {state: {surface: "project", project, filters: {...defaultFilters(), status: "active"}}},
+    viewsStore: store, viewPop, singleKeyShortcuts: true, rowFieldsOverride: null,
+    currentRowFields: () => defaultRowFields(false),
+    applyTicketFilter: (_f, opts) => { lastOpts = opts; },
+    render() {},
+  };
+  const args = buildViewPopoverArgs(pane, project, () => {});
+  const res = await args.onSave("Immediate view");
+  assert.equal(res.ok, true);
+  assert.equal(args.getViews().some(v => v.name === "Immediate view"), true);
+  await args.onApply(res.view);
+  assert.equal(lastOpts?.keepActiveView, true);
+  assert.equal(viewPop.activeViewId, res.view.id);
+  assert.ok(storage.size >= 1);
 });

@@ -7,15 +7,10 @@ import {ReadRefused} from "./read.js";
 import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
 
-const railWidthKey = "checklist.rail.width.v1";
-const railHiddenKey = "checklist.rail.hidden.v1";
-const minRailPx = 160;
-const maxRailPx = 360;
-const defaultRailPx = 208;
-const minDetailPx = 390;
-const maxDetailPx = 660;
-const defaultDetailPx = 480;
+const railWidthKey = "checklist.rail.width.v1", railHiddenKey = "checklist.rail.hidden.v1";
+const minRailPx = 160, maxRailPx = 360, defaultRailPx = 208, minDetailPx = 390, maxDetailPx = 660, defaultDetailPx = 480;
 export const projectSearchThreshold = 12;
+const byId = id => document.getElementById(id);
 
 function clamp(val, lo, hi) { return Math.max(lo, Math.min(hi, Math.round(val))); }
 
@@ -79,23 +74,11 @@ export function renderArchivedBanner(project, host) {
 
 /** Enhances `#rail` with project search (>= 12), folded archived projects, hide/show and resizable separators. */
 export class RailController {
-  #lane = new Lane();
-  #searchText = "";
-  #archivedOpen = false;
-  #archivedRows = [];
-  #archivedNext = null;
-  #archivedStatus = "idle";
-  #archivedError = null;
-  #railWidth = readInt(railWidthKey, defaultRailPx, minRailPx, maxRailPx);
-  #detailWidth = defaultDetailPx;
-  #railHidden = false;
-  #mounted = false;
-  #searchHost = null;
-  #archivedHost = null;
-  #railSep = null;
-  #detailSep = null;
-  #hideBtn = null;
-  #onDetailResize = null;
+  #lane = new Lane(); #searchText = ""; #archivedOpen = false; #archivedRows = []; #archivedNext = null;
+  #archivedStatus = "idle"; #archivedError = null; #railWidth = readInt(railWidthKey, defaultRailPx, minRailPx, maxRailPx);
+  #detailWidth = defaultDetailPx; #railHidden = false; #mounted = false;
+  #searchHost = null; #archivedHost = null; #railSep = null; #detailSep = null; #hideBtn = null;
+  #onDetailResize = null; #app = null; #projectsObserver = null;
 
   constructor({onDetailResize = null} = {}) {
     this.#onDetailResize = onDetailResize;
@@ -141,6 +124,10 @@ export class RailController {
     const projectsList = document.getElementById("projects");
     if (projectsList && projectsList.parentNode === rail && typeof rail.insertBefore === "function") rail.insertBefore(this.#searchHost, projectsList);
     else rail.append(this.#searchHost);
+    if (projectsList && typeof MutationObserver === "function") {
+      this.#projectsObserver = new MutationObserver(() => this.#filterProjects());
+      this.#projectsObserver.observe(projectsList, {childList: true});
+    }
     this.#archivedHost = el("div", {className: "rail-archived-host"});
     rail.append(this.#archivedHost);
     this.#railSep = createSeparator({
@@ -176,11 +163,12 @@ export class RailController {
     }
   }
 
-  /** Sync project search visibility (>= 12 projects), filter active list, and render folded archived group. */
+  /** Sync project search visibility (>= 12 projects), filter active & archived lists, and keep archived projects out of active list. */
   sync(app) {
     if (!this.#mounted) return;
-    const total = (app.state.projects?.length ?? 0) + this.#archivedRows.length;
-    const showSearch = total >= projectSearchThreshold;
+    this.#app = app;
+    const activeCount = (app.state.projects ?? []).filter(p => !p.archived).length;
+    const showSearch = activeCount + this.#archivedRows.length >= projectSearchThreshold;
     this.#searchHost.hidden = !showSearch;
     if (showSearch && !this.#searchHost.querySelector("input")) {
       const input = el("input", {
@@ -195,14 +183,21 @@ export class RailController {
     this.#renderArchived(app);
   }
 
+  #archivedIdSet() {
+    const ids = new Set(this.#archivedRows.map(p => p.id));
+    for (const p of this.#app?.state?.projects ?? []) if (p.archived) ids.add(p.id);
+    return ids;
+  }
+
   #filterProjects() {
-    const needle = this.#searchText.trim().toLowerCase();
-    const list = document.getElementById("projects");
-    if (!list) return;
-    for (const item of list.querySelectorAll("li")) {
-      const name = item.textContent.toLowerCase();
-      item.hidden = Boolean(needle && !name.includes(needle));
+    const needle = this.#searchText.trim().toLowerCase(), archivedIds = this.#archivedIdSet();
+    const hideBy = li => { li.hidden = Boolean(needle && !li.textContent.toLowerCase().includes(needle)); };
+    for (const li of [...(byId("projects")?.querySelectorAll("li") ?? [])]) {
+      const key = li.querySelector?.("button")?.dataset?.key ?? "";
+      if (key.startsWith("project:") && archivedIds.has(key.slice(8))) li.remove();
+      else hideBy(li);
     }
+    for (const li of this.#archivedHost?.querySelectorAll("li") ?? []) hideBy(li);
   }
 
   async loadArchived(app, cursor = null) {
@@ -270,10 +265,7 @@ export class RailController {
 
   clear() {
     this.#lane.abort();
-    this.#archivedRows = [];
-    this.#archivedNext = null;
-    this.#archivedStatus = "idle";
-    this.#archivedOpen = false;
-    this.#searchText = "";
+    this.#archivedRows = []; this.#archivedNext = null; this.#archivedStatus = "idle";
+    this.#archivedOpen = false; this.#searchText = "";
   }
 }

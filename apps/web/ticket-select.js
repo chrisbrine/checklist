@@ -1,86 +1,19 @@
 /* Multi-select state, bulk selection bar (desktop only), keyboard navigation and list interaction wiring (CL-864 T2: rows 23, 61, 63). */
 import {button, el} from "./dom.js";
 import {scopedKey, scopedParts} from "./routes.js";
+import {activeScrollBox} from "./row-heights.js";
 import {checkFilterBudget} from "./ticket-filter.js";
-import {bulkMaxTickets} from "./ticket-intents.js";
+import {TicketSelection, adjacentTicket, maxBulkSelection} from "./ticket-groups.js";
+import {hasSecondLine} from "./ticket-row.js";
 import {reportDesktopView, saveTicketsPlace} from "./ticket-views.js";
 
+export {TicketSelection, adjacentTicket, maxBulkSelection};
 const byId = id => globalThis.document?.getElementById?.(id) ?? null;
 
-export const maxBulkSelection = bulkMaxTickets;
 export const bulkActions = Object.freeze([
   ["status", "Status…"], ["tags", "Tags…"], ["assignee", "Assignee…"],
   ["epic", "Epic…"], ["triage", "Triage…"], ["archive", "Archive…"],
 ]);
-
-/** Selection state over displayed tickets, supporting single toggles, ⇧-ranges, Select shown and 200-ticket project scope. */
-export class TicketSelection {
-  #active = false;
-  #items = new Map();
-  #anchorKey = null;
-
-  get active() { return this.#active; }
-  get count() { return this.#items.size; }
-  get anchorKey() { return this.#anchorKey; }
-  has(ticket) { return this.#items.has(scopedKey(ticket.project_id, ticket.id)); }
-  enter() { this.#active = true; }
-  clear() { this.#items.clear(); this.#anchorKey = null; }
-  exit() { this.clear(); this.#active = false; }
-
-  toggle(ticket) {
-    this.#active = true;
-    const key = scopedKey(ticket.project_id, ticket.id);
-    if (this.#items.has(key)) this.#items.delete(key);
-    else this.#items.set(key, {id: ticket.id, project_id: ticket.project_id, key: ticket.key});
-    this.#anchorKey = key;
-    return this.#items.has(key);
-  }
-
-  selectRange(ticket, orderedTickets) {
-    this.#active = true;
-    const targetKey = scopedKey(ticket.project_id, ticket.id);
-    const keys = orderedTickets.map(item => scopedKey(item.project_id, item.id));
-    const endIdx = keys.indexOf(targetKey);
-    if (endIdx < 0) return this.toggle(ticket);
-    const startIdx = this.#anchorKey ? keys.indexOf(this.#anchorKey) : endIdx;
-    const [from, to] = startIdx >= 0 ? [Math.min(startIdx, endIdx), Math.max(startIdx, endIdx)] : [endIdx, endIdx];
-    for (let i = from; i <= to; i += 1) {
-      const row = orderedTickets[i];
-      this.#items.set(keys[i], {id: row.id, project_id: row.project_id, key: row.key});
-    }
-    this.#anchorKey = targetKey;
-    return this.#items.size;
-  }
-
-  selectShown(orderedTickets, preferredProjectId = null) {
-    this.#active = true;
-    const targetProject = preferredProjectId || this.#primaryProject() || orderedTickets[0]?.project_id || null;
-    if (!targetProject) return 0;
-    for (const row of orderedTickets) {
-      if (row.project_id !== targetProject) continue;
-      if (this.#items.size >= maxBulkSelection) break;
-      this.#items.set(scopedKey(row.project_id, row.id), {id: row.id, project_id: row.project_id, key: row.key});
-    }
-    return this.#items.size;
-  }
-
-  retain(validKeys) {
-    if (!validKeys) return;
-    for (const key of [...this.#items.keys()]) if (!validKeys.has(key)) this.#items.delete(key);
-  }
-
-  #primaryProject() { return this.#items.values().next().value?.project_id ?? null; }
-
-  eligible(preferredProjectId = null) {
-    const all = [...this.#items.values()], projectId = preferredProjectId || this.#primaryProject();
-    const sameProject = projectId ? all.filter(item => item.project_id === projectId) : [];
-    const ids = sameProject.slice(0, maxBulkSelection).map(item => item.id);
-    return {
-      projectId, ids, totalSelected: all.length, eligibleCount: ids.length,
-      crossProject: all.length > sameProject.length, capped: sameProject.length > maxBulkSelection,
-    };
-  }
-}
 
 function selectionCountText(summary) {
   if (!summary.totalSelected) return "0 selected";
@@ -121,15 +54,6 @@ export function routeRowClick(ticket, trigger, event, {canSelect, selection, ord
 
 const editableTags = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 const isEditable = target => editableTags.has(target?.tagName?.toUpperCase?.() ?? "") || Boolean(target?.isContentEditable);
-
-/** Compute next/previous ticket in visible order (through open Triages and ordinary sections). */
-export function adjacentTicket(ordered, currentKey, delta) {
-  if (!ordered.length) return null;
-  const keys = ordered.map(t => `ticket:${scopedKey(t.project_id, t.id)}`);
-  const idx = currentKey ? keys.indexOf(currentKey) : -1;
-  const nextIdx = idx < 0 ? (delta < 0 ? ordered.length - 1 : 0) : Math.max(0, Math.min(ordered.length - 1, idx + delta));
-  return {ticket: ordered[nextIdx], key: keys[nextIdx], index: nextIdx};
-}
 
 let helpDialog = null;
 
@@ -201,7 +125,11 @@ export function wireTicketPane(pane) {
   const list = byId("list"), main = byId("main"), shell = byId("shell");
   list?.addEventListener?.("pointerenter", () => held.setReason("pointer", true));
   list?.addEventListener?.("pointerleave", () => held.setReason("pointer", false));
-  list?.addEventListener?.("focusin", () => held.setReason("focus", true));
+  list?.addEventListener?.("focusin", e => {
+    held.setReason("focus", true);
+    const k = e.target?.closest?.("[data-key]")?.dataset?.key;
+    if (k?.startsWith("ticket:")) { pane.activeRowKey = k; pane.lastFocusedTicketKey = k; }
+  });
   list?.addEventListener?.("focusout", e => { if (!list.contains(e.relatedTarget)) held.setReason("focus", false); });
   list?.addEventListener?.("touchstart", () => held.touchStart(), {passive: true});
   list?.addEventListener?.("touchend", () => held.touchEnd(), {passive: true});
@@ -215,20 +143,27 @@ export function wireTicketPane(pane) {
     if (heights.syncEnvironment(list, pane.viewport().isNarrow) && pane.page?.kind === "tickets") pane.render("scroll");
   });
   offerHostCommands(pane);
+  queueMicrotask(() => offerHostCommands(pane));
 }
 
-function offerHostCommands(pane) {
+/** Compose desktop host commands over any media-page registration so `find`, `back`, `close`, `preview` and `move` survive `main.js`. */
+export function offerHostCommands(pane) {
   if (!pane.host?.available) return;
-  const prev = globalThis.window?.__checklistPage;
+  const cur = globalThis.window?.__checklistPage;
+  if (cur && !cur.find) pane._mediaPage = cur;
+  const media = pane._mediaPage;
   pane.host.offer({
-    refresh: () => prev?.refresh?.(),
-    move: delta => (pane.page?.kind === "tickets" ? pane.stepTicket(Math.sign(delta)) : prev?.move?.(delta)),
-    select: id => prev?.select?.(id),
+    refresh: () => media?.refresh?.(),
+    move: delta => (pane.page?.kind === "tickets" ? pane.stepTicket(Math.sign(delta)) : media?.move?.(delta)),
+    select: id => (pane.page?.kind === "tickets" ? paneSelectById(pane, String(id)) : media?.select?.(id)),
     find: () => byId("toolbar")?.querySelector?.('[data-key="filter:text"]')?.focus?.(),
     back: () => pane.closeDetail(),
     close: () => pane.closeDetail(),
-    preview: () => { const k = document.activeElement?.closest?.("[data-key]")?.dataset?.key; const t = k && pane.findOrderedTicket(k); if (t) pane.previewTicket(t); },
+    preview: () => { const k = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? pane.activeRowKey; const t = k && pane.findOrderedTicket(k); if (t) panePreviewTicket(pane, t); },
   });
+  if (media?.playAll && globalThis.window?.__checklistPage) {
+    globalThis.window.__checklistPage = Object.freeze({...globalThis.window.__checklistPage, playAll: media.playAll});
+  }
 }
 
 function dispatchPaneKeydown(pane, event) {
@@ -242,19 +177,57 @@ function dispatchPaneKeydown(pane, event) {
     closePopovers: () => { const open = pane.filterPop.isOpen || pane.viewPop.isOpen; pane.filterPop.close(); pane.viewPop.close(); return open; },
     onMove: delta => paneStepTicket(pane, delta),
     onToggleSelect: t => paneToggleSelected(pane, t),
-    onExitSelect: () => { pane.selection.exit(); pane.held.setReason("select", false); pane.render("passive"); },
+    onExitSelect: () => { pane.selection.exit(); pane.held.setReason("select", false); pane.render("toolbar"); },
     onCloseDetail: () => paneCloseDetail(pane),
     onClearSearch: () => paneApplyFilter(pane, {...pane.app.state.filters, text: ""}),
     onFind: () => byId("toolbar")?.querySelector?.('[data-key="filter:text"]')?.focus?.(),
     onOpenFilter: () => paneOpenFilterPop(pane),
     onOpenView: () => pane.viewPop.open(),
     onToggleSelectMode: () => paneToggleSelectMode(pane),
-    onPreview: t => { const n = list?.querySelector(`[data-key="ticket:${scopedKey(t.project_id, t.id)}"]`); if (n) void pane.app.select(t, n); },
+    onPreview: t => panePreviewTicket(pane, t),
   });
 }
 
-export function paneToggleSelected(pane, t) { pane.selection.toggle(t); pane.held.setReason("select", pane.selection.active); pane.render("passive"); }
-export function paneToggleSelectMode(pane) { if (pane.selection.active) pane.selection.exit(); else pane.selection.enter(); pane.held.setReason("select", pane.selection.active); pane.render("passive"); }
+export function paneToggleSelected(pane, t) { pane.selection.toggle(t); pane.held.setReason("select", pane.selection.active); pane.render("toolbar"); }
+export function paneToggleSelectMode(pane) { if (pane.selection.active) pane.selection.exit(); else pane.selection.enter(); pane.held.setReason("select", pane.selection.active); pane.render("toolbar"); }
+
+/** Apply flushed held-list update while preserving focus on the last focused ticket (never stranding focus on a heading). */
+export function paneFlushHeld(pane, nextPage) {
+  const wasShow = document.activeElement?.dataset?.key === "held:show";
+  const wantKey = pane.lastFocusedTicketKey ?? pane.activeRowKey;
+  pane.page = nextPage;
+  pane.render("passive");
+  if (!wasShow || !wantKey) return;
+  const list = byId("list");
+  const target = list?.querySelector(`[data-key="${CSS.escape(wantKey)}"]`) ?? list?.querySelector(".row.ticket");
+  target?.focus?.({preventScroll: true});
+}
+
+/** Open the ticket's files preview safely once detail data loads (never throws on scoped JSON keys or null detail). */
+export function panePreviewTicket(pane, ticket) {
+  const key = `ticket:${scopedKey(ticket.project_id, ticket.id)}`;
+  const node = byId("list")?.querySelector(`[data-key="${CSS.escape(key)}"]`) ?? {dataset: {key}};
+  const detail = pane.app.detail;
+  if (detail?.view?.kind === "ticket" && detail.view.id === ticket.id && detail.data) {
+    detail.selectSegment?.("files");
+    return;
+  }
+  const opening = pane.app.select(ticket, node);
+  if (typeof detail?.selectSegment === "function") {
+    Promise.resolve(opening).then(() => {
+      if (pane.app.detail?.view?.id === ticket.id && pane.app.detail?.data) pane.app.detail.selectSegment("files");
+    });
+  }
+}
+
+export function paneSelectById(pane, id) {
+  const ticket = pane.orderedTickets.find(t => t.id === id || t.key === id);
+  if (!ticket) return;
+  const key = `ticket:${scopedKey(ticket.project_id, ticket.id)}`;
+  pane.activeRowKey = key;
+  const node = byId("list")?.querySelector(`[data-key="${CSS.escape(key)}"]`) ?? {dataset: {key}};
+  void pane.app.select(ticket, node);
+}
 export function paneCloseDetail(pane) {
   pane.app.detail.clear(); pane.app.state.selected = null;
   const s = byId("shell"); if (s) s.dataset.view = "list";
@@ -264,6 +237,8 @@ export function paneCloseDetail(pane) {
   }
   saveTicketsPlace(pane);
   pane.render("passive");
+  const want = pane.lastFocusedTicketKey ?? pane.activeRowKey;
+  if (want) byId("list")?.querySelector(`[data-key="${CSS.escape(want)}"]`)?.focus?.({preventScroll: true});
 }
 export function paneOpenNewTicket(pane) {
   const {project, filters} = pane.app.state;
@@ -280,18 +255,43 @@ export function paneOpenFilterPop(pane) {
   pane.filterPop.open();
 }
 
-export function paneStepTicket(pane, delta) {
-  const active = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? pane.app.state.selected;
-  const hit = adjacentTicket(pane.orderedTickets, active, delta);
-  const btn = hit && byId("list")?.querySelector(`[data-key="${CSS.escape(hit.key)}"]`);
-  if (btn) { btn.focus(); void pane.app.select(hit.ticket, btn); }
+function mountRowForStep(pane, list, hit) {
+  const box = activeScrollBox(byId("main")), vp = pane.viewport();
+  const y = (box?.scrollHeight ?? 0) > 0
+    ? Math.round((hit.index / Math.max(1, pane.orderedTickets.length)) * box.scrollHeight)
+    : pane.heights.estimateOffset(pane.orderedTickets, hit.index, hasSecondLine, vp.isNarrow);
+  if (box && typeof box.scrollTop === "number") box.scrollTop = Math.max(0, y - Math.floor((vp.height || 600) / 3));
+  pane.render("scroll");
+  return list.querySelector(`[data-key="${CSS.escape(hit.key)}"]`);
 }
 
-export function paneApplyFilter(pane, nextFilters) {
+export function paneStepTicket(pane, delta) {
+  const list = byId("list");
+  const active = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? pane.activeRowKey ?? pane.app.state.selected;
+  const hit = adjacentTicket(pane.orderedTickets, active, delta);
+  if (!hit) return;
+  pane.activeRowKey = hit.key; pane.lastFocusedTicketKey = hit.key;
+  const btn = list?.querySelector(`[data-key="${CSS.escape(hit.key)}"]`) ?? (list ? mountRowForStep(pane, list, hit) : null);
+  if (!btn) return;
+  for (const prev of list?.querySelectorAll?.('.row.ticket[tabindex="0"], .row-more[tabindex="0"]') ?? []) prev.setAttribute("tabindex", "-1");
+  btn.setAttribute("tabindex", "0");
+  btn.closest?.(".row-cell")?.querySelector?.(".row-more")?.setAttribute("tabindex", "0");
+  btn.focus();
+  btn.scrollIntoView?.({block: "nearest"});
+}
+
+export function paneApplyFilter(pane, nextFilters, {keepActiveView = false} = {}) {
+  clearTimeout(pane.filterPop.debounce.timer);
+  const normalized = {
+    ...nextFilters,
+    epic_id: nextFilters.epic === "none" || nextFilters.epic_id === "none" ? "none" : "",
+    triage_id: nextFilters.triage === "none" || nextFilters.triage_id === "none" ? "none" : "",
+  };
   const projectId = pane.app.state.surface === "project" ? pane.app.state.project : null;
-  const check = checkFilterBudget(projectId, nextFilters);
-  if (!check.ok) { pane.budgetError = check.message; pane.render("passive"); return; }
-  pane.budgetError = null; pane.viewPop.activeViewId = null;
-  reportDesktopView(pane, nextFilters);
-  void pane.app.filter(nextFilters);
+  const check = checkFilterBudget(projectId, normalized);
+  if (!check.ok) { pane.budgetError = check.message; pane.render("toolbar"); return; }
+  pane.budgetError = null;
+  if (!keepActiveView) pane.viewPop.activeViewId = null;
+  reportDesktopView(pane, normalized);
+  void pane.app.filter(normalized);
 }

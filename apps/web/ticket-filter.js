@@ -74,10 +74,11 @@ function searchFilterList(items, search, getLabel) {
   return needle ? items.filter(item => getLabel(item).toLowerCase().includes(needle)) : items;
 }
 
-function listSearchBox(value, label, onInput) {
+function listSearchBox(value, label, key, onInput) {
   return el("input", {
     className: "menu-search",
     attrs: {type: "search", placeholder: label, "aria-label": label, value},
+    data: {key: `f:search:${key}`},
     on: {input: event => onInput(event.currentTarget.value)},
   });
 }
@@ -87,7 +88,7 @@ function buildChoiceSection({title, items, current, searchMap, key, onPick, getL
   const shown = searchFilterList(items, search, getLabel);
   return el("section", {className: "filter-section", data: {filterSection: key}},
     menuHead(title),
-    items.length >= 10 ? listSearchBox(search, `Filter ${title.toLowerCase()}…`, val => { searchMap.set(key, val); onPick(null, true); }) : null,
+    items.length >= 10 ? listSearchBox(search, `Filter ${title.toLowerCase()}…`, key, val => { searchMap.set(key, val); onPick(null, true); }) : null,
     ...shown.map(item => {
       const value = getValue(item);
       return menuRow({key: `f:${key}:${value || "any"}`, title: getLabel(item), isOn: current === value}, () => onPick(value, false));
@@ -112,7 +113,7 @@ function buildTagsSection({filters, tags, projectName, searchMap, onChange, onRe
       ...tagModes.map(([id, text]) => button(text, () => onChange({...filters, tag_mode: id}), {
         attrs: {"aria-pressed": mode === id ? "true" : "false"}, data: {key: `tag-mode:${id}`},
       }))),
-    tags.length >= 10 ? listSearchBox(search, "Filter tags…", val => { searchMap.set("tags", val); onRefresh(); }) : null,
+    tags.length >= 10 ? listSearchBox(search, "Filter tags…", "tags", val => { searchMap.set("tags", val); onRefresh(); }) : null,
     shown.length ? el("div", {className: "filter-tag-list"}, ...shown.map(item => {
       const val = scopedKey(item.project_id, item.id);
       return el("label", {className: "column"},
@@ -122,7 +123,7 @@ function buildTagsSection({filters, tags, projectName, searchMap, onChange, onRe
 }
 
 function buildWorkerSection({title, field, current, workers, searchMap, onPick, onLoadMore}) {
-  const base = [{id: "", label: "Anyone"}, {id: "unassigned", label: "Unassigned"}, {id: "human", label: "You"}];
+  const base = [{id: "", label: "Anyone"}, {id: "unassigned", label: "Unassigned"}, {id: "human", label: "You"}, {id: "agent", label: "Any worker"}];
   const entries = [...base, ...(workers?.rows ?? []).map(w => ({id: w.id, label: stripBidi(w.label)}))];
   const sec = buildChoiceSection({
     title, items: entries, current: current || "", searchMap, key: field,
@@ -162,9 +163,9 @@ export function buildFilterPopover({filters, facets, projectName, workers, searc
     buildWorkerSection({title: "Current handler", field: "actual_assignee", current: filters.actual_assignee || filters.assignee, workers, searchMap,
       onPick: (v, onlySearch) => (onlySearch ? onRefresh() : apply({...filters, actual_assignee: v, assignee: ""})), onLoadMore: onLoadMoreWorkers}),
     buildChoiceSection({title: "Epic", items: epicItems, current: filters.epic || "", searchMap, key: "epic",
-      getLabel: i => i.label, getValue: i => i.value, onPick: (v, onlySearch) => (onlySearch ? onRefresh() : apply({...filters, epic: v}))}),
+      getLabel: i => i.label, getValue: i => i.value, onPick: (v, onlySearch) => (onlySearch ? onRefresh() : apply({...filters, epic: v, epic_id: v === "none" ? "none" : ""}))}),
     buildChoiceSection({title: "Triage", items: triageItems, current: filters.triage || "", searchMap, key: "triage",
-      getLabel: i => i.label, getValue: i => i.value, onPick: (v, onlySearch) => (onlySearch ? onRefresh() : apply({...filters, triage: v}))}),
+      getLabel: i => i.label, getValue: i => i.value, onPick: (v, onlySearch) => (onlySearch ? onRefresh() : apply({...filters, triage: v, triage_id: v === "none" ? "none" : ""}))}),
     ...sourceNodes,
   ].filter(Boolean);
 }
@@ -177,7 +178,7 @@ function facetName(list, value, fallback) {
 }
 
 function workerLabel(value, workers) {
-  const fixed = {unassigned: "Unassigned", human: "You"};
+  const fixed = {unassigned: "Unassigned", human: "You", agent: "Any worker"};
   if (fixed[value]) return fixed[value];
   const found = workers?.rows?.find(w => w.id === value);
   return found ? stripBidi(found.label) : stripBidi(value);
@@ -203,8 +204,8 @@ function activeChipSpecs(filters, facets, workers) {
   if (filters.planned_assignee) specs.push(["planned", `Planned: ${workerLabel(filters.planned_assignee, workers)}`, {planned_assignee: ""}]);
   const handler = filters.actual_assignee || filters.assignee;
   if (handler) specs.push(["handler", `Handler: ${workerLabel(handler, workers)}`, {actual_assignee: "", assignee: ""}]);
-  if (filters.epic) specs.push(["epic", `Epic: ${facetName(facets?.epics, filters.epic, "No Epic")}`, {epic: ""}]);
-  if (filters.triage) specs.push(["triage", `Triage: ${facetName(facets?.triages, filters.triage, "No Triage")}`, {triage: ""}]);
+  if (filters.epic) specs.push(["epic", `Epic: ${facetName(facets?.epics, filters.epic, "No Epic")}`, {epic: "", epic_id: ""}]);
+  if (filters.triage) specs.push(["triage", `Triage: ${facetName(facets?.triages, filters.triage, "No Triage")}`, {triage: "", triage_id: ""}]);
   const sourceText = activeSourceLabel(filters, facets);
   if (sourceText) specs.push(["source", sourceText, {source_provider: "", external_state: ""}]);
   return specs;
@@ -243,7 +244,16 @@ export class FilterPopoverController {
   close() { if (this.isOpen) this.#pop?.close(); }
   refresh(workers = undefined) {
     if (workers !== undefined && this.#latest) this.#latest = {...this.#latest, workers};
-    if (this.isOpen) this.#pop?.refresh();
+    if (!this.isOpen) return;
+    const active = document.activeElement;
+    const key = active?.dataset?.key?.startsWith("f:search:") ? active.dataset.key : null;
+    const caret = key ? [active.selectionStart, active.selectionEnd] : null;
+    this.#pop?.refresh();
+    if (key) {
+      const next = document.querySelector(`.pop.ticket-filter-pop [data-key="${CSS.escape(key)}"]`);
+      next?.focus?.({preventScroll: true});
+      if (caret && typeof next?.setSelectionRange === "function") next.setSelectionRange(caret[0], caret[1]);
+    }
   }
   clear() { clearTimeout(this.debounce.timer); this.close(); this.#searchMap.clear(); }
 
@@ -259,9 +269,9 @@ export class FilterPopoverController {
     this.#latest = args;
     if (typeof document?.body?.matches !== "function") return btn;
     this.#pop ??= new Popover({name: "ticket-filter-pop", label: "Filter tickets", edge: "left", announce: args.announce}, () =>
-      buildFilterPopover({...this.#latest, searchMap: this.#searchMap, onRefresh: () => this.#pop?.refresh()}));
+      buildFilterPopover({...this.#latest, searchMap: this.#searchMap, onRefresh: () => this.refresh()}));
     this.#pop.bind(btn);
-    if (this.isOpen) this.#pop.refresh();
+    if (this.isOpen) this.refresh();
     return btn;
   }
 }
