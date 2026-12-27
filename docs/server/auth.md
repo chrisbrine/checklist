@@ -865,17 +865,25 @@ UUID. No owner proof or feature switch applies to the bind.
 
 The server serializes enrollment, binding and revocation. It reuses the
 creator's CL-585 workspace grant when present and stores ordinary per-issuer
-workspace grants for other providers. The root reference combines the live
-Docker ID with the device and inode. The fingerprint uses the provisioning
-`checklist-container-workspace-v1` format and includes the path. Issuers in
-the same container resolve the same folder to the same project. Before the
-service extends a folder grant to another issuer, it verifies a signature from
-the issuer that holds the grant. The root broker signs with peer issuer keys
-configured for the same admitted Docker container and Checklist installation.
-The signature covers the request, folder identity and both issuer generations.
-The service also refuses when the issuers have different recorded physical
-hosts. Different containers and replacement directories with different inodes
-have distinct folder identities.
+workspace grants for other providers, propagating a newly attached folder
+machine grant to existing active sessions on that machine via
+`add_container_session_projects` (revoking the folder immediately revokes both
+folder-bound and propagated cross-project access). The root reference combines
+the live Docker ID with the device and inode. The fingerprint uses the
+provisioning `checklist-container-workspace-v1` format and includes the path.
+Issuers in the same container resolve the same folder to the same project.
+`project_workspace_bind` returns `bound: true`, `binding_mode` (`configured` or
+`dynamic_folder`), `current_session_rebound: false` and `next_step` alongside
+`project_id`, `configured` and `root_ref` so active fallback sessions know
+dynamic binding succeeded and fresh conversations in the folder pick up
+`binding_source="folder"`, file reservations and `work_source_capture`. Before
+the service extends a folder grant to another issuer, it verifies a signature
+from the issuer that holds the grant. The root broker signs with peer issuer
+keys configured for the same admitted Docker container and Checklist
+installation. The signature covers the request, folder identity and both issuer
+generations. The service also refuses when the issuers have different recorded
+physical hosts. Different containers and replacement directories with different
+inodes have distinct folder identities.
 
 The broker checks all provider configurations for its container and refuses
 a bind when the directory is an approved workspace or a verified linked Git

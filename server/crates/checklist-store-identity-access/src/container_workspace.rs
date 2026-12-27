@@ -101,6 +101,7 @@ async fn resolve_folder(
         &request,
         scope,
         Some(folder),
+        true,
     )
     .await?
     else {
@@ -157,12 +158,27 @@ async fn bind_folder(
     let fingerprint = request.folder.fingerprint(root)?;
     check_existing(folder, &project, fingerprint.as_bytes())?;
     if configured_for_project(db, &project, request, bind).await? {
-        return Ok(json!({"project_id":project,"configured":true}));
+        return Ok(json!({
+            "project_id": project,
+            "configured": true,
+            "bound": true,
+            "binding_mode": "configured",
+            "current_session_rebound": false,
+            "next_step": "Folder matches an approved configured workspace for this project. Existing conversations keep their original enrollment; start a fresh conversation in this folder to enroll against it."
+        }));
     }
-    attach(db, (machine, &project, root), request, scope, folder)
+    attach(db, (machine, &project, root), request, scope, folder, false)
         .await?
         .ok_or(Error::Unauthorized)?;
-    Ok(json!({"project_id":project,"root_ref":root,"configured":false}))
+    Ok(json!({
+        "project_id": project,
+        "root_ref": root,
+        "configured": false,
+        "bound": true,
+        "binding_mode": "dynamic_folder",
+        "current_session_rebound": false,
+        "next_step": "Folder is bound dynamically for this container. Existing conversations keep their original enrollment; start a fresh conversation in this folder (Codex, Claude, or Gemini) to enroll with binding_source=\"folder\", file reservations, and work_source_capture."
+    }))
 }
 
 fn check_existing(

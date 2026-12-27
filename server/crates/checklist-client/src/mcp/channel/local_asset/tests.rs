@@ -144,12 +144,13 @@ fn report_requires_one_bounded_literal_and_never_takes_authority_fields() {
 }
 
 #[tokio::test]
-async fn report_needs_live_granted_workspace_and_correct_bytes_before_reservation() {
+async fn report_needs_live_session_capability_and_correct_bytes_before_reservation() {
     let source: Arc<dyn SourceCapture> = Arc::new(WorkspaceFile);
     let (session, requests) = fake_server(Vec::new()).await;
     let mut mcp = Mcp::new(session);
     for (workspace, allowed, current, code) in [
-        (false, true, true, "FILE_ACCESS_REQUIRED"), (true, false, true, "FORBIDDEN"),
+        (false, false, true, "FORBIDDEN"), (false, true, false, "FILE_ACCESS_REQUIRED"),
+        (false, true, true, "SOURCE_CHANGED"), (true, false, true, "FORBIDDEN"),
         (true, true, false, "FILE_ACCESS_REQUIRED"), (true, true, true, "SOURCE_CHANGED"),
     ] {
         check_report_refusal(&mut mcp, workspace.then_some(&source), allowed, current, code).await;

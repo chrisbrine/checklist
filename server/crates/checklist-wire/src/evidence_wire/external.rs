@@ -34,6 +34,8 @@ pub fn describe_attachment(tool: &mut Value, has_workspace: bool) {
     };
     if !has_workspace {
         description.push_str(MODE_NO_WS_HELP);
+        description.push(' ');
+        description.push_str(REPORT_HELP);
         return;
     }
     description.push_str(MODE_WS_HELP);

@@ -265,7 +265,7 @@ async fn run_stage(
     let binding = super::super::local_asset::tests::worker_binding();
     super::super::local_asset::stage_fresh(
         (asset, &binding),
-        source,
+        Some(source),
         session,
         (args.as_object().unwrap().clone(), request),
         (Instant::now() + Duration::from_secs(5), &mut check),

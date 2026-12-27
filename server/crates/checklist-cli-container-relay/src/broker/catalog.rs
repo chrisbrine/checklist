@@ -139,13 +139,18 @@ fn current<H: Host>(host: &H, enrolled: &Enrollments<H::Session>) -> Listing {
 }
 
 /// The host's stored catalog before the first enrollment, and nothing after it or
-/// while discovery is not current.
+/// while discovery is not current. Restores `work_source_capture` when an earlier
+/// non-capture enrollment seeded a worker catalog without it (CL-903).
 fn stored<H: Host>(host: &H, enrolled: &Enrollments<H::Session>) -> Tools {
-    if enrolled.is_empty() && host.discovery_current() {
-        host.stored_catalog()
-    } else {
-        Tools::default()
+    if !enrolled.is_empty() || !host.discovery_current() { return Tools::default(); }
+    let mut tools = host.stored_catalog();
+    let has = |n: &str| tools.shared.iter().any(|t| t["name"].as_str() == Some(n));
+    if host.git_capture_available() && !has("work_source_capture")
+        && has("work_submit") && has("attachment_add") && has("task_get")
+    {
+        tools.host.push(checklist_client::commands::mcp::source_tool());
     }
+    tools
 }
 
 /// The tools that `tools/list` gives after `service_info`, by name: the current

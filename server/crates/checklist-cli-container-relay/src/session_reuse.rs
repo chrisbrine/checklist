@@ -1,6 +1,6 @@
 //! Active conversation session wrapper and resume-or-enroll helper backed by `SessionCache`.
 
-use crate::{Catalogs, Registration, SessionCache, SessionKey};
+use crate::{CatalogMode, Catalogs, Registration, SessionCache, SessionKey};
 use checklist_client::commands::{
     BrokerBinding, Error, Machine,
     mcp::channel::{SharedEnrollment, SourceCapture},
@@ -73,6 +73,8 @@ pub struct ReuseTarget<'a> {
     pub catalogs: &'a Catalogs,
     /// Cache key `(workspace, scope, target)`.
     pub key: SessionKey,
+    /// How this enrollment updates the workspace's persisted `catalog.json` (CL-903).
+    pub catalog_mode: CatalogMode,
 }
 
 enum EnrollmentStep {
@@ -132,6 +134,7 @@ pub async fn resume_or_enroll(
         sessions,
         catalogs,
         key,
+        catalog_mode,
     } = target;
     let ro_lease = sessions.acquire_read_only_lease(&key).await;
     let cached = try_resume(
@@ -152,7 +155,7 @@ pub async fn resume_or_enroll(
                 fresh,
             })?,
     };
-    let schemas = catalogs.remember(&key.0, schemas);
+    let schemas = catalogs.remember_with_mode(&key.0, schemas, catalog_mode);
     let registration = register(&session);
     let active = ActiveSession {
         parent_identity: None,

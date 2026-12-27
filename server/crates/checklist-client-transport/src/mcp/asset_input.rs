@@ -43,6 +43,13 @@ impl Asset {
             _ => super::project_asset::local_call(name, args),
         }
     }
+    pub fn allows_sourceless(self, r: &Value) -> bool {
+        let a = &r["params"]["arguments"];
+        matches!(self, Self::Attachment) && a.get("path").is_none() && a["source"]["kind"].as_str() == Some("report_text")
+    }
+    pub fn require_source(self, r: &Value, s: Option<&Arc<dyn SourceCapture>>) -> Result<Option<Arc<dyn SourceCapture>>, CaptureFailure> {
+        if s.is_some() || self.allows_sourceless(r) { Ok(s.cloned()) } else { Err(refusal("FILE_ACCESS_REQUIRED")) }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Attachment => "attachment_add", Self::Icon => "project_icon_import",
@@ -108,7 +115,7 @@ impl LocalInput {
     pub async fn prepare(
         &mut self,
         asset: Asset,
-        source: &Arc<dyn SourceCapture>,
+        source: Option<&Arc<dyn SourceCapture>>,
         deadline: Instant,
     ) -> Result<(Body, u64, Digest), CaptureFailure> {
         if let Some(folder) = self.other_folder() {
@@ -121,18 +128,13 @@ impl LocalInput {
                 let (size, digest) = (bytes.len() as u64, Digest::hash(&bytes));
                 (Body::from(bytes), size, digest)
             }
-            AssetSource::Workspace(path) => {
-                prepare_workspace(asset, source, std::mem::take(path), deadline).await?
-            }
-            AssetSource::AttemptEvidence { task_id, attempt_id, path } => {
-                prepare_evidence(
-                    source,
-                    (std::mem::take(task_id), std::mem::take(attempt_id), std::mem::take(path)),
-                    asset.max_bytes(),
-                    deadline,
-                )
-                .await?
-            }
+            AssetSource::Workspace(path) => prepare_workspace(asset, source.ok_or_else(|| refusal("FILE_ACCESS_REQUIRED"))?, std::mem::take(path), deadline).await?,
+            AssetSource::AttemptEvidence { task_id, attempt_id, path } => prepare_evidence(
+                source.ok_or_else(|| refusal("FILE_ACCESS_REQUIRED"))?,
+                (std::mem::take(task_id), std::mem::take(attempt_id), std::mem::take(path)),
+                asset.max_bytes(),
+                deadline,
+            ).await?,
         };
         if self.expected.is_some_and(|expected| expected != result.2) {
             return Err(refusal("SOURCE_CHANGED"));
