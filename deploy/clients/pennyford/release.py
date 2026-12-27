@@ -111,41 +111,53 @@ def restore(root, previous, service):
         service.stop()
 
 
-def recover(root, service):
+def recover(root, service, registry=None):
     pending = root / "pending"
     if not pending.exists():
         return
     protected(pending)
-    name = json.loads(pending.read_bytes())["previous"]
+    transaction = json.loads(pending.read_bytes())
+    name = transaction["previous"]
     if name is not None and not re.fullmatch("release-[a-z0-9_]+", name):
         raise ValueError("invalid rollback target")
-    restore(root, root / name if name else None, service)
+    if not transaction.get("registry_only"):
+        restore(root, root / name if name else None, service)
+    if transaction.get("remove_registration"):
+        if registry is None:
+            raise ValueError("registration recovery requires Fleet settings")
+        registry.register(add=False)
     pending.rename(root / f".resolved-{uuid.uuid4().hex}")
 
 
-def switch(root, source, profile, pin, service):
+def switch(root, source, profile, pin, service, registry=None):
     protected(root, directory=True)
-    recover(root, service)
+    recover(root, service, registry)
     prior = active(root)
     verify(source, pin)
+    registered = registry is None or registry.inspect()
+    unchanged = False
     if prior and source.samefile(prior / "checklist"):
         current = config(prior)
         current.pop("previous_shim", None)
-        if current == host_config(profile, prior, pin):
-            service.ensure_running()
-            return "current"
-    candidate = stage(root, source, profile, pin, prior)
-    record = candidate / "switch.json"
-    private_json(record, {"previous": prior.name if prior else None})
+        unchanged = current == host_config(profile, prior, pin)
+    candidate = prior if unchanged else stage(root, source, profile, pin, prior)
+    record = root / f".resolved-{uuid.uuid4().hex}"
+    private_json(record, {"previous": prior.name if prior else None, "registry_only": unchanged,
+                          "remove_registration": not registered})
     record.rename(root / "pending")
-    point(root, candidate)
     try:
-        service.restart()
+        if unchanged:
+            service.ensure_running()
+        else:
+            point(root, candidate)
+            service.restart()
+        if registry is not None:
+            registry.register()
     except Exception:
-        recover(root, service)
+        recover(root, service, registry)
         raise
     (root / "pending").rename(record)
-    return "updated"
+    return "current" if unchanged else "updated"
 
 
 def retire_old(root, current):

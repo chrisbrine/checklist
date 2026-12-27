@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import forward
 import profile_config as profile
 import release
+from registration import CHECK, Registry
 import relay
 
 IDENTITY = {"server_id": "10000000-0000-4000-8000-000000000001",
@@ -111,6 +112,50 @@ class Releases(unittest.TestCase):
         self.assertIsNone(release.active(self.root))
         self.service.stop.assert_called_once()
 
+    def registry(self, initial):
+        path = self.root / "mcp.json"
+        path.write_text(json.dumps({"mcpServers": initial}))
+        return Registry(path, Mock())
+
+    def test_conflict_precedes_start_on_first_install_and_upgrade(self):
+        registry = self.registry({"checklist": {"command": "other"}})
+        for prior in (None, self.pin):
+            if prior:
+                self.switch(self.publish(b"first"))
+            saved = release.active(self.root)
+            self.service.reset_mock()
+            with self.assertRaises(ValueError):
+                release.switch(self.root, self.source, SETTINGS, self.publish(b"new"), self.service, registry)
+            self.assertEqual(release.active(self.root), saved)
+            self.service.restart.assert_not_called()
+
+    def fail_registration(self, error):
+        before = {"existing": {"command": "keep"}}
+        registry = self.registry(before)
+        registry.docker.side_effect = [json.dumps(profile.MCP), b"no", error, b"null", b"yes"]
+        previous = release.active(self.root)
+        with self.assertRaises(type(error)):
+            release.switch(self.root, self.source, SETTINGS, self.publish(b"new"), self.service, registry)
+        if isinstance(error, KeyboardInterrupt):
+            self.assertTrue((self.root / "pending").exists())
+            release.recover(self.root, self.service, registry)
+        self.assertEqual(release.active(self.root), previous)
+        self.assertFalse((self.root / "pending").exists())
+        self.assertEqual(json.loads(registry.path.read_bytes())["mcpServers"], before)
+
+    def test_sync_failure_stops_an_initial_install(self):
+        self.fail_registration(subprocess.CalledProcessError(1, "sync-mcp"))
+        self.service.stop.assert_called_once()
+
+    def test_sync_failure_rolls_back_an_upgrade(self):
+        self.switch(self.pin)
+        self.fail_registration(subprocess.CalledProcessError(1, "sync-mcp"))
+        self.assertEqual(self.service.restart.call_count, 3)
+
+    def test_interrupted_sync_recovers_before_the_next_update(self):
+        self.switch(self.pin)
+        self.fail_registration(KeyboardInterrupt())
+
     def test_executable_and_ownership_checks(self):
         self.source.chmod(0o600)
         with self.assertRaisesRegex(ValueError, "executable"):
@@ -153,7 +198,10 @@ class Fleet(unittest.TestCase):
             self.assertNotIn("machine_credentials", data)
             self.assertTrue({"work_claim", "task_context", "work_submit",
                              "message_send", "session_inbox"}.issubset(data["capabilities"]))
-            self.assertNotIn("full", data["capabilities"])
+            self.assertTrue({"project_create", "work_resume", "work_submit_prepare", "work_validate",
+                             "work_release"}.issubset(data["capabilities"]))
+            self.assertFalse({"full", "work_source_capture", "project_workspace_bind", "service_info",
+                              "command_status", "operation_get", "operation_wait"} & set(data["capabilities"]))
 
     def test_no_traversal_symlinks_aliases_or_repeated_workspaces(self):
         root = scratch()
@@ -167,26 +215,10 @@ class Fleet(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     profile.projects(pairs)
 
-    def test_registration_preserves_other_tools_and_the_file_bind(self):
-        root = scratch()
-        path = root / "mcp.json"
-        path.write_text('{"mcpServers":{"existing":{"command":"keep"}}}')
-        inode = path.stat().st_ino
-        with patch.object(relay, "KIT", root), patch.object(release, "protected"), \
-             patch.object(relay, "registered", side_effect=[False, True, True]), \
-             patch.object(relay, "command", return_value=json.dumps(profile.MCP)) as run:
-            relay.register()
-            relay.register()
-        self.assertEqual(path.stat().st_ino, inode)
-        self.assertEqual(json.loads(path.read_bytes())["mcpServers"]["existing"], {"command": "keep"})
-        self.assertEqual(sum("sync-mcp" in call.args for call in run.call_args_list), 1)
-        with self.assertRaises(ValueError):
-            relay.merge_mcp({"mcpServers": {"checklist": {"command": "other"}}})
-
     def test_busy_does_not_switch_or_register(self):
         with patch.object(release, "protected"), patch.object(Path, "read_bytes", return_value=b"{}"), \
              patch.object(relay, "command", return_value=b"in use"), \
-             patch.object(release, "switch") as switch, patch.object(relay, "register") as register:
+             patch.object(release, "switch") as switch, patch.object(relay, "Registry") as register:
             relay.update("a" * 64)
             switch.assert_not_called()
             register.assert_not_called()
@@ -223,3 +255,68 @@ class Fleet(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 1)
             with self.assertRaises(subprocess.CalledProcessError):
                 forward.main()
+
+
+class Registration(unittest.TestCase):
+    def setUp(self):
+        self.root = scratch()
+        self.path = self.root / "mcp.json"
+        self.before = {"mcpServers": {"existing": {"command": "keep"}}}
+        self.path.write_text(json.dumps(self.before))
+        self.inode = self.path.stat().st_ino
+        self.enterContext(patch.object(release, "protected"))
+        self.settings = None
+        self.syncs = 0
+        self.registry = Registry(self.path, self.docker)
+
+    def docker(self, program, *args, **kwargs):
+        actual = json.loads(self.path.read_bytes())["mcpServers"].get("checklist")
+        if program == "jq":
+            return json.dumps(actual).encode()
+        if program == "python3":
+            return b"yes" if json.loads(args[-1]) == self.settings else b"no"
+        self.assertEqual((program, args), ("fleet-agent", ("sync-mcp",)))
+        self.syncs += 1
+        self.settings = actual
+
+    def test_registration_preserves_other_tools_and_the_file_bind(self):
+        self.assertFalse(self.registry.inspect())
+        self.registry.register()
+        self.registry.register()
+        self.assertTrue(self.registry.inspect())
+        self.assertEqual(self.syncs, 1)
+        self.registry.register(add=False)
+        self.assertEqual(self.path.stat().st_ino, self.inode)
+        self.assertEqual(json.loads(self.path.read_bytes()), self.before)
+
+    def test_check_parses_all_provider_settings_and_exact_launch(self):
+        paths = [self.root / name for name in (".claude.json", ".codex/config.toml", ".gemini/config/mcp_config.json")]
+        for path in paths:
+            path.parent.mkdir(exist_ok=True, parents=True)
+
+        def write(index, args, name="checklist"):
+            entry = {"command": profile.CLIENT, "args": args}
+            if index == 1:
+                contents = f'[mcp_servers.{name}]\ncommand = "{profile.CLIENT}"\nargs = {json.dumps(args)}'
+            else:
+                if index == 0:
+                    entry["type"] = "stdio"
+                contents = json.dumps({"mcpServers": {name: entry}})
+            paths[index].write_text(contents)
+
+        def matches():
+            return subprocess.check_output(
+                ["python3", "-IB", "-c", CHECK, json.dumps(profile.MCP)],
+                env={**os.environ, "HOME": str(self.root)}).strip() == b"yes"
+
+        for i in range(3):
+            write(i, profile.MCP["args"])
+        self.assertTrue(matches())
+        for i in range(3):
+            write(i, ["--version"])
+            self.assertFalse(matches())
+            write(i, profile.MCP["args"], "other")
+            self.assertFalse(matches())
+            write(i, profile.MCP["args"])
+        paths[1].write_text("malformed = [")
+        self.assertFalse(matches())

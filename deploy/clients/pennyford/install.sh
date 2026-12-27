@@ -10,7 +10,7 @@ case "${1:-}" in
     [[ -d /opt/fleet/pennyford && -x /opt/fleet/ai-agents/shared/bin/checklist ]]
     install -d -m 0755 "$dest"
     install -d -m 0755 /opt/fleet/ai-agents/shared/run
-    install -m 0644 profile_config.py release.py relay.py "$dest/"
+    install -m 0644 profile_config.py release.py registration.py relay.py "$dest/"
     install -m 0644 checklist-container-host.service "$units/"
     ;;
   sender)
