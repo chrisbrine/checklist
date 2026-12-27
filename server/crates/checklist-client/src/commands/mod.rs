@@ -7,8 +7,9 @@ mod identity;
 pub mod mcp;
 
 pub use checklist_client_session::{
-    DEFAULT_ORIGIN, INTEGRATION_STDIN_METHOD, PendingCommand, Projection, Server, Session, events,
-    integration_stdin::execute_integration_stdin, validate_origin, zeroize_bytes, zeroize_string,
+    DEFAULT_ORIGIN, INTEGRATION_STDIN_METHOD, ParsedIntegrationStdin, PendingCommand, Projection,
+    Server, Session, StagedIntegrationStdin, channel_verification_error, events,
+    execute_integration_stdin, validate_origin, zeroize_bytes, zeroize_string,
 };
 pub use checklist_domain::communication::container_relay::WakeContext;
 pub use checklist_domain::communication::message_semantics::MessagePurpose;

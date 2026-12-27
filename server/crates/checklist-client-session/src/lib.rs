@@ -9,6 +9,10 @@ pub mod open_command;
 mod projection;
 pub mod shim_protocol;
 
+pub use integration_stdin::{
+    ParsedIntegrationStdin, StagedIntegrationStdin, channel_verification_error,
+    execute_integration_stdin,
+};
 pub use projection::Projection;
 
 use checklist_client_transport::command::{

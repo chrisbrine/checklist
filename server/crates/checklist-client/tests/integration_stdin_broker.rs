@@ -1,10 +1,19 @@
 //! Integration tests for `checklist/integration_stdin` broker staging & zeroization (`CL-751`).
 
 use checklist_client::commands::{
-    BrokerBinding, INTEGRATION_STDIN_METHOD, execute_integration_stdin, mcp::Mcp,
+    BrokerBinding, INTEGRATION_STDIN_METHOD, Machine, ParsedIntegrationStdin,
+    channel_verification_error, execute_integration_stdin,
+    mcp::{
+        Mcp,
+        channel::{ChannelOptions, serve_with_workspace_and_source},
+    },
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::io;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -164,4 +173,111 @@ fn assert_recorded_staging_requests(reqs: &[RecordedReq]) {
     assert_eq!(reqs[5].path, "/v1/commands/integration_connection_edit");
     assert_eq!(reqs[5].body["credential_handle"], HANDLE);
     assert!(!reqs[5].body.to_string().contains(SECRET));
+}
+
+#[tokio::test]
+async fn integration_stdin_parses_before_verify_and_blocks_stage_on_first_failure() {
+    let (session, recorded) = scripted_http(vec![]).await;
+
+    let calls = AtomicUsize::new(0);
+    let mut counting_verify = async || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    };
+    let invalid = execute_integration_stdin(
+        &session,
+        json!({"jsonrpc": "2.0", "id": 10, "method": INTEGRATION_STDIN_METHOD, "params": {"action": "connect", "provider_id": "gitea"}}),
+        &mut counting_verify,
+    )
+    .await;
+    assert_eq!(invalid["error"]["code"], -32602);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let fail_calls = AtomicUsize::new(0);
+    let mut fail_first = async || {
+        fail_calls.fetch_add(1, Ordering::SeqCst);
+        Err(io::Error::other("first verify failed"))
+    };
+    let first_failed =
+        execute_integration_stdin(&session, connect_request(11), &mut fail_first).await;
+    assert_eq!(
+        first_failed["result"]["error"]["code"],
+        "CHANNEL_VERIFICATION_FAILED"
+    );
+    assert_eq!(fail_calls.load(Ordering::SeqCst), 1);
+    assert!(!first_failed.to_string().contains(SECRET));
+    assert!(recorded.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn integration_stdin_rechecks_between_stage_and_submit() {
+    let (session, recorded) = scripted_http(vec![(
+        "200 OK",
+        json!({"data": {"credential_handle": HANDLE}}),
+    )])
+    .await;
+
+    let calls = AtomicUsize::new(0);
+    let mut fail_second = async || {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::other("second verify failed"))
+        }
+    };
+    let second_failed =
+        execute_integration_stdin(&session, connect_request(12), &mut fail_second).await;
+    assert_eq!(
+        second_failed["result"]["error"]["code"],
+        "CHANNEL_VERIFICATION_FAILED"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!second_failed.to_string().contains(SECRET));
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].path, "/v1/integrations/credentials/stage");
+
+    let parsed = ParsedIntegrationStdin::parse(connect_request(13)).unwrap();
+    let err_reply = channel_verification_error(parsed.into_id(), "revoked");
+    assert_eq!(err_reply["id"], 13);
+    assert_eq!(
+        err_reply["result"]["error"]["code"],
+        "CHANNEL_VERIFICATION_FAILED"
+    );
+}
+
+fn connect_request(id: i64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": INTEGRATION_STDIN_METHOD,
+        "params": {"action": "connect", "provider_id": "gitea", "secret_payload": SECRET}
+    })
+}
+
+#[test]
+fn serve_with_workspace_and_source_is_send_for_tokio_spawn() {
+    fn assert_spawnable(
+        mut machine: Machine,
+        binding: BrokerBinding,
+    ) -> tokio::task::JoinHandle<io::Result<()>> {
+        let (_client, host) = tokio::io::duplex(1024);
+        let (host_read, mut host_write) = tokio::io::split(host);
+        tokio::spawn(async move {
+            serve_with_workspace_and_source(
+                &mut machine,
+                &binding,
+                &mut tokio::io::BufReader::new(host_read),
+                &mut host_write,
+                async |_| Ok(None),
+                ChannelOptions {
+                    verified_workspace: Some("send-proof-workspace"),
+                    source: None,
+                },
+            )
+            .await
+        })
+    }
+    let _ =
+        assert_spawnable as fn(Machine, BrokerBinding) -> tokio::task::JoinHandle<io::Result<()>>;
 }

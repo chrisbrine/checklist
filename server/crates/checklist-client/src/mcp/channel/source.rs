@@ -47,8 +47,9 @@ pub(super) async fn broker_exchange(
     mut request: Value, deadline: Instant, dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
 ) -> Value {
     if request["method"] == crate::commands::INTEGRATION_STDIN_METHOD {
-        let mut verify = async || check.verify().await.map_err(io::Error::other);
-        return crate::commands::execute_integration_stdin(&mcp.session, request, &mut verify).await;
+        return integration_stdin_exchange(&mcp.session, request, check)
+            .await
+            .unwrap_or_else(std::convert::identity);
     }
     let source = check.source;
     let params = &request["params"];
@@ -88,6 +89,21 @@ pub(super) async fn broker_exchange(
     }
     finish_broker_reply(&mut reply, binding, source, first_tool_page, tool_name.as_deref()).await;
     reply
+}
+
+async fn integration_stdin_exchange(
+    session: &Session, request: Value,
+    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Result<Value, Value> {
+    let parsed = crate::commands::ParsedIntegrationStdin::parse(request)?;
+    if let Err(err) = check.verify().await {
+        return Err(crate::commands::channel_verification_error(parsed.into_id(), &err.to_string()));
+    }
+    let staged = parsed.stage(session).await?;
+    if let Err(err) = check.verify().await {
+        return Err(crate::commands::channel_verification_error(staged.into_id(), &err.to_string()));
+    }
+    Ok(staged.submit(session).await)
 }
 
 async fn finish_broker_reply(
