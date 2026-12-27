@@ -102,6 +102,24 @@ pub(crate) fn clean_timestamp(raw: Option<&str>) -> Option<String> {
     (!text.is_empty() && text.len() <= 64 && !text.contains('\0')).then(|| text.to_owned())
 }
 
+pub(crate) fn normalize_timestamp(raw: Option<&str>) -> Option<String> {
+    let text = clean_timestamp(raw)?;
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return text.parse::<i64>().ok().and_then(unix_to_rfc3339);
+    }
+    Some(text)
+}
+
+pub(crate) fn normalize_timestamp_value(value: &Value) -> Option<String> {
+    if let Some(secs) = value.as_i64() {
+        return unix_to_rfc3339(secs);
+    }
+    if let Some(secs) = value.as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+        return unix_to_rfc3339(secs as i64);
+    }
+    normalize_timestamp(value.as_str())
+}
+
 pub(crate) fn clean_file_role(raw: Option<&str>) -> Option<String> {
     match raw.map(str::trim) {
         Some(role @ ("build" | "state" | "screenshot" | "log")) => Some(role.to_owned()),
@@ -191,6 +209,27 @@ mod tests {
             unix_to_rfc3339(1_798_304_400).as_deref(),
             Some("2026-12-26T17:00:00Z")
         );
+    }
+
+    #[test]
+    fn normalize_timestamp_converts_unix_epochs_and_preserves_rfc3339() {
+        assert_eq!(
+            normalize_timestamp(Some("1798304400")).as_deref(),
+            Some("2026-12-26T17:00:00Z")
+        );
+        assert_eq!(
+            normalize_timestamp(Some("2026-12-26T17:00:00Z")).as_deref(),
+            Some("2026-12-26T17:00:00Z")
+        );
+        assert_eq!(
+            normalize_timestamp_value(&serde_json::json!(1_798_304_460)).as_deref(),
+            Some("2026-12-26T17:01:00Z")
+        );
+        assert_eq!(
+            normalize_timestamp_value(&serde_json::json!(1_798_304_520.0)).as_deref(),
+            Some("2026-12-26T17:02:00Z")
+        );
+        assert_eq!(normalize_timestamp_value(&Value::Null), None);
     }
 
     #[test]

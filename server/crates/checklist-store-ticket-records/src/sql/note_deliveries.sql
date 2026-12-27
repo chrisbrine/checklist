@@ -30,7 +30,7 @@ SELECT d.id::text AS id,
        (d.details ? 'owner_disconnect_ref') AS has_owner_disconnect,
        NULLIF(d.details->>'reaction', '') AS reaction,
        COALESCE(d.details->'route_receipts', '[]'::jsonb) AS route_receipts,
-       d.details->'last_route_receipt' AS last_route_receipt
+       d.details->'transport_receipt' AS transport_receipt
 FROM checklist.deliveries d
 JOIN checklist.sessions s ON s.id = d.recipient_session_id
 JOIN checklist.session_projects sp

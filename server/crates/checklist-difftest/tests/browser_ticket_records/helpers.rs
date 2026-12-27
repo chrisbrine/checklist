@@ -173,3 +173,48 @@ pub(crate) async fn assert_no_store_never_304(http: &Http, reader: &Reader, path
         "no ETag on INM {path}"
     );
 }
+
+pub(crate) async fn publish_entity_event(
+    f: &Fixture,
+    project: &str,
+    entity_kind: &str,
+    entity_id: &str,
+) {
+    let event = checklist_store_events::EventDraft {
+        id: uuid::Uuid::new_v4(),
+        project_id: Some(project.to_owned()),
+        actor: "fixture".into(),
+        kind: format!("{entity_kind}_created"),
+        entity_kind: Some(entity_kind.to_owned()),
+        entity_id: Some(entity_id.to_owned()),
+        entity_revision: Some(1),
+        visibility: "conversation".into(),
+        visibility_key: None,
+        owner_proof_id: None,
+        payload: json!({}),
+    };
+    let tx = f.pool.begin().await.unwrap();
+    checklist_store_events::finish_transaction(tx, vec![event], false)
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn read_sse_changes(http: &Http, reader: &Reader, after: &str) -> Vec<Value> {
+    let mut resp = http
+        .browser_request(&http.gateway, Method::GET, "/v1/events", reader)
+        .header("Last-Event-ID", after)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut raw = String::new();
+    while !raw.contains("event: ready\n") {
+        let bytes = resp.chunk().await.unwrap().unwrap();
+        raw.push_str(std::str::from_utf8(&bytes).unwrap());
+    }
+    raw.split("\n\n")
+        .filter(|block| block.starts_with("event: change\n"))
+        .filter_map(|block| block.lines().find_map(|l| l.strip_prefix("data: ")))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect()
+}

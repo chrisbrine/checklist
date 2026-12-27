@@ -5,7 +5,9 @@
 use crate::{
     RecordReply, RecordScope,
     fence::cursor_from_epoch,
-    format::{MAX_DELIVERY_STEPS, clean_timestamp, opt_id, opt_non_empty},
+    format::{
+        MAX_DELIVERY_STEPS, normalize_timestamp, normalize_timestamp_value, opt_id, opt_non_empty,
+    },
 };
 use checklist_domain::{
     communication::delivery_timeline::{build_timeline, sanitize_route_receipt},
@@ -49,7 +51,7 @@ struct DeliveryRow {
     has_owner_disconnect: bool,
     reaction: Option<String>,
     route_receipts: Value,
-    last_route_receipt: Option<Value>,
+    transport_receipt: Option<Value>,
 }
 
 pub(crate) async fn read(
@@ -94,10 +96,10 @@ fn project_delivery(row: DeliveryRow, can_read_agents: bool) -> Delivery {
         role: opt_id(row.role.as_deref()),
         state,
         created_at: row.created_at,
-        queued_at: clean_timestamp(row.queued_at.as_deref()),
-        acknowledged_at: clean_timestamp(row.acknowledged_at.as_deref()),
-        addressed_at: clean_timestamp(row.addressed_at.as_deref()),
-        waived_at: clean_timestamp(row.waived_at.as_deref()),
+        queued_at: normalize_timestamp(row.queued_at.as_deref()),
+        acknowledged_at: normalize_timestamp(row.acknowledged_at.as_deref()),
+        addressed_at: normalize_timestamp(row.addressed_at.as_deref()),
+        waived_at: normalize_timestamp(row.waived_at.as_deref()),
         steps,
     }
 }
@@ -111,34 +113,15 @@ fn normalize_delivery_state(raw: &str) -> String {
 }
 
 fn build_steps(row: &DeliveryRow, recipient: Option<&str>) -> Vec<Reason> {
-    let receipts = collect_receipts(&row.route_receipts, row.last_route_receipt.as_ref());
-    let mut delivery_json = json!({
-        "recipient_role": row.role,
-        "state": row.state,
-        "created_at": row.created_at,
-        "updated_at": row.updated_at,
-        "acknowledged_at": row.acknowledged_at,
-        "addressed_at": row.addressed_at,
-        "hook_state": row.hook_state,
-        "hook_route": row.hook_route,
-        "hook_written_at": row.hook_written_at,
-        "hook_reason": row.hook_reason,
-        "fenced_at": row.fenced_at,
-        "reaction": row.reaction,
-    });
-    if row.has_native_closure {
-        delivery_json["native_closure_ref"] = json!("closed");
-    }
-    if row.has_owner_disconnect {
-        delivery_json["owner_disconnect_ref"] = json!("disconnected");
-    }
+    let receipts = collect_receipts(&row.route_receipts, row.transport_receipt.as_ref());
+    let delivery_json = build_delivery_timeline_input(row);
     let timeline = build_timeline(&delivery_json, &receipts);
     let mut steps: Vec<Reason> = timeline
         .into_iter()
         .take(MAX_DELIVERY_STEPS)
         .filter_map(|event| map_timeline_step(&event, recipient))
         .collect();
-    if let Some(waived_at) = clean_timestamp(row.waived_at.as_deref())
+    if let Some(waived_at) = normalize_timestamp(row.waived_at.as_deref())
         && steps.len() < MAX_DELIVERY_STEPS
     {
         steps.push(Reason {
@@ -148,6 +131,34 @@ fn build_steps(row: &DeliveryRow, recipient: Option<&str>) -> Vec<Reason> {
         });
     }
     steps
+}
+
+fn build_delivery_timeline_input(row: &DeliveryRow) -> Value {
+    let mut delivery_json = json!({
+        "recipient_role": row.role,
+        "state": row.state,
+        "created_at": row.created_at,
+        "acknowledged_at": normalize_timestamp(row.acknowledged_at.as_deref()),
+        "addressed_at": normalize_timestamp(row.addressed_at.as_deref()),
+        "hook_state": row.hook_state,
+        "hook_route": row.hook_route,
+        "hook_written_at": normalize_timestamp(row.hook_written_at.as_deref()),
+        "hook_reason": row.hook_reason,
+        "reaction": row.reaction,
+    });
+    if let Some(updated_at) = normalize_timestamp(row.updated_at.as_deref()) {
+        delivery_json["updated_at"] = json!(updated_at);
+    }
+    if let Some(fenced_at) = normalize_timestamp(row.fenced_at.as_deref()) {
+        delivery_json["fenced_at"] = json!(fenced_at);
+    }
+    if row.has_native_closure {
+        delivery_json["native_closure_ref"] = json!("closed");
+    }
+    if row.has_owner_disconnect {
+        delivery_json["owner_disconnect_ref"] = json!("disconnected");
+    }
+    delivery_json
 }
 
 fn collect_receipts(list: &Value, legacy: Option<&Value>) -> Vec<Value> {
@@ -172,6 +183,78 @@ fn map_timeline_step(event: &Value, recipient: Option<&str>) -> Option<Reason> {
     Some(Reason {
         text,
         actor: proves.then(|| recipient.map(str::to_owned)).flatten(),
-        at: clean_timestamp(event["occurred_at"].as_str()),
+        at: normalize_timestamp_value(&event["occurred_at"]),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_row(state: &str) -> DeliveryRow {
+        DeliveryRow {
+            id: "del-1".to_owned(),
+            message_id: "msg-1".to_owned(),
+            recipient: Some("Agent".to_owned()),
+            role: Some("implementer".to_owned()),
+            state: state.to_owned(),
+            created_at: "2026-12-26T16:59:00Z".to_owned(),
+            queued_at: Some("2026-12-26T16:59:00Z".to_owned()),
+            acknowledged_at: None,
+            addressed_at: None,
+            waived_at: None,
+            hook_state: None,
+            hook_route: None,
+            hook_written_at: None,
+            hook_reason: None,
+            fenced_at: None,
+            updated_at: Some("2026-12-26T17:04:00Z".to_owned()),
+            has_native_closure: false,
+            has_owner_disconnect: false,
+            reaction: None,
+            route_receipts: json!([]),
+            transport_receipt: None,
+        }
+    }
+
+    #[test]
+    fn non_fenced_delivery_emits_zero_fenced_steps_and_formats_epoch_timestamps() {
+        let mut row = sample_row("acknowledged");
+        row.acknowledged_at = Some("2026-12-26T17:00:30Z".to_owned());
+        row.addressed_at = Some("1798304460".to_owned());
+        row.transport_receipt = Some(json!({
+            "route": "codex_app_queue",
+            "result": "provider_accepted",
+            "reason_code": "source_exec",
+            "recorded_at": 1_798_304_520,
+            "secret": "PRIVATE_MARKER"
+        }));
+        let out = project_delivery(row, true);
+        assert_eq!(out.addressed_at.as_deref(), Some("2026-12-26T17:01:00Z"));
+        assert!(
+            out.steps
+                .iter()
+                .all(|s| !s.text.to_ascii_lowercase().contains("fenced"))
+        );
+        assert!(out.steps.iter().any(|s| {
+            s.text.contains("codex_app_queue") && s.at.as_deref() == Some("2026-12-26T17:02:00Z")
+        }));
+        assert!(!json!(out).to_string().contains("PRIVATE_MARKER"));
+    }
+
+    #[test]
+    fn fenced_delivery_uses_fenced_at_or_falls_back_to_updated_at() {
+        let mut with_ts = sample_row("fenced");
+        with_ts.fenced_at = Some("1798304580".to_owned());
+        let out = project_delivery(with_ts, true);
+        assert!(out.steps.iter().any(|s| {
+            s.text.contains("Delivery fenced") && s.at.as_deref() == Some("2026-12-26T17:03:00Z")
+        }));
+
+        let without_ts = sample_row("fenced");
+        let fallback = project_delivery(without_ts, true);
+        assert!(fallback.steps.iter().any(|s| {
+            s.text.contains("Delivery fenced") && s.at.as_deref() == Some("2026-12-26T17:04:00Z")
+        }));
+    }
 }

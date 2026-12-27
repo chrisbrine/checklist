@@ -19,7 +19,8 @@ pub(crate) async fn seed_full(f: &Fixture) {
     seed_batches_and_requests(f).await;
     seed_health_files_and_sources(f).await;
     seed_submissions(f).await;
-    seed_notes_and_deliveries(f).await;
+    seed_notes(f).await;
+    seed_deliveries(f).await;
     mark_agent_observed(f).await;
 }
 
@@ -191,7 +192,7 @@ async fn seed_submissions(f: &Fixture) {
     .unwrap();
 }
 
-async fn seed_notes_and_deliveries(f: &Fixture) {
+async fn seed_notes(f: &Fixture) {
     let raw_content = r#"{"schema_version":1,"blocks":[{"block_id":"b1","type":"markdown","fallback":"Owner-visible note"}]}"#;
     let body_text = "Owner-visible note";
     let pair = format!(
@@ -235,13 +236,25 @@ async fn seed_notes_and_deliveries(f: &Fixture) {
            ('{PROJECT}','note-trashed-ticket',1,'hidden',NULL,NULL,'owner-chat','owner','owner','service','note','all','{PRIVATE_MARKER}',now(),'{{}}'),
            ('{PROJECT}','note-epic',1,NULL,NULL,'epic',NULL,'owner','owner','service','note','all','{PRIVATE_MARKER}',now(),'{{}}'),
            ('{PROJECT}','note-parentless',1,NULL,NULL,NULL,NULL,'owner','owner','service','note','all','{PRIVATE_MARKER}',now(),'{{}}'),
-           ('other-project','note-foreign',1,'outside',NULL,NULL,NULL,'owner','owner','service','note','all','{PRIVATE_MARKER}',now(),'{{}}');
-         INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,recipient_generation,
+           ('other-project','note-foreign',1,'outside',NULL,NULL,NULL,'owner','owner','service','note','all','{PRIVATE_MARKER}',now(),'{{}}');"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+async fn seed_deliveries(f: &Fixture) {
+    let sql = format!(
+        "INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,recipient_generation,
                 recipient_role,state,created_at,acknowledged_at,external_outcome,details)
          VALUES
-           ('{PROJECT}','del-visible-1',1,'owner-note','agent-named',1,'implementer','acknowledged',now()-interval '2 minutes',now()-interval '1 minute','acknowledged',
-            '{{\"route_receipts\":[{{\"route\":\"mcp_inbox\",\"outcome\":\"delivered\",\"at\":\"2026-12-26T17:00:00Z\",\"secret_token\":\"{PRIVATE_MARKER}\"}}]}}'),
-           ('{PROJECT}','del-visible-2',1,'owner-note','agent',1,'reviewer','queued',now()-interval '1 minute',NULL,'never_dispatched','{{}}'),
+           ('{PROJECT}','del-visible-1',1,'owner-note','agent-named',1,'implementer','acknowledged',now()-interval '3 minutes',now()-interval '2 minutes','acknowledged',
+            '{{\"addressed_at\":1798304460,\"route_receipts\":[{{\"route\":\"t3_thread_send\",\"result\":\"relayed\",\"recorded_at\":1798304400,\"secret_token\":\"{PRIVATE_MARKER}\"}}]}}'),
+           ('{PROJECT}','del-visible-2',1,'owner-note','agent',1,'reviewer','queued',now()-interval '2 minutes',NULL,'delivered',
+            '{{\"transport_receipt\":{{\"route\":\"codex_app_queue\",\"result\":\"provider_accepted\",\"reason_code\":\"source_exec\",\"recorded_at\":1798304520,\"host_path\":\"/host/{PRIVATE_MARKER}\"}}}}'),
+           ('{PROJECT}','del-fenced',1,'owner-note','agent',1,'reviewer','fenced',now()-interval '1 minute',NULL,'never_dispatched',
+            '{{\"fenced_at\":1798304580,\"owner_disconnect_ref\":\"disc-1\"}}'),
            ('{PROJECT}','del-invalid',1,'owner-note','agent-named',1,'implementer','queued',now(),NULL,'never_dispatched','{{\"canonical_record_invalid\":true}}'),
            ('{PROJECT}','del-hidden-sess',1,'owner-note','hidden-sess',1,'observer','queued',now(),NULL,'never_dispatched','{{}}'),
            ('{PROJECT}','del-on-private',1,'note-single-sess','agent-named',1,'implementer','queued',now(),NULL,'never_dispatched','{{}}');"

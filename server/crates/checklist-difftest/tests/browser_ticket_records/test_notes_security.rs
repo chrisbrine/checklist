@@ -2,10 +2,10 @@
 //! nested record filtering, post-trash concealment, revocation, and `agents_read` name gating.
 
 use crate::{
-    fixtures::{Fixture, PROJECT},
+    fixtures::{Fixture, OTHER_PROJECT, PROJECT},
     helpers::{
         AGENT_LABEL_MARKER, PRIVATE_MARKER, enroll_caps, get_browser, get_browser_inm,
-        get_json_browser, get_json_owner, start_seeded_env,
+        get_json_browser, get_json_owner, publish_entity_event, read_sse_changes, start_seeded_env,
     },
     net::Http,
     reader::Reader,
@@ -34,6 +34,7 @@ pub(crate) async fn run() {
 
     assert_hidden_notes_uniform_404(http, full, sel, &baseline_note_404, &baseline_del_404).await;
     assert_history_omits_hidden_notes(http, full, sel).await;
+    assert_hidden_notes_emit_zero_sse_events(f, http).await;
     assert_visible_note_nested_checks(f, http, full, sel).await;
     assert_deliveries_filter_hidden_sessions(http, full, sel).await;
     assert_agents_read_gating(f, http, full, sel).await;
@@ -122,6 +123,49 @@ async fn assert_history_omits_hidden_notes(http: &Http, reader: &Reader, sel: &s
     }
 }
 
+async fn assert_hidden_notes_emit_zero_sse_events(f: &Fixture, http: &Http) {
+    let reader = enroll_caps(
+        f,
+        json!([
+            "projects_read",
+            "tickets_read",
+            "ticket_detail_read",
+            "events_read"
+        ]),
+    )
+    .await;
+    let boot_resp = get_browser(http, &reader, "/v1/workspace/bootstrap").await;
+    assert_eq!(boot_resp.status(), StatusCode::OK);
+    let boot: Value = serde_json::from_slice(&boot_resp.bytes().await.unwrap()).unwrap();
+    let cursor = boot["event_cursor"].as_str().unwrap();
+
+    for (project, kind, id) in [
+        (PROJECT, "message", "private"),
+        (PROJECT, "message", "note-single-sess"),
+        (PROJECT, "message", "note-invalid"),
+        (PROJECT, "message", "note-trashed-ticket"),
+        (PROJECT, "message", "note-epic"),
+        (PROJECT, "message", "note-parentless"),
+        (PROJECT, "message", "note-corr-private"),
+        (OTHER_PROJECT, "message", "note-foreign"),
+        (PROJECT, "delivery", "del-on-private"),
+        (PROJECT, "message", "owner-note"),
+    ] {
+        publish_entity_event(f, project, kind, id).await;
+    }
+
+    let frames = read_sse_changes(http, &reader, cursor).await;
+    assert_eq!(
+        frames.len(),
+        1,
+        "only the visible owner-note event may emit on /v1/events: {frames:?}"
+    );
+    assert_eq!(frames[0]["projection"], "history");
+    let joined = json!(frames).to_string();
+    assert!(!joined.contains(PRIVATE_MARKER));
+    assert!(!joined.contains("del-on-private"));
+}
+
 async fn assert_visible_note_nested_checks(f: &Fixture, http: &Http, full: &Reader, sel: &str) {
     assert_owner_note_nested_records(http, full, sel).await;
     assert_note_request_gating_and_triage_parent(f, http, full, sel).await;
@@ -204,13 +248,72 @@ async fn assert_deliveries_filter_hidden_sessions(http: &Http, full: &Reader, se
     let rows = body["data"]["rows"].as_array().unwrap();
     assert_eq!(
         rows.len(),
-        2,
+        3,
         "invalid and hidden-session deliveries must be omitted"
     );
-    assert_eq!(rows[0]["id"], "del-visible-1");
-    assert_eq!(rows[0]["recipient"], AGENT_LABEL_MARKER);
-    assert_eq!(rows[0]["state"], "acknowledged");
-    assert_eq!(rows[1]["id"], "del-visible-2");
+    assert_delivery_one(&rows[0]);
+    assert_delivery_two_and_fenced(&rows[1], &rows[2]);
+}
+
+fn assert_delivery_one(row: &Value) {
+    assert_eq!(row["id"], "del-visible-1");
+    assert_eq!(row["recipient"], AGENT_LABEL_MARKER);
+    assert_eq!(row["state"], "acknowledged");
+    assert_eq!(row["addressed_at"], "2026-12-26T17:01:00Z");
+    let steps = row["steps"].as_array().unwrap();
+    assert!(
+        steps.iter().all(|s| !s["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("fenced")),
+        "acknowledged delivery must not emit fenced step: {steps:?}"
+    );
+    assert!(steps.iter().any(|s| {
+        s["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("t3_thread_send"))
+            && s["at"] == "2026-12-26T17:00:00Z"
+            && s["actor"].is_null()
+    }));
+    assert!(steps.iter().any(|s| {
+        s["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Marked addressed"))
+            && s["at"] == "2026-12-26T17:01:00Z"
+    }));
+}
+
+fn assert_delivery_two_and_fenced(queued: &Value, fenced: &Value) {
+    assert_eq!(queued["id"], "del-visible-2");
+    assert_eq!(queued["state"], "queued");
+    let q_steps = queued["steps"].as_array().unwrap();
+    assert!(
+        q_steps.iter().all(|s| !s["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("fenced")),
+        "queued delivery must not emit fenced step: {q_steps:?}"
+    );
+    assert!(q_steps.iter().any(|s| {
+        s["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("codex_app_queue"))
+            && s["at"] == "2026-12-26T17:02:00Z"
+            && s["actor"].is_null()
+    }));
+
+    assert_eq!(fenced["id"], "del-fenced");
+    assert_eq!(fenced["state"], "fenced");
+    let f_steps = fenced["steps"].as_array().unwrap();
+    assert!(f_steps.iter().any(|s| {
+        s["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Delivery fenced"))
+            && s["at"] == "2026-12-26T17:03:00Z"
+            && s["actor"].is_null()
+    }));
 }
 
 async fn assert_agents_read_gating(f: &Fixture, http: &Http, full: &Reader, sel: &str) {
