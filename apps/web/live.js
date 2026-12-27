@@ -9,19 +9,38 @@ import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js"
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
 
-/** Lightweight read to update the rail's `hasIntegrations` flag after live integration events. */
+function integrationFlag(text, projects) {
+  const raw = JSON.parse(text);
+  const {links} = normalizeIntegrationsPayload(raw, projects.map(p => p.id));
+  if (!Array.isArray(raw.links) || raw.links.length > 1 || links.length !== raw.links.length
+      || links.some(link => typeof link.id !== "string" || !link.id) || (!links.length && raw.has_more)) {
+    throw new Error("Invalid integration availability");
+  }
+  return links.length > 0;
+}
+
+/** Keep the batch pending until a scoped reply confirms whether the rail entry is visible. */
 export async function refreshIntegrationsFlag(app, signal) {
   if (app.state.integrationsSupported === false) return true;
+  const path = integrationsPath(null, 1);
+  let reply;
   try {
-    const allowed = app.state.projects.map(p => p.id);
-    const {text} = await cachedRead(app.cache, integrationsPath(null, 1), signal);
-    signal.throwIfAborted();
-    const parsed = normalizeIntegrationsPayload(JSON.parse(text), allowed);
-    setIntegrationsAvailability(app, true, parsed.links.length > 0);
+    reply = await cachedRead(app.cache, path, signal);
   } catch (error) {
-    if (interrupted(error) || error instanceof TemporaryReadFailure) throw error;
-    if (error instanceof ReadRefused && error.status === 404) setIntegrationsAvailability(app, false, false);
+    if (!(error instanceof ReadRefused && error.status === 404)) throw error;
+    setIntegrationsAvailability(app, false, false);
+    return true;
   }
+  signal.throwIfAborted();
+  let hasLinks;
+  try {
+    hasLinks = integrationFlag(reply.text, app.state.projects);
+  } catch (error) {
+    // A malformed 200 with an ETag must not be reused on each retry.
+    app.cache.invalidate((_, url) => url === path);
+    throw error;
+  }
+  setIntegrationsAvailability(app, true, hasLinks);
   return true;
 }
 

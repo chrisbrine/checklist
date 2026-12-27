@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {setImmediate} from "node:timers/promises";
 import {test} from "node:test";
+import {ProjectionCache} from "./cache.js";
 import {LiveFrontier, Workspace, affects} from "./live.js";
 import {LiveConnection, batchDelay} from "./live-refresh.js";
 import {describe, paths, projectSelector} from "./routes.js";
@@ -99,4 +100,54 @@ test("429 and short ready/EOF streams back off to ten seconds, and stopping canc
   t.mock.timers.tick(60000);
   await setImmediate();
   assert.deepEqual(cursors, Array(7).fill("safe"));
+});
+
+function flagWorkspace(t) {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const app = {
+    cache: new ProjectionCache("live"), state: {surface: "project", projects: [{id: "p"}], hasIntegrations: false},
+    main: {paths: () => [paths.epics("p", null)]}, detail: {paths: () => []}, core: {decodeChange: text => text},
+    run: (lane, operation) => lane.run(operation), markStale() {}, status() {},
+  };
+  const workspace = new Workspace(app);
+  t.after(() => workspace.stop());
+  workspace.frontier.reset("before");
+  workspace.receive({type: "change", cursor: "link-added"}, '{"project_id":"p","projection":"integration"}');
+  t.mock.timers.tick(batchDelay);
+  return workspace;
+}
+
+test("a failed link indicator read keeps the applied cursor behind until a valid retry", async t => {
+  const attempts = [];
+  t.mock.method(globalThis, "fetch", async (path, request) => {
+    attempts.push([path, request.headers["If-None-Match"]]);
+    if (attempts.length === 1) throw new TypeError("Failed to fetch");
+    if (attempts.length === 2) return Response.json({schema_version: 1}, {headers: {ETag: '"malformed"'}});
+    return Response.json({schema_version: 1, links: [{id: "link", project_id: "p"}]});
+  });
+  const {frontier, app} = flagWorkspace(t);
+  for (const [i, delay] of [1000, 2000].entries()) {
+    await setImmediate();
+    assert.equal(frontier.applied, "before");
+    assert.equal(frontier.pending.cursor, "link-added");
+    assert.equal(app.state.hasIntegrations, false);
+    t.mock.timers.tick(delay - 1);
+    assert.equal(attempts.length, i + 1);
+    t.mock.timers.tick(1);
+  }
+  await setImmediate();
+  assert.deepEqual(attempts, Array(3).fill([paths.integrations(null, 1), undefined]));
+  assert.equal(app.state.hasIntegrations, true);
+  assert.equal(frontier.applied, "link-added");
+  assert.equal(frontier.pending, null);
+});
+
+test("a missing optional integrations route settles the flag without retrying", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, {status: 404}));
+  const {frontier, app} = flagWorkspace(t);
+  await setImmediate();
+  assert.equal(app.state.integrationsSupported, false);
+  assert.equal(frontier.applied, "link-added");
+  t.mock.timers.tick(10000);
+  assert.equal(fetch.mock.callCount(), 1);
 });

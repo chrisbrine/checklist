@@ -46,7 +46,7 @@ function reply(state, path) {
       has_more: false, next_cursor: null, rows: [{id: "ep-1", project_id: project, key: "AA-E1",
         title: state.epic, summary: "", revision: "1", archived: false, status: "active", ticket_count: "1"}]}};
     case "/v1/integrations": return {schema_version: 1, providers: [], accounts: [], links: [
-      {id: "link", project_id: project, provider_id: "demo", connection_id: "demo", scope_display: state.scope},
+      {id: "link", project_id: project, provider_id: "demo", connection_id: "demo", scope_display: state.scope, state: state.linkState},
     ]};
     default: return null;
   }
@@ -73,7 +73,9 @@ function fixture() {
     return true;
   };
   state.send = (projection, id = project, count = 1) => {
-    const data = JSON.stringify({project_id: id, projection});
+    const data = JSON.stringify(Array.isArray(projection)
+      ? {project_id: id, projection: projection[0], projections: projection}
+      : {project_id: id, projection});
     let frames = "";
     for (let i = 0; i < count; i++) {
       state.cursor = `change-${++state.number}`;
@@ -128,10 +130,6 @@ test("the packaged browser updates only visible affected projections over real S
   await wait(batchDelay * 2);
   assert.deepEqual(live.requests.filter(r => !r.pathname.endsWith("/relations")).map(r => r.pathname).sort(), [base + "/tickets", base + "/tickets/t-1"]);
   assert.ok(live.requests.find(r => r.pathname.endsWith("t-1")).tag);
-  live.name = "Renamed project";
-  live.send("projects");
-  await shown(tab, "#projects", live.name);
-  await wait(batchDelay * 2);
   await tap(tab, "tab:epics");
   await shown(tab, "#list", live.epic);
   live.requests.length = 0;
@@ -151,6 +149,41 @@ test("the packaged browser updates only visible affected projections over real S
   assert.deepEqual(live.requests.map(r => r.pathname), ["/v1/integrations"]);
   assert.ok(live.requests[0].tag);
   assert.deepEqual(site.state.refused, []);
+  assert.deepEqual(tab.problems, []);
+});
+
+test("a rename repaints selected project and integration headings, and a resume clears Paused", {skip}, async t => {
+  const {tab, live} = await open(t);
+  await tab.run(() => [...document.querySelectorAll('#list [data-key^="ticket:"]')].find(node => node.innerText.includes("Before")).click());
+  await shown(tab, "#detail-body", live.brief);
+  live.requests.length = 0;
+  live.name = "Renamed project";
+  live.send("projects");
+  await shown(tab, "#projects", live.name);
+  await shown(tab, "#main-heading", `${live.name} · Tickets`);
+  await shown(tab, "#detail-body", live.brief);
+  // The open detail tracks project-wide rules, so it revalidates without reloading the ticket list.
+  await until(() => live.requests.some(r => r.pathname.endsWith("/relations")));
+  assert.deepEqual(live.requests.map(r => r.pathname).sort(), ["/v1/projects", base + "/tickets/t-1", base + "/tickets/t-1/relations"]);
+  live.linkState = "paused_restore";
+  await tap(tab, "nav:integrations");
+  const group = "#list .integrations-section[data-project]";
+  await shown(tab, group + " h2", live.name);
+  await shown(tab, group, "Paused");
+  live.requests.length = 0;
+  live.name = "New display name";
+  live.send(["projects", "policy", "agents"]);
+  await shown(tab, "#projects", live.name);
+  await shown(tab, group + " h2", live.name);
+  assert.equal(await tab.run(s => document.querySelector(s).getAttribute("aria-label"), group), live.name);
+  assert.deepEqual(live.requests.map(r => r.pathname), ["/v1/projects"]);
+  assert.ok(live.requests[0].tag);
+  live.requests.length = 0;
+  live.linkState = "active";
+  live.send("integration", "");
+  await tab.until("link resumed", s => !document.querySelector(s)?.innerText.includes("Paused"), group);
+  await shown(tab, group, live.scope);
+  assert.deepEqual(live.requests.map(r => r.pathname), ["/v1/integrations"]);
   assert.deepEqual(tab.problems, []);
 });
 
