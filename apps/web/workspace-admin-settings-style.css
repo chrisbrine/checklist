@@ -1,0 +1,26 @@
+.project-settings { min-height: 100dvh; max-width: 49rem; margin-inline: auto; padding: var(--s5); }
+.ps-status { position: sticky; top: 0; z-index: 1; margin: 0; padding: var(--s3) var(--s4);
+  background: var(--accent-soft); color: var(--accent); border-radius: var(--r-control); }
+.ps-status:empty { display: none; }
+.ps-status:is([data-state="stale"], [data-state="refused"]) { background: var(--sheet); color: var(--danger); }
+.ps-body { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+.ps-body h1 { margin-block-start: var(--s3); }
+.ps-nav, .ps-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
+.ps-nav { gap: var(--s2); }
+.ps-nav button { background: transparent; border-color: transparent; color: var(--ink-2); padding-inline: var(--s3); }
+.ps-nav button:hover { background: var(--well); }
+.ps-nav [aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 620; }
+.ps-section { background: var(--sheet); border-radius: var(--r-sheet); padding: var(--s5);
+  display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+.ps-section h2 { font-size: 1rem; }
+.ps-detail { color: var(--ink-2); white-space: pre-line; margin: 0; }
+.ps-fields { display: grid; align-items: end; gap: var(--s4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.ps-field { display: grid; gap: var(--s2); font-size: .9rem; color: var(--ink-2); min-width: 0; }
+.ps-field[data-kind="long"] { grid-column: 1 / -1; }
+.ps-field :is(input, textarea, select) { width: 100%; min-width: 0; font-size: 1rem; color: var(--ink); border-color: var(--edge); }
+.ps-field textarea { resize: vertical; }
+.ps-check { display: flex; align-items: center; min-height: var(--hit); gap: var(--s3); }
+.ps-check input { accent-color: var(--accent); margin: 0; inline-size: 1rem; block-size: 1rem; flex: none; }
+.ps-actions button, .ps-nav button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.ps-content[aria-busy] button { opacity: .65; cursor: progress; }
