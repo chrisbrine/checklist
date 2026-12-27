@@ -27,6 +27,10 @@ fn provider_meta_from_manifest(manifest: &IntegrationProviderManifest) -> Provid
         host_mode: host_mode.to_owned(),
         default_host: manifest.host.default_host.clone(),
         host_allowlist_templates: manifest.host_allowlist_templates.clone(),
+        supports_comment: manifest.capabilities.comment,
+        supports_close: manifest.capabilities.close,
+        supports_reopen: manifest.capabilities.reopen,
+        supports_resolve: manifest.capabilities.resolve,
     }
 }
 

@@ -48,12 +48,30 @@ fn register_test_providers() {
         singular: "board".into(),
         plural: "boards".into(),
     };
+    let mut acme_errors = fake_manifest(
+        "acme_errors",
+        "Acme Errors",
+        "Acme crashes",
+        "errors.acme.test",
+        &["errors.acme.test"],
+    );
+    acme_errors.category = ProviderCategory::ErrorMonitor;
+    acme_errors.item_noun = DisplayNoun {
+        singular: "crash".into(),
+        plural: "crashes".into(),
+    };
+    acme_errors.capabilities.resolve = true;
+    acme_errors.capabilities.close = false;
+    acme_errors.capabilities.comment = true;
+    acme_errors.capabilities.reopen = false;
     let registry = IntegrationProviderRegistry::builder()
         .register_manifest(github_manifest())
         .unwrap()
         .register_manifest(sentry)
         .unwrap()
         .register_manifest(example)
+        .unwrap()
+        .register_manifest(acme_errors)
         .unwrap()
         .build();
     sync_provider_meta_registry(&registry);
@@ -298,4 +316,15 @@ fn verify_fourth_provider_detail_dto() {
     );
     assert_eq!(dto.item_noun.as_ref().unwrap().singular, "bug");
     assert_eq!(dto.scope_noun.as_ref().unwrap().plural, "boards");
+    let err_meta = map
+        .get("acme_errors")
+        .expect("4th error_monitor provider registered from IntegrationProviderRegistry");
+    assert_eq!(err_meta.category, "error_monitor");
+    assert!(err_meta.supports_resolve);
+    assert!(!err_meta.supports_close);
+    assert!(err_meta.supports_comment);
+    assert!(!err_meta.supports_reopen);
+    let err_dto = DetailProviderDto::from_projection_meta(err_meta);
+    assert_eq!(err_dto.category, "error_monitor");
+    assert_eq!(err_dto.item_noun.as_ref().unwrap().singular, "crash");
 }

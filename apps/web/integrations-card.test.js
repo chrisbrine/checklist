@@ -185,6 +185,24 @@ test("multi-item open cards show both on_done and on_cancel plans alongside rece
   assert.equal(closedCard.querySelectorAll("P").filter(p => p.classes.has("ext-receipt")).length, 1);
 });
 
+test("4th registered error_monitor provider uses registry category glyph and resolve planned action over item fallback", () => {
+  const acmeMonitor = manifest("acme_errors", "Acme Errors", "error_monitor", ["errors.acme.test"], "crash");
+  const card = externalItemsCard([makeRef({
+    provider_id: "acme_errors", provider_name: "acme_errors", category: "issue_tracker",
+    external_key: "ACME-404", short_ref: "ACME-404",
+    url: "https://errors.acme.test/acme/mobile/404", state_label: "Unresolved",
+    planned: {on_done_text: "Resolve crash with a note", on_cancel_text: "Leave crash unchanged"},
+    last_receipt: null,
+  })], {providers: [...providers, acmeMonitor], isOpen: true});
+  const providerSpan = card.querySelectorAll("SPAN").find(s => s.classes.has("ext-provider"));
+  assert.equal(providerSpan.querySelectorAll("RECT").length, 0, "must not render issue_tracker board rect glyph");
+  const path = providerSpan.querySelector("PATH");
+  assert.equal(path.getAttribute("d"), "M1.5 8h2.6l1.5-4 2.4 8 1.9-5.5L11.4 8h3.1", "renders error_monitor pulse glyph");
+  assert.match(card.textContent, /Acme Errors/);
+  assert.match(card.textContent, /On Done: resolve crash with a note\./);
+  assert.equal(card.querySelector("A").getAttribute("href"), "https://errors.acme.test/acme/mobile/404");
+});
+
 test("ticket list badge truncates cleanly, hides source:* tags, and live delta falls back when source filter fields are missing", () => {
   assert.deepEqual(hideSourceTags([{name: "bug"}, {name: "source:github"}], true).map(t => t.name), ["bug"]);
   const okTicket = baseSummary({

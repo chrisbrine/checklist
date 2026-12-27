@@ -1,6 +1,7 @@
 mod attachments;
 #[cfg(test)]
 mod file_scopes_tests;
+mod integration_meta;
 #[cfg(test)]
 mod tests;
 use super::output::{command_input, receipt_locator};
@@ -16,6 +17,8 @@ use checklist_api_registry_core::{
     inject_raw_reconciliation, wait_duration, wire_receipt,
 };
 use checklist_domain::catalog_rules::normalize_read;
+#[cfg(test)]
+use integration_meta::apply_check_start_meta;
 
 pub(super) struct ToolCall<'a> {
     pub(super) access: &'a str,
@@ -110,44 +113,36 @@ impl McpService {
             Box::pin(self.read_attachment_tool(access, name, args));
         id.without_mcp_scope(run).await
     }
-    async fn receipt_tool(
-        &self,
-        call: &ToolCall<'_>,
-        args: &Value,
-        output: &mut ToolOutput,
-    ) -> Value {
+    async fn receipt_tool(&self, call: &ToolCall<'_>, args: &Value, out: &mut ToolOutput) -> Value {
         let fmt = call.result_format;
         let wait = match receipt_wait(call.name, args) {
-            Ok(wait) => wait,
-            Err(error) => return tool_failure_for(error.into(), fmt),
+            Ok(w) => w,
+            Err(e) => return tool_failure_for(e.into(), fmt),
         };
         let _slot = match wait.as_ref().map(|_| self.core.wait_slots().try_acquire()) {
-            Some(Ok(slot)) => Some(slot),
+            Some(Ok(s)) => Some(s),
             Some(Err(_)) => return err_code("OPERATION_WAIT_BUSY", fmt),
             None => None,
         };
         let locator = match receipt_locator(call.name, args) {
-            Ok(locator) => locator,
-            Err(error) => return tool_failure_for(error.into(), fmt),
+            Ok(l) => l,
+            Err(e) => return tool_failure_for(e.into(), fmt),
         };
         let proj = args["project_id"].as_str();
         let awaited = self
             .dispatch
             .await_addressed(call.access, locator, proj, wait, call.transport)
             .await;
-        output.authority = awaited.authority;
+        out.authority = awaited.authority;
         let addr = awaited.address.as_ref();
         match awaited.result {
             Ok((receipt, Some(raw), _, _)) => {
-                output.receipt_id = Some(receipt.command_id);
-                set_raw(
-                    output,
-                    apply_applied_raw(inject_raw_reconciliation(raw, addr, Some("agent"))),
-                    true,
-                )
+                out.receipt_id = Some(receipt.command_id);
+                let text = apply_applied_raw(inject_raw_reconciliation(raw, addr, Some("agent")));
+                set_raw(out, text, true)
             }
             Ok((receipt, None, finished, waiting)) => {
-                output.receipt_id = Some(receipt.command_id.clone());
+                out.receipt_id = Some(receipt.command_id.clone());
                 let (status, mut value) = wire_receipt(receipt, false, finished, waiting);
                 decorate_addressed_receipt(
                     &mut value,
@@ -155,7 +150,7 @@ impl McpService {
                     Some("agent"),
                     awaited.attachment_recovery,
                 );
-                settled_reply(status, value, fmt, output)
+                settled_reply(status, value, fmt, out)
             }
             Err(error) => tool_res(true, addressed_error_body(&error, addr, Some("agent")), fmt),
         }
@@ -193,27 +188,30 @@ impl McpService {
             ));
             return self.core.config().identity.without_mcp_scope(run).await;
         }
-        let receipt = match self
+        let res = self
             .dispatch
             .dispatch_command(access, tool.name, &input, mutation)
-            .await
-        {
+            .await;
+        let receipt = match res {
             Ok(receipt) => receipt,
             Err(error) => return mutate_error(&input.id, error, fmt),
         };
         output.receipt_id = Some(receipt.command_id.clone());
         if tool.name == "message_send" {
-            match self
+            let msg = self
                 .dispatch
                 .message_wire(access, input.project.as_deref(), &receipt)
-                .await
-            {
+                .await;
+            match msg {
                 Ok(Some(raw)) => return set_raw(output, apply_applied_raw(raw), true),
                 Ok(None) => (),
                 Err(error) => return tool_failure_for(error.into(), fmt),
             }
         }
-        let (status, value) = wire_receipt(receipt, true, None, None);
+        let (status, mut value) = wire_receipt(receipt, true, None, None);
+        if tool.name == "integration_check_start" && status == StatusCode::ACCEPTED {
+            integration_meta::attach_check_start_meta(self, &mut value, &input).await;
+        }
         settled_reply(status, value, fmt, output)
     }
 }
@@ -248,20 +246,17 @@ fn mutate_error(id: &str, error: ReadError, fmt: McpResultFormat) -> Value {
     if let ReadError::Auth(AuthError::Store(e)) = &error
         && e.code() == "STORE_UNAVAILABLE"
     {
-        let details = is_lock_contention(e.sqlstate())
+        let d = is_lock_contention(e.sqlstate())
             .then(lock_contention_details)
             .unwrap_or_else(|| json!({}));
-        return tool_res(
-            true,
-            json!({"command_id":id,"command_outcome":"unknown","error":{"code":"STORE_UNAVAILABLE","details":details}}),
-            fmt,
-        );
+        let b = json!({"command_id":id,"command_outcome":"unknown","error":{"code":"STORE_UNAVAILABLE","details":d}});
+        return tool_res(true, b, fmt);
     }
     tool_failure_for(error, fmt)
 }
 
 fn is_read_only_call(name: &str, args: &Value) -> bool {
-    find_tool(name).is_some_and(|tool| tool.read_only)
+    find_tool(name).is_some_and(|t| t.read_only)
         || (name == "attachment_read" && metadata_representation(args))
 }
 
@@ -273,11 +268,10 @@ pub(super) fn receipt_wait(name: &str, args: &Value) -> Result<Option<Duration>,
     if name != "operation_wait" {
         return Ok(None);
     }
-    let seconds = args
+    let s = args
         .get("timeout_seconds")
         .map_or(Some(45.0), Value::as_f64);
-    seconds
-        .and_then(|s| wait_duration(s).ok())
+    s.and_then(|v| wait_duration(v).ok())
         .map(Some)
         .ok_or(Error::InvalidInput)
 }

@@ -15,7 +15,7 @@ const allowed = [
   /^\/v1\/agents(\?(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received(\?(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received\?(project_id=p1_([0-9a-f]{2})+&message_id=[^&]+|message_id=[^&]+&project_id=p1_([0-9a-f]{2})+)$/,
-  /^\/v1\/integrations(\?(?:limit=(?:[1-9]|[1-4][0-9]|50)(?:&cursor=[A-Za-z0-9_~.!$&'()+,;=:@%-]+)?|cursor=[A-Za-z0-9_~.!$&'()+,;=:@%-]+(?:&limit=(?:[1-9]|[1-4][0-9]|50))?))?$/,
+  /^\/v1\/integrations(\?(?:limit=(?:[1-9]|[1-4][0-9]|50)(?:&cursor=[A-Za-z0-9_-]+)?|cursor=[A-Za-z0-9_-]+(?:&limit=(?:[1-9]|[1-4][0-9]|50))?))?$/,
 ];
 
 const ASCII_TARGET = /^[!-~]+$/;

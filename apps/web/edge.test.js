@@ -30,7 +30,7 @@ const reads = {
   agents: [paths.agents(id, "m", null), paths.agents(id, "m", cursor)],
   received: [paths.received(id, "s", null), paths.received(id, "s", cursor)],
   message: [paths.message(id, "s", "m")],
-  integrations: [paths.integrations(null), paths.integrations(cursor), paths.integrations("proj-1|link-1", 25)],
+  integrations: [paths.integrations(null), paths.integrations(cursor), paths.integrations("cHJvai0xfGxpbmstMQ", 25)],
 };
 
 test("the web edge lets every read of the page through", () => {
@@ -47,11 +47,12 @@ test("the web edge refuses a query name that it does not know", () => {
 
 test("the web edge allows GET /v1/integrations with limit and cursor only and refuses setup, check, webhook and mutation routes", () => {
   for (const ok of ["/v1/integrations", "/v1/integrations?limit=25", "/v1/integrations?limit=50",
-    `/v1/integrations?cursor=${cursor}`, `/v1/integrations?limit=50&cursor=proj-1%7Clink-1`]) {
+    `/v1/integrations?cursor=${cursor}`, "/v1/integrations?limit=50&cursor=cHJvai0xfGxpbmstMQ"]) {
     assert.ok(passesEdge(ok), ok);
   }
   for (const no of [
-    "/v1/integrations?limit=0", "/v1/integrations?limit=51", "/v1/integrations?project_id=p1_61",
+    "/v1/integrations?limit=0", "/v1/integrations?limit=51", "/v1/integrations?limit=50&cursor=proj-1%7Clink-1",
+    "/v1/integrations?project_id=p1_61",
     "/v1/integrations?provider_id=github", "/v1/integrations?limit=10&limit=20",
     "/v1/integrations/credentials/stage", "/v1/integrations/webhooks/gitea/link-1",
     "/v1/queries/integration_providers", "/v1/queries/integration_list", "/v1/queries/integration_status",

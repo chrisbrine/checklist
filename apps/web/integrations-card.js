@@ -174,7 +174,7 @@ function renderItem(item, {providers, isOpen, multi, showObserved}) {
   const observed = showObserved ? formatLocalTime(item.observed_at) : null;
   return el("li", {className: "ext-item"},
     el("div", {className: "ext-head"},
-      el("span", {className: "ext-provider"}, categoryGlyph(item.category ?? info.category), el("span", {text: info.name})),
+      el("span", {className: "ext-provider"}, categoryGlyph(info.manifest?.category ?? item.category ?? info.category), el("span", {text: info.name})),
       keyNode(item, info),
       visibilityTag(item.visibility, multi),
       el("span", {className: "ext-state small quiet", text: stateText})),

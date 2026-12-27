@@ -17,6 +17,9 @@ pub use actions::{
     EnqueueActionInput, RETRY_BACKOFF_SECONDS, enqueue_action, lease_due_actions,
     list_ticket_actions, record_action_receipt, record_action_retry, retry_backoff_seconds,
 };
+pub use checklist_domain::protocol::dto::{
+    ProviderProjectionMeta, register_provider_projection_meta, registered_provider_meta,
+};
 pub use checklist_integration_core::{
     CredentialKind, ExternalVisibility, LinkFilterConfig, SetupMethodKind, StartMode,
 };

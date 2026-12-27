@@ -118,6 +118,10 @@ pub struct ProviderProjectionMeta {
     pub host_mode: String,
     pub default_host: Option<String>,
     pub host_allowlist_templates: Vec<String>,
+    pub supports_comment: bool,
+    pub supports_close: bool,
+    pub supports_reopen: bool,
+    pub supports_resolve: bool,
 }
 
 pub type ProviderMetaMap = BTreeMap<String, ProviderProjectionMeta>;

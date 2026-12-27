@@ -1,14 +1,21 @@
 //! Pure unit tests for public-safe `external_note` validation, comment building,
 //! idempotency markers and `WriteBackConfig` parsing (`CL-749`, §6.1–§6.2).
 
-use checklist_integration_core::{ExternalActionKind, ResolvePreference};
+use checklist_integration_core::{
+    ExternalActionKind, ExternalItemRelation, ExternalVisibility, IntegrationProviderRegistry,
+    NormalizedExternalState, ProviderCategory, ResolvePreference,
+};
 use checklist_integration_writeback::{
     CommentStyle, ExternalNoteError, WriteBackConfig, build_outbound_comment,
     derive_idempotency_marker, extract_commit_sha, fixed_fallback_comment, parse_external_note_arg,
-    validate_external_note, validate_optional_external_note,
+    project_external_item_cards, validate_external_note, validate_optional_external_note,
 };
-use checklist_store_integrations::ActionTriggerEvent;
+use checklist_store_integrations::{
+    ActionTriggerEvent, ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord,
+};
 use serde_json::json;
+use std::collections::BTreeMap;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[test]
@@ -294,4 +301,88 @@ fn external_note_allows_standard_technical_acronyms_and_still_rejects_keys() {
             "expected internal key rejection for: {sample}"
         );
     }
+}
+
+fn acme_error_monitor_manifest() -> checklist_integration_core::IntegrationProviderManifest {
+    use checklist_integration_core::{
+        ApiVersionPin, CredentialKind, DisplayNoun, HostMode, IntegrationProviderManifest,
+        ProviderActionDescriptor, ProviderCapabilities, ProviderHostConfig, ProviderPermission,
+        REGISTRY_VERSION, RateLimitHints, SetupMethodDescriptor, SetupMethodKind,
+    };
+    IntegrationProviderManifest {
+        id: "acme_errors".into(), registry_version: REGISTRY_VERSION, adapter_version: "1.0.0".into(),
+        enabled: true, display_name: "Acme Errors".into(), summary: "Acme error monitoring".into(),
+        category: ProviderCategory::ErrorMonitor,
+        item_noun: DisplayNoun { singular: "crash".into(), plural: "crashes".into() },
+        scope_noun: DisplayNoun { singular: "service".into(), plural: "services".into() },
+        scope_placeholder: "org/service".into(), default_triage_name: "Acme crashes".into(),
+        host: ProviderHostConfig { mode: HostMode::Fixed, default_host: Some("errors.acme.test".into()) },
+        host_allowlist_templates: vec!["errors.acme.test".into()],
+        api_version_pin: ApiVersionPin { header_name: None, version_value: "v1".into() },
+        credential_kinds: vec![CredentialKind::FineGrainedPat],
+        capabilities: ProviderCapabilities {
+            intake: true, full_fetch: true, attachments: false, comment: true, close: false,
+            close_not_planned: false, reopen: false, resolve: true, resolve_in_commit: true,
+            resolve_in_next_release: false, unresolve: false, counts: true, visibility: false,
+            webhook_nudge: false, conditional_etag: false, cross_source_refs: true,
+        },
+        setup_methods: vec![SetupMethodDescriptor {
+            kind: SetupMethodKind::Token, label: "Token".into(),
+            attribution: "Comments post as Acme bot.".into(), inputs: vec![],
+            steps: vec!["Enter token.".into()], settings_page: None,
+            permissions: vec![ProviderPermission {
+                name: "Issues".into(), level: "write".into(),
+                reason: "Resolve crashes".into(), required: true,
+            }],
+            expiry_note: None,
+        }],
+        actions: vec![ProviderActionDescriptor {
+            id: "resolve_on_done".into(), label: "Resolve on Done".into(),
+            help: "Resolves crash when ticket is Done.".into(), default_enabled: true,
+        }],
+        state_labels: BTreeMap::from([
+            (NormalizedExternalState::Open, "Unresolved".into()),
+            (NormalizedExternalState::Closed, "Resolved".into()),
+            (NormalizedExternalState::Resolved, "Resolved".into()),
+            (NormalizedExternalState::Ignored, "Ignored".into()),
+            (NormalizedExternalState::Unknown, "Unknown".into()),
+        ]),
+        rate_limit_hints: RateLimitHints {
+            max_concurrent_requests: 2, default_page_size: 25,
+            supports_etag: false, respects_retry_after: true, reset_header: None,
+        },
+    }
+}
+
+#[test]
+fn fourth_error_monitor_provider_cards_project_error_monitor_and_resolve_action() {
+    let registry = IntegrationProviderRegistry::builder()
+        .register_manifest(acme_error_monitor_manifest())
+        .unwrap()
+        .build();
+    let now = OffsetDateTime::now_utc();
+    let item = ExternalItemRecord {
+        id: "ext-acme-2".into(), project_id: "proj-1".into(), link_id: None,
+        task_id: Some("task-2".into()), external_key: "WEB-7".into(), short_ref: "WEB-7".into(),
+        url: "https://errors.acme.test/acme/web/7".into(),
+        identity: ExternalItemIdentity {
+            provider_id: "acme_errors".into(), host: "errors.acme.test".into(),
+            external_scope: "acme/web".into(), external_id: "CRASH-7".into(),
+            regression_generation: 0,
+        },
+        relation_kind: ExternalItemRelation::Imported,
+        disposition: ExternalItemDisposition::Imported,
+        normalized_state: NormalizedExternalState::Open, state_label: "Unresolved".into(),
+        visibility: ExternalVisibility::Private, counts: None, first_retrieved_at: now,
+        last_external_updated_at: None, observed_at: now, content_sha256: [0xbb; 32],
+        snapshot_attachment_id: None, checklist_resolved_at: None,
+        checklist_closed_by_action_id: None, latest_activity_summary: None,
+        last_error_code: None, created_at: now, updated_at: now,
+    };
+    let cards = project_external_item_cards(&registry, &[item], &BTreeMap::new(), &[], true);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].item.category, ProviderCategory::ErrorMonitor);
+    let planned = cards[0].item.planned.as_ref().unwrap();
+    assert_eq!(planned.on_done_text, "Resolve crash with a note");
+    assert_eq!(planned.on_cancel_text, "Post a comment");
 }
