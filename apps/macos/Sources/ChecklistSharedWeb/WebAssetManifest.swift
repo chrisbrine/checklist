@@ -17,22 +17,31 @@ struct WebAsset: Sendable {
     private static let letters = Set("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".utf8), marks = Set("._-".utf8)
 
     static func inventory(at root: URL) -> [String: Self]? {
-        guard let files = entries(at: root) else { return nil }
+        guard let raw = read("asset-manifest.json", at: root, limit: 256 * 1024),
+              let files = entries(raw) else { return nil }
         var inventory: [String: Self] = [:]
+        var rows: [String] = []
         var previous = ""
         for file in files {
             guard let name = file["path"] as? String, previous < name, let asset = Self(file, name: name) else { return nil }
             inventory[name] = asset
+            rows.append(asset.releaseRow(name))
             previous = name
         }
+        // The packager emits one exact spelling. Matching it byte for byte rules out
+        // duplicate keys and trailing commas without a second parse or a JS context.
+        let release = #"{"schema_version":1,"files":[\#(rows.joined(separator: ","))]}"# + "\n"
+        guard raw.elementsEqual(release.utf8) || (try? CanonicalJSON.encode(raw)) != nil else { return nil }
         return required.isSubset(of: inventory.keys) ? inventory : nil
     }
 
-    private static func entries(at root: URL) -> [[String: Any]]? {
-        guard let raw = read("asset-manifest.json", at: root, limit: 256 * 1024),
-              // JSONSerialization alone accepts duplicate keys and trailing commas.
-              (try? CanonicalJSON.encode(raw)) != nil,
-              let document = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+    // The closed filename alphabet, fixed media types and lower-case hex need no JSON escaping.
+    private func releaseRow(_ name: String) -> String {
+        #"{"path":"\#(name)","media_type":"\#(mediaType)","bytes":\#(bytes),"sha256":"\#(sha256)"}"#
+    }
+
+    private static func entries(_ raw: Data) -> [[String: Any]]? {
+        guard let document = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
               document.count == 2, integer(document["schema_version"]) == 1,
               let files = document["files"] as? [[String: Any]], (1...256).contains(files.count) else { return nil }
 

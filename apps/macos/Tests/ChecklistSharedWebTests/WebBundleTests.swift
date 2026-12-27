@@ -147,6 +147,27 @@ final class WebBundleTests: XCTestCase {
         }
     }
 
+    func testPackagedInventoryAndNearMatches() throws {
+        let rows = try files.map { file in
+            let name = try XCTUnwrap(file["path"] as? String)
+            let mime = try XCTUnwrap(file["media_type"] as? String)
+            let body = Data(name.utf8)
+            return #"{"path":"\#(name)","media_type":"\#(mime)","bytes":\#(body.count),"sha256":"\#(body.sha256)"}"#
+        }
+        let release = #"{"schema_version":1,"files":[\#(rows.joined(separator: ","))]}"# + "\n"
+        try Data(release.utf8).write(to: manifest)
+        XCTAssertTrue(WebBundle(root: root).verified(against: Data(release.utf8).sha256))
+        for malformed in [
+            release.replacingOccurrences(of: #""bytes":"#, with: #""bytes":1,"bytes":"#),
+            release.replacingOccurrences(of: #""bytes":"#, with: #""by\u0074es":1,"bytes":"#),
+            release.replacingOccurrences(of: "}]}", with: "},]}"),
+            release.replacingOccurrences(of: "}]}", with: ",}]}"),
+        ] {
+            try Data(malformed.utf8).write(to: manifest)
+            XCTAssertEqual(WebBundle(root: root).reply(for: WebBundle.start).status, 404)
+        }
+    }
+
     func testUnsafeAndUnsupportedManifestNamesInvalidateTheList() throws {
         for name in ["host/child.js", "host..js", "host\\file.js", "host%2Ejs", "host\n.js", "host.html",
                      "host.json", "host.webmanifest", "asset-manifest.json", "host.js/", "/host.js", "hóst.js", "host .js", "_host.js",
