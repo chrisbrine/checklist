@@ -1,0 +1,158 @@
+"""Keep the admitted shim inode across Fleet syncs. No credentials in a release."""
+
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+from profile_config import host_config
+
+
+def protected(path, *, directory=False):
+    """All ancestors must be trusted. Follow no symlinks in a root executable path."""
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("expected an absolute, canonical path")
+    for entry in (*reversed(path.parents), path):
+        info = entry.lstat()
+        expected = stat.S_ISDIR if directory or entry != path else stat.S_ISREG
+        if info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode):
+            raise ValueError(f"unsafe ownership, permissions or file type at {entry}")
+
+
+def verify(binary, pin):
+    if not re.fullmatch("[0-9a-f]{64}", pin):
+        raise ValueError("invalid client digest")
+    protected(binary)
+    if not binary.stat().st_mode & 0o001:
+        raise ValueError("client is not executable by the agent")
+    with binary.open("rb") as handle:
+        if hashlib.file_digest(handle, "sha256").hexdigest() != pin:
+            raise ValueError("client differs from the approved Nalgrove release")
+
+
+def private_json(path, value):
+    with path.open("x", encoding="utf-8") as handle:
+        os.fchmod(handle.fileno(), 0o600)
+        json.dump(value, handle, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def config(directory):
+    path = directory / "config.json"
+    protected(path)
+    return json.loads(path.read_bytes())
+
+
+def active(root):
+    protected(root, directory=True)
+    link = root / "current"
+    if not link.is_symlink():
+        if link.exists():
+            raise ValueError("expected the managed release pointer")
+        return None
+    target = os.readlink(link)
+    if not re.fullmatch("release-[a-z0-9_]+", target) or link.lstat().st_uid != 0:
+        raise ValueError("unexpected active release")
+    current = root / target
+    settings = config(current)
+    if settings["shim_path"] != str(current / "checklist"):
+        raise ValueError("incorrect active executable")
+    verify(current / "checklist", settings["shim_sha256"])
+    return current
+
+
+def point(root, directory):
+    link = root / f".next-{uuid.uuid4().hex}"
+    link.symlink_to(directory.name)
+    link.replace(root / "current")
+
+
+def stage(root, source, profile, pin, prior):
+    # rsync replaces the feed by rename. A hard link keeps the exact inode that
+    # the host admits and lets the original /shared/bin/checklist work too.
+    directory = Path(tempfile.mkdtemp(prefix="release-", dir=root))
+    binary = directory / "checklist"
+    os.link(source, binary, follow_symlinks=False)
+    verify(binary, pin)
+    # The read-only broker has a fallback workspace. Give the native client an
+    # executable path only for explicitly approved folders, so typos fail closed.
+    queries = directory / "queries"
+    queries.mkdir()
+    for slug in profile["projects"]:
+        (queries / slug).symlink_to("../checklist")
+    queries.chmod(0o755)
+    settings = host_config(profile, directory, pin)
+    if prior:
+        previous = directory / "checklist.previous"
+        os.link(prior / "checklist", previous, follow_symlinks=False)
+        old_pin = config(prior)["shim_sha256"]
+        verify(previous, old_pin)
+        settings["previous_shim"] = {"path": str(previous), "sha256": old_pin}
+    private_json(directory / "config.json", settings)
+    directory.chmod(0o755)
+    return directory
+
+
+def restore(root, previous, service):
+    if previous:
+        point(root, previous)
+        service.restart()
+    else:
+        link = root / "current"
+        if link.is_symlink():
+            link.rename(root / f".failed-{uuid.uuid4().hex}")
+        service.stop()
+
+
+def recover(root, service):
+    pending = root / "pending"
+    if not pending.exists():
+        return
+    protected(pending)
+    name = json.loads(pending.read_bytes())["previous"]
+    if name is not None and not re.fullmatch("release-[a-z0-9_]+", name):
+        raise ValueError("invalid rollback target")
+    restore(root, root / name if name else None, service)
+    pending.rename(root / f".resolved-{uuid.uuid4().hex}")
+
+
+def switch(root, source, profile, pin, service):
+    protected(root, directory=True)
+    recover(root, service)
+    prior = active(root)
+    verify(source, pin)
+    if prior and source.samefile(prior / "checklist"):
+        current = config(prior)
+        current.pop("previous_shim", None)
+        if current == host_config(profile, prior, pin):
+            service.ensure_running()
+            return "current"
+    candidate = stage(root, source, profile, pin, prior)
+    record = candidate / "switch.json"
+    private_json(record, {"previous": prior.name if prior else None})
+    record.rename(root / "pending")
+    point(root, candidate)
+    try:
+        service.restart()
+    except Exception:
+        recover(root, service)
+        raise
+    (root / "pending").rename(record)
+    return "updated"
+
+
+def retire_old(root, current):
+    # The current directory also owns the previous admitted inode.
+    if current is None or (root / "pending").exists():
+        raise ValueError("cannot retire releases while switching")
+    for pattern in ("release-*", ".resolved-*", ".failed-*"):
+        for path in root.glob(pattern):
+            if path != current:
+                subprocess.run(["fleet-trash", str(path)], check=True, timeout=15)

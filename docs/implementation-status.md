@@ -11,6 +11,10 @@ This page separates the **current deployed Rust server and clients** (December 2
 - **Private web client (`apps/web/` + `checklist-web-core` Wasm)**: served behind Authelia, dedicated Caddy edge (`:8444`) and `checklist-web-gateway` ([web client](server/web-client.md)). Built with `./apps/web/build.sh --target web` (or `--target macos` for the WKWebView shell) and tested with `node --test apps/web/*.test.js`.
 - **Retained legacy local Swift app (`Sources/`, `Tests/`, `Package.swift` at repo root)**: retired at cutover 10B and frozen under `quality/baseline.toml` for differential parity and rollback only ([code quality limits](agents/code-quality-limits.md)).
 
+### Windows and Linux relay (prepared, not deployed)
+
+The [Pennyford package](../deploy/clients/pennyford/README.md) runs the existing Linux container host under WSL2 with separate local issuers. It integrates with Fleet sync and PC updates. The optional Rust operator client builds on Windows and Linux, supports read-only commands and opens the private web client. The WSL2 check used an isolated unpaired container. Live agents still need reviewed installation, signed enrollment and a scoped operation against Nalgrove.
+
 ### Supported providers, session routes and workspace paths
 
 - **Work providers**: **Claude**, **Codex**, and **Gemini (Antigravity, issuer `t3code-gemini`)** all have verified conversation proof, MCP access and cross-turn session reuse on Nalgrove.
