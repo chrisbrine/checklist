@@ -3,7 +3,10 @@
 mod row;
 
 pub(crate) use row::{LinkRow, decode_link_row, link_columns};
-pub use row::{list_active_links, list_all_non_removed_links};
+pub use row::{
+    list_active_links, list_all_non_removed_links, load_link_webhook_secret,
+    set_link_webhook_secret,
+};
 use row::{
     map_scope_conflict, validate_create_link, validate_edit_preconditions, validate_link_fields,
 };
@@ -69,9 +72,17 @@ pub async fn create_link(
     db: &mut PgConnection,
     input: &CreateLinkInput,
 ) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
+    create_link_with_id(db, &new_id(), input).await
+}
+
+/// Create a new link with a caller-supplied primary key ID (used when pre-binding webhook AAD).
+pub async fn create_link_with_id(
+    db: &mut PgConnection,
+    id: &str,
+    input: &CreateLinkInput,
+) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
     validate_create_link(db, input).await?;
     crate::restore::stamp_incarnation_if_absent(db).await?;
-    let id = new_id();
     let filters = serde_json::to_value(&input.filters)
         .map_err(|_| IntegrationStoreError::invalid("invalid filters"))?;
     let only_new = input.start_mode == StartMode::OnlyNew;
@@ -92,7 +103,7 @@ pub async fn create_link(
          ) RETURNING ",
         link_columns!()
     ))
-    .bind(&id)
+    .bind(id)
     .bind(&input.connection_id)
     .bind(&input.provider_id)
     .bind(normalize_host(&input.host))

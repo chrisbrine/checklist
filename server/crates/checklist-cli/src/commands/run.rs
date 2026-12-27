@@ -34,6 +34,10 @@ pub(crate) async fn run(
             .await?;
         }
         Command::ContainerMcp => return super::container_mcp::run(),
+        #[cfg(target_os = "linux")]
+        Command::ContainerHost { config } => {
+            checklist_cli_container_host::run_from_config(&config)?
+        }
         command => return run_host_or_channel(server, command).await,
     }
     Ok(ExitCode::SUCCESS)
@@ -45,14 +49,6 @@ async fn run_host_or_channel(
     command: Command,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     match command {
-        #[cfg(target_os = "linux")]
-        Command::ContainerHost { config } => {
-            use checklist_cli_container_host::{config::Config, service, service::serving};
-            let config = Config::load(&config)?;
-            let issuers = config.issuers.iter().map(|issuer| issuer.name.as_str());
-            let stores = serving::Stores::open(std::path::Path::new(serving::STATE_ROOT), issuers);
-            service::run(config, move |channel| stores.serve(channel))?;
-        }
         #[cfg(target_os = "linux")]
         Command::ContainerWorkspaceStage => checklist_cli_container_host::staging::run()?,
         #[cfg(target_os = "macos")]
@@ -269,19 +265,22 @@ mod tests {
         }
     }
 
+    fn assert_operation_wait(input: f64, expected_timeout: f64, project: Option<&str>) {
+        let wait = check_wait(Some(input)).unwrap();
+        let (name, args) = operation_request("operation", project, wait);
+        assert_eq!(name, "operation_wait");
+        let mut expected = json!({
+            "operation_id":"operation", "timeout_seconds":expected_timeout
+        });
+        add_project(&mut expected, project);
+        assert_eq!(args, expected);
+    }
+
     #[test]
     fn operation_wait_uses_mcp_timeout_for_every_bounded_duration() {
         for (input, expected) in [(0.0, 0.0), (0.25, 0.25), (45.0, 45.0), (90.0, 45.0)] {
-            for project in [None, Some("project")] {
-                let wait = check_wait(Some(input)).unwrap();
-                let (name, args) = operation_request("operation", project, wait);
-                assert_eq!(name, "operation_wait");
-                let mut expected = json!({
-                    "operation_id":"operation", "timeout_seconds":expected
-                });
-                add_project(&mut expected, project);
-                assert_eq!(args, expected);
-            }
+            assert_operation_wait(input, expected, None);
+            assert_operation_wait(input, expected, Some("project"));
         }
     }
 

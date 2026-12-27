@@ -10,6 +10,8 @@ mod fixture;
 mod fixture_edge;
 #[path = "setup_routes_and_mcp/fixture_seed.rs"]
 mod fixture_seed;
+#[path = "setup_routes_and_mcp/gitea_webhook.rs"]
+mod gitea_webhook;
 #[path = "setup_routes_and_mcp/mcp_helper.rs"]
 mod mcp_helper;
 #[path = "setup_routes_and_mcp/review_regressions.rs"]

@@ -1,5 +1,10 @@
 //! `checklist integration connect|edit --token-stdin` CLI subcommands (`CL-751`, §7.1).
 
+#[path = "integration_broker.rs"]
+mod broker;
+
+#[cfg(not(test))]
+use broker::{broker_exit_code, run_via_broker};
 use checklist_api_integrations::cli_stdin::StdinTarget;
 #[cfg(not(test))]
 use checklist_api_integrations::cli_stdin::{
@@ -17,6 +22,7 @@ pub(crate) struct IntegrationCommand {
     pub(crate) target: StdinTarget,
     pub(crate) bearer_env: String,
     pub(crate) ca_cert: Option<PathBuf>,
+    pub(crate) session_id: Option<String>,
 }
 
 pub(crate) fn parser() -> Parser {
@@ -104,6 +110,12 @@ fn add_common_args(cmd: Parser) -> Parser {
                 .value_name("PATH")
                 .value_parser(value_parser!(PathBuf)),
         )
+        .arg(
+            Arg::new("session_id")
+                .long("session-id")
+                .value_name("UUID")
+                .help("Disambiguate live broker session when a provider serves multiple conversations"),
+        )
 }
 
 pub(crate) fn from_matches(mut matches: ArgMatches) -> IntegrationCommand {
@@ -117,6 +129,7 @@ pub(crate) fn from_matches(mut matches: ArgMatches) -> IntegrationCommand {
         .remove_one("bearer_env")
         .expect("default bearer env var");
     let ca_cert = args.remove_one("ca_cert");
+    let session_id = args.remove_one("session_id");
     let target = match name.as_str() {
         "connect" => StdinTarget::Connect {
             provider_id: args.remove_one("provider").expect("required provider"),
@@ -142,6 +155,7 @@ pub(crate) fn from_matches(mut matches: ArgMatches) -> IntegrationCommand {
         target,
         bearer_env,
         ca_cert,
+        session_id,
     }
 }
 
@@ -162,113 +176,27 @@ pub(crate) async fn run(
     let bearer_token = std::env::var(&cmd.bearer_env)
         .ok()
         .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "missing bearer token in environment variable {}",
-                cmd.bearer_env
-            )
-        })?;
-    let opts = StdinConnectOptions {
-        base_url: server.to_owned(),
-        bearer_token,
-        command_id: None,
-        admission: None,
-        target: cmd.target,
-    };
+        .filter(|v| !v.is_empty());
     let mut stdin = std::io::stdin().lock();
-    let reply =
-        stage_and_connect_with_default_client(&opts, cmd.ca_cert.as_deref(), &mut stdin).await?;
+    if let Some(bearer_token) = bearer_token {
+        let opts = StdinConnectOptions {
+            base_url: server.to_owned(),
+            bearer_token,
+            command_id: None,
+            admission: None,
+            target: cmd.target,
+        };
+        let reply =
+            stage_and_connect_with_default_client(&opts, cmd.ca_cert.as_deref(), &mut stdin)
+                .await?;
+        println!("{}", serde_json::to_string(&reply)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let reply = run_via_broker(server, &cmd, &mut stdin).await?;
     println!("{}", serde_json::to_string(&reply)?);
-    Ok(ExitCode::SUCCESS)
+    Ok(broker_exit_code(&reply))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::Command;
-    use super::*;
-
-    #[test]
-    fn parses_integration_connect_stdin_flags() {
-        let parsed = Command::from_matches(
-            Command::configure(Parser::new("checklist"))
-                .try_get_matches_from([
-                    "checklist",
-                    "integration",
-                    "connect",
-                    "github",
-                    "--token-stdin",
-                    "--host",
-                    "api.github.com",
-                    "--account-display",
-                    "acme-bot",
-                    "--credential-kind",
-                    "fine_grained_pat",
-                    "--bearer-env",
-                    "CUSTOM_TOKEN",
-                    "--ca-cert",
-                    "/etc/ssl/ca.pem",
-                ])
-                .unwrap(),
-        );
-        let Command::Integration(connect) = parsed else {
-            panic!("expected Command::Integration");
-        };
-        assert_eq!(connect.bearer_env, "CUSTOM_TOKEN");
-        assert_eq!(connect.ca_cert, Some(PathBuf::from("/etc/ssl/ca.pem")));
-        assert!(matches!(
-            connect.target,
-            StdinTarget::Connect {
-                ref provider_id,
-                host: Some(ref h),
-                credential_kind: Some(CredentialKind::FineGrainedPat),
-                account_display: Some(ref d),
-            } if provider_id == "github" && h == "api.github.com" && d == "acme-bot"
-        ));
-    }
-
-    #[test]
-    fn parses_integration_edit_and_rejects_invalid_stdin_flags() {
-        let edit = from_matches(
-            parser()
-                .try_get_matches_from([
-                    "integration",
-                    "edit",
-                    "conn-123",
-                    "--provider",
-                    "gitea",
-                    "--expected-revision",
-                    "4",
-                    "--replace-token-stdin",
-                ])
-                .unwrap(),
-        );
-        assert!(matches!(
-            edit.target,
-            StdinTarget::Edit {
-                ref connection_id,
-                ref provider_id,
-                expected_revision: 4,
-                ..
-            } if connection_id == "conn-123" && provider_id == "gitea"
-        ));
-
-        assert!(
-            parser()
-                .try_get_matches_from(["integration", "connect", "github"])
-                .is_err()
-        );
-        assert!(
-            parser()
-                .try_get_matches_from([
-                    "integration",
-                    "connect",
-                    "github",
-                    "--token-stdin",
-                    "--credential-kind",
-                    "vault_reference",
-                ])
-                .is_err()
-        );
-    }
-}
+#[path = "integration_tests.rs"]
+mod tests;

@@ -11,9 +11,10 @@ use super::fixture::TestHarness;
 use super::fixture_edge::VALID_GH_TOKEN;
 
 #[tokio::test]
-async fn non_orchestrator_agent_refused_on_installation_wide_ops_while_orchestrator_allowed() {
+async fn owner_only_agent_refused_while_rule_allowed_agent_can_setup_with_cross_project_bounds() {
     let h = TestHarness::open().await;
-
+    // 1. Agent whose only project has agent_rule_changes=owner_only is STILL refused everywhere.
+    h.set_project_rule_changes("proj-a", "owner_only").await;
     let (st, stage_err) = h
         .http_post_bearer(
             ROUTE_STAGE_CREDENTIAL,
@@ -43,23 +44,153 @@ async fn non_orchestrator_agent_refused_on_installation_wide_ops_while_orchestra
     )
     .await;
 
-    let conn_id = h.connect_github_vault().await;
+    let orch_conn = h.connect_github_vault().await;
     assert_orch_required(
         &h,
         &[
             (
                 "integration_connection_edit",
-                json!({ "connection_id": conn_id, "expected_revision": 1, "account_display": "x" }),
+                json!({ "connection_id": orch_conn, "expected_revision": 1, "account_display": "x" }),
             ),
             (
                 "integration_disconnect",
-                json!({ "connection_id": conn_id, "expected_revision": 1 }),
+                json!({ "connection_id": orch_conn, "expected_revision": 1 }),
             ),
         ],
     )
     .await;
 
+    // 2. Switching proj-a to agent_rule_changes=allowed lets non-orchestrator agent_a
+    //    stage, connect, list scopes, edit, disconnect, save interval, and start global check.
+    h.set_project_rule_changes("proj-a", "allowed").await;
+    verify_rule_allowed_agent_setup_flow(&h, &orch_conn).await;
+
     h.teardown().await;
+}
+
+async fn verify_rule_allowed_agent_setup_flow(h: &TestHarness, orch_conn: &str) {
+    let own_conn = stage_and_connect_rule_allowed_agent(h).await;
+    verify_rule_allowed_global_and_scopes(h, &own_conn).await;
+    verify_rule_allowed_cross_project_bounds(h, orch_conn, &own_conn).await;
+}
+
+async fn stage_and_connect_rule_allowed_agent(h: &TestHarness) -> String {
+    let (st, staged) = h
+        .http_post_bearer(
+            ROUTE_STAGE_CREDENTIAL,
+            &h.agent_a_token,
+            &json!({ "provider_id": "gitea", "method_kind": "token", "secret_payload": super::fixture_edge::VALID_GITEA_TOKEN, "host": "git.nalgrove.home.arpa" }),
+        )
+        .await;
+    assert_eq!(st, 200, "rule-allowed agent stage failed: {staged}");
+    let handle = staged["data"]["credential_handle"].as_str().unwrap();
+
+    let (st, conn) = h
+        .call_mcp(
+            &h.agent_a_token,
+            "integration_connect",
+            json!({ "provider_id": "gitea", "setup_method": "token", "credential_handle": handle, "host": "git.nalgrove.home.arpa" }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(st.as_u16(), 200, "rule-allowed connect failed: {conn}");
+    conn["data"]["connection"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn verify_rule_allowed_global_and_scopes(h: &TestHarness, own_conn: &str) {
+    let (st, scopes) = h
+        .call_mcp(
+            &h.agent_a_token,
+            "integration_scopes_list",
+            json!({ "connection_id": own_conn }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(st.as_u16(), 200, "scopes_list failed: {scopes}");
+    let (st, edited) = h
+        .call_mcp(
+            &h.agent_a_token,
+            "integration_connection_edit",
+            json!({ "connection_id": own_conn, "expected_revision": 1, "account_display": "agent-bot" }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(st.as_u16(), 200, "edit own conn failed: {edited}");
+    let (st, saved) = h
+        .call_mcp(
+            &h.agent_a_token,
+            "integration_settings_save",
+            json!({ "integration_check_interval_hours": 72, "expected_revision": 1 }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(st.as_u16(), 200, "settings_save failed: {saved}");
+    let (st, global_chk) = h
+        .call_mcp(
+            &h.agent_a_token,
+            "integration_check_start",
+            json!({ "scope": "global" }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(st.as_u16(), 202, "global check failed: {global_chk}");
+}
+
+async fn verify_rule_allowed_cross_project_bounds(
+    h: &TestHarness,
+    orch_conn: &str,
+    own_conn: &str,
+) {
+    let (st, proj_b_link) = h
+        .owner_command(
+            "integration_link_create",
+            Some("proj-b"),
+            &json!({ "connection_id": orch_conn, "external_scope": "acme/public-site" }),
+        )
+        .await;
+    assert_eq!(st, 200, "proj-b link failed: {proj_b_link}");
+    assert_orch_required(
+        h,
+        &[
+            (
+                "integration_connection_edit",
+                json!({ "connection_id": orch_conn, "expected_revision": 1, "account_display": "hijack" }),
+            ),
+            (
+                "integration_disconnect",
+                json!({ "connection_id": orch_conn, "expected_revision": 1 }),
+            ),
+            (
+                "integration_scopes_list",
+                json!({ "connection_id": orch_conn }),
+            ),
+        ],
+    )
+    .await;
+    let (st, disc) = h
+        .call_mcp(
+            &h.agent_a_token,
+            "integration_disconnect",
+            json!({ "connection_id": own_conn, "expected_revision": 2 }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(st.as_u16(), 200, "disconnect own conn failed: {disc}");
 }
 
 async fn assert_orch_required(h: &TestHarness, calls: &[(&str, Value)]) {

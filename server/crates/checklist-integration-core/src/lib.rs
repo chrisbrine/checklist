@@ -6,6 +6,7 @@
 //! `conformance::ConformanceSuite`.
 
 pub mod conformance;
+pub mod edge_helpers;
 pub mod error;
 pub mod fake;
 pub mod manifest;

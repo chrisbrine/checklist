@@ -6,25 +6,23 @@
 //! trusts payload fields, encodes every response with `BudgetedOutput` + `no-store` + `nosniff`,
 //! and only starts or joins a per-project check run for the linked project.
 
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+#[path = "gitea_webhook_verify.rs"]
+mod verify;
+
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Path, Request, State};
-use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Json, Router, routing::post};
 use checklist_api::base::framing::FrameBudget;
-use checklist_api_integrations::registry::shared_provider_registry;
+use checklist_api_integrations::registry::{edge_client_from_env, shared_provider_registry};
 use checklist_api_registry_core::{RegistryCore, no_store};
 use checklist_domain::identity::identifier_valid;
-use checklist_integration_core::{
-    IntegrationProviderRegistry, IntegrationRefusalCode, WebhookHeaders,
-};
-use checklist_integration_edge::read_private_file;
-use checklist_integration_gitea::{
-    GITEA_DELIVERY_HEADER, GITEA_EVENT_HEADER, GITEA_PROVIDER_ID, GITEA_SIGNATURE_HEADER,
-    verify_gitea_webhook_signature,
-};
+use checklist_integration_core::{IntegrationProviderRegistry, IntegrationRefusalCode};
+use checklist_integration_edge::IntegrationEdgeClient;
+use checklist_integration_gitea::GITEA_PROVIDER_ID;
 use checklist_integration_runner::server_hook::spawn_check_run_for_store;
 use checklist_integration_runner::{
     CheckScope, CheckStartRequest, RunnerError, start_or_join_check,
@@ -34,6 +32,7 @@ use checklist_store_integrations::{
     CheckRunTrigger, IntegrationLinkRecord, IntegrationStore, IntegrationStoreError, LinkState,
 };
 use serde_json::{Value, json};
+use verify::{DirSecretResolver, verify_nudge_signature};
 
 /// Deployment route template for Gitea webhook nudges (§7.2, §8.3).
 pub(crate) const ROUTE_PATH: &str = "/v1/integrations/webhooks/gitea/{link_id}";
@@ -42,43 +41,12 @@ pub(crate) const ENV_WEBHOOK_SECRETS_DIR: &str = "CHECKLIST_GITEA_WEBHOOK_SECRET
 
 const WEBHOOK_TRIGGER_PRINCIPAL: &str = "service:integration-gitea-webhook";
 const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024;
-const MAX_WEBHOOK_SECRET_BYTES: usize = 4 * 1024;
 
 pub(crate) type SecretFuture<'a> = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>>;
 
 /// Resolves the per-link HMAC secret for an active Gitea link without logging or exposing it.
 pub(crate) trait WebhookSecretResolver: Send + Sync {
     fn resolve_secret<'a>(&'a self, link: &'a IntegrationLinkRecord) -> SecretFuture<'a>;
-}
-
-struct DirSecretResolver {
-    dir: Option<PathBuf>,
-}
-
-impl DirSecretResolver {
-    fn from_env() -> Self {
-        let dir = std::env::var(ENV_WEBHOOK_SECRETS_DIR)
-            .ok()
-            .map(|raw| raw.trim().to_owned())
-            .filter(|raw| !raw.is_empty())
-            .map(PathBuf::from);
-        Self { dir }
-    }
-}
-
-impl WebhookSecretResolver for DirSecretResolver {
-    fn resolve_secret<'a>(&'a self, link: &'a IntegrationLinkRecord) -> SecretFuture<'a> {
-        let target = self
-            .dir
-            .as_ref()
-            .filter(|_| link.has_webhook_secret && is_safe_secret_filename(&link.id))
-            .map(|root| root.join(&link.id));
-        Box::pin(async move {
-            let raw = read_private_file(&target?, MAX_WEBHOOK_SECRET_BYTES).ok()?;
-            let trimmed = raw.trim_ascii().to_vec();
-            (!trimmed.is_empty()).then_some(trimmed)
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -88,28 +56,35 @@ struct RuntimeSpawn(Arc<Primary>, Arc<IntegrationProviderRegistry>);
 struct WebhookState {
     store: IntegrationStore,
     resolver: Arc<dyn WebhookSecretResolver>,
+    edge: Option<Arc<IntegrationEdgeClient>>,
 }
 
 /// Build the Gitea webhook nudge router wired to `RegistryCore`'s bounded `IntegrationStore`.
 pub(crate) fn router(core: RegistryCore) -> Router {
     let cfg = core.config();
     let spawn = RuntimeSpawn(cfg.store.primary(), shared_provider_registry());
-    router_with_resolver(
+    router_with_edge(
         cfg.store.integrations().clone(),
         Arc::new(DirSecretResolver::from_env()),
+        Some(Arc::new(edge_client_from_env())),
     )
     .layer(Extension(spawn))
     .layer(Extension(core))
 }
 
-/// Build the Gitea webhook nudge router with an explicit per-link secret resolver.
-pub(crate) fn router_with_resolver(
+/// Build the Gitea webhook nudge router with an explicit resolver and optional edge verifier.
+pub(crate) fn router_with_edge(
     store: IntegrationStore,
     resolver: Arc<dyn WebhookSecretResolver>,
+    edge: Option<Arc<IntegrationEdgeClient>>,
 ) -> Router {
     Router::new()
         .route(ROUTE_PATH, post(handle_gitea_nudge))
-        .with_state(WebhookState { store, resolver })
+        .with_state(WebhookState {
+            store,
+            resolver,
+            edge,
+        })
 }
 
 async fn handle_gitea_nudge(
@@ -181,39 +156,6 @@ async fn load_gitea_link(
     Ok(link)
 }
 
-async fn verify_nudge_signature(
-    state: &WebhookState,
-    ext: &Extensions,
-    link: &IntegrationLinkRecord,
-    headers: &HeaderMap,
-    raw_body: &[u8],
-) -> Result<(), Response> {
-    let Some(mut secret) = state.resolver.resolve_secret(link).await else {
-        return Err(invalid_signature_response(ext));
-    };
-    let webhook_headers = extract_gitea_headers(headers);
-    let verified = verify_gitea_webhook_signature(&webhook_headers, raw_body, &secret);
-    secret.fill(0);
-    drop(secret);
-    verified
-        .map(|_| ())
-        .map_err(|_| invalid_signature_response(ext))
-}
-
-fn extract_gitea_headers(headers: &HeaderMap) -> WebhookHeaders {
-    let mut out = WebhookHeaders::default();
-    for name in [
-        GITEA_SIGNATURE_HEADER,
-        GITEA_EVENT_HEADER,
-        GITEA_DELIVERY_HEADER,
-    ] {
-        if let Some(value) = headers.get(name).and_then(|val| val.to_str().ok()) {
-            out.insert(name, value.to_owned());
-        }
-    }
-    out
-}
-
 async fn enqueue_or_join_project_check(
     state: &WebhookState,
     ext: &Extensions,
@@ -252,14 +194,6 @@ fn runner_error_status(err: &RunnerError) -> StatusCode {
         ) => StatusCode::CONFLICT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }
-}
-
-fn is_safe_secret_filename(link_id: &str) -> bool {
-    !link_id.is_empty()
-        && link_id.len() <= 128
-        && link_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn not_found_response(ext: &Extensions) -> Response {

@@ -8,6 +8,7 @@
 mod actions;
 mod attachments;
 mod config;
+pub mod git_remote;
 mod http;
 mod intake;
 mod manifest;

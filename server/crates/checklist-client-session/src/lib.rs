@@ -4,6 +4,7 @@
 
 pub mod broker_catalog;
 pub mod events;
+pub mod integration_stdin;
 pub mod open_command;
 mod projection;
 pub mod shim_protocol;
@@ -25,6 +26,23 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa:8443";
+/// Broker-private JSON-RPC method for CLI `--token-stdin` credential staging and connect/edit (`CL-751`).
+pub const INTEGRATION_STDIN_METHOD: &str = "checklist/integration_stdin";
+
+/// Overwrite sensitive bytes in memory using volatile writes and a compiler fence.
+pub fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, aligned, exclusively borrowed mutable reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Overwrite and clear a sensitive `String` in place.
+pub fn zeroize_string(secret: &mut String) {
+    let mut owned = std::mem::take(secret).into_bytes();
+    zeroize_bytes(&mut owned);
+}
 
 /// One canonical HTTPS origin and trust configuration.
 #[derive(Clone)]
@@ -165,6 +183,13 @@ impl Session {
 
     pub fn request(&self, method: Method, path: &[&str]) -> RequestBuilder {
         self.request_with_query(method, path, &[])
+    }
+
+    /// A new non-pooled connection with this session's bearer credential (for non-repeatable POSTs).
+    pub fn single_use_request(&self, method: Method, path: &[&str]) -> RequestBuilder {
+        self.server
+            .single_use_request(method, path)
+            .header(header::AUTHORIZATION, self.access.clone())
     }
 
     pub fn request_with_query(

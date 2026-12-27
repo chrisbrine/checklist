@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::IntegrationApiService as Svc;
-use crate::auth::{authenticate_caller, authorized_read_projects};
+use crate::auth::{authenticate_caller, authorized_read_projects, filter_rule_allowed_projects};
 use crate::error::{ApiError, ApiRes, bad, bad_req};
 use crate::queries_preview::integration_link_preview;
 use crate::queries_scopes::integration_scopes_list;
@@ -77,8 +77,9 @@ async fn integration_list(svc: &Svc, access: &str, args: &Value) -> ApiRes {
     let (caller, pids) =
         authorized_read_projects(&svc.identity, access, pid, "integration_list").await?;
     let links = load_scoped_links(svc, &pids, prov).await?;
-    let show = caller.is_owner() || caller.is_orchestrator;
-    let cv = load_visible_connections(svc, prov, show, &links).await?;
+    let show = caller.is_privileged();
+    let principal = caller.subject.principal().to_owned();
+    let cv = load_visible_connections(svc, prov, show, &principal, &pids, &links).await?;
     let lv: Vec<_> = links.into_iter().map(link_json).collect();
     Ok(json!({ "connections": cv, "links": lv }))
 }
@@ -87,23 +88,38 @@ async fn load_visible_connections(
     svc: &Svc,
     prov: Option<&str>,
     show: bool,
+    principal: &str,
+    pids: &[String],
     links: &[IntegrationLinkRecord],
 ) -> ApiRes<Vec<Value>> {
-    let mut conns = svc
-        .store
-        .integrations()
-        .list_connections(prov, None, 200)
-        .await?;
+    let store = svc.store.integrations();
+    let mut conns = store.list_connections(prov, None, 200).await?;
     if !show {
         let refs: BTreeSet<&str> = links.iter().map(|l| l.connection_id.as_str()).collect();
-        conns.retain(|c| refs.contains(c.id.as_str()));
+        let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
+        let rule_ok = !filter_rule_allowed_projects(&mut tx, pids).await.is_empty();
+        tx.commit().await.map_err(StoreError::from)?;
+        let foreign: BTreeSet<String> = if rule_ok {
+            let set: BTreeSet<&str> = pids.iter().map(String::as_str).collect();
+            store
+                .list_all_non_removed_links()
+                .await?
+                .into_iter()
+                .filter(|l| !set.contains(l.project_id.as_str()))
+                .map(|l| l.connection_id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        conns.retain(|c| refs.contains(c.id.as_str()) || (rule_ok && !foreign.contains(&c.id)));
     }
     let pending = load_pending_counts(svc, &conns).await?;
     Ok(conns
         .into_iter()
         .map(|c| {
             let n = pending.get(&c.id).copied().unwrap_or(0);
-            connection_json(c, show, n)
+            let show_vault = show || c.created_by == principal;
+            connection_json(c, show_vault, n)
         })
         .collect())
 }
@@ -257,8 +273,7 @@ pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(args: &Value) -> ApiRes
 }
 
 pub(crate) fn validate_opt_project_id(pid: Option<&str>) -> ApiRes<()> {
-    if pid.is_some_and(|p| !identifier_valid(p)) {
-        return Err(bad("project_id", "invalid project_id"));
-    }
-    Ok(())
+    pid.is_none_or(identifier_valid)
+        .then_some(())
+        .ok_or_else(|| bad("project_id", "invalid project_id"))
 }

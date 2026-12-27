@@ -1,11 +1,16 @@
 //! Link mutations: `integration_link_edit`, `integration_link_remove`, owner-only `integration_links_resume`.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::IntegrationApiService as Svc;
 use crate::auth::{require_owner_audience, require_project_rule_changes};
-use crate::commands::link_create::{require_project_id, validate_write_back_config};
-use crate::commands::{CommandInput, mk_event, submit_event};
+use crate::commands::edge_validate::{EphemeralWebhookSecret, provision_link_webhook};
+use crate::commands::helpers::validate_write_back_config;
+use crate::commands::link_create::require_project_id;
+use crate::commands::{CommandInput, mk_event, submit_ephemeral_event, submit_event};
 use crate::error::{ApiError, ApiRes, bad};
 use crate::queries::parse_args;
 use crate::types::link_json;
@@ -31,6 +36,9 @@ struct LinkEditArgs {
     write_back_config: Option<Value>,
     activity_notes_enabled: Option<bool>,
     per_run_cap: Option<i32>,
+    enable_webhook: Option<bool>,
+    #[serde(default)]
+    rotate_webhook_secret: bool,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +53,10 @@ struct LinksResumeArgs {
     link_id: Option<String>,
 }
 
-pub(crate) async fn integration_link_edit(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
+pub(crate) async fn integration_link_edit(
+    svc: &Svc,
+    input: CommandInput<'_>,
+) -> ApiRes<(Receipt, Option<EphemeralWebhookSecret>)> {
     let pid = require_project_id(input.project_id)?;
     let a: LinkEditArgs = parse_args(input.args)?;
     if !identifier_valid(&a.link_id) {
@@ -54,6 +65,20 @@ pub(crate) async fn integration_link_edit(svc: &Svc, input: CommandInput<'_>) ->
     if a.per_run_cap.is_some_and(|c| !(1..=100).contains(&c)) {
         return Err(bad("per_run_cap", "1..=100"));
     }
+    if a.enable_webhook == Some(false) && a.rotate_webhook_secret {
+        return Err(bad(
+            "rotate_webhook_secret",
+            "cannot rotate while disabling",
+        ));
+    }
+    let (webhook_change, ephemeral) = prepare_webhook_edit(
+        svc,
+        pid,
+        &a.link_id,
+        a.enable_webhook,
+        a.rotate_webhook_secret,
+    )
+    .await?;
     let (pid_owned, reg) = (pid.to_owned(), svc.registry.clone());
     let edit = store::EditLinkInput {
         id: a.link_id,
@@ -67,17 +92,47 @@ pub(crate) async fn integration_link_edit(svc: &Svc, input: CommandInput<'_>) ->
         activity_notes_enabled: a.activity_notes_enabled,
         per_run_cap: a.per_run_cap,
     };
-    submit_event(
+    submit_ephemeral_event(
         svc,
         input,
         "integration_link_edit",
         Some(pid),
-        move |db, a, p| {
-            let (pid, e, r) = (pid_owned.clone(), edit.clone(), reg.clone());
-            Box::pin(async move { apply_edit(db, &r, &pid, &e, &a, p).await })
+        ephemeral,
+        move |db, a, p, flag| {
+            let (pid, e, r, wh) = (
+                pid_owned.clone(),
+                edit.clone(),
+                reg.clone(),
+                webhook_change.clone(),
+            );
+            Box::pin(async move { apply_edit(db, (&r, &pid), &e, wh, (&a, p), &flag).await })
         },
     )
     .await
+}
+
+async fn prepare_webhook_edit(
+    svc: &Svc,
+    pid: &str,
+    link_id: &str,
+    enable: Option<bool>,
+    rotate: bool,
+) -> ApiRes<(Option<Option<Vec<u8>>>, Option<EphemeralWebhookSecret>)> {
+    if enable == Some(false) {
+        return Ok((Some(None), None));
+    }
+    if !rotate && enable != Some(true) {
+        return Ok((None, None));
+    }
+    let cur = svc.store.integrations().get_link(link_id).await?;
+    if cur.project_id != pid || cur.removed_at.is_some() {
+        return Err(ApiError::not_found("link_id"));
+    }
+    if !rotate && cur.has_webhook_secret {
+        return Ok((None, None));
+    }
+    let (ct, sec) = provision_link_webhook(svc, &cur.provider_id, link_id).await?;
+    Ok((Some(Some(ct)), Some(sec)))
 }
 
 pub(crate) async fn integration_link_remove(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
@@ -142,11 +197,11 @@ async fn load_owned(
 
 async fn apply_edit(
     db: &mut PgConnection,
-    reg: &Arc<Reg>,
-    pid: &str,
+    (reg, pid): (&Arc<Reg>, &str),
     edit: &store::EditLinkInput,
-    actor: &str,
-    proof: Option<uuid::Uuid>,
+    webhook_change: Option<Option<Vec<u8>>>,
+    (actor, proof): (&str, Option<uuid::Uuid>),
+    applied: &AtomicBool,
 ) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
     let cur = load_owned(db, pid, &edit.id, proof.is_some()).await?;
     let m = reg.require_enabled(&cur.provider_id)?;
@@ -156,14 +211,20 @@ async fn apply_edit(
     if let Some(eid) = edit.epic_id.as_ref().and_then(Option::as_deref) {
         let _ = checklist_store_projects::epics::get(db, pid, eid).await?;
     }
-    let u = store::links::edit_link(db, edit).await?;
-    let p = json!({ "link_id": u.id, "revision": u.revision });
+    let mut u = store::links::edit_link(db, edit).await?;
+    if let Some(wh) = webhook_change {
+        u = store::links::set_link_webhook_secret(db, &u.id, wh.as_deref()).await?;
+        if wh.is_some() {
+            applied.store(true, Ordering::SeqCst);
+        }
+    }
+    let payload = json!({ "link_id": u.id, "revision": u.revision });
     let ev = mk_event(
         (Some(&u.project_id), Some(&u.id)),
         (actor, proof),
         "integration_link_edited",
         Some(u.revision),
-        p,
+        payload,
     );
     Ok((json!({ "link": link_json(u) }), vec![ev]))
 }

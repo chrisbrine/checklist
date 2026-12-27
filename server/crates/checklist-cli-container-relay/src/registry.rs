@@ -4,12 +4,14 @@ use crate::{
     pickup,
     t3::{Limits, Outcome, Pickup, Preflight},
 };
+use checklist_client::commands::Session;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
+use tokio::sync::watch;
 use uuid::Uuid;
 
 /// One live channel that serves a session: the shim and its provider parent.
@@ -52,16 +54,29 @@ struct Live {
     sessions: BTreeMap<Uuid, Channels>,
 }
 
+type LiveHandle = (String, watch::Receiver<Session>);
+
 struct Channels {
     generation: i64,
-    by_id: BTreeMap<u64, Serving>,
+    by_id: BTreeMap<u64, (Serving, Option<LiveHandle>)>,
 }
 
 impl Channels {
     fn current(&self) -> impl Iterator<Item = &Serving> {
         self.by_id
             .values()
-            .filter(|serving| serving.generation == self.generation)
+            .filter(|(s, _)| s.generation == self.generation)
+            .map(|(s, _)| s)
+    }
+
+    fn live_for(&self, cid: &str, pid: i32, start: u64) -> Option<&LiveHandle> {
+        self.by_id.values().find_map(|(s, ls)| {
+            let ok = s.generation == self.generation
+                && s.container_id == cid
+                && s.provider_pid == pid
+                && s.provider_start == start;
+            ok.then_some(ls.as_ref()).flatten()
+        })
     }
 }
 
@@ -74,8 +89,16 @@ impl Live {
 }
 
 impl Registry {
-    /// Record that a channel serves `session` until the registration drops.
     pub fn register(&self, session: Uuid, serving: Serving) -> Registration {
+        self.register_with_live(session, serving, None)
+    }
+
+    pub fn register_with_live(
+        &self,
+        session: Uuid,
+        serving: Serving,
+        live_session: Option<LiveHandle>,
+    ) -> Registration {
         let mut live = lock(&self.live);
         let id = live.next;
         live.next += 1;
@@ -85,12 +108,28 @@ impl Registry {
         });
         channels.generation = channels.generation.max(serving.generation);
         self.limits.generation_changed(session, channels.generation);
-        channels.by_id.insert(id, serving);
+        channels.by_id.insert(id, (serving, live_session));
         Registration {
             live: Arc::clone(&self.live),
             session,
             id,
         }
+    }
+
+    pub fn live_sessions_for_provider(
+        &self,
+        cid: &str,
+        pid: i32,
+        start: u64,
+    ) -> Vec<(Uuid, String, watch::Receiver<Session>)> {
+        lock(&self.live)
+            .sessions
+            .iter()
+            .filter_map(|(&sid, ch)| {
+                ch.live_for(cid, pid, start)
+                    .map(|(ws, rx)| (sid, ws.clone(), rx.clone()))
+            })
+            .collect()
     }
 
     /// The live channels that serve `session`, oldest first; empty when none does.

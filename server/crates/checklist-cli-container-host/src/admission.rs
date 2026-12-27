@@ -80,14 +80,13 @@ pub fn admit<'a>(
         .iter()
         .find_map(|(path, kind)| (*path == exe).then_some(*kind))
         .ok_or(Refusal::UnknownProcess)?;
-    let admission = Admission {
+    finish_admission(
+        proc,
         container,
         provider,
-        shim: (pid, shim_stat),
-        parent: (shim_stat.ppid, parent_stat),
-    };
-    admission.recheck(proc)?;
-    Ok(admission)
+        (pid, shim_stat),
+        (shim_stat.ppid, parent_stat),
+    )
 }
 
 /// Admit a read-only CLI shim process in a configured container without requiring a
@@ -101,14 +100,87 @@ pub fn admit_read_only<'a>(
     pid: i32,
 ) -> Result<Admission<'a>, Refusal> {
     let (container, shim_stat) = admit_shim(proc, policy, live, pid, true)?;
+    finish_admission(
+        proc,
+        container,
+        ProviderKind::Claude,
+        (pid, shim_stat),
+        (pid, shim_stat),
+    )
+}
+
+const MAX_ANCESTOR_HOPS: usize = 16;
+
+impl Policy<'_> {
+    /// Admit a pinned CLI shim whose ancestor process (within `MAX_ANCESTOR_HOPS` in the
+    /// same container and uid/gid) is a configured provider executable (`CL-751`).
+    pub fn admit_ancestor<'a>(
+        &self,
+        proc: &Path,
+        live: &'a [LiveContainer],
+        pid: i32,
+    ) -> Result<Admission<'a>, Refusal> {
+        let (container, shim_stat) = admit_shim(proc, self, live, pid, true)?;
+        let (parent_pid, parent_stat, provider) =
+            find_provider_ancestor(proc, self, live, container, shim_stat.ppid)?;
+        finish_admission(
+            proc,
+            container,
+            provider,
+            (pid, shim_stat),
+            (parent_pid, parent_stat),
+        )
+    }
+}
+
+fn finish_admission<'a>(
+    proc: &Path,
+    container: &'a LiveContainer,
+    provider: ProviderKind,
+    shim: (i32, Stat),
+    parent: (i32, Stat),
+) -> Result<Admission<'a>, Refusal> {
     let admission = Admission {
         container,
-        provider: ProviderKind::Claude,
-        shim: (pid, shim_stat),
-        parent: (pid, shim_stat),
+        provider,
+        shim,
+        parent,
     };
     admission.recheck(proc)?;
     Ok(admission)
+}
+
+fn find_provider_ancestor(
+    proc: &Path,
+    policy: &Policy<'_>,
+    live: &[LiveContainer],
+    container: &LiveContainer,
+    start_pid: i32,
+) -> Result<(i32, Stat, ProviderKind), Refusal> {
+    let mut current = start_pid;
+    for _ in 0..MAX_ANCESTOR_HOPS {
+        if current <= 1 {
+            break;
+        }
+        let ancestor = Process::new(proc, current);
+        let stat = ancestor.stat()?;
+        if resolve(&ancestor, live)? != container || !ancestor.has_user((policy.uid, policy.gid))? {
+            return Err(Refusal::UnknownProcess);
+        }
+        let exe = ancestor.exe()?;
+        if let Some(provider) = policy
+            .providers
+            .iter()
+            .find_map(|(path, kind)| (*path == exe).then_some(*kind))
+        {
+            return Ok((current, stat, provider));
+        }
+        if stat.ppid == current {
+            break;
+        }
+        current = stat.ppid;
+    }
+    Err(Refusal::UnknownProcess)
 }
 
 fn admit_shim<'a>(

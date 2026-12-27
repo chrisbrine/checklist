@@ -7,6 +7,7 @@ use std::{
     io::{BufRead, BufReader},
     os::unix::process::CommandExt,
     process::{Command, Stdio},
+    time::Instant,
 };
 
 #[test]

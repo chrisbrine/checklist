@@ -16,8 +16,9 @@ use crate::error::EdgeError;
 use crate::logging::{EdgeOperationLabel, EdgeRouteLabel};
 use crate::protocol::{
     ConsumeHandleRequest, EdgeErrorBody, EdgeErrorEnvelope, EdgeExecuteRequest,
-    ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_STAGE_CREDENTIAL,
-    StageCredentialRequest, StageMethodKind,
+    ProvisionWebhookSecretRequest, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
+    ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY,
+    StageCredentialRequest, StageMethodKind, VerifyWebhookNudgeRequest,
 };
 use crate::server::EdgeService;
 use crate::server::dispatch::operation_label;
@@ -26,35 +27,27 @@ use crate::server::http_io::{
     serialize_json_response, unparsed_meta, verify_exact_bridge_request,
 };
 
-impl BridgePostRequest for StageCredentialRequest {
-    fn audit_fields(&self) -> (EdgeOperationLabel, &str, &str) {
-        let op = match self.method_kind {
-            StageMethodKind::Token => EdgeOperationLabel::StageToken,
-            StageMethodKind::AppFlowCode => EdgeOperationLabel::StageAppFlowCode,
-        };
-        (op, &self.provider_id, &self.correlation_id)
-    }
+macro_rules! bridge_req {
+    ($($ty:ty => |$s:ident| $op:expr),+ $(,)?) => {$(
+        impl BridgePostRequest for $ty {
+            fn audit_fields(&self) -> (EdgeOperationLabel, &str, &str) {
+                let $s = self;
+                ($op, &$s.provider_id, &$s.correlation_id)
+            }
+        }
+    )+};
 }
 
-impl BridgePostRequest for ConsumeHandleRequest {
-    fn audit_fields(&self) -> (EdgeOperationLabel, &str, &str) {
-        (
-            EdgeOperationLabel::ConsumeHandle,
-            &self.provider_id,
-            &self.correlation_id,
-        )
-    }
-}
-
-impl BridgePostRequest for EdgeExecuteRequest {
-    fn audit_fields(&self) -> (EdgeOperationLabel, &str, &str) {
-        (
-            operation_label(&self.operation),
-            &self.provider_id,
-            &self.correlation_id,
-        )
-    }
-}
+bridge_req!(
+    StageCredentialRequest => |s| match s.method_kind {
+        StageMethodKind::Token => EdgeOperationLabel::StageToken,
+        StageMethodKind::AppFlowCode => EdgeOperationLabel::StageAppFlowCode,
+    },
+    ConsumeHandleRequest => |_s| EdgeOperationLabel::ConsumeHandle,
+    EdgeExecuteRequest => |s| operation_label(&s.operation),
+    ProvisionWebhookSecretRequest => |_s| EdgeOperationLabel::ProvisionWebhookSecret,
+    VerifyWebhookNudgeRequest => |_s| EdgeOperationLabel::VerifyWebhookNudge,
+);
 
 pub(crate) async fn handle_health_live() -> Response {
     serialize_json_response(
@@ -96,41 +89,31 @@ pub(crate) async fn handle_internal_health(
     resp
 }
 
-pub(crate) async fn handle_stage_credential(
-    State(svc): State<Arc<EdgeService>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let r = (EdgeRouteLabel::StageCredential, ROUTE_STAGE_CREDENTIAL);
-    run_post(&svc, r, (&uri, &headers, &body), |q| {
-        svc.stage_credential(q)
-    })
-    .await
+macro_rules! post_handler {
+    ($($fn_name:ident, $lbl:expr, $route:expr, |$svc:ident, $q:ident| $call:expr;)+) => {$(
+        pub(crate) async fn $fn_name(
+            State($svc): State<Arc<EdgeService>>,
+            OriginalUri(uri): OriginalUri,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> Response {
+            run_post(&$svc, ($lbl, $route), (&uri, &headers, &body), |$q| $call).await
+        }
+    )+};
 }
 
-pub(crate) async fn handle_consume_handle(
-    State(svc): State<Arc<EdgeService>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let r = (EdgeRouteLabel::ConsumeHandle, ROUTE_CONSUME_HANDLE);
-    run_post(&svc, r, (&uri, &headers, &body), |q| {
-        std::future::ready(svc.consume_handle(q))
-    })
-    .await
-}
-
-pub(crate) async fn handle_execute(
-    State(svc): State<Arc<EdgeService>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let r = (EdgeRouteLabel::Execute, ROUTE_EXECUTE);
-    run_post(&svc, r, (&uri, &headers, &body), |q| svc.execute(q)).await
-}
+post_handler!(
+    handle_stage_credential, EdgeRouteLabel::StageCredential, ROUTE_STAGE_CREDENTIAL,
+        |svc, q| svc.stage_credential(q);
+    handle_consume_handle, EdgeRouteLabel::ConsumeHandle, ROUTE_CONSUME_HANDLE,
+        |svc, q| std::future::ready(svc.consume_handle(q));
+    handle_execute, EdgeRouteLabel::Execute, ROUTE_EXECUTE,
+        |svc, q| svc.execute(q);
+    handle_webhook_secret_provision, EdgeRouteLabel::WebhookSecretProvision, ROUTE_WEBHOOK_SECRET_PROVISION,
+        |svc, q| std::future::ready(svc.provision_webhook_secret(q));
+    handle_webhook_verify, EdgeRouteLabel::WebhookVerify, ROUTE_WEBHOOK_VERIFY,
+        |svc, q| std::future::ready(svc.verify_webhook_nudge(q));
+);
 
 async fn run_post<Req, Resp, F, Fut>(
     svc: &EdgeService,

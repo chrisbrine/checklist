@@ -1,4 +1,6 @@
 use super::*;
+use crate::commands::Session;
+use tokio::sync::watch;
 
 /// MCP state for one proven thread, selected by the host before dispatch.
 pub struct SharedEnrollment {
@@ -39,12 +41,12 @@ impl SharedEnrollment {
     pub fn expired(&self) -> bool {
         Instant::from_std(self.enrolled.expires_at) <= Instant::now()
     }
-
-    /// A cache handoff can release this checkout only after its channel-local operations and replay receipts no longer need it.
+    pub fn live_session(&self) -> watch::Receiver<Session> {
+        self.mcp.live_session.subscribe()
+    }
     pub fn can_release_checkout(&mut self) -> bool {
         self.mcp.can_release_checkout()
     }
-
     pub(crate) fn refresh_due(&self) -> bool {
         Instant::now() >= self.refresh_at
     }

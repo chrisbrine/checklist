@@ -14,7 +14,10 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
-use crate::auth::require_owner_or_orchestrator;
+use crate::auth::{
+    SetupAuthority, check_connection_manage_access, precheck_connection_manage,
+    require_integration_setup_authority,
+};
 use crate::commands::edge_validate::{
     consume_staged_handle, load_usable_connection_credential, require_valid_account,
 };
@@ -47,22 +50,28 @@ pub(crate) async fn integration_connection_edit(
             "give at most one of credential_handle or vault_secret_name",
         ));
     }
-    let caller = require_owner_or_orchestrator(&svc.identity, input.access).await?;
+    let auth = require_integration_setup_authority(
+        &svc.identity,
+        input.access,
+        &["integration_connection_edit"],
+    )
+    .await?;
     let cur = svc
         .store
         .integrations()
         .get_connection(&a.connection_id)
         .await?;
+    precheck_connection_manage(svc, &auth, &cur).await?;
     let _ = svc.registry.require_enabled(&cur.provider_id)?;
-    let prep = resolve_edit(svc, &cur, &a, caller.subject.principal()).await?;
+    let prep = resolve_edit(svc, &cur, &a, auth.caller.subject.principal()).await?;
     submit_event(
         svc,
         input,
         "integration_connection_edit",
         None,
         move |db, a, p| {
-            let prep = prep.clone();
-            Box::pin(async move { apply_edit(db, prep, &a, p).await })
+            let (prep, auth) = (prep.clone(), auth.clone());
+            Box::pin(async move { apply_edit(db, &auth, prep, &a, p).await })
         },
     )
     .await
@@ -70,11 +79,14 @@ pub(crate) async fn integration_connection_edit(
 
 async fn apply_edit(
     db: &mut PgConnection,
+    auth: &SetupAuthority,
     prep: ApiRes<(EditConnectionInput, bool)>,
     actor: &str,
     proof: Option<Uuid>,
 ) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
     let (edit, activate) = prep?;
+    let cur = connections::get_connection(db, &edit.id).await?;
+    check_connection_manage_access(db, auth, &cur).await?;
     let mut conn = connections::edit_connection(db, &edit).await?;
     if activate && (conn.state != Cs::Active || conn.reason_code.is_some()) {
         conn = connections::set_connection_health(db, &conn.id, Cs::Active, None, &[]).await?;

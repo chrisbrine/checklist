@@ -1,19 +1,20 @@
 //! Authorization, browser refusal, orchestrator designation (`CL-532`), and `agent_rule_changes` (§7.2–§7.5).
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
 
 use checklist_domain::identity::{Audience as A, Permission};
 use checklist_integration_core::IntegrationRefusalCode as R;
-use checklist_store_admission::{Access, Authorize, Caller, Scope};
-use checklist_store_core::Error as StoreError;
+use checklist_store_core::{Error as StoreError, Lane};
 use checklist_store_identity::CredentialIdentity;
 use checklist_store_identity_service::assembly::authorization::grants;
+use checklist_store_integrations::{ConnectionRecord, links};
 use checklist_store_projects::project as load_project;
 use checklist_store_routing::designation;
 use checklist_store_runtime::identity::{AgentAction, IdentityService, Subject};
 use serde_json::json;
 use sqlx::PgConnection;
 
+use crate::IntegrationApiService as Svc;
 use crate::error::{ApiError, ApiRes};
 
 #[derive(Clone)]
@@ -25,6 +26,19 @@ impl AuthenticatedCaller {
     pub fn is_owner(&self) -> bool {
         self.subject.audience() == A::Owner
     }
+    pub(crate) fn is_privileged(&self) -> bool {
+        self.is_owner() || self.is_orchestrator
+    }
+}
+
+#[derive(Clone)]
+pub struct SetupAuthority {
+    pub caller: AuthenticatedCaller,
+    pub(crate) rule_allowed_projects: Option<Vec<String>>,
+}
+
+pub(crate) fn setup_authority_required(msg: &str) -> ApiError {
+    ApiError::refusal(R::IntegrationOwnerOrOrchestratorRequired, msg, json!({}))
 }
 
 pub fn reject_browser_token(access: &str) -> ApiRes<()> {
@@ -95,19 +109,102 @@ pub async fn authenticate_caller(
     })
 }
 
-pub async fn require_owner_or_orchestrator(
+pub(crate) async fn filter_rule_allowed_projects(
+    db: &mut PgConnection,
+    pids: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for pid in pids {
+        if let Ok(proj) = load_project(db, pid).await
+            && proj["archived"] != true
+            && proj["policy"]["agent_rule_changes"] == "allowed"
+        {
+            out.push(pid.clone());
+        }
+    }
+    out
+}
+
+pub(crate) async fn agent_rule_allowed_projects(
+    db: &mut PgConnection,
+    s: &Subject,
+    methods: &[&'static str],
+    perm: Permission,
+) -> Result<Vec<String>, StoreError> {
+    let (cred, mut seen) = (credential_identity(s), BTreeSet::new());
+    for &m in methods {
+        let rows = grants(db, &cred, None, Some(worker_action(m, perm))).await?;
+        seen.extend(rows.into_iter().map(|(p, _)| p));
+    }
+    let pids: Vec<String> = seen.into_iter().collect();
+    Ok(filter_rule_allowed_projects(db, &pids).await)
+}
+
+pub async fn require_integration_setup_authority(
     id: &IdentityService,
     access: &str,
-) -> ApiRes<AuthenticatedCaller> {
-    let c = authenticate_caller(id, access).await?;
-    if c.is_owner() || c.is_orchestrator {
-        return Ok(c);
+    methods: &[&'static str],
+) -> ApiRes<SetupAuthority> {
+    let (mut tx, subject) = id
+        .scoped_snapshot(access, parse_client_audience(access)?)
+        .await?;
+    let caller = AuthenticatedCaller {
+        is_orchestrator: is_orch(&mut tx, &subject).await?,
+        subject,
+    };
+    if caller.is_privileged() {
+        tx.commit().await.map_err(StoreError::from)?;
+        return Ok(SetupAuthority {
+            caller,
+            rule_allowed_projects: None,
+        });
     }
-    Err(ApiError::refusal(
-        R::IntegrationOwnerOrOrchestratorRequired,
-        "owner or orchestrator required",
-        json!({}),
-    ))
+    let allowed =
+        agent_rule_allowed_projects(&mut tx, &caller.subject, methods, Permission::Write).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    if allowed.is_empty() {
+        return Err(setup_authority_required("setup authority required"));
+    }
+    Ok(SetupAuthority {
+        caller,
+        rule_allowed_projects: Some(allowed),
+    })
+}
+
+pub(crate) async fn check_connection_manage_access(
+    db: &mut PgConnection,
+    auth: &SetupAuthority,
+    conn: &ConnectionRecord,
+) -> ApiRes<()> {
+    let Some(allowed) = auth.rule_allowed_projects.as_deref() else {
+        return Ok(());
+    };
+    let ls: Vec<_> = links::list_all_non_removed_links(db)
+        .await?
+        .into_iter()
+        .filter(|l| l.connection_id == conn.id)
+        .collect();
+    let foreign = ls
+        .iter()
+        .any(|l| !allowed.iter().any(|p| p == &l.project_id));
+    if foreign || (ls.is_empty() && conn.created_by != auth.caller.subject.principal()) {
+        return Err(setup_authority_required("connection outside allowed scope"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn precheck_connection_manage(
+    svc: &Svc,
+    auth: &SetupAuthority,
+    conn: &ConnectionRecord,
+) -> ApiRes<()> {
+    if auth.rule_allowed_projects.is_none() {
+        return Ok(());
+    }
+    let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
+    check_connection_manage_access(&mut tx, auth, conn).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    Ok(())
 }
 
 pub async fn authorized_read_projects(
@@ -166,49 +263,4 @@ pub const fn worker_action(method: &'static str, permission: Permission) -> Agen
     }
 }
 
-pub struct OrchestratorCommandPolicy {
-    pub identity: Arc<IdentityService>,
-    pub access: String,
-    pub method: &'static str,
-}
-
-impl Authorize for OrchestratorCommandPolicy {
-    async fn authorize(
-        &self,
-        db: &mut PgConnection,
-        caller: Caller<'_>,
-        scope: Scope<'_>,
-        access: Access<'_>,
-    ) -> Result<(), StoreError> {
-        let Caller::Issuer {
-            id,
-            principal,
-            generation,
-            authority_epoch,
-            ..
-        } = caller
-        else {
-            return Err(StoreError::Unauthorized);
-        };
-        if scope != Scope::Installation {
-            return Err(StoreError::Unauthorized);
-        }
-        let s = self
-            .identity
-            .check_access(db, &self.access, A::Agent, authority_epoch)
-            .await
-            .map_err(|_| StoreError::Unauthorized)?;
-        if s.issuer_id() != id || s.principal() != principal || s.generation() != generation {
-            return Err(StoreError::Unauthorized);
-        }
-        match access {
-            Access::Command { method } | Access::Receipt { method } if method == self.method => {}
-            _ => return Err(StoreError::Unauthorized),
-        }
-        designation::current(db, id, Some(generation), None)
-            .await
-            .map_err(|_| StoreError::Unauthorized)?
-            .ok_or(StoreError::Unauthorized)?;
-        Ok(())
-    }
-}
+pub use crate::commands::helpers::OrchestratorCommandPolicy;

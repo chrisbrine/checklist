@@ -17,7 +17,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
-use crate::auth::require_owner_or_orchestrator;
+use crate::auth::require_integration_setup_authority;
 use crate::commands::edge_validate::{
     ConsumedMaterial, EdgeValidationOutcome as Evo, consume_staged_handle, validate_via_edge,
 };
@@ -40,7 +40,10 @@ struct ConnectArgs {
 
 pub(crate) async fn integration_connect(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
     let args: ConnectArgs = parse_args(input.args)?;
-    let caller = require_owner_or_orchestrator(&svc.identity, input.access).await?;
+    let caller =
+        require_integration_setup_authority(&svc.identity, input.access, &["integration_connect"])
+            .await?
+            .caller;
     let m = svc.registry.require_enabled(&args.provider_id)?;
     let cid = new_id();
     let res = match resolve_connect(svc, m, &args, caller.subject.principal(), &cid).await {
@@ -88,60 +91,47 @@ async fn resolve_connect(
         ));
     }
     let mat = match a.setup_method {
-        Sm::VaultReference => resolve_vault_material(m, a)?,
-        Sm::Token | Sm::AppFlow => resolve_staged_material(svc, m, a, principal, cid).await?,
+        Sm::VaultReference => {
+            if a.credential_handle.is_some() {
+                return Err(bad("credential_handle", "forbidden"));
+            }
+            let n = a
+                .vault_secret_name
+                .as_deref()
+                .ok_or_else(|| bad("vault_secret_name", "required"))?;
+            validate_vault_secret_name(n).map_err(|_| bad("vault_secret_name", "invalid"))?;
+            let (vault, host) = (n.trim().to_owned(), resolve_host(m, a.host.as_deref())?);
+            ConsumedMaterial {
+                storage: CredentialStorage::VaultSecret {
+                    vault_secret_name: vault.clone(),
+                },
+                edge_cred: Eci::VaultReference {
+                    vault_secret_name: vault,
+                    host: host.clone(),
+                    account_hint: a.account_display.clone(),
+                },
+                kind: Ck::VaultReference,
+                host,
+                expires_at: None,
+            }
+        }
+        Sm::Token | Sm::AppFlow => {
+            if a.vault_secret_name.is_some() {
+                return Err(bad("vault_secret_name", "forbidden"));
+            }
+            let h = a
+                .credential_handle
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| bad("credential_handle", "required"))?;
+            consume_staged_handle(svc, &m.id, cid, h, principal).await?
+        }
     };
     match validate_via_edge(svc, &m.id, mat.edge_cred.clone()).await {
         Ok(acct) => build_input(m, a, mat, Some(acct)),
         Err(Evo::InstallationMissing) => build_input(m, a, mat, None),
         Err(Evo::Fatal(err)) => Err(err),
     }
-}
-
-fn resolve_vault_material(m: &Manifest, a: &ConnectArgs) -> ApiRes<ConsumedMaterial> {
-    if a.credential_handle.is_some() {
-        return Err(bad("credential_handle", "forbidden"));
-    }
-    let n = a
-        .vault_secret_name
-        .as_deref()
-        .ok_or_else(|| bad("vault_secret_name", "required"))?;
-    validate_vault_secret_name(n).map_err(|_| bad("vault_secret_name", "invalid"))?;
-    let vault = n.trim().to_owned();
-    let host = resolve_host(m, a.host.as_deref())?;
-    let storage = CredentialStorage::VaultSecret {
-        vault_secret_name: vault.clone(),
-    };
-    let edge_cred = Eci::VaultReference {
-        vault_secret_name: vault,
-        host: host.clone(),
-        account_hint: a.account_display.clone(),
-    };
-    Ok(ConsumedMaterial {
-        storage,
-        edge_cred,
-        kind: Ck::VaultReference,
-        host,
-        expires_at: None,
-    })
-}
-
-async fn resolve_staged_material(
-    svc: &Svc,
-    m: &Manifest,
-    a: &ConnectArgs,
-    principal: &str,
-    cid: &str,
-) -> ApiRes<ConsumedMaterial> {
-    if a.vault_secret_name.is_some() {
-        return Err(bad("vault_secret_name", "forbidden"));
-    }
-    let h = a
-        .credential_handle
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| bad("credential_handle", "required"))?;
-    consume_staged_handle(svc, &m.id, cid, h, principal).await
 }
 
 fn resolve_host(m: &Manifest, explicit: Option<&str>) -> ApiRes<String> {

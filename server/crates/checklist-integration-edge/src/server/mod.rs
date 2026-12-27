@@ -5,6 +5,7 @@ mod attachment;
 mod dispatch;
 mod handlers;
 mod http_io;
+mod webhook;
 
 #[cfg(test)]
 mod tests;
@@ -40,8 +41,9 @@ use crate::error::{EdgeError, KeyFileError};
 use crate::protocol::{
     ConsumeHandleRequest, ConsumeHandleResponse, EdgeExecuteRequest, EdgeExecuteResponse,
     EdgeHealthResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_HEALTH_LIVE,
-    ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, StageCredentialRequest, StageCredentialResponse,
-    StageMethodKind, encode_ciphertext_b64,
+    ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
+    ROUTE_WEBHOOK_VERIFY, StageCredentialRequest, StageCredentialResponse, StageMethodKind,
+    encode_ciphertext_b64,
 };
 use crate::rate_limit::RateLimitScheduler;
 use crate::vault::VaultSecretResolver;
@@ -117,6 +119,11 @@ impl EdgeService {
             .route(ROUTE_STAGE_CREDENTIAL, post(h::handle_stage_credential))
             .route(ROUTE_CONSUME_HANDLE, post(h::handle_consume_handle))
             .route(ROUTE_EXECUTE, post(h::handle_execute))
+            .route(
+                ROUTE_WEBHOOK_SECRET_PROVISION,
+                post(h::handle_webhook_secret_provision),
+            )
+            .route(ROUTE_WEBHOOK_VERIFY, post(h::handle_webhook_verify))
             .fallback(h::handle_not_found)
             .layer(DefaultBodyLimit::max(MAX_BODY_LIMIT))
             .with_state(service)

@@ -10,6 +10,10 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
+use crate::auth::{
+    SetupAuthority, check_connection_manage_access, precheck_connection_manage,
+    require_integration_setup_authority,
+};
 use crate::commands::{CommandInput, mk_event, submit_event};
 use crate::error::{ApiError, ApiRes, bad};
 use crate::queries::parse_args;
@@ -34,6 +38,20 @@ pub(crate) async fn integration_disconnect(svc: &Svc, input: CommandInput<'_>) -
     if !identifier_valid(&a.connection_id) {
         return Err(bad("connection_id", "invalid"));
     }
+    let auth = require_integration_setup_authority(
+        &svc.identity,
+        input.access,
+        &["integration_disconnect"],
+    )
+    .await?;
+    if let Ok(conn) = svc
+        .store
+        .integrations()
+        .get_connection(&a.connection_id)
+        .await
+    {
+        precheck_connection_manage(svc, &auth, &conn).await?;
+    }
     let (cid, rev) = (a.connection_id, a.expected_revision);
     submit_event(
         svc,
@@ -41,8 +59,8 @@ pub(crate) async fn integration_disconnect(svc: &Svc, input: CommandInput<'_>) -
         "integration_disconnect",
         None,
         move |db, a, p| {
-            let cid = cid.clone();
-            Box::pin(async move { apply_disconnect(db, &cid, rev, &a, p).await })
+            let (cid, auth) = (cid.clone(), auth.clone());
+            Box::pin(async move { apply_disconnect(db, &auth, &cid, rev, &a, p).await })
         },
     )
     .await
@@ -76,11 +94,14 @@ pub(crate) async fn integration_settings_save(
 
 async fn apply_disconnect(
     db: &mut PgConnection,
+    auth: &SetupAuthority,
     cid: &str,
     rev: i64,
     actor: &str,
     proof: Option<Uuid>,
 ) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
+    let cur = connections::get_connection(db, cid).await?;
+    check_connection_manage_access(db, auth, &cur).await?;
     let o = connections::revoke_connection(db, cid, rev).await?;
     let p = json!({ "connection_id": o.connection.id, "links_marked_no_account": o.links_marked_no_account, "actions_canceled": o.actions_canceled });
     let ev = mk_event(

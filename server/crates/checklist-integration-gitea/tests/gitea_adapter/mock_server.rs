@@ -27,6 +27,9 @@ pub(crate) struct MockGiteaState {
     pub(crate) recorded_auth_headers: Vec<String>,
     pub(crate) inject_pr_even_when_issues_requested: bool,
     pub(crate) disable_timeline_and_assets: bool,
+    pub(crate) omit_oauth_scopes: bool,
+    pub(crate) reject_issue_search_scope: bool,
+    pub(crate) reject_comment_write_scope: bool,
     pub(crate) comment_post_count: usize,
     pub(crate) state_patch_count: usize,
 }
@@ -67,6 +70,7 @@ pub(crate) async fn spawn_mock_gitea() -> MockGiteaServer {
         .route("/api/v1/user", get(handle_user))
         .route("/api/v1/user/repos", get(handle_user_repos))
         .route("/api/v1/repos/search", get(handle_repo_search))
+        .route("/api/v1/repos/issues/search", get(handle_issue_search))
         .route(
             "/api/v1/repos/{owner}/{repo}/issues",
             get(handle_list_issues),
@@ -150,11 +154,32 @@ async fn handle_user(
         "read:repository, write:issue"
     };
     let mut resp = (http::StatusCode::OK, Json(user_fixture())).into_response();
-    resp.headers_mut().insert(
-        "x-oauth-scopes",
-        http::HeaderValue::from_str(scopes).expect("valid header"),
-    );
+    if !state.lock().expect("lock state").omit_oauth_scopes {
+        resp.headers_mut().insert(
+            "x-oauth-scopes",
+            http::HeaderValue::from_str(scopes).expect("valid header"),
+        );
+    }
     resp
+}
+
+async fn handle_issue_search(
+    extract::State(state): extract::State<Arc<Mutex<MockGiteaState>>>,
+    headers: http::HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&headers, &state) {
+        return resp;
+    }
+    if state.lock().expect("lock state").reject_issue_search_scope {
+        return (
+            http::StatusCode::FORBIDDEN,
+            Json(json!({
+                "message": "token does not have at least one of required scope(s): required=[read:issue], token scope=read:repository,read:user"
+            })),
+        )
+            .into_response();
+    }
+    (http::StatusCode::OK, Json(json!([]))).into_response()
 }
 
 async fn handle_user_repos(

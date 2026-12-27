@@ -91,6 +91,8 @@ impl IntegrationStore {
         pub async fn list_active_links(&self) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_active_links;
         pub async fn list_all_non_removed_links(&self) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_all_non_removed_links;
         pub async fn edit_link(&self, input: &EditLinkInput) -> IntegrationLinkRecord => Lane::Write, links::edit_link;
+        pub async fn set_link_webhook_secret(&self, id: &str, ciphertext: Option<&[u8]>) -> IntegrationLinkRecord => Lane::Write, links::set_link_webhook_secret;
+        pub async fn load_link_webhook_secret(&self, id: &str) -> Option<Vec<u8>> => Lane::Read, links::load_link_webhook_secret;
         pub async fn set_link_health(&self, id: &str, health_state: LinkHealthState, last_error_code: Option<IntegrationReasonCode>) -> IntegrationLinkRecord => Lane::Write, links::set_link_health;
         pub async fn update_link_cursor(&self, id: &str, cursor_state: &LinkCursorState, last_run_summary: Option<&Value>, lock_start_mode: bool) -> IntegrationLinkRecord => Lane::Write, links::update_link_cursor;
         pub async fn remove_link(&self, id: &str, expected_revision: i64) -> RemoveLinkOutcome => Lane::Write, links::remove_link;

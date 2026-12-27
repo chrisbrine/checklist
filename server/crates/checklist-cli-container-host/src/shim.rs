@@ -22,6 +22,8 @@ use std::{
 pub const SOCKET: &str = "/shared/run/checklist-host.sock";
 /// The read-only CLI host socket as the containers see it.
 pub const READ_ONLY_SOCKET: &str = "/shared/run/checklist-host-ro.sock";
+/// The integration-stdin broker socket as the containers see it.
+pub const INTEGRATION_SOCKET: &str = "/shared/run/checklist-host-integration.sock";
 /// The most bytes that the host reads from a shim after its reply.
 const DRAIN_LIMIT: usize = 64 * 1024;
 /// The longest time that the host reads from a shim after its reply, in total.

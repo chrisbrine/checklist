@@ -11,6 +11,7 @@ pub(crate) mod link_manage;
 
 pub use checklist_store_integrations::CheckRunScopeKind;
 pub use checks::{CheckStartOutcome, check_start_wire_json, start_check_with_observer};
+pub use edge_validate::EphemeralWebhookSecret;
 pub(crate) use helpers::{
     connection_event_reply, create_connection_with_id, mk_event, validate_scope_and_cap,
     work_from_result,
@@ -18,22 +19,26 @@ pub(crate) use helpers::{
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
+use axum::http::StatusCode;
 use checklist_domain::identity::{Audience as A, Permission};
 use checklist_store_admission::{
     Command, CommandDigest, CommandOutcome, Receipt, RemovalScope, Scope, TransactionWork,
 };
 use checklist_store_core::Error as StoreError;
 use checklist_store_runtime::identity::{AgentCommand, Mutation, OwnerCommand};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::IntegrationApiService as Svc;
 use crate::auth::{
     OrchestratorCommandPolicy, authenticate_caller, parse_client_audience,
-    require_owner_or_orchestrator, worker_action,
+    require_integration_setup_authority, worker_action,
 };
 use crate::error::{ApiError, ApiRes, bad};
 use crate::sanitize::reject_raw_credentials_in_json;
@@ -65,7 +70,22 @@ pub(crate) type EventFut<'db> = Pin<
 >;
 
 pub async fn dispatch_command(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
+    Ok(dispatch_command_with_ephemeral(svc, input).await?.0)
+}
+
+pub async fn dispatch_command_with_ephemeral(
+    svc: &Svc,
+    input: CommandInput<'_>,
+) -> ApiRes<(Receipt, Option<EphemeralWebhookSecret>)> {
     reject_raw_credentials_in_json(input.args)?;
+    match input.method {
+        "integration_link_create" => link_create::integration_link_create(svc, input).await,
+        "integration_link_edit" => link_manage::integration_link_edit(svc, input).await,
+        _ => Ok((dispatch_standard_command(svc, input).await?, None)),
+    }
+}
+
+async fn dispatch_standard_command(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
     match input.method {
         "integration_connect" => connect::integration_connect(svc, input).await,
         "integration_connection_edit" => {
@@ -75,13 +95,54 @@ pub async fn dispatch_command(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Rece
         "integration_settings_save" => {
             connection_admin::integration_settings_save(svc, input).await
         }
-        "integration_link_create" => link_create::integration_link_create(svc, input).await,
-        "integration_link_edit" => link_manage::integration_link_edit(svc, input).await,
         "integration_link_remove" => link_manage::integration_link_remove(svc, input).await,
         "integration_links_resume" => link_manage::integration_links_resume(svc, input).await,
         "integration_check_start" => checks::integration_check_start(svc, input).await,
         _ => Err(ApiError::not_found("command")),
     }
+}
+
+pub fn attach_ephemeral_webhook(
+    wire: &mut Value,
+    status: StatusCode,
+    secret: Option<EphemeralWebhookSecret>,
+) {
+    if status == StatusCode::OK
+        && let Some(sec) = secret
+        && let Some(data) = wire.get_mut("data").and_then(Value::as_object_mut)
+    {
+        data.insert("webhook_secret".into(), json!(sec.expose_secret()));
+        data.insert("webhook_path".into(), json!(sec.webhook_path()));
+    }
+}
+
+pub(crate) async fn submit_ephemeral_event<F>(
+    svc: &Svc,
+    input: CommandInput<'_>,
+    method: &'static str,
+    pid: Option<&str>,
+    ephemeral: Option<EphemeralWebhookSecret>,
+    apply: F,
+) -> ApiRes<(Receipt, Option<EphemeralWebhookSecret>)>
+where
+    F: for<'db> Fn(&'db mut PgConnection, String, Option<Uuid>, Arc<AtomicBool>) -> EventFut<'db>
+        + Send
+        + Sync
+        + 'static,
+{
+    let applied = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&applied);
+    let receipt = submit_event(svc, input, method, pid, move |db, a, p| {
+        apply(db, a, p, Arc::clone(&flag))
+    })
+    .await?;
+    Ok((
+        receipt,
+        applied
+            .load(Ordering::SeqCst)
+            .then_some(ephemeral)
+            .flatten(),
+    ))
 }
 
 pub(crate) async fn submit_event<F>(
@@ -212,7 +273,9 @@ where
     if input.mutation.signature.is_some() {
         return Err(ApiError::forbidden("agents cannot sign owner"));
     }
-    let caller = require_owner_or_orchestrator(&svc.identity, input.access).await?;
+    let caller = require_integration_setup_authority(&svc.identity, input.access, &[method])
+        .await?
+        .caller;
     let digest = CommandDigest::from_normalized(method, None, input.args)?;
     let policy = OrchestratorCommandPolicy {
         identity: svc.identity.clone(),

@@ -188,14 +188,13 @@ impl McpService {
             ));
             return self.core.config().identity.without_mcp_scope(run).await;
         }
-        let res = self
-            .dispatch
-            .dispatch_command(access, tool.name, &input, mutation)
-            .await;
-        let receipt = match res {
-            Ok(receipt) => receipt,
-            Err(error) => return mutate_error(&input.id, error, fmt),
-        };
+        let (receipt, ephemeral_webhook) =
+            match integration_meta::dispatch_mutation(self, access, tool.name, &input, mutation)
+                .await
+            {
+                Ok(pair) => pair,
+                Err(error) => return mutate_error(&input.id, error, fmt),
+            };
         output.receipt_id = Some(receipt.command_id.clone());
         if tool.name == "message_send" {
             let msg = self
@@ -209,6 +208,7 @@ impl McpService {
             }
         }
         let (status, mut value) = wire_receipt(receipt, true, None, None);
+        integration_meta::attach_webhook_secret(&mut value, status, ephemeral_webhook);
         if tool.name == "integration_check_start" && status == StatusCode::ACCEPTED {
             integration_meta::attach_check_start_meta(self, &mut value, &input).await;
         }

@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::IntegrationApiService as Svc;
 use crate::auth::{
-    AuthenticatedCaller, authenticate_caller, credential_identity, parse_client_audience,
-    worker_action,
+    AuthenticatedCaller, authenticate_caller, credential_identity, filter_rule_allowed_projects,
+    parse_client_audience, setup_authority_required, worker_action,
 };
 use crate::commands::edge_validate::{execute_edge, load_usable_connection_credential};
 use crate::error::{ApiError, ApiRes, bad, bad_edge_reply};
@@ -47,12 +47,12 @@ pub(crate) async fn integration_scopes_list(svc: &Svc, access: &str, args: &Valu
         return Err(bad("connection_id", "invalid connection_id"));
     }
     let pid = i.project_id.as_deref();
-    let caller = authorize_scopes(svc, access, &i.connection_id, pid).await?;
+    let (caller, visible_pids) = authorize_scopes(svc, access, &i.connection_id, pid).await?;
     let (conn, page) = fetch_edge_scopes(svc, &i).await?;
     let hints = build_hints(svc, access, &i).await?;
     let mut sugs = suggest_scopes(&conn.provider_id, &conn.host, &page.scopes, &hints);
     let see_all = caller.is_owner() || caller.is_orchestrator;
-    let linked = load_linked(svc, &conn, &page.scopes, see_all, pid).await?;
+    let linked = load_linked(svc, &conn, &page.scopes, see_all, &visible_pids).await?;
     for sug in &mut sugs {
         if let Some((x, y)) = linked.get(&sug.canonical_id.to_ascii_lowercase()) {
             sug.linked_project_id = Some(x.clone());
@@ -98,7 +98,7 @@ async fn load_linked(
     conn: &ConnectionRecord,
     scopes: &[ExternalScope],
     see_all: bool,
-    scoped: Option<&str>,
+    visible_pids: &[String],
 ) -> ApiRes<BTreeMap<String, (String, String)>> {
     if scopes.is_empty() {
         return Ok(BTreeMap::new());
@@ -117,7 +117,7 @@ async fn load_linked(
     let rows: Vec<(String, String, String)> = fetch_read_rows(svc, q).await?;
     Ok(rows
         .into_iter()
-        .filter(|(_, p, _)| see_all || scoped == Some(p.as_str()))
+        .filter(|(_, p, _)| see_all || visible_pids.iter().any(|v| v == p))
         .map(|(s, p, n)| (s, (p, n)))
         .collect())
 }
@@ -127,7 +127,7 @@ async fn authorize_scopes(
     access: &str,
     cid: &str,
     pid: Option<&str>,
-) -> ApiRes<AuthenticatedCaller> {
+) -> ApiRes<(AuthenticatedCaller, Vec<String>)> {
     let caller = authenticate_caller(&svc.identity, access).await?;
     if caller.is_owner() || caller.is_orchestrator {
         if let Some(p) = pid
@@ -137,10 +137,10 @@ async fn authorize_scopes(
             grants(&mut tx, &credential_identity(&s), Some(p), None).await?;
             tx.commit().await.map_err(StoreError::from)?;
         }
-        return Ok(caller);
+        return Ok((caller, pid.into_iter().map(str::to_owned).collect()));
     }
-    authorize_agent_scope(svc, access, cid, pid).await?;
-    Ok(caller)
+    let pids = authorize_agent_scope(svc, access, cid, pid).await?;
+    Ok((caller, pids))
 }
 
 async fn authorize_agent_scope(
@@ -148,17 +148,42 @@ async fn authorize_agent_scope(
     access: &str,
     cid: &str,
     pid: Option<&str>,
-) -> ApiRes<()> {
-    let p = pid.ok_or_else(|| ApiError::forbidden("project_id required"))?;
+) -> ApiRes<Vec<String>> {
     let (mut tx, s) = svc.identity.scoped_snapshot(access, A::Agent).await?;
     let act = worker_action("integration_scopes_list", Permission::Read);
-    grants(&mut tx, &credential_identity(&s), Some(p), Some(act)).await?;
-    tx.commit().await.map_err(StoreError::from)?;
-    let ls = svc.store.integrations().list_links_for_project(p).await?;
-    if !ls.iter().any(|l| l.connection_id == cid) {
-        return Err(ApiError::forbidden("connection not linked"));
+    let pids: Vec<String> = grants(&mut tx, &credential_identity(&s), None, Some(act))
+        .await?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    if let Some(p) = pid
+        && !pids.iter().any(|x| x == p)
+    {
+        return Err(ApiError::forbidden("project_id not authorized"));
     }
-    Ok(())
+    let rule_allowed = filter_rule_allowed_projects(&mut tx, &pids).await;
+    tx.commit().await.map_err(StoreError::from)?;
+    let store = svc.store.integrations();
+    let _ = store.get_connection(cid).await?;
+    let conn_links: Vec<_> = store
+        .list_all_non_removed_links()
+        .await?
+        .into_iter()
+        .filter(|l| l.connection_id == cid)
+        .collect();
+    if let Some(p) = pid
+        && conn_links.iter().any(|l| l.project_id == p)
+    {
+        return Ok(vec![p.to_owned()]);
+    }
+    if rule_allowed.is_empty()
+        || conn_links
+            .iter()
+            .any(|l| !pids.iter().any(|p| p == &l.project_id))
+    {
+        return Err(setup_authority_required("connection outside allowed scope"));
+    }
+    Ok(pid.map_or(pids, |p| vec![p.to_owned()]))
 }
 
 async fn build_hints(
@@ -168,7 +193,15 @@ async fn build_hints(
 ) -> ApiRes<WorkspaceSuggestionHints> {
     let mut h = WorkspaceSuggestionHints::default();
     for raw in &i.git_remotes {
-        push_git_remote(&mut h, raw);
+        let pair = raw.split_once('=').filter(|(n, _)| {
+            !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        });
+        match pair {
+            Some((n, u)) => h.git_remotes.push((Some(n.to_owned()), u.to_owned())),
+            None => h.git_remotes.push((None, raw.to_owned())),
+        }
     }
     if let Some(s) = i.workspace_slug.as_deref() {
         h.workspace_slugs.push(s.to_owned());
@@ -177,18 +210,6 @@ async fn build_hints(
         load_project_slugs(svc, access, pid, &mut h).await?;
     }
     Ok(h)
-}
-
-fn push_git_remote(h: &mut WorkspaceSuggestionHints, raw: &str) {
-    let pair = raw.split_once('=').filter(|(n, _)| {
-        !n.is_empty()
-            && n.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    });
-    match pair {
-        Some((n, u)) => h.git_remotes.push((Some(n.to_owned()), u.to_owned())),
-        None => h.git_remotes.push((None, raw.to_owned())),
-    }
 }
 
 async fn load_project_slugs(

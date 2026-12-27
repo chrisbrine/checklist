@@ -280,3 +280,6 @@ fn review_prepare_and_task_context_name_missing_and_invalid_arguments() {
     )
     .unwrap();
 }
+
+#[path = "validation_tests_integrations.rs"]
+mod integrations;

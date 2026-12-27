@@ -72,6 +72,9 @@ impl Stores {
         Self(stores, registry)
     }
 
+    /// Clone of the live channel registry shared with sibling broker listeners.
+    pub fn registry(&self) -> Registry { self.1.clone() }
+
     /// Serve MCP on the channel until the provider or the broker closes it.
     pub fn serve(&self, channel: &Arc<Channel>) -> Result<(), Refusal> {
         let runtime = tokio::runtime::Builder::new_current_thread()

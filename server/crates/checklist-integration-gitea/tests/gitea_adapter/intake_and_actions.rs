@@ -327,3 +327,57 @@ async fn attachment_redirects_and_custom_client_enforce_host_allowlist() {
         Some(IntegrationReasonCode::AttachmentHostDisallowed)
     );
 }
+
+#[tokio::test]
+async fn gitea_28_omitted_oauth_scopes_header_and_403_required_scopes_are_classified_cleanly() {
+    let server = spawn_mock_gitea().await;
+    server.state.lock().expect("lock").omit_oauth_scopes = true;
+    let source = mock_source(&server.origin);
+
+    // 1. Valid Gitea 28.4.0 token without x-oauth-scopes succeeds without fabricating write:issue.
+    let acct = source
+        .validate_credential(&test_ctx(), &valid_cred())
+        .await
+        .expect("omitted x-oauth-scopes must not reject valid token");
+    assert_eq!(acct.account_display, "@checklist-bot");
+    assert_eq!(acct.granted_scopes, vec!["read:repository", "read:issue"]);
+    assert!(!acct.granted_scopes.iter().any(|s| s == "write:issue"));
+    assert!(acct.permission_summary.contains("omitted x-oauth-scopes"));
+
+    // 2. Token lacking read:issue fails early with PermissionMissing(["write:issue"]), not read:repository!
+    server.state.lock().expect("lock").reject_issue_search_scope = true;
+    let err = source
+        .validate_credential(&test_ctx(), &valid_cred())
+        .await
+        .expect_err("missing issue scope should fail");
+    match err {
+        SourceError::PermissionMissing {
+            missing_permissions,
+            ..
+        } => assert_eq!(missing_permissions, vec!["write:issue"]),
+        other => panic!("expected PermissionMissing, got {other:?}"),
+    }
+
+    // 3. Write-back 403 `required=[write:issue], token scope=...,read:repository,...`
+    //    surfaces PermissionMissing(["write:issue"]) ONLY (never granted scopes!).
+    server
+        .state
+        .lock()
+        .expect("lock")
+        .reject_comment_write_scope = true;
+    let wb_err = source
+        .apply_action(
+            &test_ctx(),
+            &valid_cred(),
+            &primary_scope(),
+            "15",
+            &make_action(ExternalActionKind::Comment, "marker-scope-403", "Fixed."),
+        )
+        .await
+        .expect_err("write-back missing write:issue must return PermissionMissing");
+    assert_eq!(
+        wb_err.reason_code(),
+        Some(IntegrationReasonCode::PermissionMissing)
+    );
+    assert_eq!(wb_err.missing_permissions(), &["write:issue".to_owned()]);
+}

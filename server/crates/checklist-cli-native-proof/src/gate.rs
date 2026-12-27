@@ -7,18 +7,18 @@ use std::{
 };
 
 /// A fixed number of connection permits, with a separate limit per key.
-pub(crate) struct Gate {
+pub struct Gate {
     used: Mutex<BTreeMap<String, usize>>,
     limit: usize,
     per_key: usize,
 }
 
 /// One connection permit. Dropping it frees the permit.
-pub(crate) struct Permit(Arc<Gate>, String);
+pub struct Permit(Arc<Gate>, String);
 
 impl Gate {
     /// Create a gate with `limit` total permits and at most `per_key` per key.
-    pub(crate) fn new(limit: usize, per_key: usize) -> Arc<Self> {
+    pub fn new(limit: usize, per_key: usize) -> Arc<Self> {
         Arc::new(Self {
             used: Mutex::default(),
             limit,
@@ -27,12 +27,12 @@ impl Gate {
     }
 
     /// A permit for `key`, or `None` when all permits or all permits of `key` are in use.
-    pub(crate) fn try_acquire(self: &Arc<Self>, key: &str) -> Option<Permit> {
+    pub fn try_acquire(self: &Arc<Self>, key: &str) -> Option<Permit> {
         self.acquire(key).ok().flatten()
     }
 
     /// As with `try_acquire`, with a separate error if the limit cannot be checked.
-    pub(crate) fn acquire(self: &Arc<Self>, key: &str) -> io::Result<Option<Permit>> {
+    pub fn acquire(self: &Arc<Self>, key: &str) -> io::Result<Option<Permit>> {
         let mut used = self
             .used
             .lock()

@@ -73,3 +73,43 @@ fn a_poisoned_lock_keeps_serving_the_map() {
     assert!(registry.live.is_poisoned());
     assert_eq!(registry.serving(session), [serving(9)]);
 }
+
+#[test]
+fn live_sessions_for_provider_tracks_and_cleans_up_on_drop() {
+    use checklist_client::{
+        commands::{Server, encode_secret},
+        transport::Trust,
+    };
+    let registry = Registry::default();
+    let session_id = Uuid::new_v4();
+    let server = Server::new("https://checklist.example", Trust::Platform).unwrap();
+    let token = format!(
+        "agent.access.{}.{}",
+        Uuid::new_v4(),
+        encode_secret(&[1u8; 32])
+    );
+    let live_session = server.session("https://checklist.example", &token).unwrap();
+    let (tx, rx) = watch::channel(live_session);
+    let s = serving(42);
+    let reg = registry.register_with_live(
+        session_id,
+        s.clone(),
+        Some(("/workspaces/checklist".into(), rx)),
+    );
+    let found = registry.live_sessions_for_provider(&s.container_id, 42, 1);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, session_id);
+    assert_eq!(found[0].1, "/workspaces/checklist");
+    assert!(
+        registry
+            .live_sessions_for_provider(&s.container_id, 99, 1)
+            .is_empty()
+    );
+    drop(tx);
+    drop(reg);
+    assert!(
+        registry
+            .live_sessions_for_provider(&s.container_id, 42, 1)
+            .is_empty()
+    );
+}

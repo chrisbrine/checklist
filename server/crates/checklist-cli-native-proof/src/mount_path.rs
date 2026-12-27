@@ -4,22 +4,18 @@ use serde::Deserialize;
 
 /// One entry of `docker inspect` `.Mounts`.
 #[derive(Deserialize)]
-pub(super) struct Mount {
-    /// Docker mount type (e.g. `"bind"` or `"volume"`).
+pub struct Mount {
     #[serde(rename = "Type")]
-    pub(super) kind: String,
-    /// Host source path of the mount.
+    pub kind: String,
     #[serde(rename = "Source")]
-    pub(super) source: String,
-    /// Container destination path of the mount.
+    pub source: String,
     #[serde(rename = "Destination")]
-    pub(super) destination: String,
+    pub destination: String,
 }
 
 /// The bind mount whose destination is the longest component prefix of `workspace`, and
-/// the rest of the path beneath it. A longer mount of another type shadows a bind, so
-/// it returns `None` rather than falling back.
-pub(super) fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> Option<(&'a str, &'a str)> {
+/// the rest of the path beneath it.
+pub fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> Option<(&'a str, &'a str)> {
     if !canonical(workspace) {
         return None;
     }
@@ -39,7 +35,6 @@ pub(super) fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> Option<(&'a
     Some((&mount.source, rest))
 }
 
-/// An absolute path with no empty, `.` or `..` part and no trailing slash, or `/`.
 fn canonical(path: &str) -> bool {
     path == "/"
         || path.strip_prefix('/').is_some_and(|rest| {

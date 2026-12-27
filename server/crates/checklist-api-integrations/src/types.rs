@@ -1,9 +1,9 @@
 //! Sanitized wire serializers, query parsing, receipt encoding, and DTOs (§7.2–§7.3).
 
 use axum::http::StatusCode;
-use checklist_integration_core::{ExternalScope, ExternalVisibility, IntegrationReasonCode};
+use checklist_integration_core::{ExternalScope, IntegrationReasonCode};
 use checklist_store_admission::{
-    Interruption, Operation, OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal,
+    Interruption, OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal,
 };
 use checklist_store_integrations::{
     CheckRunCounts, CheckRunLinkResult, CheckRunRecord, ConnectionRecord, ConnectionState,
@@ -15,19 +15,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::error::{ApiError, bad, status_for_wire_code};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ScopeSuggestion {
-    pub canonical_id: String,
-    pub display_name: String,
-    pub visibility: ExternalVisibility,
-    pub reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub linked_project_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub linked_project_name: Option<String>,
-}
+pub use checklist_integration_gitea::git_remote::ScopeSuggestion;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ScopeListItem {
@@ -59,9 +47,9 @@ pub(crate) fn connection_json(r: ConnectionRecord, show_vault: bool, pending: i6
     );
     opt(&mut m, "reason_code", r.reason_code);
     opt(&mut m, "install_url", install_url);
-    opt_ts(&mut m, "expires_at", r.expires_at);
-    opt_ts(&mut m, "last_checked_at", r.last_checked_at);
-    opt_ts(&mut m, "revoked_at", r.revoked_at);
+    opt(&mut m, "expires_at", r.expires_at.map(fmt_ts));
+    opt(&mut m, "last_checked_at", r.last_checked_at.map(fmt_ts));
+    opt(&mut m, "revoked_at", r.revoked_at.map(fmt_ts));
     Value::Object(m)
 }
 
@@ -78,10 +66,14 @@ pub(crate) fn link_json(r: IntegrationLinkRecord) -> Value {
     opt(&mut m, "epic_id", r.epic_id);
     opt(&mut m, "epic_name_template", r.epic_name_template);
     opt(&mut m, "triage_id", r.triage_id);
-    opt_ts(&mut m, "initial_cutoff_at", r.initial_cutoff_at);
+    opt(&mut m, "initial_cutoff_at", r.initial_cutoff_at.map(fmt_ts));
     opt(&mut m, "last_error_code", r.last_error_code);
     opt(&mut m, "last_run_summary", r.last_run_summary);
-    opt_ts(&mut m, "removed_at", r.removed_at);
+    let wh = (r.has_webhook_secret
+        && r.provider_id == checklist_integration_gitea::GITEA_PROVIDER_ID)
+        .then(|| format!("/v1/integrations/webhooks/gitea/{}", r.id));
+    opt(&mut m, "webhook_path", wh);
+    opt(&mut m, "removed_at", r.removed_at.map(fmt_ts));
     Value::Object(m)
 }
 
@@ -111,8 +103,8 @@ pub(crate) fn check_run_json(run: CheckRunRecord, allowed: Option<(&[String], i3
     opt(&mut m, "project_id", pid);
     opt(&mut m, "wait_reason", run.wait_reason);
     opt(&mut m, "current_scope", sc);
-    opt_ts(&mut m, "started_at", run.started_at);
-    opt_ts(&mut m, "finished_at", run.finished_at);
+    opt(&mut m, "started_at", run.started_at.map(fmt_ts));
+    opt(&mut m, "finished_at", run.finished_at.map(fmt_ts));
     Value::Object(m)
 }
 
@@ -188,24 +180,22 @@ pub fn receipt_to_wire(receipt: &Receipt) -> (StatusCode, Value) {
             ),
             OperationState::Succeeded(b) => success_body_to_wire(cid, b),
             OperationState::Failed(t) => terminal_to_wire(cid, t),
-            OperationState::Interrupted(r) => interrupted_wire(cid, op, *r),
+            OperationState::Interrupted(r) => {
+                let code = match r {
+                    Interruption::Interrupted => "OPERATION_INTERRUPTED",
+                    Interruption::Restored => "OPERATION_RESTORED",
+                };
+                (
+                    StatusCode::CONFLICT,
+                    json!({ "command_id": cid, "command_outcome": "rejected", "operation_id": op.id, "error": { "code": code, "details": { "recoverable": op.recoverable } } }),
+                )
+            }
         },
         ReceiptOutcome::HistoricalStatus { state } => (
             StatusCode::OK,
             json!({ "command_id": cid, "command_outcome": "historical", "data": { "state": state } }),
         ),
     }
-}
-
-fn interrupted_wire(cid: &str, op: &Operation, reason: Interruption) -> (StatusCode, Value) {
-    let code = match reason {
-        Interruption::Interrupted => "OPERATION_INTERRUPTED",
-        Interruption::Restored => "OPERATION_RESTORED",
-    };
-    (
-        StatusCode::CONFLICT,
-        json!({ "command_id": cid, "command_outcome": "rejected", "operation_id": op.id, "error": { "code": code, "details": { "recoverable": op.recoverable } } }),
-    )
 }
 
 fn terminal_to_wire(cid: &str, terminal: &Terminal) -> (StatusCode, Value) {
@@ -248,11 +238,6 @@ fn opt<T: Serialize>(m: &mut Map<String, Value>, k: &str, v: Option<T>) {
         && let Ok(j) = serde_json::to_value(v)
     {
         m.insert(k.to_owned(), j);
-    }
-}
-fn opt_ts(m: &mut Map<String, Value>, k: &str, ts: Option<OffsetDateTime>) {
-    if let Some(t) = ts {
-        m.insert(k.to_owned(), Value::String(fmt_ts(t)));
     }
 }
 fn fmt_ts(ts: OffsetDateTime) -> String {

@@ -4,7 +4,6 @@ pub mod app_flow;
 pub mod auth;
 pub mod browser;
 mod browser_types;
-pub mod catalog;
 pub mod cli_stdin;
 pub mod commands;
 pub mod error;
@@ -55,17 +54,14 @@ impl IntegrationApiService {
             respond: None,
         }
     }
-
     pub fn with_on_check_started(mut self, hook: Arc<dyn Fn(String) + Send + Sync>) -> Self {
         self.on_check_started = Some(hook);
         self
     }
-
     pub fn with_respond(mut self, respond: ProjectResponse) -> Self {
         self.respond = Some(respond);
         self
     }
-
     pub fn router(&self) -> Router {
         http::router(self.clone())
     }

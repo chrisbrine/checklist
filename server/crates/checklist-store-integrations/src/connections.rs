@@ -64,8 +64,17 @@ pub async fn create_connection(
     db: &mut PgConnection,
     input: &CreateConnectionInput,
 ) -> Result<ConnectionRecord, IntegrationStoreError> {
+    create_connection_with_id(db, &new_id(), input).await
+}
+
+/// Insert a new integration connection with a caller-supplied primary key ID.
+pub async fn create_connection_with_id(
+    db: &mut PgConnection,
+    id: &str,
+    input: &CreateConnectionInput,
+) -> Result<ConnectionRecord, IntegrationStoreError> {
+    require_non_empty(id, "connection_id", 128)?;
     let prepared = validate_create_connection(input)?;
-    let id = new_id();
     let row = sqlx::query_as::<_, ConnectionRow>(concat!(
         "INSERT INTO checklist.integration_connections (
              id, provider_id, host, account_display, setup_method, credential_kind,
@@ -79,7 +88,7 @@ pub async fn create_connection(
          ) RETURNING ",
         conn_columns!()
     ))
-    .bind(&id)
+    .bind(id)
     .bind(&input.provider_id)
     .bind(normalize_host(&input.host))
     .bind(input.account_display.trim())

@@ -55,17 +55,17 @@ pub async fn start_check_with_observer(
         _ => return Err(ApiError::browser_forbidden()),
     };
     let caller = authenticate_caller(&svc.identity, input.access).await?;
-    let (scope, project_id, pid_ref) = (
+    let (scope, pid, project_id) = (
         args.scope,
-        input.project_id.map(str::to_owned),
         input.project_id,
+        input.project_id.map(str::to_owned),
     );
     let intent = json!({ "scope": scope, "project_id": project_id });
     let receipt = submit_command(
         svc,
         input,
         "integration_check_start",
-        pid_ref,
+        pid,
         move |_, _, _| {
             let body = ReceiptBody::Inline(intent.clone());
             Box::pin(
