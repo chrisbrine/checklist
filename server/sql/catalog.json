@@ -1516,6 +1516,18 @@
       ]
     },
     {
+      "id": "0dcd4656c442",
+      "sql": "UPDATE checklist.integration_links SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6, start_mode = $7, initial_cutoff_at = CASE WHEN $7 <> 'only_new' THEN NULL WHEN start_mode = $7 THEN COALESCE(initial_cutoff_at, created_at) ELSE created_at END, write_back_config = $8, activity_notes_enabled = $9, per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND removed_at IS NULL AND (NOT start_mode_locked OR start_mode = $7) RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/links.rs",
+          "function": "edit_link",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "0df9ef439567",
       "sql": "INSERT INTO checklist.uploads (id,object_id,principal,grant_generation,staging_key,expires_at,state,revision, issuer_id,issuer_generation,authority_epoch,incarnation,capability,previous_object_id,ticket_revision) VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '24 hours','reserved',1,$6,$7,$8,$9,$10,$11,$12) RETURNING expires_at",
       "sites": [
@@ -13254,18 +13266,6 @@
           "file": "server/crates/checklist-store-identity/src/pairing/issuers.rs",
           "function": "owner_state",
           "kind": "query_as!"
-        }
-      ]
-    },
-    {
-      "id": "7720b81bdda5",
-      "sql": "UPDATE checklist.integration_links SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6, start_mode = $7, initial_cutoff_at = CASE WHEN $7 = 'only_new' THEN COALESCE(initial_cutoff_at, created_at) END, write_back_config = $8, activity_notes_enabled = $9, per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND removed_at IS NULL AND (NOT start_mode_locked OR start_mode = $7) RETURNING id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at",
-      "sites": [
-        {
-          "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/links.rs",
-          "function": "edit_link",
-          "kind": "query_as"
         }
       ]
     },

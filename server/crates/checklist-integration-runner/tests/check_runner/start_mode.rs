@@ -54,9 +54,39 @@ async fn stored_cutoff(fx: &TestHarness, id: &str) -> Option<OffsetDateTime> {
 
 #[tokio::test]
 async fn switching_to_only_new_before_first_check_uses_link_creation() {
+    assert_switch_cutoff(false).await;
+}
+
+#[tokio::test]
+async fn returning_to_only_new_discards_a_stale_all_open_cutoff() {
+    assert_switch_cutoff(true).await;
+}
+
+async fn all_open_link(fx: &TestHarness, id: &str, stale_cutoff: bool) -> IntegrationLinkRecord {
+    if stale_cutoff {
+        // Older Only new -> All open edits left the first INSERT's separate clock reading.
+        sqlx::query(
+            "UPDATE checklist.integration_links
+             SET initial_cutoff_at = created_at - interval '1 microsecond' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    }
+    let link = fx.store.get_link(id).await.unwrap();
+    assert_eq!(link.start_mode, StartMode::AllOpen);
+    assert!(!link.start_mode_locked);
+    assert_eq!(link.initial_cutoff_at, None);
+    let expected = stale_cutoff.then_some(link.created_at - Duration::microseconds(1));
+    assert_eq!(stored_cutoff(fx, id).await, expected);
+    link
+}
+
+async fn assert_switch_cutoff(stale_cutoff: bool) {
     let (fx, source, runtime, id) =
         TestHarness::start_swappable_runtime(SCOPE, vec![], "cutoff", "bot").await;
-    let link = fx.store.get_link(&id).await.unwrap();
+    let link = all_open_link(&fx, &id, stale_cutoff).await;
     let change = edit(&link, Some(StartMode::OnlyNew));
     let edited = fx.store.edit_link(&change).await.unwrap();
     assert_eq!(edited.initial_cutoff_at, Some(link.created_at));
@@ -64,6 +94,22 @@ async fn switching_to_only_new_before_first_check_uses_link_creation() {
     assert_eq!(stored_cutoff(&fx, &id).await, Some(link.created_at));
     source.replace(around_cutoff(link.created_at));
     assert_eq!(fx.run_global_check(&runtime).await, (1, 2, 0));
+    assert_imported_only_newer(&fx).await;
+    assert_mode_locked(&fx, &id).await;
+    fx.teardown().await;
+}
+
+async fn assert_mode_locked(fx: &TestHarness, id: &str) {
+    let locked = fx.store.get_link(id).await.unwrap();
+    assert!(locked.start_mode_locked);
+    let reverse = edit(&locked, Some(StartMode::AllOpen));
+    assert_eq!(
+        fx.store.edit_link(&reverse).await.unwrap_err().code(),
+        "INVALID_INPUT"
+    );
+}
+
+async fn assert_imported_only_newer(fx: &TestHarness) {
     for (external_id, expected) in [
         ("1", SkippedOnlyNew),
         ("2", SkippedOnlyNew),
@@ -78,13 +124,27 @@ async fn switching_to_only_new_before_first_check_uses_link_creation() {
         assert_eq!(item.disposition, expected);
         assert_eq!(item.task_id.is_some(), expected == Imported);
     }
-    let locked = fx.store.get_link(&id).await.unwrap();
-    assert!(locked.start_mode_locked);
-    let reverse = edit(&locked, Some(StartMode::AllOpen));
-    assert_eq!(
-        fx.store.edit_link(&reverse).await.unwrap_err().code(),
-        "INVALID_INPUT"
-    );
+}
+
+#[tokio::test]
+async fn unchanged_only_new_preserves_its_existing_cutoff() {
+    let (fx, _, _, id) = TestHarness::start_swappable_runtime(SCOPE, vec![], "cutoff", "bot").await;
+    sqlx::query(
+        "UPDATE checklist.integration_links SET start_mode = 'only_new',
+         initial_cutoff_at = created_at - interval '1 microsecond' WHERE id = $1",
+    )
+    .bind(&id)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    let link = fx.store.get_link(&id).await.unwrap();
+    let expected = Some(link.created_at - Duration::microseconds(1));
+    let mut change = edit(&link, Some(StartMode::OnlyNew));
+    change.per_run_cap = Some(23);
+    let edited = fx.store.edit_link(&change).await.unwrap();
+    assert_eq!(edited.initial_cutoff_at, expected);
+    assert_eq!(stored_cutoff(&fx, &id).await, expected);
+    assert_eq!(edited.per_run_cap, 23);
     fx.teardown().await;
 }
 

@@ -71,10 +71,7 @@ pub(crate) fn decode_link_row(
         .map_err(|_| IntegrationStoreError::conflict("invalid cursor_state jsonb"))?;
     let start_mode = enum_from_wire(&row.start_mode, "start_mode")?;
     // Older edits changed the mode without setting or clearing its cutoff.
-    let initial_cutoff_at = match start_mode {
-        StartMode::OnlyNew => Some(row.initial_cutoff_at.unwrap_or(row.created_at)),
-        StartMode::AllOpen => None,
-    };
+    let cutoff = row.initial_cutoff_at.unwrap_or(row.created_at);
     Ok(IntegrationLinkRecord {
         id: row.id,
         connection_id: row.connection_id,
@@ -91,7 +88,7 @@ pub(crate) fn decode_link_row(
         filters,
         start_mode,
         start_mode_locked: row.start_mode_locked,
-        initial_cutoff_at,
+        initial_cutoff_at: (start_mode == StartMode::OnlyNew).then_some(cutoff),
         write_back_config: row.write_back_config,
         activity_notes_enabled: row.activity_notes_enabled,
         per_run_cap: row.per_run_cap,

@@ -191,7 +191,10 @@ pub async fn edit_link(
         "UPDATE checklist.integration_links
          SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6,
              start_mode = $7,
-             initial_cutoff_at = CASE WHEN $7 = 'only_new' THEN COALESCE(initial_cutoff_at, created_at) END,
+             initial_cutoff_at = CASE
+                 WHEN $7 <> 'only_new' THEN NULL
+                 WHEN start_mode = $7 THEN COALESCE(initial_cutoff_at, created_at)
+                 ELSE created_at END,
              write_back_config = $8, activity_notes_enabled = $9,
              per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp()
          WHERE id = $1 AND revision = $2 AND removed_at IS NULL
