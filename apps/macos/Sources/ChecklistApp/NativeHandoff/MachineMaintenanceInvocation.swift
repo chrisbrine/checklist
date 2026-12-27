@@ -48,9 +48,22 @@ extension MachineApprovalCommand {
             case ("--rename-computer", 2):
                 return try .administration(.rename(computer: args[0], name: args[1]))
             case ("--replace-grants", 1...):
-                return try .administration(.grants(issuer: args[0], capabilities: Array(args.dropFirst())))
+                return try .administration(Self.grantTarget(args))
             default: throw ClientError.invalidRequest
             }
+        }
+
+        private static func grantTarget(_ args: [String]) throws -> MachineAdministration {
+            var capabilities = args.dropFirst()
+            let scope: Bool?
+            switch capabilities.first {
+            case "--all-projects": scope = true
+            case "--bound-projects": scope = false
+            default: scope = nil
+            }
+            if scope != nil { capabilities = capabilities.dropFirst() }
+            if scope == true, capabilities.isEmpty { throw ClientError.invalidRequest }
+            return try .grants(issuer: args[0], capabilities: Array(capabilities), allProjects: scope)
         }
 
         func intent(_ bytes: Data, permit: MachineApprovalPermit) throws -> Intent {

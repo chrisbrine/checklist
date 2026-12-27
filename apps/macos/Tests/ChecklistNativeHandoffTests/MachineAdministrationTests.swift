@@ -39,6 +39,21 @@ final class MachineAdministrationTests: XCTestCase {
         for example in Self.examples { try await exerciseSigned(example) }
     }
 
+    func testProjectScopeIsExplicitInPermitAndReceipt() throws {
+        let example = try XCTUnwrap(Self.examples.first { $0.body["all_projects"] == .boolean(true) })
+        let (invocation, permit, bytes) = try Self.prepare(example)
+        guard case .administration(let pinned) = try invocation.intent(bytes, permit: permit) else { return XCTFail() }
+        var receipt = example.receipt
+        receipt["all_projects"] = nil
+        XCTAssertThrowsError(try pinned.target.requireReceipt(.object(receipt)))
+        receipt["all_projects"] = .boolean(false)
+        XCTAssertThrowsError(try pinned.target.requireReceipt(.object(receipt)))
+        let proof = [permit.digest, permit.issuer, permit.epoch]
+        let reduced = try MachineApprovalCommand.Invocation(["--replace-grants", "fixture", "task_list", "work_claim"] + proof)
+        XCTAssertThrowsError(try reduced.intent(bytes, permit: permit))
+        XCTAssertThrowsError(try MachineApprovalCommand.Invocation(["--replace-grants", "fixture", "--all-projects"] + proof))
+    }
+
     private func exerciseSigned(_ example: Example) async throws {
         let (invocation, permit, bytes) = try Self.prepare(example)
         guard case .administration(let pinned) = try invocation.intent(bytes, permit: permit) else { return XCTFail("Expected an intent") }
@@ -112,7 +127,17 @@ final class MachineAdministrationTests: XCTestCase {
                   body: ["name": .string("New Name")], signed: ["computer_id": .string(host), "name": .string("New Name")]),
             .init(prefix: ["--replace-grants", "fixture", "work_claim", "task_list"], path: "v1/auth/issuers/fixture/grants",
                   body: ["capabilities": grants], signed: ["issuer_id": .string("fixture"), "capabilities": grants]),
+            scopedGrant(grants, enabled: true),
+            scopedGrant(grants, enabled: false),
         ]
+    }
+
+    private static func scopedGrant(_ grants: WatchValue, enabled: Bool) -> Example {
+        let flag = enabled ? "--all-projects" : "--bound-projects"
+        let body: [String: WatchValue] = ["capabilities": grants, "all_projects": .boolean(enabled)]
+        return .init(prefix: ["--replace-grants", "fixture", flag, "work_claim", "task_list"],
+                     path: "v1/auth/issuers/fixture/grants", body: body,
+                     signed: body.merging(["issuer_id": .string("fixture")]) { _, new in new })
     }
 
     private static func prepare(_ example: Example) throws -> (MachineApprovalCommand.Invocation, MachineApprovalPermit, Data) {
