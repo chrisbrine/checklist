@@ -2,9 +2,10 @@ import ChecklistSharedWeb
 import Foundation
 
 /// Shared Agents page surface conforming to `PageSurface`.
-/// Enforces delivered-row target resolution, closed route allowlists, and `press: true` on external actions.
+/// Enforces closed route/field/cursor allowlists, multi-project window scope,
+/// delivered-row target resolution, fresh host revalidation, and `press: true` on external actions.
 @MainActor
-package final class AgentsSurface: PeopleActionSurface {
+package final class AgentsSurface: PeopleSurface {
     package let title = "Agents"
     package private(set) var projects: [PageProject]
     package let start = ["surface": "agents"]
@@ -12,12 +13,11 @@ package final class AgentsSurface: PeopleActionSurface {
     package let replyFields = PeopleReads.agentsFields
     package let cursorNames = PeopleReads.agentsCursors
 
-    private weak var desk: (any PeopleDesk)?
-    private var advertisedSheets = Set<String>()
-    private var seenMachines = Set<ScopedPair>()
-    private var seenSessions = Set<ScopedPair>()
-    private var seenTickets = Set<ScopedPair>()
-    private var seenTriages = Set<ScopedPair>()
+    private var desk: (any PeopleDesk)?
+    private var advertisedSheets = Set<PeopleSheetKind>()
+    private var displayed = DisplayedPeople()
+    private(set) var scopeGeneration = 0
+    private var ended = false
 
     package init(projects: [PageProject], desk: any PeopleDesk) {
         self.projects = projects
@@ -27,8 +27,13 @@ package final class AgentsSurface: PeopleActionSurface {
     private var projectIDs: Set<PageID> { Set(projects.map { PageID($0.id) }) }
 
     package var capabilities: [String] {
-        let available = PeopleReads.surfaceCapabilities(for: requests)
-        return advertisedSheets.isEmpty ? available.filter { $0 != "native_sheet" } : available
+        var list = requests.keys.filter { $0 != "native_sheet" }
+        list.append(contentsOf: ["chrome", "native_page", "place"])
+        if !advertisedSheets.isEmpty {
+            list.append("native_sheet")
+            list.append(contentsOf: advertisedSheets.map(\.rawValue))
+        }
+        return Array(Set(list)).sorted()
     }
 
     package let requests: [String: PageRequestRule] = [
@@ -36,19 +41,38 @@ package final class AgentsSurface: PeopleActionSurface {
         "open_ticket": .init(["project_id", "task_id"], press: true),
         "open_triage": .init(["project_id", "triage_id"], press: true),
         "open_work": .init(["project_id", "session_id"], press: true),
-        "native_sheet": .init(["sheet"], optional: ["project_id", "machine_id", "session_id"], press: true),
+        "native_sheet": .init(
+            ["sheet", "project_id"],
+            optional: ["machine_id", "session_id", "task_id"],
+            press: true
+        ),
     ]
 
     package func prepare() async {
+        guard !ended else { return }
+        let generation = scopeGeneration
         desk?.keep(projectIDs)
-        advertisedSheets = await desk?.sheets() ?? []
+        let allowed = await desk?.sheets() ?? []
+        guard !ended, generation == scopeGeneration else { return }
+        advertisedSheets = Set(allowed.compactMap(PeopleSheetKind.init(rawValue:)))
+    }
+
+    package func accepts(_ address: PageAddress) -> Bool {
+        guard !ended else { return false }
+        if let project = address.project, !projectIDs.contains(project) { return false }
+        if address.path.count == 3, address.path[0] == "agents", address.path[2] == "received" {
+            guard let project = address.project else { return false }
+            guard displayed.hasSession(PageID(address.path[1]), in: project) else { return false }
+            if let messageID = address.query["message_id"] {
+                return displayed.hasMessage(PageID(messageID), session: PageID(address.path[1]), project: project)
+            }
+        }
+        return true
     }
 
     package func delivered(_ reply: PageValue, for address: PageAddress) throws {
-        guard reply["schema_version"].number == 1 else { throw PageRefusal() }
-        for row in reply["rows"].rows {
-            try record(row: row, path: address.path)
-        }
+        guard accepts(address) else { throw PageRefusal() }
+        try displayed.record(reply, for: address, projects: projectIDs)
     }
 
     package func lists(_ file: PageFile) -> Bool { false }
@@ -57,137 +81,156 @@ package final class AgentsSurface: PeopleActionSurface {
         PeopleReads.agentsClasses(family: change.family, kind: change.kind)
     }
 
+    package func kept(of place: PageValue) -> String? {
+        guard !ended else { return nil }
+        return displayed.keptNote(of: place, in: projectIDs)
+    }
+
     package func scope(to projects: [PageProject]) {
+        guard !ended else { return }
         self.projects = projects
+        scopeGeneration += 1
         let allowed = projectIDs
-        seenMachines = seenMachines.filter { allowed.contains($0.project) }
-        seenSessions = seenSessions.filter { allowed.contains($0.project) }
-        seenTickets = seenTickets.filter { allowed.contains($0.project) }
-        seenTriages = seenTriages.filter { allowed.contains($0.project) }
+        displayed.keep(allowed)
         desk?.keep(allowed)
     }
 
-    package func changed() { desk?.reread() }
+    package func changed() {
+        guard !ended else { return }
+        desk?.reread()
+    }
 
     package func end() {
-        seenMachines.removeAll()
-        seenSessions.removeAll()
-        seenTickets.removeAll()
-        seenTriages.removeAll()
+        ended = true
+        scopeGeneration += 1
+        advertisedSheets.removeAll()
+        displayed = DisplayedPeople()
+        desk?.keep([])
+        desk = nil
     }
 
-    func submitOffer(_ label: String, action: @escaping @MainActor () -> Void) {
-        desk?.offer(label, action: action)
+    package func perform(_ request: PageRequest) async throws -> [String: String] {
+        let resolved = try resolveAction(request)
+        try await execute(resolved, request: request)
+        return [:]
     }
 
-    private func record(row: PageValue, path: [String]) throws {
-        guard let project = row["project_id"].id, projectIDs.contains(project) else { throw PageRefusal() }
-        if path == ["agents", "roster"] {
-            if let machine = row["id"].id { seenMachines.insert(.init(project: project, id: machine)) }
-            for session in row["sessions"].rows { try recordSession(session, expectedProject: project) }
-        } else if path == ["agents"] {
-            try recordSession(row, expectedProject: project)
-        } else if path.last == "received" {
-            if let task = row["task_id"].id { seenTickets.insert(.init(project: project, id: task)) }
-        }
+    package func offer(_ request: PageRequest) {
+        guard let resolved = try? resolveAction(request) else { return }
+        let label = offerLabel(for: resolved)
+        desk?.offer(label, action: offeredAction(request))
     }
 
-    private func recordSession(_ row: PageValue, expectedProject: PageID) throws {
-        guard let project = row["project_id"].id, project == expectedProject, let id = row["id"].id else {
-            throw PageRefusal()
-        }
-        seenSessions.insert(.init(project: project, id: id))
-        if let machine = row["machine_id"].id { seenMachines.insert(.init(project: project, id: machine)) }
-        for item in row["work"].rows + row["current_work"].rows {
-            guard let itemID = item["id"].id else { continue }
-            if item["kind"].text == "triage" {
-                seenTriages.insert(.init(project: project, id: itemID))
-            } else {
-                seenTickets.insert(.init(project: project, id: itemID))
-            }
-        }
-    }
-
-    func resolveAction(for request: PageRequest) throws -> @MainActor () -> Void {
-        guard let desk else { throw PageRefusal() }
-        let project = PageID(request.text("project_id"))
+    private func resolveAction(_ request: PageRequest) throws -> AgentsAction {
+        guard !ended, desk != nil else { throw PageRefusal() }
+        let project = try authorizedProject(request)
         switch request.kind {
         case "open_project":
-            return try PeopleReads.openProjectAction(project, allowed: projectIDs, open: desk.openProject)
+            return .project(project)
         case "open_ticket", "open_triage", "open_work":
-            return try targetAction(request, project: project, desk: desk)
+            return try resolveWorkDestination(request, project: project)
         case "native_sheet":
-            return try sheetAction(request, desk: desk)
+            return try resolveSheet(request, project: project)
         default:
             throw PageRefusal()
         }
     }
 
-    private func targetAction(
-        _ request: PageRequest,
-        project: PageID,
-        desk: any PeopleDesk
-    ) throws -> @MainActor () -> Void {
+    private func resolveWorkDestination(_ request: PageRequest, project: PageID) throws -> AgentsAction {
         switch request.kind {
         case "open_ticket":
             let ticket = PageID(request.text("task_id"))
-            guard seenTickets.contains(.init(project: project, id: ticket)) else { throw PageRefusal() }
-            return { desk.openTicket(ticket, in: project) }
+            guard displayed.hasTicket(ticket, in: project) else { throw PageRefusal() }
+            return .ticket(project, ticket)
         case "open_triage":
             let triage = PageID(request.text("triage_id"))
-            guard seenTriages.contains(.init(project: project, id: triage)) else { throw PageRefusal() }
-            return { desk.openTriage(triage, in: project) }
-        case "open_work":
-            let session = PageID(request.text("session_id"))
-            guard seenSessions.contains(.init(project: project, id: session)) else { throw PageRefusal() }
-            return { desk.openWork(session: session, in: project) }
+            guard displayed.hasTriage(triage, in: project) else { throw PageRefusal() }
+            return .triage(project, triage)
         default:
-            throw PageRefusal()
+            let session = PageID(request.text("session_id"))
+            guard displayed.hasWork(session, in: project) else { throw PageRefusal() }
+            return .work(project, session)
         }
     }
 
-    private func sheetAction(_ request: PageRequest, desk: any PeopleDesk) throws -> @MainActor () -> Void {
-        let sheet = request.text("sheet")
-        guard advertisedSheets.contains(sheet) else { throw PageRefusal() }
-        let project = try optionalProject(from: request)
-        let machine = try optionalScoped("machine_id", in: request, project: project, allowed: seenMachines)
-        let session = try optionalScoped("session_id", in: request, project: project, allowed: seenSessions)
-        return { desk.openSheet(sheet, project: project, machine: machine, session: session) }
+    private func resolveSheet(_ request: PageRequest, project: PageID) throws -> AgentsAction {
+        guard let kind = PeopleSheetKind(rawValue: request.text("sheet")),
+              advertisedSheets.contains(kind)
+        else { throw PageRefusal() }
+        let fields = request.fields
+        if kind == .sendNote {
+            guard fields["machine_id"] == nil, let session = fields["session_id"],
+                  fields["task_id"] != "" else { throw PageRefusal() }
+            return .composer(try displayed.noteTarget(
+                project: project, session: PageID(session), ticket: fields["task_id"].map(PageID.init)
+            ))
+        }
+        guard fields["session_id"] == nil, fields["task_id"] == nil,
+              let action = PeopleComputerAction(rawValue: kind.rawValue),
+              let machine = fields["machine_id"] else { throw PageRefusal() }
+        return .computer(try displayed.computerTarget(action: action, project: project, machine: PageID(machine)))
     }
 
-    private func optionalProject(from request: PageRequest) throws -> PageID? {
-        let text = request.text("project_id")
-        guard !text.isEmpty else { return nil }
-        let project = PageID(text)
-        guard projectIDs.contains(project) else { throw PageRefusal() }
-        return project
+    /// Re-resolve after every suspension. Neither a grant change nor a changed row
+    /// can substitute a different destination between validation and opening.
+    private func execute(_ action: AgentsAction, request: PageRequest) async throws {
+        guard let desk else { throw PageRefusal() }
+        let generation = scopeGeneration
+        try await action.revalidate(on: desk)
+        try Task.checkCancellation()
+        guard generation == scopeGeneration, try resolveAction(request) == action else { throw PageRefusal() }
+        try action.open(on: desk)
     }
 
-    private func optionalScoped(
-        _ field: String,
-        in request: PageRequest,
-        project: PageID?,
-        allowed: Set<ScopedPair>
-    ) throws -> PageID? {
-        let text = request.text(field)
-        guard !text.isEmpty else { return nil }
-        let id = PageID(text)
-        if let project, !allowed.contains(.init(project: project, id: id)) { throw PageRefusal() }
-        return id
+    private func offerLabel(for action: AgentsAction) -> String {
+        switch action {
+        case .project: "Open project"
+        case .ticket: "Open ticket"
+        case .triage: "Open Triage"
+        case .work: "Show agent work"
+        case .composer: "Send note"
+        case .computer(let target): computerOfferLabel(target.action)
+        }
     }
 
-    func offerTitle(for kind: String) -> String {
-        switch kind {
-        case "open_ticket": "Open ticket"
-        case "open_triage": "Open Triage"
-        case "open_work": "Show agent work"
-        case "native_sheet": "Open action"
-        default: "Open project"
+    private func computerOfferLabel(_ action: PeopleComputerAction) -> String {
+        switch action {
+        case .grant: "Give full access…"
+        case .rename: "Rename computer…"
+        case .revoke: "Revoke computer…"
         }
     }
 }
 
-private struct ScopedPair: Hashable {
-    let project: PageID
-    let id: PageID
+private enum AgentsAction: Equatable {
+    case project(PageID)
+    case ticket(PageID, PageID)
+    case triage(PageID, PageID)
+    case work(PageID, PageID)
+    case composer(PeopleNoteTarget)
+    case computer(PeopleComputerTarget)
+
+    @MainActor
+    func revalidate(on desk: any PeopleDesk) async throws {
+        switch self {
+        case .project(let project): try await desk.revalidateProject(project)
+        case .ticket(let project, let ticket): try await desk.revalidateTicket(ticket, in: project)
+        case .triage(let project, let triage): try await desk.revalidateTriage(triage, in: project)
+        case .work(let project, let session): try await desk.revalidateWork(session: session, in: project)
+        case .composer(let target): try await desk.revalidateNote(target)
+        case .computer(let target): try await desk.revalidateComputer(target)
+        }
+    }
+
+    @MainActor
+    func open(on desk: any PeopleDesk) throws {
+        switch self {
+        case .project(let project): desk.openProject(project)
+        case .ticket(let project, let ticket): desk.openTicket(ticket, in: project)
+        case .triage(let project, let triage): desk.openTriage(triage, in: project)
+        case .work(let project, let session): desk.openWork(session: session, in: project)
+        case .composer(let target): try desk.openComposer(target)
+        case .computer(let target): try desk.openComputerControl(target)
+        }
+    }
 }
