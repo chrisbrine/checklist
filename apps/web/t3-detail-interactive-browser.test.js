@@ -45,10 +45,12 @@ const reviewRows = [
 ];
 const sub1 = {summary: {id: "sub-1", project_id: "proj-demo", task_id: "t-a", is_current: true, kind: "files", author: "Painter", created_at: now, file_count: "2", check_count: "1", has_playtest: false},
   checks: [{name: "chromium-320px-layout", result: "passed", detail: "0 overflow"}], measures: [], files: [], sources: [], facts: []};
+const sub2 = {summary: {...sub1.summary, id: "sub-2"}, checks: [{name: "webkit-27-replacement", result: "passed", detail: "0 overflow"}], measures: [], files: [], sources: [], facts: []};
+const noteEnv = JSON.stringify({schema_version: 1, blocks: [{block_id: "m1", type: "media", fallback: "Shot", attachment_ref: {attachment_id: "att-img", sha256: page2Sha, representation: "original"}}]});
 
 async function runPaneChecks() {
   const navLog = [], mediaOpened = [], detailMap = {"t-a": detailOf("t-a", "CL-A"), "t-b": detailOf("t-b", "CL-B"), "t-c": detailOf("t-c", "CL-C")};
-  let subMode = "paged";
+  let subMode = "paged", sub2Fail = true;
   const app = {
     state: {projects: [{id: "proj-demo", selector: sel}], surface: "project", project: "proj-demo", selected: null, inbox: {status: "open", project: "", text: ""}},
     main: {singleKeyShortcuts: true, filterPop: {isOpen: false}, viewPop: {isOpen: false}, selection: {active: false}, render: () => {}},
@@ -60,10 +62,15 @@ async function runPaneChecks() {
         const id = p.split("/tickets/")[1]?.split("/")[0]?.split("?")[0];
         if (dec === "decodeTicketDetail") return {data: {item: detailMap[id] ?? detailMap["t-a"]}};
         if (dec === "decodeTicketRequests") return {data: {rows: [{id: "req-0", project_id: "proj-demo", task_id: "t-a", title: "Approve contrast", status: "answered"}]}};
-        if (dec === "decodeSubmissionDetail") return {data: {item: sub1}};
+        if (dec === "decodeNoteDetail") return {data: {item: {id: "msg-1", project_id: "proj-demo", parent: "ticket", parent_id: "t-a", author: "Painter", origin: "agent", created_at: now, text: "Shot", content_json: noteEnv, content_verified: true, is_own: false, revisions: [], more_revisions: false, related: [], files: []}}};
+        if (dec === "decodeSubmissionDetail") {
+          if (p.includes("/submissions/sub-2")) { if (sub2Fail) throw new TemporaryReadFailure(); return {data: {item: sub2}}; }
+          return {data: {item: sub1}};
+        }
         return {data: {rows: []}};
       },
       page: async (build, cur, dec) => {
+        if (dec === "decodeTicketHistory") return {data: {rows: [{id: "msg-1", project_id: "proj-demo", task_id: "t-a", kind: "message", event: "note", actor: "Painter", origin: "agent", occurred_at: now, text_preview: "Shot", truncated: false, rich: true, delivery_state: "saved_for_pickup"}], has_more: false, next_cursor: null}, reset: false};
         if (dec === "decodeTicketAttachments") {
           return {data: cur === "att-p2"
             ? {rows: [{id: "att-img", project_id: "proj-demo", task_id: "t-a", version: "1", sha256: page2Sha, media_type: "image/png", display_name: "shot.png", preview_available: false, availability: "available", size: "64"}], has_more: false, next_cursor: null}
@@ -75,6 +82,7 @@ async function runPaneChecks() {
         if (dec === "decodeSubmissions") {
           if (subMode === "error") throw new TemporaryReadFailure();
           if (subMode === "empty") return {data: {rows: [], has_more: false, next_cursor: null}, reset: false};
+          if (subMode === "replace") return {data: {rows: [sub2.summary], has_more: false, next_cursor: null}, reset: false};
           return {data: cur === "sub-p2"
             ? {rows: [{id: "sub-0", project_id: "proj-demo", task_id: "t-a", is_current: false, kind: "decision", author: "Painter", created_at: now, file_count: "0", check_count: "1", has_playtest: false}], has_more: false, next_cursor: null}
             : {rows: [sub1.summary], has_more: true, next_cursor: "sub-p2"}, reset: false};
@@ -111,11 +119,15 @@ async function runPaneChecks() {
     pane.selectSegment("ticket");
     document.querySelector('[data-key="source:acceptance:acc-1"]').click();
     const browserAccCopy = Boolean(document.querySelector('[data-key="source:acceptance:acc-1:copy"]'));
-    const noteEnv = JSON.stringify({schema_version: 1, blocks: [{block_id: "m1", type: "media", fallback: "Shot", attachment_ref: {attachment_id: "att-img", sha256: page2Sha, representation: "original"}}]});
-    const noteHost = renderRichText("Shot", {contentJson: noteEnv, onOpenMedia: (r, t) => pane.openEmbeddedMedia(r, t)});
-    noteHost.querySelector('[data-key="rich-media:att-img"]').click();
+    pane.selectSegment("notes");
     await new Promise(r => setTimeout(r, 30));
-    const page2MediaOpened = mediaOpened[0] === page2Sha;
+    document.querySelector('[data-key="note-full:msg-1"]').click();
+    await new Promise(r => setTimeout(r, 30));
+    document.querySelector('[data-key="source:note:msg-1"]').click();
+    const noteSourceOk = document.getElementById("detail-body").innerText.includes(noteEnv);
+    document.querySelector('[data-key="rich-media:att-img"]').click();
+    await new Promise(r => setTimeout(r, 30));
+    const page2MediaOpened = noteSourceOk && mediaOpened[0] === page2Sha;
 
     pane.segmentState.restore("ticket", "files");
     await pane.show({kind: "ticket", project: "proj-demo", id: "t-a", title: "CL-A"}, "k:a");
@@ -129,8 +141,17 @@ async function runPaneChecks() {
     document.querySelector('[data-key="more:submissions"]').click();
     await new Promise(r => setTimeout(r, 20));
     const workPagedCount = pane.extras.submissions?.rows?.length ?? 0;
+    subMode = "replace";
+    try { await pane.load("passive"); } catch {}
+    const repTxt = document.getElementById("detail-body").innerText;
+    const workReplaceCleared = !repTxt.includes("chromium-320px-layout") && pane.paths().some(p => p.includes("/submissions/sub-2"))
+      && !pane.paths().some(p => p.includes("/submissions/sub-1")) && Boolean(document.querySelector('[data-key="work:retry"]'));
+    sub2Fail = false;
+    document.querySelector('[data-key="work:retry"]').click();
+    await new Promise(r => setTimeout(r, 30));
+    const workRetryOk = document.getElementById("detail-body").innerText.includes("webkit-27-replacement");
     subMode = "empty"; await pane.load("passive");
-    const workClearedEmpty = !document.getElementById("detail-body").innerText.includes("chromium-320px-layout");
+    const workClearedEmpty = workReplaceCleared && workRetryOk && !document.getElementById("detail-body").innerText.includes("webkit-27-replacement");
     subMode = "error";
     try { await pane.load("passive"); } catch {}
     const errBody = document.getElementById("detail-body").innerText;

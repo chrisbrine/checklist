@@ -1,6 +1,7 @@
 import {receivedView} from "./agents-view.js";
 import {DetailActions} from "./detail-actions.js";
 import {BackStack, TicketDependencyTracker, handleTicketKeydown, handleTicketOutsideClick} from "./detail-links.js";
+import {NotesPanelState, bindNotesContext} from "./detail-notes.js";
 import {DetailSegmentState} from "./detail-segments.js";
 import {TextFileInspector, buildTicketPaneContext, loadOptionalTicketReads, loadWorkSubmissions, sections, ticketDetail} from "./detail-view.js";
 import {button, note, replace} from "./dom.js";
@@ -23,8 +24,8 @@ const emptyPage = () => ({rows: [], next: null, status: "loading", error: null})
 export class DetailPane {
   lane = new Lane(); lanes = new Map(); view = null; open = new Set(); openSources = new Set(); sections = new Map();
   history = new BackStack(); deps = new TicketDependencyTracker(); segmentState = new DetailSegmentState();
-  textInspector = new TextFileInspector(); data = null; message = null; received = null; request = null; missing = null;
-  extras = {requests: null, earlierFiles: null, submissions: null, submission: null, handles: null};
+  textInspector = new TextFileInspector(); notesState = new NotesPanelState(); data = null; message = null; received = null; request = null; missing = null;
+  extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
   flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   #quietTimer = null;
 
@@ -45,9 +46,9 @@ export class DetailPane {
   abort() { clearTimeout(this.#quietTimer); this.#quietTimer = null; for (const lane of this.lanes.values()) lane.abort(); this.lane.abort(); }
 
   #reset() {
-    this.abort(); this.textInspector.teardown(); this.lanes.clear(); this.open = new Set(); this.openSources = new Set(); this.sections = new Map(); this.deps.clear();
+    this.abort(); this.textInspector.teardown(); this.notesState.reset(); this.lanes.clear(); this.open = new Set(); this.openSources = new Set(); this.sections = new Map(); this.deps.clear();
     this.data = this.message = this.received = this.request = this.missing = null;
-    this.extras = {requests: null, earlierFiles: null, submissions: null, submission: null, handles: null};
+    this.extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
     this.flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   }
 
@@ -60,7 +61,7 @@ export class DetailPane {
 
   #workPaths(v) {
     if (this.segmentState.activeFor("ticket") !== "work") return [];
-    const subId = this.extras.submission?.summary?.id;
+    const subId = this.extras.selectedSubmissionId ?? this.extras.submission?.summary?.id;
     return [ticketReads.submissions(v.project, v.id, null), ...(subId ? [ticketReads.submissionDetail(v.project, v.id, subId)] : [])];
   }
 
@@ -214,7 +215,10 @@ export class DetailPane {
     return failure;
   }
 
-  #ticketNodes() { return ticketDetail(this.data, buildTicketPaneContext(this, () => this.repaint(), announce)); }
+  #ticketNodes() {
+    const repaint = () => this.repaint();
+    return ticketDetail(this.data, {...buildTicketPaneContext(this, repaint, announce), ...bindNotesContext(this, repaint, announce)});
+  }
 
   async #readSection(id, more, signal) {
     const section = sections.find(item => item.id === id), current = this.sections.get(id) ?? emptyPage();

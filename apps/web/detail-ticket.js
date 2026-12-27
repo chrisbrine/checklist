@@ -212,7 +212,8 @@ function renderWorkSegment(ctx) {
   const subState = ctx.submissions, errBox = subState?.error
     ? el("section", {className: "detail-section", attrs: {"aria-label": "Work status"}},
       note(subState.error, "warning"), ctx.onRetryWork ? button("Retry", ctx.onRetryWork, {data: {key: "work:retry"}}) : null) : null;
-  const sub = renderSubmissionResults(ctx.submission, {onInspectFile: ctx.onInspectSubmissionFile});
+  const activeSub = ctx.selectedSubmissionId && ctx.submission?.summary?.id !== ctx.selectedSubmissionId ? null : ctx.submission;
+  const sub = renderSubmissionResults(activeSub, {onInspectFile: ctx.onInspectSubmissionFile});
   const empty = sub || errBox ? null : note(ctx.submissionLoading || subState?.status === "loading" ? "Loading work…" : "No submission results recorded yet.", "hint");
   return [errBox, sub ?? empty, submissionsList(subState, ctx), ...(ctx.legacyWorkSections?.() ?? [])].filter(Boolean);
 }

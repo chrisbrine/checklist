@@ -2,6 +2,7 @@
  * Registers with `detailSegments` for Ticket and Triage Notes tabs. Covers Rows 92, 94, 95, 96, 106. */
 import {detailSegments} from "./detail-segments.js";
 import {button, el, note} from "./dom.js";
+import {Lane, failureText, interrupted} from "./loader.js";
 import {renderNoteCard} from "./note-card.js";
 import {formatStamp, loadNoteDeliveries, plainText} from "./note-delivery.js";
 import {ticketReads} from "./ticket-routes.js";
@@ -27,21 +28,32 @@ export function historyRouteFor({project, parentId, parentKind = "ticket", mode 
   return ticketReads.history(project, scope, cursor);
 }
 
+function assertNoteParent(item, parentKind, parentId) {
+  if (!parentId) return;
+  if (item.parent_id !== parentId || (parentKind && item.parent !== parentKind)) {
+    throw new Error("This note does not belong to the open record.");
+  }
+}
+
 /** Per-view state for the Notes panel: active filter, loaded full notes, delivery receipts and disclosures. */
 export class NotesPanelState {
   mode = "all";
   details = new Map();
   detailLoading = new Set();
+  detailErrors = new Map();
   deliveries = new Map();
   deliveryOpen = new Set();
   revisionsOpen = new Set();
+  sourcesOpen = new Set();
 
   reset() {
     this.details.clear();
     this.detailLoading.clear();
+    this.detailErrors.clear();
     this.deliveries.clear();
     this.deliveryOpen.clear();
     this.revisionsOpen.clear();
+    this.sourcesOpen.clear();
   }
 
   setMode(mode) {
@@ -50,16 +62,22 @@ export class NotesPanelState {
     return true;
   }
 
-  /** Fetch one full `NoteDetail` without ETag validators (`no-store`). */
-  async loadNoteDetail({reader, project, messageId, signal}) {
+  /** Fetch one full `NoteDetail` without ETag validators (`no-store`) and verify parent scope when supplied. */
+  async loadNoteDetail({reader, project, messageId, parentKind = null, parentId = null, signal}) {
     if (this.detailLoading.has(messageId)) return this.details.get(messageId) ?? null;
     this.detailLoading.add(messageId);
+    this.detailErrors.delete(messageId);
     try {
       const reply = await reader.json(ticketReads.note(project, messageId), "decodeNoteDetail",
         {project_id: project, parent_id: messageId}, signal);
       const item = reply?.data?.item ?? reply?.item ?? null;
-      if (item) this.details.set(messageId, item);
+      if (!item) return null;
+      assertNoteParent(item, parentKind, parentId);
+      this.details.set(messageId, item);
       return item;
+    } catch (error) {
+      if (!interrupted(error)) this.detailErrors.set(messageId, failureText(error));
+      throw error;
     } finally {
       this.detailLoading.delete(messageId);
     }
@@ -76,6 +94,7 @@ export class NotesPanelState {
       this.deliveries.set(messageId, state);
       return state;
     } catch (error) {
+      if (interrupted(error)) return prev;
       const state = {...prev, status: "error", error: error?.message ?? "Could not load delivery receipts."};
       this.deliveries.set(messageId, state);
       return state;
@@ -139,29 +158,83 @@ function emptyMessage(mode, loading) {
   return "No history recorded.";
 }
 
+function noteCardState(id, ctx, panelState) {
+  const sourceKey = `source:note:${id}`;
+  return {
+    detail: panelState?.details.get(id) ?? ctx.noteDetails?.get?.(id) ?? null,
+    detailLoading: Boolean(panelState?.detailLoading.has(id)),
+    detailError: panelState?.detailErrors?.get?.(id) ?? null,
+    sourceOpen: Boolean(ctx.openSources?.has?.(sourceKey) || panelState?.sourcesOpen?.has?.(id)),
+    deliveryOpen: Boolean(panelState?.deliveryOpen.has(id)),
+    deliveryState: panelState?.deliveries.get(id) ?? null,
+    revisionsOpen: Boolean(panelState?.revisionsOpen.has(id)),
+  };
+}
+
+function noteSourceToggle(id, ctx, panelState) {
+  if (ctx.onToggleSource) return ctx.onToggleSource;
+  return panelState ? (_, next) => { if (next) panelState.sourcesOpen.add(id); else panelState.sourcesOpen.delete(id); } : null;
+}
+
 function noteCardContext(row, ctx, panelState) {
   const id = row.id;
   return {
-    host: ctx.host,
-    detail: panelState?.details.get(id) ?? ctx.noteDetails?.get?.(id) ?? null,
-    detailLoading: panelState?.detailLoading.has(id) ?? false,
-    deliveryOpen: panelState?.deliveryOpen.has(id) ?? false,
-    deliveryState: panelState?.deliveries.get(id) ?? null,
-    revisionsOpen: panelState?.revisionsOpen.has(id) ?? false,
-    fileHandles: ctx.fileHandles ?? null,
-    onLoadDetail: ctx.onLoadNoteDetail,
-    onToggleDelivery: ctx.onToggleDelivery,
-    onMoreDeliveries: ctx.onMoreDeliveries,
-    onRefreshDeliveries: ctx.onRefreshDeliveries,
-    onToggleRevisions: ctx.onToggleRevisions,
-    onOpenTicket: ctx.onOpenTicket,
-    onHandOut: ctx.onHandOut,
+    ...noteCardState(id, ctx, panelState),
+    host: ctx.host, handles: ctx.handles ?? null, fileHandles: ctx.fileHandles ?? null,
+    onLoadDetail: ctx.onLoadNoteDetail, onToggleSource: noteSourceToggle(id, ctx, panelState),
+    onToggleDelivery: ctx.onToggleDelivery, onMoreDeliveries: ctx.onMoreDeliveries, onRefreshDeliveries: ctx.onRefreshDeliveries,
+    onToggleRevisions: ctx.onToggleRevisions, onOpenTicket: ctx.onOpenTicket,
+    onOpenMedia: ctx.onOpenMedia, onOpenLink: ctx.onOpenLink ?? ctx.onHandOut,
+    onCopyUrl: ctx.onCopyUrl, onCopyNoteText: ctx.onCopyNoteText, onHandOut: ctx.onHandOut,
     onCorrect: messageId => ctx.onCorrectNote
       ? ctx.onCorrectNote(messageId)
       : void ctx.host?.ask("note_correct", {project_id: ctx.projectId, message_id: messageId}).catch(() => {}),
     onCopySource: messageId => ctx.onCopyNoteSource
       ? ctx.onCopyNoteSource(messageId)
       : void ctx.host?.ask("copy_text", {project_id: ctx.projectId, message_id: messageId, part: "source"}).catch(() => {}),
+  };
+}
+
+async function runNoteLoad(pane, laneKey, task, repaint) {
+  const view = pane.view;
+  if (view?.kind !== "ticket") return;
+  const lane = pane.lanes.get(laneKey) ?? new Lane();
+  pane.lanes.set(laneKey, lane);
+  try {
+    const pending = pane.app.run(lane, signal => task(view, signal));
+    repaint();
+    await pending;
+  } catch (error) { if (interrupted(error)) return; }
+  if (pane.view === view) repaint();
+}
+
+/** Bind `DetailPane` state, actions and lanes into the context expected by `renderNotesPanel`. */
+export function bindNotesContext(pane, repaint, notify = null) {
+  const loadDel = (messageId, more) => void runNoteLoad(pane, `delivery:${messageId}`, (view, signal) =>
+    pane.notesState.loadDeliveries({reader: pane.app.reader, project: view.project, messageId, more, signal}), repaint);
+  const project = pane.app.state.projects.find(item => item.id === pane.view?.project);
+  const base = pane.actions.notesPanelContext("ticket");
+  return {
+    ...base,
+    archived: Boolean(project?.archived),
+    notesState: pane.notesState,
+    composer: () => (pane.app.writes ? base.composer() : null),
+    onNotesMode: mode => { if (pane.notesState.setMode(mode)) repaint(); },
+    onLoadNoteDetail: row => row?.id && void runNoteLoad(pane, `note:${row.id}`, (view, signal) => pane.notesState.loadNoteDetail({
+      reader: pane.app.reader, project: view.project, messageId: row.id, parentKind: "ticket", parentId: view.id, signal,
+    }), repaint),
+    onToggleDelivery: (messageId, open) => {
+      if (open) { pane.notesState.deliveryOpen.add(messageId); if (!pane.notesState.deliveries.has(messageId)) return loadDel(messageId, false); }
+      else pane.notesState.deliveryOpen.delete(messageId);
+      repaint();
+    },
+    onMoreDeliveries: messageId => loadDel(messageId, true),
+    onRefreshDeliveries: messageId => loadDel(messageId, false),
+    onToggleRevisions: (messageId, open) => {
+      if (open) pane.notesState.revisionsOpen.add(messageId); else pane.notesState.revisionsOpen.delete(messageId);
+      repaint();
+    },
+    onCopyNoteText: raw => { void globalThis.navigator?.clipboard?.writeText?.(raw)?.catch?.(() => {}); notify?.("Copied source"); },
   };
 }
 

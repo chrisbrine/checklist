@@ -156,7 +156,8 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
   return {
     open: pane.open, state: pane.sections, host: pane.host, handles: pane.extras.handles, openSources: pane.openSources,
     segment: pane.segmentState.activeFor("ticket"), canBack: pane.canBack, menuOpen: pane.flags.menu, submissionLoading: pane.flags.submissionLoading,
-    requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submissions: pane.extras.submissions, submission: pane.extras.submission,
+    requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submissions: pane.extras.submissions,
+    submission: pane.extras.submission, selectedSubmissionId: pane.extras.selectedSubmissionId,
     metaOpen: pane.flags.meta, briefSourceOpen: pane.flags.briefSource, earlierOpen: pane.flags.earlier,
     facetName: (kind, id) => pane.app.facetName(kind, pane.view.project, id), media: pane.app.media(pane.view.project),
     onSegment: id => pane.selectSegment(id), onBack: () => void pane.back(), onClose: () => pane.close(),
@@ -179,7 +180,9 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
 
 async function syncActiveSubmission(pane, rows, more, scope, signal) {
   const active = rows.find(r => r.is_current) ?? rows[0] ?? null;
+  pane.extras.selectedSubmissionId = active?.id ?? null;
   if (!active) { pane.extras.submission = null; return; }
+  if (pane.extras.submission?.summary?.id !== active.id) pane.extras.submission = null;
   if (more && pane.extras.submission?.summary?.id === active.id) return;
   const path = ticketReads.submissionDetail(scope.project_id, scope.parent_id, active.id);
   const detail = await pane.app.reader.json(path, "decodeSubmissionDetail", {...scope, object_id: active.id}, signal);

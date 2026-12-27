@@ -4,6 +4,7 @@
 import {purposeLabel} from "./detail-view.js";
 import {button, disclosure, el, note} from "./dom.js";
 import {formatStamp, plainText, renderDeliveryDisclosure} from "./note-delivery.js";
+import {renderRichText} from "./rich-draw.js";
 
 const extraPurposes = Object.freeze({update: "Status update", direction: "Owner direction"});
 const nonAuthoritativePurposes = new Set(["decision", "action_required", "handoff"]);
@@ -161,6 +162,32 @@ function cardActions({messageId, row, detail, fields, ctx}) {
   return items.length ? el("div", {className: "note-card-actions"}, ...items) : null;
 }
 
+function noteSourceCopy(messageId, ctx) {
+  if (ctx.host?.available) return ctx.host.can("copy_text") && ctx.onCopySource ? () => ctx.onCopySource(messageId) : null;
+  return ctx.onCopyNoteText ? raw => ctx.onCopyNoteText(raw) : null;
+}
+
+function renderNoteBody(detail, fields, messageId, ctx) {
+  if (!detail) {
+    const body = renderParagraphs(fields.bodyText);
+    const err = ctx.detailError ? note(plainText(ctx.detailError), "warning small") : null;
+    return err ? el("div", {}, body, err) : body;
+  }
+  const unverified = detail.content_verified === false && Boolean(detail.content_json);
+  const sourceKey = `source:note:${messageId}`;
+  return el("div", {className: "note-body"},
+    unverified ? note("Rich view unavailable", "small quiet") : null,
+    renderRichText(fields.bodyText, {
+      baseHeadingLevel: 4, contentJson: unverified ? null : (detail.content_json ?? null),
+      showSource: true, sourceKey, sourceOpen: Boolean(ctx.sourceOpen),
+      onToggleSource: next => ctx.onToggleSource?.(sourceKey, next),
+      onCopySource: noteSourceCopy(messageId, ctx),
+      onCopyUrl: ctx.onCopyUrl, handles: ctx.handles ?? null,
+      onOpenLink: ctx.onOpenLink ?? ctx.onHandOut, onOpenMedia: ctx.onOpenMedia ?? null,
+      allowHtml: Boolean(ctx.host?.can?.("html_blocks")),
+    }));
+}
+
 /** Render one note card from a History message row and optional loaded `NoteDetail`. */
 export function renderNoteCard(row, ctx = {}) {
   const messageId = row.id;
@@ -176,7 +203,7 @@ export function renderNoteCard(row, ctx = {}) {
     isNonAuthoritativeAgentNote(fields.origin, fields.purpose)
       ? el("p", {className: "note-provenance micro quiet", text: "Agent note (non-authoritative)"}) : null,
     fields.actionRequested ? el("p", {className: "note-action-req small", text: `Action requested: ${plainText(fields.actionRequested)}`}) : null,
-    renderParagraphs(fields.bodyText),
+    renderNoteBody(detail, fields, messageId, ctx),
     !detail && row.truncated ? el("p", {className: "micro quiet", text: "Preview truncated."}) : null,
     renderNoteFiles(detail?.files ?? [], {host: ctx.host, fileHandles: ctx.fileHandles, onHandOut: ctx.onHandOut}),
     renderRelatedTickets(fields.related, ctx.onOpenTicket),
