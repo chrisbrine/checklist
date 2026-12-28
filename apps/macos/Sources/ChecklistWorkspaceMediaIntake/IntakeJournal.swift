@@ -17,14 +17,15 @@ struct IntakePending: Codable, Sendable {
 }
 
 extension IntakeVisit {
-    func verify(_ check: IntakeCheck) async throws {
+    func verify(_ check: IntakeCheck, original: IntakePending? = nil) async throws {
         try await validate()
         try await check.verify(api)
         try await validate()
+        if check.intake != nil { try await verifyMapping(original) }
     }
 
-    func approve(_ title: String, detail: String, check: IntakeCheck) async throws -> Bool {
-        try await verify(check)
+    func approve(_ title: String, detail: String, check: IntakeCheck, original: IntakePending? = nil) async throws -> Bool {
+        try await verify(check, original: original)
         guard owner?.dialogs.confirm(title, detail: detail) == true else { return false }
         try await validate()
         return true
@@ -79,7 +80,7 @@ extension IntakeVisit {
     private func command(_ record: IntakePending, _ fields: [String: WatchValue]) throws -> OwnerAction {
         try OwnerAction(record.effect.rawValue, project: api.project, subject: record.subject, fields: fields) { [weak self] in
             guard let self else { throw ClientError.revoked }
-            try await self.verify(record.check)
+            try await self.verify(record.check, original: record)
         }
     }
 
@@ -98,7 +99,7 @@ extension IntakeVisit {
 
     private func resend(_ id: String, arguments: Data, record: IntakePending) async throws -> AdminSnapshot {
         guard let scope else { throw ClientError.stale }
-        guard try await approve("Retry " + record.title, detail: record.detail, check: record.check)
+        guard try await approve("Retry " + record.title, detail: record.detail, check: record.check, original: record)
         else { return try waiting("Retry cancelled. The result still needs checking.") }
         let body = try JSONDecoder().decode(WatchValue.self, from: arguments)
         guard body["project_id"].string.opaqueID == api.project.opaqueID else { throw WatchIssue.changed }

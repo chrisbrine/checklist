@@ -116,11 +116,14 @@ struct IntakeState {
         fields["definition"] = String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
+    var editorKeys: [String?] {
+        [section.rawValue, type["id"].string, type["revision"].display, round["id"].string,
+         round["revision"].display, input.rawValue, plan?.id, plan?.record["revision"].display,
+         section == .plan ? nil : row["id"].string, starter.wireID]
+    }
+
     func editor(project: String) throws -> DraftScope {
-        let keys = [section.rawValue, type["id"].string, type["revision"].display, round["id"].string,
-                    round["revision"].display, input.rawValue, plan?.id, plan?.record["revision"].display,
-                    section == .plan ? nil : row["id"].string, starter.wireID]
-        return DraftScope(projectID: project, form: "media-editor:" + (try JSONEncoder().encode(keys)).ownerDigest)
+        DraftScope(projectID: project, form: "media-editor:" + (try JSONEncoder().encode(editorKeys)).ownerDigest)
     }
 }
 

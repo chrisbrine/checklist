@@ -25,11 +25,12 @@ extension IntakeVisit {
         let saved = try await api.client.draftSnapshot(target, in: scope).data
         try await validate()
         state.savedDraft = saved?.ownerDigest
-        guard let saved else { return }
         if state.section == .plan {
-            try state.resumeMapping(saved)
+            if let saved { try state.resumeMapping(saved) }
+            else if state.row != .null { state.selectRow(state.row) }
             return
         }
+        guard let saved else { return }
         let values = try JSONDecoder().decode([String: String].self, from: saved)
         let controls = IntakeControls(state)
         guard controls.drafts.values.contains(where: { Set($0.keys) == Set(values.keys) })

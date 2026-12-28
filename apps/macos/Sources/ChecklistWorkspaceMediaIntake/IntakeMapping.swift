@@ -9,6 +9,28 @@ private struct IntakeMapping: Codable {
     let group: String
 }
 
+struct IntakeMappingConflict: Error {}
+
+extension IntakeVisit {
+    /// All windows share one unresolved edit per plan revision. A retry is
+    /// displayed on the receipt page, so use its original editor and digest.
+    func verifyMapping(_ original: IntakePending?) async throws {
+        guard let scope else { throw ClientError.revoked }
+        let target: DraftScope
+        let expected: String?
+        if let original {
+            target = original.editor
+            expected = original.effect == .revise ? original.draftDigest : nil
+        } else {
+            target = try state.editor(project: api.project)
+            expected = state.mappingChanged ? state.savedDraft : nil
+        }
+        let latest = try await api.client.draftSnapshot(target, in: scope).data
+        try active()
+        guard latest?.ownerDigest == expected else { throw IntakeMappingConflict() }
+    }
+}
+
 extension IntakeState {
     func draftBytes() throws -> Data? {
         guard section == .plan else { return try JSONEncoder().encode(fields) }

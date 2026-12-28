@@ -120,6 +120,92 @@ final class IntakeBatchTests: XCTestCase {
         }
     }
 
+    func testTwoOpenWindowsCannotConfirmOrCaptureOverAnUnappliedMapping() async throws {
+        for frozen in [true, false] {
+            let model = IntakeBatch(count: 2, frozen: frozen)
+            let fixture = try OwnerFixture(route: model.serve)
+            try await fixture.withSession { _ in
+                let stale = try await open(fixture, model)
+                let refreshing = try await open(fixture, model)
+                let editing = try await open(fixture, model)
+                let action = frozen ? "capture" : "confirm"
+                let row = try XCTUnwrap(editing.current?.controls?.display.rows[1].ref)
+                _ = try await editing.draft("select_row", values: ["ref": row])
+                let slot = try XCTUnwrap(editing.current?.controls?.display.choices["slot"]?.last?.ref)
+                _ = try await editing.draft("select_slot", values: ["ref": slot])
+                _ = try await editing.draft("edit_row", values: ["group": "Bird"])
+                editing.end()
+                let rejected = try await stale.propose(action)
+                XCTAssertTrue(rejected.json.contains("Another window"))
+                _ = try await refreshing.read()
+                for desk in [stale, refreshing] {
+                    XCTAssertEqual(desk.current?.state.row["id"].string, "row-2")
+                    XCTAssertEqual(desk.current?.state.slot, "second")
+                    XCTAssertEqual(desk.current?.state.fields["group"], "Bird")
+                    XCTAssertFalse(desk.current?.controls?.actions.contains(action) == true)
+                }
+                XCTAssertTrue(model.approvals.values.isEmpty)
+                XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+                XCTAssertTrue(model.base.capture.values.isEmpty)
+            }
+        }
+    }
+
+    func testMappingSavedAfterAdmissionStopsSigning() async throws {
+        let model = IntakeBatch(count: 1)
+        let fixture = try OwnerFixture(route: model.serve)
+        try await fixture.withSession { _ in
+            let first = try await open(fixture, model)
+            let second = try await open(fixture, model)
+            let edit: @Sendable (OwnerIntent, String, String, InstallationScope) async throws -> OwnerIntent = { intent, _, _, _ in
+                _ = try await second.draft("edit_row", values: ["group": "Late edit"])
+                return intent
+            }
+            fixture.device.permit()
+            let reply = try await ChecklistClient.$bindAdmission.withValue(edit) {
+                try await first.propose("capture")
+            }
+            XCTAssertTrue(reply.json.contains("Late edit"))
+            XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 1)
+            XCTAssertTrue(fixture.requests("/v1/commands/media_intake_capture").isEmpty)
+            XCTAssertTrue(model.base.capture.values.isEmpty)
+        }
+    }
+
+    func testRetryChecksOriginalPlanEditorWhileDisplayingReceipt() async throws {
+        let model = IntakeBatch(count: 1)
+        let lost = Record<String>()
+        let fixture = try OwnerFixture { request, reply, service in
+            if request.path == "/v1/commands/media_intake_capture" {
+                lost.add(request.headers["checklist-command-id"] ?? "")
+                reply.drop()
+                return true
+            }
+            if let id = lost.values.first, request.path == "/v1/commands/" + id {
+                reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
+                return true
+            }
+            return model.serve(request, reply, service)
+        }
+        try await fixture.withSession { scope in
+            let first = try await open(fixture, model)
+            var other = try XCTUnwrap(first.current?.state)
+            let editor = try other.editor(project: "p")
+            other.fields["group"] = "Kept"
+            fixture.device.permit()
+            _ = try await first.propose("capture")
+            first.end()
+            try await fixture.client.storeDraft(other.draftBytes(), at: editor, in: scope)
+            let receipt = try await open(fixture, model)
+            _ = try await receipt.propose("retry_original")
+            XCTAssertEqual(model.approvals.values.count, 1)
+            XCTAssertEqual(lost.values.count, 1)
+            let recovered = try await receipt.propose("check_receipt")
+            XCTAssertTrue(recovered.json.contains("Kept"))
+            XCTAssertTrue(receipt.current?.state.mappingChanged == true)
+        }
+    }
+
     func testFrozenPlansWithoutRemainingRowsDoNotOfferAnotherConfirmation() async throws {
         for count in [0, 1] {
             let model = IntakeBatch(count: count, frozen: false)

@@ -99,6 +99,61 @@ final class IntakeUploadTests: XCTestCase {
         }
     }
 
+    func testSaveAfterReservationCannotReplaceApprovedBytesOnTheWire() async throws {
+        let scratch = try IntakeScratch()
+        defer { scratch.retire() }
+        let original = scratch.folder.appendingPathComponent("take.txt")
+        let approved = Data("take A".utf8)
+        let replacement = Data("take B".utf8)
+        try approved.write(to: original)
+        let transfer = IntakeTransfer(file: original, bytes: approved)
+        let fixture = try OwnerFixture { request, reply, service in
+            if request.path == "/v1/projects/p/uploads" {
+                // The native preview has verified the bytes. Save the same
+                // length of new content just before the PUT opens a stream.
+                do { try replacement.write(to: original) }
+                catch { XCTFail("Could not edit the synthetic input") }
+            }
+            return transfer.serve(request, reply, service)
+        }
+        try await fixture.withSession { _ in
+            let desk = try await prepare(fixture.client, files: [original])
+            fixture.device.permit(3)
+            let result = try await desk.propose("preview")
+            XCTAssertEqual(try Data(contentsOf: original), replacement)
+            XCTAssertEqual(fixture.requests(transfer.path).map(\.body), [approved])
+            XCTAssertTrue(result.json.contains("recorded"))
+        }
+    }
+
+    func testVerifiedSnapshotIsPrivateAndReopensWithOnlyApprovedBytes() async throws {
+        let scratch = try IntakeScratch()
+        defer { scratch.retire() }
+        let original = scratch.folder.appendingPathComponent("take.txt")
+        let bytes = Data("Approved".utf8)
+        try bytes.write(to: original)
+        let selected = try await IntakeFile.inspect(original)
+        let snapshot = try await selected.snapshot()
+        let folder = snapshot.url.deletingLastPathComponent()
+        defer {
+            snapshot.discard()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
+        }
+        let attributes = try FileManager.default.attributesOfItem(atPath: snapshot.url.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o400)
+        XCTAssertEqual(snapshot.url.lastPathComponent, original.lastPathComponent)
+        XCTAssertNotEqual(snapshot.url, original)
+        XCTAssertEqual(try Data(contentsOf: snapshot.url).ownerDigest, selected.digest)
+        try Data("Replaced".utf8).write(to: original)
+        let stream = try XCTUnwrap(InputStream(url: snapshot.url))
+        stream.open()
+        defer { stream.close() }
+        var buffer = [UInt8](repeating: 0, count: bytes.count)
+        XCTAssertEqual(stream.read(&buffer, maxLength: bytes.count), bytes.count)
+        XCTAssertEqual(Data(buffer), bytes)
+    }
+
     func testInterruptedSecondUploadReconcilesExactFeaturesAfterClosureAndRestart() async throws {
         let scratch = try IntakeScratch()
         defer { scratch.retire() }

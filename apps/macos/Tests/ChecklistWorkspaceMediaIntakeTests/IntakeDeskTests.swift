@@ -253,7 +253,9 @@ extension IntakeDeskTests {
         try await fixture.withSession { _ in
             let desk = make(fixture.client, .intake(round: "round"))
             let page = try await desk.read()
-            _ = try await desk.draft("select_source", values: choice(page, "source", 1))
+            let tsv = try await desk.draft("select_source", values: choice(page, "source", 1))
+            XCTAssertEqual(try read(tsv)["display"]["summary"].string,
+                           "Required columns · text, character\nOptional columns · title, slot, group")
             _ = try await desk.draft("edit_source", values: ["text": "character\ttext\nBird\tFly"])
             fixture.device.permit(2)
             let plan = try await desk.propose("preview")
@@ -285,6 +287,65 @@ extension IntakeDeskTests {
             let items = try XCTUnwrap(request.fields["items"] as? [[String: Any]])
             XCTAssertEqual(items.first?["target_id"] as? String, "draft")
             XCTAssertEqual(items.first?["review_basis_signature"] as? String, fixtureDigest)
+        }
+    }
+}
+
+extension IntakeDeskTests {
+    func testNewRoundRefreshKeepsScopeUntilSameTitleTypeIsReplaced() async throws {
+        let model = IntakeFixture()
+        let fixture = try OwnerFixture { request, reply, service in
+            var second = model.type
+            second["id"] = "other"
+            if request.path == "/v1/queries/media_navigation" {
+                OwnerFixture.respond(reply, data: ["types": [model.type, second], "revision": 1])
+                return true
+            }
+            if request.path == "/v1/queries/media_type_get", request.query?.contains("other") == true {
+                OwnerFixture.respond(reply, data: second)
+                return true
+            }
+            return model.serve(request, reply, service)
+        }
+        try await fixture.withSession { _ in
+            let desk = make(fixture.client, .newRound(type: "type"))
+            let first = try await desk.read()
+            let original = try read(first)["display"].requiredText("scope")
+            let saved = try await desk.draft("edit_title", values: ["title": "Scene"])
+            let refreshed = try await desk.read()
+            XCTAssertEqual(try read(saved)["display"]["scope"].string, original)
+            XCTAssertEqual(try read(refreshed)["display"]["scope"].string, original)
+            XCTAssertNotEqual(try choice(first, "type", 0), try choice(refreshed, "type", 0))
+            let switched = try await desk.draft("select_type", values: choice(refreshed, "type", 1))
+            XCTAssertEqual(try read(first)["display"]["typeName"], try read(switched)["display"]["typeName"])
+            XCTAssertNotEqual(try read(switched)["display"].requiredText("scope"), original)
+            XCTAssertEqual(desk.current?.state.type["id"].string, "other")
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
+    func testPastedSourceScopeSurvivesRefreshAndRotatesOnSelectionOrVisit() async throws {
+        let fixture = try OwnerFixture(route: IntakeFixture().serve)
+        try await fixture.withSession { _ in
+            let desk = make(fixture.client, .intake(round: "round"))
+            let first = try await desk.read()
+            let original = try read(first)["display"].requiredText("scope")
+            let saved = try await desk.draft("edit_source", values: ["text": "Scene"])
+            let refreshed = try await desk.read()
+            XCTAssertEqual(try read(saved)["display"]["scope"].string, original)
+            XCTAssertEqual(try read(refreshed)["display"]["scope"].string, original)
+            XCTAssertNotEqual(try choice(first, "source", 0), try choice(refreshed, "source", 0))
+            let tsv = try await desk.draft("select_source", values: choice(refreshed, "source", 1))
+            let next = try read(tsv)["display"].requiredText("scope")
+            XCTAssertNotEqual(original, next)
+            let back = try await desk.draft("select_source", values: choice(tsv, "source", 0))
+            let restored = try read(back)["display"].requiredText("scope")
+            XCTAssertNotEqual(restored, original)
+            XCTAssertEqual(try read(back)["display"]["fields"]["text"].string, "Scene")
+            desk.end()
+            let reopened = try await desk.read()
+            XCTAssertNotEqual(try read(reopened)["display"].requiredText("scope"), restored)
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
         }
     }
 }

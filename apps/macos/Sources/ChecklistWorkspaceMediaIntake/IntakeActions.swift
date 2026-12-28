@@ -132,12 +132,12 @@ extension IntakeVisit {
         var fields = fields
         var sources: [WatchValue] = []
         for file in state.files {
-            try await file.verify()
+            let snapshot = try await file.snapshot()
+            defer { snapshot.discard() }
             try await validate()
-            let upload = MediaIntakeUpload(api: api, roundID: round, file: file.url) { [weak self] in
+            let upload = MediaIntakeUpload(api: api, roundID: round, file: snapshot.url) { [weak self] in
                 guard let self else { throw ClientError.revoked }
                 try await self.verify(check)
-                try file.checkVersion()
             }
             upload.recoveryTag = batch
             uploads[file.url] = upload

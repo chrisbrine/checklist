@@ -12,7 +12,12 @@ extension IntakeVisit {
         let body = try JSONDecoder().decode(WatchValue.self, from: arguments)
         guard body["project_id"].string.opaqueID == api.project.opaqueID else { throw WatchIssue.changed }
         try await home(type: record.check.type?.id, round: record.check.round?.id)
-        if try await reopenEditor(record, body: body) { try await restoreOriginalDraft(record) }
+        if let intake = record.check.intake, let round = record.check.round {
+            try await direct(round.id)
+            try await loadPlan(intake.id)
+        } else if try await reopenEditor(record, body: body) {
+            try await restoreOriginalDraft(record)
+        }
         return try show(.stale, "The server has no record of this change. Check the refreshed values before submitting again.")
     }
 

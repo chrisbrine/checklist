@@ -17,6 +17,7 @@ struct IntakeDisplay: Encodable {
         var problem: String?
     }
     let section: String
+    var scope = UUID().uuidString
     var typeName: String?
     var roundName: String?
     var summary = ""
@@ -25,18 +26,37 @@ struct IntakeDisplay: Encodable {
     var rows: [Row] = []
 }
 
+/// Only a random identifier leaves the visit. Titles can repeat and action
+/// references are renewed on reads, so compare the native targets instead.
+private struct IntakeSelection: Equatable {
+    let keys: [OpaqueID?]
+    let files: [IntakeFile]
+
+    init(_ state: IntakeState) {
+        let selected: [String?] = [state.filter, state.intakeID, state.row["id"].string, state.slot,
+                                   state.item["id"].string, state.ticket["id"].string, state.search]
+        keys = (state.editorKeys + selected).map { $0.opaqueID }
+        files = state.input == .files ? state.files : []
+    }
+}
+
 /// The reference map is native-only. A text save keeps existing references
 /// valid for a selection made while it was in flight.
 struct IntakeControls {
+    private let selection: IntakeSelection
     var display: IntakeDisplay
     var drafts: [String: [String: Int]] = [:]
     var actions: [String] = []
     var refs: [String: [String: String]] = [:]
 
-    init(_ state: IntakeState, previous: IntakeControls? = nil) {
+    init(_ state: IntakeState, previous: IntakeControls? = nil, saving: Bool = false) {
+        selection = IntakeSelection(state)
         display = .init(section: state.section.rawValue, typeName: state.type.text("title"),
                         roundName: state.round.text("title"), summary: state.notice, fields: state.fields)
-        if let previous { refs = previous.refs }
+        if let previous, previous.selection == selection {
+            display.scope = previous.display.scope
+            if saving { refs = previous.refs }
+        }
         if state.section != .home && state.section != .receipt { actions.append("home") }
         build(state)
     }
@@ -171,8 +191,9 @@ struct IntakeControls {
         } else {
             drafts["edit_source"] = ["text": 32768]
             if state.input == .tsv {
-                display.summary = "Required column · text\nOptional columns · " +
-                    (["title", "slot", "group"] + state.declaredFields).joined(separator: ", ")
+                let required = ["text"] + state.declaredFields
+                let heading = required.count == 1 ? "Required column" : "Required columns"
+                display.summary = heading + " · " + required.joined(separator: ", ") + "\nOptional columns · title, slot, group"
             }
         }
         if state.input != .files || !state.files.isEmpty { actions.append("preview") }

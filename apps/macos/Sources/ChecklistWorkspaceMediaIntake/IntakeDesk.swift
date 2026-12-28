@@ -112,13 +112,14 @@ final class IntakeVisit {
             try await home(type: state.type["id"].string, round: state.round["id"].string)
         } else {
             try await IntakeCheck(state).verify(api)
+            if state.section == .plan { try await restore() }
         }
         return try show()
     }
 
     func show(_ status: AdminStatus = .ready, _ message: String = "", saving: Bool = false) throws -> AdminSnapshot {
         try active()
-        let next = IntakeControls(state, previous: saving ? controls : nil)
+        let next = IntakeControls(state, previous: controls, saving: saving)
         let snapshot = try AdminSnapshot(display: next.display, drafts: next.drafts, proposals: next.actions,
                                          status: status, message: message)
         controls = next
@@ -128,6 +129,10 @@ final class IntakeVisit {
     func refuse(_ error: any Error) async throws -> AdminSnapshot {
         if try await hasPending(includeUploads: true) { return try waiting("The result is still unconfirmed. Check the receipt before continuing.") }
         try await validate()
+        if error is IntakeMappingConflict, state.section == .plan {
+            try await restore()
+            return try show(.stale, "Another window changed this row. Check its slot and group before continuing.")
+        }
         if (error as? IntakeProblem)?.message == IntakeFile.changed.message {
             state.files = []
             uploads = [:]
