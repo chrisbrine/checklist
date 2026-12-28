@@ -28,7 +28,6 @@ final class ChecklistRuntime {
         let primary = windows.primary
         connection.watcher = primary.watcher
         connection.inbox = primary.inbox
-        connection.agents = primary.agents
         connection.desktopAlerts = DesktopAlertDelivery(preferences: alertPreferences) { [weak self] in self?.open($0) }
         configureCapture()
         followConnection(); updateBadge()

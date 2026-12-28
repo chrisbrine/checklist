@@ -8,78 +8,98 @@ import ChecklistWorkspaceSettings
 import ChecklistWorkspaceSummary
 import SwiftUI
 
-/// Compact configuration passed to `WorkspacePagePlace` (keeps initializer arguments <= 5).
-package struct WorkspacePageSpec {
-    package let pageName: String
-    package let switchTitle: String
-    package let preference: PagePreference
-    package let hasSearch: Bool
+package enum WorkspaceReader {
+    case overview, activity, agents, projectInfo(PageProject)
 
-    package init(
-        pageName: String,
-        switchTitle: String,
-        preference: PagePreference,
-        hasSearch: Bool = false
-    ) {
-        self.pageName = pageName
-        self.switchTitle = switchTitle
-        self.preference = preference
-        self.hasSearch = hasSearch
+    @MainActor package var name: String {
+        switch self {
+        case .overview: WorkspacePageRegistry.overviewName
+        case .activity: WorkspacePageRegistry.activityName
+        case .agents: WorkspacePageRegistry.agentsName
+        case .projectInfo: WorkspacePageRegistry.projectInfoName
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .overview: "Overview"
+        case .activity: "Activity"
+        case .agents: "Agents"
+        case .projectInfo: "Project Info"
+        }
+    }
+
+    var hasSearch: Bool {
+        switch self {
+        case .overview, .activity: true
+        case .agents, .projectInfo: false
+        }
+    }
+
+    @MainActor func registry(projects: [PageProject], desk: WorkspaceDeskBridge, selected: String?) -> PageRegistry {
+        switch self {
+        case .overview: WorkspacePageRegistry.overview(projects: projects, desk: desk)
+        case .activity: WorkspacePageRegistry.activity(projects: projects, desk: desk, selected: selected)
+        case .agents: WorkspacePageRegistry.agents(projects: projects, desk: desk)
+        case .projectInfo(let project): WorkspacePageRegistry.projectInfo(project: project, desk: desk)
+        }
     }
 }
 
-/// Generic Shared|Native shell for any CL-865 workspace page.
-/// Defaults to Native and falls back automatically when no client/events or projects exist.
-package struct WorkspacePagePlace<Native: View>: View {
-    let spec: WorkspacePageSpec
+package struct WorkspacePagePlace: View {
+    let page: WorkspaceReader
+    let preference: PagePreference?
     let projects: [PageProject]
-    let client: ChecklistClient?
-    let events: DesktopEvents?
-    let makeRegistry: (WorkspaceOffers) -> PageRegistry
+    let host: (ChecklistClient?, DesktopEvents?)
+    let bridge: WorkspaceDeskBridge
+    let selected: String?
     @State private var offers = WorkspaceOffers()
-    let native: () -> Native
     @State private var commands: PageCommands
-
-    package init(
-        _ spec: WorkspacePageSpec,
-        projects: [PageProject],
-        host: (ChecklistClient?, DesktopEvents?),
-        registry: @escaping (WorkspaceOffers) -> PageRegistry,
-        @ViewBuilder native: @escaping () -> Native
-    ) {
-        self.spec = spec
-        self.projects = projects
-        (self.client, self.events) = host
-        self.makeRegistry = registry
-        self.native = native
-        _commands = State(initialValue: PageCommands(hasSearch: spec.hasSearch))
-    }
-
     @AccessibilityFocusState private var focusOffer: Bool
 
-    private var showsShared: Bool {
-        spec.preference.shared && client != nil && events != nil && !projects.isEmpty
+    package init(
+        _ page: WorkspaceReader,
+        preference: PagePreference?,
+        projects: [PageProject],
+        host: (ChecklistClient?, DesktopEvents?),
+        desk: (WorkspaceDeskBridge, String?)
+    ) {
+        self.page = page
+        self.preference = preference
+        self.projects = projects
+        self.host = host
+        (bridge, selected) = desk
+        _commands = State(initialValue: PageCommands(hasSearch: page.hasSearch))
     }
 
     package var body: some View {
+        if let preference, let client = host.0, let events = host.1 {
+            if projects.isEmpty {
+                ContentUnavailableView("No projects available", systemImage: "folder",
+                                       description: Text("Create a project or check your access."))
+            } else {
+                content(preference, client: client, events: events)
+            }
+        } else {
+            ContentUnavailableView("\(page.title) unavailable", systemImage: "network.slash",
+                                   description: Text("Check your connection and project access."))
+        }
+    }
+
+    private func content(_ preference: PagePreference, client: ChecklistClient, events: DesktopEvents) -> some View {
         VStack(spacing: Spacing.none) {
-            switchBar
-            if showsShared, let client, let events {
-                if let offer = offers.pending { offerBar(offer) }
-                SharedPage(
-                    spec.pageName,
-                    in: makeRegistry(offers),
-                    projects: projects,
-                    host: (client, events),
-                    window: (spec.preference, commands)
-                )
+            if let offer = offers.pending { offerBar(offer) }
+            SharedPage(page.name, in: registry(), projects: projects, host: (client, events),
+                       window: (preference, commands))
                 .id(ObjectIdentifier(client))
                 .onDisappear { offers.cancel() }
                 .focusedSceneValue(\.sharedPage, commands)
-            } else {
-                native()
-            }
         }
+    }
+
+    private func registry() -> PageRegistry {
+        bridge.offers = offers
+        return page.registry(projects: projects, desk: bridge, selected: selected)
     }
 
     private func offerBar(_ offer: WorkspaceOffers.Offer) -> some View {
@@ -88,20 +108,6 @@ package struct WorkspacePagePlace<Native: View>: View {
                 .accessibilityFocused($focusOffer)
             Button("Cancel") { offers.resolve(offer.id, confirmed: false) }.keyboardShortcut(.cancelAction)
         }.id(offer.id).onAppear { focusOffer = true }
-    }
-
-    private var switchBar: some View {
-        HStack {
-            Text(spec.preference.reason ?? "")
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isStaticText)
-            Spacer(minLength: 0)
-            if events != nil {
-                PageSwitch(preference: spec.preference, page: spec.switchTitle)
-            }
-        }
-        .padding(.horizontal, Spacing.section)
-        .padding(.top, Spacing.small)
     }
 }
 
@@ -248,42 +254,36 @@ package final class WorkspaceDeskBridge: PeopleDesk, ActivityDesk, OverviewDesk,
     }
 }
 
-/// Compact helper keeping `WatchDetailView.swift` well under the 400-line file cap.
-package struct ProjectInfoPlace<Native: View>: View {
+package struct ProjectInfoPlace: View {
     let project: PageProject
     let preference: PagePreference?
     let host: (ChecklistClient?, DesktopEvents?)
     let bridge: WorkspaceDeskBridge
-    let native: () -> Native
 
     package init(
         project: PageProject,
         preference: PagePreference?,
         host: (ChecklistClient?, DesktopEvents?),
-        bridge: WorkspaceDeskBridge,
-        @ViewBuilder native: @escaping () -> Native
+        bridge: WorkspaceDeskBridge
     ) {
         self.project = project
         self.preference = preference
         self.host = host
         self.bridge = bridge
-        self.native = native
     }
 
     package var body: some View {
-        if let preference {
-            WorkspacePagePlace(
-                WorkspacePageSpec(pageName: WorkspacePageRegistry.projectInfoName, switchTitle: "Project Info", preference: preference),
-                projects: [project],
-                host: host,
-                registry: { offers in
-                    bridge.offers = offers
-                    return WorkspacePageRegistry.projectInfo(project: project, desk: bridge)
-                },
-                native: native
-            )
-        } else {
-            native()
+        VStack(spacing: Spacing.none) {
+            WorkspacePagePlace(.projectInfo(project), preference: preference, projects: [project],
+                               host: host, desk: (bridge, project.id))
+            if preference != nil, host.1 != nil, let client = host.0,
+               let access = bridge.access, client === access.client,
+               let row = try? access.row(PageID(project.id)) {
+                AgentRuleControl(project: row, client: client, refresh: bridge.handlers.refresh)
+                    .id(ObjectIdentifier(client))
+                    .id(row.value["grant_generation"].display)
+            }
         }
+        .id(PageID(project.id))
     }
 }

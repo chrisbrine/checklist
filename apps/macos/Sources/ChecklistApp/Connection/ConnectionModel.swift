@@ -32,7 +32,6 @@ final class ConnectionModel {
     @ObservationIgnored var client: ChecklistClient?
     @ObservationIgnored weak var watcher: WatchModel?
     @ObservationIgnored weak var inbox: OwnerInboxModel?
-    @ObservationIgnored weak var agents: AgentsModel?
     @ObservationIgnored var watchTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored var retryOrigin: ServerOrigin?
@@ -130,13 +129,13 @@ final class ConnectionModel {
         (identity, bound, status) = (probe.service, probe.bound, probe.bound ? "Connecting…" : "Pairing required.")
     }
     func clearConnection() {
-        watcher?.detach(); inbox?.clear(resetScope: true); agents?.hide()
+        watcher?.detach(); inbox?.clear(resetScope: true)
         (identity, fingerprint, approval, pairingCode) = (nil, nil, "", "")
         (verifiedServer, bound, canReplace, streamStatus, orchestrator) = (false, false, false, nil, nil)
         (pendingCount, pendingNotice) = (0, nil)
     }
     func startWatching(_ client: ChecklistClient) {
-        inbox?.clear(resetScope: true); agents?.hide()
+        inbox?.clear(resetScope: true)
         watchTask = Task { [weak self] in
             defer { if self?.client === client { self?.watchTask = nil } }
             do {
@@ -167,7 +166,6 @@ final class ConnectionModel {
         try Task.checkCancellation(); guard self.client === client else { throw CancellationError() }
         try await watcher?.reconcile(bootstrap, changes: changes, generation: generation, client: client)
         if refreshInbox { try await inbox?.read(using: client, generation: generation) }
-        try await agents?.reconcile(bootstrap, changes: changes, generation: generation, client: client)
         if bootstrap != nil || !changes.isEmpty {
             let scope = changes.contains(where: { $0.delivery != nil }) ? (try? await client.currentScope()) : nil
             guard self.client === client else { throw CancellationError() }
@@ -189,7 +187,7 @@ final class ConnectionModel {
         if phase != .stale && phase != .resynchronizing && phase != .waitingForReconciliation { startupPending = false }
         if phase != .current { clearDesktopAlerts() }
         if phase == .current { Task { await reconcilePending(client) } }
-        if phase == .revoked || phase == .authenticationRequired { orchestrator = nil; agents?.hide() }
+        if phase == .revoked || phase == .authenticationRequired { orchestrator = nil }
         status = Self.statusText(for: phase)
     }
     private static func statusText(for phase: StreamStatus) -> String {
@@ -252,7 +250,7 @@ private extension ConnectionModel {
         case ClientError.invalidOrigin: status = "Enter an HTTPS origin without a path, login, query or fragment."
         case ClientError.trust: status = "The certificate or server name could not be verified by macOS."
         case ClientError.identityChanged:
-            clearDesktopAlerts(); watcher?.detach(); agents?.hide()
+            clearDesktopAlerts(); watcher?.detach()
             (streamStatus, identity, orchestrator, bound, fingerprint, canReplace) = (nil, nil, nil, false, nil, true)
             status = "The server’s installation identity changed. Verify it with your operator."
         case ClientError.offline: status = "The server is offline or unreachable."

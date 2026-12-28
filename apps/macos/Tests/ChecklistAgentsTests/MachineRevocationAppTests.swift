@@ -188,7 +188,7 @@ final class MachineRevocationAppTests: XCTestCase {
         XCTAssertEqual(legacy.nameHelp, "machine-…d-123456")
         let named = try AgentComputer(wire(["machine_id": "fixture", "name": "Computer", "label": " Studio Mac "]))
         XCTAssertEqual(named.label, "Studio Mac")
-        let physical = try AgentRosterComputer(wire(RevocationScenario.computer), project: nil)
+        let physical = try AgentRosterComputer(wire(RevocationScenario.computer))
         XCTAssertEqual(physical.label, "Design Mac")
         XCTAssertEqual(physical.platform, "macos")
         XCTAssertNil(physical.legacyIssuer)
@@ -240,7 +240,7 @@ final class RevocationScenario: Sendable {
 
     func target(client: ChecklistClient, projectID: String = "p", grant: String = "1") throws -> AgentComputerAction {
         let project = AgentProjectIdentity(id: projectID, name: "Project")
-        let computer = try AgentRosterComputer(wire(host), project: nil)
+        let computer = try AgentRosterComputer(wire(host))
         let agent = try AgentRosterAgent(wire(rosterAgent(session)), project: projectID)
         let selection = AgentSelection(project: project, computer: computer, agent: agent)
         return .init(reads: AgentReads(client: client), computer: computer, selection: selection,

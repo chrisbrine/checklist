@@ -13,6 +13,35 @@ final class AgentRuleControlTests: XCTestCase {
     nonisolated private static let noStore = ["Cache-Control": "no-store"]
     nonisolated private static let opID = "ad7346e1-acb1-4f5c-8f65-06c781d050c3"
 
+    func testRuleControlReadsTheCurrentProjectAndRequiresANativeConfirmation() async throws {
+        let rules = Record<String>()
+        let fixture = try OwnerFixture { request, reply, _ in
+            guard request.path == Self.settingsPath else { return false }
+            OwnerFixture.respond(reply, data: Self.settings(11, rules.values.last ?? "unknown"))
+            return true
+        }
+        try await fixture.withSession { _ in
+            let controller = AgentRuleController()
+            await controller.prepareChange(client: fixture.client, project: Self.project, archived: true)
+            XCTAssertNil(controller.confirmation)
+            XCTAssertTrue(fixture.requests(Self.settingsPath).isEmpty)
+            await controller.prepareChange(client: fixture.client, project: Self.project, archived: false)
+            XCTAssertNil(controller.confirmation)
+            XCTAssertEqual(controller.issue, .changed)
+            for rule in [AgentRule.allowed, .ownerOnly] {
+                rules.add(rule.rawValue)
+                await controller.prepareChange(client: fixture.client, project: Self.project, archived: false)
+                let change = try XCTUnwrap(controller.confirmation)
+                XCTAssertEqual(change.previous, rule)
+                XCTAssertNotEqual(change.target, rule)
+                XCTAssertEqual(change.revision, 11)
+                controller.cancel()
+            }
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+            XCTAssertTrue(fixture.requests(Self.savePath).isEmpty)
+        }
+    }
+
     func testConfirmationCancelAndReloadSendNoAdmissionAndKeepDraft() async throws {
         let fixture = try OwnerFixture { request, reply, _ in
             guard request.path == Self.settingsPath else { return false }

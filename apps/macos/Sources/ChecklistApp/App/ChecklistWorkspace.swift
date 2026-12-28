@@ -22,7 +22,6 @@ struct ChecklistWorkspace: View {
     let watcher: WatchModel
     let inbox: OwnerInboxModel
     let globalInboxCount: Int?
-    let agents: AgentsModel
     let connectionLabel: String
     @Binding var destination: WorkspaceDestination
     @Binding var mediaProject: OpaqueID?
@@ -117,11 +116,7 @@ struct ChecklistWorkspace: View {
     private var mainPane: some View {
         switch destination {
         case .overview:
-            workspacePlace(WorkspacePageRegistry.overviewName, title: "Overview",
-                           preference: routes.state?.workspacePages.overview, hasSearch: true) {
-                OverviewView(watcher: watcher, openTicket: openTicket, openProject: { select(.tickets, project: $0) },
-                             openNeedsYou: openNeedsYou)
-            }
+            workspacePlace(.overview, preference: routes.state?.workspacePages.overview)
         case .tickets:
             VStack(spacing: Spacing.none) {
                 archivedProjectBanner
@@ -129,23 +124,12 @@ struct ChecklistWorkspace: View {
                                  mediaProject: $mediaProject, openTicket: openTicket)
             }
         case .activity:
-            workspacePlace(WorkspacePageRegistry.activityName, title: "Activity",
-                           preference: routes.state?.workspacePages.activity, hasSearch: true) {
-                ActivityView(watcher: watcher, project: watcher.selectedProject)
-            }
+            workspacePlace(.activity, preference: routes.state?.workspacePages.activity)
         case .agents:
-            workspacePlace(WorkspacePageRegistry.agentsName, title: "Agents",
-                           preference: routes.state?.workspacePages.agents) {
-                AgentsView(model: agents, watcher: watcher, openTicket: openTicket,
-                           openTriage: { open(.triage($0)) }, openCurrentWork: { session, project in
-                    watcher.selectProject(project, actualAssignee: session)
-                    mediaProject = nil
-                    destination = .tickets
-                })
-            }
-            .sheet(item: $agentSheet) { target in
-                SharedAgentSheet(target: target, refresh: watcher.refresh)
-            }
+            workspacePlace(.agents, preference: routes.state?.workspacePages.agents)
+                .sheet(item: $agentSheet) { target in
+                    SharedAgentSheet(target: target, refresh: watcher.refresh)
+                }
         case .needsYou:
             if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
                 NeedsYouPlace(watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
@@ -158,35 +142,13 @@ struct ChecklistWorkspace: View {
         }
     }
 
-    @ViewBuilder
-    private func workspacePlace<Native: View>(
-        _ name: String,
-        title: String,
-        preference: PagePreference?,
-        hasSearch: Bool = false,
-        @ViewBuilder native: @escaping () -> Native
-    ) -> some View {
-        if let preference {
-            let projects = WorkspacePageRegistry.projects(for: name, rows: watcher.projects.value ?? [])
-            let bridge = workspaceBridge()
-            WorkspacePagePlace(
-                WorkspacePageSpec(pageName: name, switchTitle: title, preference: preference, hasSearch: hasSearch),
-                projects: projects,
-                host: (watcher.status == .current ? watcher.client : nil, routes.runtime?.connection.desktopEvents),
-                registry: { offers in
-                    bridge.offers = offers
-                    return switch name {
-                    case WorkspacePageRegistry.agentsName: WorkspacePageRegistry.agents(projects: projects, desk: bridge)
-                    case WorkspacePageRegistry.activityName:
-                        WorkspacePageRegistry.activity(projects: projects, desk: bridge, selected: watcher.selectedProject?.project)
-                    default: WorkspacePageRegistry.overview(projects: projects, desk: bridge)
-                    }
-                },
-                native: native
-            )
-        } else {
-            native()
-        }
+    private func workspacePlace(_ page: WorkspaceReader, preference: PagePreference?) -> some View {
+        let projects = WorkspacePageRegistry.projects(for: page.name, rows: watcher.projects.value ?? [])
+        return WorkspacePagePlace(
+            page, preference: preference, projects: projects,
+            host: (watcher.status == .current ? watcher.client : nil, routes.runtime?.connection.desktopEvents),
+            desk: (workspaceBridge(), watcher.selectedProject?.project)
+        )
     }
 
     private func workspaceBridge() -> WorkspaceDeskBridge {
@@ -231,14 +193,6 @@ struct ChecklistWorkspace: View {
         if next == .tickets { watcher.selectProject(project) }
         if next == .needsYou { routes.state?.needsYou.arrive() }
         destination = next
-    }
-
-    private func openNeedsYou(_ request: WatchID?) {
-        if let request {
-            routes.openInbox(project: request.project, kind: "request", id: request.id)
-        } else {
-            select(.needsYou, project: nil)
-        }
     }
 
     private func openTicket(_ id: WatchID) { open(.ticket(id)) }

@@ -18,7 +18,6 @@ final class WorkspaceWindowState {
     let administration: AdminPreferences
     let watcher: WatchModel
     let inbox: OwnerInboxModel
-    let agents: AgentsModel
     var destination = WorkspaceDestination.tickets
     var mediaProject: OpaqueID? {
         didSet {
@@ -29,7 +28,6 @@ final class WorkspaceWindowState {
     }
     private(set) var mediaLink: MediaReviewLink?
     var sheet: WorkspaceSheet?
-    var inboxLink: OwnerInboxLink?
     var noteLink: OwnerNoteLink?
 
     private static let navigationKey = "workspace.navigation.v1"
@@ -46,7 +44,7 @@ final class WorkspaceWindowState {
         administration = AdminPreferences(window: windowID, defaults: preferences)
         watcher = WatchModel(windowID: windowID)
         inbox = OwnerInboxModel(windowID: windowID)
-        agents = AgentsModel(windowID: windowID)
+        watcher.suppressListingReads = true
     }
 
     var captureDraftKey: String { windowID?.uuidString.lowercased() ?? "primary" }
@@ -67,6 +65,7 @@ final class WorkspaceWindowState {
         if watcher.status == .revoked {
             sharedMedia.leave()
             ticketPages.leave()
+            needsYou.preference.leave()
             workspacePages.leaveAll()
             for page in [administration.settings, administration.storage, administration.intake, administration.rounds] { page.leave() }
         }
@@ -106,11 +105,10 @@ final class WorkspaceWindowState {
         openInbox(OwnerInboxTarget(project: project, kind: kind, id: id))
     }
 
-    /// One request on both pages. The review of an alert goes along, because the request can belong to another one by now.
+    /// Keep the review from the alert, even if the request has since moved to another review.
     func openInbox(_ target: OwnerInboxTarget?) {
         guard let target else { return }
-        inboxLink = OwnerInboxLink(target: target)
-        needsYou.follow(target.requestTarget)
+        needsYou.followInbox(target)
         mediaProject = nil
         destination = .needsYou
     }

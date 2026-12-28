@@ -155,7 +155,38 @@ final class AgentRuleController {
         } catch { issue = WatchIssue(error) }
     }
 
-    func beginConfirmation(client: ChecklistClient, project: WatchID, observed: WatchValue) async {
+    /// Read the current value only when the owner asks. The shared page supplies no policy fields.
+    func prepareChange(client: ChecklistClient, project: WatchID, archived: Bool) async {
+        guard !archived, !busy, pending == nil, project == WatchID(project.project, project.project) else { return }
+        cancel()
+        let request = generation
+        busy = true
+        issue = nil
+        defer { busy = false }
+        do {
+            let (scope, fresh, current) = try await editableRule(client, project: project, archived: archived)
+            guard generation == request, !Task.isCancelled else { return }
+            busy = false
+            select(current == .allowed ? .ownerOnly : .allowed, current: current)
+            await beginConfirmation(client: client, project: project, observed: fresh, expectedScope: scope)
+        } catch {
+            if generation == request, !Task.isCancelled { issue = WatchIssue(error) }
+        }
+    }
+
+    private func editableRule(_ client: ChecklistClient, project: WatchID, archived: Bool) async throws
+        -> (InstallationScope, WatchValue, AgentRule) {
+        let scope = try await client.currentProjectScope(project.project)
+        let fresh = try await client.ownerRead(["v1", "projects", project.project, "settings"], project: project.project)
+        guard try await client.currentProjectScope(project.project) == scope,
+              let current = AgentRule(fresh),
+              WorkspaceSettingsHandoff.allowsRuleEdit(rule: current, connected: true, hasClient: true, archived: archived)
+        else { throw WatchIssue.changed }
+        return (scope, fresh, current)
+    }
+
+    func beginConfirmation(client: ChecklistClient, project: WatchID, observed: WatchValue,
+                           expectedScope: InstallationScope? = nil) async {
         guard !busy, pending == nil, let target = choice else { return }
         busy = true
         issue = nil
@@ -163,6 +194,7 @@ final class AgentRuleController {
         defer { busy = false }
         do {
             let scope = try await client.currentProjectScope(project.project)
+            guard expectedScope == nil || expectedScope == scope else { throw ClientError.stale }
             let change = try AgentRuleConfirmation(scope: scope, project: project, observed: observed, target: target)
             try await change.verify(client)
             if generation == request { confirmation = change }

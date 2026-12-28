@@ -28,19 +28,6 @@ package struct AgentReads: LegacyAgentReads {
 
     package static func receivedPath(_ session: String) -> [String] { ["v1", "agents", session, "received"] }
 
-    package func received(session: String, project: String?, cursor: String?,
-                  generation: String?) async throws -> AgentPage<AgentMessage> {
-        let page = try await read(Self.receivedPath(session), project: project, cursor: cursor, generation: generation)
-        return try AgentMessage.page(page, session: session, project: project)
-    }
-
-    package func messageText(session: String, message: AgentMessage.ID, generation: String?) async throws -> String {
-        try await client.readPlainText(ProjectionQuery(Self.receivedPath(session), arguments: [
-            .init(name: "project_id", value: message.project),
-            .init(name: "message_id", value: message.message),
-        ], projectID: message.project, scopeGeneration: generation, reusable: false).forWorkspaceReader(windowID))
-    }
-
     package func recipientGeneration(session: String, project: String) async throws -> String {
         let value = try await read(Self.receivedPath(session), project: project, cursor: nil, generation: nil,
                                    options: .recipientGeneration)

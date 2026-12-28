@@ -271,9 +271,9 @@ final class ComputerSelectorTests: XCTestCase {
         let target = PeopleComputerTarget(action: .grant, project: project, machine: studioSelector, session: session,
                                           label: "Studio", nameSource: .verified)
         let changed = try AgentRosterComputer(wire(["computer_id": "e0168cbc-a427-4c0d-9604-f84fab51de23",
-                                                     "name": "Studio", "name_source": "reported"]), project: nil)
+                                                     "name": "Studio", "name_source": "reported"]))
         let derived = try AgentRosterComputer(wire(["computer_id": "legacy:attested", "name": "Studio",
-                                                     "name_source": "derived"]), project: nil)
+                                                     "name_source": "derived"]))
         XCTAssertFalse(target.matches(changed, issuer: "issuer"))
         XCTAssertFalse(target.matches(derived, issuer: "issuer"))
         let selector = PageID("0a91a506d5c18c20fcee0986cf4b9d227f047ff77ce7e0dda3d2e3b2ef76627f")

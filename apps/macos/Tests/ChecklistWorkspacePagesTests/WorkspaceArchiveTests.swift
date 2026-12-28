@@ -6,7 +6,7 @@ import XCTest
 @testable import ChecklistSharedWeb
 @testable import ChecklistTestFixtures
 
-private struct ArchiveReader: PageReader {
+struct ArchiveReader: PageReader {
     func read(_ address: PageAddress) async throws -> PageValue { throw PageRefusal() }
     func bytes(of file: PageFile) async throws -> PageFileHandle { throw PageRefusal() }
 }
@@ -48,6 +48,27 @@ final class WorkspaceArchiveTests: XCTestCase {
         try deliverArchive(surface, path: all, scoped: false)
         surface.scope(to: [active, archive])
         XCTAssertThrowsError(try deliverArchive(surface, path: all, scoped: false))
+    }
+
+    func testActivityRejectsLateSearchAndRefusesRawHistoryAfterAccessChanges() throws {
+        let desk = WorkspaceDeskBridge(handlers: .init())
+        let surface = ActivitySurface(projects: [active], desk: desk)
+        let first = "/v1/workspace/activity?text=first&limit=50"
+        let second = "/v1/workspace/activity?text=second&limit=50"
+        let old = try PageAddress(first, route: NativeProjection.route(first, in: surface.routes))
+        let current = try PageAddress(second, route: NativeProjection.route(second, in: surface.routes))
+        let payload = try PageValue(wire([
+            "schema_version": 1, "workspace_version": 1, "surface": "activity", "project_id": NSNull(),
+            "rows": [String](), "total": "0", "has_more": false, "next_cursor": NSNull(), "previous_cursor": NSNull()
+        ]))
+        XCTAssertTrue(surface.accepts(old))
+        XCTAssertTrue(surface.accepts(current))
+        XCTAssertThrowsError(try surface.delivered(payload, for: old))
+        try surface.delivered(payload, for: current)
+        XCTAssertTrue(surface.accepts(old))
+        surface.scope(to: [])
+        XCTAssertThrowsError(try surface.delivered(payload, for: old))
+        XCTAssertThrowsError(try NativeProjection.route("/v1/projects/\(active.selector)/history", in: surface.routes))
     }
 
     private func deliverArchive(_ surface: ActivitySurface, path: String, scoped: Bool) throws {

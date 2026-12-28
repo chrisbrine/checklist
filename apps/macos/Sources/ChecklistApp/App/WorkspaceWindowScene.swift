@@ -51,7 +51,6 @@ final class WorkspaceWindowRegistry {
         activeWindows[id] = nil
         watchers.unregister(state.watcher)
         state.inbox.clear(resetScope: true)
-        state.agents.hide()
     }
 
     func focus(_ state: WorkspaceWindowState) { foreground = state }
@@ -67,13 +66,9 @@ final class WorkspaceWindowRegistry {
                                     generation: ReconciliationGeneration, client: ChecklistClient) async throws {
         guard bootstrap != nil || !changes.isEmpty else { return }
         for (id, state) in activeWindows {
-            guard activeWindows[id] === state else { continue }
+            guard activeWindows[id] === state, state.destination == .needsYou else { continue }
             do {
-                switch state.destination {
-                case .needsYou: try await state.inbox.read(using: client, generation: generation)
-                case .agents: try await state.agents.reconcile(bootstrap, changes: changes, generation: generation, client: client)
-                default: break
-                }
+                try await state.inbox.read(using: client, generation: generation)
             } catch {
                 if activeWindows[id] === state { throw error }
             }
@@ -122,4 +117,3 @@ extension FocusedValues {
         set { self[WorkspaceWindowFocusKey.self] = newValue }
     }
 }
-

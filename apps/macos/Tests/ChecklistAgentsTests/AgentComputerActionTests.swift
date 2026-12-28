@@ -95,7 +95,7 @@ private final class ComputerActionScenario: Sendable {
     func moveOnPresence() { _ = moves.add(true) }
 
     func target(_ client: ChecklistClient) throws -> AgentComputerAction {
-        let computer = try AgentRosterComputer(wire(computerRecord), project: nil)
+        let computer = try AgentRosterComputer(wire(computerRecord))
         let agent = try AgentRosterAgent(wire(rosterAgent("selected")), project: "p")
         let selection = AgentSelection(project: .init(id: "p", name: "Project"), computer: computer, agent: agent)
         return .init(reads: AgentReads(client: client), computer: computer, selection: selection,
