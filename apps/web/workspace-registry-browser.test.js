@@ -61,8 +61,11 @@ function agentsAndInfo() {
     if (route === "/v1/agents") return page([{project_id: project, id: "agent", machine_id: "machine", label: project + " agent",
       provider: "claude", lifecycle: "active", role: "implementer", observation: "observed"}], project);
     if (route === "/v1/agents/agent/received") return page([], project, "agent");
-    if (route === "") return item({...app.state.projects.find(row => row.id === project), revision: "1", archived: false,
-      brief: project + " project brief", pinned_decisions: [], icon: null});
+    if (route === "") {
+      const {id, selector, name} = app.state.projects.find(row => row.id === project);
+      return item({id, selector, name, revision: "1", archived: false,
+        brief: project + " project brief", pinned_decisions: [], icon: null});
+    }
     if (route === "/policy") return item({project_id: project, revision: "1", text: "Team rules", rules: [], routing_preset: "default",
       allowed_providers: ["codex"], review_batch_policy: "default", roles: []});
     if (route === "/taxonomy") return item({project_id: project, revision: "1", statuses: [], tags: []});
@@ -173,7 +176,7 @@ function overview() {
         title: project_id + " ticket", verdict: "pass", created_at: time}))}}};
     if (route === "/v1/workspace/overview/summary") return {schema_version: 1, tickets_page: {...paging, tickets_available: false,
       requests_available: true, matched_count: "0", tasks: [], overview_request_count: total, overview_requests: projects.map(project_id =>
-        ({project_id, id: "ask", kind: "request", title: project_id + " question", state: "open", project_name: project_id, task_key: "CL-1"}))}};
+        ({project_id, id: "ask", kind: "request", title: project_id + " question", state: "open", project_name: project_id}))}};
     if (route === "/requests/ask") return item({summary: request(project), description: "Choose for " + project, target: null,
       fields: [{id: "f", label: "Pick", kind: "choice", required: true, multiple: false, allow_custom: false, options: [{id: "o", label: "One"}]}],
       answers: []});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
+import {workspaceProjections} from "./testing/workspace-projections.js";
 import {loadWebCore} from "./testing/web-core.js";
 import {LiveFrontier, Workspace, affects} from "./live.js";
 import {Lane, applyTicketDeltas, failureText} from "./loader.js";
@@ -49,6 +50,7 @@ const finding = {kind: "finding", id: "finding", project_id: project, task_id: "
   request_id: "gate", parent_gate: parentGate, manifest_id: "manifest", sha256: digest, severity: "minor", disposition: "fixed",
   text: "Fix it"};
 
+const workspaceCases = workspaceProjections(project, page);
 const cases = [
   ["decodeAllTickets", tickets(null), {allowed_projects: [project]}],
   ["decodeRichTickets", tickets(project), local],
@@ -56,8 +58,6 @@ const cases = [
   ["decodeTriages", {...page([ticket]), parent_id: "triage", triage}, {project_id: project, parent_id: "triage"}],
   ["decodeEpics", page([{id: "epic", project_id: project, key: "EP-1", title: "Epic", summary: "", revision: "1",
     status: "open", archived: false, ticket_count: "1"}]), local],
-  ["decodeProjectDetail", {schema_version: 1, item: {id: project, selector: projectSelector(project), name: "Project",
-    revision: "3", archived: false, brief: "Brief", pinned_decisions: [{id: "d1", text: "Decision"}], icon: null}}, local],
   ["decodePolicy", {schema_version: 1, item: {project_id: project, revision: "2", text: "Policy", rules: ["rule"],
     routing_preset: "default", allowed_providers: ["codex"], review_batch_policy: "default",
     roles: [{role: "reviewer", providers: ["codex"], preferred_provider: "codex"}]}}, local],
@@ -92,25 +92,7 @@ const cases = [
     recorded_at: null}], {parent_id: "ask"}), kind: "submitted"}, {project_id: project, parent_id: "ask", kind: "submitted"}],
   ["decodeRequestRecipients", {...page([{place: "1", name: null, state: "queued"}], {parent_id: "ask"}), request_id: "ask", answer_id: "answer", withheld: ["recipients"]},
     {project_id: project, parent_id: "ask", answer_id: "answer"}],
-  ["decodeAgentsRoster", page([{project_id: project, id: "machine", label: "Mac", session_count: "1"}], {project_id: null}),
-    {allowed_projects: [project]}],
-  ["decodeAgents", page([{id: "agent", project_id: project, machine_id: "machine", label: "Claude", provider: "claude",
-    lifecycle: "active", role: "implementer", observation: "observed"}]), {project_id: project, machine_id: "machine"}],
-  ["decodeAgentReceived", page([{id: "receipt", project_id: project, session_id: "agent", task_id: null, message_id: "m1",
-    sender: "owner", origin: "owner", kind: "note", created_at: "2026-12-01T00:00:00Z", text_preview: "Hello", truncated: false,
-    delivery_state: "queued", acknowledged_at: null}], {parent_id: "agent"}), {project_id: project, parent_id: "agent"}],
-  ["decodeWorkspaceActivity", {schema_version: 1, workspace_version: 1, surface: "activity", project_id: null,
-    rows: [{id: "evt", project_id: project, kind: "ticket_updated", created_at: "2026-12-01T00:00:00Z", data: {reason: "Ready"}, task_id: "ticket"}],
-    total: "1", has_more: false, next_cursor: null, previous_cursor: null}, {allowed_projects: [project]}],
-  ["decodeWorkspaceOverview", {schema_version: 1, workspace_version: 1, surface: "overview", groups: {
-    project_counts: {rows: [{id: project, project_id: project, ticket_count: "2"}], total: "1", has_more: false, next_cursor: null, previous_cursor: null}}},
-    {allowed_projects: [project]}],
-  ["decodeWorkspaceOverviewGroup", {schema_version: 1, workspace_version: 1, surface: "recent_reviews",
-    rows: [{project_id: project, id: "rev", task_id: "ticket", key: "CL-1", title: "Review", verdict: "pass", created_at: "2026-12-01T00:00:00Z"}],
-    total: "1", has_more: false, next_cursor: null, previous_cursor: null}, {allowed_projects: [project], surface: "recent_reviews"}],
-  ["decodeWorkspaceSummary", {schema_version: 1, tickets_page: {tickets_available: false, requests_available: true, matched_count: "0", tasks: [],
-    overview_request_count: "1", overview_requests: [{project_id: project, id: "ask", kind: "request", title: "Question", state: "open",
-      project_name: "Project", task_key: "CL-1"}], previous_cursor: null, next_cursor: null, has_more: false}}, {allowed_projects: [project]}],
+  ...workspaceCases,
 ];
 
 function inject(value) {
@@ -119,11 +101,17 @@ function inject(value) {
   return Object.fromEntries([...Object.entries(value).map(([key, item]) => [key, inject(item)]), ["private_hold", "PRIVATE_MARKER"]]);
 }
 
-test("every Milestone 2 WebAssembly decoder accepts its scoped projection and drops injected fields", {skip}, () => {
+// Shared workspace pages use closed DTOs. Legacy projections strip extra fields.
+const closedDecoders = new Set(workspaceCases.map(([name]) => name));
+
+test("every WebAssembly decoder accepts its scoped projection and excludes injected fields", {skip}, () => {
   for (const [name, data, scope] of cases) {
-    const decoded = core[name](wrap(inject(data)), JSON.stringify(scope));
-    assert.ok(!decoded.includes("PRIVATE_MARKER"), name);
-    assert.ok(JSON.parse(decoded), name);
+    const selected = JSON.stringify(scope);
+    const clean = core[name](wrap(data), selected);
+    assert.ok(JSON.parse(clean), name);
+    const injected = () => core[name](wrap(inject(data)), selected);
+    if (closedDecoders.has(name)) assert.throws(injected, undefined, name);
+    else assert.equal(injected(), clean, name);
   }
   const exported = Object.keys(core).filter(name => name.startsWith("decode"));
   const covered = new Set([...cases.map(([name]) => name), "decodeChange", "decodeBootstrap", "decodeProjects", "decodeTickets",
@@ -137,15 +125,23 @@ test("every Milestone 2 WebAssembly decoder accepts its scoped projection and dr
   assert.deepEqual(exported.filter(name => !covered.has(name)), []);
 });
 
+test("a requests-only Overview cannot supply a ticket key", {skip}, () => {
+  const [, data, scope] = cases.find(([name]) => name === "decodeWorkspaceSummary");
+  const leaked = structuredClone(data);
+  leaked.tickets_page.overview_requests[0].task_key = "CL-1";
+  assert.throws(() => core.decodeWorkspaceSummary(wrap(leaked), JSON.stringify(scope)));
+});
+
 test("decoders refuse another project's scope, wrong ancestry and duplicate keys", {skip}, () => {
   const foreign = {project_id: "foreign"};
   for (const [name, data, scope] of cases) {
     const outside = scope.allowed_projects ? {allowed_projects: ["foreign"]} : {...scope, ...foreign};
     assert.throws(() => core[name](wrap(data), JSON.stringify(outside)), undefined, name);
   }
-  const body = wrap(cases[1][1]).replace('"schema_version":1', '"schema_version":1,"schema_version":1');
+  const projection = decoder => cases.find(([name]) => name === decoder)[1];
+  const body = wrap(projection("decodeRichTickets")).replace('"schema_version":1', '"schema_version":1,"schema_version":1');
   assert.throws(() => core.decodeRichTickets(body, JSON.stringify(local)));
-  assert.throws(() => core.decodeTicketDetail(wrap(cases[8][1]), JSON.stringify({project_id: project, parent_id: "other"})));
+  assert.throws(() => core.decodeTicketDetail(wrap(projection("decodeTicketDetail")), JSON.stringify({project_id: project, parent_id: "other"})));
 });
 
 test("exact revisions stay decimal strings and ticket text stays plain text", {skip}, () => {

@@ -2,6 +2,7 @@
 
 mod decode;
 mod dto;
+mod project;
 mod validate;
 
 #[cfg(test)]
@@ -16,3 +17,4 @@ pub use dto::{
     OverviewSummaryEnvelope, OverviewSummaryPage, OverviewTicketRow, ProjectCountRow, ProjectInfo,
     RecentReviewRow,
 };
+pub use project::symbol_valid;

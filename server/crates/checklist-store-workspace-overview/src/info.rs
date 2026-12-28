@@ -1,4 +1,7 @@
-use checklist_domain::protocol::ReadQuery;
+use checklist_domain::{
+    protocol::ReadQuery,
+    retention_records::{ArchivePolicy, Preset},
+};
 use checklist_store_core::Error;
 use checklist_store_workspace_queries::SelectionAudience;
 use checklist_wire_overview::ProjectInfo;
@@ -66,7 +69,11 @@ async fn project_info_detail(
     let policy = effective_policy(&row.policy.0, "work");
 
     item.key_prefix = non_empty_trimmed(&row.key_prefix);
-    item.symbol = row.symbol.as_deref().and_then(non_empty_trimmed);
+    item.symbol = row
+        .symbol
+        .as_deref()
+        .and_then(non_empty_trimmed)
+        .filter(|value| checklist_wire_overview::symbol_valid(value));
     item.required_gates = Some(format_required_gates(&policy));
     item.overrides = Some(format_overrides(&policy));
 
@@ -174,33 +181,26 @@ pub(crate) fn format_cleanup(
         lines.push("Closed ticket purge is off".to_owned());
     }
     lines.push(if done_evidence_enabled {
-        "Done evidence capture is enabled".to_owned()
+        "Managed evidence is deleted after Done".to_owned()
     } else {
-        "Done evidence capture is off".to_owned()
+        "Deleting managed evidence after Done is off".to_owned()
     });
-    if let Some(archive) = archive_storage
-        && let Some(line) = format_archive_storage(archive)
-    {
-        lines.push(line);
-    }
-    lines.truncate(MAX_DISPLAY_STRINGS);
+    lines.push(format_archive_storage(archive_storage).to_owned());
     lines
 }
 
-fn format_archive_storage(archive: &Value) -> Option<String> {
-    let enabled = archive.get("enabled").and_then(Value::as_bool)?;
-    if !enabled {
-        return Some("Archive storage cleanup is off".to_owned());
-    }
-    let preset = archive
-        .get("preset")
-        .and_then(Value::as_str)
-        .and_then(non_empty_trimmed);
-    let text = match preset {
-        Some(name) => format!("Archive storage preset: {name}"),
-        None => "Archive storage cleanup is enabled".to_owned(),
+fn format_archive_storage(archive: Option<&Value>) -> &'static str {
+    let policy = match archive {
+        None => ArchivePolicy::default(),
+        Some(value) => match serde_json::from_value::<ArchivePolicy>(value.clone()) {
+            Ok(policy) if policy.is_valid() => policy,
+            _ => return "Archive storage policy is unavailable",
+        },
     };
-    sanitize_display(&text)
+    match policy.preset {
+        Preset::CleanLargeManagedOnArchive => "Clean large managed originals on archive",
+        Preset::KeepOriginals => "Keep originals on archive",
+    }
 }
 
 pub(crate) fn format_origin(raw: Option<&str>) -> String {

@@ -18,6 +18,7 @@ pub(crate) async fn run() {
     let base_path = format!("/v1/projects/{}", p1(PROJ_ALPHA));
     assert_legacy_and_more_exclusivity(&http, &fixture, &reader, &base_path).await;
     assert_audience_filtering_and_etags(&http, &fixture, &reader, &base_path).await;
+    verify_policy_and_symbol_boundaries(&http, &fixture, &reader, &base_path).await;
 }
 
 async fn assert_legacy_and_more_exclusivity(
@@ -57,7 +58,7 @@ async fn assert_audience_filtering_and_etags(
     let info_path = format!("{base_path}?view=info");
     let (browser_info, browser_etag) =
         get_json_with_etag(browser_get(http, reader, &info_path)).await;
-    assert_browser_info(&browser_info);
+    assert_browser_info(&browser_info, &["review", "human_approval"]);
     assert!(browser_etag.is_some());
 
     let (owner_info, owner_etag) =
@@ -67,8 +68,8 @@ async fn assert_audience_filtering_and_etags(
     assert_eq!(o_item["workspace_label"], "Alpha Desktop Workspace");
     let cleanup = o_item["cleanup"].as_array().unwrap();
     assert_eq!(cleanup[0], "Closed tickets purge after 15 days");
-    assert_eq!(cleanup[1], "Done evidence capture is enabled");
-    assert_eq!(cleanup[2], "Archive storage preset: standard");
+    assert_eq!(cleanup[1], "Managed evidence is deleted after Done");
+    assert_eq!(cleanup[2], "Clean large managed originals on archive");
 
     verify_etag_revalidation(http, fixture, &info_path, &owner_etag.unwrap()).await;
 
@@ -103,16 +104,84 @@ async fn verify_etag_revalidation(http: &Http, fixture: &Fixture, info_path: &st
     assert_eq!(refreshed["item"]["required_gates"], json!(["review"]));
 }
 
-fn assert_browser_info(browser_info: &serde_json::Value) {
+fn assert_browser_info(browser_info: &serde_json::Value, required_gates: &[&str]) {
     let b_item = &browser_info["item"];
     assert_eq!(b_item["key_prefix"], "AL");
     assert_eq!(b_item["symbol"], "moon.stars");
-    assert_eq!(
-        b_item["required_gates"],
-        json!(["review", "human_approval"])
-    );
+    assert_eq!(b_item["required_gates"], json!(required_gates));
     assert_eq!(b_item["overrides"].as_array().unwrap().len(), 1);
     assert!(b_item.get("origin").is_none());
     assert!(b_item.get("workspace_label").is_none());
     assert!(b_item.get("cleanup").is_none());
+}
+
+async fn verify_policy_and_symbol_boundaries(
+    http: &Http,
+    fixture: &Fixture,
+    reader: &Reader,
+    base: &str,
+) {
+    use checklist_domain::retention_records::{ArchivePolicy, Preset};
+    let path = format!("{base}?view=info");
+    let mut policy = ArchivePolicy::default();
+    policy.preset = Preset::KeepOriginals;
+    sqlx::query(
+        "UPDATE checklist.projects SET closed_purge_enabled=false, done_evidence_enabled=false,
+        details=jsonb_set(details,'{archive_storage}',$2) WHERE id=$1",
+    )
+    .bind(PROJ_ALPHA)
+    .bind(json!(policy))
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let (owner, _) = get_json_with_etag(owner_web_get(http, fixture, &path)).await;
+    assert_eq!(
+        owner["item"]["cleanup"],
+        json!([
+            "Closed ticket purge is off",
+            "Deleting managed evidence after Done is off",
+            "Keep originals on archive"
+        ])
+    );
+    let (browser, _) = get_json_with_etag(browser_get(http, reader, &path)).await;
+    assert_browser_info(&browser, &["review"]);
+    for symbol in [
+        "x".repeat(64),
+        "x".repeat(65),
+        "x".repeat(100),
+        "é".repeat(50),
+        "x".repeat(101),
+    ] {
+        verify_symbol(http, fixture, reader, &path, &symbol).await;
+    }
+}
+
+async fn verify_symbol(http: &Http, fixture: &Fixture, reader: &Reader, path: &str, symbol: &str) {
+    sqlx::query(
+        "UPDATE checklist.projects SET details=jsonb_set(details::jsonb - 'archive_storage',
+        '{icon}',to_jsonb($2::text)) WHERE id=$1",
+    )
+    .bind(PROJ_ALPHA)
+    .bind(symbol)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let scope = json!({"project_id": PROJ_ALPHA}).to_string();
+    let (owner, _) = get_json_with_etag(owner_web_get(http, fixture, path)).await;
+    let (browser, _) = get_json_with_etag(browser_get(http, reader, path)).await;
+    assert_eq!(
+        owner["item"]["cleanup"][2],
+        "Clean large managed originals on archive"
+    );
+    assert!(browser["item"].get("cleanup").is_none());
+    for response in [owner, browser] {
+        let raw = json!({"data":response}).to_string();
+        let decoded = checklist_web_core::decode_project_detail(&raw, &scope).unwrap();
+        let item = &serde_json::from_str::<serde_json::Value>(&decoded).unwrap()["item"];
+        assert_eq!(
+            item["symbol"].as_str(),
+            (symbol.len() <= 100).then_some(symbol)
+        );
+        assert_eq!(item["brief"], "Keep shared reads on one contract.");
+    }
 }

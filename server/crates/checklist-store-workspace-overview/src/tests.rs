@@ -89,7 +89,7 @@ fn projects_count_review_and_request_rows() {
 }
 
 #[test]
-fn formats_project_info_gates_overrides_cleanup_and_origin() {
+fn formats_project_info_gates_overrides_and_origin() {
     let policy = json!({
         "required_gates": ["review", "human_approval"],
         "task_kind_overrides": [{
@@ -107,21 +107,38 @@ fn formats_project_info_gates_overrides_cleanup_and_origin() {
     assert!(overrides[0].contains("asset"));
     assert!(overrides[0].contains("human_approval"));
 
-    let cleanup = format_cleanup(
-        15,
-        true,
-        true,
-        Some(&json!({"enabled": true, "preset": "standard"})),
-    );
-    assert_eq!(cleanup[0], "Closed tickets purge after 15 days");
-    assert_eq!(cleanup[1], "Done evidence capture is enabled");
-    assert_eq!(cleanup[2], "Archive storage preset: standard");
-
-    let off = format_cleanup(1, false, false, None);
-    assert_eq!(off[0], "Closed ticket purge is off");
-    assert_eq!(off[1], "Done evidence capture is off");
-
     assert_eq!(format_origin(None), "Created in Checklist");
     assert_eq!(format_origin(Some("human_ui")), "Created in Checklist");
     assert_eq!(format_origin(Some("move_import")), "Imported");
+}
+
+#[test]
+fn displays_effective_archive_policy_and_managed_evidence_deletion() {
+    use checklist_domain::retention_records::{ArchivePolicy, Preset};
+    let default = format_cleanup(15, true, true, None);
+    assert_eq!(
+        default,
+        [
+            "Closed tickets purge after 15 days",
+            "Managed evidence is deleted after Done",
+            "Clean large managed originals on archive"
+        ]
+    );
+    let mut policy = ArchivePolicy::default();
+    assert_eq!(
+        format_cleanup(15, true, true, Some(&json!(policy))),
+        default
+    );
+    policy.preset = Preset::KeepOriginals;
+    let off = format_cleanup(1, false, false, Some(&json!(policy)));
+    assert_eq!(
+        off,
+        [
+            "Closed ticket purge is off",
+            "Deleting managed evidence after Done is off",
+            "Keep originals on archive"
+        ]
+    );
+    let invalid = format_cleanup(1, true, false, Some(&json!({"preset":"unrecognized"})));
+    assert_eq!(invalid[2], "Archive storage policy is unavailable");
 }

@@ -1,17 +1,14 @@
 use crate::decode::Scope;
 use crate::dto::{
     ActiveAttemptRow, GroupPage, OverviewEnvelope, OverviewRequestRow, OverviewSummaryEnvelope,
-    OverviewSummaryPage, OverviewTicketRow, ProjectCountRow, ProjectInfo, RecentReviewRow,
-};
-use checklist_wire_reads::browser_selector;
-use checklist_wire_reads::protocol::{
-    MAX_ROWS, bounded_unique, cursor_valid, decimal_u64, digest_valid,
-    dto::{DefaultView, TicketSummary},
-    id_valid, pagination_valid, revision_valid, unique_items,
+    OverviewSummaryPage, OverviewTicketRow, ProjectCountRow, RecentReviewRow,
 };
 
-const MAX_DISPLAY_STRINGS: usize = 64;
-const MAX_DISPLAY_CHARS: usize = 256;
+use checklist_wire_reads::protocol::{
+    MAX_ROWS, cursor_valid, decimal_u64, dto::TicketSummary, id_valid, pagination_valid,
+    revision_valid, unique_items,
+};
+
 const MAX_REQUEST_PREVIEWS: usize = 3;
 
 pub(crate) fn overview_valid(env: &OverviewEnvelope, scope: &Scope) -> bool {
@@ -74,7 +71,7 @@ fn opt_preview<T>(
             && page.next_cursor.is_none()
             && page.previous_cursor.is_none();
     }
-    group_rows_valid(page, surface, cap, key, valid)
+    page.previous_cursor.is_none() && group_rows_valid(page, surface, cap, key, valid)
 }
 
 pub(crate) fn focused_group_valid<T>(
@@ -105,11 +102,34 @@ fn group_rows_valid<T>(
     };
     page.surface.as_deref().is_none_or(|s| s == surface)
         && rows.len() <= cap
-        && total >= rows.len() as u64
-        && pagination_valid(rows.len(), has_more, &page.next_cursor)
-        && page.previous_cursor.as_deref().is_none_or(cursor_valid)
+        && window_valid(
+            total,
+            rows.len(),
+            has_more,
+            &page.next_cursor,
+            &page.previous_cursor,
+        )
         && unique_items(rows.iter().map(key), cap)
         && rows.iter().all(valid)
+}
+
+/// Each link promises at least one row outside this nonempty page.
+fn window_valid(
+    total: u64,
+    rows: usize,
+    more: bool,
+    next: &Option<String>,
+    previous: &Option<String>,
+) -> bool {
+    if !pagination_valid(rows, more, next) || !previous.as_deref().is_none_or(cursor_valid) {
+        return false;
+    }
+    let outside = u64::from(more) + u64::from(previous.is_some());
+    if outside == 0 {
+        total == rows as u64
+    } else {
+        rows > 0 && total >= rows as u64 + outside
+    }
 }
 
 pub(crate) fn summary_valid(env: &OverviewSummaryEnvelope, scope: &Scope) -> bool {
@@ -134,16 +154,21 @@ fn summary_tickets_valid(page: &OverviewSummaryPage, scope: &Scope) -> bool {
             && page.next_cursor.is_none()
             && page.previous_cursor.is_none();
     }
-    decimal_u64(&page.matched_count).is_some_and(|n| n >= page.tasks.len() as u64)
-        && pagination_valid(page.tasks.len(), page.has_more, &page.next_cursor)
-        && page.previous_cursor.as_deref().is_none_or(cursor_valid)
-        && unique_items(
-            page.tasks
-                .iter()
-                .map(|t| (t.project_id.as_str(), t.id.as_str())),
-            MAX_ROWS,
-        )
-        && page.tasks.iter().all(|t| ticket_summary_valid(t, scope))
+    let Some(total) = decimal_u64(&page.matched_count) else {
+        return false;
+    };
+    window_valid(
+        total,
+        page.tasks.len(),
+        page.has_more,
+        &page.next_cursor,
+        &page.previous_cursor,
+    ) && unique_items(
+        page.tasks
+            .iter()
+            .map(|t| (t.project_id.as_str(), t.id.as_str())),
+        MAX_ROWS,
+    ) && page.tasks.iter().all(|t| ticket_summary_valid(t, scope))
 }
 
 fn summary_requests_valid(page: &OverviewSummaryPage, scope: &Scope) -> bool {
@@ -188,6 +213,12 @@ fn request_counts_valid(page: &OverviewSummaryPage, total: u64) -> bool {
 fn ticket_summary_valid(row: &TicketSummary, scope: &Scope) -> bool {
     scope.includes(&row.project_id)
         && revision_valid(&row.revision)
+        && row.waits_for.as_ref().is_none_or(|dependency| {
+            dependency.project_id == row.project_id
+                && id_valid(&dependency.id)
+                && id_valid(&dependency.key)
+                && id_valid(&dependency.status_category)
+        })
         && [
             &row.id,
             &row.key,
@@ -257,67 +288,4 @@ fn request_row_valid(row: &OverviewRequestRow, scope: &Scope) -> bool {
         && id_valid(&row.state)
         && !row.project_name.is_empty()
         && row.task_key.as_deref().is_none_or(id_valid)
-}
-
-pub(crate) fn project_info_valid(row: &ProjectInfo, scope: &Scope) -> bool {
-    project_fields_valid(row)
-        && scope.includes(&row.id)
-        && revision_valid(&row.revision)
-        && browser_selector::decode(&row.selector).as_ref() == Some(&row.id)
-        && bounded_unique(row.pinned_decisions.iter().map(|d| d.id.as_str()), 1000)
-        && row.icon.as_ref().is_none_or(|icon| {
-            revision_valid(&icon.version)
-                && digest_valid(&icon.sha256)
-                && icon.object_id.as_deref().is_none_or(id_valid)
-        })
-}
-
-fn project_fields_valid(row: &ProjectInfo) -> bool {
-    if let Some(view) = &row.default_view {
-        return default_view_valid(view) && !has_info_fields(row);
-    }
-    row.key_prefix
-        .as_deref()
-        .is_none_or(|k| id_valid(k) && k.len() <= 12)
-        && row
-            .symbol
-            .as_deref()
-            .is_none_or(|s| id_valid(s) && s.len() <= 64)
-        && optional_display_string(row.origin.as_deref())
-        && optional_display_string(row.workspace_label.as_deref())
-        && [&row.required_gates, &row.overrides, &row.cleanup]
-            .into_iter()
-            .all(display_list_valid)
-}
-
-fn has_info_fields(row: &ProjectInfo) -> bool {
-    row.key_prefix.is_some()
-        || row.symbol.is_some()
-        || row.origin.is_some()
-        || row.workspace_label.is_some()
-        || row.required_gates.is_some()
-        || row.overrides.is_some()
-        || row.cleanup.is_some()
-}
-
-fn default_view_valid(view: &DefaultView) -> bool {
-    matches!(view.group_by.as_str(), "status" | "epic" | "none")
-        && matches!(
-            view.order_by.as_str(),
-            "manual" | "priority" | "updated_desc"
-        )
-}
-
-fn optional_display_string(value: Option<&str>) -> bool {
-    value.is_none_or(display_string_valid)
-}
-
-fn display_string_valid(value: &str) -> bool {
-    !value.is_empty() && value.chars().count() <= MAX_DISPLAY_CHARS && !value.contains('\0')
-}
-
-fn display_list_valid(items: &Option<Vec<String>>) -> bool {
-    items.as_deref().is_none_or(|list| {
-        list.len() <= MAX_DISPLAY_STRINGS && list.iter().all(|s| display_string_valid(s))
-    })
 }

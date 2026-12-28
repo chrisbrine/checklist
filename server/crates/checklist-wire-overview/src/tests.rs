@@ -77,7 +77,7 @@ fn group_page_builders_serialize_without_leaked_fields() {
             project_id: "p1".into(),
             ticket_count: "7".into(),
         }],
-        1,
+        2,
         None,
         Some("cur_prev".into()),
     ))
@@ -233,4 +233,105 @@ fn enforces_2048_project_scope_bound() {
     let over_ids: Vec<String> = (0..=MAX_PROJECTS).map(|i| format!("p-{i:04}")).collect();
     let scope_over = json!({"allowed_projects": over_ids}).to_string();
     assert!(decode_workspace_overview(&empty_overview, &scope_over).is_err());
+}
+
+fn ticket_with_dependency(project: &str) -> serde_json::Value {
+    json!({
+        "project_id":"p1","id":"row","key":"A-1","title":"Current","revision":"1",
+        "status_id":"queued","status_name":"Queued","status_category":"queued",
+        "readiness":"ready","tags":[],"archived":false,
+        "waits_for":{"id":"earlier","project_id":project,"key":"A-2","title":"Earlier",
+                     "status_name":"Active","status_category":"active"}
+    })
+}
+
+fn summary_page(
+    tasks: serde_json::Value,
+    count: &str,
+    previous: Option<&str>,
+    next: Option<&str>,
+) -> String {
+    json!({"data":{"schema_version":1,"tickets_page":{
+        "tickets_available":true,"requests_available":false,
+        "matched_count":count,"tasks":tasks,"previous_cursor":previous,
+        "next_cursor":next,"has_more":next.is_some()
+    }}})
+    .to_string()
+}
+
+#[test]
+fn dependency_must_belong_to_its_ticket_even_in_all_projects() {
+    let valid = summary_page(json!([ticket_with_dependency("p1")]), "1", None, None);
+    let foreign = summary_page(json!([ticket_with_dependency("p2")]), "1", None, None);
+    for scope in [
+        json!({"project_id":"p1"}),
+        json!({"allowed_projects":["p1","p2"]}),
+    ] {
+        let selected = scope.to_string();
+        assert!(decode_workspace_summary(&valid, &selected).is_ok());
+        assert!(decode_workspace_summary(&foreign, &selected).is_err());
+    }
+}
+
+#[test]
+fn summary_and_group_totals_must_cover_every_advertised_page() {
+    let group_scope =
+        json!({"allowed_projects":["p1","p2","p3","p4","p5"],"surface":"project_counts"})
+            .to_string();
+    let selected = json!({"project_id":"p1"}).to_string();
+    let ticket = ticket_with_dependency("p1");
+    let project = json!({"id":"p1","project_id":"p1","ticket_count":"0"});
+    for (empty, total, prev, next, valid) in [
+        (true, "0", None, None, true),
+        (true, "5", None, None, false),
+        (true, "5", Some("before"), None, false),
+        (false, "2", None, None, false),
+        (false, "1", None, Some("after"), false),
+        (false, "1", Some("before"), None, false),
+        (false, "2", Some("before"), Some("after"), false),
+        (false, "2", None, Some("after"), true),
+        (false, "3", Some("before"), Some("after"), true),
+        (false, "2", Some("before"), None, true),
+    ] {
+        let tasks = if empty { json!([]) } else { json!([ticket]) };
+        let rows = if empty { json!([]) } else { json!([project]) };
+        let summary = summary_page(tasks, total, prev, next);
+        let group = json!({"data":{"schema_version":1,"workspace_version":1,"surface":"project_counts",
+            "rows":rows,"total":total,"previous_cursor":prev,"next_cursor":next,"has_more":next.is_some()}}).to_string();
+        assert_eq!(
+            decode_workspace_summary(&summary, &selected).is_ok(),
+            valid,
+            "{summary}"
+        );
+        assert_eq!(
+            decode_workspace_overview_group(&group, &group_scope).is_ok(),
+            valid,
+            "{group}"
+        );
+    }
+}
+
+#[test]
+fn symbol_limit_is_one_hundred_utf8_bytes() {
+    let scope = json!({"project_id":"p1"}).to_string();
+    for (symbol, valid) in [
+        ("a".repeat(64), true),
+        ("x".repeat(65), true),
+        ("é".repeat(50), true),
+        ("a".repeat(100), true),
+        ("a".repeat(101), false),
+        ("é".repeat(51), false),
+    ] {
+        let info = json!({"data":{"schema_version":1,"item":{
+            "id":"p1","selector":browser_selector::encode("p1").unwrap(),
+            "name":"Project","revision":"1","archived":false,"brief":"Brief",
+            "pinned_decisions":[],"icon":null,"symbol":symbol
+        }}})
+        .to_string();
+        assert_eq!(
+            decode_project_info(&info, &scope).is_ok(),
+            valid,
+            "{symbol}"
+        );
+    }
 }

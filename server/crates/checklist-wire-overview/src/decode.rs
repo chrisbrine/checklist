@@ -2,9 +2,10 @@ use crate::dto::{
     GroupPage, OverviewEnvelope, OverviewSummaryEnvelope, OverviewTicketRow, ProjectCountRow,
     ProjectInfo, RecentReviewRow,
 };
+use crate::project::project_info_valid;
 use crate::validate::{
-    focused_group_valid, overview_valid, project_count_valid, project_info_valid, review_row_valid,
-    summary_valid, ticket_row_valid,
+    focused_group_valid, overview_valid, project_count_valid, review_row_valid, summary_valid,
+    ticket_row_valid,
 };
 use checklist_wire_reads::json_input;
 use checklist_wire_reads::protocol::{

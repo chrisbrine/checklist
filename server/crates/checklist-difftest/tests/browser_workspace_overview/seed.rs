@@ -196,7 +196,7 @@ pub(crate) async fn seed_project_info_fixture(fixture: &Fixture) {
         "origin": "human_ui",
         "pinned_decisions": [{"id": "pin-1", "body": "Never bypass server authority."}],
         "default_view": {"group_by": "epic", "order_by": "priority"},
-        "archive_storage": {"enabled": true, "preset": "standard"},
+        "archive_storage": checklist_domain::retention_records::ArchivePolicy::default(),
         "policy": {
             "required_gates": ["review", "human_approval"],
             "task_kind_overrides": [{
