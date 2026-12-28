@@ -253,7 +253,7 @@ final class HostileTicketPageTests: XCTestCase {
             .newTicket: ["project_id": "p", "epic_id": "e1"],
             .note: ["project_id": "p", "task_id": "t1"],
             .noteCorrect: ["project_id": "p", "message_id": "m1"],
-            .filesAdd: ["project_id": "p", "task_id": "t1"],
+            .filesAdd: ["project_id": "p", "task_id": "t1", "revision": "5"],
             .fileManage: ["project_id": "p", "task_id": "t1", "handle": handles.file],
             .fileLookup: ["project_id": "p", "task_id": "t1"],
             .sourceLookup: ["project_id": "p", "task_id": "t1"],
