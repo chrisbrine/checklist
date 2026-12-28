@@ -109,7 +109,10 @@ export class PagedList {
   more() {
     if (!this.next) return this.#running ?? Promise.resolve();
     this.#wanted = this.#pages + 1;
-    return this.#running ?? this.#start({rows: this.rows, next: this.next, pages: this.#pages});
+    // A failed refresh can replace the host's cursor while the old rows and button stay visible.
+    if (this.#running) return this.#running;
+    if (this.error) return this.read();
+    return this.#start({rows: this.rows, next: this.next, pages: this.#pages});
   }
 
   /**

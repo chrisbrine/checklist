@@ -263,6 +263,8 @@ Activity sends `place` when it displays a page, including when **Show latest** r
 
 On desktop hosts advertising `received_shown`, Agents reports a successful Received list with more pages once the reader finishes following open deliveries. The immediate notification contains only `project_id`, `session_id`, `first_delivery_id` of the displayed list and its masked `next_cursor`. Match the current recipient, first delivery and pending continuation before publishing the staged pages together. A terminal page finishes the list directly. A failed follow leaves the previous panel and its actions intact. A superseding read, a selection change or a grant change invalidates the pending notification. Keep this signal out of saved places. It grants no write or navigation authority.
 
+After a temporary failure, **Show more** on an Agents list, including **Show more notes**, reads from page one through the requested extra page or the end. The host may already have replaced the visible list's cursor. Use only fresh continuations from that read. A press during a read shares that read, and a successful list continues directly from its published cursor.
+
 For `native_sheet`, require a fresh press, an advertised sheet and the exact combination shown together in this view. Treat each field as a lookup key. Refuse a missing, extra or crossed target, even when the identifiers exist separately. Recheck the current grant and selection before presenting the native control.
 
 | Sheet | Fields beside `sheet` | Destination |
