@@ -132,3 +132,21 @@ fn write_tools_keep_only_argument_names_and_read_tools_keep_their_schema() {
     let task_list = find_tool("task_list").unwrap();
     assert!(task_list.schema["properties"]["project_id"].is_object());
 }
+
+#[test]
+fn submission_tools_publish_check_outcomes_and_explain_labels() {
+    for name in ["work_submit", "batch_submit"] {
+        let tool = find_tool(name).unwrap().definition();
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("passed, failed or not_run"));
+        assert!(description.contains("descriptive text in label"));
+    }
+    let submit = find_tool("work_submit").unwrap().definition();
+    let fields = &submit["inputSchema"]["properties"]["evidence_manifest"]["properties"];
+    let check = &fields["checks"]["items"]["properties"];
+    assert_eq!(
+        check["result"]["enum"],
+        json!(["passed", "failed", "not_run"])
+    );
+    assert_eq!(check["label"]["type"], "string");
+}

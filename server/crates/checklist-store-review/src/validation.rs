@@ -123,12 +123,7 @@ fn coverage_reference(entry: &Value, field: &str, checks: &[Value]) -> Result<()
     match entry["kind"].as_str() {
         Some("check") => {
             let name = text_at(&entry["name"], &at("name"), 200)?;
-            if !checks.iter().any(|check| {
-                (check["name"] == name || check["label"] == name)
-                    && matches!(check["result"].as_str(), Some("passed" | "failed" | "not_run"))
-            }) {
-                return Err(Invalid::new(at("name"), "name or label of an evidence_manifest.checks entry with result passed, failed or not_run"));
-            }
+            check_result(name, &at("name"), checks)?;
         }
         Some("carried") => {
             text_at(&entry["producer"], &at("producer"), 1_000)?;
@@ -143,6 +138,32 @@ fn coverage_reference(entry: &Value, field: &str, checks: &[Value]) -> Result<()
         _ => return Err(Invalid::new(at("kind"), "one of attachment, check, carried, check_runner_report")),
     }
     Ok(())
+}
+
+fn check_result(name: &str, field: &str, checks: &[Value]) -> Result<(), Invalid> {
+    let mut first_match = None;
+    for (index, check) in checks.iter().enumerate() {
+        if check["name"] != name && check["label"] != name {
+            continue;
+        }
+        if matches!(
+            check["result"].as_str(),
+            Some("passed" | "failed" | "not_run")
+        ) {
+            return Ok(());
+        }
+        first_match.get_or_insert(index);
+    }
+    let Some(index) = first_match else {
+        return Err(Invalid::new(
+            field,
+            "name or label of an evidence_manifest.checks entry",
+        ));
+    };
+    Err(Invalid::new(
+        format!("evidence_manifest.checks[{index}].result"),
+        "one of passed, failed or not_run. Put descriptive text in label",
+    ))
 }
 
 #[cfg(test)]

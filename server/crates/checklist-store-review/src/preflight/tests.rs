@@ -168,3 +168,28 @@ fn merge_member_prefixes_paths_checks_and_respects_truncation_bound() {
     assert_eq!(out["unavailable_checks"][0]["check"], "members[1].review_assessment");
     assert_eq!(out["missing_evidence"], json!([{"artifact_id": "img-1"}]));
 }
+
+#[test]
+fn preflight_keeps_the_manifest_result_path_in_a_batch() {
+    let mut member = Collector::new("work_submit");
+    let checks = [json!({"name":"api","result":"30 tests passed"})];
+    let refs = [json!({"item":0,"evidence_refs":[{"kind":"check","name":"api"}]})];
+    let result = crate::validation::coverage(&[json!("API tests")], &refs, &checks);
+    assert!(member.inv(result).unwrap().is_none());
+    let mut batch = Collector::new("batch_submit");
+    batch.merge_member("members[2].", member);
+    let out = batch.finish();
+    assert_eq!(out["valid"], false);
+    let issue = &out["issues"][0];
+    assert_eq!(issue["code"], "INVALID_INPUT");
+    assert_eq!(
+        issue["path"],
+        "members[2].evidence_manifest.checks[0].result"
+    );
+    assert!(
+        issue["expected"]
+            .as_str()
+            .unwrap()
+            .contains("passed, failed or not_run")
+    );
+}

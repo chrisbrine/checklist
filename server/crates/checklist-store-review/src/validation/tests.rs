@@ -49,6 +49,43 @@ fn reference_refusals_name_the_reference_key() {
 }
 
 #[test]
+fn matching_check_with_bad_result_names_the_manifest_entry() {
+    let input = json!([{"item":0,"evidence_refs":[{"kind":"check","name":"api"}]}]);
+    for check in [
+        json!({"name":"api","result":"30 API tests passed"}),
+        json!({"label":"api"}),
+        json!({"name":"api","result":null}),
+        json!({"name":"api","result":true}),
+    ] {
+        let invalid = refused(
+            input.clone(),
+            json!([{"name":"other","result":"passed"},check]),
+        );
+        assert_eq!(invalid.field, "evidence_manifest.checks[1].result");
+        assert_eq!(
+            invalid.expected,
+            "one of passed, failed or not_run. Put descriptive text in label"
+        );
+    }
+}
+
+#[test]
+fn valid_check_result_wins_and_only_passed_proves_a_test() {
+    let input = [json!({"item":0,"evidence_refs":[{"kind":"check","name":"api"}]})];
+    let required = [json!({"text":"API tests pass","required_proof":["test"]})];
+    for result in ["passed", "failed", "not_run"] {
+        let checks = [
+            json!({"label":"api"}),
+            json!({"name":"api","label":"30 tests","result":result}),
+        ];
+        let (_, uncovered) = coverage(&[json!("API tests")], &input, &checks).unwrap();
+        assert!(uncovered.is_empty());
+        let (_, uncovered) = coverage(&required, &input, &checks).unwrap();
+        assert_eq!(uncovered.is_empty(), result == "passed");
+    }
+}
+
+#[test]
 fn uncovered_items_keep_recorded_numbering() {
     let items = [json!("First result"), json!("Second result")];
     let input = [
