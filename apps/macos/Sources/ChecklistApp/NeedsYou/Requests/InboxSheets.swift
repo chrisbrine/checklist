@@ -21,6 +21,43 @@ package struct InboxMediaReceipts: View {
         return model.allows(project, visible: visible)
     }
 
+    private func receiptRow(_ entry: InboxEntry) -> some View {
+        Button { selected = entry } label: {
+            Text(entry.title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Spacing.control)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(selected?.id == entry.id ? Color.accentColor.opacity(0.15) : Color.clear)
+        .accessibilityAddTraits(selected?.id == entry.id ? .isSelected : [])
+    }
+
+    private func receiptList(_ receipts: [InboxEntry]) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Spacing.tight) {
+                ForEach(receipts) { entry in
+                    receiptRow(entry)
+                }
+            }
+        }.frame(width: 300)
+    }
+
+    @ViewBuilder private func receiptDetail(empty: Bool) -> some View {
+        if let selected, allows(selected) {
+            ScrollView {
+                OwnerMediaView(entry: selected, client: client, didSend: model.invalidate)
+                    .ownerDetailWidth()
+            }.id(selected.id)
+        } else if model.loading {
+            ProgressView("Loading receipts…")
+        } else {
+            ContentUnavailableView {
+                Label(empty ? "No saved receipts" : "Select a receipt", systemImage: "doc.text")
+            }
+        }
+    }
+
     package var body: some View {
         let receipts = model.mediaHistory.filter(allows)
         VStack {
@@ -31,33 +68,8 @@ package struct InboxMediaReceipts: View {
             }
             if let issue = model.issue { OwnerIssueBanner(issue, retry: model.invalidate) }
             HStack {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Spacing.tight) {
-                        ForEach(receipts) { entry in
-                            Button { selected = entry } label: {
-                                Text(entry.title)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(Spacing.control)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .background(selected?.id == entry.id ? Color.accentColor.opacity(0.15) : Color.clear)
-                            .accessibilityAddTraits(selected?.id == entry.id ? .isSelected : [])
-                        }
-                    }
-                }.frame(width: 300)
-                if let selected, allows(selected) {
-                    ScrollView {
-                        OwnerMediaView(entry: selected, client: client, didSend: model.invalidate)
-                            .ownerDetailWidth()
-                    }.id(selected.id)
-                } else if model.loading {
-                    ProgressView("Loading receipts…")
-                } else {
-                    ContentUnavailableView {
-                        Label(receipts.isEmpty ? "No saved receipts" : "Select a receipt", systemImage: "doc.text")
-                    }
-                }
+                receiptList(receipts)
+                receiptDetail(empty: receipts.isEmpty)
             }
         }
         .environment(\.ownerInboxReadNamespace, model.namespace)
@@ -97,7 +109,7 @@ package struct InboxApproval: View {
                         .ownerDetailWidth()
                 }
             } else if let issue {
-                OwnerIssueBanner(issue, retry: { Task { await load() } })
+                OwnerIssueBanner(issue, retry: retry)
             } else { ProgressView("Loading approval…") }
             Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
         }
@@ -106,6 +118,8 @@ package struct InboxApproval: View {
         .frame(width: 700, height: 580)
         .task(id: allowed) { await load() }
     }
+
+    private func retry() { Task { await load() } }
 
     private func load() async {
         (entry, issue) = (nil, nil)

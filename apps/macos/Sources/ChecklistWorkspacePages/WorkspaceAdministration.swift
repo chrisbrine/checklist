@@ -127,11 +127,9 @@ package enum WorkspaceAdministration {
             }
             let owner = AdministrationOwner(watcher: watcher, scope: scope, request: request, open: open)
             let desk = owner.makeDesk(plan, client: client)
-            if let intake = desk as? IntakeDesk {
-                intake.openRetainedRound = { round in
-                    guard owner.authorized() else { return }
-                    openRound(scope.anchor.id.rawValue, round)
-                }
+            (desk as? IntakeDesk)?.openRetainedRound = { round in
+                guard owner.authorized() else { return }
+                openRound(scope.anchor.id.rawValue, round)
             }
             let preference = preference(for: desk.area, in: preferences)
             let project = PageProject(id: scope.anchor.id.rawValue, name: scope.anchor.name)

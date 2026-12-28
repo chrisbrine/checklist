@@ -166,7 +166,9 @@ final class StorageDeskTests: XCTestCase {
             XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
         }
     }
+}
 
+extension StorageDeskTests {
     func testPruneUsesPreviewOnlyWithExactDigestAndNativeReview() async throws {
         let service = StorageService()
         let fixture = try OwnerFixture(route: service.route)

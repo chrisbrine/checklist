@@ -112,16 +112,20 @@ struct LinkedTicketNotePresenter: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(item: Binding(get: { current }, set: { if $0 == nil { close() } })) { item in
             if let client = model.client, current == item {
-                VStack(alignment: .trailing, spacing: Spacing.section) {
-                    ScrollView {
-                        LinkedTicketNote(link: item, client: client, didChange: model.refresh)
-                    }
-                    Button("Close", action: close).keyboardShortcut(.cancelAction)
-                }
-                .padding(Spacing.section)
-                .frame(minWidth: 460, idealWidth: 540, minHeight: 300, idealHeight: 520)
+                note(item, client: client)
             }
         }
+    }
+
+    private func note(_ item: OwnerNoteLink, client: ChecklistClient) -> some View {
+        VStack(alignment: .trailing, spacing: Spacing.section) {
+            ScrollView {
+                LinkedTicketNote(link: item, client: client, didChange: model.refresh)
+            }
+            Button("Close", action: close).keyboardShortcut(.cancelAction)
+        }
+        .padding(Spacing.section)
+        .frame(minWidth: 460, idealWidth: 540, minHeight: 300, idealHeight: 520)
     }
 
     private func close() {

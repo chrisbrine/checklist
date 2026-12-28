@@ -33,12 +33,7 @@ public struct ProjectSettingsSheet: View {
             Divider()
             if let id = project["id"].string, !id.isEmpty {
                 pane(id)
-                if let navigate {
-                    HStack {
-                        Button("Tickets") { navigate(.tickets, id) }
-                        Button("Epics") { navigate(.epics, id) }
-                    }
-                }
+                navigation(id)
             } else {
                 ContentUnavailableView("Project unavailable", systemImage: "folder.badge.questionmark")
             }
@@ -46,6 +41,15 @@ public struct ProjectSettingsSheet: View {
         .padding(Spacing.page)
         .frame(minWidth: 650, idealWidth: 720, minHeight: 560, idealHeight: 640)
         .tint(.checklistAccent)
+    }
+
+    @ViewBuilder private func navigation(_ id: String) -> some View {
+        if let navigate {
+            HStack {
+                Button("Tickets") { navigate(.tickets, id) }
+                Button("Epics") { navigate(.epics, id) }
+            }
+        }
     }
 
     @ViewBuilder private func pane(_ id: String) -> some View {

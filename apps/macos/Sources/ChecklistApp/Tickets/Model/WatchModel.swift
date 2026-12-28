@@ -260,7 +260,9 @@ package final class WatchModel {
         epicCatalog.includesArchived = value
         reloadList(clearFirst: true)
     }
+}
 
+extension WatchModel {
     package func open(_ destination: WatchDestination, from source: WatchFocus? = nil) {
         guard !deniedProjects.contains(destination.id.project.opaqueID) else { return }
         navigation.open(destination, source: source ?? .row(destination))
