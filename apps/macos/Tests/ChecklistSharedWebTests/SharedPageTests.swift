@@ -26,12 +26,13 @@ extension WebPageTests {
         XCTAssertEqual(page.accessibilityLabel(), "Board")
         let port = try await page.callAsyncJavaScript("""
             const refused = async (kind, args) => { try { await __checklistHost.request(kind, args); return false; } catch { return true; } };
-            return [location.hash === "#surface=inbox", __checklistHost.capabilities.join() === "native_page,chrome,place,typed",
+            return [location.hash === "#surface=inbox", __checklistHost.capabilities.join() === "chrome,place,typed",
+              await refused("native_page", {}),
               await refused("proposal", {}), await refused("selection", {}), await refused("typed", {field: "q"}),
               await refused("typed", {field: "q", value: "x", method: "sign"}), await refused("typed", {field: "q", value: 1}),
               await refused("typed", {field: "q", value: "x".repeat(65537)}), await refused("read", {path: "/v1/projects", validator: ""})];
             """, contentWorld: .page) as? [Bool]
-        XCTAssertEqual(port, Array(repeating: true, count: 9))
+        XCTAssertEqual(port, Array(repeating: true, count: 10))
         XCTAssertTrue(surface.asked.isEmpty)
         try await verifyPress(page, surface)
         try await verifyFullQueue(page, surface)

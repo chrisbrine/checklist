@@ -92,16 +92,17 @@ final class DesktopProtocolTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let page = PagePreference(window: nil, defaults: defaults)
-        XCTAssertFalse(page.shared)
-        for reason in [DesktopFailure.assets, .timeout, .handshake, .terminated, .revoked] {
-            page.shared = true
-            XCTAssertTrue(PagePreference(window: nil, defaults: defaults).shared)
-            XCTAssertFalse(PagePreference(window: nil, defaults: defaults, page: "tickets").shared)
-            XCTAssertFalse(PagePreference(window: UUID(), defaults: defaults).shared)
+        let other = PagePreference(window: UUID(), defaults: defaults)
+        for reason in [DesktopFailure.assets, .timeout, .handshake, .terminated, .revoked, .scope] {
             page.fallback(reason)
-            XCTAssertFalse(page.shared)
-            XCTAssertTrue(page.reason?.contains(reason.rawValue) == true)
+            XCTAssertEqual(page.reason, reason.rawValue)
+            XCTAssertNil(other.reason)
+            XCTAssertNil(PagePreference(window: nil, defaults: defaults, page: "tickets").reason)
+            page.retry()
+            XCTAssertNil(page.reason)
         }
+        let retired = ["number": "1", "version": "1", "operation": "native", "view": "v"]
+        XCTAssertThrowsError(try DesktopRequest(retired, view: "v", after: 0))
     }
 
     @MainActor

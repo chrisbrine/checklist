@@ -32,7 +32,6 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     var place = ""
     var keep: (String) -> Void = { _ in }
     var onFailure: (DesktopFailure) -> Void = { _ in }
-    var showNative: () -> Void = {}
     /// The page stands on the screen. A page that lost its place among the changes reads again and says so again.
     var onOpen: () -> Void = {}
     var trace: (Wire) -> Void = { _ in }
@@ -188,7 +187,6 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         guard scheme.adapterReady else { throw WatchIssue.denied }
         switch request.operation {
         case .read: return try await read(request.fields)
-        case .native: showNative()
         case .subscribe, .unsubscribe: try follow(request)
         case .place: keepPlace(request)
         case .failed: fail(.handshake)

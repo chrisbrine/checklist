@@ -8,7 +8,7 @@ final class PageBorderTests: XCTestCase {
     /// What `ChecklistSharedWeb` shows to other modules. A star marks what holds the client: only the app may use it.
     private let exported: Set<String> = [
         "PageSurface", "PageReader", "PageRefusal", "PageRequestRule", "PageRequest", "PageChange", "PageRegistry", "PageID", "PageProject",
-        "PageValue", "PageAddress", "PageFile", "PageFileHandle", "PageRule", "PageRoute", "PagePreference", "PageSwitch", "PageCommands",
+        "PageValue", "PageAddress", "PageFile", "PageFileHandle", "PageRule", "PageRoute", "PagePreference", "PageCommands",
         "WebBundle", "*SharedPage", "*DesktopEvents", "*MediaPage",
     ]
 

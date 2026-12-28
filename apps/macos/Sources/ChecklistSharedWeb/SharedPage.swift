@@ -4,30 +4,17 @@ import WebKit
 
 @MainActor @Observable
 package final class PagePreference {
-    private let defaults: UserDefaults
-    private let key: String
-    private let keepsPlaceOnSwitch: Bool
     @ObservationIgnored private var priorProjects = Set<PageID>()
     let place = KeptPlace()
-    package var shared: Bool {
-        didSet {
-            reason = nil
-            if !keepsPlaceOnSwitch { place.forget() }
-            defaults.set(shared, forKey: key)
-        }
-    }
     package private(set) var reason: String?
 
-    package init(window: UUID?, defaults: UserDefaults, page: String = "media", keepsPlaceOnSwitch: Bool = false) {
-        self.defaults = defaults
-        self.keepsPlaceOnSwitch = keepsPlaceOnSwitch
-        key = "workspace.page.\(page).\(window?.uuidString ?? "primary").shared"
-        shared = defaults.bool(forKey: key)
+    /// Discard a previous version's screen choice, including an automatic fallback after a fault.
+    package init(window: UUID?, defaults: UserDefaults, page: String = "media") {
+        let key = "workspace.page.\(page).\(window?.uuidString ?? "primary").shared"
+        if defaults.object(forKey: key) != nil { defaults.removeObject(forKey: key) }
     }
 
-    /// A grant can end while the native page is shown, with no active host to clear its note.
     func checkPlaceScope(_ projects: [PageProject]) {
-        guard keepsPlaceOnSwitch else { return }
         let current = Set(projects.map { PageID($0.id) })
         if !priorProjects.isSubset(of: current) { place.forget() }
         priorProjects = current
@@ -36,35 +23,33 @@ package final class PagePreference {
     package func leave() {
         place.forget()
         priorProjects = []
+        reason = nil
     }
 
     func fallback(_ failure: DesktopFailure) {
         leave()
-        shared = false
-        reason = failure.rawValue + " You’re back on the native page."
+        reason = failure.rawValue
     }
+
+    package func retry() { reason = nil }
 }
 
-package struct PageSwitch: View {
-    @Bindable var preference: PagePreference
-    private let label: String
+struct PageRecovery<Content: View>: View {
+    let preference: PagePreference
+    @ViewBuilder let content: () -> Content
 
-    package init(preference: PagePreference, page: String = "Media review") {
-        self.preference = preference
-        label = page + " page"
-    }
-
-    package var body: some View {
-        Picker(label, selection: $preference.shared) {
-            Text("Shared").tag(true)
-            Text("Native").tag(false)
+    var body: some View {
+        if let reason = preference.reason {
+            ContentUnavailableView {
+                Label("Page unavailable", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(reason)
+            } actions: {
+                Button("Retry", action: preference.retry)
+            }
+        } else {
+            content()
         }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
-        .accessibilityLabel(label)
-        .accessibilityValue(preference.shared ? "Shared, native decisions" : "Native")
-        .help("Use the Mac controls below the shared page to decide.")
     }
 }
 
@@ -102,6 +87,12 @@ package final class PageCommands {
         calls.forEach { ask($0.call, $0.json) }
     }
 
+    func disconnected() {
+        page = nil
+        waiting.removeAll()
+        finding = false
+    }
+
     package func back() { page?.evaluateJavaScript("document.getElementById('back').click()") }
     package func refresh() { page?.evaluateJavaScript("document.getElementById('refresh').click()") }
     func next() { page?.find(query, configuration: WKFindConfiguration()) { _ in } }
@@ -127,8 +118,44 @@ extension EnvironmentValues {
 }
 
 /// The web view of one registered page. Only the app opens one, because it holds the client.
-package struct SharedPage: NSViewRepresentable {
-    @MainActor package final class Coordinator { var host: DesktopHost? }
+package struct SharedPage: View {
+    let name: String
+    let registry: PageRegistry
+    let projects: [PageProject]
+    let client: ChecklistClient
+    let events: DesktopEvents
+    let preference: PagePreference
+    let commands: PageCommands
+
+    /// `projects`: what the window shows now. A change of it reaches the open page.
+    package init(_ name: String, in registry: PageRegistry, projects: [PageProject],
+                 host: (ChecklistClient, DesktopEvents), window: (PagePreference, PageCommands)) {
+        (self.name, self.registry, self.projects) = (name, registry, projects)
+        ((client, events), (preference, commands)) = (host, window)
+    }
+
+    package var body: some View {
+        PageRecovery(preference: preference) {
+            MountedPage(name: name, registry: registry, projects: projects, client: client,
+                        events: events, preference: preference, commands: commands)
+        }
+    }
+}
+
+private struct MountedPage: NSViewRepresentable {
+    @MainActor final class Coordinator {
+        var host: DesktopHost?
+        var active = true
+
+        func report(_ failure: DesktopFailure, to preference: PagePreference, commands: PageCommands) {
+            // Starting a view may fail synchronously. Publish after SwiftUI finishes mounting it.
+            Task { @MainActor [weak self] in
+                guard self?.active == true else { return }
+                commands.disconnected()
+                preference.fallback(failure)
+            }
+        }
+    }
 
     let name: String
     let registry: PageRegistry
@@ -139,19 +166,12 @@ package struct SharedPage: NSViewRepresentable {
     let commands: PageCommands
     @AppStorage("checklist.textScale") private var scale = 1.0
 
-    /// `projects`: what the window shows now. A change of it reaches the open page.
-    package init(_ name: String, in registry: PageRegistry, projects: [PageProject],
-                 host: (ChecklistClient, DesktopEvents), window: (PagePreference, PageCommands)) {
-        (self.name, self.registry, self.projects) = (name, registry, projects)
-        ((client, events), (preference, commands)) = (host, window)
-    }
+    func makeCoordinator() -> Coordinator { .init() }
 
-    package func makeCoordinator() -> Coordinator { .init() }
-
-    package func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> NSView {
         let web = context.environment.webPackage
         guard let make = registry.page(name) else {
-            Task { preference.fallback(.handshake) }
+            context.coordinator.report(.handshake, to: preference, commands: commands)
             return NSView()
         }
         let host = DesktopHost(bundle: WebBundle(root: web.root), source: source, make: make)
@@ -159,10 +179,11 @@ package struct SharedPage: NSViewRepresentable {
         // Media review keeps its place for one project. A page of several has one place for the window.
         let owner = projects.count == 1 ? projects[0].id : ""
         preference.checkPlaceScope(projects)
-        host.onFailure = { [preference] reason in Task { @MainActor in preference.fallback(reason) } }
+        host.onFailure = { [weak coordinator = context.coordinator, preference, commands] reason in
+            coordinator?.report(reason, to: preference, commands: commands)
+        }
         host.place = preference.place.note(project: owner, client: client)
         host.keep = { [client, preference] in preference.place.keep($0, project: owner, client: client) }
-        host.showNative = { [preference] in preference.shared = false }
         host.onOpen = { [commands] in commands.opened() }
         host.connect(events, client: client)
         guard let page = host.start(pin: web.digest) else { return NSView() }
@@ -180,7 +201,7 @@ package struct SharedPage: NSViewRepresentable {
         })
     }
 
-    package func updateNSView(_ view: NSView, context: Context) {
+    func updateNSView(_ view: NSView, context: Context) {
         preference.checkPlaceScope(projects)
         context.coordinator.host?.follow(projects)
         guard let page = view as? WKWebView else { return }
@@ -188,5 +209,8 @@ package struct SharedPage: NSViewRepresentable {
         page.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
     }
 
-    package static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.host?.close() }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.active = false
+        coordinator.host?.close()
+    }
 }

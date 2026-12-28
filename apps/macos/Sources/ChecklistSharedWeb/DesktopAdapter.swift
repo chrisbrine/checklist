@@ -139,7 +139,6 @@ enum DesktopAdapter {
     /// For a page of another module. The rules of the surface are checked natively, so this only shapes a request.
     static let port = """
         const portRequest = async (kind, args = {}) => {
-          if (kind === "native_page") return request("native");
           if (kind !== "place" && !capabilities.requests.includes(kind)) throw Error("Unknown request");
           const fields = {};
           for (const [name, value] of Object.entries(args)) {
@@ -150,7 +149,7 @@ enum DesktopAdapter {
         };
         Object.defineProperty(window, "__checklistHost", {value: Object.freeze({
           version: 1, modifier: "⌘", place: capabilities.place, request: portRequest,
-          capabilities: Object.freeze([...new Set(["native_page", "chrome", "place", ...capabilities.capabilities])])
+          capabilities: Object.freeze([...new Set(["chrome", "place", ...capabilities.capabilities])])
         })});
         """
 
