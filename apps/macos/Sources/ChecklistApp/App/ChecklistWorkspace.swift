@@ -31,6 +31,7 @@ struct ChecklistWorkspace: View {
     @AppStorage("sidebarVisible") private var sidebarVisible = true
     @AppStorage("sidebarWidth") private var sidebarWidth = 224.0
     @GestureState private var sidebarDrag: CGFloat = 0
+    @State private var agentSheet: WorkspaceAgentSheet?
 
     var body: some View {
         HStack(spacing: Spacing.none) {
@@ -142,6 +143,9 @@ struct ChecklistWorkspace: View {
                     destination = .tickets
                 })
             }
+            .sheet(item: $agentSheet) { target in
+                SharedAgentSheet(target: target, refresh: watcher.refresh)
+            }
         case .needsYou:
             if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
                 NeedsYouPlace(watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
@@ -169,8 +173,9 @@ struct ChecklistWorkspace: View {
                 WorkspacePageSpec(pageName: name, switchTitle: title, preference: preference, hasSearch: hasSearch),
                 projects: projects,
                 host: (watcher.status == .current ? watcher.client : nil, routes.runtime?.connection.desktopEvents),
-                registry: {
-                    switch name {
+                registry: { offers in
+                    bridge.offers = offers
+                    return switch name {
                     case WorkspacePageRegistry.agentsName: WorkspacePageRegistry.agents(projects: projects, desk: bridge)
                     case WorkspacePageRegistry.activityName: WorkspacePageRegistry.activity(projects: projects, desk: bridge)
                     default: WorkspacePageRegistry.overview(projects: projects, desk: bridge)
@@ -193,13 +198,23 @@ struct ChecklistWorkspace: View {
             mediaProject = nil
             destination = .tickets
         }
-        handlers.openInbox = { project, kind, id in
+        handlers.openInbox = { project, kind, id, query in
             if let project, let kind, let id { routes.openInbox(project: project, kind: kind, id: id) }
-            else { select(.needsYou, project: nil) }
+            else if kind == nil, id == nil {
+                if watcher.navigation.current != nil { watcher.close() }
+                mediaProject = nil
+                routes.state?.needsYou.list(project: project, query: query)
+                destination = .needsYou
+            }
+        }
+        handlers.openAgent = { target in
+            guard destination == .agents, agentSheet == nil, target.current != nil else { throw PageRefusal() }
+            agentSheet = target
         }
         handlers.openSettings = { routes.open(.projectSettings(WatchID($0, $0))) }
         handlers.refresh = watcher.refresh
-        return WorkspaceDeskBridge(handlers: handlers, visibleRows: watcher.projects.value ?? [])
+        let reads = watcher.client.map { AgentReads(client: $0, windowID: routes.state?.windowID) }
+        return WorkspaceDeskBridge(handlers: handlers, watcher: watcher, reads: reads)
     }
 
     @ViewBuilder private var archivedProjectBanner: some View {

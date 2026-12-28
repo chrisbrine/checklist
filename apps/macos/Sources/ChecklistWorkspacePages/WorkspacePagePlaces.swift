@@ -1,3 +1,4 @@
+import ChecklistOverview
 import ChecklistSharedWeb
 import ChecklistStyle
 import ChecklistTransport
@@ -34,7 +35,8 @@ package struct WorkspacePagePlace<Native: View>: View {
     let projects: [PageProject]
     let client: ChecklistClient?
     let events: DesktopEvents?
-    let makeRegistry: () -> PageRegistry
+    let makeRegistry: (WorkspaceOffers) -> PageRegistry
+    @State private var offers = WorkspaceOffers()
     let native: () -> Native
     @State private var commands: PageCommands
 
@@ -42,7 +44,7 @@ package struct WorkspacePagePlace<Native: View>: View {
         _ spec: WorkspacePageSpec,
         projects: [PageProject],
         host: (ChecklistClient?, DesktopEvents?),
-        registry: @escaping () -> PageRegistry,
+        registry: @escaping (WorkspaceOffers) -> PageRegistry,
         @ViewBuilder native: @escaping () -> Native
     ) {
         self.spec = spec
@@ -53,6 +55,8 @@ package struct WorkspacePagePlace<Native: View>: View {
         _commands = State(initialValue: PageCommands(hasSearch: spec.hasSearch))
     }
 
+    @AccessibilityFocusState private var focusOffer: Bool
+
     private var showsShared: Bool {
         spec.preference.shared && client != nil && events != nil && !projects.isEmpty
     }
@@ -61,19 +65,29 @@ package struct WorkspacePagePlace<Native: View>: View {
         VStack(spacing: Spacing.none) {
             switchBar
             if showsShared, let client, let events {
+                if let offer = offers.pending { offerBar(offer) }
                 SharedPage(
                     spec.pageName,
-                    in: makeRegistry(),
+                    in: makeRegistry(offers),
                     projects: projects,
                     host: (client, events),
                     window: (spec.preference, commands)
                 )
                 .id(ObjectIdentifier(client))
+                .onDisappear { offers.cancel() }
                 .focusedSceneValue(\.sharedPage, commands)
             } else {
                 native()
             }
         }
+    }
+
+    private func offerBar(_ offer: WorkspaceOffers.Offer) -> some View {
+        HStack {
+            Button(offer.title) { offers.resolve(offer.id, confirmed: true) }
+                .accessibilityFocused($focusOffer)
+            Button("Cancel") { offers.resolve(offer.id, confirmed: false) }.keyboardShortcut(.cancelAction)
+        }.id(offer.id).onAppear { focusOffer = true }
     }
 
     private var switchBar: some View {
@@ -91,6 +105,40 @@ package struct WorkspacePagePlace<Native: View>: View {
     }
 }
 
+@MainActor @Observable
+package final class WorkspaceOffers {
+    struct Offer {
+        let id = UUID()
+        let title: String
+        let deadline: ContinuousClock.Instant
+        let action: @MainActor (Bool) -> Void
+    }
+    private(set) var pending: Offer?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+
+    func show(_ title: String, for lifetime: Duration = .seconds(30), action: @escaping @MainActor (Bool) -> Void) {
+        cancel()
+        let offer = Offer(title: title, deadline: .now.advanced(by: lifetime), action: action)
+        pending = offer
+        timer = Task { [weak self, id = offer.id, deadline = offer.deadline] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            self?.resolve(id, confirmed: false)
+        }
+    }
+
+    func cancel() {
+        if let pending { resolve(pending.id, confirmed: false) }
+    }
+
+    func resolve(_ id: UUID, confirmed: Bool) {
+        guard let offer = pending, offer.id == id else { return }
+        pending = nil
+        timer?.cancel()
+        timer = nil
+        offer.action(confirmed && .now < offer.deadline)
+    }
+}
+
 /// Typed desk bridge connecting `AgentsSurface`, `ActivitySurface`, `OverviewSurface`, and
 /// `ProjectInfoSurface` back to native window navigation and `ChecklistWorkspaceSettings`.
 @MainActor
@@ -100,29 +148,36 @@ package final class WorkspaceDeskBridge: PeopleDesk, ActivityDesk, OverviewDesk,
         package var openTicket: @MainActor (WatchID) -> Void = { _ in }
         package var openTriage: @MainActor (WatchID) -> Void = { _ in }
         package var openWork: @MainActor (String, String) -> Void = { _, _ in }
-        package var openInbox: @MainActor (String?, String?, String?) -> Void = { _, _, _ in }
+        package var openInbox: @MainActor (String?, String?, String?, String?) -> Void = { _, _, _, _ in }
         package var openSettings: @MainActor (String) -> Void = { _ in }
-        package var clearDigest: @MainActor (String?) async throws -> String = { _ in
-            ISO8601DateFormatter().string(from: Date())
-        }
+        package var openAgent: (@MainActor (WorkspaceAgentSheet) throws -> Void)?
         package var refresh: @MainActor () -> Void = {}
 
         package init() {}
     }
 
-    private let handlers: Handlers
-    private var visibleProjects: Set<PageID> = []
-    private var visibleRows: [WatchRow] = []
-    package private(set) var pendingOffer: (title: String, action: @MainActor () -> Void)?
+    let handlers: Handlers
+    private(set) var visibleProjects: Set<PageID> = []
+    package var offers: WorkspaceOffers?
+    let access: WorkspaceAccess?
+    var prepared: WorkspaceAgentSheet?
 
-    package init(handlers: Handlers, visibleRows: [WatchRow] = []) {
+    package init(handlers: Handlers, watcher: WatchModel? = nil, reads: (any LegacyAgentReads)? = nil) {
         self.handlers = handlers
-        self.visibleRows = visibleRows
+        access = watcher.flatMap { WorkspaceAccess(watcher: $0, reads: reads) }
     }
 
-    package func sheets() async -> Set<String> { [] }
-    package func keep(_ projects: Set<PageID>) { visibleProjects = projects }
-    package func reread() { handlers.refresh() }
+    package func keep(_ projects: Set<PageID>) {
+        if projects != visibleProjects {
+            prepared = nil
+        }
+        offers?.cancel()
+        visibleProjects = projects
+    }
+    package func reread() {
+        offers?.cancel()
+        handlers.refresh()
+    }
 
     package func openProject(_ project: PageID) {
         guard visibleProjects.contains(project) else { return }
@@ -144,36 +199,43 @@ package final class WorkspaceDeskBridge: PeopleDesk, ActivityDesk, OverviewDesk,
         handlers.openWork(session.text, project.text)
     }
 
-    package func openInbox(project: PageID?, kind: String?, id: PageID?) {
+    package func openInbox(project: PageID?, kind: String?, id: PageID?, query: String?) {
         if let project, !visibleProjects.contains(project) { return }
-        handlers.openInbox(project?.text, kind, id?.text)
+        handlers.openInbox(project?.text, kind, id?.text, query)
     }
 
     package func openSettings(project: PageID) {
-        guard visibleProjects.contains(project) else { return }
+        guard let authority = try? checked(project) else { return }
         guard let target = WorkspaceSettingsHandoff.resolve(
-            projectID: project.text, visibleProjects: visibleRows, connected: true
+            projectID: project.text, visibleProjects: authority.watcher.projects.value ?? [], connected: true
         ) else { return }
         handlers.openSettings(target.projectID)
     }
 
-    package func openSheet(_ sheet: String, project: PageID?, machine: PageID?, session: PageID?) {
-        if let project, !visibleProjects.contains(project) { return }
-        if sheet == "project_settings", let project { openSettings(project: project) }
-        _ = (machine, session)
-    }
-
-    package func clearDigest(project: PageID?) async throws -> String {
-        if let project, !visibleProjects.contains(project) { throw PageRefusal() }
-        return try await handlers.clearDigest(project?.text)
-    }
-
     package func offer(_ title: String, action: @escaping @MainActor () -> Void) {
-        pendingOffer = (title, action)
+        offers?.show(title) { if $0 { action() } }
+    }
+
+    private func grants() throws -> [PageID: WatchValue] {
+        let authority = try checked(nil)
+        var grants: [PageID: WatchValue] = [:]
+        for row in authority.watcher.projects.value ?? [] {
+            let project = PageID(row.id.project)
+            if visibleProjects.contains(project) { grants[project] = row.value["grant_generation"] }
+        }
+        guard grants.count == visibleProjects.count else { throw PageRefusal() }
+        return grants
+    }
+
+    package func offerClear(_ action: @escaping @MainActor (Bool) -> Void) {
+        guard let offers, let before = try? grants() else { return action(false) }
+        offers.show("Clear completed tickets") { [weak self] confirmed in
+            action(confirmed && (try? self?.grants()) == before)
+        }
     }
 
     package static func projectInfo(
-        visibleRows: [WatchRow],
+        watcher: WatchModel,
         close: @escaping @MainActor () -> Void,
         settings: @escaping @MainActor (String) -> Void,
         refresh: @escaping @MainActor () -> Void
@@ -182,7 +244,7 @@ package final class WorkspaceDeskBridge: PeopleDesk, ActivityDesk, OverviewDesk,
         handlers.openProject = { _ in close() }
         handlers.openSettings = settings
         handlers.refresh = refresh
-        return WorkspaceDeskBridge(handlers: handlers, visibleRows: visibleRows)
+        return WorkspaceDeskBridge(handlers: handlers, watcher: watcher)
     }
 }
 
@@ -214,7 +276,10 @@ package struct ProjectInfoPlace<Native: View>: View {
                 WorkspacePageSpec(pageName: WorkspacePageRegistry.projectInfoName, switchTitle: "Project Info", preference: preference),
                 projects: [project],
                 host: host,
-                registry: { WorkspacePageRegistry.projectInfo(project: project, desk: bridge) },
+                registry: { offers in
+                    bridge.offers = offers
+                    return WorkspacePageRegistry.projectInfo(project: project, desk: bridge)
+                },
                 native: native
             )
         } else {

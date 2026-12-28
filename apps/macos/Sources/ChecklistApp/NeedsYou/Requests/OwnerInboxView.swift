@@ -7,6 +7,7 @@ public struct OwnerInboxLink: Equatable, Sendable {
     package enum Arrival: Equatable, Sendable {
         /// `requests`: the open requests from the start, without a selection or a search.
         case requests, tickets, row(RequestTarget)
+        case filtered(project: OpaqueID?, query: String)
     }
 
     package let target: OwnerInboxTarget?
@@ -15,6 +16,16 @@ public struct OwnerInboxLink: Equatable, Sendable {
 
     public init(target: OwnerInboxTarget) { self.target = target; arrival = nil }
     package init(arrival: Arrival) { target = nil; self.arrival = arrival }
+
+    var query: String {
+        if case .filtered(_, let text) = arrival { return text }
+        return ""
+    }
+
+    func includes(_ entry: InboxEntry, visible: Set<OpaqueID>?) -> Bool {
+        guard case .filtered(let project?, _) = arrival else { return true }
+        return entry.id.project.opaqueID == project && visible?.contains(project) == true
+    }
 }
 
 package struct CurrentOwnerRequest: PreferenceKey {
@@ -104,7 +115,7 @@ public struct OwnerInboxView: View {
         rowTarget = nil
         showTickets = link.arrival == .tickets
         linked = nil
-        model.search("")
+        model.search(link.query)
         model.select(.open)
         linkIssue = nil
         if case .row(let row) = link.arrival {
@@ -195,10 +206,10 @@ public struct OwnerInboxView: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if model.entries.isEmpty && model.mediaHistory.filter(allows).isEmpty {
+        if model.entries.filter(allows).isEmpty && model.mediaHistory.filter(allows).isEmpty {
             if model.loading {
                 ProgressView("Loading Needs You…")
-            } else if model.issue == nil {
+            } else if model.issue == nil && model.next == nil {
                 if model.searchTerm != nil { Text("No matching requests").foregroundStyle(.secondary) }
                 else { OwnerInboxEmptyState(title: model.status.emptyTitle, showsDetail: model.status == .open) }
             }
@@ -242,7 +253,7 @@ public struct OwnerInboxView: View {
     }
 
     private func allows(_ entry: InboxEntry) -> Bool {
-        guard !model.scopeRefused, model.allows(entry) else { return false }
+        guard !model.scopeRefused, model.allows(entry), link?.includes(entry, visible: visibleProjects) != false else { return false }
         if linked == entry.id || (entry.id.kind == .media && entry.status == .answered) {
             return entry.id.project.opaqueID.map { visibleProjects?.contains($0) == true } == true
         }

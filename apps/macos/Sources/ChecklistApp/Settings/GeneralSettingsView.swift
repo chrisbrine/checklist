@@ -92,6 +92,7 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
             StorageSettingsView(client: StorageClient(client, namespace: settingsStorageReader), projects: projects,
                                 refreshID: storageRefreshID, open: open)
                 .id(ObjectIdentifier(client))
+                .administration(.storage, client: client, project: nil)
         } else {
             ContentUnavailableView("Storage unavailable", systemImage: "externaldrive",
                                    description: Text("Connect this Mac to Checklist in Connection."))

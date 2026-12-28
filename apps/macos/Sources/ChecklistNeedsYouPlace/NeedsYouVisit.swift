@@ -32,6 +32,17 @@ package final class NeedsYouVisit {
     /// The owner pressed a count: in the sidebar, with ⌘2 or in the Dock menu.
     package func arrive() { want(.count) }
 
+    /// An Overview search goes straight to a list. It must never run count arrival or reopen a previous alert.
+    package func list(project: String?, query: String?) {
+        (open, expected, notice, wish, turn) = (nil, nil, nil, nil, turn + 1)
+        lead(OwnerInboxLink(arrival: .filtered(project: project.opaqueID, query: query ?? "")))
+    }
+
+    func switched() {
+        if let open { show(open) }
+        else if case .filtered = link?.arrival { call = link }
+    }
+
     /// An alert, a backup link or a note leads to one request. An alert of an older release can lack it.
     package func follow(_ target: RequestTarget?) { want(.link(target)) }
 

@@ -33,7 +33,7 @@ struct WatchDetailView: View {
 
     private func projectInfo(_ id: WatchID) -> some View {
         let row = model.projects.value?.first { $0.id == id }
-        let bridge = WorkspaceDeskBridge.projectInfo(visibleRows: model.projects.value ?? [], close: model.close,
+        let bridge = WorkspaceDeskBridge.projectInfo(watcher: model, close: model.close,
             settings: { routes.open(.projectSettings(WatchID($0, $0))) }, refresh: model.refresh)
         return ProjectInfoPlace(project: PageProject(id: id.project, name: row?.title ?? id.project),
             preference: routes.state?.workspacePages.projectInfo,

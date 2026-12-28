@@ -48,6 +48,7 @@ struct WorkspaceRoot: View {
         }
         .frame(minWidth: 600, minHeight: 440)
         .sheet(item: $state.sheet, content: sheet)
+        .environment(\.administrationPresenter, state.adminPresenter(runtime))
         .modifier(WorkspaceProjectIcons(watcher: state.watcher, cache: runtime.projectIcons))
     }
 

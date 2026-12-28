@@ -55,6 +55,32 @@ final class NeedsYouVisitTests: XCTestCase {
         XCTAssertNil(visit.open, "The rule found that request closed")
     }
 
+    func testOverviewListSupersedesAnAlertAndKeepsExactProjectAndSearchAcrossSwitch() throws {
+        let visit = NeedsYouVisit(window: nil, defaults: try defaults())
+        let exact = RequestTarget(project: "p".opaqueID, request: "request-1".opaqueID, review: nil)
+        visit.show(exact)
+        visit.arrive()
+        visit.list(project: "p", query: "café")
+        XCTAssertNil(visit.open)
+        XCTAssertNil(visit.takeWish())
+        let link = try XCTUnwrap(visit.link)
+        XCTAssertEqual(link.query, "café")
+        let entry = try InboxEntry(wire(fixtureEntry("request", "request-1")))
+        XCTAssertTrue(link.includes(entry, visible: ["p".opaqueID]))
+        XCTAssertFalse(link.includes(entry, visible: []))
+        let expected = #"{"opens":false,"project_id":"p","query":"café","segment":"requests"}"#
+        XCTAssertEqual(visit.takeCall()?.call?.json, expected)
+        visit.switched()
+        XCTAssertEqual(visit.takeCall()?.call?.json, expected)
+        visit.list(project: "other", query: nil)
+        XCTAssertFalse(try XCTUnwrap(visit.link).includes(entry, visible: ["p".opaqueID, "other".opaqueID]))
+        visit.list(project: nil, query: "café")
+        XCTAssertEqual(visit.takeCall()?.call?.json, #"{"opens":false,"query":"café","segment":"requests"}"#)
+        visit.show(exact)
+        XCTAssertEqual(visit.link?.query, "")
+        XCTAssertEqual(visit.takeCall()?.call?.json, #"{"project_id":"p","request_id":"request-1"}"#)
+    }
+
     func testDockMenuNamesTheCountOfTheBadge() throws {
         var count = 0, opened = 0
         let dock = NeedsYouDock(count: { count }) { opened += 1 }

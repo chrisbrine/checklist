@@ -50,6 +50,7 @@ struct MediaTypeWorkspace: View {
                 roundID = id
                 creatingRound = false
             }
+            .administration(.newRound(typeID), client: api.client, project: api.project, sheet: true) { revision = UUID() }
         }
     }
 

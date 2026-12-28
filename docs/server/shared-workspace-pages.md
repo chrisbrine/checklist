@@ -1,8 +1,8 @@
 # Shared workspace pages
 
-**Share Agents, Activity, Overview and Project Info. Keep the Settings editors, Storage and Media administration native for good.** Put the information people need to follow work on every screen. Open the existing trusted controls from the desktop when someone needs to make a change.
+**“Share all seven areas”** was the owner's choice on 27 December 2026 in CL-T170 "Pass 42 · One shared version for web and Mac". The choice covered Overview, Activity, Agents, Project Info, Project Settings, Storage and Media administration. The question included the four-week command counts for the last three areas and the estimate of about 44,000 additional source and test lines.
 
-This is the decision and implementation plan for CL-901 "Audit owner usage, design shared Overview/Activity/Agents/Settings/Storage contract, and split CL-865" and CL-865 "Bring Overview, Activity, Agents, project settings, storage and the rare media sheets to the shared version". The child tickets below are proposals. Agent evaluation follows the 26 December 2026 direction. It does not represent an owner vote, release approval or permission to retire a page.
+CL-865 "Bring Overview, Activity, Agents, project settings, storage and the rare media sheets to the shared version" records the choice. It supersedes the recommendation to keep three editors native-only in CL-901 "Audit owner usage, design shared Overview/Activity/Agents/Settings/Storage contract, and split CL-865". That review established the [usage and cost estimates](#what-is-worth-moving). The earlier [Media comparison](shared-mac-web.md#implementation-order-and-release-gates) authorized continuing the work. Each page still needs [qualification](#what-qualifies-a-page). Keep Native as the default and fallback. Changing a default, deploying or removing a fallback requires its own decision.
 
 ## What the owner used
 
@@ -78,7 +78,7 @@ These are event rows, **never added to commands**. One action can emit multiple 
 | `media_round_delete`, older `media_round_deleted` | 0 / 2, 0 / 0 | 0 / 2, 0 / 114 | 0 / 2, 0 / 124 |
 | Ordinary `media_decide`, outside this split | 0 / 0 | 7 / 0 | 373 / 0 |
 
-The older app records an owner dismissal within four weeks and earlier project and policy changes. The seven recent decision events show why item review deserves a different treatment from running rounds. They do not identify bulk operations. Unattributed or service activity includes **228** backup creation events and **235** prune events in 30 days. Calling those owner clicks would reverse the Storage recommendation.
+The older app records an owner dismissal within four weeks and earlier project and policy changes. The seven recent decision events show why item review deserves a different treatment from running rounds. They do not identify bulk operations. Unattributed or service activity includes **228** backup creation events and **235** prune events in 30 days. Counting them as owner clicks would overstate Storage use.
 
 ### How to repeat the count
 
@@ -91,17 +91,19 @@ The older app records an owner dismissal within four weeks and earlier project a
 
 The Media review pass recorded **17,978 source lines and 11,253 test lines** across 11 tickets. The [CL-899 recount](shared-needs-you.md#measured-cost-of-media-review) gives 17,911 source lines and the [CL-900 recount and pass record](shared-tickets-design.md#what-the-first-page-has-cost) give 17,883 and 17,978. File classification explains the difference. Use the pass ratio (11,253 ÷ 17,978) for tests and the round's approximate **3,600 source lines per 1,000 Swift lines**. These scenarios compare full ports. Media included a player, server reads, host and trusted input. Reuse existing readers, services and tests before estimating time.
 
-| Area and function map | Swift lines | Comparable source + tests | Engineering decision |
-| --- | ---: | ---: | --- |
-| Agents, including the roster under Overview | 2,919 | 10,508 + 6,578 | **Move reads.** The browser already draws the roster and Received. One implementation can show who has work, where it runs and which notes arrived on all three platforms. Keep existing send and machine controls. |
-| Activity, 72–73 | 355 | 1,278 + 800 | **Move.** A small timeline answers what changed without opening each ticket. The main cost risk is filtering events correctly. |
-| Overview excluding the roster, 67–71 | 1,223 | 4,403 + 2,756 | **Move.** One cross-project starting point for requests, quiet work, recovery and reviews. Server counts avoid a second set of rules. |
-| Project Info | 156 | 562 + 352 | **Move reads.** Both clients already present the brief, policy and taxonomy. Extend that page with display facts the reader is allowed to see. |
-| Project Settings, 162–184 | 2,746 | 9,886 + 6,188 | **Keep editors native.** Zero recent signed edits and ten agent changes. The read benefit is in Info. One existing editor already handles authority, revisions, icons and folders. |
-| Storage, 190–201 | 2,077 | 7,477 + 4,680 | **Keep native.** One creation, a preview and evidence of a dismissed alert justify a direct path from the warning. The catalog and restore controls are installation-wide. No browser equivalent to consolidate. |
-| Rare Media sheets, 208–217, 225–226, 229–236 | 2,666 | 9,598 + 6,007 | **Keep administration native.** Agents handle the recent intake and lifecycle traffic. Preserve all owner controls, including historical publication and context workflows. The shared review page already offers the entry points. |
+The [command audit](#successful-commands) counts retained owner commands in the four weeks ending 26 December. Page opens are unmeasured throughout. The first proposal is preserved here so the change in scope is visible.
 
-Source counts come from the [active Mac client](../../apps/macos/Sources/ChecklistApp). The 2,902 lines in Overview include 1,679 in its Agents subdirectory, alongside 1,240 in the separate Agents directory. Count that work once. The 2,666 lines are the administration subset recorded in CL-860 within the 4,997-line Media folder. The **4,653** lines of read surfaces compare to about **16,751 source + 10,485 test** lines. Porting the other **7,489** would add exposure of about **26,960 + 16,875** lines with no second editor to retire. Even halving that estimate would leave about 21,900 lines to build and maintain. Neither group is a deletion target.
+| Area and function map | Owner commands | Swift lines | Comparable source + tests | Original proposal and reason | Owner choice |
+| --- | ---: | ---: | ---: | --- | --- |
+| [Agents](shared-mac-web-functions.md#agents-host-access-and-setup), including the roster under Overview | Unmeasured | 2,919 | 10,508 + 6,578 | Share the two clients’ roster, work and Received views | Share |
+| Activity, 72–73 | Unmeasured | 355 | 1,278 + 800 | Share a timeline with the reason in each row | Share |
+| Overview excluding the roster, 67–71 | Unmeasured | 1,223 | 4,403 + 2,756 | Share the starting page and server counts | Share |
+| Project Info | Unmeasured | 156 | 562 + 352 | Share brief, policy and taxonomy reads | Share |
+| [Project Settings](#project-settings), 162–184 | 0 | 2,746 | 9,886 + 6,188 | Retain one native editor given low use and sensitive policy controls | Share |
+| [Storage and backups](#storage-and-backups), 190–201 | 2 | 2,077 | 7,477 + 4,680 | Retain installation controls for one creation and one prune preview | Share |
+| [Media administration](#rare-media-sheets), 208–217, 225–226, 229–236 | 0 | 2,666 | 9,598 + 6,007 | Retain native sheets because agents performed recent intake and lifecycle work | Share |
+
+These are planning counts for the [Mac client](../../apps/macos/Sources/ChecklistApp) before the module moves. The 2,902 lines in Overview include 1,679 in its Agents subdirectory, alongside 1,240 in the separate Agents directory. Count that work once. The 2,666 lines are the administration subset recorded in CL-860 within the 4,997-line Media folder. The **4,653** lines of read surfaces compare to about **16,751 source + 10,485 test** lines. The other **7,489** compare to about **26,960 + 16,875** lines. These rounded estimates measure the scope of the change. They set no removal target.
 
 ## One workspace, four reads
 
@@ -162,15 +164,15 @@ Latest results           Show all 7  | Completed since 9 AM     Show all 5
 ```
 
 1. Give **Owner requests** the full width and the first three previews. One press opens title, instructions and state. **Open Needs You** opens that request, or the list from the heading. Answer there. Collapse an empty section to a single zero line.
-2. Show up to **five** project links with counts including zeros. **Ready for review** and **Ready for pickup** are count buttons. Each opens its own list with direct ticket links.
-3. Under **Working now** put three count buttons above **one** list of at most **three** tickets. Walk recovery or blocked, quiet, then active in server order. Keep the first occurrence of each (project, ticket), even with no active attempt. Show state and the most useful wait, handler or checkpoint. Never add the totals. Open a group's full list in place of the summary.
-4. Show up to **three** latest results by project and **three** completions with the cutoff. Keep one set of displayed ticket keys across the three ticket lists. Skip repeats in previews only. A request remains a distinct action. Keep each verdict and all group memberships in the focused lists. This caps the initial summary at **17 rows** across the whole page, including the requests. At narrow widths keep this reading order.
-5. Offer **Show all** whenever any row is hidden by clipping, deduplication or paging, even with no next cursor. Start the focused list at its first row. Preserve Back, Previous, Next and selection. Offer **Clear** only after the entire nonempty digest is displayed or its last focused page is reached.
+2. Show up to **five** project links with counts including zeros. Rank by open ticket count descending before limiting the server page, then by name with a stable tie break. **Ready for review** and **Ready for pickup** are count buttons. Each opens its own list with direct ticket links.
+3. Under **Working now** put three count buttons above **one** list of at most **three** tickets. Walk recovery or blocked, quiet, then active in server order. Keep the first occurrence of each (project, ticket), even with no active attempt. Reserve the third place for an active ticket if the first three would omit all active work. Show state and the most useful wait, handler or checkpoint. Never add the totals. Open a group's full list in place of the summary.
+4. Show up to **three** latest results by project and **three** completions with the cutoff. Keep one set of displayed ticket keys across the three ticket lists. Fill completions before results so that a passing verdict cannot hide a completion. Skip repeats in previews only. A request remains a distinct action. Keep each verdict and all group memberships in the focused lists. This caps the initial summary at **17 rows** across the whole page, including the requests. At narrow widths keep this reading order.
+5. Offer **Show all** whenever any row is hidden by clipping, deduplication or paging, even with no next cursor. Start the focused list at its first row. Preserve Back, Previous, Next and selection. Offer **Clear** only after the entire nonempty digest is displayed or every focused page has been displayed in sequence.
 6. Search replaces the groups with matching requests and a paged ticket list by status. Debounce for 220 ms, reset paging on scope or query change, cancel old reads and restore the digest on clearing search.
 
 ### Project Info
 
-Open with the verified icon or symbol, name, key prefix if supplied, state, brief and pinned decisions. Put effective rules, required gates, providers by role, batch policy, overrides, statuses and tags below. Preserve order, labels, category and retired state when provided. Details can show origin, revision, workspace label and cleanup rules on the authorized desktop. Show each part independently if a neighboring read fails. One press on **Project settings** opens the native editor for this project. Keep the trusted rule control reachable even though it currently lives in [Project Info](../../apps/macos/Sources/ChecklistApp/ProjectInfo/ProjectRule.swift). No page toggle, writable policy object or file picker.
+Open with the verified icon or symbol, name, key prefix if supplied, state, brief and pinned decisions. Put effective rules, required gates, providers by role, batch policy, overrides, statuses and tags below. Preserve order, labels, category and retired state when provided. Details can show origin, revision, workspace label and cleanup rules on the authorized desktop. Show each part independently if a neighboring read fails. One press on **Project settings** opens the selected editor for this project. Keep the [trusted rule control](../../apps/macos/Sources/ChecklistWorkspaceSettings/ProjectRule.swift) in the app. Info has no policy editor or file picker.
 
 ### Everyday actions
 
@@ -193,7 +195,7 @@ The sixth project costs one extra press for a shorter page. A ticket behind a co
 
 Follow [Needs You](shared-needs-you.md#reads) and [Tickets](shared-tickets-design.md#read-contract). The [browser reader](web-client.md) calls the gateway. The desktop uses [NativeProjection](../../apps/macos/Sources/ChecklistSharedWeb/NativeProjection.swift) to prefix the **same GET path and query** with `/v1/owner/web`, e.g. `/v1/owner/web/v1/workspace/activity`. Both receive the **same JSON contract** from one server statement and decoder per read. The existing full-message response is plain text on both. Swift validates scope and masks cursors. It never builds a second projection, joins native replies or rewrites a selector to a raw ID.
 
-Use one [registration](../../server/crates/checklist-api-identity/src/browser/routes.rs) for both paths. Keep [ReadPath](../../server/crates/checklist-wire/src/protocol/mod.rs), [ReadQuery](../../server/crates/checklist-wire/src/protocol/query.rs), [page routes](../../apps/web/routes.js), edge and surface allowlists closed. The public edge refuses the private prefix. Keep `/v1/workspace?surface=requests` unchanged. [Native workspace reads](../../server/crates/checklist-api-identity/src/owner_workspace.rs) are the comparison source for the native page. Native sheets retain their [owner API](api.md). If a server lacks a new read, offer Native for that page and keep compatible web reads. Never substitute an owner route or retry a denial with more rights.
+Use one [registration](../../server/crates/checklist-api-identity/src/browser/routes.rs) for both paths. Keep [ReadPath](../../server/crates/checklist-wire-reads/src/protocol/mod.rs), [ReadQuery](../../server/crates/checklist-wire-reads/src/protocol/query.rs), [page routes](../../apps/web/routes.js), edge and surface allowlists closed. The public edge refuses the private prefix. Keep `/v1/workspace?surface=requests` unchanged. [Native workspace reads](../../server/crates/checklist-api-identity/src/owner_workspace.rs) are the comparison source for the native page. Native sheets retain their [owner API](api.md). If a server lacks a new read, offer Native for that page and keep compatible web reads. Never substitute an owner route or retry a denial with more rights.
 
 | Surface | Path and permitted query | Additional right and result |
 | --- | --- | --- |
@@ -207,13 +209,13 @@ Use one [registration](../../server/crates/checklist-api-identity/src/browser/ro
 
 Require `projects_read` throughout. Each path variable is one validated segment. Both `p` and `project_id` use the canonical `p1_` selector. The server derives audience from authentication. Apply its project, row and field visibility **before** search, joins, ranking, totals, validators and cursors. Refuse a forbidden explicit project. For aggregates scope each slice separately. Mark a denied slice unavailable with no values or excluded count. A ticket-only reader learns nothing about requests, a request-only reader nothing about ticket matches. No hidden-text search. Test equal scopes for identical results and wider owner access only where authorized.
 
-- **Agents.** Reuse [roster and Received](../../server/crates/checklist-store-project-access/src/browser/rich/agents.rs), [web rows](../../apps/web/agents-view.js) and [selection rules](../../apps/macos/Sources/ChecklistApp/Agents/AgentsModel.swift). Work view includes current work or verified contact within two hours. Include quiet sessions on request. Exclude closed, ended and revoked sessions. Keep ended history separate. Include permitted unlinked sessions under Unknown computer. Resolve work only with ticket or Triage access. Keep delivery IDs distinct. Omit private paths, conversation IDs, issuer details and unverified links. Desktop management stays native.
-- **Activity.** Reuse [timeline ordering](../../server/crates/checklist-store-owner-service/src/owner_inbox/activity.sql). Owner scope follows the native visibility predicate. Browser scope uses [ticket history visibility](../../server/crates/checklist-store-project-access/src/browser/rich/requests/history.rs) and the label **Ticket activity**. Exclude private events. Match trimmed text case-insensitively on kind, kind with underscores replaced by spaces and visible reason only. Sort by time and private sequence descending. Freeze the first head and reset on changed coverage or retention. Keep sequence, head, floor and retention epoch private.
+- **Agents.** Reuse [roster and Received](../../server/crates/checklist-store-workspace-people/src/lib.rs), [web rows](../../apps/web/agents-view.js) and [selection rules](../../apps/macos/Sources/ChecklistApp/Agents/AgentsModel.swift). Work view includes current work or verified contact within two hours. Include quiet sessions on request. Exclude closed, ended and revoked sessions. Keep ended history separate. Include permitted unlinked sessions under Unknown computer. Resolve work only with ticket or Triage access. Keep delivery IDs distinct. Omit private paths, conversation IDs, issuer details and unverified links. Desktop management stays native.
+- **Activity.** Reuse [timeline ordering](../../server/crates/checklist-store-workspace-queries/src/activity.sql). Owner scope follows the native visibility predicate. Browser scope uses [ticket history visibility](../../server/crates/checklist-store-ticket-browser/src/history.rs) and the label **Ticket activity**. Exclude private events. Match trimmed text case-insensitively on kind, kind with underscores replaced by spaces and visible reason only. Sort by time and private sequence descending. Freeze the first head and reset on changed coverage or retention. Keep sequence, head, floor and retention epoch private.
 - **Info.** Keep [independent loads](../../apps/web/info-page.js) and the [Info renderer](../../apps/web/project-view.js). Reuse `decodeProjectDetail`, `decodePolicy` and `decodeTaxonomy`. Check project and per-part revision before combining. The server includes only authorized display facts in the extended DTO. No raw settings, paths or policy editor. Require exact version and digest for artwork or show the symbol.
 
 ### Counts are a server contract
 
-Use the same [Overview predicates and rank order](../../server/crates/checklist-store-owner-service/src/owner_inbox/overview.sql), [group limits](../../server/crates/checklist-store-owner-service/src/owner_inbox/overview.rs) and [summary projection](../../server/crates/checklist-store-project-service/src/projects/ticket_page/projection.rs). The first read returns `workspace_version=1`, `surface=overview` and `groups`. No cursor or limit there. A group's own page has `workspace_version,surface,rows,total,has_more,next_cursor,previous_cursor`. Validate the surface, nonnegative exact total, unique scoped rows and equivalence of `has_more` and a nonempty next cursor. Apply this page shape to Activity too. A focused read starts at page one with limit 50. Never feed a five-row preview cursor into a 50-row read. Preserve the server order, including tie breaks. Every focused total is the full matching count.
+Use the same [Overview predicates and rank order](../../server/crates/checklist-store-workspace-queries/src/overview.sql), [group limits](../../server/crates/checklist-store-workspace-queries/src/overview.rs) and [summary projection](../../server/crates/checklist-store-project-service/src/projects/ticket_page/projection.rs). The first read returns `workspace_version=1`, `surface=overview` and `groups`. No cursor or limit there. A group's own page has `workspace_version,surface,rows,total,has_more,next_cursor,previous_cursor`. Validate the surface, nonnegative exact total, unique scoped rows and equivalence of `has_more` and a nonempty next cursor. Apply this page shape to Activity too. A focused read starts at page one with limit 50. Never feed a five-row preview cursor into a 50-row read. Preserve the server order, including tie breaks. Every focused total is the full matching count.
 
 | Display | Authoritative value and server batch before display limits |
 | --- | --- |
@@ -230,6 +232,18 @@ A useful parity fixture has two visible projects with seven and zero open ticket
 
 Keep the initial and focused digest cutoff fixed, formatted as an ISO instant with a trailing `Z`. Only the combined read and `completed_since` take `since`. It is required for the latter. Follow [OverviewDigest](../../apps/macos/Sources/ChecklistApp/Overview/OverviewProjection.swift) and [visit handling](../../apps/macos/Sources/ChecklistApp/Overview/OverviewView.swift). Scope by installation, account and project or All. Start at the earlier of the saved baseline and entry time, defaulting to 24 hours before entry. Preserve the monotonic entry time rule with one safeguard for smaller previews. Advance only after the entire initial digest is displayed with no next page and visible count equal to total. A fourth completion hidden locally must survive the next visit even when all four were fetched. In a longer digest use explicit Clear at the end to advance to now and reload. Never advance on failure or a partial view. Reuse the native preference on desktop. Use a session-memory baseline in the browser and identify first use as **Last 24 hours**. No new persistent browser history.
 
+On desktop the [workspace registry](../../apps/web/workspace-pages.js) asks the host for the cutoff within the read deadline. Summary and completed work wait for the same visit to start. Summary omits the cutoff from its request. The Overview picker selects All or one of the authorized projects. Keep the same cutoff for refresh and every focused page in a visit. Only the next visit observes an automatic advance.
+
+| Desktop operation | Host checks and result |
+| --- | --- |
+| `begin_digest` | Take optional `project_id` (absent for All). Return `since`, `first` as the string `true` or `false`, and a view-local `visit` handle of 1–128 ASCII letters, digits, underscores or hyphens. |
+| `advance_digest` | Take the same scope and `visit`. Verify the current complete initial display and record the host’s entry time monotonically. An empty result acknowledges success. |
+| `clear_digest` | Take the same scope and `visit`. Require trusted input and verify the full nonempty display or the complete sequence of focused pages. Consume the handle and return a new visit with `first` set to `false` and the host’s new cutoff. |
+
+When the host sees no physical press, it offers a native **Clear completed tickets** button and focuses it for VoiceOver. The request waits for confirmation. Cancel, expiry after 30 seconds, closing the page, a live refresh or a change in access leaves the cutoff unchanged. The host checks the displayed visit again before saving and answers the original request once. Other native buttons keep their immediate acknowledgment.
+
+Bind each visit to installation, owner, window, generation and scope. Authorize the echoed read cutoff against that visit. The page supplies no time for a preference change. A missing or malformed reply cannot select a local clock. Exercise reopen after advance, after Clear and after a day with a hidden fourth completion, including two windows, late replies and grant changes.
+
 ### Four surfaces in one desktop host
 
 Implement the [CL-863 C surface](shared-needs-you.md#several-pages-several-projects) just as [CL-864 does](shared-tickets-design.md#one-more-surface-no-second-host). The interface is `package` and open to registration from another module. One `DesktopHost`, one web view per window, one generation. Each registered surface has **closed** reads, fields and operations.
@@ -238,16 +252,26 @@ Implement the [CL-863 C surface](shared-needs-you.md#several-pages-several-proje
 | --- | --- | --- | --- | --- |
 | Agents | Window or selected project, optional computer and session | Roster, sessions, Received and selected text. Computer, Agent, Received and work fields below | No files. Open ticket, Triage, assignee list, composer or verified computer controls | Projects, machines, sessions, work, messages and delivery |
 | Activity | Window or selected project, latest page | Activity page and event fields below | No files. Open an authorized project or ticket | Projects, history, visibility and retention |
-| Overview | Window or selected project, digest or focused group | Groups, summary and CL-863 RequestDetail. Use the group and summary fields below | No files. Open project, ticket or inbox. Request local digest clear | Projects, tickets, attempts, waits, reviews, requests and timed health boundaries |
+| Overview | Window or selected project, digest or focused group | Groups, summary and CL-863 RequestDetail. Use the group and summary fields below | No files. Open project, ticket or inbox. Read, advance or clear the local digest | Projects, tickets, attempts, waits, reviews, requests and timed health boundaries |
 | Project Info | One selected project, start at brief | Project, Policy, Taxonomy and Info fields below | Only the displayed icon by exact version and digest. Open project, settings or rule sheet | Project, icon, policy and taxonomy |
 
 Window scope is host-selected, at most 2,048 active projects. A link never chooses grants. Refuse a whole reply for any foreign row, unknown field including nested names, wrong version or crossed selection. Remove a revoked project immediately, restart for the remainder and close on loss of the final grant. Mask `next_cursor` and `previous_cursor` at every depth with handles bound to the view, generation, read, scope and query. Refuse reuse across lists before transport. Keep the native event stream and file services.
 
-Use existing `place`, `open_project` and `open_ticket` operations and the typed CL-864 destinations. Resolve each displayed target again in the host. An external launch or viewer requires fresh trusted input. `openInbox` takes project, kind and ID for an exact request. The header opens the list. `native_sheet` accepts only the advertised destination and its current handle. `clear_digest` changes a local preference only after the host checks scope and completion. Never accept a timestamp from the page. Keep search, message text and drafts out of saved place. Unknown operations fail. Refresh, move, select, find and Back convey no write authority.
+Use existing `place`, `open_project` and `open_ticket` operations and the typed CL-864 destinations. Resolve each displayed target again in the host. An external launch or viewer requires fresh trusted input. `open_inbox` takes project, kind and ID for an exact request. The header opens the list with the selected project and search. Keep search, message text and drafts out of saved place. Unknown operations fail. Refresh, move, select, find and Back convey no write authority.
+
+Activity sends `place` when it displays a page, including when **Show latest** reveals a page already loaded in the background. The temporary `activity` field identifies the latest or older page by its first visible event and project. Match those IDs to a delivered page before accepting its ticket links. A background read alone leaves the visible page and its links intact. Keep the event marker, event text and search out of the saved place.
+
+For `native_sheet`, require a fresh press, an advertised sheet and the exact combination shown together in this view. Treat each field as a lookup key. Refuse a missing, extra or crossed target, even when the identifiers exist separately. Recheck the current grant and selection before presenting the native control.
+
+| Sheet | Fields beside `sheet` | Destination |
+| --- | --- | --- |
+| `send_note` | `project_id`, `session_id`, optional `task_id` | Open the composer for that current session. From a Received ticket group, retain the exact open ticket. Refuse a closed or changed target without silently dropping the ticket. |
+| `grant`, `rename`, `revoke` | `project_id`, `machine_id` | Open the matching computer control only for the verified machine shown in Details. |
+| `project_settings` | `project_id` | Open the selected project's Settings through the trusted handoff from Info. |
 
 ### Reply fields
 
-Use the existing [communication records](../../server/crates/checklist-wire/src/protocol/dto/communication.rs) and [project records](../../server/crates/checklist-wire/src/protocol/dto/projects.rs) by exact type. Register only the relevant fields per read. Validate in the shared Wasm decoder before rendering. The proposed additions follow.
+Use the existing [communication records](../../server/crates/checklist-wire-reads/src/protocol/dto/communication.rs) and [project records](../../server/crates/checklist-wire-reads/src/protocol/dto/projects.rs) by exact type. Register only the relevant fields per read. Validate in the shared Wasm decoder before rendering. The proposed additions follow.
 
 | Record | Names and limits |
 | --- | --- |
@@ -269,7 +293,20 @@ Use the existing [communication records](../../server/crates/checklist-wire/src/
 
 ## Native controls and the boundary around them
 
-Keep every service in [the permanent native list](shared-mac-web.md#stays-native-for-good). Connection, pairing, credentials, trust recovery, General Settings, version, session help, diagnostics export, designation and revocation must work even with a broken page bundle. Keep desktop alerts, permissions, exact target routing, dismissal and Dock badge, Quick Capture, menu bar, global shortcut, clipboard files, Finder and Dock drops, window lifecycle, menus, accessibility integration and quit protection. Keep the signed CLI, machine host, machine approvals, verified workspace binding, local references, upload and download verification, Quick Look, Open in, Show in Finder, folder exports and rollback. Native owns reads, the event stream, draft storage, the round desk, journal, key and signing on desktop.
+The [permanent native list](shared-mac-web.md#stays-native-for-good) applies to all seven areas. Share the forms, lists, previews and progress. Keep the following responsibilities in the app even after the shared pages qualify.
+
+| Native responsibility | Why it stays in the app |
+| --- | --- |
+| Connection, pairing, trust recovery, General Settings, version, session help and redacted diagnostics | Startup and recovery must work offline or with damaged page files. Installation designation, revocation and [integration credentials](../../apps/macos/Sources/ChecklistApp/Settings/IntegrationsSettingsTab.swift) belong to the trusted client. |
+| Credentials, key, signing, approvals, the owner-only rule switch and destructive confirmations | The app must identify the owner and show the exact target and consequences before committing. No page can approve itself. |
+| Desktop reads, live events, drafts, journal, Media desk, inspection and decision strip | One verified scope, durable pending work and trusted input must survive a reload, a second window or a lost reply. |
+| Machine host, signed CLI, machine approvals, workspace binding and [computer controls](../../apps/macos/Sources/ChecklistApp/Overview/Agents/AgentComputerAction.swift) | The verified issuer, machine and folder determine access. A displayed computer name or path carries no authority. |
+| File selection, clipboard files, transfers, Quick Look, Open in, Show in Finder and folder export | Local permissions, byte verification, lease lifetime and destination choice require the OS and native client. |
+| Alerts, permissions, dismissal, routing and Dock badge | Notifications must reach the correct target even with no workspace open. |
+| Quick Capture, global shortcut, menu bar, Dock and Finder drops, windows, menus, accessibility and quit protection | AppKit owns system input, focus, window restoration and safe handling of unsent work. |
+| Bundle verification, page switches and rollback | A failed launch or page crash must leave a working client. Keep the [four read switches](../../apps/macos/Sources/ChecklistWorkspacePages/WorkspacePagePreferences.swift) and add separate switches for Project Settings, Storage, Media setup and intake, and Media round management. Keep Media review independent. |
+
+Each administrative page uses the same [desktop host](../../apps/macos/Sources/ChecklistSharedWeb/PageSurface.swift). Negotiate the version and supported actions before showing an editor. The host returns bounded display fields, draft versions and opaque references to the exact records shown. The page proposes an edit against those references. Native code resolves them again, confirms the action, signs and journals it, then returns scoped progress or a receipt. A missing adapter, unsupported operation or old server leaves the native route usable. Switching pages keeps the selected target, draft and outstanding receipt without resending anything.
 
 **One invitation to open a sheet never constitutes consent to submit it.** On Mac verify the signed manifest, exact top document and origin, current WKWebView, main frame, navigation generation, installation and grant. Advertise only destinations valid for this view. Map a view-local handle to the exact displayed target. Re-read before presentation and again before commit. Reject a stale revision, selection, grant, preview, manifest or file version. Discard the confirmation, keep the draft and explain what changed. Never silently retarget it. The host constructs the canonical command from its own state. Use its real native input, explicit confirmations, durable journal and one admission. A second press or lost response reconciles the original result, including accepted operations. A reload never sends.
 
@@ -279,7 +316,7 @@ The browser gets **zero additional write authority**. Only the existing gated `h
 
 ### Project Settings
 
-Keep one [native settings sheet](../../apps/macos/Sources/ChecklistApp/ProjectSettings/ProjectSettingsSheet.swift) with its current project, tabs, Done, receipt and recovery. Returning from a sheet refreshes only affected parts and restores focus.
+The shared editor and the [native fallback](../../apps/macos/Sources/ChecklistApp/ProjectSettings/ProjectSettingsSheet.swift) keep the same project, tabs, Done, receipt and recovery. Restore focus on return and refresh only affected sections. Keep verified folder selection and the separate rule confirmation in the Mac app.
 
 | Map rows | Preserve and prove |
 | --- | --- |
@@ -292,7 +329,7 @@ Keep one [native settings sheet](../../apps/macos/Sources/ChecklistApp/ProjectSe
 
 ### Storage and backups
 
-Keep installation Storage in General Settings and project policy in the Storage tab. The existing [Storage client](../../apps/macos/Sources/ChecklistApp/Storage/StorageClient.swift) owns revalidation and [backup selection](../../apps/macos/Sources/ChecklistApp/Storage/BackupSelection.swift). For methods without `expected_revision`, keep the documented guard on the exact snapshot, prior value or digest.
+Open the shared Storage page from General Settings for installation controls and from the project’s Storage tab for project policy. A project link conveys no installation access. The existing [Storage client](../../apps/macos/Sources/ChecklistApp/Storage/StorageClient.swift) owns revalidation and [backup selection](../../apps/macos/Sources/ChecklistApp/Storage/BackupSelection.swift). For methods without `expected_revision`, keep the documented guard on the exact snapshot, prior value or digest.
 
 | Map rows | Preserve and prove |
 | --- | --- |
@@ -304,17 +341,28 @@ Keep installation Storage in General Settings and project policy in the Storage 
 
 ### Rare Media sheets
 
-Use one **Options** menu. The existing [sheet dispatcher](../../apps/macos/Sources/ChecklistSharedWeb/MediaSheet.swift) resolves displayed round and item against host state. Recheck state, type eligibility, selected item and project after asynchronous reads. Keep the [whole-round review design](shared-ui-design.md#media-review-the-page), item decisions, inspection and trusted native strip intact. Menu selection never performs a decision.
+Use one **Options** menu for the shared setup, intake and round management pages. Retain every native sheet as a fallback. The existing [sheet dispatcher](../../apps/macos/Sources/ChecklistSharedWeb/MediaSheet.swift) resolves displayed round and item against host state. Recheck state, type eligibility, selected item and project after asynchronous reads. Keep the [whole-round review design](shared-ui-design.md#media-review-the-page), item decisions, inspection and trusted native strip intact. Menu selection never performs a decision.
+
+Test each entry in the [Options menu](../../apps/web/media-host.js) for every permitted state. Pass the resolved target directly to the selected page. **Link ticket** defaults to the round. Offer the selected item only if it still belongs to this round. Lock the choice during a pending link. A setup or management switch leaves the review page and its selection in place.
+
+| Starting state | Setup and intake | Round management |
+| --- | --- | --- |
+| General | New round, Review types | — |
+| Draft | New item, Intake, Publish, Link ticket | Cancel |
+| Open | Link ticket | Group decisions, Rework, Follow-up round, Send result, Review context, Close, Cancel |
+| Closed | — | Follow-up round, Archive, Delete |
+| Canceled | — | Archive, Delete |
+| Archived | — | Delete |
 
 | Map rows | Preserve and prove |
 | --- | --- |
-| 208–210 | Native type creation, adoption of a reviewed revision, starter, rename, retire, restore and retired history. Validate the exact type and revision. |
+| 208–210 | Type creation, adoption of a reviewed revision, starter, rename, retire, restore and retired history. Validate the exact type and revision. |
 | 211 | Keep round selection, state, paging and refresh on the existing shared review page. |
-| 212–213 | Native Draft creation, item addition and scoped ticket search and links for item or round. Resolve the exact project, round and target again before linking. |
-| 214–216 | Native Finder selection, filename mapping, pasted lines and TSV preview, resume, group and slot edits, skip, freeze, confirm and capture remaining rows. Preserve intake revision, file identity and transfer state. |
+| 212–213 | Draft creation, item addition and scoped ticket search and links for item or round. Resolve the exact project, round and target again before linking. |
+| 214–216 | Native Finder selection and verified file access. Share filename mapping, pasted lines and TSV preview, resume, group and slot edits, skip, freeze, confirm and capture remaining rows. Preserve intake revision, file identity and transfer state. |
 | 217 | Preview the verified ready set and publish only that exact manifest after fresh validation. |
 | 225–226 | Trusted context or direction approval, keep pinned or migrate with reason, current attention set and observed context. Require renewed inspection when the target changes. |
-| 229–230 | Exact item, group or all-matching selection, selection preview and chunk journal. Respect pending item edits. Resume unsent chunks, retry only failures and retain per-item receipts. |
+| 229–230 | Start with an empty selection. Show item, group and all-matching choices, the exact preview and chunk progress. Keep the chunk journal in the host. Respect pending item edits. Resume unsent chunks, retry only failures and retain per-item receipts. |
 | 231–233 | Close only after pending, stale and missing-follow-up checks pass. Confirm cancellation and deletion with a reason, preserve archive and retained-original access, and fetch the deletion receipt. |
 | 234–236 | Validate the successor manifest and carried decisions, preview rework against the selected Epic and exact decisions, create or reuse tickets, and send results only to verified linked destinations. Display delivery evidence separately from acknowledgment. |
 
@@ -322,7 +370,7 @@ Keep the existing native protection tests, including settled presentation, exact
 
 ## Parallel tickets for CL-865
 
-Start **Shared Agents and Activity** and **Shared Overview and Project Info** together on synthetic responses. Start the foundation first for each shared dependency. The page modules can proceed as soon as CL-863 B releases them. Keep Settings as a native destination and Storage and Media as verification work. No administration port.
+The original split covers four read pages and the native controls they reach. CL-904 prepares the common foundation. CL-905–907 cover Agents and Activity, CL-908–910 cover Overview and Info, and CL-911–912 establish the trusted fallback behavior. The [administration work](#shared-administration) adds the other three areas. CL-865 integrates and qualifies all seven.
 
 ### Where the code fits
 
@@ -359,9 +407,9 @@ One integrator prepares three independently buildable commits. Follow [CL-863 ow
 
 | Commit | Starts after | Exclusive work |
 | --- | --- | --- |
-| F server | CL-744, CL-863 A, CL-864 T0 contract, T1 store and T3 web-core | Rust manifests, crate map, predicates, routes, example responses, decoders, catalog and edge handoff below |
+| F server | CL-744, CL-863 A and E, CL-864 T0 contract, T1 store and T8 catalog | Rust manifests, crate map, predicates, routes, example responses, decoders, catalog and edge handoff below |
 | F web | CL-863 B, CL-864 T0 page and T2 main pane | Web registry, imports, styles and edge tests below. Use the stable exports of 1B and 2B as they land |
-| F Mac | CL-863 C and D, CL-864 T0 Mac and all remaining ChecklistApp writers including T7 | Package, target moves, surface registration, separate page switches, native callbacks and affected tests below |
+| F Mac | CL-863 C, D and E, CL-864 T0 Mac and all remaining ChecklistApp writers including T7 | Package, target moves, surface registration, separate page switches, native callbacks and affected tests below |
 
 Paths use `R = server/crates/`, `W = apps/web/` and `M = apps/macos/`. F creates each new crate, Swift target **and test target before assigning its directory**. Each handoff includes a compiling public interface used by production and passing checks. Exercise real existing reads and reject unsupported extensions explicitly until enabled. No unused exports, empty targets or unchecked stubs.
 
@@ -374,7 +422,7 @@ Paths use `R = server/crates/`, `W = apps/web/` and `M = apps/macos/`. F creates
 
 Require zero net growth in the old Rust crates unless the checker demonstrates spare capacity. For every registry measure room at handoff, including imports, generated matches and test code. If a limit would break, split that responsibility in F and update the map **before** releasing the worker. Freeze dependencies at handoff. F's integrator alone refreshes the SQL catalog in reserved turns for 1A and 2A. Gate each landing with its catalog, affected plan tests and quality checks.
 
-**F web.** Own `W/workspace-pages.js`, `app.js`, `main.js`, `main-pane.js`, `list-page.js`, `project-view.js`, `routes.js`, `navigation.js`, `layout.js`, `style.css`, `events.js`, `host.js` and `testing/edge.js`. Register the routes and page exports as each pair becomes available. Keep existing exports callable until the switch. No other CL-865 worker edits these modules. Update `web-client.md` and `ui.md` in one documentation slot after the last CL-863/864 writer.
+**F web.** Own `W/index.html`, `workspace-pages.js`, `app.js`, `main.js`, `main-pane.js`, `list-page.js`, `project-view.js`, `routes.js`, `navigation.js`, `layout.js`, `style.css`, `events.js`, `host.js` and `testing/edge.js`. Register the routes and page exports as each pair becomes available. Keep existing exports callable until the switch. After the foundation hands off the registry, CL-865 connects the desktop digest and tests it with the host contract. Coordinate any further registration with the administration foundation. Serialize shared documentation changes after the last CL-863/864 writer.
 
 **F Mac.** Own `M/Package.swift`, `scripts/affected_checks.py`, `Sources/ChecklistApp/App/` and the initial moves. Move the three files in `ChecklistApp/ProjectInfo/` and the row-list `facts` overload in `Tickets/WatchDetailView.swift` to WorkspaceSettings. Preserve native access and existing test imports through package entries and the app's module exports. This target uses WatchCore, Style, Evidence, ProjectSettings, Owner and Transport. Keep the real rule change and confirmation here.
 
@@ -386,17 +434,34 @@ Each row owns all files including tests in its named new crates or targets after
 
 | Child | CL-863 / CL-864 predecessors and local gate | Exclusive scope and exit proof |
 | --- | --- | --- |
-| **1A · Shared Agents and Activity reads** | A / T0 contract, T1, T3 via F server | People store and wire crates. Work roster, sessions, Received and Activity only. Prove visibility, quiet vs ended, receipt identity, search, cutoff and paging. |
-| **1B · Shared Agents and Activity pages** | B / none | `W/agents-view.js`, `workspace-agents*`, `workspace-activity*`. Grouping, full message, timeline, retry, links, focus and live updates. Keep the composer separate. |
-| **1C · Desktop Agents and Activity** | C, D / T0 Mac and App writers through T7 via F Mac | WorkspacePeople and its tests. Verify both surfaces, selection, composer and computer destinations and refused forged opens. |
-| **2A · Shared Overview counts, search and Info** | A / T0 contract, T1, T3 via F server | Overview store and wire crates. Groups, summary and opt-in Info only. Compare native counts, order, grants, preview, previous and next on real reads. |
-| **2B · Shared Overview and Project Info pages** | B / none | `W/info-page.js`, `workspace-overview*`, `workspace-info*`. Reuse infoView. Prove rows 67–71, clipping, deduplication, search, digest and independent failures. |
-| **2C · Desktop Overview and Project Info** | C, D / T0 Mac and App writers through T7 via F Mac | WorkspaceSummary and its tests. Verify both surfaces, multiwindow baseline, request and ticket handoff and no policy change. |
-| **3 · Preserve the trusted Project Settings handoff** | Same as 2C via F Mac | WorkspaceSettings and its tests. Prove exact project, rule control, cancellation, stale revisions and rows 162–189. Exercise the entry with 2C. |
-| **4 · Verify native Storage and Media administration** | Same as 1C via F Mac and the last CL-863 warning handoff | WorkspaceAdminTests only. Reuse native coverage and verify changed destinations for rows 190–201 and every listed Media group. |
-| **J · Qualify each page** | All three F handoffs and that page's reviewed slices | Combined checks and evidence only. The orchestrator alone pins `M/Bundle/WebApp.sha256` after sibling pins and handles quality inventory. No registration waits for J. |
+| **CL-905 · 1A · Shared Agents and Activity reads** | A, E / T0 contract, T1, T8 via F server | People store and wire crates. Work roster, sessions, Received and Activity only. Prove visibility, quiet vs ended, receipt identity, search, cutoff and paging. |
+| **CL-906 · 1B · Shared Agents and Activity pages** | B / none | `W/agents-view.js`, `workspace-agents*`, `workspace-activity*`. Grouping, full message, timeline, retry, links, focus and live updates. Keep the composer separate. |
+| **CL-907 · 1C · Desktop Agents and Activity** | C, D, E / T0 Mac and App writers through T7 via F Mac | WorkspacePeople and its tests. Verify both surfaces, selection, composer and computer destinations and refused forged opens. |
+| **CL-908 · 2A · Shared Overview counts, search and Info** | A, E / T0 contract, T1, T8 via F server | Overview store and wire crates. Groups, summary and opt-in Info only. Compare native counts, order, grants, preview, previous and next on real reads. |
+| **CL-909 · 2B · Shared Overview and Project Info pages** | B / none | `W/info-page.js`, `workspace-overview*`, `workspace-info*`. Reuse infoView. Prove rows 67–71, clipping, deduplication, search, digest and independent failures. |
+| **CL-910 · 2C · Desktop Overview and Project Info** | C, D, E / T0 Mac and App writers through T7 via F Mac | WorkspaceSummary and its tests. Verify both surfaces, multiwindow baseline, request and ticket handoff and no policy change. |
+| **CL-911 · 3 · Preserve the trusted Project Settings handoff** | Same as 2C via F Mac | WorkspaceSettings and its tests. Prove exact project, rule control, cancellation, stale revisions and rows 162–189. Exercise the entry with 2C. |
+| **CL-912 · 4 · Verify native Storage and Media administration** | Same as 1C via F Mac and the last CL-863 warning handoff | WorkspaceAdminTests only. Reuse native coverage and verify changed destinations for rows 190–201 and every listed Media group. |
+| **CL-865 · Integrate and qualify each page** | That page’s reviewed implementation and foundation | Exercise the actual registry, host, service and fallbacks. After the CL-864 handover, CL-865 pins the coordinated web package in `M/Bundle/WebApp.sha256` once every runtime change is included. |
 
 CL-863 retains the inbox, count, warning, forms and approvals. CL-864 retains ticket, Epic and Triage views, filters, history, notes and mutations. Route to current destinations until the relevant switch passes. Keep 1B and 2B independently testable on fixtures. Qualify 1B/1C with 1A and 2B/2C with 2A. Serialize the warm Mac build lane and any shared manifest, edge or catalog edits. Report actual additions, tests and retained code separately. CL-862's installed evaluation governs rollout. No permission to switch defaults follows from a passing design.
+
+### Shared administration
+
+CL-942 "Connect shared administration pages to trusted Mac controls" follows CL-904. It owns the [versioned administration interface](shared-administration.md), the shared shell and startup hook, Mac registration, package and boundary checks, preferences and fixtures. Prove one complete round trip, refusal, fallback, older hosts and cleanup. Leave each feature’s controls to its pair.
+
+Each pair below uses that interface. The web ticket owns the listed prefix in `apps/web/`, including styles and tests. The Mac ticket owns the named Swift target and its tests. The Mac prerequisites keep the original trusted behavior available during the transition.
+
+| Area and function rows | Web ticket and prefix | Mac ticket and target | Additional Mac prerequisite and integration check |
+| --- | --- | --- | --- |
+| Project Settings, 162–184 | CL-943 · `workspace-admin-settings-*` | CL-944 · `ChecklistWorkspaceProjectAdmin` | CL-911. Open from Info, change a rule separately from ordinary edits, preview a remap and change a ticket before confirming. |
+| Storage and backups, 190–201 | CL-945 · `workspace-admin-storage-*` | CL-946 · `ChecklistWorkspaceStorageAdmin` | CL-912. Follow the warning, distinguish installation and project scope, change the prune set, recover a job, export to a chosen folder and verify an isolated restore. |
+| Media setup and intake, 208–217 | CL-947 · `workspace-admin-intake-*` | CL-948 · `ChecklistWorkspaceMediaIntake` | CL-912. Exercise Finder and TSV intake, skipped rows, resumed transfers and publication against an exact manifest. |
+| Media round management, 225–226 and 229–236 | CL-949 · `workspace-admin-rounds-*` | CL-950 · `ChecklistWorkspaceMediaLifecycle` | CL-912. Exercise context, group selection from empty, chunk recovery, close and deletion, succession, rework, links and delivery. |
+
+CL-865 connects each pair to the app with CL-942. Each web entry exports `mountAdmin(root, port)` and each Mac target provides an `AdminDesk`. Keep the desk and per-window preference stable while switching between `AdminPage` and the native view. Check the current installation, project and grants before opening. Keep the native view available when no authorized project anchors the window, including for installation Storage.
+
+Exercise the production page and Mac adapter together from their real entry points. Check all 21 Media menu routes through completion or cancellation, including the [preserved gaps](shared-mac-web-functions.md#preserved-gaps-from-earlier-cards). Opening a sheet proves only that it opens. In Chromium and WebKit check light and dark, keyboard, narrow widths, large text, denied access, interrupted drafts, repeat presses and a missing host. An ordinary browser renders only data already authorized for that reader. Installation-only data and all new administrative commands stay inaccessible from the browser.
 
 ## What qualifies a page
 

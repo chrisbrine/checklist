@@ -34,6 +34,8 @@ package protocol PageSurface: AnyObject, Sendable {
     func perform(_ request: PageRequest) async throws -> [String: String]
     /// The app saw no real press, as with VoiceOver. Offer the same action as a native button, and do nothing else.
     func offer(_ request: PageRequest)
+    /// A native confirmation may need to return the actual result. A cancellation refuses the request.
+    func offer(_ request: PageRequest, reply: @escaping @MainActor @Sendable ([String: String]?) -> Void)
     /// What the page that follows after a dropped connection may get of this note. The surface builds it anew from IDs, states and
     /// distances that it knows, because the host saves nothing else. Nothing: the note is not kept.
     func kept(of place: PageValue) -> String?
@@ -49,6 +51,10 @@ package extension PageSurface {
     func accepts(_ address: PageAddress) -> Bool { true }
     func received(_ request: PageRequest) throws -> [String: String]? { nil }
     func offer(_ request: PageRequest) {}
+    func offer(_ request: PageRequest, reply: @escaping @MainActor @Sendable ([String: String]?) -> Void) {
+        offer(request)
+        reply(["offered": "native"])
+    }
     func kept(of place: PageValue) -> String? { nil }
     func changed() {}
 }

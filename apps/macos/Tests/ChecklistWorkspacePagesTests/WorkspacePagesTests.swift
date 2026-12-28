@@ -47,7 +47,6 @@ final class WorkspacePagesTests: XCTestCase {
         var openedProjects: [String] = []
         var handlers = WorkspaceDeskBridge.Handlers()
         handlers.openProject = { openedProjects.append($0) }
-        handlers.clearDigest = { _ in "2026-12-26T12:00:00Z" }
 
         let bridge = WorkspaceDeskBridge(handlers: handlers)
         bridge.keep([PageID("project-alpha")])
@@ -56,14 +55,14 @@ final class WorkspacePagesTests: XCTestCase {
         bridge.openProject(PageID("project-foreign"))
         XCTAssertEqual(openedProjects, ["project-alpha"])
 
-        let cleared = try await bridge.clearDigest(project: PageID("project-alpha"))
-        XCTAssertEqual(cleared, "2026-12-26T12:00:00Z")
-
-        do {
-            _ = try await bridge.clearDigest(project: PageID("project-foreign"))
-            XCTFail("Foreign project clearDigest must refuse")
-        } catch is PageRefusal {
-            // expected
+        let desk: any OverviewDesk = bridge
+        for project in [nil, PageID("project-alpha"), PageID("project-foreign")] {
+            do {
+                _ = try await desk.digestKey(project: project)
+                XCTFail("A disconnected window has no digest scope")
+            } catch is PageRefusal {}
         }
+        let sheets = await bridge.sheets()
+        XCTAssertTrue(sheets.isEmpty)
     }
 }

@@ -39,6 +39,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     weak var page: MediaBrowser?
     private var lastNumber = 0
     private var pending: [Int: Work] = [:]
+    var offer: (number: Int, reply: Reply)?
     private var watchdog: Task<Void, Never>?
     private var clock: Task<Void, Never>?
     private var teardown: () -> Void = {}
@@ -133,13 +134,9 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         do {
             guard controller === page?.configuration.userContentController, authorized(message) else { throw WatchIssue.denied }
-            let request = try DesktopRequest(message.body, view: view.uuidString, after: lastNumber, rules: rules.requests)
-            guard pending.count < 32 || request.rule?.immediate == true else { throw WatchIssue.denied }
-            try receive(request, reply: replyHandler)
+            try receive(message.body, reply: replyHandler)
         } catch { refuse(replyHandler) }
     }
-
-    private typealias Reply = @MainActor @Sendable (Any?, String?) -> Void
 
     private func refuse(_ reply: Reply) {
         reply(nil, "Request refused")
@@ -147,7 +144,9 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     }
 
     /// Here the message is still arriving. Text that the owner types goes over now, before any other work.
-    private func receive(_ request: DesktopRequest, reply: @escaping Reply) throws {
+    func receive(_ body: Any, reply: @escaping Reply) throws {
+        let request = try DesktopRequest(body, view: view.uuidString, after: lastNumber, rules: rules.requests)
+        guard !closed, pending.count < 32 || request.rule?.immediate == true else { throw WatchIssue.denied }
         lastNumber = request.number
         var action: PageRequest?
         if let rule = request.rule {
@@ -155,23 +154,13 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
             let asked = PageRequest(kind: request.kind, fields: request.fields, view: view, number: request.number)
             guard scope.allows(asked) else { throw WatchIssue.denied }
             if rule.press, page?.press.take() != true {
-                surface.offer(asked)
-                return finish(request, ["offered": "native"], reply: reply)
+                return try confirm(request, asking: asked, reply: reply)
             }
             if let result = try surface.received(asked) { return finish(request, result, reply: reply) }
             guard !rule.immediate else { throw WatchIssue.denied }
             action = asked
         }
         enqueue(request, action: action, reply: reply)
-    }
-
-    private func finish(_ request: DesktopRequest, _ result: Wire, reply: Reply) {
-        var result = result
-        result["view"] = view.uuidString
-        result["version"] = "1"
-        result["number"] = String(request.number)
-        trace(result)
-        reply(result, nil)
     }
 
     private func enqueue(_ request: DesktopRequest, action: PageRequest?, reply: @escaping Reply) {
@@ -277,6 +266,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     func close() {
         guard !closed else { return }
         closed = true
+        cancelOffer()
         scope.close()
         surface.end()
         watchdog?.cancel()
@@ -298,6 +288,7 @@ extension DesktopHost {
     func follow(_ projects: [PageProject]) {
         let before = scope.ids
         guard !closed, scope.replace(with: projects) else { return }
+        cancelOffer()
         guard scope.ids == before, let first = scope.projects.first else { return adopt(lost: !before.isSubset(of: scope.ids)) }
         // Only names changed. The page reads them again and keeps everything else.
         surface.scope(to: scope.projects)
@@ -314,6 +305,7 @@ extension DesktopHost {
     /// What this view holds of a lost project goes now: files, cursors, running reads and the picture of the page.
     /// The page then reads the others again and is shown when it follows their changes.
     private func adopt(lost: Bool) {
+        cancelOffer()
         guard !scope.projects.isEmpty else { return fail(.revoked) }
         surface.scope(to: scope.projects)
         if lost {

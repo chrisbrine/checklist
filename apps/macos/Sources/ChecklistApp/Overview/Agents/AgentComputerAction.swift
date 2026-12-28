@@ -12,6 +12,8 @@ package struct AgentComputerAction: Identifiable, Sendable {
     let coverage: AgentCoverage
     let kind: Kind
     private let legacyReads: any LegacyAgentReads
+    /// A shared roster names a particular enrollment, even when several use the same computer.
+    package var expectedIssuer: String?
 
     package init(reads: any LegacyAgentReads, computer: AgentRosterComputer, selection: AgentSelection,
                  coverage: AgentCoverage, kind: Kind = .revoke) {
@@ -93,10 +95,15 @@ package struct AgentComputerAction: Identifiable, Sendable {
     }
 
     private func identity(scope: InstallationScope) async throws -> String {
-        let reads = AgentIssuerRead(reads: legacyReads, selection: selection, generation: coverage.grant(selection.projectID))
-        let issuer = try await reads.issuer(computer)
+        let issuer = try await Self.issuer(reads: legacyReads, selection: selection, generation: coverage.grant(selection.projectID))
+        if let expectedIssuer, issuer.opaqueID != expectedIssuer.opaqueID { throw WatchIssue.changed }
         guard issuer.opaqueID != scope.issuer.opaqueID else { throw ClientError.stale }
         return issuer
+    }
+
+    package static func issuer(reads: any LegacyAgentReads, selection: AgentSelection, generation: String?) async throws -> String {
+        let lookup = AgentIssuerRead(reads: reads, selection: selection, generation: generation)
+        return try await lookup.issuer(selection.computer)
     }
 
     private func verifyOverview() async throws {

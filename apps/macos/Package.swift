@@ -64,7 +64,9 @@ let package = Package(
             name: "ChecklistWorkspacePages",
             dependencies: ["ChecklistSharedWeb", "ChecklistWorkspacePeople", "ChecklistWorkspaceSummary",
                            "ChecklistWorkspaceSettings", "ChecklistOverview", "ChecklistOwner",
-                           "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore"]
+                           "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore", "ChecklistPreferences",
+                           "ChecklistWorkspaceAdminHost", "ChecklistWorkspaceProjectAdmin", "ChecklistWorkspaceStorageAdmin",
+                           "ChecklistWorkspaceMediaIntake", "ChecklistWorkspaceMediaLifecycle"]
         ),
         .target(name: "ChecklistTransport", dependencies: ["ChecklistTransferQueue"], path: "Sources/ChecklistApp/Transport"),
         .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
@@ -90,7 +92,7 @@ let package = Package(
             exclude: ["App", "Connection", "Tickets", "Epics", "Style", "Transport", "NeedsYou", "OwnerActions",
                       "Evidence", "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage",
                       "Agents/AgentNote.swift", "Agents/AgentNoteView.swift", "Agents/AgentReads.swift",
-                      "Agents/AgentsModel.swift", "Agents/AgentsSection.swift"],
+                      "Agents/AgentsModel.swift", "Agents/AgentsSection.swift", "Agents/SharedAgentSheet.swift"],
             sources: ["NativeHandoff", "Agents/T3Ticket.swift", "Agents/T3TicketActions.swift"]
         ),
         .target(name: "ChecklistGroups", dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistTrustedControls"], path: "Sources/ChecklistApp/Tickets/Groups"),
@@ -260,7 +262,9 @@ let package = Package(
         .testTarget(
             name: "ChecklistWorkspacePagesTests",
             dependencies: ["ChecklistWorkspacePages", "ChecklistWorkspacePeople", "ChecklistWorkspaceSummary",
-                           "ChecklistWorkspaceSettings", "ChecklistSharedWeb", "ChecklistWatchCore", "ChecklistTransport"]
+                           "ChecklistWorkspaceSettings", "ChecklistSharedWeb", "ChecklistWatchCore", "ChecklistTransport",
+                           "ChecklistOverview", "ChecklistTestFixtures", "ChecklistStyle", "ChecklistWorkspaceAdminHost",
+                           "ChecklistWorkspaceMediaIntake", "ChecklistWorkspaceMediaLifecycle"]
         ),
         .testTarget(
             name: "ChecklistWorkspacePeopleTests",

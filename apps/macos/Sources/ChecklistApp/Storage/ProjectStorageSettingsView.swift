@@ -19,6 +19,7 @@ struct ProjectStorageSheet: View {
             .padding([.top, .horizontal], Spacing.page)
             Form { ProjectStorageSettingsView(client: client, project: project, open: open) }
                 .formStyle(.grouped)
+                .administration(.storage, client: client.client, project: project.id)
         }
         .frame(minWidth: 660, minHeight: 560)
     }

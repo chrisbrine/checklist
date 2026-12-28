@@ -56,6 +56,7 @@ package struct NeedsYouDraft {
 /// What the app asks the open page: a request, its row in the list, the list from its start without a search, or Your tickets.
 package enum NeedsYouCall {
     case open(NeedsYouRequest), row(NeedsYouRequest), list, tickets
+    case filtered(project: String?, query: String)
 
     package var json: String {
         func names(_ request: NeedsYouRequest) -> [String: Any] { ["project_id": request.project.text, "request_id": request.id.text] }
@@ -63,6 +64,8 @@ package enum NeedsYouCall {
         case .open(let request): Self.text(names(request))
         case .row(let request): Self.text(names(request).merging(["opens": false]) { $1 })
         case .list: Self.text(["segment": "requests", "opens": false] as [String: Any])
+        case .filtered(let project, let query):
+            Self.text((["segment": "requests", "opens": false, "project_id": project, "query": query] as [String: Any?]).compactMapValues { $0 })
         case .tickets: Self.text(["segment": "tickets"])
         }
     }

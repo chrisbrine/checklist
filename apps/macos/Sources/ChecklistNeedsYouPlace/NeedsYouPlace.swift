@@ -47,7 +47,7 @@ package struct NeedsYouPlace: View {
         .environment(\.requestProjectNames, Dictionary(watcher.projects.value?.map { ($0.id.project.opaqueID, $0.title) } ?? []) { first, _ in first })
         .task(id: visit.turn) { await follow() }
         .onChange(of: nativeRequest) { _, target in if let target, !isShared { visit.open = target } }
-        .onChange(of: visit.preference.shared) { if let open = visit.open { visit.show(open) } }
+        .onChange(of: visit.preference.shared) { visit.switched() }
         .sheet(isPresented: $showsReceipts, onDismiss: { if isShared { inbox.setOpen(false) } }) {
             VStack {
                 native
@@ -136,6 +136,7 @@ extension OwnerInboxLink {
     var call: NeedsYouCall? {
         switch arrival {
         case .requests: .list
+        case .filtered(let project, let query): .filtered(project: project?.rawValue, query: query)
         case .tickets: .tickets
         case .row(let target): .row(target.shared)
         case nil: target?.requestTarget.map { .open($0.shared) }

@@ -123,13 +123,17 @@ package struct MediaPage: View {
                                          openTicket: showTicket, changed: watcher.refresh)
                     Button("Done", action: dismissSheet).keyboardShortcut(.cancelAction)
                 }.padding().frame(width: 640, height: 500)
-            case .newRound: newRound(project: row.id.project)
+                .administration(.reviewTypes, client: client, project: row.id.project, sheet: true, changed: commands.refresh)
+            case .newRound:
+                newRound(project: row.id.project)
+                    .administration(.newRound(roundType), client: client, project: row.id.project, sheet: true, changed: commands.refresh)
             case .round(let action, let round, let item):
                 DesktopRoundForm(workspace: native, option: action, round: round, item: item, result: strip.card?.selection.result) {
                     sheet = nil
                     watcher.refresh()
                     commands.refresh()
                 }
+                .administration(.round(action, round, item), client: client, project: row.id.project, sheet: true, changed: commands.refresh)
             case .inspect(let targets): DesktopInspection(targets: targets, client: client, done: dismissSheet)
             }
         }

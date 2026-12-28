@@ -223,6 +223,7 @@ struct MediaRoundWorkspace: View {
         } else {
             MediaRoundForm(api: api, roundID: roundID, header: header, option: option, rows: page.rows,
                            listing: listing, finish: finishSheet)
+                .administration(.round(option, roundID, selected?.id), client: api.client, project: api.project, sheet: true, changed: reload)
         }
     }
 

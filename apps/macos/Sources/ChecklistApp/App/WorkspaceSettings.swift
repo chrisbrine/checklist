@@ -10,7 +10,8 @@ struct WorkspaceSettings: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let watcher = runtime.windows.foreground?.watcher ?? runtime.windows.primary.watcher
+        let window = runtime.windows.foreground ?? runtime.windows.primary
+        let watcher = window.watcher
         VStack(alignment: .leading, spacing: Spacing.none) {
             if modal { modalHeader }
             ApplicationSettingsView(context: context(watcher), extraGeneral: AnyView(Group {
@@ -21,6 +22,7 @@ struct WorkspaceSettings: View {
             }
         }
         .defaultAppStorage(.standard)
+        .environment(\.administrationPresenter, window.adminPresenter(runtime))
     }
 
     private var modalHeader: some View {
@@ -46,5 +48,12 @@ struct WorkspaceSettings: View {
                                storageRefreshID: watcher.storageInvalidationID)
             .withIntegrations(refreshID: watcher.integrationInvalidationID,
                               available: watcher.integrationsAvailable != false)
+    }
+}
+
+extension WorkspaceWindowState {
+    func adminPresenter(_ runtime: ChecklistRuntime) -> AdministrationPresenter {
+        WorkspaceAdministration.presenter(watcher: watcher, preferences: administration,
+            events: runtime.connection.desktopEvents, open: runtime.open)
     }
 }

@@ -209,8 +209,17 @@ async function policies(tab) {
     press("back");
   });
   assert.equal(await tab.run(() => !!root.querySelector('[data-key="cancel_job"]')), false);
+  assert.deepEqual(await tab.run(() => {
+    const preset = root.querySelector('[name="preset"]');
+    const done = root.querySelector('[name="done"]');
+    return [preset.value, [...preset.options].map(option => option.value), done.checked, done.labels[0].textContent];
+  }), ["keep_originals", ["clean_large_managed_on_archive", "keep_originals"], true, "Delete managed evidence after Done"]);
   await tab.run(() => { edit("budget", "200"); press("save_archive"); });
   assert.deepEqual(await tab.run(() => state.calls.at(-2)[2]), {preset: "keep_originals", threshold: "24", budget: "200", unit: "mib"});
+  await tab.run(() => { edit("preset", "clean_large_managed_on_archive"); press("save_archive"); });
+  assert.deepEqual(await tab.run(() => state.calls.at(-2)[2]), {
+    preset: "clean_large_managed_on_archive", threshold: "24", budget: "200", unit: "mib",
+  });
   await tab.run(() => { root.querySelector('[name="purge"]').click(); press("save_cleanup"); });
   assert.deepEqual(await tab.run(() => state.calls.at(-2)[2]), {done: "true", purge: "true", days: "7"});
 }

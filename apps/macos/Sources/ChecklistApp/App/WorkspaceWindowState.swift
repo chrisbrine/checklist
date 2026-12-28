@@ -3,6 +3,7 @@ import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
 import ChecklistWatchCore
+import ChecklistWorkspaceAdminHost
 import Foundation
 import Observation
 
@@ -14,6 +15,7 @@ final class WorkspaceWindowState {
     let ticketPages: TicketPagePreferences
     let needsYou: NeedsYouVisit
     let workspacePages: WorkspacePagePreferences
+    let administration: AdminPreferences
     let watcher: WatchModel
     let inbox: OwnerInboxModel
     let agents: AgentsModel
@@ -41,6 +43,7 @@ final class WorkspaceWindowState {
         ticketPages = TicketPagePreferences(window: windowID, defaults: preferences)
         needsYou = NeedsYouVisit(window: windowID, defaults: preferences)
         workspacePages = WorkspacePagePreferences(window: windowID, defaults: preferences)
+        administration = AdminPreferences(window: windowID, defaults: preferences)
         watcher = WatchModel(windowID: windowID)
         inbox = OwnerInboxModel(windowID: windowID)
         agents = AgentsModel(windowID: windowID)
@@ -65,6 +68,7 @@ final class WorkspaceWindowState {
             sharedMedia.leave()
             ticketPages.leave()
             workspacePages.leaveAll()
+            for page in [administration.settings, administration.storage, administration.intake, administration.rounds] { page.leave() }
         }
     }
 
