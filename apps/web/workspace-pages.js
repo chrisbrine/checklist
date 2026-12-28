@@ -19,6 +19,7 @@ const hostOps = {
   open_ticket: ["project_id", "task_id"],
   open_triage: ["project_id", "triage_id"],
   open_work: ["project_id", "session_id"],
+  received_shown: ["project_id", "session_id", "first_delivery_id", "next_cursor"],
   open_inbox: ["project_id", "kind", "id", "query"],
   native_sheet: ["sheet", "project_id", "machine_id", "session_id", "task_id"],
   begin_digest: ["project_id"],
@@ -176,8 +177,9 @@ export class WorkspacePages {
 
   #agentsPage() {
     if (!this.#agents) {
-      const hasWork = Boolean(this.#app.core?.decodeWorkspaceActivity);
-      this.#agents = new AgentsPage(this.#app, this.#ports(), {hasWork});
+      const hasWork = Boolean(this.#app.core?.decodeWorkspaceActivity), ports = this.#ports(), host = this.#host;
+      if (host.can("received_shown")) ports.receivedShown = shown => host.ask("received_shown", shown).catch(() => {});
+      this.#agents = new AgentsPage(this.#app, ports, {hasWork});
     }
     return this.#agents;
   }

@@ -57,6 +57,7 @@ export class SessionPanel {
   isListed = true;
   #folds = new Set();
   #lanes = new Map();
+  #reported = 0;
 
   constructor(page) { this.page = page; }
 
@@ -106,10 +107,19 @@ export class SessionPanel {
   #settled(notes) {
     if (!notes || this.notes !== notes) return;
     if (notes.error && isGone(notes.error)) return void this.page.sessionGone();
+    this.#reportPanel(notes);
     const left = new Set(notes.rows.map(row => row.id));
     for (const id of new Set([...this.texts.keys(), ...this.#openNotes()])) if (!left.has(id)) this.#forgetNote(id);
     for (const id of this.#openNotes()) if (!notes.error && this.#lacksText(id)) void this.readText(id);
     this.draw();
+  }
+
+  /** Only the reader knows whether it finished here or followed an open delivery onto another page. */
+  #reportPanel(notes) {
+    if (!notes.next || notes.error || notes.isLoading || notes.number === this.#reported) return;
+    this.#reported = notes.number;
+    this.page.ports.receivedShown?.({project_id: this.agent.project_id, session_id: this.agent.id,
+      first_delivery_id: notes.rows[0].id, next_cursor: notes.next});
   }
 
   /** Whether an open note still needs its text: nobody asked for it, or the last read failed for now. A text that is gone is not asked for again and again. */
