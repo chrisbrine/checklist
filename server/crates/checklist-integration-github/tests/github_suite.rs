@@ -6,6 +6,8 @@ mod adapter;
 mod adapter_intake;
 #[path = "github_suite/conformance.rs"]
 mod conformance;
+#[path = "github_suite/discovery.rs"]
+mod discovery;
 #[path = "github_suite/fixtures.rs"]
 mod fixtures;
 #[path = "github_suite/server.rs"]

@@ -1,6 +1,9 @@
 //! Client-alignment tests: `pending_action_count`/`install_url`, scope link annotations,
 //! owner-only `POST /v1/integrations/app-flow/start`, and dedicated `browser_integrations_read`.
 
+#[path = "organization_reads.rs"]
+mod organization_reads;
+
 use checklist_api_integrations::browser::{
     BrowserIntegrationsQuery, BrowserIntegrationsRead, browser_integrations_read,
 };

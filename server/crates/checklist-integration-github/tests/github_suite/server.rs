@@ -142,6 +142,7 @@ fn build_router(state: FakeGitHubState) -> Router {
         )
         .route("/installation/repositories", get(list_installation_repos))
         .route("/user", get(get_user))
+        .route("/user/orgs", get(crate::discovery::memberships))
         .route("/user/repos", get(list_user_repos))
         .route(
             "/repos/{owner}/{repo}/issues",
@@ -269,7 +270,11 @@ async fn convert_manifest(headers: HeaderMap, Path(code): Path<String>) -> Respo
         .into_response()
 }
 
-async fn list_installations(State(state): State<FakeGitHubState>, headers: HeaderMap) -> Response {
+async fn list_installations(
+    State(state): State<FakeGitHubState>,
+    headers: HeaderMap,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Response {
     if let Err(resp) = require_jwt_headers(&headers) {
         return resp;
     }
@@ -277,11 +282,17 @@ async fn list_installations(State(state): State<FakeGitHubState>, headers: Heade
     if !guard.installation_installed {
         return Json(json!([])).into_response();
     }
-    Json(Value::Array(vec![installation_json(
-        4455,
-        &guard.installation_permissions,
-    )]))
-    .into_response()
+    let page = parse_usize(&params, "page", 1);
+    let mut install = installation_json(4455, &guard.installation_permissions);
+    if page == 1 {
+        install["account"]["login"] = json!("elsewhere");
+        install["id"] = json!(8877);
+    }
+    let mut response = Json(json!([install])).into_response();
+    if page == 1 {
+        add_next_link(&mut response, "/app/installations", 2, 1);
+    }
+    response
 }
 
 async fn get_installation(
@@ -367,7 +378,10 @@ async fn list_user_repos(
 fn paginate_repos(path: &str, params: &BTreeMap<String, String>, wrapped: bool) -> Response {
     let per_page = parse_usize(params, "per_page", 100);
     let page = parse_usize(params, "page", 1).max(1);
-    let repos = fixtures::repositories();
+    let mut repos = fixtures::repositories();
+    if !wrapped && per_page == 2 {
+        repos.push(json!({"id":8844,"full_name":"Solo/me"}));
+    }
     let start = (page - 1).saturating_mul(per_page);
     let slice: Vec<Value> = repos.iter().skip(start).take(per_page).cloned().collect();
     let has_next = start + slice.len() < repos.len();

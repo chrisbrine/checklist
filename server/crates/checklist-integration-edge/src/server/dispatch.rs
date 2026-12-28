@@ -20,7 +20,9 @@ use crate::server::attachment::execute_attachment_download;
 pub(crate) const fn operation_label(op: &EdgeOperation) -> EdgeOperationLabel {
     match op {
         EdgeOperation::ValidateCredential => EdgeOperationLabel::ValidateCredential,
-        EdgeOperation::ListScopes { .. } => EdgeOperationLabel::ListScopes,
+        EdgeOperation::ListScopes { .. } | EdgeOperation::DiscoverScopes(_) => {
+            EdgeOperationLabel::ListScopes
+        }
         EdgeOperation::ListChangedItems { .. } => EdgeOperationLabel::ListChangedItems,
         EdgeOperation::FetchItemFull { .. } => EdgeOperationLabel::FetchItemFull,
         EdgeOperation::DownloadAttachment { .. } => EdgeOperationLabel::DownloadAttachment,
@@ -158,16 +160,15 @@ async fn dispatch_source_op(
             cursor,
             limit,
         } => {
-            let page = d
-                .source
-                .list_scopes(
-                    d.req_ctx,
-                    d.cred,
-                    query.as_deref(),
-                    cursor.as_deref(),
-                    limit,
-                )
-                .await?;
+            let src = d.source;
+            let (q, cur) = (query.as_deref(), cursor.as_deref());
+            let page = src.list_scopes(d.req_ctx, d.cred, q, cur, limit).await?;
+            Ok(EdgeOperationResult::ListScopes(page))
+        }
+        EdgeOperation::DiscoverScopes(request) => {
+            let source = d.source;
+            let mut page = source.discover_scopes(d.req_ctx, d.cred, &request).await?;
+            checklist_integration_gitea::git_remote::project_discovery(&request, &mut page);
             Ok(EdgeOperationResult::ListScopes(page))
         }
         EdgeOperation::ListChangedItems {
@@ -259,6 +260,8 @@ fn derive_scope_key(operation: &EdgeOperation, explicit: Option<&str>) -> Option
         | EdgeOperation::FetchItemFull { scope, .. }
         | EdgeOperation::DownloadAttachment { scope, .. }
         | EdgeOperation::ApplyAction { scope, .. } => Some(scope.canonical_id.clone()),
-        EdgeOperation::ValidateCredential | EdgeOperation::ListScopes { .. } => None,
+        EdgeOperation::ValidateCredential
+        | EdgeOperation::ListScopes { .. }
+        | EdgeOperation::DiscoverScopes(_) => None,
     }
 }

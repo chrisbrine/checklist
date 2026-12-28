@@ -71,6 +71,7 @@ pub(crate) async fn spawn_mock_gitea() -> MockGiteaServer {
     let app = Router::new()
         .route("/api/v1/user", get(handle_user))
         .route("/api/v1/user/repos", get(handle_user_repos))
+        .route("/api/v1/user/orgs", get(handle_orgs))
         .route("/api/v1/repos/search", get(handle_repo_search))
         .route("/api/v1/repos/issues/search", get(handle_issue_search))
         .route(
@@ -182,6 +183,14 @@ async fn handle_issue_search(
             .into_response();
     }
     (http::StatusCode::OK, Json(json!([]))).into_response()
+}
+
+async fn handle_orgs(extract::Query(params): extract::Query<BTreeMap<String, String>>) -> Response {
+    let orgs = vec![
+        json!({"name":"Alpha","username":"Alpha"}),
+        json!({"username":"legacy"}),
+    ];
+    paginate_json_array(orgs, &params, false)
 }
 
 async fn handle_user_repos(

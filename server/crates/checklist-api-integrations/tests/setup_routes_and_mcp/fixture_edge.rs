@@ -187,9 +187,19 @@ fn sentry_fake_config() -> FakeSourceConfig {
     );
     cfg.scopes = vec![make_scope(
         "acme/checklist",
-        "sentry.io",
+        "de.sentry.io",
         ExternalVisibility::Private,
     )];
+    cfg.items.insert(
+        "acme/checklist".into(),
+        vec![fake_item(
+            "sentry",
+            "de.sentry.io",
+            "acme/checklist",
+            "101",
+            NormalizedExternalState::Open,
+        )],
+    );
     cfg
 }
 

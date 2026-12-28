@@ -1,5 +1,8 @@
 //! `GiteaIssueSource` implementing `checklist_integration_core::IssueSource`.
 
+mod discovery;
+
+use checklist_integration_core::source::ScopeDiscovery;
 use checklist_integration_core::{
     AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage, ChangedItemsRequest,
     DownloadedAttachment, EdgeRequestContext, ExternalAction, ExternalActionReceipt, ExternalItem,
@@ -72,6 +75,15 @@ impl IssueSource for GiteaIssueSource {
             cursor,
             limit,
         ))
+    }
+
+    fn discover_scopes<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        request: &'a ScopeDiscovery,
+    ) -> SourceFuture<'a, Result<ScopePage, SourceError>> {
+        Box::pin(async move { discovery::list(&self.transport, ctx, credential, request).await })
     }
 
     fn list_changed_items<'a>(

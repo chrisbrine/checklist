@@ -5,13 +5,12 @@ mod assemble;
 mod attachments;
 mod fetch;
 mod intake;
+mod organizations;
 mod resolve;
 mod scopes;
 mod validate;
 
-use std::collections::BTreeMap;
-use std::sync::RwLock;
-
+use checklist_integration_core::source::ScopeDiscovery;
 use checklist_integration_core::{
     AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage, ChangedItemsRequest,
     DownloadedAttachment, EdgeRequestContext, ExternalAction, ExternalActionReceipt, ExternalItem,
@@ -21,20 +20,15 @@ use checklist_integration_core::{
 };
 use reqwest::Client;
 
-use crate::api::SentryOrganization;
 use crate::config::SentryConfig;
 use crate::http::SentryHttp;
-use crate::http::errors::ErrorContext;
-use crate::manifest::{SENTRY_DEFAULT_HOST, sentry_manifest};
+use crate::manifest::sentry_manifest;
 use crate::mapping::map_sentry_item_to_draft;
-
-const MAX_CACHED_REGIONS: usize = 256;
 
 /// Sentry (`sentry.io`) API v0 adapter implementing `IssueSource` (`CL-753`).
 pub struct SentryIssueSource {
     manifest: IntegrationProviderManifest,
     http: SentryHttp,
-    region_cache: RwLock<BTreeMap<String, String>>,
 }
 
 impl Default for SentryIssueSource {
@@ -53,110 +47,27 @@ impl SentryIssueSource {
     pub fn with_config(config: SentryConfig) -> Self {
         let manifest = sentry_manifest();
         let http = SentryHttp::new(config, manifest.clone());
-        Self {
-            manifest,
-            http,
-            region_cache: RwLock::new(BTreeMap::new()),
-        }
+        Self { manifest, http }
     }
 
-    /// Construct a `SentryIssueSource` backed by a caller-supplied `reqwest::Client`
-    /// (e.g. the edge's SSRF-guarded public CA client).
+    /// Use the edge's host-checked HTTP client.
     pub fn with_client(config: SentryConfig, client: Client) -> Self {
         let manifest = sentry_manifest();
         let http = SentryHttp::with_client(config, client, manifest.clone());
-        Self {
-            manifest,
-            http,
-            region_cache: RwLock::new(BTreeMap::new()),
-        }
-    }
-
-    pub(crate) fn cache_region(&self, org_slug: &str, region_host: &str) {
-        let key = org_slug.trim().to_ascii_lowercase();
-        let val = region_host.trim().to_ascii_lowercase();
-        if key.is_empty() || val.is_empty() {
-            return;
-        }
-        let Ok(mut guard) = self.region_cache.write() else {
-            return;
-        };
-        if guard.len() >= MAX_CACHED_REGIONS && !guard.contains_key(&key) {
-            guard.clear();
-        }
-        guard.insert(key, val);
-    }
-
-    pub(crate) fn cached_region(&self, org_slug: &str) -> Option<String> {
-        let key = org_slug.trim().to_ascii_lowercase();
-        self.region_cache
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(&key).cloned())
-    }
-
-    pub(crate) fn control_host(&self, ctx: &EdgeRequestContext) -> Result<String, SourceError> {
-        let host = if ctx.host.trim().is_empty() {
-            SENTRY_DEFAULT_HOST
-        } else {
-            ctx.host.trim()
-        };
-        self.http.validate_host(host)
+        Self { manifest, http }
     }
 
     pub(crate) async fn resolve_region_host(
         &self,
         ctx: &EdgeRequestContext,
         credential: &ResolvedCredential,
-        scope_host: Option<&str>,
+        _scope_host: Option<&str>,
         org_slug: &str,
     ) -> Result<String, SourceError> {
-        if let Some(explicit) = explicit_region_host(scope_host, ctx, credential) {
-            return self.http.validate_host(&explicit);
-        }
-        if let Some(cached) = self.cached_region(org_slug) {
-            return Ok(cached);
-        }
-        let (_, region_host) = self.discover_org(ctx, credential, Some(org_slug)).await?;
-        Ok(region_host)
-    }
-
-    pub(crate) async fn discover_org(
-        &self,
-        ctx: &EdgeRequestContext,
-        credential: &ResolvedCredential,
-        preferred_slug: Option<&str>,
-    ) -> Result<(SentryOrganization, String), SourceError> {
-        let control = self.control_host(ctx)?;
-        let resp = self
-            .http
-            .get_json::<Vec<SentryOrganization>>(
-                ctx,
-                credential,
-                &control,
-                "/api/0/organizations/",
-                ErrorContext::Credential {
-                    required_permission: "Organization: read",
-                },
-            )
-            .await?;
-        let org = select_organization(resp.value, preferred_slug).ok_or_else(|| {
-            SourceError::PermissionMissing {
-                missing_permissions: vec!["Organization: read".to_owned()],
-                message: "Sentry token cannot access any organization".to_owned(),
-            }
-        })?;
-        let region_host = match org
-            .links
-            .as_ref()
-            .and_then(|links| links.region_url.as_deref())
-            .filter(|url| !url.trim().is_empty())
-        {
-            Some(url) => self.http.extract_validated_region_host(url)?,
-            None => SENTRY_DEFAULT_HOST.to_owned(),
-        };
-        self.cache_region(&org.slug, &region_host);
-        Ok((org, region_host))
+        // Old connections can hold an unrelated regional host. Re-resolve for this grant.
+        Ok(organizations::find(self, ctx, credential, org_slug)
+            .await?
+            .host)
     }
 }
 
@@ -184,6 +95,15 @@ impl IssueSource for SentryIssueSource {
         Box::pin(scopes::list_scopes(
             self, ctx, credential, query, cursor, limit,
         ))
+    }
+
+    fn discover_scopes<'a>(
+        &'a self,
+        ctx: &'a EdgeRequestContext,
+        credential: &'a ResolvedCredential,
+        request: &'a ScopeDiscovery,
+    ) -> SourceFuture<'a, Result<ScopePage, SourceError>> {
+        Box::pin(scopes::discover(self, ctx, credential, request))
     }
 
     fn list_changed_items<'a>(
@@ -271,7 +191,7 @@ pub(crate) fn is_safe_slug(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
         && segment != ".."
-        && !segment.contains(['/', '\\', '?', '#'])
+        && !segment.contains(['%', '/', '\\', '?', '#'])
         && !segment.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
@@ -287,35 +207,4 @@ pub(crate) fn map_sentry_state(
     };
     let label = manifest.state_label(normalized).to_owned();
     (normalized, label)
-}
-
-fn explicit_region_host(
-    scope_host: Option<&str>,
-    ctx: &EdgeRequestContext,
-    credential: &ResolvedCredential,
-) -> Option<String> {
-    [
-        scope_host,
-        Some(ctx.host.as_str()),
-        Some(credential.host.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|candidate| candidate.trim().to_ascii_lowercase())
-    .find(|host| !host.is_empty() && host != SENTRY_DEFAULT_HOST)
-}
-
-fn select_organization(
-    orgs: Vec<SentryOrganization>,
-    preferred_slug: Option<&str>,
-) -> Option<SentryOrganization> {
-    if let Some(target) = preferred_slug.map(str::trim).filter(|s| !s.is_empty())
-        && let Some(matched) = orgs
-            .iter()
-            .find(|org| org.slug.eq_ignore_ascii_case(target))
-            .cloned()
-    {
-        return Some(matched);
-    }
-    orgs.into_iter().next()
 }

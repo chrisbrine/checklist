@@ -29,6 +29,7 @@ use crate::commands::helpers::{default_write_back_config, validate_write_back_co
 use crate::commands::{CommandInput, mk_event, submit_ephemeral_event, validate_scope_and_cap};
 use crate::error::{ApiError, ApiRes, bad, conflict};
 use crate::queries::parse_args;
+use crate::queries_scopes::scope_identity;
 use crate::types::link_json;
 
 #[derive(Clone, Deserialize)]
@@ -145,9 +146,10 @@ async fn apply_create(
     if let Some(eid) = a.epic_id.as_deref() {
         let _ = epics::get(db, pid, eid).await?;
     }
-    let mut inp = build_input(pid, a, (conn.provider_id, conn.host, m), wb, actor);
+    let (host, existing) = scope_identity(db, &conn, &a.external_scope).await?;
+    check_scope_available(db, pid, existing, visible).await?;
+    let mut inp = build_input(pid, a, (conn.provider_id, host, m), wb, actor);
     inp.webhook_secret_ciphertext = webhook_ct;
-    check_scope_available(db, &inp, visible).await?;
     let c = links::create_link_with_id(db, link_id, &inp).await?;
     applied.store(true, Ordering::SeqCst);
     let p = json!({ "link_id": c.id, "connection_id": c.connection_id, "provider_id": c.provider_id, "external_scope": c.external_scope });
@@ -180,25 +182,17 @@ fn resolve_create_write_back(m: &Manifest, a: &LinkCreateArgs) -> ApiRes {
 
 async fn check_scope_available(
     db: &mut PgConnection,
-    inp: &CreateLinkInput,
+    pid: &str,
+    existing: Option<String>,
     visible: Option<&[String]>,
 ) -> ApiRes<()> {
-    let existing = links::list_all_non_removed_links(db)
-        .await?
-        .into_iter()
-        .find(|l| {
-            l.provider_id == inp.provider_id
-                && l.host.eq_ignore_ascii_case(&inp.host)
-                && l.external_scope.eq_ignore_ascii_case(&inp.external_scope)
-        });
-    let Some(link) = existing else {
+    let Some(project) = existing else {
         return Ok(());
     };
-    let can_see = visible.is_none_or(|ps| ps.iter().any(|p| p == &link.project_id))
-        || link.project_id == inp.project_id;
+    let can_see = project == pid || visible.is_none_or(|ps| ps.contains(&project));
     let mut details = json!({});
     if can_see
-        && let Ok(proj) = load_project(db, &link.project_id).await
+        && let Ok(proj) = load_project(db, &project).await
         && let Some(name) = proj["name"].as_str()
     {
         details["existing_project_name"] = json!(name);

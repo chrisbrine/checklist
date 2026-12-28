@@ -20,6 +20,10 @@ use crate::server_handlers;
 #[derive(Clone)]
 pub(crate) struct FakeSentryState {
     pub(crate) region_url: String,
+    pub(crate) second_region: Option<String>,
+    pub(crate) omit_scopes: bool,
+    pub(crate) denied_orgs: Vec<String>,
+    pub(crate) one_org_per_page: bool,
     pub(crate) projects: Vec<Value>,
     pub(crate) issues: Vec<Value>,
     pub(crate) events: BTreeMap<(String, String), Value>,
@@ -62,6 +66,10 @@ impl FakeSentryState {
         attachments_list.insert("evt-big-2001".to_owned(), oversized_attachments_json());
         Self {
             region_url: region_url.to_owned(),
+            second_region: None,
+            omit_scopes: false,
+            denied_orgs: Vec::new(),
+            one_org_per_page: true,
             projects: vec![
                 project_json("10", "sudoku-ios", "Sudoku iOS", "swift"),
                 project_json("11", "sudoku-api", "Sudoku API", "rust"),
@@ -171,6 +179,9 @@ async fn handle_auth_index(State(state): State<SharedState>, headers: HeaderMap)
         Ok(tok) => tok,
         Err(resp) => return resp,
     };
+    if state.lock().unwrap().omit_scopes {
+        return Json(json!({"auth": {}})).into_response();
+    }
     let scopes = if token == TOKEN_MISSING_WRITE {
         json!(["org:read", "project:read", "event:read"])
     } else {
@@ -179,13 +190,24 @@ async fn handle_auth_index(State(state): State<SharedState>, headers: HeaderMap)
     Json(json!({ "auth": { "scopes": scopes } })).into_response()
 }
 
-async fn handle_orgs(State(state): State<SharedState>, headers: HeaderMap) -> Response {
+async fn handle_orgs(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Query(mut params): Query<BTreeMap<String, String>>,
+) -> Response {
     record_hit(&state, "/api/0/organizations/");
     if let Err(resp) = check_auth(&headers) {
         return resp;
     }
-    let region_url = state.lock().expect("lock").region_url.clone();
-    Json(json!([org_json("acme", "Acme Corp", &region_url)])).into_response()
+    let guard = state.lock().expect("lock");
+    let mut orgs = vec![org_json("acme", "Acme Corp", &guard.region_url)];
+    if let Some(url) = &guard.second_region {
+        orgs.push(org_json("beta", "Beta HQ", url));
+    }
+    if guard.one_org_per_page {
+        params.insert("per_page".into(), "1".into());
+    }
+    paginate_response(orgs, &params, "per_page")
 }
 
 async fn handle_projects(
@@ -198,7 +220,11 @@ async fn handle_projects(
     if let Err(resp) = check_auth(&headers) {
         return resp;
     }
-    let all = state.lock().expect("lock").projects.clone();
+    let guard = state.lock().expect("lock");
+    if guard.denied_orgs.contains(&org) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let all = guard.projects.clone();
     let filtered: Vec<Value> = match params.get("query") {
         Some(q) if !q.is_empty() => all
             .into_iter()

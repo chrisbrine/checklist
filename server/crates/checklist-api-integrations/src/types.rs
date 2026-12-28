@@ -1,7 +1,7 @@
 //! Sanitized wire serializers, query parsing, receipt encoding, and DTOs (§7.2–§7.3).
 
 use axum::http::StatusCode;
-use checklist_integration_core::{ExternalScope, IntegrationReasonCode};
+use checklist_integration_core::IntegrationReasonCode;
 use checklist_store_admission::{
     Interruption, OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal,
 };
@@ -9,23 +9,13 @@ use checklist_store_integrations::{
     CheckRunCounts, CheckRunLinkResult, CheckRunRecord, ConnectionRecord, ConnectionState,
     IntegrationLinkRecord,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::error::{ApiError, bad, status_for_wire_code};
 
 pub use checklist_integration_gitea::git_remote::ScopeSuggestion;
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ScopeListItem {
-    #[serde(flatten)]
-    pub scope: ExternalScope,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub linked_project_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub linked_project_name: Option<String>,
-}
 
 pub(crate) fn connection_json(r: ConnectionRecord, show_vault: bool, pending: i64) -> Value {
     let has_cred = r.has_ciphertext || r.vault_secret_name.is_some();
@@ -156,7 +146,8 @@ pub(crate) fn query_pairs_to_json(
 
 fn convert_scalar(method: &str, k: &str, v: String) -> Result<Value, ApiError> {
     match (method, k) {
-        ("integration_providers", "include_disabled") => match v.as_str() {
+        ("integration_providers", "include_disabled")
+        | ("integration_scopes_list", "organizations_only") => match v.as_str() {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
             _ => Err(bad(k, "must be boolean")),

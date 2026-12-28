@@ -106,8 +106,8 @@ async fn discovers_regional_host_and_routes_all_subsequent_calls_there() {
         .validate_credential(&ctx, &cred)
         .await
         .expect("validate_credential");
-    assert_eq!(account.resolved_api_host.as_deref(), Some("de.sentry.io"));
-    assert!(account.account_display.contains("acme"));
+    assert!(account.resolved_api_host.is_none());
+    assert_eq!(account.account_display, "Sentry account");
     let scopes = source
         .list_scopes(&ctx, &cred, None, None, 10)
         .await

@@ -29,27 +29,21 @@ pub(super) async fn validate_credential(
     {
         return Err(SourceError::CredentialExpired {
             expired_at: credential.expires_at,
-            message: "Sentry internal integration token has expired".to_owned(),
+            message: "Sentry access token has expired".to_owned(),
         });
     }
     let scopes = fetch_granted_scopes(source, ctx, credential).await?;
     check_declared_scopes(&scopes)?;
-    let (org, region_host) = source
-        .discover_org(ctx, credential, credential.account_hint.as_deref())
-        .await?;
-    if scopes.is_empty() {
-        probe_regional_project_access(source, ctx, credential, &region_host, &org.slug).await?;
-    }
-    let account_display = format_org_display(&org.name, &org.slug);
+    verify_access(source, ctx, credential, scopes.is_empty()).await?;
     let granted_scopes = if scopes.is_empty() {
         default_inferred_scopes()
     } else {
         scopes
     };
     Ok(ValidatedAccount {
-        account_display,
+        account_display: "Sentry account".into(),
         host: SENTRY_DEFAULT_HOST.to_owned(),
-        resolved_api_host: Some(region_host),
+        resolved_api_host: None,
         granted_scopes,
         missing_permissions: Vec::new(),
         permission_summary: format!("{PERM_ISSUE_EVENT_RW}, {PERM_PROJECT_READ}, {PERM_ORG_READ}"),
@@ -62,13 +56,12 @@ async fn fetch_granted_scopes(
     ctx: &EdgeRequestContext,
     credential: &ResolvedCredential,
 ) -> Result<Vec<String>, SourceError> {
-    let control = source.control_host(ctx)?;
     match source
         .http
         .get_json::<SentryAuthIndex>(
             ctx,
             credential,
-            &control,
+            SENTRY_DEFAULT_HOST,
             "/api/0/",
             ErrorContext::Credential {
                 required_permission: PERM_ORG_READ,
@@ -122,6 +115,56 @@ fn check_declared_scopes(scopes: &[String]) -> Result<(), SourceError> {
     })
 }
 
+// Continue past local denials while preserving errors from the control plane.
+// Bound both the control-plane walk and the number of regional probes.
+async fn verify_access(
+    source: &SentryIssueSource,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+    probe_projects: bool,
+) -> Result<(), SourceError> {
+    let mut cursor = None;
+    let mut missing = PERM_ORG_READ;
+    for _ in 0..32 {
+        let page =
+            super::organizations::page(source, ctx, credential, cursor.as_deref(), 2).await?;
+        if !page.scopes.is_empty() {
+            missing = PERM_PROJECT_READ;
+        }
+        if (!probe_projects && !page.scopes.is_empty())
+            || can_read_projects(source, ctx, credential, page.scopes).await?
+        {
+            return Ok(());
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Err(SourceError::PermissionMissing {
+                missing_permissions: vec![missing.into()],
+                message: "Sentry token cannot read any organization projects".into(),
+            });
+        }
+    }
+    Err(super::organizations::invalid_cursor())
+}
+
+async fn can_read_projects(
+    source: &SentryIssueSource,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+    orgs: Vec<checklist_integration_core::ExternalScope>,
+) -> Result<bool, SourceError> {
+    for org in orgs {
+        match probe_regional_project_access(source, ctx, credential, &org.host, &org.canonical_id)
+            .await
+        {
+            Ok(()) => return Ok(true),
+            Err(SourceError::ScopeNotFound { .. }) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 async fn probe_regional_project_access(
     source: &SentryIssueSource,
     ctx: &EdgeRequestContext,
@@ -137,21 +180,10 @@ async fn probe_regional_project_access(
             credential,
             region_host,
             &path,
-            ErrorContext::Credential {
-                required_permission: PERM_PROJECT_READ,
-            },
+            ErrorContext::Scope { scope: org_slug },
         )
         .await?;
     Ok(())
-}
-
-fn format_org_display(name: &str, slug: &str) -> String {
-    let clean_name = name.trim();
-    if clean_name.is_empty() || clean_name.eq_ignore_ascii_case(slug) {
-        slug.to_owned()
-    } else {
-        format!("{clean_name} ({slug})")
-    }
 }
 
 fn default_inferred_scopes() -> Vec<String> {

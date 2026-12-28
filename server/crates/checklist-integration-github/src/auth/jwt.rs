@@ -115,29 +115,17 @@ pub(super) async fn resolve_installation(
             .await
             .map_err(|err| attach_install_url(err, app_cred.app_slug.as_deref()))?;
         let inst: GhInstallation = GitHubHttpClient::parse_json(&resp.body)?;
+        if inst.id != inst_id {
+            return Err(SourceError::CredentialRejected {
+                message: "Installation ID changed".into(),
+            });
+        }
         return finalize_installation(inst, app_cred.account_login.as_deref());
     }
-    let resp = http
-        .send_api(
-            ctx,
-            ApiRequest {
-                method: Method::GET,
-                path_and_query: "/app/installations?per_page=10".to_owned(),
-                bearer_token: Some(jwt_token),
-                if_none_match: None,
-                json_body: None,
-                not_found: NotFoundKind::Installation,
-            },
-        )
-        .await?;
-    let installations: Vec<GhInstallation> = GitHubHttpClient::parse_json(&resp.body)?;
-    let Some(first) = installations.into_iter().next() else {
-        return Err(SourceError::InstallationMissing {
-            install_url: app_cred.app_slug.as_deref().map(app_install_url),
-            message: "GitHub App is not installed on any repository yet".to_owned(),
-        });
-    };
-    finalize_installation(first, app_cred.account_login.as_deref())
+    Err(SourceError::InstallationMissing {
+        install_url: app_cred.app_slug.as_deref().map(app_install_url),
+        message: "An installation must be resolved for the requested owner".into(),
+    })
 }
 
 fn finalize_installation(

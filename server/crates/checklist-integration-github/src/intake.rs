@@ -299,7 +299,7 @@ fn build_issues_query(request: ChangedItemsRequest<'_>, page: u32, per_page: u32
     encode_query_string(&params)
 }
 
-fn parse_page_cursor(cursor: Option<&str>) -> Result<u32, SourceError> {
+pub(crate) fn parse_page_cursor(cursor: Option<&str>) -> Result<u32, SourceError> {
     let raw = cursor.map(str::trim).unwrap_or_default();
     if raw.is_empty() {
         return Ok(1);
