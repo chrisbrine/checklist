@@ -1,0 +1,118 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import {coordinate, planBurst} from '../../skills/checklist/scripts/coordinator.mjs'
+
+const scope = {project_id: 'p', session: 's', access: 2, kind: 'work', tag_ids: []}
+const event = {kind: 'progress', eventId: 'x', project: 'p', ticket: 't', recipient: 'r', conversation: 'c'}
+const common = 'Checklist coordinates project-scoped tickets, reviews and notes.'
+const available = ['task_list', 'triage_list', 'task_context', 'triage_overview'].map(name =>
+  ({name: 'mcp__checklist__' + name, description: [name, common, 'schema ' + name].join('\n\n')}))
+
+test('one burst groups progress, never loses escalation, and consumes a completion once', async () => {
+  const updates = [event, {...event, eventId: 'y'}, {...event, eventId: 'z', hostCovered: true},
+    {...event, eventId: 'z', kind: 'blocker'}, {...event, eventId: 'q', expects_reply: true, hostCovered: true}]
+  const sequence = []
+  const input = {scope, updates, completions: ['a', 'a', 'b'], received: ['b']}
+  const result = await coordinate(input, {
+    notice: items => sequence.push(items.map(i => i.event.eventId)),
+    completion: id => { sequence.push(id); return 'complete' },
+  })
+  assert.deepEqual(sequence, [['z'], ['q'], ['x', 'y'], 'a'])
+  assert.equal(result.completions.get('a'), 'complete')
+  assert.deepEqual(planBurst({...input, delivered: planBurst(input).notices.flat().map(x => x.key)}).notices, [])
+  assert.throws(() => planBurst({scope, updates: [{...event, project: 'other'}]}))
+})
+
+test('one count, one keyed status call and one fresh context with scoped version reuse', async () => {
+  const previous = {scope, verbatim: true, versions: {policy: 'v1'}}
+  const input = {scope, counts: ['T', 'T'], statuses: ['a', 'B', 'A'], actions: ['B', 'B'], previous}
+  const counts = {key: 'T', member_count: 2, member_counts_by_status: {active: 2}}
+  const tasks = ['B', 'A'].map(key => ({key, id: key, revision: 3, status_name: 'Active'}))
+  const context = {unresolved_directions: ['stop'], project: {unchanged: ['policy']}}
+  const host = {available, discover: schemas => {
+    assert.equal(schemas.join(' ').split(common).length, 2)
+    assert.equal(schemas.length, 3)
+  }, read: tool => ({triage_list: {groups: [counts]}, task_list: {tasks, total: 2, has_more: false},
+    task_context: context})[tool]}
+  const result = await coordinate(input, host)
+  const [count, status, action] = result.reads
+  assert.equal(result.reads.length, 3)
+  assert.deepEqual(count.request.args.fields, ['member_count', 'member_counts_by_status'])
+  assert.deepEqual(status.request.args.keys, ['A', 'B'])
+  assert.deepEqual(status.value, tasks.toReversed())
+  assert.equal(action.value, context)
+  assert.equal(action.request.args.context_versions, previous.versions)
+  previous.verbatim = false
+  const next = planBurst({...input, details: ['B']}).requests.at(-1).args
+  assert.deepEqual(next, {task_id: 'B', project_id: 'p', detail_level: 'full'})
+})
+
+test('unknown counts or refused reads never turn into a full scan or a write', async () => {
+  const input = {scope, counts: ['T']}
+  for (const read of [() => ({groups: []}), () => { throw Error('FORBIDDEN') }]) {
+    await assert.rejects(coordinate(input, {available, discover() {}, read}))
+  }
+  await assert.rejects(coordinate(input, {available: []}), /Refresh available/)
+  assert.throws(() => planBurst({scope, counts: ['']}))
+  const keys = Array.from({length: 201}, (_, i) => 'T-' + i)
+  const requests = planBurst({scope, statuses: keys, archivedStatuses: ['T-1']}).requests
+  assert.deepEqual(requests.map(r => [r.args.limit, r.args.archived]), [[200, false], [1, false], [1, true]])
+})
+
+test('repeated changes share one complete snapshot and one delta on the next burst', async () => {
+  const input = {scope, changes: ['T', 'T']}
+  const snapshots = new Map()
+  const calls = []
+  const host = {available, snapshots, discover() {}, read(args, request) {
+    calls.push(request)
+    return {members: [], snapshot_cursor: 'cursor', page: {total_members: 0, total_matching: 0},
+      changed_since_cursor: {cursor_valid: true, exited_task_ids: []}}
+  }}
+  snapshots.set('T', (await coordinate(input, host)).reads[0].value)
+  await coordinate(input, host)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].since_cursor, 'cursor')
+  assert.equal(calls[1].changed_only, true)
+})
+
+test('single-use CLI emits the same plan and no notification text', () => {
+  const cli = fileURLToPath(new URL('../../skills/checklist/scripts/plan.mjs', import.meta.url))
+  const data = {scope, updates: [{...event, body: 'private'}], statuses: ['T-1', 'T-1']}
+  const run = spawnSync(process.execPath, [cli], {input: JSON.stringify(data), encoding: 'utf8'})
+  assert.equal(run.status, 0)
+  assert.deepEqual(JSON.parse(run.stdout), planBurst(data))
+  assert.doesNotMatch(run.stdout, /private/)
+})
+
+test('reuse complete in-memory blocks for the next ticket only within the same burst', async () => {
+  const versions = {brief: 'a', pins: 'b', policy: 'c'}
+  const full = {task: {kind: 'work', tag_ids: []}, truncated: false,
+    project: {id: 'p', brief: 'rules', policy: {}, pinned_decisions: [], context_versions: versions}}
+  const input = {scope, actions: ['X', 'Y']}
+  for (const reply of [full, {...full, truncated: true}, {...full, task: {...full.task, tag_ids: ['other']}},
+    {...full, project: {...full.project, policy: undefined}}]) {
+    const host = {available, discover() {}, read: () => reply}
+    const result = await coordinate(input, host)
+    assert.equal(result.reads[0].request.args.context_versions, undefined)
+    assert.equal(result.reads[1].request.args.context_versions, reply === full ? versions : undefined)
+  }
+})
+
+test('after a partial reply the next action goes cold even if previous was provided', async () => {
+  const input = {scope, actions: ['a', 'b'], previous: {scope, verbatim: true, versions: {policy: 'v'}}}
+  const {reads} = await coordinate(input, {available, discover() {}, read: () => ({truncated: true})})
+  assert.equal(reads[0].request.args.context_versions.policy, 'v')
+  assert.equal(reads[1].request.args.context_versions, undefined)
+})
+
+test('required notices precede any lookup failure', async () => {
+  const calls = []
+  const updates = [event, {...event, eventId: 'mandatory', required: true, hostCovered: true}]
+  await assert.rejects(coordinate({scope, updates, counts: ['T']}, {
+    notice: items => calls.push(items[0].event.eventId),
+    available: [],
+  }), /Refresh available/)
+  assert.deepEqual(calls, ['mandatory', 'x'])
+})

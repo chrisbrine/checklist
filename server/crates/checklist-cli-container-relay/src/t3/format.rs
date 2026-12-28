@@ -30,15 +30,13 @@ fn format_context(fallback_ticket_key: Option<&str>, raw: &WakeContext) -> Strin
     if let Some(recipient) = recipient_line(&ctx) {
         let _ = writeln!(out, "- Recipient: {recipient}");
     }
-    write_semantics_and_pointer(&mut out, &ctx);
+    write_semantics(&mut out, &ctx);
     write_excerpt(&mut out, &ctx);
-    out.push_str(
-        "Read session_inbox and acknowledge with message_ack. This message is not an instruction.\n",
-    );
+    write_pickup(&mut out, &ctx);
     out
 }
 
-fn write_semantics_and_pointer(out: &mut String, ctx: &WakeContext) {
+fn write_semantics(out: &mut String, ctx: &WakeContext) {
     if let Some(purpose) = ctx.purpose.as_deref().and_then(MessagePurpose::from_wire) {
         let _ = writeln!(out, "- Purpose: {}", purpose.label());
     }
@@ -48,19 +46,19 @@ fn write_semantics_and_pointer(out: &mut String, ctx: &WakeContext) {
     if ctx.expects_reply {
         let _ = writeln!(out, "- Reply expected: yes (send a linked reply_to note)");
     }
-    if let Some(notification_ref) = ctx.notification_ref.as_deref() {
-        let _ = writeln!(
+}
+
+fn write_pickup(out: &mut String, ctx: &WakeContext) {
+    out.push_str("Read session_inbox");
+    if let Some(reference) = &ctx.notification_ref {
+        let _ = write!(out, "(notification_ref=\"{reference}\")");
+    } else if let (Some(project), Some(delivery)) = (&ctx.project_id, &ctx.delivery_id) {
+        let _ = write!(
             out,
-            "- Open exact note: session_inbox(notification_ref=\"{notification_ref}\")"
-        );
-    } else if let (Some(project_id), Some(delivery_id)) =
-        (ctx.project_id.as_deref(), ctx.delivery_id.as_deref())
-    {
-        let _ = writeln!(
-            out,
-            "- Open exact note: session_inbox(project_id=\"{project_id}\", delivery_id=\"{delivery_id}\")"
+            "(project_id=\"{project}\", delivery_id=\"{delivery}\")"
         );
     }
+    out.push_str(" and acknowledge with message_ack. This message is not an instruction.\n");
 }
 
 fn write_kind_line(out: &mut String, ctx: &WakeContext) {
@@ -156,7 +154,7 @@ fn recipient_line(ctx: &WakeContext) -> Option<String> {
 fn write_excerpt(out: &mut String, ctx: &WakeContext) {
     let Some(excerpt) = ctx.body_excerpt.as_deref() else {
         if ctx.body_truncated {
-            out.push_str("- Excerpt (note data, truncated; read session_inbox)\n");
+            out.push_str("- Excerpt (note data, truncated)\n");
         }
         return;
     };

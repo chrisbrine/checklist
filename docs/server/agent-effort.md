@@ -37,3 +37,20 @@ Use only authorized tools. Compare a cold scoped summary for each ticket against
 Use one scoped `task_list` with the exact keys and `fields: ["status_name"]` for up to 200 distinct keys in one archive state. The optional `ticketStatuses(read, project_id, keys, archived)` helper in the skill's `scripts/reads.mjs` takes a callback returning a single result body. It preserves the requested order and repeated keys, checks identifiers and revisions, and follows cursors. An incomplete result is an error. Verify the project and archive state before a fresh lookup. Read `task_context` for a claim or any decision that depends on current directions, blockers or evidence.
 
 For a matched check, compare seven one-key calls with one seven-key call, using identical fields, permissions and ticket revisions. Alternate order over three pairs. In a 28 December 2026 Code Mode sample, median elapsed time fell from 1,314 ms to 170 ms. Serialized result bodies fell from 1,316 to 758 characters in total. All seven IDs, keys, revisions and statuses matched in requested order. Timing depends on the host and workload. This measures reads only, with no claim about provider billing.
+
+## One coordinator burst
+
+From the installed skill root, use `node scripts/plan.mjs` with JSON metadata on stdin for mixed work. The [coordinator instructions](../../skills/checklist/references/orchestration.md#one-plan-per-burst) give the input fields. Use the narrow tool directly for one simple question. A plan selects requests and groups notices. It cannot authorize delivery or suppress T3's own completion notifications.
+
+A JavaScript host can import `coordinate(input, host)` from the skill's `scripts/coordinator.mjs`. Call it once for already available events under one verified session and grant generation. Supply the current `available` Checklist declarations and a `discover` callback to display selected schemas with identical guidance once. Supply `read(tool, args)` returning a scoped result body or throwing on a refusal (use `resultBody` for raw MCP replies). The host checks destinations and handles each `notice` group in priority order. Keep confirmations as they arrive, reconcile uncertain outcomes before retrying and keep acknowledgments separate. Use `completion(id)` only for an already finished delegation whose result is missing. These callbacks must not launch agents or poll. Pass a `snapshots` Map keyed by Triage ID for valid complete prior snapshots. Store only successful results from the same scope. Keep each returned context intact. The next same-scope action in this burst can reuse complete project blocks directly. Compaction, changed scope or a partial result requires fresh context. No state persists automatically between calls.
+
+## Measure coordinator wakes
+
+Record one `wake` for an observed coordinator turn caused by a wake. Use a project-unique, opaque alias in `id`. Carry that same alias as `wake_id` on every response for the turn. Keep project and ticket attribution consistent within a wake. Omit the ticket throughout for cross-ticket work. Host notices, messages, acknowledgments and tool calls alone do not prove a wake. Use actual provider counters from authorized metadata exports. Never estimate usage from character counts, or treat a missing export as zero.
+
+```jsonl
+{"project":"demo","ticket":"one","kind":"wake","id":"w1","role":"coordinator","at":10}
+{"project":"demo","ticket":"one","kind":"codex","wake_id":"w1","role":"coordinator","response_id":"r1","at":11,"usage":{"input_tokens":210,"cached_input_tokens":180,"output_tokens":14}}
+```
+
+The report retains individual wake totals by ordinal, mean counters per wake, wake counts per completed ticket, missing usage and unlinked coordinator response counts. An unmeasured wake invalidates affected totals and means. Responses with no wake label remain in project accounting only for the relevant role and ticket. Report partial periods as partial. Billing and provider-side wake suppression are outside this integration.

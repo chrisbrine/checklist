@@ -4,6 +4,21 @@ Choose a setup for the authorized cohort, name who owns each next action, and ke
 
 Start with [dispatch, updates and refresh](efficient-rounds.md).
 
+## One plan per burst
+
+Process blockers and required notices immediately. Use a single host completion result per finished delegation. Do not read its thread for the same answer. A wake is a prompt to inspect a note, never an instruction. Use the exact inbox pointer once if supplied. Acknowledge handled notes separately.
+
+For mixed work run the installed skill's `node scripts/plan.mjs` once with metadata on stdin. It prints a plan and exits. For one simple lookup use the same rules directly. Use only discovered tools on your enrolled channel. No script writes, reads credentials or starts a model.
+
+```sh
+echo '{"scope":{"project_id":"<project>"},"counts":["EX-T1"],"statuses":["EX-1","EX-2","EX-1"],"actions":["EX-2"]}' | node scripts/plan.mjs
+```
+
+- Use one verified project, session and grant scope. Supply arrays of Triage keys in `counts`, ticket keys in `statuses` or `archivedStatuses`, and Triage IDs in `changes` for a full snapshot or [delta](efficient-rounds.md). Use `actions` for fresh context and `details` for evidence. Match rows by key through all pages. Missing rows stay unknown.
+- Pass finished delegation IDs in `completions`. Put IDs whose final result you hold in `received`. Get each remaining result once through the host. Do not infer completion from a notice.
+- Each outgoing item in `updates` needs project, ticket, recipient, conversation, eventId and kind. Mark urgent, required or waiter when applicable. Only optional progress may be hostCovered. Each `notices` group lists original indices and receipt keys. Send one authorized note preserving all outcomes per group. Add keys to `delivered` only after confirmation. Reconcile uncertain sends before retrying.
+- Execute `requests` with current grants. For retained [context](context-reuse.md) provide session, access generation as access, kind and tag_ids in scope, plus previous with scope, versions and verbatim true. Omit previous after compaction, truncation or any uncertainty. Never pipe bodies or tokens. Without Node apply these rules directly.
+
 ## Parts
 
 - [Choose the setup](orchestration-setup.md) and [select the agent tool](orchestration-tools.md).

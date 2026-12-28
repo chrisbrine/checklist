@@ -1,5 +1,6 @@
 // Matched disposable exercise. Counters and times are synthetic, never billing data.
-import {followUp, planUpdates} from '../../skills/checklist/scripts/coordination.mjs'
+import {followUp} from '../../skills/checklist/scripts/coordination.mjs'
+import {planBurst} from '../../skills/checklist/scripts/coordinator.mjs'
 import {taskRead} from '../../skills/checklist/scripts/reads.mjs'
 
 const scope = {session: 'demo', access: 1, project_id: 'board', kind: 'work', tag_ids: []}
@@ -37,7 +38,7 @@ export function replay(mode) {
     kind: 'progress', hostCovered: eventId === 'ready',
   }))
   emit('hostNotice', 'coordinator')
-  for (const group of reduced ? planUpdates(updates) : updates.map(item => [item])) {
+  for (const group of reduced ? planBurst({scope, updates}).notices : updates.map(item => [item])) {
     emit('notice', 'coordinator')
     emit('checklist', 'coordinator')
     emit('usage', 'coordinator', {uncached: 20 + group.length, cached: 100, output: 5})

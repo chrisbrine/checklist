@@ -1,6 +1,6 @@
 # Fewer interruptions during a round
 
-Use the current host and granted Checklist tools. [Select only needed schemas](tool-sets.md). Optional `scripts/coordination.mjs` and `scripts/reads.mjs` in this skill are pure decisions for an existing caller. No install, background loop or new runtime is needed.
+Use the current host and granted Checklist tools. [Select only needed schemas](tool-sets.md). For mixed updates use the [coordinator plan](orchestration.md#one-plan-per-burst). For a single question take the narrow read directly. Never poll.
 
 ## Before dispatch
 
@@ -17,7 +17,7 @@ Use the current host and granted Checklist tools. [Select only needed schemas](t
 
 ## Status only
 
-For known tickets use one project-scoped [key lookup](context-reuse-examples.md) before opening details. Never claim or clear a blocker from a status alone.
+For counts use `triage_list` with the exact key and fields `member_count`, `member_counts_by_status`. For known tickets use one project-scoped [key lookup](context-reuse-examples.md) before opening details. Never claim or clear a blocker from a status alone.
 
 ## After a notice
 

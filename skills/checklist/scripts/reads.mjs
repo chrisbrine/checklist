@@ -3,7 +3,8 @@
 function scopeKey(scope) {
   if (!scope) return null
   const {session, access, project_id, kind, tag_ids} = scope
-  if (![session, access, project_id, kind].every(Boolean) || !Array.isArray(tag_ids)) return null
+  if (![session, project_id, kind].every(nonblank) || !Array.isArray(tag_ids) || !tag_ids.every(nonblank)) return null
+  if (!(nonblank(access) || (Number.isSafeInteger(access) && access > 0))) return null
   return JSON.stringify([session, access, project_id, kind, [...tag_ids].sort()])
 }
 
@@ -11,10 +12,23 @@ export function taskRead(scope, task_id, previous, need) {
   const args = {project_id: scope.project_id, task_id}
   if (['body', 'history', 'evidence'].includes(need)) args.detail_level = 'full'
   const key = scopeKey(scope)
-  if (key && previous?.verbatim && key === scopeKey(previous.scope)) {
+  if (key && previous?.verbatim === true && !previous.truncated && key === scopeKey(previous.scope)) {
     args.context_versions = previous.versions
   }
   return args
+}
+
+// Only retain complete project blocks in the current in-memory result set.
+// A later response may omit an unchanged block. Never reconstruct it from a cursor.
+export function retainedContext(scope, reply, sentVersions) {
+  const {task, project} = reply
+  if (reply.truncated !== false || !project?.context_versions || !task) return
+  const actual = {...scope, project_id: project.id, kind: task.kind, tag_ids: task.tag_ids}
+  if (!scopeKey(scope) || scopeKey(scope) !== scopeKey(actual)) return
+  const blocks = ['brief', 'pinned_decisions', 'policy']
+  const present = key => project[key] != null || (sentVersions && project.unchanged?.includes(key))
+  if (!blocks.every(present)) return
+  return {scope: actual, versions: project.context_versions, verbatim: true}
 }
 
 // Keep one representation. Never discard the action, pending requests or findings.
@@ -99,7 +113,7 @@ export async function ticketStatuses(read, project_id, keys, archived = false) {
   const unique = new Set(ordered)
   if (!unique.size) return []
   if (unique.size > 200) throw new RangeError('Select at most 200 distinct keys per lookup')
-  const args = {project_id, archived, keys: [...unique], fields: ['status_name'], limit: unique.size}
+  const args = statusArgs(project_id, [...unique], archived)
   const rows = new Map()
   const seen = new Set()
   const ids = new Set()
@@ -114,6 +128,10 @@ export async function ticketStatuses(read, project_id, keys, archived = false) {
   } while (cursor)
   if (rows.size !== unique.size) throw new Error('Incomplete status lookup. Verify scope and archive state')
   return ordered.map(key => rows.get(key))
+}
+
+export function statusArgs(project_id, keys, archived) {
+  return {project_id, archived, keys, fields: ['status_name'], limit: keys.length}
 }
 
 function nonblank(value) {
@@ -135,7 +153,7 @@ function validateStatuses(page, selected, rows, ids) {
   }
 }
 
-function statusKeys(project_id, keys, archived) {
+export function statusKeys(project_id, keys, archived) {
   if (!nonblank(project_id) || !Array.isArray(keys) || typeof archived !== 'boolean') {
     throw new TypeError('Supply one project, ticket keys and a single archive state')
   }

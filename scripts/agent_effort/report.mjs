@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
 
 const counters = ['uncached', 'cached', 'output']
-const actions = ['start', 'checklist', 'fullRead', 'notice', 'hostNotice', 'failedCheck', 'rework']
+const actions = ['wake', 'start', 'checklist', 'fullRead', 'notice', 'hostNotice', 'failedCheck', 'rework']
 const kinds = new Set([...actions, 'usage', 'done'])
 const roles = new Set(['worker', 'coordinator', 'reviewer', 'unknown'])
 
@@ -23,8 +23,16 @@ function normalize(row) {
     throw new Error('Invalid model label')
   }
   if (kind === 'done' && !validId(ticket)) throw new Error('Missing ticket')
+  const wake = wakeId(row)
   const usage = kind === 'usage' ? counters.map(name => count(row[name])) : []
-  return {kind, id, project, model, role, at: count(at), ticket: validId(ticket) ? ticket : null, usage}
+  return {kind, id, project, model, role, wake, at: count(at), ticket: validId(ticket) ? ticket : null, usage}
+}
+
+function wakeId({kind, id, wake_id, role}) {
+  const wake = kind === 'wake' ? id : wake_id ?? null
+  if (wake !== null && (!validId(wake) || role !== 'coordinator')) throw Error('Invalid coordinator wake')
+  if (kind === 'wake' && wake_id != null && wake_id !== id) throw Error('Conflicting wake IDs')
+  return wake
 }
 
 function validModel(value) {
@@ -49,13 +57,13 @@ function unique(rows) {
   return [...records.values()]
 }
 
-function missingUsage(rows) {
+function missingUsage(rows, field) {
   const assigned = new Set()
   const observed = new Set()
   for (const row of rows) {
-    if (!row.ticket) continue
-    assigned.add(row.ticket)
-    if (row.kind === 'usage') observed.add(row.ticket)
+    if (!row[field]) continue
+    assigned.add(row[field])
+    if (row.kind === 'usage') observed.add(row[field])
   }
   return assigned.size - observed.size
 }
@@ -79,9 +87,10 @@ function totals(rows) {
       })
     } else if (row.kind !== 'done') sums[row.kind]++
   }
-  const missingUsageTickets = missingUsage(rows)
-  if (!responses || missingUsageTickets) for (const name of counters) sums[name] = null
-  return {...sums, responses, missingUsageTickets, elapsedMs: missingTime || !rows.length ? null : last - first}
+  const missingUsageTickets = missingUsage(rows, 'ticket')
+  const missingUsageWakes = missingUsage(rows, 'wake')
+  if (!responses || missingUsageTickets || missingUsageWakes) for (const name of counters) sums[name] = null
+  return {...sums, responses, missingUsageTickets, missingUsageWakes, elapsedMs: missingTime || !rows.length ? null : last - first}
 }
 
 function partition(rows, key) {
@@ -109,6 +118,22 @@ function summarize(rows, completed) {
   }
 }
 
+function wakeSummary(rows) {
+  const groups = partition(rows.filter(row => row.wake), row => row.wake)
+  const wakes = []
+  for (const group of groups.values()) {
+    const start = group.find(row => row.kind === 'wake')
+    if (!start || group.some(row => row.ticket !== start.ticket)) throw Error('Check wake scope')
+    wakes.push({ordinal: wakes.length + 1, ...totals(group)})
+  }
+  const meanPerWake = Object.fromEntries(counters.map(name => {
+    if (!wakes.length || wakes.some(wake => wake[name] == null)) return [name, null]
+    return [name, wakes.reduce((sum, wake) => sum + wake[name], 0) / wakes.length]
+  }))
+  return {wakes, meanPerWake, unlinkedCoordinatorResponses: rows.filter(row =>
+    row.role === 'coordinator' && row.kind === 'usage' && !row.wake).length}
+}
+
 function projectSummary(rows, index) {
   const done = rows.filter(row => row.kind === 'done')
     .sort((a, b) => a.ticket.localeCompare(b.ticket))
@@ -118,7 +143,7 @@ function projectSummary(rows, index) {
   const work = rows.filter(row => row.kind !== 'done' || tickets.get(row.ticket).length === 1)
   const groups = partition(work, row => JSON.stringify([row.model, row.role]))
   return {
-    project: index + 1, ...summarize(rows, completed),
+    project: index + 1, ...summarize(rows, completed), ...wakeSummary(rows),
     tickets: done.map((row, i) => ({ordinal: i + 1, ...totals(tickets.get(row.ticket))})),
     byModelRole: [...groups.values()].map(group => ({
       model: group[0].model, role: group[0].role, ...summarize(group, completed),

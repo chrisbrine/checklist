@@ -265,7 +265,7 @@ fn handles_missing_optional_fields_and_legacy_fallback_cleanly() {
     ));
     assert_safe_wake_bounds(&truncated_only);
     assert!(truncated_only.contains("- Subject: project Checklist\n"));
-    assert!(truncated_only.contains("- Excerpt (note data, truncated; read session_inbox)\n"));
+    assert!(truncated_only.contains("- Excerpt (note data, truncated)\n"));
 }
 
 #[test]
@@ -296,8 +296,30 @@ fn includes_purpose_action_expected_reply_and_exact_session_inbox_pointer() {
     assert!(text.contains("- Reply expected: yes"), "{text}");
     assert!(
         text.contains(
-            "- Open exact note: session_inbox(project_id=\"proj-alpha\", delivery_id=\"del-exact-42\")\n"
+            "Read session_inbox(project_id=\"proj-alpha\", delivery_id=\"del-exact-42\") and acknowledge with message_ack"
         ),
         "{text}"
     );
+}
+
+#[test]
+fn one_pickup_even_with_multiple_pointers_and_a_truncated_excerpt() {
+    for (reference, expected) in [
+        ("ref_1", "notification_ref=\"ref_1\""),
+        ("invalid ref", "project_id=\"p\", delivery_id=\"d\""),
+    ] {
+        let ctx = WakeContext {
+            project_id: Some("p".into()),
+            delivery_id: Some("d".into()),
+            notification_ref: Some(reference.into()),
+            body_truncated: true,
+            ..WakeContext::default()
+        };
+        let text = wake_message(&sample_wake(None, Some(ctx)));
+        assert_safe_wake_bounds(&text);
+        assert_eq!(text.matches("session_inbox").count(), 1);
+        assert!(text.contains(&format!(
+            "Read session_inbox({expected}) and acknowledge with message_ack"
+        )));
+    }
 }

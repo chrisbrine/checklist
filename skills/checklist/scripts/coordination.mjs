@@ -20,20 +20,27 @@ function route(event) {
   return JSON.stringify(fields)
 }
 
+function mandatory(event) {
+  return event.kind !== 'progress' || event.urgent || event.waiter || event.required ||
+    event.expects_reply || event.action_requested
+}
+
 export function planUpdates(events, delivered = new Set()) {
   const immediate = []
   const routine = new Map()
+  // A later blocker must not be masked by an earlier optional copy.
   const seen = new Set(delivered)
-  for (const event of events) {
+  const ordered = [...events.filter(mandatory), ...events.filter(event => !mandatory(event))]
+  for (const event of ordered) {
     const destination = route(event)
     const key = JSON.stringify([destination, event.eventId])
     if (seen.has(key)) continue
     seen.add(key)
     const item = {key, event}
     // Only optional progress may be covered by a host report.
-    if (event.kind !== 'progress' || event.urgent || event.waiter) {
+    if (mandatory(event)) {
       immediate.push([item])
-    } else if (!event.hostCovered) {
+    } else if (event.hostCovered !== true) {
       if (!routine.has(destination)) routine.set(destination, [])
       routine.get(destination).push(item)
     }
