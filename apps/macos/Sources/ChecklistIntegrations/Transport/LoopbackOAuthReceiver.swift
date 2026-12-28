@@ -64,16 +64,24 @@ public enum LoopbackOAuthValidator {
         return .success(LoopbackOAuthCallback(code: code, state: state))
     }
 
-    public static func manifestAutoPostHTML(actionURL: URL, manifestJSON: String, state: String? = nil) -> String {
+    public static func manifestFormHTML(actionURL: URL, manifestJSON: String, state: String? = nil) -> String {
         let finalURL = appendingState(state, to: actionURL)
         let action = escapeHTML(finalURL.absoluteString), manifest = escapeHTML(manifestJSON)
         return """
-        <!doctype html><html><head><meta charset="utf-8"><title>Continue</title></head><body>
-        <p>Redirecting to create your Checklist app…</p>
-        <form id="f" method="post" action="\(action)">
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+        <title>Checklist · GitHub App</title><style>
+        body{color-scheme:light dark;font:17px/1.5 system-ui;max-width:34em;margin:10vh auto;padding:1em}
+        button{font:inherit;padding:.5em 1em;border-radius:.5em;cursor:pointer}
+        </style></head><body><main>
+        <h1>Connect a private GitHub App</h1>
+        <p><a href="https://github.com/login" target="_blank" rel="noopener noreferrer">Sign in to GitHub</a>
+        in a new tab, then return here. Already signed in? Continue below.</p>
+        <form method="post" action="\(action)" target="_blank" rel="noopener noreferrer">
         <input type="hidden" name="manifest" value="\(manifest)">
-        <noscript><button type="submit">Continue</button></noscript>
-        </form><script>document.getElementById('f').submit();</script></body></html>
+        <button type="submit">Continue to GitHub</button></form>
+        <p>If GitHub asks you to sign in or says the configuration is missing, come back here
+        after signing in and continue again. Keep Checklist open during setup.</p>
+        </main></body></html>
         """
     }
 
@@ -127,8 +135,12 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
     }
 
     public func updateManifestPage(actionURL: URL, manifestJSON: String) throws {
-        guard actionURL.scheme?.lowercased() == "https" else { throw LoopbackOAuthError.invalidManifestURL }
-        let html = LoopbackOAuthValidator.manifestAutoPostHTML(actionURL: actionURL, manifestJSON: manifestJSON, state: state)
+        guard actionURL.absoluteString == "https://github.com/settings/apps/new",
+              let manifest = try? JSONSerialization.jsonObject(with: Data(manifestJSON.utf8)) as? [String: Any],
+              let value = manifest["url"] as? String, let homepage = URL(string: value),
+              homepage.scheme == "https", homepage.host?.isEmpty == false, homepage.user == nil, homepage.password == nil
+        else { throw LoopbackOAuthError.invalidManifestURL }
+        let html = LoopbackOAuthValidator.manifestFormHTML(actionURL: actionURL, manifestJSON: manifestJSON, state: state)
         lock.withLock { manifestHTML = html }
     }
 

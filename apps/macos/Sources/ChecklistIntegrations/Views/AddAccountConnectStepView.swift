@@ -26,6 +26,9 @@ struct AddAccountConnectStepView: View {
     private func deviceAuthorization(_ service: DeviceProvider) -> some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             Text(service.permissions).checklistFont(.callout).fixedSize(horizontal: false, vertical: true)
+            if model.needsDeviceClientID && model.deviceTask == nil && !model.inputsDisabled {
+                clientRegistration(service)
+            }
             if let code = model.deviceCode {
                 Text("Enter this code on \(provider.displayName) to approve access. Keep it private.")
                 Text(verbatim: code).font(.title.monospaced().bold()).privacySensitive()
@@ -34,6 +37,20 @@ struct AddAccountConnectStepView: View {
             }
             AddAccountOutcomeBanner(model: model, providerName: provider.displayName)
             deviceControls
+        }
+    }
+
+    private func clientRegistration(_ service: DeviceProvider) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            if service == .github {
+                Link("Register a GitHub OAuth App ↗", destination: URL(string: "https://github.com/settings/applications/new")!)
+                Text("Enable Device Flow for the app. Checklist uses a code instead of the callback URL.")
+            } else {
+                Link("Sentry device authorization guide ↗", destination: URL(string: "https://docs.sentry.io/api/auth/")!)
+            }
+            TextField("Public OAuth client ID", text: $model.deviceClientID).textFieldStyle(.roundedBorder)
+            Text("Use only the client ID for this sign-in. Never paste a secret or token.").checklistFont(.caption)
+            if !model.deviceClientID.isEmpty { OwnerStepHint(text: model.deviceBlockedReason) }
         }
     }
 

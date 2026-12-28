@@ -79,6 +79,8 @@ public final class AddAccountViewModel {
     var generation = 0
     @ObservationIgnored var accountCommandGeneration: Int?
     var organizations: AccountOrganizations = .idle
+    var needsDeviceClientID = false
+    var deviceClientID = ""
     var deviceCode: String?
     var deviceTask: Task<Void, Never>?
     @ObservationIgnored var expiryTask: Task<Void, Never>?
@@ -150,7 +152,7 @@ public final class AddAccountViewModel {
     public var connectBlockedReason: String? {
         if case .lostReply = outcome { return "Check the receipt before connecting again." }
         if inputsDisabled { return "Checking access…" }
-        if usesDeviceAuthorization { return deviceTask == nil ? nil : "Waiting for approval…" }
+        if usesDeviceAuthorization { return deviceBlockedReason }
         guard let method = currentMethod else { return "Choose a provider first." }
         if let inputReason = missingInputReason(method: method) { return inputReason }
         return credentialBlockedReason(kind: method.kind)
@@ -183,6 +185,8 @@ public final class AddAccountViewModel {
     public func handleDismissOrLock(dismissing: Bool = false) {
         clearEphemeralToken()
         cancelDeviceAuthorization()
+        deviceClientID = ""
+        needsDeviceClientID = false
         // A lock leaves the sheet and its signed command alive. Its original receipt
         // may be retired by the in-flight lookup, so let that result settle once.
         if !dismissing, accountCommandGeneration == generation {

@@ -13,7 +13,7 @@ public extension AddAccountViewModel {
             let session = try await receiver.start(manifestActionURL: nil, manifestJSON: nil)
             guard isCurrent(request) else { receiver.cancel(); return }
             let start = try await client.startAppFlow(AppFlowStartRequest(
-                providerID: provider.id, organization: deviceProvider == nil ? nonEmptyInput("organization") : nil,
+                providerID: provider.id,
                 redirectURL: session.callbackURL.absoluteString, state: session.state
             ))
             guard isCurrent(request) else { receiver.cancel(); return }
@@ -21,7 +21,7 @@ public extension AddAccountViewModel {
                 start.manifestURL, allowlistTemplates: provider.hostAllowlistTemplates, configuredHost: effectiveHost
             ) else {
                 receiver.cancel()
-                let msg = "The provider setup link is not allowed."; appFlowPhase = .failed(msg); announce(msg); return
+                let msg = "The GitHub registration page or app homepage is invalid. Restart setup."; appFlowPhase = .failed(msg); announce(msg); return
             }
             try receiver.updateManifestPage(actionURL: manifestURL, manifestJSON: start.manifestJSON)
             appFlowPhase = .waiting(launchURL: session.launchURL); openURL(session.launchURL)
@@ -120,13 +120,8 @@ public extension AddAccountViewModel {
         case .canceled: "Setup canceled. If \(providerName) already created the app, you can delete it there."
         case .timedOut: "\(providerName) did not answer in time. Start again."
         case .stateMismatch: "This reply did not match your request, so Checklist ignored it. Start again."
-        case .invalidManifestURL: "The provider setup link is not allowed."
+        case .invalidManifestURL: "The GitHub registration page or app homepage is invalid. Restart setup."
         case .listenerFailed, .alreadyCompleted: "Could not start browser setup. Start again."
         }
-    }
-
-    private func nonEmptyInput(_ key: String) -> String? {
-        let value = (inputValues[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value
     }
 }

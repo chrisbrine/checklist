@@ -31,6 +31,15 @@ extension AddAccountViewModel {
     var deviceProvider: DeviceProvider? { selectedProvider.flatMap { DeviceProvider(rawValue: $0.id) } }
     var usesDeviceAuthorization: Bool { deviceProvider != nil && selectedMethodIndex == Self.deviceMethodIndex }
 
+    var deviceBlockedReason: String? {
+        if deviceTask != nil { return "Waiting for approval…" }
+        guard needsDeviceClientID else { return nil }
+        let valid = (8...64).contains(deviceClientID.utf8.count) && deviceClientID.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".")
+        }
+        return valid && !SecretShapeDetector.looksLikeSecret(deviceClientID) ? nil : "Enter a public OAuth client ID."
+    }
+
     @discardableResult
     func beginDeviceAuthorization() -> Task<Void, Never>? {
         guard usesDeviceAuthorization, let provider = selectedProvider, let service = deviceProvider,
@@ -77,8 +86,10 @@ extension AddAccountViewModel {
     }
 
     private func approvedHandle(_ service: DeviceProvider) async throws -> String {
+        let start = needsDeviceClientID ? "start:" + deviceClientID : "start"
+        deviceClientID = ""
         var request = CredentialStageRequest(providerID: service.rawValue, methodKind: .oauthStart,
-                                             secretPayload: "start", host: effectiveHost)
+                                             secretPayload: start, host: effectiveHost)
         var deadline = Date.distantFuture
         while true {
             try Task.checkCancellation()
@@ -147,7 +158,10 @@ extension AddAccountViewModel {
         switch error {
         case DeviceFailure.denied: message = "Authorization was declined. Start again or choose another method."
         case DeviceFailure.expired: message = "The code expired. Start again to get a new one."
-        case DeviceFailure.unavailable, IntegrationsClientError.featureUnavailable,
+        case DeviceFailure.unavailable:
+            needsDeviceClientID = true
+            message = "OAuth setup needs a registered client ID. You can also use the \(tokenMethodLabel) tab."
+        case IntegrationsClientError.featureUnavailable,
              IntegrationsClientError.refused(400, _, _, _), IntegrationsClientError.refused(404, _, _, _),
              IntegrationsClientError.refused(422, _, _, _):
             message = "OAuth needs setup on the Checklist server. Use the \(tokenMethodLabel) tab or ask the server administrator to enable it."

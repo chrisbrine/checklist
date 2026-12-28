@@ -110,27 +110,20 @@ fn sentry_setup_methods() -> Vec<SetupMethodDescriptor> {
             kind: core::SetupMethodKind::Token,
             label: "Token".to_owned(),
             attribution: "Comments appear under the integration's name.".to_owned(),
-            inputs: vec![core::SetupInputField {
-                id: "org".to_owned(),
-                label: "Organization slug".to_owned(),
-                kind: core::SetupInputKind::Text,
-                required: true,
-                placeholder: "acme".to_owned(),
-                help: "Your Sentry organization slug from the sentry.io URL.".to_owned(),
-            }],
+            inputs: Vec::new(),
             steps: vec![
                 "Open your Sentry Organization Settings, then Developer Settings (or Integrations -> Custom Integrations) and choose Create New Integration -> Internal Integration."
                     .to_owned(),
                 "Name the integration Checklist and grant Issue & Event: Read & Write, Project: Read, and Organization: Read."
                     .to_owned(),
                 "Save the integration and copy the token from the Tokens section.".to_owned(),
-                "Paste the token into Checklist; Checklist automatically discovers your organization's regional Sentry API host."
+                "Paste the token. Checklist will show the organizations and projects it can access."
                     .to_owned(),
             ],
             settings_page: Some(core::SettingsPageTemplate {
-                label: "Create Sentry internal integration".to_owned(),
+                label: "Open Sentry settings".to_owned(),
                 url_template:
-                    "https://sentry.io/settings/{org}/developer-settings/new-internal/".to_owned(),
+                    "https://sentry.io/settings/".to_owned(),
             }),
             permissions: permissions.clone(),
             expiry_note: Some(

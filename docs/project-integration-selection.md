@@ -12,6 +12,6 @@ If no accounts appear, check the connection under **Settings → Integrations**.
 
 ## Client compatibility
 
-Update the server before enabling new links in the Mac client. The owner client uses `integration_scopes_list` with `organizations_only=true` for organization discovery. Project settings send the connection and project IDs and use the selected organization’s `id` as `organization` when listing sources. Account setup can discover organizations without a project ID. Only the scope request includes sanitized workspace remotes. The two lists have separate cursors.
+Update the server before enabling new links in the Mac client. The owner client uses `integration_scopes_list` with `organizations_only=true` for organization discovery. Project settings send the connection and project IDs and use the selected organization’s `id` as `organization` when listing sources. Account setup lists organizations and a read-only page of accessible sources without a project ID, organization filter or remotes. Use **Load more** to continue. Only source discovery in project settings includes sanitized workspace remotes. The two lists have separate cursors.
 
 Existing scope requests without either new field retain their format. GitHub and Gitea keep the canonical `owner/repository` value and Sentry keeps `organization/project`. No link migration is needed. Earlier servers reject the new query fields. The client requires an organization response and never treats an unfiltered scope list as authorization to pick an owner.

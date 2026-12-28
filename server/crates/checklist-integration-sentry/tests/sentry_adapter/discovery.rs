@@ -71,6 +71,33 @@ async fn legacy_listing_walks_all_organizations_and_ignores_display_labels() {
 }
 
 #[tokio::test]
+async fn account_inventory_can_continue_past_an_inaccessible_organization() {
+    let (source, _) = limited_access(true, &["acme"]).await;
+    let ctx = base_ctx("sentry.io");
+    let cred = valid_cred();
+    let first = source
+        .list_scopes(&ctx, &cred, None, None, 25)
+        .await
+        .unwrap();
+    assert!(first.scopes.is_empty() && first.has_more);
+    let next = source
+        .list_scopes(&ctx, &cred, None, first.next_cursor.as_deref(), 25)
+        .await
+        .unwrap();
+    assert_eq!(next.scopes[0].canonical_id, "beta/sudoku-ios");
+    let request = ScopeDiscovery {
+        organization: Some("acme".into()),
+        query: None,
+        cursor: None,
+        limit: 25,
+    };
+    assert!(matches!(
+        source.discover_scopes(&ctx, &cred, &request).await,
+        Err(SourceError::PermissionMissing { .. })
+    ));
+}
+
+#[tokio::test]
 async fn missing_auth_scopes_accept_any_readable_organization_in_either_order_or_page() {
     for (denied, split, readable, probes) in [
         ("acme", false, "beta", 2),

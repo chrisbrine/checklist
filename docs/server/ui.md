@@ -911,7 +911,7 @@ containers restart.
 
 ## External issue integrations
 
-In **Settings → Integrations**, the owner can manage accounts and existing links, set the check interval and run checks. The Mac app offers OAuth first for GitHub and Sentry. After authorization it fetches the accessible organizations without selecting one. Pasted credentials are staged once and stay out of drafts and the command journal.
+In **Settings → Integrations**, the owner can manage accounts and existing links, set the check interval and run checks. The Mac app offers OAuth first for GitHub and Sentry. If the server lacks a registration, enter a public OAuth client ID for this sign-in. After authorization the Mac shows accessible organizations and pages of repositories or Sentry projects without selecting one. Pasted credentials are staged once and stay out of drafts and the command journal.
 
 To [link a source to a project](../project-integration-selection.md), open **Project Settings → Work → Integrations → Add link…**. Choose the account, organization or personal owner, then the repository or Sentry project. Preview the import and choose **Save link** to confirm.
 

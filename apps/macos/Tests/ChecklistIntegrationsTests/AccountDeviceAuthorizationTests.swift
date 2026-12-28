@@ -21,6 +21,32 @@ final class AccountDeviceAuthorizationTests: XCTestCase {
         }
     }
 
+    func testUnconfiguredEdgeAcceptsOnlyPublicClientIDForOneAttempt() async {
+        for provider in [IntegrationTestFixtures.githubManifest(), IntegrationTestFixtures.sentryManifest()] {
+            let wire = AuthorizationWire()
+            let client = wire.client(provider.id) { _ in Data("""
+                {"credential_handle":"","oauth":{"status":"unavailable"}}
+                """.utf8) }
+            let model = AddAccountViewModel(client: client, providers: [provider])
+            await model.submitCredential()
+            XCTAssertTrue(model.needsDeviceClientID)
+            for value in ["", "ghp_fixture", "client id", String(repeating: "a", count: 65)] {
+                model.deviceClientID = value
+                XCTAssertNotNil(model.connectBlockedReason)
+                XCTAssertNil(model.beginDeviceAuthorization())
+            }
+            model.deviceClientID = "fixture123"
+            await model.submitCredential()
+            XCTAssertEqual(wire.stages.values.compactMap { $0["secret_payload"] }, ["start", "start:fixture123"])
+            XCTAssertTrue(model.deviceClientID.isEmpty)
+            XCTAssertTrue(wire.commands.values.isEmpty)
+            model.deviceClientID = "fixture123"
+            model.handleDismissOrLock()
+            XCTAssertFalse(model.needsDeviceClientID)
+            XCTAssertTrue(model.deviceClientID.isEmpty)
+        }
+    }
+
     func testTokenFallbackDiscoversAllOrganizationPagesWithoutProjectOrSelection() async {
         let client = FakeIntegrationsClient(), reads = Record<ScopesListRequest>()
         client.organizationsHandler = { request in

@@ -85,10 +85,8 @@ fn manifest_setup_methods_and_registry_registration() {
         .settings_page
         .as_ref()
         .expect("settings page");
-    assert!(
-        page.url_template
-            .starts_with("https://sentry.io/settings/{org}/")
-    );
+    assert!(manifest.setup_methods[0].inputs.is_empty());
+    assert_eq!(page.url_template, "https://sentry.io/settings/");
     let source = Arc::new(SentryIssueSource::new());
     let registry = IntegrationProviderRegistry::builder()
         .register_source(source)

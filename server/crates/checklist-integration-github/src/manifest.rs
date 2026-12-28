@@ -11,9 +11,7 @@ use core::manifest::{
 };
 use core::model::NormalizedExternalState;
 
-use crate::app_manifest::{
-    GitHubAppManifestRequest, build_app_manifest, manifest_registration_url,
-};
+use crate::app_manifest::{GitHubAppManifestRequest, build_app_manifest};
 
 /// Stable provider registry identifier for GitHub (§1.3).
 pub const GITHUB_PROVIDER_ID: &str = "github";
@@ -161,26 +159,14 @@ fn app_flow_setup_method() -> SetupMethodDescriptor {
         kind: SetupMethodKind::AppFlow,
         label: "GitHub App".to_owned(),
         attribution: "Comments appear as the Checklist app.".to_owned(),
-        inputs: vec![SetupInputField {
-            id: "organization".to_owned(),
-            label: "Organization (optional)".to_owned(),
-            kind: SetupInputKind::Text,
-            required: false,
-            placeholder: "acme".to_owned(),
-            help: "Leave blank to register the app under your personal GitHub account.".to_owned(),
-        }],
+        inputs: Vec::new(),
         steps: vec![
-            "Start GitHub App setup to register a private Checklist app with no webhooks."
-                .to_owned(),
-            "Confirm Issues (read and write) and Metadata (read) permissions on GitHub.".to_owned(),
-            "Install the Checklist app on the repositories you want to track.".to_owned(),
-            "Return to Checklist to verify the installation and link repositories.".to_owned(),
+            "Sign in to GitHub before submitting the private app registration.".into(),
+            "Approve Issues (read and write) and Metadata (read) on GitHub.".into(),
+            "Install the app for the repositories it may access. A private app is limited to its owner. For multiple organizations, use OAuth.".into(),
+            "Choose the repository for each Checklist project in Project Settings.".into(),
         ],
-        settings_page: Some(SettingsPageTemplate {
-            label: "Create GitHub App".to_owned(),
-            url_template: manifest_registration_url(None)
-                .unwrap_or_else(|_| "https://github.com/settings/apps/new".to_owned()),
-        }),
+        settings_page: None,
         permissions: required_permissions(),
         expiry_note: Some(
             "Installation tokens renew automatically from the stored app private key.".to_owned(),

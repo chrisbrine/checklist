@@ -92,6 +92,10 @@ public struct AddAccountWizardSheet: View {
                     .checklistFont(.bodyStrong)
                 organizationList(rows)
             }
+            if case .connected(let account, _) = model.outcome {
+                AccountSourceList(model: model, account: account, generation: model.generation)
+                    .id(account.id + "/" + String(model.generation))
+            }
         case .unavailable:
             Text("Your account is connected. Reload to see its organizations.")
             Button("Try again") { Task { await model.loadAccountOrganizations() } }

@@ -153,6 +153,37 @@ fn allow_poll(service: &EdgeService, handle: &str) {
 }
 
 #[tokio::test]
+async fn owner_can_supply_a_public_client_id_only_when_unconfigured() {
+    let router = Router::new()
+        .route("/login/device/code", post(start))
+        .route("/oauth/device/code/", post(start));
+    let mut service = offline_service(router).await;
+    let mut req = request(StageMethodKind::OauthStart, "start:test-alternative");
+    assert!(service.stage_credential(req.clone()).await.is_err());
+    service.oauth.clients.clear();
+    for invalid in [
+        "start:",
+        "start:bad id",
+        "start:https://example.org",
+        "start:ghp_invalid",
+    ] {
+        req.secret_payload = invalid.into();
+        assert!(service.stage_credential(req.clone()).await.is_err());
+    }
+    for provider in ["github", "sentry"] {
+        req.provider_id = provider.into();
+        req.secret_payload = "start:test-alternative".into();
+        let response = service.stage_credential(req.clone()).await.unwrap();
+        assert!(matches!(
+            response.oauth,
+            Some(OAuthProgress::Pending { .. })
+        ));
+        assert!(response.credential_handle.is_empty());
+        assert!(!service.oauth.clients.contains_key(provider));
+    }
+}
+
+#[tokio::test]
 async fn offline_grants_yield_only_bound_one_shot_handles() {
     let router = Router::new()
         .route("/login/device/code", post(start))

@@ -152,7 +152,6 @@ async fn app_flow_start_is_owner_only_and_builds_github_manifest() {
     let (st, cache, ok) = h
         .owner_app_flow_start(&json!({
             "provider_id": "github",
-            "organization": "acme-org",
             "redirect_url": "http://127.0.0.1:41234/cb",
             "state": "nonce-abc",
         }))
@@ -161,11 +160,13 @@ async fn app_flow_start_is_owner_only_and_builds_github_manifest() {
     assert_eq!(cache, "no-store");
     assert_eq!(
         ok["data"]["manifest_url"],
-        "https://github.com/organizations/acme-org/settings/apps/new"
+        "https://github.com/settings/apps/new"
     );
     assert_eq!(ok["data"]["state"], "nonce-abc");
     let manifest: Value =
         serde_json::from_str(ok["data"]["manifest_json"].as_str().unwrap()).unwrap();
+    assert_eq!(manifest["url"], "https://github.com/apps");
+    assert_eq!(manifest["redirect_url"], "http://127.0.0.1:41234/cb");
     assert_eq!(manifest["default_permissions"]["issues"], "write");
     assert_eq!(manifest["default_permissions"]["metadata"], "read");
     assert_eq!(manifest["hook_attributes"]["active"], false);

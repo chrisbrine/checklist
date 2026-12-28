@@ -64,7 +64,16 @@ pub(super) async fn list_scopes(
         cursor: None,
         limit,
     };
-    let mut result = projects(source, ctx, credential, org, position, &request).await?;
+    // Listing an account must not stop at a membership without project access.
+    // An explicit choice still goes through discover() and returns the refusal.
+    let mut result = match projects(source, ctx, credential, org, position, &request).await {
+        Err(SourceError::PermissionMissing { .. }) if orgs.has_more => ScopePage {
+            scopes: Vec::new(),
+            has_more: false,
+            next_cursor: None,
+        },
+        other => other?,
+    };
     if !result.has_more && orgs.has_more {
         result.next_cursor = Some(encode(Position {
             org_cursor: orgs.next_cursor,

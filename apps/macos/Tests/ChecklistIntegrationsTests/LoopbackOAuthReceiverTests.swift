@@ -37,8 +37,8 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
         XCTAssertNil(wrongPath)
     }
 
-    func testManifestAutoPostHTMLEscapesSpecialCharacters() {
-        let html = LoopbackOAuthValidator.manifestAutoPostHTML(
+    func testManifestPageEscapesSpecialCharacters() {
+        let html = LoopbackOAuthValidator.manifestFormHTML(
             actionURL: URL(string: "https://github.com/settings/apps/new")!,
             manifestJSON: "{\"name\":\"Checklist <test> & \\\"app\\\"\"}",
             state: "a1b2c3d4-e5f6-7890-abcd-ef0123456789"
@@ -63,7 +63,7 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
 
         let session = try await receiver.start(
             manifestActionURL: URL(string: "https://github.com/settings/apps/new")!,
-            manifestJSON: "{\"name\":\"Checklist\"}"
+            manifestJSON: #"{"name":"Checklist","url":"https://github.com/apps"}"#
         )
         let (manifestData, manifestResponse) = try await URLSession.shared.data(from: session.launchURL)
         XCTAssertEqual((manifestResponse as? HTTPURLResponse)?.statusCode, 200)
@@ -93,14 +93,24 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
         let receiver = LoopbackOAuthReceiver(timeoutSeconds: 5, state: "csrf-state-valid")
         let session = try await receiver.start(
             manifestActionURL: URL(string: "https://github.com/settings/apps/new")!,
-            manifestJSON: "{\"name\":\"Checklist\"}"
+            manifestJSON: #"{"name":"Checklist","url":"https://github.com/apps"}"#
         )
         XCTAssertEqual(session.launchURL.host, "127.0.0.1")
         XCTAssertEqual(session.callbackURL.host, "127.0.0.1")
 
         let (manifestData, manifestResponse) = try await URLSession.shared.data(from: session.launchURL)
         XCTAssertEqual((manifestResponse as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertTrue(String(decoding: manifestData, as: UTF8.self).contains("method=\"post\""))
+        let page = String(decoding: manifestData, as: UTF8.self)
+        XCTAssertTrue(page.contains("method=\"post\""))
+        XCTAssertTrue(page.contains("https://github.com/login"))
+        XCTAssertTrue(page.contains("name=\"manifest\""))
+        XCTAssertTrue(page.contains("&quot;url&quot;:&quot;https://github.com/apps&quot;"))
+        XCTAssertFalse(page.contains(".submit()"))
+        let document = try XMLDocument(data: manifestData, options: .documentTidyHTML)
+        let form = try XCTUnwrap(document.nodes(forXPath: "//form[@method='post']").first)
+        let input = try XCTUnwrap(form.nodes(forXPath: "input[@name='manifest']/@value").first?.stringValue)
+        let posted = try JSONDecoder().decode([String: String].self, from: Data(input.utf8))
+        XCTAssertEqual(posted["url"], "https://github.com/apps")
 
         let waitTask = Task { try await receiver.waitForCallback() }
         var components = URLComponents(url: session.callbackURL, resolvingAgainstBaseURL: false)!
@@ -149,6 +159,15 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
             XCTFail("Expected timedOut")
         } catch let error as LoopbackOAuthError {
             XCTAssertEqual(error, .timedOut)
+        }
+    }
+
+    func testMissingHomepageCannotLaunchGitHubRegistration() {
+        let receiver = LoopbackOAuthReceiver()
+        for body in ["{}", #"{"url":""}"#, #"{"url":"https://"}"#] {
+            XCTAssertThrowsError(try receiver.updateManifestPage(
+                actionURL: URL(string: "https://github.com/settings/apps/new")!, manifestJSON: body
+            ))
         }
     }
 

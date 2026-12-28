@@ -77,6 +77,7 @@ fn manifest_matches_contract_and_registers_cleanly() {
     let manifest = github_manifest();
     manifest.validate().expect("GitHub manifest validates");
     assert_eq!(manifest.id, GITHUB_PROVIDER_ID);
+    assert!(manifest.setup_methods[0].inputs.is_empty());
     assert_eq!(manifest.registry_version, REGISTRY_VERSION);
     assert_eq!(manifest.category, ProviderCategory::CodeHost);
     assert_eq!(manifest.default_triage_name, "GitHub issues");
@@ -130,6 +131,10 @@ fn app_manifest_builder_urls_and_rs256_jwt_cryptographic_verification() {
         redirect_url: "http://127.0.0.1:49201/callback/abc".to_owned(),
     })
     .expect("build manifest");
+    assert_eq!(
+        serde_json::to_value(&manifest).unwrap()["url"],
+        "https://github.com"
+    );
     assert!(!manifest.public);
     assert!(!manifest.hook_attributes.active);
     assert!(manifest.default_events.is_empty());

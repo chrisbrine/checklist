@@ -68,6 +68,39 @@ final class AccountCompletionTests: XCTestCase {
         XCTAssertNil(model.deviceTask)
     }
 
+    func testConnectedInventoryPagesWithoutGlobalSelection() async throws {
+        for provider in [IntegrationTestFixtures.githubManifest(), IntegrationTestFixtures.sentryManifest()] {
+            let client = FakeIntegrationsClient(), reads = Record<ScopesListRequest>()
+            client.scopesHandler = { request in
+                reads.add(request)
+                let first = request.cursor == nil
+                var page = IntegrationScopesPage(scopes: [
+                    .init(canonicalID: first ? "one/source" : "two/source", displayName: "Source")
+                ], nextCursor: first ? "next" : nil)
+                page.connectionID = request.connectionID
+                page.providerID = provider.id
+                page.hasMore = first
+                return page
+            }
+            let model = AddAccountViewModel(client: client, providers: [provider])
+            let account = IntegrationConnection(id: "acct", providerID: provider.id, accountDisplay: "Studio")
+            model.outcome = .connected(connection: account, scopeCount: nil)
+            model.organizations = .loaded([])
+            let (window, host) = show(AddAccountWizardSheet(model: model) { _ in XCTFail("Unexpected completion") })
+            defer { publishElements(false); window.close() }
+            try await wait { labels(in: host).contains("one/source") }
+            let more = try XCTUnwrap(button("Load more", in: host))
+            _ = (more as AnyObject).accessibilityPerformPress()
+            try await wait { labels(in: host).contains("two/source") }
+            XCTAssertEqual(reads.values.map(\.cursor), [nil, "next"])
+            XCTAssertTrue(reads.values.allSatisfy { $0.organization == nil && $0.projectID == nil && $0.gitRemotes.isEmpty })
+            XCTAssertNotNil(button("Done", in: host))
+            XCTAssertTrue(client.connectRequests.isEmpty)
+            model.handleDismissOrLock()
+            try await wait { !labels(in: host).contains("one/source") }
+        }
+    }
+
     private func labels(in host: NSView) -> [String] {
         accessibilityElements(host).flatMap { node in
             ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { read($0, node) as? String }

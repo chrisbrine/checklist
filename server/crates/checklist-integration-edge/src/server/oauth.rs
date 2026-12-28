@@ -97,6 +97,25 @@ pub(super) struct DeviceFlows {
 }
 
 impl DeviceFlows {
+    fn client_for_start<'a>(&'a self, provider: &str, payload: &'a str) -> Result<Option<&'a str>> {
+        let configured = self.clients.get(provider).map(String::as_str);
+        if payload == "start" {
+            return Ok(configured);
+        }
+        // A signed owner may supply a public registration for this grant only.
+        // Never override a deployment registration or accept a token as the ID.
+        let client = payload.strip_prefix("start:").filter(|id| {
+            (8..=64).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+        });
+        match (configured, client) {
+            (None, Some(id)) => Ok(Some(id)),
+            _ => Err(EdgeError::BadRequest("invalid authorization start")),
+        }
+    }
+
     pub(super) fn from_env() -> Self {
         let mut flows = Self::default();
         let valid_id = |id: &String| {
@@ -218,20 +237,20 @@ impl EdgeService {
         host: String,
         spec: &Provider,
     ) -> Result<StageCredentialResponse> {
-        if req.secret_payload != "start" {
-            return Err(EdgeError::BadRequest("invalid authorization start"));
-        }
-        let Some(id) = self.oauth.clients.get(manifest.id.as_str()) else {
+        let Some(id) = self
+            .oauth
+            .client_for_start(&manifest.id, &req.secret_payload)?
+        else {
             return Ok(progress(
                 host,
                 OAuthProgress::Unavailable,
                 OffsetDateTime::now_utc(),
             ));
         };
-        let form = [("client_id", id.as_str()), ("scope", spec.scope)];
+        let form = [("client_id", id), ("scope", spec.scope)];
         let reply = self.oauth_post(manifest, req, spec.start, &form).await?;
         let now = OffsetDateTime::now_utc();
-        let grant = Grant::new(req, id.clone(), reply, now)?;
+        let grant = Grant::new(req, id.to_owned(), reply, now)?;
         let expires = grant.expires;
         Ok(progress(host, self.oauth.save(grant, now)?, expires))
     }
