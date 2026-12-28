@@ -2,11 +2,22 @@ import ChecklistTransport
 import SwiftUI
 import WebKit
 
+enum DesktopFailure: String, Error {
+    case assets = "The shared page is missing or has changed."
+    case timeout = "The shared page took too long to open."
+    case handshake = "The shared page couldn’t start."
+    case terminated = "The shared page stopped responding."
+    case revoked = "Access to this project changed."
+    case scope = "The shared page can’t show this many projects."
+}
+
 @MainActor @Observable
 package final class PagePreference {
     @ObservationIgnored private var priorProjects = Set<PageID>()
     let place = KeptPlace()
-    package private(set) var reason: String?
+    private var failure: DesktopFailure?
+    @ObservationIgnored private var automaticRetries: [ContinuousClock.Instant] = []
+    package var reason: String? { failure?.rawValue }
 
     /// Discard a previous version's screen choice, including an automatic fallback after a fault.
     package init(window: UUID?, defaults: UserDefaults, page: String = "media") {
@@ -23,15 +34,34 @@ package final class PagePreference {
     package func leave() {
         place.forget()
         priorProjects = []
-        reason = nil
+        failure = nil
     }
 
     func fallback(_ failure: DesktopFailure) {
         leave()
-        reason = failure.rawValue
+        self.failure = failure
     }
 
-    package func retry() { reason = nil }
+    package func retry() { failure = nil }
+
+    // Keep the budget across remounts, including a page that opens and immediately dies again.
+    func ticketRetryDelay(at now: ContinuousClock.Instant) -> Duration? {
+        guard failure == .timeout else { return nil }
+        automaticRetries.removeAll { now - $0 >= .seconds(60) }
+        switch automaticRetries.count {
+        case 0: return .seconds(1)
+        case 1: return .seconds(3)
+        default: return nil
+        }
+    }
+
+    package func recoverTickets(authorized: @MainActor () async -> Bool) async {
+        guard let failure, let delay = ticketRetryDelay(at: .now) else { return }
+        do { try await Task.sleep(for: delay) } catch { return }
+        guard !Task.isCancelled, await authorized(), !Task.isCancelled, self.failure == failure else { return }
+        automaticRetries.append(.now)
+        retry()
+    }
 }
 
 struct PageRecovery<Content: View>: View {
@@ -129,6 +159,7 @@ struct WebPackage {
 
 extension EnvironmentValues {
     @Entry var webPackage = WebPackage.installed
+    @Entry package var pageWindowVisible = true
 }
 
 /// The web view of one registered page. Only the app opens one, because it holds the client.
@@ -193,6 +224,7 @@ private struct MountedPage: NSViewRepresentable {
         }
         let host = DesktopHost(bundle: WebBundle(root: web.root), source: source, make: make)
         context.coordinator.host = host
+        host.windowVisible = context.environment.pageWindowVisible
         // Media review keeps its place for one project. A page of several has one place for the window.
         let owner = projects.count == 1 ? projects[0].id : ""
         preference.checkPlaceScope(projects)
@@ -220,6 +252,7 @@ private struct MountedPage: NSViewRepresentable {
 
     func updateNSView(_ view: NSView, context: Context) {
         preference.checkPlaceScope(projects)
+        context.coordinator.host?.windowVisible = context.environment.pageWindowVisible
         context.coordinator.host?.follow(projects)
         guard let page = view as? WKWebView else { return }
         page.pageZoom = scale

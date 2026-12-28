@@ -96,6 +96,7 @@ private struct SharedTicketsMounted: View {
     let events: DesktopEvents
     let preference: PagePreference
     @State private var host: TicketPageHost
+    @State private var windowVisible = false
 
     init(
         watcher: WatchModel,
@@ -137,6 +138,9 @@ private struct SharedTicketsMounted: View {
             }
         }
         .focusedSceneValue(\.sharedPage, host.commands)
+        .background { TicketWindowVisibility { windowVisible = $0 } }
+        .environment(\.pageWindowVisible, windowVisible)
+        .task(id: recovery) { await recoverIfNeeded() }
         .onChange(of: host.windowAdapter.state) { _, _ in
             host.windowAdapter.follow(host.commands, projects: projects)
         }
@@ -154,6 +158,31 @@ private struct SharedTicketsMounted: View {
             default: form.view
             }
         }
+    }
+
+    private func recoverIfNeeded() async {
+        guard let recovery else { return }
+        await preference.recoverTickets {
+            guard await authorized(for: recovery.project),
+                  windowVisible, watcher.status == .current, watcher.client === client,
+                  watcher.selectedProject == recovery.project, !projects.isEmpty else { return false }
+            return recovery.project == nil || watcher.project != nil
+        }
+    }
+
+    private func authorized(for project: WatchID?) async -> Bool {
+        if let project { return (try? await client.currentProjectScope(project.project)) != nil }
+        return (try? await client.currentScope()) != nil
+    }
+
+    private struct Recovery: Equatable {
+        let project: WatchID?
+        let reason: String
+    }
+
+    private var recovery: Recovery? {
+        guard windowVisible, let reason = preference.reason else { return nil }
+        return Recovery(project: watcher.selectedProject, reason: reason)
     }
 
     private var removingView: Binding<Bool> {
@@ -212,5 +241,41 @@ private struct GuardedFileForm: View {
             .environment(\.commitGuard, gate)
             .background(StripSurface(gate: gate))
             .onAppear { gate.current = { true } }
+    }
+}
+
+private struct TicketWindowVisibility: NSViewRepresentable {
+    let changed: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TicketWindowObserver {
+        let view = TicketWindowObserver()
+        view.changed = changed
+        return view
+    }
+
+    func updateNSView(_ view: TicketWindowObserver, context: Context) { view.changed = changed }
+}
+
+/// Stays in the window even while the failed web view is gone.
+private final class TicketWindowObserver: NSView {
+    var changed: (Bool) -> Void = { _ in }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window {
+            center.addObserver(self, selector: #selector(updateVisibility),
+                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        updateVisibility()
+    }
+
+    @objc private func updateVisibility() {
+        // AppKit can attach the view during a SwiftUI update.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            changed(window?.occlusionState.contains(.visible) == true)
+        }
     }
 }

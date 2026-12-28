@@ -2,15 +2,6 @@ import ChecklistTransport
 import Foundation
 import WebKit
 
-enum DesktopFailure: String, Error {
-    case assets = "The shared page is missing or has changed."
-    case timeout = "The shared page took too long to open."
-    case handshake = "The shared page couldn’t start."
-    case terminated = "The shared page stopped responding."
-    case revoked = "Access to this project changed."
-    case scope = "The shared page can’t show this many projects."
-}
-
 /// One view of one signed page. It checks who asks, what and for which project. Only then it asks the surface.
 @MainActor
 final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
@@ -40,6 +31,10 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     private var pending: [Int: Work] = [:]
     var offer: (number: Int, reply: Reply)?
     private var watchdog: Task<Void, Never>?
+    private var deadline: Duration?
+    var windowVisible = true {
+        didSet { if oldValue != windowVisible { expect(within: deadline) } }
+    }
     private var clock: Task<Void, Never>?
     private var teardown: () -> Void = {}
     private var navigating = false
@@ -94,11 +89,13 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         return page
     }
 
-    /// The page has to follow the live changes by then.
-    private func expect(within timeout: Duration) {
+    /// Hidden WebKit pages may defer subscribing. Give the page a full opening interval when it returns.
+    func expect(within timeout: Duration?) {
         watchdog?.cancel()
+        deadline = timeout
+        guard let timeout, windowVisible else { return }
         watchdog = Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+            try? await Task.sleep(for: timeout, clock: .suspending)
             if !Task.isCancelled { self?.fail(.timeout) }
         }
     }
@@ -201,7 +198,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         let isCurrent = try stream.subscribe(after: request.text("after"))
         startClock()
         guard isCurrent || page?.alphaValue == 1 else { return }
-        watchdog?.cancel()
+        expect(within: nil)
         page?.alphaValue = 1
         onOpen()
     }
@@ -268,7 +265,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         cancelOffer()
         scope.close()
         surface.end()
-        watchdog?.cancel()
+        expect(within: nil)
         clock?.cancel()
         pending.values.forEach { $0.task.cancel() }
         stream.unsubscribe()

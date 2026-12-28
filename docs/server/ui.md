@@ -24,6 +24,14 @@ process stops, the page stays closed. The app shows **Page unavailable**,
 explains why and offers **Retry**. Retry opens the same page and checks its
 files again. It cannot bypass verification or resend a command.
 
+A hidden Tickets or Epics window can wait for WebKit to resume before the
+page follows live updates. Its 15-second opening timer starts over when the
+window becomes visible. Time asleep does not count. If a visible page still
+times out, the window checks the current connection and selected project
+before reopening the verified page. It tries at most twice per tab and
+window in one minute, after one and three seconds. Further timeouts leave
+**Retry** available. Access denials and verification failures stay closed.
+
 The app can start and show connection and pairing controls without the page.
 After a disconnect, reconnect to read current records with current access.
 Clear protected content on access loss. The app keeps local files, drafts,

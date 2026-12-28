@@ -97,6 +97,7 @@ final class TicketPageMountTests: XCTestCase {
         let assets: [(String, String, Data)] = [
             ("checklist_web_core.js", "text/javascript; charset=utf-8", Data("export default async function() {}".utf8)),
             ("checklist_web_core_bg.wasm", "application/wasm", Data([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])),
+            ("host.js", "text/javascript; charset=utf-8", Data("export const useHost = host => host;".utf8)),
             ("index.html", "text/html; charset=utf-8", Data("<!doctype html><html><body></body></html>".utf8)),
             ("main.js", "text/javascript; charset=utf-8", Data("export {};".utf8)),
             ("manifest.webmanifest", "application/manifest+json; charset=utf-8", Data("{}".utf8)),
@@ -159,5 +160,159 @@ final class TicketPageMountTests: XCTestCase {
         }
         XCTAssertEqual(watcher.tab, .epics)
         XCTAssertNil(watcher.navigation.current)
+    }
+}
+
+extension TicketPageMountTests {
+    private func ticketWindow(_ watcher: WatchModel, _ prefs: TicketPagePreferences) throws -> (HostedView, IdleTicketWindow) {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 900, height: 700)
+        let window = IdleTicketWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = SharedTicketsView(watcher: watcher, preferences: prefs, events: DesktopEvents())
+            .environment(\.webPackage, try makeMinimalWebPackage())
+        window.contentView = NSHostingView(rootView: content)
+        return try (HostedView(of: window), window)
+    }
+
+    private func mounted(in window: HostedView, after previous: WKWebView? = nil) async throws -> WKWebView {
+        try await window.wait("Fresh verified Tickets page") {
+            guard let page = window.views(WKWebView.self).first, page !== previous,
+                  let host = page.navigationDelegate as? DesktopHost else { return false }
+            return host.scheme.adapterReady
+        }
+        return try XCTUnwrap(window.views(WKWebView.self).first)
+    }
+
+    // Use the real page host and its view-scoped read path, without an installed app or a live server.
+    private func readTicket(on page: WKWebView, in window: HostedView) async throws -> String {
+        let host = try XCTUnwrap(page.navigationDelegate as? DesktopHost)
+        XCTAssertEqual(host.surface.start["project"], "p")
+        let path = "/v1/projects/p1_70/tickets"
+        let results = Record<String>()
+        try host.receive(["operation": "read", "number": "2", "version": "1", "view": host.view.uuidString,
+                          "path": path, "validator": ""]) { data, error in
+            results.add((data as? Wire)?["body"] as? String ?? error ?? "")
+        }
+        try await window.wait("Ticket response") { !results.values.isEmpty }
+        return try XCTUnwrap(results.values.first)
+    }
+
+    private func ticketWatcher(_ client: ChecklistClient) throws -> WatchModel {
+        let watcher = WatchModel()
+        watcher.client = client
+        watcher.status = .current
+        watcher.suppressListingReads = true
+        watcher.projects = .loaded(try ["p", "q"].map { id in
+            try XCTUnwrap(WatchRow(wire(["id": id, "project_id": id, "name": id])))
+        })
+        watcher.selectProject(WatchID("p", "p"))
+        return watcher
+    }
+
+    func testHiddenReconnectAndVisibleOpenTimeoutRecoverFreshTicketsWithoutRetry() async throws {
+        let reads = Record<String>()
+        let fixture = try OwnerFixture { request, reply, _ in
+            guard request.path == "/v1/owner/web/v1/projects/p1_70/tickets" else { return false }
+            reads.add(request.path)
+            let row = ["id": "ticket-\(reads.values.count)", "project_id": "p", "revision": "1"]
+            OwnerFixture.respond(reply, data: ["tickets_page": ["project_id": "p", "units": [["ticket": row]]]])
+            return true
+        }
+        try await fixture.withSession { _ in
+            let watcher = try self.ticketWatcher(fixture.client)
+            let prefs = TicketPagePreferences(window: nil, defaults: try self.freshDefaults())
+            watcher.connectionStatus(.stale)
+            let (window, display) = try self.ticketWindow(watcher, prefs)
+            defer { window.close() }
+            try await window.wait("Disconnected") { window.isEnabled("Reconnect") }
+            watcher.connectionStatus(.current)
+            let first = try await self.mounted(in: window)
+            let host = try XCTUnwrap(first.navigationDelegate as? DesktopHost)
+            let before = try await self.readTicket(on: first, in: window)
+            XCTAssertTrue(before.contains("ticket-1"))
+            host.expect(within: .milliseconds(150))
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertFalse(host.closed, "A background reconnect can wait for WebKit to resume")
+            XCTAssertNil(prefs.tickets.reason)
+            display.showPage(true)
+            try await window.wait("Connected but the page timed out") {
+                window.shows("The shared page took too long to open.") && window.isEnabled("Retry")
+            }
+            XCTAssertEqual(watcher.status, .current)
+            XCTAssertTrue(host.closed && first.isHidden)
+            let next = try await self.mounted(in: window, after: first)
+            let fresh = try await self.readTicket(on: next, in: window)
+            XCTAssertTrue(fresh.contains("ticket-2"))
+            try await self.subscribe(next, in: window)
+            XCTAssertNil(prefs.tickets.reason)
+            XCTAssertEqual(reads.values.count, 2)
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
+    private func subscribe(_ page: WKWebView, in window: HostedView) async throws {
+        let host = try XCTUnwrap(page.navigationDelegate as? DesktopHost)
+        host.expect(within: .milliseconds(150))
+        try host.receive(["version": "1", "operation": "subscribe", "number": "3", "view": host.view.uuidString,
+                          "after": "view_0"]) { _, error in XCTAssertNil(error) }
+        try await window.wait("Following live updates") { host.ready }
+        host.windowVisible = false
+        host.windowVisible = true
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertFalse(host.closed, "Returning to an open page must not rearm the watchdog")
+    }
+
+    func testTimedOutWindowWaitsForUnlockUsesNewProjectAndBoundsRetries() async throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        try await fixture.withSession { _ in
+            let watcher = try self.ticketWatcher(fixture.client)
+            let prefs = TicketPagePreferences(window: nil, defaults: try self.freshDefaults())
+            let (window, display) = try self.ticketWindow(watcher, prefs)
+            defer { window.close() }
+            let first = try await self.mounted(in: window)
+            display.showPage(true)
+            try XCTUnwrap(first.navigationDelegate as? DesktopHost).fail(.timeout)
+            try await window.wait("Interruption") { prefs.tickets.reason != nil }
+            watcher.connectionStatus(.waitingForUnlock)
+            try await window.wait("Locked") { window.isEnabled("Reconnect") }
+            try await Task.sleep(for: .milliseconds(1100))
+            XCTAssertNotNil(prefs.tickets.reason)
+            XCTAssertTrue(window.views(WKWebView.self).isEmpty)
+            watcher.selectProject(WatchID("q", "q"))
+            watcher.connectionStatus(.current)
+            let next = try await self.mounted(in: window, after: first)
+            let host = try XCTUnwrap(next.navigationDelegate as? DesktopHost)
+            XCTAssertEqual(host.surface.start["project"], "q")
+            host.fail(.timeout)
+            let last = try await self.mounted(in: window, after: next)
+            try XCTUnwrap(last.navigationDelegate as? DesktopHost).fail(.timeout)
+            try await window.wait("Manual retry after repeated timeouts") { window.isEnabled("Retry") }
+            XCTAssertNil(prefs.tickets.ticketRetryDelay(at: .now))
+            XCTAssertEqual(prefs.tickets.ticketRetryDelay(at: .now + .seconds(61)), .seconds(1))
+            watcher.connectionStatus(.revoked)
+            try await window.wait("Access ended") { window.isEnabled("Reconnect") }
+            XCTAssertTrue(window.views(WKWebView.self).isEmpty)
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
+    func testAccessAndVerificationFailuresNeverScheduleReopening() throws {
+        let page = TicketPagePreferences(window: nil, defaults: try freshDefaults()).tickets
+        for reason in [DesktopFailure.revoked, .scope, .handshake, .assets] {
+            page.fallback(reason)
+            XCTAssertNil(page.ticketRetryDelay(at: .now))
+        }
+    }
+}
+
+/// Drive AppKit's actual occlusion notification without putting a window on the owner's screen.
+private final class IdleTicketWindow: NSWindow {
+    private var shown = false
+    override var occlusionState: OcclusionState { shown ? [.visible] : [] }
+
+    func showPage(_ visible: Bool) {
+        shown = visible
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
     }
 }
