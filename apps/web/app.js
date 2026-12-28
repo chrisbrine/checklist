@@ -3,7 +3,7 @@ import {DetailPane} from "./detail-pane.js";
 import {releaseMedia} from "./dom.js";
 import {clearOpenExternalCards} from "./integrations-card.js";
 import {
-  announce, clearStoredNav, focusMain, readStoredNav, renderRail, renderTabs,
+  announce, clearStoredNav, focusMain, hostedInfo, loadHeadingIcon, readStoredNav, renderRail, renderTabs,
   setHeadingIcon, setMode, setPager, setStatus, ui, writeStoredNav,
 } from "./layout.js";
 import {Lane, Reader, interrupted, settledFailure} from "./loader.js";
@@ -187,22 +187,7 @@ export class App {
     renderRail(this.state, next => this.go(next), id => this.icon("rail", id));
   }
 
-  /** Learn a project's exact icon metadata once; failures leave the text-only header. */
-  async loadIcon(projectId) {
-    const {icons} = this.state;
-    if (icons.has(projectId)) return;
-    try {
-      const result = await this.run(this.iconLane, signal =>
-        this.reader.json(paths.project(projectId), "decodeProjectDetail", {project_id: projectId}, signal));
-      icons.set(projectId, result.data.item.icon ?? null);
-    } catch (error) {
-      if (interrupted(error)) return;
-      icons.set(projectId, null);
-    }
-    if (this.state.icons !== icons) return;
-    this.paintRail();
-    if (this.state.project === projectId) setHeadingIcon(this.icon("heading", projectId));
-  }
+  loadIcon(projectId) { return loadHeadingIcon(this, projectId); }
 
   #learnProject(project) {
     void this.loadIcon(project);
@@ -212,6 +197,7 @@ export class App {
   /** The list behind the count of the Media review tab. The page of waiting items reads the same list itself. */
   reviewPaths() {
     const {surface, tab, project} = this.state;
+    if (hostedInfo(this.state)) return [];
     return surface === "project" && (tab !== "media" || !this.rounds.isOld) ? [paths.mediaReviews(project, null)] : [];
   }
 

@@ -147,10 +147,8 @@ export class WorkspacePages {
   }
 
   handles(kind) {
-    if (kind === "overview" || kind === "activity") return true;
     if (kind === "agents") return this.useSharedAgents;
-    if (kind === "info") return true;
-    return false;
+    return kind === "overview" || kind === "activity" || kind === "info";
   }
 
   #ports() {
@@ -175,22 +173,13 @@ export class WorkspacePages {
     };
   }
 
-  #agentsPage() {
+  #loadAgents(mode) {
     if (!this.#agents) {
       const hasWork = Boolean(this.#app.core?.decodeWorkspaceActivity), ports = this.#ports(), host = this.#host;
       if (host.can("received_shown")) ports.receivedShown = shown => host.ask("received_shown", shown).catch(() => {});
       this.#agents = new AgentsPage(this.#app, ports, {hasWork});
     }
-    return this.#agents;
-  }
-
-  #activityPage() {
-    if (!this.#activity) {
-      const ports = this.#ports(), host = this.#host;
-      if (host.can("place")) ports.activityShown = shown => host.ask("place", {place: JSON.stringify(shown)}).catch(() => {});
-      this.#activity = new ActivityPage(this.#app, ports);
-    }
-    return this.#activity;
+    return mode === "passive" ? this.#agents.load(mode) : this.#agents.enter(null);
   }
 
   #mountOverview() {
@@ -251,10 +240,6 @@ export class WorkspacePages {
     return this.#mountInfo(project);
   }
 
-  #loadPeople(page, mode) {
-    return mode === "passive" ? page.load("passive") : page.enter(null);
-  }
-
   async load(pane, current, mode) {
     const {kind} = current, {state} = this.#app;
     if (this.#active && this.#active !== kind) this.#teardownActive();
@@ -263,8 +248,12 @@ export class WorkspacePages {
     pane.clear(placeOf(state));
     setPager({hasMore: false});
     setStatus("");
-    if (kind === "agents") return this.#loadPeople(this.#agentsPage(), mode);
-    if (kind === "activity") return this.#loadPeople(this.#activityPage(), mode);
+    if (kind === "agents") return this.#loadAgents(mode);
+    if (kind === "activity") {
+      if (this.#activity) return this.#activity.load(mode);
+      this.#activity = new ActivityPage(this.#app, this.#ports());
+      return this.#activity.open(this.#host);
+    }
     if (kind === "overview") return this.#loadOverview(mode);
     if (kind === "info") return this.#loadInfo(state.project, mode);
     return true;
@@ -302,6 +291,7 @@ export class WorkspacePages {
   #teardownActive() {
     this.#agents?.clear();
     this.#activity?.clear();
+    this.#activity = null;
     this.#overview?.dispose();
     this.#overview = null;
     this.#info?.dispose();

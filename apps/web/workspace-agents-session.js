@@ -176,11 +176,18 @@ export class SessionPanel {
     if (agent) redraw(ui.detailBody, this.#nodes(), {isPassive, announce: text => this.page.app.notify(text)});
   }
 
+  canChange(project) {
+    return this.agent?.project_id === project && this.page.app.state.projects.some(row => row.id === project && !row.archived);
+  }
+
   /** The app has a composer of its own. In a browser the one that this browser may use opens here. */
   #sendButton(composer) {
     const {agent, page: {ports}} = this;
-    if (!isCurrent(agent) || !(ports.sendNote || composer)) return null;
-    const press = () => (ports.sendNote ? ports.sendNote({project: agent.project_id, session: agent.id, ticket: null}) : this.#compose());
+    if (!this.canChange(agent.project_id) || !isCurrent(agent) || !(ports.sendNote || composer)) return null;
+    const press = () => {
+      if (this.agent?.id !== agent.id || !this.canChange(agent.project_id)) return;
+      return ports.sendNote ? ports.sendNote({project: agent.project_id, session: agent.id, ticket: null}) : this.#compose();
+    };
     return button("Send note", press, {data: {key: "session:send"}, attrs: {"aria-expanded": ports.sendNote ? null : String(this.isOpen("compose"))}});
   }
 
@@ -190,7 +197,8 @@ export class SessionPanel {
   }
 
   #nodes() {
-    const {agent, page} = this, {ports} = page, work = workOf(agent), composer = ports.sendNote ? null : ports.composer?.(agent);
+    const {agent, page} = this, {ports} = page, work = workOf(agent);
+    const composer = ports.sendNote || !this.canChange(agent.project_id) ? null : ports.composer?.(agent);
     return [
       el("div", {className: "session-head", data: {item: "part:head"}}, el("span", {className: "session-state"}, mark(stateOf(agent)), el("span", {className: "small", text: words(agent.provider)}), contactMark(agent.last_contact)), this.#sendButton(composer)),
       this.isListed ? null : note("This session is not in the list any more. What you see here is the last known state.", "part-note"),
@@ -206,7 +214,7 @@ export class SessionPanel {
   /** The computer that can be changed now: the verified one that stands under Details, as long as all that was read agrees on it. */
   #changeable() {
     const {page} = this, now = page.lookUp(this.key), machine = this.agent.machine_id;
-    if (!page.ports.changeComputer || !machine || !now?.isCertain || !isCurrent(now.agent) || now.agent.machine_id !== machine || !page.computerOf(now.agent)) return null;
+    if (!page.ports.changeComputer || !this.canChange(this.agent.project_id) || !machine || !now?.isCertain || !isCurrent(now.agent) || now.agent.machine_id !== machine || !page.computerOf(now.agent)) return null;
     return {project: now.agent.project_id, machine, session: now.agent.id};
   }
 
@@ -221,7 +229,7 @@ export class SessionPanel {
   #details() {
     const {agent, page} = this, computer = page.computerOf(agent), target = this.#changeable();
     const known = knownFacts(agent, computer).map(([name, value, proof]) => el("div", {}, el("dt", {text: name}), value && el("dd", {text: value}), el("dd", {className: "proof"}, mark(proofs[proof]))));
-    const isDoubted = !target && page.ports.changeComputer && agent.machine_id && computer && this.isListed;
+    const isDoubted = !target && this.canChange(agent.project_id) && page.ports.changeComputer && agent.machine_id && computer && this.isListed;
     return [el("dl", {className: "proofs"}, ...known), target ? el("div", {className: "computer-changes"}, ...computerChanges.map(([kind, text]) =>
       button(text, () => this.#changeComputer(kind, target), {className: kind === "revoke" ? "danger" : "", data: {key: `computer:${kind}:${scopedKey(target.project, target.machine)}`}})))
       : isDoubted && note("This computer is not confirmed right now. Refresh to check it again before you change it.", "part-note")];

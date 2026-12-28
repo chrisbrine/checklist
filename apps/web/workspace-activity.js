@@ -1,6 +1,7 @@
 /* The Activity page: one timeline of what happened in the projects of the reader. An older page stays as it is until the reader leaves it, and a live change only
  * says that there is something newer. What the reader asks for and what a live change checks are separate reads: neither ends the other, and an answer counts only
  * for the question that is still open. */
+import {host} from "./host.js";
 import {ui} from "./layout.js";
 import {Lane, Unavailable, interrupted, settledFailure} from "./loader.js";
 import {AccessRequired, CapabilityRefused} from "./read.js";
@@ -53,6 +54,14 @@ export class ActivityPage {
   get error() { return this.#failedWish?.error ?? this.#failedCheck; }
   /** The live updates look for what is new again. A page that the reader asked for waits for a press. */
   get isRetried() { return this.#failedWish === null; }
+
+  /** Apply the window selection once. Refreshes use the picker’s current value. */
+  open(bridge) {
+    if (bridge.can("place")) this.ports.activityShown = shown => bridge.ask("place", {place: JSON.stringify(shown)}).catch(() => {});
+    const {kind, capabilities} = host(), start = capabilities?.start;
+    const selected = kind === "desktop" && start?.surface === "activity" ? start.activity_project : null;
+    return this.enter(this.app.state.projects.some(row => row.id === selected) ? selected : null);
+  }
 
   /** Opens the page, for all projects or for one. The other calls need this one first. */
   enter(project = null) {
@@ -135,7 +144,7 @@ export class ActivityPage {
   async #read(lane, cursor) {
     const {scope} = this, number = this.#number += 1;
     return this.app.run(lane, async signal => {
-      this.#covered = this.app.state.projects.map(one => one.id);
+      this.#covered = this.app.state.projects.filter(one => !one.archived).map(one => one.id);
       const {project} = scope, about = project ? {project_id: project} : {allowed_projects: this.#covered};
       const {data, reset} = await answered(signal, () => this.app.reader.page(next => activityPath(scope, next), cursor, activityDecoder, about, signal));
       if (this.scope !== scope) throw superseded();
@@ -247,8 +256,9 @@ export class ActivityPage {
 
   /** The projects of the reader changed. The number of matches counts all of them, so with one that went away the whole page goes. Cursors go with every change. */
   applyGrants() {
-    const granted = new Set(this.app.state.projects.map(project => project.id)), {project} = this.scope;
-    if (project) return granted.has(project) ? this.load("passive") : this.enter();
+    const {projects} = this.app.state, {project} = this.scope;
+    if (project) return projects.some(row => row.id === project) ? this.load("passive") : this.enter();
+    const granted = new Set(projects.filter(row => !row.archived).map(row => row.id));
     if (this.#covered.every(id => granted.has(id))) {
       if (granted.size === this.#covered.length) return this.load("passive");
       this.#dropCursors();

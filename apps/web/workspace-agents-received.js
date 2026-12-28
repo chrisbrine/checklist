@@ -59,10 +59,14 @@ function noteItem(row, panel) {
 
 function groupHead(group, panel, level) {
   const {ports} = panel.page, {project, ticket, name, title} = group, text = ticket ? [name, title].filter(Boolean).join(" · ") || "A ticket" : "No ticket";
-  const canSend = ports.sendNote && isCurrent(panel.agent) && takesNotes(group), key = `group:${group.key}`;
+  const session = panel.agent.id, canSend = ports.sendNote && panel.canChange(project) && isCurrent(panel.agent) && takesNotes(group);
+  const key = `group:${group.key}`;
+  const send = () => {
+    if (panel.agent?.id === session && panel.canChange(project)) ports.sendNote({project, session, ticket});
+  };
   const label = ticket && ports.openTicket ? button(text, () => ports.openTicket(project, ticket), {className: "link", data: {key}}) : el("span", {text});
   return el("div", {className: "group-head"}, el(`h${level}`, {attrs: {tabindex: -1}}, label), el("span", {className: "tally", text: counted(group.rows.length, "note")}),
-    canSend && ticket ? button("Send note", () => ports.sendNote({project, session: panel.agent.id, ticket}), {className: "link", attrs: {"aria-label": `Send note about ${text}`}, data: {key: `${key}:send`}}) : null);
+    canSend && ticket ? button("Send note", send, {className: "link", attrs: {"aria-label": `Send note about ${text}`}, data: {key: `${key}:send`}}) : null);
 }
 
 const groupPart = (group, panel, level) => el("section", {className: "note-group", data: {item: `group:${group.key}`}}, groupHead(group, panel, level), el("ul", {className: "sheet"}, ...group.rows.map(row => noteItem(row, panel))));

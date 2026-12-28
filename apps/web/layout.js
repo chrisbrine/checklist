@@ -1,8 +1,10 @@
 import {el, replace} from "./dom.js";
 import {glyph} from "./glyphs.js";
 import {integrationGlyph} from "./integrations-model.js";
+import {host} from "./host.js";
+import {interrupted} from "./loader.js";
 import {desktop} from "./media-host.js";
-import {navToHash, parseNavHash} from "./routes.js";
+import {navToHash, parseNavHash, paths} from "./routes.js";
 import {canShowVersions} from "./workspace-pages.js";
 
 const navStorageKey = "checklist.nav.v1";
@@ -97,6 +99,32 @@ function navButton(label, current, onClick, key, icon = null) {
   }, icon, el("span", {className: "nav-name", text: label})));
 }
 
+// Desktop Info has no rail or Media tab. The main pane still needs its own verified heading icon.
+export function hostedInfo(state) {
+  if (state.tab !== "info" || document.documentElement.dataset.chrome !== "host") return false;
+  const {kind, capabilities} = host();
+  const start = capabilities?.start;
+  return kind === "desktop" && capabilities?.chrome === "host" &&
+    start?.tab === "info" && start.project === state.project;
+}
+
+/** Learn a project's exact icon metadata once; failures leave the text-only header. */
+export async function loadHeadingIcon(app, projectId) {
+  const {icons} = app.state;
+  if (icons.has(projectId)) return;
+  try {
+    const result = await app.run(app.iconLane, signal =>
+      app.reader.json(paths.project(projectId), "decodeProjectDetail", {project_id: projectId}, signal));
+    icons.set(projectId, result.data.item.icon ?? null);
+  } catch (error) {
+    if (interrupted(error)) return;
+    icons.set(projectId, null);
+  }
+  if (app.state.icons !== icons) return;
+  app.paintRail();
+  if (app.state.project === projectId) setHeadingIcon(app.icon("heading", projectId));
+}
+
 /** Show a project icon beside the main heading, or nothing. */
 export function setHeadingIcon(node) {
   ui.headingIcon.replaceChildren(...(node ? [node] : []));
@@ -105,6 +133,7 @@ export function setHeadingIcon(node) {
 
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
+  if (hostedInfo(state)) return;
   const surfaces = [
     ["overview", "Overview", "overview"],
     ["all", "All Tickets", "list"],

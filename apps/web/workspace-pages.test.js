@@ -11,6 +11,36 @@ const {ui} = await import("./layout.js");
 const project = "project-alpha";
 const selector = projectSelector(project);
 
+test("Activity opens on the desktop selection, keeps explicit history and limits All to active projects", async t => {
+  const {host, useHost} = await import("./host.js");
+  const before = host();
+  t.after(() => useHost(before));
+  const projects = [{id: project, name: "Example"}, {id: "old", name: "Archive", archived: true}];
+  for (const [kind, initial, expected] of [["desktop", "old", "old"], ["desktop", project, project],
+    ["desktop", undefined, null], ["web", "old", null]]) {
+    useHost({kind, capabilities: {start: {surface: "activity", activity_project: initial}}});
+    const reads = [];
+    const app = {
+      state: {surface: "activity", projects},
+      reader: {async page(path, cursor, decoder, scope) {
+        reads.push([path(cursor), scope]);
+        return {data: {rows: [], total: "0", has_more: false}};
+      }},
+      projectName: id => id, notify() {}, run: (lane, read) => lane.run(read),
+    };
+    const pages = new WorkspacePages(app);
+    try {
+      await pages.load({clear() {}}, {kind: "activity"}, "initial");
+      const path = expected ? "project_id=" + projectSelector(expected) + "&" : "";
+      assert.deepEqual(reads, [["/v1/workspace/activity?" + path + "limit=50",
+        expected ? {project_id: expected} : {allowed_projects: [project]}]]);
+      app.state.projects = [projects[0]];
+      await pages.applyGrants(app.state.projects);
+      if (initial === "old") assert.deepEqual(reads.at(-1)[1], {allowed_projects: [project]});
+    } finally { pages.clear(); }
+  }
+});
+
 test("workspaceHost admits only advertised closed operations and strips unknown fields", async () => {
   const calls = [];
   const fakeWindow = {
