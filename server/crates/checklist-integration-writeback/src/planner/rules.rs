@@ -30,17 +30,7 @@ fn plan_done_action(
     config: &WriteBackConfig,
     input: &WritebackTransitionInput<'_>,
 ) -> Result<PlannedItemAction, WritebackError> {
-    if !config.close_on_done {
-        return Ok(PlannedItemAction::SkipNoReceipt);
-    }
-    let caps = manifest.capabilities;
-    let action_kind = if is_error_monitor_resolve(manifest) {
-        ExternalActionKind::Resolve
-    } else if caps.close {
-        ExternalActionKind::CloseCompleted
-    } else if caps.comment {
-        ExternalActionKind::Comment
-    } else {
+    let Some(action_kind) = done_action(manifest, config) else {
         return Ok(PlannedItemAction::SkipNoReceipt);
     };
     let comment_body = build_outbound_comment(
@@ -67,14 +57,7 @@ fn plan_cancel_action(
     config: &WriteBackConfig,
     input: &WritebackTransitionInput<'_>,
 ) -> Result<PlannedItemAction, WritebackError> {
-    let caps = manifest.capabilities;
-    let action_kind = if config.close_on_cancel && caps.close_not_planned {
-        ExternalActionKind::CloseNotPlanned
-    } else if config.close_on_cancel && caps.close {
-        ExternalActionKind::CloseCompleted
-    } else if config.comment_on_cancel && caps.comment {
-        ExternalActionKind::Comment
-    } else {
+    let Some(action_kind) = cancel_action(manifest, config) else {
         return Ok(PlannedItemAction::SkipNoReceipt);
     };
     let comment_body = build_outbound_comment(
@@ -116,7 +99,7 @@ fn plan_reopen_action(
                 .to_owned(),
         });
     }
-    if !config.allows_reopen() {
+    if !manifest.enabled || !config.allows_reopen() || !caps.supports_action(action_kind) {
         return Ok(PlannedItemAction::SkipNoReceipt);
     }
     let comment_body = build_outbound_comment(
@@ -133,8 +116,35 @@ fn plan_reopen_action(
     })
 }
 
-const fn is_error_monitor_resolve(manifest: &IntegrationProviderManifest) -> bool {
-    manifest.capabilities.resolve
-        && (matches!(manifest.category, ProviderCategory::ErrorMonitor)
-            || !manifest.capabilities.close)
+/// Keep projected actions and the outbox on the same manifest and link policy.
+pub(crate) fn done_action(
+    manifest: &IntegrationProviderManifest,
+    config: &WriteBackConfig,
+) -> Option<ExternalActionKind> {
+    let caps = manifest.capabilities;
+    if !manifest.enabled || !config.close_on_done {
+        None
+    } else if caps.resolve && (manifest.category == ProviderCategory::ErrorMonitor || !caps.close) {
+        Some(ExternalActionKind::Resolve)
+    } else if caps.close {
+        Some(ExternalActionKind::CloseCompleted)
+    } else {
+        caps.comment.then_some(ExternalActionKind::Comment)
+    }
+}
+
+pub(crate) fn cancel_action(
+    manifest: &IntegrationProviderManifest,
+    config: &WriteBackConfig,
+) -> Option<ExternalActionKind> {
+    let caps = manifest.capabilities;
+    if !manifest.enabled {
+        None
+    } else if config.close_on_cancel && caps.close_not_planned {
+        Some(ExternalActionKind::CloseNotPlanned)
+    } else if config.close_on_cancel && caps.close {
+        Some(ExternalActionKind::CloseCompleted)
+    } else {
+        (config.comment_on_cancel && caps.comment).then_some(ExternalActionKind::Comment)
+    }
 }

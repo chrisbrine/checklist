@@ -2,6 +2,7 @@
 //! credentials and making all outbound external HTTP calls (`docs/external-integrations.md` §7–§8).
 
 pub mod auth;
+pub mod catalog;
 pub mod client;
 pub mod config;
 pub mod credentials;

@@ -16,6 +16,7 @@ use crate::error::WritebackError;
 use crate::note::validate_optional_external_note;
 use persist::{ActionTarget, apply_planned_item, record_disabled_provider_skip};
 pub use rules::plan_action_for_item;
+pub(crate) use rules::{cancel_action, done_action};
 
 /// Default retry ceiling for outbox delivery attempts (§6.1).
 pub const DEFAULT_MAX_ATTEMPTS: i32 = 10;
@@ -141,7 +142,6 @@ async fn process_item(
     if link.removed_at.is_some() || link.state == LinkState::NoAccount {
         return Ok(());
     }
-    let manifest = registry.manifest(&link.provider_id)?;
     let marker = derive_idempotency_marker(
         input.store_incarnation,
         input.task_id,
@@ -155,11 +155,13 @@ async fn process_item(
         external_item_id: &item.id,
         marker: &marker,
     };
-    if !manifest.enabled {
+    // A historical link can outlive its compiled provider. Never make that block
+    // the local ticket transition or grant a write based on stored metadata.
+    let Ok(manifest) = registry.require_enabled(&link.provider_id) else {
         let skipped = record_disabled_provider_skip(db, input, &target, trigger).await?;
         outcome.skipped_receipts.push(skipped);
         return Ok(());
-    }
+    };
     let config = WriteBackConfig::from_link_value(&link.write_back_config);
     let mut checked_input = input.clone();
     checked_input.external_note = validated_note;

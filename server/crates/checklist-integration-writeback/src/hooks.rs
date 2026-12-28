@@ -4,8 +4,10 @@
 //! `checklist-store-review-mutations` and `checklist-store-project-service` stay 1–2 lines
 //! and fast-path immediately when a ticket has zero linked external items.
 
+#[cfg(test)]
 mod registry;
 
+use checklist_integration_edge::catalog::shared_provider_registry;
 use checklist_store_integrations::list_ticket_external_items;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -18,7 +20,6 @@ use crate::planner::{
     enqueue_writeback_for_transition,
 };
 use crate::projection::{ExternalItemCardView, load_ticket_external_cards};
-use registry::registry_for_items;
 
 /// One committed status transition observed in a ticket mutation transaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,7 +76,6 @@ pub async fn enqueue_done_for_manifest(
         return Ok(WritebackEnqueueOutcome::default());
     }
     let incarnation = load_store_incarnation(db).await?;
-    let registry = registry_for_items(&items);
     let manifest_note = manifest_details
         .get("external_note")
         .and_then(Value::as_str);
@@ -83,7 +83,7 @@ pub async fn enqueue_done_for_manifest(
     let commit_sha = extract_commit_sha(manifest_details);
     enqueue_writeback_for_transition(
         db,
-        &registry,
+        &shared_provider_registry(),
         &WritebackTransitionInput {
             store_incarnation: incarnation,
             project_id,
@@ -105,12 +105,7 @@ pub async fn review_context_external_cards(
     project_id: &str,
     task_id: &str,
 ) -> Result<Vec<ExternalItemCardView>, WritebackError> {
-    let items = list_ticket_external_items(db, project_id, task_id).await?;
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    let registry = registry_for_items(&items);
-    load_ticket_external_cards(db, &registry, project_id, task_id, true).await
+    load_ticket_external_cards(db, &shared_provider_registry(), project_id, task_id, true).await
 }
 
 /// Enqueue `Canceled` or `Reopened` write-back inside the same PG transaction as `task_transition`,
@@ -155,10 +150,9 @@ async fn process_status_event(
             loaded
         }
     };
-    let registry = registry_for_items(&items);
     let outcome = enqueue_writeback_for_transition(
         db,
-        &registry,
+        &shared_provider_registry(),
         &WritebackTransitionInput {
             store_incarnation,
             project_id,

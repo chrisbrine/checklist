@@ -17,10 +17,13 @@ async fn build_edge_service_registers_all_providers_and_stages_tokens() {
     let cfg = make_cfg(&dir.0, Some(&pub_ca.ca_pem), Some(&fleet_ca.ca_pem), None);
     let svc = build_edge_service(&cfg).expect("build_edge_service");
     assert!(svc.health().ready);
-    assert_eq!(
-        svc.health().registered_providers,
-        ["gitea", "github", "sentry"]
-    );
+    let catalog = edge::catalog::shared_provider_registry();
+    let expected: Vec<_> = catalog
+        .manifests()
+        .into_iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(svc.health().registered_providers, expected);
     for (pid, ck, host, tok) in [
         (
             "gitea",

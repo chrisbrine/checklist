@@ -304,3 +304,31 @@ async fn human_approval_done_tx_enqueues_writeback_atomically() {
     );
     fx.teardown().await;
 }
+
+#[tokio::test]
+async fn stale_provider_link_does_not_block_done_or_authorize_a_write() {
+    let fx = PgFixture::open().await;
+    let (_, link) = fx
+        .seed_link(
+            "retired",
+            "retired.test",
+            "old",
+            &WriteBackConfig::default(),
+        )
+        .await;
+    let (task, _) = fx
+        .import_item(&link, "17", "OLD-17", "https://retired.test/old/17")
+        .await;
+    let mut tx = fx.pool.begin().await.unwrap();
+    let outcome = enqueue_done_for_manifest(&mut tx, "proj-a", &task, 4, &json!({}), None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(outcome.enqueued.is_empty());
+    assert_eq!(outcome.skipped_receipts.len(), 1);
+    assert_eq!(
+        outcome.skipped_receipts[0].state,
+        ActionOutboxState::Skipped
+    );
+    fx.teardown().await;
+}

@@ -5,8 +5,8 @@ mod receipt;
 use std::collections::BTreeMap;
 
 use checklist_integration_core::{
-    ExternalItemPlannedActions, ExternalItemRef, IntegrationProviderManifest,
-    IntegrationProviderRegistry, ProviderCategory,
+    ExternalActionKind, ExternalItemPlannedActions, ExternalItemRef, IntegrationProviderManifest,
+    IntegrationProviderRegistry,
 };
 use checklist_store_integrations::{
     ExternalItemDisposition, ExternalItemRecord, IntegrationActionRecord, IntegrationLinkRecord,
@@ -17,6 +17,7 @@ use sqlx::PgConnection;
 
 use crate::config::WriteBackConfig;
 use crate::error::WritebackError;
+use crate::planner::{cancel_action, done_action};
 pub use receipt::{ExternalActionReceiptView, project_action_receipt, project_last_receipt};
 
 /// Ticket card projection pairing `ExternalItemRef` with its allowlisted `host`
@@ -35,21 +36,21 @@ pub fn build_planned_actions(
     config: &WriteBackConfig,
 ) -> ExternalItemPlannedActions {
     let noun = &manifest.item_noun.singular;
-    let on_done_text = if !config.close_on_done {
-        format!("Leave {noun} unchanged")
-    } else if manifest.category == ProviderCategory::ErrorMonitor && manifest.capabilities.resolve {
-        format!("Resolve {noun} with a note")
-    } else {
-        format!("Close {noun} as completed with a comment")
+    let on_done_text = match done_action(manifest, config) {
+        Some(ExternalActionKind::Resolve) => format!("Resolve {noun} with a note"),
+        Some(ExternalActionKind::CloseCompleted) => {
+            format!("Close {noun} as completed with a comment")
+        }
+        Some(ExternalActionKind::Comment) => "Post a comment".to_owned(),
+        _ => format!("Leave {noun} unchanged"),
     };
-    let on_cancel_text = if config.close_on_cancel && manifest.capabilities.close_not_planned {
-        format!("Close {noun} as not planned with a comment")
-    } else if config.close_on_cancel && manifest.capabilities.close {
-        format!("Close {noun} with a comment")
-    } else if config.comment_on_cancel && manifest.capabilities.comment {
-        "Post a comment".to_owned()
-    } else {
-        format!("Leave {noun} unchanged")
+    let on_cancel_text = match cancel_action(manifest, config) {
+        Some(ExternalActionKind::CloseNotPlanned) => {
+            format!("Close {noun} as not planned with a comment")
+        }
+        Some(ExternalActionKind::CloseCompleted) => format!("Close {noun} with a comment"),
+        Some(ExternalActionKind::Comment) => "Post a comment".to_owned(),
+        _ => format!("Leave {noun} unchanged"),
     };
     ExternalItemPlannedActions {
         on_done_text,
