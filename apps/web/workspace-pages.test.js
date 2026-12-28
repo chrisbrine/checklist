@@ -172,8 +172,24 @@ test("desktop Agents sends native sheets the exact project, computer, session an
   ]);
 });
 
+test("the desktop Activity display identifies only the first visible event and never the search or event text", async t => {
+  const calls = [], host = workspaceHost({__checklistHost: {
+    version: 1, capabilities: ["place"],
+    request(kind, args) { calls.push([kind, JSON.parse(args.place)]); },
+  }});
+  const rows = [{id: "first", project_id: project, kind: "ticket_created", created_at: "2026-12-27T01:00:00Z", data: {reason: "private"}}];
+  const pages = new WorkspacePages({
+    state: {surface: "activity", projects: [{id: project, name: "Example"}]},
+    reader: {async page() { return {data: {rows, total: "1", has_more: false}}; }},
+    projectName: id => id, notify() {}, run: (lane, read) => lane.run(read),
+  }, {host});
+  t.after(() => pages.clear());
+  await pages.load({clear() {}}, {kind: "activity"}, "enter");
+  assert.deepEqual(calls, [["place", {project: "", isExact: false, activity: {latest: true, project, id: "first"}}]]);
+});
+
 function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advance_digest", "clear_digest"]) {
-  const calls = [], reads = [];
+  const calls = [], reads = [], paths = [];
   const state = {surface: "overview", projects: [{id: project, name: "Alpha"}]};
   const host = workspaceHost({__checklistHost: {
     version: 1, capabilities: ["chrome", "open_project", ...digest],
@@ -183,6 +199,7 @@ function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advanc
     },
   }});
   const reader = {async json(path, decoder) {
+    paths.push(path);
     if (decoder === "decodeWorkspaceSummary") return {data: {schema_version: 1, tickets_page: {
       tickets_available: false, requests_available: true, overview_requests: [], overview_request_count: "0",
     }}};
@@ -198,8 +215,41 @@ function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advanc
   const pages = new WorkspacePages({state, reader, session: {}}, {host});
   const load = mode => pages.load({clear() {}}, {kind: "overview"}, mode);
   t.after(() => pages.clear());
-  return {calls, reads, pages, load};
+  return {calls, reads, paths, pages, load};
 }
+
+test("summary and completed work wait for one desktop visit and only completed work sends its cutoff", async t => {
+  const held = Promise.withResolvers();
+  const f = overviewFixture(t, kind => kind === "begin_digest" ? held.promise : {});
+  const load = f.load("enter");
+  await tick();
+  assert.deepEqual(f.calls, [["begin_digest", {}]]);
+  assert.deepEqual(f.paths, []);
+  held.resolve(initial);
+  assert.equal(await load, true);
+  assert.equal(f.paths.length, 2);
+  const summary = f.paths.find(path => path.includes("/summary"));
+  assert.ok(summary);
+  assert.doesNotMatch(summary, /since=/);
+  assert.equal(f.reads[0].since, initial.since);
+});
+
+test("a cancelled accessible Clear keeps the current visit, and confirmation uses the returned cutoff", async t => {
+  let clear = Promise.withResolvers();
+  const f = overviewFixture(t, kind => kind === "clear_digest" ? clear.promise : initial);
+  await f.load("enter");
+  const first = click("clear");
+  clear.reject(new Error("Cancelled"));
+  await first;
+  assert.match(ui.list.textContent, /Done 0/);
+  clear = Promise.withResolvers();
+  const accepted = click("clear");
+  assert.equal(f.reads.length, 1);
+  clear.resolve(cleared);
+  await accepted;
+  assert.equal(f.reads.at(-1).since, cleared.since);
+  assert.equal(f.calls.filter(([kind]) => kind === "begin_digest").length, 1);
+});
 
 test("desktop uses the host cutoff, keeps it through refresh and reopens at the saved visit", async t => {
   let saved = initial;

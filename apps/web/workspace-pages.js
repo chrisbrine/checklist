@@ -113,10 +113,13 @@ function desktopDigest(host) {
     const entry = current;
     if (!entry || project !== entry.project) throw Error("Digest scope changed");
     if (!entry.visit) {
-      const reply = await host.ask("begin_digest", project ? {project_id: project} : {});
+      // Summary and completed work start together. Neither read may overtake the visit that resets the host's selections.
+      entry.pending ??= host.ask("begin_digest", project ? {project_id: project} : {})
+        .then(reply => Object.assign(entry, digestReply(reply)))
+        .finally(() => { entry.pending = null; });
+      await entry.pending;
       signal.throwIfAborted();
       if (entry !== current) throw Error("Digest scope changed");
-      Object.assign(entry, digestReply(reply));
     }
     return entry.since;
   }
@@ -180,16 +183,21 @@ export class WorkspacePages {
   }
 
   #activityPage() {
-    this.#activity ??= new ActivityPage(this.#app, this.#ports());
+    if (!this.#activity) {
+      const ports = this.#ports(), host = this.#host;
+      if (host.can("place")) ports.activityShown = shown => host.ask("place", {place: JSON.stringify(shown)}).catch(() => {});
+      this.#activity = new ActivityPage(this.#app, ports);
+    }
     return this.#activity;
   }
 
   #mountOverview() {
     const app = this.#app, ports = this.#ports(), digest = desktopDigest(this.#host);
     const read = async (query, signal) => {
-      if (digest && Object.hasOwn(query, "since")) {
-        query.since = await digest.cutoff(query.project_id ?? null, signal);
+      if (digest && (query.surface === "summary" || Object.hasOwn(query, "since"))) {
+        const since = await digest.cutoff(query.project_id ?? null, signal);
         signal.throwIfAborted();
+        if (query.surface !== "summary") query.since = since;
       }
       const path = overviewPath(query);
       const res = await app.reader.json(path, overviewDecoder(query.surface), overviewScope(app, query), signal);

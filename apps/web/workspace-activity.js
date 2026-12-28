@@ -156,6 +156,10 @@ export class ActivityPage {
     }
     this.data = data;
     this.#cursor = cursor;
+    this.ports.activityShown?.({
+      project: this.scope.project ?? "", isExact: this.isExact,
+      activity: {latest: cursor === null, project: data.rows[0]?.project_id ?? "", id: data.rows[0]?.id ?? ""},
+    });
   }
 
   /** What is newer than the page that the reader looks at waits for a press. */

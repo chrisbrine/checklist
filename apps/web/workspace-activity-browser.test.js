@@ -51,6 +51,10 @@ test("Next and Previous take one press each, begin at the top and do nothing at 
 test("a new event leaves an older page as it is, and Show latest needs no wait", {skip}, async () => {
   const events = many(120);
   await bench.open("activity", {events});
+  await tab.run(() => {
+    window.displayed = [];
+    window.page.ports.activityShown = shown => window.displayed.push(shown);
+  });
   await bench.press("page:next_cursor");
   await until("page two", "Step 50");
   await tab.run(() => { document.getElementById("main").scrollTop = 700; });
@@ -66,7 +70,12 @@ test("a new event leaves an older page as it is, and Show latest needs no wait",
   assert.ok(Math.abs(after[1] - before[1]) < 1, "the rows stand where they were");
   assert.deepEqual(await bench.text(".count-line .tally"), ["120 matching"], "the old page keeps its own number");
   const reads = state.reads.length;
+  const older = {project: "", isExact: false, activity: {latest: false, project: "alpha", id: "e50"}};
+  assert.deepEqual(await tab.run(() => window.displayed), [older], "the background read did not replace the visible page");
   await bench.press("latest");
+  assert.deepEqual(await tab.run(() => window.displayed), [older, {
+    project: "", isExact: false, activity: {latest: true, project: "alpha", id: "new"},
+  }]);
   assert.deepEqual([(await kinds())[0], await bench.text(".count-line .tally"), state.reads.length - reads, await bench.focused()], ["Brand new", ["121 matching"], 0, "count"]);
   events.unshift(event("newer", "even_newer", 0));
   await bench.live();
