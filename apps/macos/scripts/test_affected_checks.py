@@ -18,6 +18,12 @@ MANIFEST = {"targets": [
 
 
 class AffectedChecksTests(unittest.TestCase):
+    def test_ticket_bridge_contract_selects_its_swift_reader(self):
+        name = "ChecklistSharedTicketsTests"
+        manifest = {"targets": [{"name": name, "type": "test", "dependencies": []}]}
+        fixture = "Tests/Shared/ticket-bridge-parity.json"
+        self.assertEqual(affected_checks.affected_tests(manifest, {fixture}), [name])
+
     def test_admin_contract_runs_host_fixture(self):
         name = "ChecklistWorkspaceAdminHostTests"
         manifest = {"targets": [{"name": name, "type": "test", "dependencies": []}]}
