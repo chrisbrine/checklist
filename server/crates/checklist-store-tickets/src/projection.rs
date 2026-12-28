@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectionFields {
     pub tags: bool,
+    pub source: bool,
     pub prerequisites: bool,
     pub active_attention: bool,
     pub canonical_task_id: bool,
@@ -22,6 +23,7 @@ pub struct ProjectionFields {
 impl ProjectionFields {
     pub const ALL: Self = Self {
         tags: true,
+        source: true,
         prerequisites: true,
         active_attention: true,
         canonical_task_id: true,
@@ -40,6 +42,7 @@ impl ProjectionFields {
         ];
         Self {
             tags: has("tags") || has("tag_ids"),
+            source: has("source"),
             prerequisites: prereq_keys.into_iter().any(has),
             active_attention: has("active_attention"),
             canonical_task_id: has("canonical_task_id"),
@@ -50,6 +53,7 @@ impl ProjectionFields {
     pub fn intersect(self, other: Self) -> Self {
         Self {
             tags: self.tags && other.tags,
+            source: self.source && other.source,
             prerequisites: self.prerequisites && other.prerequisites,
             active_attention: self.active_attention && other.active_attention,
             canonical_task_id: self.canonical_task_id && other.canonical_task_id,
@@ -58,6 +62,7 @@ impl ProjectionFields {
     }
 }
 
+#[derive(Default)]
 struct Fetched {
     tags: HashMap<String, Vec<Value>>,
     prereqs: HashMap<String, Vec<Value>>,
@@ -76,10 +81,8 @@ pub async fn project_many(
     if tasks.is_empty() {
         return Ok(tasks);
     }
-    let ids: Vec<String> = tasks
-        .iter()
-        .map(|task| Ok(task["id"].as_str().ok_or(Error::Conflict)?.to_owned()))
-        .collect::<Result<_, Error>>()?;
+    let ids = tasks.iter().map(|task| task["id"].as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>().ok_or(Error::Conflict)?;
     let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     let mut fetched = fetch_sections(db, p, &tasks, &id_refs, fields).await?;
     for (task, id) in tasks.iter_mut().zip(ids.iter()) {
@@ -89,51 +92,24 @@ pub async fn project_many(
 }
 
 async fn fetch_sections(
-    db: &mut PgConnection,
-    p: &str,
-    tasks: &[Value],
-    ids: &[&str],
-    fields: ProjectionFields,
+    db: &mut PgConnection, p: &str, tasks: &[Value], ids: &[&str], fields: ProjectionFields,
 ) -> Result<Fetched, Error> {
-    let tags = if fields.tags {
-        queries::read_tags_many(db, p, ids).await?
-    } else {
-        HashMap::new()
+    let matching = |keep: fn(&Value) -> bool| {
+        tasks.iter().zip(ids).filter_map(|(t, id)| keep(t).then_some(*id)).collect::<Vec<_>>()
     };
-    let prereqs = if fields.prerequisites {
-        relations::prerequisites_many(db, p, ids).await?
-    } else {
-        HashMap::new()
-    };
-    let attention = if fields.active_attention {
-        let need: Vec<&str> = tasks
-            .iter()
-            .zip(ids.iter())
-            .filter(|(task, _)| needs_triage_attention_check(task))
-            .map(|(_, id)| *id)
-            .collect();
-        queries::triage_attention_many(db, p, &need).await?
-    } else {
-        HashSet::new()
-    };
-    let canonicals = if fields.canonical_task_id {
-        let dups: Vec<&str> = tasks
-            .iter()
-            .zip(ids.iter())
-            .filter(|(task, _)| !task["duplicate_of_task_id"].is_null())
-            .map(|(_, id)| *id)
-            .collect();
-        relations::canonical_many(db, p, &dups).await?
-    } else {
-        HashMap::new()
-    };
-    let reasons = if fields.status_reason {
-        queries::status_reason_many(db, p, tasks, ids).await?
-    } else {
-        HashMap::new()
-    };
-    let sources = queries::external_sources_many(db, p, ids).await?;
-    Ok(Fetched { tags, prereqs, attention, canonicals, reasons, sources })
+    let attention = if fields.active_attention { matching(needs_triage_attention_check) } else { vec![] };
+    let mut fetched = queries::metadata(db, p, ids, fields, &attention).await?;
+    if fields.prerequisites {
+        fetched.prereqs = relations::prerequisites_many(db, p, ids).await?;
+    }
+    if fields.canonical_task_id {
+        let duplicates = matching(|t| !t["duplicate_of_task_id"].is_null());
+        fetched.canonicals = relations::canonical_many(db, p, &duplicates).await?;
+    }
+    if fields.status_reason {
+        fetched.reasons = queries::status_reason_many(db, p, tasks, ids).await?;
+    }
+    Ok(fetched)
 }
 
 fn needs_triage_attention_check(task: &Value) -> bool {
@@ -189,9 +165,7 @@ fn apply_status_and_links(
         };
         task["canonical_task_id"] = json!(canonical);
     }
-    if fields.status_reason
-        && let Some(reason) = fetched.reasons.remove(id)
-    {
+    if let Some(reason) = fetched.reasons.remove(id) {
         task["status_reason"] = reason;
     }
     if let Some(source) = fetched.sources.remove(id) {
@@ -210,14 +184,9 @@ fn apply_prerequisites(task: &mut Value, queue: bool, prerequisites: Vec<Value>)
     let ready = task["readiness"].as_str().unwrap_or("draft");
     let category = task["status_category"].as_str().unwrap_or("unknown");
     let pickup = pickup_eligible(queue, ready, category, blocked);
-    let effective = if ready == "ready" && blocked {
-        "blocked"
-    } else {
-        ready
-    }
-    .to_owned();
+    let effective = json!(if ready == "ready" && blocked { "blocked" } else { ready });
     task["pickup_eligible"] = json!(pickup);
-    task["effective_readiness"] = json!(effective);
+    task["effective_readiness"] = effective;
     task["prerequisite_ids"] = json!(
         prerequisites
             .iter()
@@ -254,6 +223,41 @@ mod tests {
     }
 
     #[test]
+    fn metadata_keeps_each_tickets_tag_order_and_source_separate_from_attention() {
+        let source = json!({"provider_id":"example", "short_ref":"#7", "update_failed":true});
+        let rows = vec![
+            ("a".into(), Some(json!({"id":"z"})), None),
+            ("a".into(), Some(json!({"id":"b"})), None),
+            ("a".into(), None, Some(source)),
+            ("b".into(), None, None),
+        ];
+        let fetched = queries::merge_rows(Fetched::default(), rows).unwrap();
+        assert_eq!(fetched.tags["a"], [json!({"id":"z"}), json!({"id":"b"})]);
+        assert_eq!(fetched.sources["a"]["short_ref"], "#7");
+        assert_eq!(fetched.sources["a"]["update_failed"], true);
+        assert_eq!(fetched.attention, HashSet::from(["b".to_owned()]));
+        assert!(!fetched.tags.contains_key("b") && !fetched.sources.contains_key("b"));
+    }
+
+    #[test]
+    fn metadata_enforces_the_tag_limit_per_ticket() {
+        let tag = |id: &str| (id.to_owned(), Some(json!({"id":"tag"})), None);
+        let mut rows = vec![tag("a"); 1000];
+        rows.push(tag("b"));
+        let fetched = queries::merge_rows(Fetched::default(), rows).unwrap();
+        assert_eq!(fetched.tags["a"].len(), 1000);
+        assert!(matches!(queries::merge_rows(fetched, vec![tag("a")]), Err(Error::Conflict)));
+    }
+
+    #[test]
+    fn source_badges_require_a_requested_source_field() {
+        let source = ProjectionFields::from_selected(&set(&["source"]));
+        assert!(source.source && !source.tags && !source.active_attention);
+        let slim = ProjectionFields::from_selected(&set(&["title"]));
+        assert!(!source.intersect(slim).source);
+    }
+
+    #[test]
     fn projection_fields_gates_only_requested_sections() {
         assert_eq!(
             ProjectionFields::from_selected(&BTreeSet::new()),
@@ -265,6 +269,7 @@ mod tests {
             slim,
             ProjectionFields {
                 tags: false,
+                source: false,
                 prerequisites: false,
                 active_attention: false,
                 canonical_task_id: false,

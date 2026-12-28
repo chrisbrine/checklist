@@ -5,11 +5,9 @@ use sqlx::PgConnection;
 use std::collections::HashMap;
 
 const SUMMARY_PROJECTION: ProjectionFields = ProjectionFields {
-    tags: true,
-    prerequisites: true,
-    active_attention: true,
+    source: false,
     canonical_task_id: false,
-    status_reason: true,
+    ..ProjectionFields::ALL
 };
 
 const FIELDS: &[&str] = &[

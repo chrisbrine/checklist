@@ -14765,18 +14765,6 @@
       ]
     },
     {
-      "id": "83fd78585013",
-      "sql": "SELECT ticket_id::text, tag FROM ( SELECT link.ticket_id, to_jsonb(g)-'storage_order' AS tag, row_number() OVER (PARTITION BY link.ticket_id ORDER BY g.storage_order) AS rn FROM checklist.ticket_tags link JOIN checklist.tags g ON g.project_id=link.project_id AND g.id=link.tag_id WHERE link.project_id=$1 AND link.ticket_id=ANY($2::text[]) ) ranked WHERE rn<=1001 ORDER BY ticket_id, rn",
-      "sites": [
-        {
-          "crate": "checklist-store-tickets",
-          "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
-          "function": "read_tags_many",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "8403c49dcff9",
       "sql": "SELECT to_jsonb(t) - 'storage_order' FROM checklist.tags t WHERE project_id = $1 ORDER BY storage_order LIMIT 10001",
       "sites": [
@@ -16729,6 +16717,18 @@
       ]
     },
     {
+      "id": "959ac1b5f257",
+      "sql": "WITH scope AS NOT MATERIALIZED ( SELECT $3::text AS project_id, $4::text[] AS attention_ids, $5::text[] AS tag_ids ), sources(project_id, task_id, source) AS (WITH req AS ( SELECT DISTINCT project_id, task_id FROM unnest($1::text[], $2::text[]) AS r(project_id, task_id) ), active AS ( SELECT e.project_id, e.id, e.task_id, e.provider_id, e.external_key, e.short_ref, CASE WHEN e.normalized_state IN ('resolved', 'ignored') THEN 'closed' ELSE e.normalized_state END AS normalized_state, e.state_label, e.url, e.visibility, e.observed_at, row_number() OVER ( PARTITION BY e.project_id, e.task_id ORDER BY (e.relation_kind <> 'imported'), e.id ) AS rn, count(*) OVER (PARTITION BY e.project_id, e.task_id) AS item_count FROM req JOIN checklist.external_items e ON e.project_id = req.project_id AND e.task_id = req.task_id AND e.disposition IN ('imported', 'linked') ), latest_actions AS ( SELECT DISTINCT ON (a.project_id, a.task_id, a.external_item_id) a.project_id, a.task_id, a.external_item_id, a.state FROM req JOIN checklist.integration_actions a ON a.project_id = req.project_id AND a.task_id = req.task_id ORDER BY a.project_id, a.task_id, a.external_item_id, a.created_at DESC, a.id DESC ), failed_tasks AS ( SELECT DISTINCT la.project_id, la.task_id FROM latest_actions la JOIN active act ON act.project_id = la.project_id AND act.task_id = la.task_id AND act.id = la.external_item_id WHERE la.state = 'failed' ) SELECT a.project_id::text, a.task_id::text, jsonb_build_object( 'provider_id', a.provider_id, 'short_ref', a.short_ref, 'external_key', a.external_key, 'normalized_state', a.normalized_state, 'state_label', a.state_label, 'url', a.url, 'visibility', a.visibility, 'observed_at', a.observed_at, 'more_count', GREATEST(a.item_count - 1, 0)::int, 'update_failed', (ft.task_id IS NOT NULL) ) FROM active a LEFT JOIN failed_tasks ft ON ft.project_id = a.project_id AND ft.task_id = a.task_id WHERE a.rn = 1 ), tags AS (SELECT ticket_id::text, tag, rn FROM ( SELECT link.ticket_id, to_jsonb(g)-'storage_order' AS tag, row_number() OVER (PARTITION BY link.ticket_id ORDER BY g.storage_order) AS rn FROM checklist.ticket_tags link JOIN checklist.tags g ON g.project_id=link.project_id AND g.id=link.tag_id JOIN scope s ON s.project_id=link.project_id AND link.ticket_id=ANY(s.tag_ids) ) ranked WHERE rn<=1001 ), attention AS (WITH member_triages AS ( SELECT m.project_id, m.task_id, g.id AS triage_id FROM checklist.triage_memberships m JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id JOIN scope r ON r.project_id=m.project_id AND m.task_id=ANY(r.attention_ids) WHERE m.exited_at IS NULL AND NOT g.archived ), hot_triages AS ( SELECT dt.triage_id FROM (SELECT DISTINCT project_id,triage_id FROM member_triages) dt WHERE EXISTS( SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id=dt.project_id AND o.triage_id=dt.triage_id AND o.ended_at IS NULL AND o.state='active' ) OR EXISTS( SELECT 1 FROM checklist.triage_memberships n JOIN checklist.tickets t ON t.project_id=n.project_id AND t.id=n.task_id LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE n.project_id=dt.project_id AND n.triage_id=dt.triage_id AND n.exited_at IS NULL AND (t.active_attempt_id IS NOT NULL OR s.category='active') ) ) SELECT mt.task_id::text FROM member_triages mt JOIN hot_triages ht ON ht.triage_id=mt.triage_id ) SELECT task_id, tag, source FROM ( SELECT ticket_id AS task_id, tag, NULL::jsonb AS source, rn FROM tags UNION ALL SELECT task_id, NULL, source, NULL FROM sources UNION ALL SELECT task_id, NULL, NULL, NULL FROM attention ) rows ORDER BY task_id, rn",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
+          "function": "metadata",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "95eff889c0a0",
       "sql": "SELECT t.project_id::text, t.id::text, t.key, t.title, s.name AS status_name, s.category AS status_category, t.readiness, t.archived, t.trashed, a.id::text AS handler_attempt_id, a.session_id::text AS handler_session_id, COALESCE(sess.details->>'label', sess.provider) AS handler_display, sess.provider AS handler_provider, a.authorization_generation::bigint AS handler_generation FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.id=t.active_attempt_id AND a.state='active' LEFT JOIN checklist.sessions sess ON sess.id=a.session_id WHERE t.project_id=ANY($1::text[]) AND t.id=ANY($2::text[]) AND NOT t.purged",
       "sites": [
@@ -18119,18 +18119,6 @@
           "file": "server/crates/checklist-object-recovery/src/backups/portable.rs",
           "function": "stage",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "a0f3d9b2f107",
-      "sql": "WITH member_triages AS ( SELECT m.task_id, g.id AS triage_id FROM checklist.triage_memberships m JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id WHERE m.project_id=$1 AND m.task_id=ANY($2::text[]) AND m.exited_at IS NULL AND NOT g.archived ), hot_triages AS ( SELECT dt.triage_id FROM (SELECT DISTINCT triage_id FROM member_triages) dt WHERE EXISTS( SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id=$1 AND o.triage_id=dt.triage_id AND o.ended_at IS NULL AND o.state='active' ) OR EXISTS( SELECT 1 FROM checklist.triage_memberships n JOIN checklist.tickets t ON t.project_id=n.project_id AND t.id=n.task_id LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE n.project_id=$1 AND n.triage_id=dt.triage_id AND n.exited_at IS NULL AND (t.active_attempt_id IS NOT NULL OR s.category='active') ) ) SELECT mt.task_id::text FROM member_triages mt JOIN hot_triages ht ON ht.triage_id=mt.triage_id",
-      "sites": [
-        {
-          "crate": "checklist-store-tickets",
-          "file": "server/crates/checklist-store-tickets/src/projection/queries.rs",
-          "function": "triage_attention_many",
-          "kind": "query_scalar"
         }
       ]
     },

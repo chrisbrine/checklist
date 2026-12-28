@@ -1,3 +1,4 @@
+use super::{Fetched, ProjectionFields};
 use checklist_domain::protocol::{
     SourceFilter,
     dto::{enrich_source_facet, enrich_ticket_source, registered_provider_meta},
@@ -7,22 +8,49 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 
-pub(super) async fn read_tags_many(db: &mut PgConnection, p: &str, ids: &[&str]) -> Result<HashMap<String, Vec<Value>>, Error> {
-    if ids.is_empty() { return Ok(HashMap::new()); }
-    let rows: Vec<(String, Value)> = sqlx::query_as(include_str!("tags.sql")).bind(p).bind(ids).fetch_all(db).await?;
-    let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
-    for (task_id, tag) in rows {
-        let entry = grouped.entry(task_id).or_default();
-        entry.push(tag);
-        if entry.len() > 1000 { return Err(Error::Conflict); }
+type MetadataRow = (String, Option<Value>, Option<Value>);
+
+pub(super) async fn metadata(
+    db: &mut PgConnection, project: &str, ids: &[&str],
+    fields: ProjectionFields, attention: &[&str],
+) -> Result<Fetched, Error> {
+    if !fields.tags && !fields.source && attention.is_empty() {
+        return Ok(Fetched::default());
     }
-    Ok(grouped)
+    // Gate each branch with its own IDs. Independent rows avoid multiplying tags
+    // by other sections, and the outer order preserves tag storage order.
+    let sources = if fields.source { ids } else { &[] };
+    let tags = if fields.tags { ids } else { &[] };
+    let rows = sqlx::query_as(concat!(
+        "WITH scope AS NOT MATERIALIZED (
+            SELECT $3::text AS project_id, $4::text[] AS attention_ids, $5::text[] AS tag_ids
+         ), sources(project_id, task_id, source) AS (", include_str!("sources.sql"),
+        "), tags AS (", include_str!("tags.sql"), "), attention AS (", include_str!("triage_attention.sql"),
+        ") SELECT task_id, tag, source FROM (
+            SELECT ticket_id AS task_id, tag, NULL::jsonb AS source, rn FROM tags
+            UNION ALL SELECT task_id, NULL, source, NULL FROM sources
+            UNION ALL SELECT task_id, NULL, NULL, NULL FROM attention
+         ) rows ORDER BY task_id, rn"
+    )).bind(vec![project; sources.len()]).bind(sources).bind(project)
+        .bind(attention).bind(tags).fetch_all(db).await?;
+    merge_rows(Fetched::default(), rows)
 }
 
-pub(super) async fn triage_attention_many(db: &mut PgConnection, p: &str, ids: &[&str]) -> Result<HashSet<String>, Error> {
-    if ids.is_empty() { return Ok(HashSet::new()); }
-    let rows: Vec<String> = sqlx::query_scalar(include_str!("triage_attention.sql")).bind(p).bind(ids).fetch_all(db).await?;
-    Ok(rows.into_iter().collect())
+pub(super) fn merge_rows(mut out: Fetched, rows: Vec<MetadataRow>) -> Result<Fetched, Error> {
+    let providers = registered_provider_meta();
+    for (task, tag, source) in rows {
+        match (tag, source) {
+            (Some(tag), None) => out.tags.entry(task).or_default().push(tag),
+            (None, Some(mut src)) => {
+                enrich_ticket_source(&mut src, &providers);
+                out.sources.insert(task, src);
+            }
+            (None, None) => { out.attention.insert(task); }
+            _ => return Err(Error::Conflict),
+        }
+    }
+    if out.tags.values().any(|tags| tags.len() > 1000) { return Err(Error::Conflict); }
+    Ok(out)
 }
 
 pub async fn external_sources_many(db: &mut PgConnection, p: &str, ids: &[&str]) -> Result<HashMap<String, Value>, Error> {
