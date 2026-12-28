@@ -15,13 +15,15 @@ final class ReconnectNetwork: @unchecked Sendable {
     /// Items that left the round.
     let gone = Record<Int>()
     private let pictures: [Data]
+    let historyOnly: Bool
     private let directions: Bool
     private let grant = UUID().uuidString.lowercased()
 
     /// Action, direction and number of the takes. The second and the third one are both for North.
     private static let takes = [("Run", "N", 1), ("Walk", "N", 1), ("Walk", "N", 2)] + ["NE", "E", "SE", "S", "SW", "W", "NW"].map { ("Walk", $0, 1) } + [("Fly", "N", 1)]
 
-    init(directions: Bool = false) throws {
+    init(directions: Bool = false, historyOnly: Bool = false) throws {
+        self.historyOnly = historyOnly
         self.directions = directions
         pictures = try [(200, 400), (400, 200), (300, 300)].map { try PageClip.sheet(width: $0, height: $1) }
     }
@@ -52,7 +54,7 @@ final class ReconnectNetwork: @unchecked Sendable {
             ]]
         case "/v1/workspace":
             ["owner_inbox": ["version": 1, "status": "open", "actionable_count": 0, "has_more": false, "next_cursor": NSNull(), "rows": []]]
-        case "/v1/queries/media_navigation": ["types": [["id": "looks", "title": "Looks", "project_id": "p", "enabled": true]]]
+        case "/v1/queries/media_navigation": ["types": [["id": "looks", "title": "Looks", "project_id": "p", "enabled": !historyOnly]]]
         case "/v1/queries/media_item_get": items["item_id"].flatMap(Self.number).map(original)
         default: nil
         }
@@ -62,14 +64,14 @@ final class ReconnectNetwork: @unchecked Sendable {
 
     private func web(_ path: [String], _ items: [String: String]) -> [String: Any]? {
         if path == ["workspace"] {
-            return page([], ["review_count": "2", "review_type_count": "1", "open_count": "0", "snoozed_count": "0", "answered_count": "0"])
+            return page([], ["review_count": historyOnly ? "0" : "2", "review_type_count": historyOnly ? "0" : "1", "open_count": "0", "snoozed_count": "0", "answered_count": "0"])
         }
         guard path.starts(with: ["projects", "p1_70"]) else { return nil }
         switch Array(path.dropFirst(2)) {
         case []: return ["item": ["icon": NSNull()]]
         case ["media", "types"]:
-            return page([["id": "art", "project_id": "p", "revision": "1", "title": "Art", "state": "adopted", "enabled": true]])
-        case ["media", "rounds"]: return page([summary("newer"), summary("looks")])
+            return page([["id": "art", "project_id": "p", "revision": "1", "title": "Art", "state": historyOnly ? "retired" : "adopted", "enabled": !historyOnly]])
+        case ["media", "rounds"]: return page(historyOnly ? [] : [summary("newer"), summary("looks")])
         case let part where part.starts(with: ["media", "rounds"]): return round(part[2], Array(part.dropFirst(3)), items)
         default: return nil
         }
@@ -96,7 +98,7 @@ final class ReconnectNetwork: @unchecked Sendable {
     }
 
     private func summary(_ round: String) -> [String: Any] {
-        ["id": round, "project_id": "p", "revision": "1", "type_id": "art", "type_title": "Art", "type_retired": false, "title": round.capitalized,
+        ["id": round, "project_id": "p", "revision": "1", "type_id": "art", "type_title": "Art", "type_retired": historyOnly, "title": round.capitalized,
          "state": "open", "item_count": String(members(round).count), "waiting_count": String(members(round).count { disposition($0) == "pending" }),
          "task": NSNull(), "created_at": "2026-12-25T10:00:00Z"]
     }

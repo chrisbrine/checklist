@@ -6,8 +6,10 @@ import {arrangement, smallSlot} from "./media-pieces.js";
 
 const groupKey = "directions";
 
-/** A place without a take is an empty place that everyone sees. */
-const emptyPlace = code => el("div", {className: "cell none", attrs: {role: "listitem"}, data: {place: code}}, el("span", {text: directionNames[code]}), el("span", {text: "No take yet"}));
+/** A missing direction has no item ID, inspection or decision target. */
+const emptyPlace = (code, group) => el("div", {className: "cell none", attrs: {role: "listitem"}, data: {place: code}},
+  el("article", {className: "missing-direction", attrs: {"aria-label": [group.title, directionNames[code], "No take yet"].join(", ")}},
+    el("strong", {text: directionNames[code]}), el("span", {text: "No take yet"})));
 
 /** Several takes for one direction: the newest stands there, and small numbers lead to the others. */
 function takeNumbers(code, takes, row, ctx) {
@@ -43,7 +45,7 @@ function hub({group, places}, ctx) {
 export function compassView(ctx) {
   const {compass} = ctx.rounds;
   if (!compass) return [note("This round has no takes with directions yet.")];
-  const cells = clockwise.map(code => (compass.places.has(code) ? directionCell(code, compass.places.get(code), ctx) : emptyPlace(code)));
+  const cells = clockwise.map(code => (compass.places.has(code) ? directionCell(code, compass.places.get(code), ctx) : emptyPlace(code, compass.group)));
   for (const cell of cells) cell.style.setProperty("grid-area", areaOf(cell.dataset.place));
   return [el("div", {className: "compass", attrs: {role: "group", "aria-label": `Directions of ${compass.group.title}`}}, hub(compass, ctx), el("div", {className: "cells", attrs: {role: "list"}}, ...cells)),
     compass.others.length ? el("p", {className: "small quiet", text: `Without a known direction: ${compass.others.map(row => row.title).join(", ")}`}) : null];

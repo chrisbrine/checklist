@@ -8,19 +8,6 @@ import XCTest
 
 @MainActor
 final class MediaWorkspaceTests: XCTestCase {
-    func testDirectionPagerAppendsNewRowsAndRejectsRepeatedCursor() throws {
-        func page(_ ids: [String], next: String?) throws -> MediaPage {
-            try MediaPage(wire(["round_id": "round", "rows": ids.map { ["id": $0] },
-                                "next_cursor": next as Any? ?? NSNull(), "has_more": next != nil]), round: "round")
-        }
-        var pager = MediaGroupPager()
-        try pager.append(page(["first"], next: "later"))
-        XCTAssertThrowsError(try pager.append(page(["duplicate-page"], next: "later")))
-        try pager.append(page(["first", "last"], next: nil))
-        XCTAssertEqual(pager.rows.map(\.id), ["first", "last"])
-        XCTAssertNil(pager.next)
-    }
-
     func testSummaryPageAndExactItemUseSeparateRequestsAndScopes() async throws {
         let fixture = try OwnerFixture { request, reply, _ in
             switch request.path {
@@ -37,8 +24,8 @@ final class MediaWorkspaceTests: XCTestCase {
         }
         try await fixture.withSession { _ in
             let api = MediaClient(client: fixture.client, project: "p")
-            let model = MediaItemsModel()
-            await model.load(api: api, round: "round", options: .init(), more: false)
+            let summary = try await api.query("media_item_page", ["round_id": .string("round")])
+            let model = try MediaPage(summary, round: "round")
             XCTAssertEqual(model.rows.first?.title, "Summary")
             XCTAssertEqual(model.next, "next")
             XCTAssertTrue(fixture.requests("/v1/queries/media_item_get").isEmpty)

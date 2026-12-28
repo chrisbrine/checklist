@@ -21,14 +21,24 @@ final class MediaSurface: HomeSurface {
     weak var strip: StripSession?
     var proposal: (StripSelection) -> Void = { _ in }
     var sheet: (MediaSheet) -> Void = { _ in }
-    var select: (String, String?) -> Void = { _, _ in }
-    var showNative: () -> Void = {}
+    private let round: String?
+    var openTicket: (WatchID) -> Void = { _ in }
+    var confirmTicket: (@escaping () -> Void) -> Void = { _ in }
 
-    init(project: PageProject, selection: String = "") { (self.project, self.selection) = (project, selection) }
+    init(project: PageProject, selection: String = "", round: String? = nil) {
+        (self.project, self.selection, self.round) = (project, selection, round)
+    }
 
     var projects: [PageProject] { [project] }
-    var start: [String: String] { ["project": project.id, "tab": "media"] }
-    let capabilities = ["native_page", "chrome", "frames", "round_sheets", "closer_look", "strip", "place"]
+    var start: [String: String] {
+        var route = ["project": project.id, "tab": "media"]
+        if let round {
+            route["round"] = round
+            if !selection.isEmpty { route["item"] = selection }
+        }
+        return route
+    }
+    let capabilities = ["chrome", "open_ticket", "frames", "round_sheets", "closer_look", "strip", "place"]
     var cursorNames: [String: String] { Self.cursorNames }
     var routes: [PageRoute] { Self.routes }
     var replyFields: Set<String> { Self.fields }
@@ -37,8 +47,9 @@ final class MediaSurface: HomeSurface {
 
     nonisolated static let cursorNames = ["next_cursor": "cursor", "more_directions": "directions", "more_tickets": "tickets"]
     nonisolated static let requests: [String: PageRequestRule] = [
+        "open_ticket": .init(["project_id", "task_id"], press: true),
         "sheet": .init(["sheet", "round", "item"]), "inspect": .init(["round", "item", "target", "reference"]),
-        "navigate": .init(["round", "item"]), "select": .init(["item"]),
+        "select": .init(["item"]),
         "proposal": .init(["round", "item", "target", "revision"]), "deselect": .init(),
     ]
 
@@ -73,7 +84,7 @@ final class MediaSurface: HomeSurface {
     func opened(_ page: WKWebView) { strip?.page = page }
     func changed() { strip?.change() }
     func scope(to projects: [PageProject]) { if !projects.contains(where: { $0.id.opaqueID == project.id.opaqueID }) { end() } }
-    func end() { strip?.clear() }
+    func end() { displayed = DisplayedFiles(); strip?.clear() }
 
     /// A note can only name the round that this page shows. Anything else is ignored, and the last good note stays.
     func kept(of place: PageValue) -> String? {
@@ -89,14 +100,31 @@ final class MediaSurface: HomeSurface {
         return nil
     }
 
+    private func ticket(_ request: PageRequest) throws -> WatchID {
+        let id = request.text("task_id")
+        guard request.kind == "open_ticket", request.text("project_id").opaqueID == project.id.opaqueID,
+              NativeProjection.identifierValid(id), displayed.media.listsTicket(id.opaqueID) else { throw WatchIssue.denied }
+        return WatchID(project.id, id)
+    }
+
+    func offer(_ request: PageRequest) {
+        guard (try? ticket(request)) != nil else { return }
+        confirmTicket { [weak self] in
+            guard let self, let id = try? ticket(request) else { return }
+            openTicket(id)
+        }
+    }
+
     func perform(_ request: PageRequest) async throws -> [String: String] {
         do {
             switch request.kind {
+            case "open_ticket": openTicket(try ticket(request))
             case "deselect": clear(for: request)
             case "select": try changeSelection(request.text("item"))
             case "sheet": sheet(try displayed.media.sheet(request.fields))
-            case "inspect": sheet(try displayed.media.inspect(request.fields, project: project.id))
-            default: try show(request)
+            case "inspect": sheet(try displayed.media.inspect(request.fields, project: project.id, waiting: displayed.rows))
+            case "proposal": try show(request)
+            default: throw WatchIssue.denied
             }
         } catch {
             clear(for: request)
@@ -111,14 +139,10 @@ final class MediaSurface: HomeSurface {
     }
 
     private func show(_ request: PageRequest) throws {
-        let (round, item) = try displayed.media.selection(request.fields)
-        if request.kind == "proposal" {
-            guard latest == request.number else { throw WatchIssue.denied }
-            proposal(try StripSelection(request.fields, media: displayed.media, project: project.id))
-        }
+        let (_, item) = try displayed.media.selection(request.fields)
+        guard latest == request.number else { throw WatchIssue.denied }
+        proposal(try StripSelection(request.fields, media: displayed.media, project: project.id))
         selection = item ?? ""
-        select(selection, round)
-        if request.kind == "navigate" { showNative() }
     }
 
     private func changeSelection(_ key: String) throws {
@@ -126,7 +150,6 @@ final class MediaSurface: HomeSurface {
               pair.count == 2, pair[0].opaqueID == project.id.opaqueID, pair[1].utf8.count <= 512,
               displayed.rows.contains(where: { $0["id"].string.opaqueID == pair[1].opaqueID }) else { throw WatchIssue.denied }
         selection = pair[1]
-        select(selection, nil)
     }
 
     nonisolated static let fields: Set<String> = [

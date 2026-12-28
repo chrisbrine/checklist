@@ -22,7 +22,6 @@ extension DesktopHost {
         self.init(bundle: bundle, source: PageSource(fetch: fetch, load: load)) { _ in
             MediaSurface(project: project, selection: selection)
         }
-        media.showNative = { [weak self] in self?.showNative() }
     }
 
     var media: MediaSurface { surface as! MediaSurface }

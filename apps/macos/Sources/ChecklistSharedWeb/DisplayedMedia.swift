@@ -10,6 +10,7 @@ struct DisplayedMedia: Sendable {
         let round: OpaqueID
         let target: OpaqueID?
         let revision: String?
+        let task: OpaqueID?
         let files: [WatchValue]
         let texts: [WatchValue]
         let example: MediaExampleAddress?
@@ -18,6 +19,7 @@ struct DisplayedMedia: Sendable {
             id = try row.requiredText(example == nil ? "id" : "item_id").opaqueID
             round = try row.requiredText("round_id").opaqueID
             target = row["target_id"].string.opaqueID
+            task = row["task"]["id"].string.opaqueID
             revision = row["revision"].string
             files = row["originals"].array
             texts = row["texts"].array
@@ -60,6 +62,14 @@ struct DisplayedMedia: Sendable {
     private var lists: [Pages] = []
     private var items: [OpaqueID: Item] = [:]
     private var detail: Item?
+    private var followUp: OpaqueID?
+    private var recipients = Set<OpaqueID>()
+
+    func listsTicket(_ id: OpaqueID) -> Bool {
+        header["task"]["id"].string.opaqueID == id || recipients.contains(id) ||
+            followUp == id || detail?.task == id || items.values.contains { $0.task == id }
+    }
+
     private var examples: [OpaqueID: [Item]] = [:]
 
     func item(_ id: OpaqueID) -> Item? { items[id] ?? (detail?.id == id ? detail : nil) }
@@ -82,7 +92,7 @@ struct DisplayedMedia: Sendable {
             guard summary["id"].string.opaqueID == path[2].opaqueID,
                   summary["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
             install(summary)
-            result = detail["result"]
+            recordRecipients(detail, query: query)
         case .counts, .item:
             guard current(path[2]) else { return }
             try recordDetail(detail, path: path, project: project)
@@ -92,6 +102,12 @@ struct DisplayedMedia: Sendable {
             if kind == .examples { try approved(data, path: path, more: more) }
             else { try list(data, round: path[2].opaqueID, query: query, more: more) }
         }
+    }
+
+    private mutating func recordRecipients(_ detail: WatchValue, query: ProjectionQuery) {
+        result = detail["result"]
+        if !query.arguments.contains(where: { $0.name == "tickets" }) { recipients.removeAll() }
+        recipients.formUnion(result["tickets"].array.compactMap { $0["id"].string.opaqueID })
     }
 
     private mutating func recordRounds(_ data: WatchValue, query: ProjectionQuery, more: Bool) {
@@ -121,6 +137,7 @@ struct DisplayedMedia: Sendable {
             let row = try Item(summary)
             guard row.id == path[4].opaqueID, row.round == path[2].opaqueID,
                   summary["project_id"].string.opaqueID == project else { throw WatchIssue.denied }
+            followUp = detail["follow_up"]["task"]["id"].string.opaqueID
             if items[row.id] != nil { items[row.id] = row }
             else { self.detail = row }
         }
@@ -157,6 +174,7 @@ struct DisplayedMedia: Sendable {
             items[id] = nil
         }
         for row in rows { items[row.id] = row }
+        if !more { followUp = nil }
         if !more || detail.map({ items[$0.id] != nil }) == true { detail = nil }
     }
 

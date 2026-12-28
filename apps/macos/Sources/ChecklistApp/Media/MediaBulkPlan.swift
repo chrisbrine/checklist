@@ -151,7 +151,7 @@ package struct MediaBulkPreview {
         let disposition = row["disposition"].string
         if disposition == choice.disposition.id { return .failure(.sameDecision) }
         if choice.undecidedOnly, !["pending", "stale"].contains(disposition ?? "") { return .failure(.otherDecision) }
-        if MediaListOptions.hasNote(draft) { return .failure(.unsentNote) }
+        if draft["note"].string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { return .failure(.unsentNote) }
         let candidates = row["candidate_ids"].array
         if choice.disposition == .accepted {
             guard let winner = winner(row, draft: draft, candidates: candidates) else { return .failure(.needsTake) }

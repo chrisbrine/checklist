@@ -77,21 +77,24 @@ extension WebPageTests {
     }
 
     @MainActor
-    func testUnsupportedTakeOffersNativeInsteadOfBlockedPopup() async throws {
+    func testUnsupportedTakeOffersVerifiedInspectionInsteadOfBlockedPopup() async throws {
         let (host, page) = try start(Fixture(filename: "take.mov"))
         defer { host.close() }
         _ = try await projectBounds(page)
         var opened: String?
-        host.showNative = { [weak host] in opened = host?.selection }
+        host.sheet = { choice in
+            guard case .inspect(let targets) = choice, targets.count == 1 else { return XCTFail("Expected one original") }
+            opened = targets.first?.name
+        }
         let selector = "document.querySelector('.take-fault button')"
-        try await wait(selector + "?.textContent === 'Open in Native'", in: page)
+        try await wait(selector + "?.textContent === 'Closer look…'", in: page)
         let hint = try await page.evaluateJavaScript("document.querySelector('.take-fault p').textContent")
-        XCTAssertEqual(hint as? String, "Switch to Native to open this format.")
+        XCTAssertEqual(hint as? String, "Use Closer look to open this format.")
         let links = try await page.evaluateJavaScript("document.querySelectorAll('a.download').length")
         XCTAssertEqual(links as? Int, 0)
         _ = try await page.evaluateJavaScript(selector + ".click()")
         let deadline = ContinuousClock.now + .seconds(2)
         while opened == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(opened, "i")
+        XCTAssertEqual(opened, "take.mov")
     }
 }

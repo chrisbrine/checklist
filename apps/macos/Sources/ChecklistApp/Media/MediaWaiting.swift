@@ -1,7 +1,7 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
-import SwiftUI
+import Foundation
 
 /// The takes of one project that wait for an owner decision, in the server's order.
 package struct MediaWaiting: Sendable {
@@ -11,16 +11,6 @@ package struct MediaWaiting: Sendable {
     package var tab: (count: Int, summary: String) { (reviews, summary) }
 
     private var reviews: Int { Set(takes.map { $0.record["round_id"].string.opaqueID }).count }
-
-    /// The first take of the review after this one, when another review waits.
-    func next(after round: String?) -> String? {
-        let firsts = takes.reduce(into: [(round: OpaqueID?, take: String)]()) { list, take in
-            let round = take.record["round_id"].string.opaqueID
-            if !list.contains(where: { $0.round == round }) { list.append((round, take.id.id)) }
-        }
-        let place = firsts.firstIndex { $0.round == round.opaqueID }
-        return firsts.count > (place == nil ? 0 : 1) ? firsts[((place ?? -1) + 1) % firsts.count].take : nil
-    }
 
     var summary: String {
         let items = takes.count > reviews ? ", with \(takes.count) items" : ""
@@ -66,14 +56,10 @@ package struct MediaWaiting: Sendable {
 
 /// The type, round and item of one waiting take.
 struct MediaTakeLocation: Equatable, Sendable {
-    let id = UUID()
     let type: String
     let round: MediaRow
     let state: MediaRoundState
     let item: String
-    /// Off when a later count no longer has the take.
-    var waits = true
-
     /// Why Media review cannot open a take.
     enum Obstacle {
         case round, type
@@ -121,17 +107,5 @@ struct MediaTakeSearch: Sendable {
         let (location, obstacle) = try await MediaTakeLocation.first(of: takes, types: configuration.enabledTypes, api: api)
         if wanted != nil || location == nil { notice = notice ?? obstacle?.notice(alert: wanted != nil) }
         return (location, notice)
-    }
-}
-
-struct MediaCardState: View {
-    let row: MediaRow
-    let selected: Bool
-
-    var body: some View {
-        HStack {
-            Text(mediaTitle(row.record.text("disposition") ?? "pending"))
-            if selected { Label("Selected", systemImage: "checkmark.circle.fill").foregroundStyle(Color.checklistAccentText) }
-        }.checklistFont(.caption)
     }
 }

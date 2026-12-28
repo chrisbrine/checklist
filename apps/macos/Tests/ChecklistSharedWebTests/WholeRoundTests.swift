@@ -107,7 +107,6 @@ extension WebPageTests {
             return try VerifiedAsset(key: key, version: 1, expectedSize: size ?? 0, bytes: bytes)
         }
         host.onFailure = { XCTFail($0.rawValue) }
-        host.showNative = { XCTFail("Unexpected fallback") }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let pin = try String(contentsOf: root.appending(path: "Bundle/WebApp.sha256"), encoding: .utf8)
         let page = try XCTUnwrap(host.start(pin: pin.trimmingCharacters(in: .whitespacesAndNewlines)))
@@ -200,16 +199,16 @@ extension WebPageTests {
             """, contentWorld: .page)
         XCTAssertEqual(denied as? Int, 7)
         XCTAssertEqual(sheets.count, 2)
-        var native = 0
-        host.showNative = { native += 1 }
-        _ = try await page.callAsyncJavaScript("""
+        let retired = try await page.callAsyncJavaScript("""
             const ids = {project_id:"project-identity",round_id:"looks",item_id:"look-1"};
             await __checklistHost.request("selection", {...ids, target_id:"look-1-target",revision:"1"});
-            await __checklistHost.request("native_page", ids);
-            await __checklistHost.request("native_page", {project_id:"project-identity", round_id:null, item_id:null});
+            if (__checklistHost.capabilities.includes("native_page")) return false;
+            for (const args of [ids, {...ids, round_id:null, item_id:null}]) {
+              try { await __checklistHost.request("native_page", args); return false; } catch {}
+            }
+            return true;
             """, contentWorld: .page)
-        XCTAssertEqual(native, 2)
+        XCTAssertEqual(retired as? Bool, true)
         XCTAssertEqual(host.selection, "look-1")
-        host.showNative = { XCTFail("Unexpected fallback") }
     }
 }

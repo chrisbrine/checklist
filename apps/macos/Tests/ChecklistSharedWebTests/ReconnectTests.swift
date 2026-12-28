@@ -157,12 +157,22 @@ extension WebPageTests {
         }
         try await paired(route, package: package, size: size, content: { state, _ in ReviewWindow.Surface(state: state) }) { window, fixture in
             window.state.watcher.selectProject(WatchID("p", "p"))
-            window.state.sharedMedia.shared = true
-            window.state.mediaProject = "p".opaqueID
+            if network.historyOnly { window.state.openRetainedRound(project: "p", round: "looks") }
+            else { window.state.mediaProject = "p".opaqueID }
             try await test(window, fixture)
-            XCTAssertNil(window.state.sharedMedia.reason, "The app fell back to its own page")
+            XCTAssertNil(window.state.sharedMedia.reason, "The shared page failed")
             let commands = fixture.server.requests.map(\.path).filter { $0.hasPrefix("/v1/commands/") }
             XCTAssertEqual(Set(commands).subtracting(["/v1/commands/media_original_read"]), [], "A page that comes back decides nothing")
+        }
+    }
+
+    @MainActor
+    func testRetainedRoundOpensWithNoEnabledTypesAndNoOldPageChoice() async throws {
+        try await review(ReconnectNetwork(historyOnly: true)) { window, _ in
+            _ = try await window.opens("Looks")
+            let retired = try await window.holds("!window.__checklistHost.capabilities.includes('native_page')")
+            XCTAssertTrue(retired)
+            XCTAssertEqual(window.state.mediaLink?.round, "looks")
         }
     }
 
@@ -308,7 +318,7 @@ extension WebPageTests {
         XCTAssertEqual(note(), "note", "The same project is the same visit")
         let endings: [(String, () -> Void)] = [
             ("another project", { state.mediaProject = "q".opaqueID }), ("another tab", { state.mediaProject = nil }),
-            ("an alert", { state.openInbox(project: "p", kind: "media", id: "take") }), ("Native", { preference.shared = false }),
+            ("an alert", { state.openInbox(project: "p", kind: "media", id: "take") }),
             ("a page that failed", { preference.fallback(.revoked) }),
         ]
         for (what, end) in endings {

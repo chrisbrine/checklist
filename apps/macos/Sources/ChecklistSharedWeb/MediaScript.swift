@@ -30,7 +30,7 @@ enum MediaScript {
           } finally { await request("release", {handle}); }
         }
         const forms = {
-          native_page: ["round_id", "item_id"],
+          open_ticket: ["task_id"],
           round_sheet: ["sheet", "round_id", "item_id"],
           closer_look: ["round_id", "item_id", "target_id", "reference_id"],
           frames: ["round_id", "item_id", "target_id", "reference_id", "version", "sha256"],
@@ -50,7 +50,7 @@ enum MediaScript {
           }
           const ids = {round: args.round_id ?? "", item: args.item_id ?? ""};
           switch (kind) {
-            case "native_page": return !ids.round && !ids.item ? request("native") : request("navigate", ids);
+            case "open_ticket": return request(kind, {project_id: project, task_id: args.task_id});
             case "round_sheet": return request("sheet", {...ids, sheet: args.sheet});
             case "closer_look": return request("inspect", {...ids, target: args.target_id, reference: args.reference_id ?? ""});
             case "deselect": return request("deselect");
@@ -90,49 +90,38 @@ enum MediaScript {
             if (toggle?.textContent === "Pause all takes") toggle.click();
             for (const card of document.querySelectorAll('.take-toggle[data-sign="pause"]:not([hidden])')) card.click();
           });
-          const offerNative = link => {
+          // Popups stay closed. The host verifies the exact original against this view's displayed files.
+          const offerInspection = link => {
             const button = document.createElement("button");
             button.type = "button";
-            button.textContent = "Open in Native";
+            button.textContent = "Closer look…";
             button.onclick = async () => {
-              const item = button.closest(".take-card")?.querySelector(".take-head button")?.dataset.key;
               try {
-                if (item) {
-                  await request("select", {item});
-                  await request("native");
-                } else {
-                  const parts = new URL(link.href).pathname.split("/");
-                  if (parts.length !== 10 || parts[5] !== "media") throw Error("Not a take");
-                  const [round, id, target, reference] = parts.slice(6).map(decodeURIComponent);
-                  await request("inspect", {round, item: id, target, reference});
-                }
+                const parts = new URL(link.href).pathname.split("/");
+                if (parts.length !== 10 || parts[5] !== "media") throw Error("Not a take");
+                const [round, id, target, reference] = parts.slice(6).map(decodeURIComponent);
+                await request("inspect", {round, item: id, target, reference});
               } catch {
                 button.textContent = "This take changed. Refresh to try again.";
               }
             };
             link.replaceWith(button);
           };
-          // The reviewed browser package uses a new browsing context for downloads.
-          // Keep the host closed to popups and offer the same take on the native desk.
           new MutationObserver(changes => {
             for (const change of changes) for (const node of change.addedNodes) {
               if (node.nodeType !== Node.ELEMENT_NODE) continue;
-              if (node.matches("a.download")) offerNative(node);
-              node.querySelectorAll("a.download").forEach(offerNative);
+              if (node.matches("a.download")) offerInspection(node);
+              node.querySelectorAll("a.download").forEach(offerInspection);
               for (const note of node.querySelectorAll(".take-fault p, .hint")) {
                 if (note.textContent.startsWith("This browser does not show files of this format.") ||
                     note.textContent.startsWith("Download only.")) {
-                  note.textContent = "Switch to Native to open this format.";
+                  note.textContent = "Use Closer look to open this format.";
                 }
               }
             }
           }).observe(find("shell"), {childList: true, subtree: true});
           let restored = false;
           new MutationObserver(() => {
-            const hint = find("list").querySelector(".hint");
-            if (hint?.textContent.startsWith("To decide, open Media review")) {
-              hint.textContent = "Read only. Switch to Native to make decisions.";
-            }
             if (!restored && capabilities.selection) {
               const key = "request:" + JSON.stringify([project, capabilities.selection]);
               const selected = Array.from(find("list").querySelectorAll(".take-head button")).find(b => b.dataset.key === key);

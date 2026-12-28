@@ -11,47 +11,60 @@ final class MediaDeletedRoundFlowTests: MediaPageCase {
     private let waiting = "It is not certain yet whether the server has this decision. Until it is, no other one can be sent."
     private let invalidSentence = "Complete the selected action and check its requirements."
 
-    /// Passive Refresh round on a deleted round retires the pending decision, shows the true sentence after loadRound()
-    /// settles on "Round unavailable", and preserves it on subsequent refreshes.
+    /// A second refresh must preserve the recovered result after the journal entry is gone.
     func testPassiveRefreshRoundRetainsDeletedRoundSentenceAcrossRefreshes() async throws {
         try await assertPassiveRefresh(loss: .request, expire: false, expected: deleted)
         try await assertPassiveRefresh(loss: .reply, expire: true, expected: expired)
     }
 
+    private func openDesk(_ fixture: OwnerFixture) throws -> (InboxEntry, MediaRoundDesk, MediaCardState) {
+        let entry = try MediaDeskWorld.entry("item-0")
+        let desk = MediaRoundDesk.of(fixture.client, .init("p", "round"))
+        let state = desk.state(entry)
+        desk.open(state, isCard: false)
+        return (entry, desk, state)
+    }
+
+    private func submitDecision(_ desk: MediaRoundDesk, state: MediaCardState, note: String) async throws {
+        try await desk.refresh(state)
+        let review = try XCTUnwrap(state.review)
+        let choice = MediaDecisionConfirmation(disposition: "needs_look", note: note, winner: nil)
+        await desk.decide(choice, on: review, Set(review.evidence), in: state)
+    }
+
     private func assertPassiveRefresh(loss: MediaPageNetwork.Loss, expire: Bool, expected: String) async throws {
         let network = try await MediaPageNetwork([alone, alone])
         network.loss.add(loss)
-        try await network.open { views, fixture in
-            let workspace = views[0]
+        try await network.open(windows: 0) { _, fixture in
             fixture.device.permit(6)
-            try await workspace.wait("ready") { workspace.isEnabled(self.accept(0)) }
-            try await workspace.press(accept(0))
-            try await workspace.wait("pending") { workspace.shows("Decision pending") && workspace.shows(waiting) }
-
+            let (_, desk, state) = try openDesk(fixture)
+            defer { desk.close(state, isCard: false) }
+            try await submitDecision(desk, state: state, note: "Check again")
+            XCTAssertTrue(state.decision.isUnknown)
             network.loss.add(nil); network.isDeleted.add(true); network.isExpired.add(expire)
-            try await workspace.press("Refresh round")
-            try await workspace.wait("settled unavailable") { workspace.shows("Round unavailable") && workspace.shows(expected) }
-            XCTAssertFalse(workspace.shows("Decision pending") || workspace.shows(waiting) || workspace.shows("Request refused · NOT_FOUND"))
+            let notice = await OwnerResult.reconcileMissingRound(project: "p", roundID: "round", using: fixture.client)
+            XCTAssertEqual(notice, expected)
+            try await desk.refresh(state)
+            XCTAssertEqual(state.issue, expected)
+            XCTAssertFalse(state.decision.isUnknown)
 
             // A repeat missing-round reconcile (e.g. a later refresh after the journal is empty) retains the true sentence.
             let repeatNotice = await OwnerResult.reconcileMissingRound(project: "p", roundID: "round", using: fixture.client)
             XCTAssertEqual(repeatNotice, expected)
-            XCTAssertTrue(workspace.shows(expected) && workspace.shows("Round unavailable"))
             let left = try await fixture.client.pendingCommandIDs()
             XCTAssertTrue(left.isEmpty)
         }
     }
 
-    /// Passive refresh on a deleted round while Closer look is open ends the sheet's pending decision cleanly
+    /// Passive refresh on a deleted round while the trusted form is open ends the sheet's pending decision cleanly
     /// without flashing "Request refused · NOT_FOUND" or silently collapsing the sheet.
-    func testCloserLookShowsDeletedRoundSentenceOnPassiveRefreshWithoutNotFoundFlash() async throws {
+    func testTrustedFormShowsDeletedRoundSentenceOnPassiveRefreshWithoutNotFoundFlash() async throws {
         let network = try await MediaPageNetwork([alone, alone])
         network.loss.add(.request)
-        try await network.open { views, fixture in
-            let workspace = views[0]
+        try await network.open(windows: 0) { _, fixture in
             fixture.device.permit(6)
-            try await workspace.press("Closer look…")
-            let sheet = try await workspace.openedSheet()
+            let entry = try MediaDeskWorld.entry("item-0")
+            let sheet = HostedView(OwnerMediaView(entry: entry, client: fixture.client, didSend: {}))
             defer { sheet.close() }
             try await sheet.press("Inspect original")
             try await sheet.pick("Approve", from: "Choose…")
@@ -59,11 +72,10 @@ final class MediaDeletedRoundFlowTests: MediaPageCase {
             try await sheet.wait("sheet pending") { sheet.shows("Decision pending") && sheet.shows(waiting) }
 
             network.loss.add(nil); network.isDeleted.add(true)
-            try await workspace.press("Refresh round")
-            try await workspace.wait("workspace unavailable") { workspace.shows("Round unavailable") && workspace.shows(deleted) }
+            let desk = MediaRoundDesk.of(fixture.client, .init("p", "round"))
+            desk.follow()
             try await sheet.wait("sheet ended") { sheet.shows(deleted) && !sheet.shows("Decision pending") }
             XCTAssertFalse(sheet.shows("Request refused · NOT_FOUND") || sheet.shows(waiting) || sheet.shows("Sign decision for Item 0"))
-            XCTAssertFalse(workspace.shows("Request refused · NOT_FOUND"))
         }
     }
 
@@ -74,15 +86,9 @@ final class MediaDeletedRoundFlowTests: MediaPageCase {
         try await network.open(windows: 0) { _, fixture in
             fixture.device.permit(4)
             network.loss.add(.request)
-            let entry = try MediaDeskWorld.entry("item-0")
-            let desk = MediaRoundDesk.of(fixture.client, .init("p", "round"))
-            let state = desk.state(entry)
-            desk.open(state, isCard: false)
+            let (entry, desk, state) = try openDesk(fixture)
             defer { desk.close(state, isCard: false) }
-            try await desk.refresh(state)
-            let review = try XCTUnwrap(state.review)
-            let choice = MediaDecisionConfirmation(disposition: "needs_look", note: "Keep note.", winner: nil)
-            await desk.decide(choice, on: review, Set(review.evidence), in: state)
+            try await submitDecision(desk, state: state, note: "Keep note.")
             guard case .unknown(let sent) = state.decision else { return XCTFail("Expected pending decision") }
 
             // Background reconciliation retires the command first while the desk still holds .unknown(sent).

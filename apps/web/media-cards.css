@@ -9,6 +9,10 @@
 .card[aria-current="true"] { border-color: var(--ink); }
 .card > header { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .85rem; min-height: 2rem; margin-bottom: .55rem; }
 .card > header :is(h2, h3) { margin: 0; font-size: 1.0667rem; line-height: 1.35; font-weight: 620; }
+.quick-title.link { padding: 0; min-height: 1.65rem; font: inherit; color: inherit; text-align: left; overflow-wrap: anywhere; }
+.pop.media-summary { inset: clamp(1rem, var(--top), 50dvh) auto auto max(.75rem, min(var(--side), 100vw - 27rem)); max-height: calc(50dvh - 1rem); padding: .85rem; overflow-wrap: anywhere; }
+.media-summary .links { margin-top: .6rem; }
+.media-summary .ticket-link { white-space: normal; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1rem; margin-left: auto; }
 .links .link, .notes .link, .examples .link { min-height: 1.65rem; padding: 0; }
 .card.take > .body:has(.notes) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 17rem); gap: 1.25rem; }
@@ -93,6 +97,8 @@
 :is(.cell, .thumb) figcaption { display: none; }
 .cell .line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .1rem .5rem; padding: .4rem .7rem; font-size: .8667rem; font-weight: 560; }
 .cell.none { place-content: center; grid-template-rows: auto; justify-items: center; border-style: dashed; border-color: var(--edge); background: none; color: var(--ink-3); font-size: .8667rem; text-align: center; padding: .5rem; }
+.missing-direction { display: grid; gap: .35rem; width: 100%; padding: .4rem; border-radius: var(--r-sheet); background: var(--sheet); overflow-wrap: anywhere; }
+.missing-direction strong { color: var(--ink); }
 .take-numbers { position: relative; z-index: 2; display: inline-flex; gap: 2px; }
 .take-numbers button { min-width: 24px; min-height: 24px; padding: 0 .3rem; border: 0; font-size: .7667rem; color: var(--ink-3); }
 .take-numbers button[aria-pressed="true"] { background: var(--well); color: var(--ink); }

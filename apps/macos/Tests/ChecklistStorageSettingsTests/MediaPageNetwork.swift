@@ -66,18 +66,15 @@ final class MediaPageNetwork: @unchecked Sendable {
 
     var downloads: Int { leases.values.count }
 
-    @MainActor func open(size: CGSize = CGSize(width: 868, height: 1_300), scale: CGFloat = 1, mode: ColorScheme = .light, windows: Int = 1,
-                         _ test: ([HostedView], OwnerFixture) async throws -> Void) async throws {
+    @MainActor func open(windows: Int, _ test: ([HostedView], OwnerFixture) async throws -> Void) async throws {
+        precondition(windows == 0, "The caller hosts the trusted control under test")
         let fixture = try OwnerFixture { [self] request, reply, service in
             guard let delay = delay(request.path) else { return respond(request, reply, service) }
             DispatchQueue.global().asyncAfter(deadline: .now() + delay) { _ = self.respond(request, reply, service) }
             return true
         }
         try await fixture.withSession { _ in
-            var views: [HostedView] = []
-            for _ in 0..<windows { views.append(try await Self.page(fixture, size: size, scale: scale, mode: mode)) }
-            defer { views.forEach { $0.close() } }
-            try await test(views, fixture)
+            try await test([], fixture)
         }
     }
 
@@ -85,15 +82,6 @@ final class MediaPageNetwork: @unchecked Sendable {
         if let slow = slow.values.last ?? nil, path.contains(slow) { return 0.5 }
         if path.hasSuffix("media_decide") { return sending.values.last }
         return path.hasSuffix("media_item_get") ? jitter.values.last.map { .random(in: 0...$0) } : nil
-    }
-
-    /// The page as the app shows it, with the decisions that the owner has not sent.
-    @MainActor static func page(_ fixture: OwnerFixture, size: CGSize = CGSize(width: 868, height: 1_300), scale: CGFloat = 1,
-                                mode: ColorScheme = .light) async throws -> HostedView {
-        let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: UUID().uuidString, countingTakes: true)
-        return HostedView(MediaWorkspace(project: "p", client: fixture.client, configuration: configuration) { _ in }
-            .environment(\.checklistTextScale, scale).font(.system(size: 13 * scale))
-            .background(Color(nsColor: .windowBackgroundColor)).colorScheme(mode), size: size, mode: mode)
     }
 
     /// The notes that this Mac keeps for the owner, by item, from the journal and after every running save.

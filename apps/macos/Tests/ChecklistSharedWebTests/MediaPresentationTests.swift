@@ -20,7 +20,7 @@ final class MediaPresentationTests: XCTestCase {
         let data: WatchValue = .object(["item": .object(["summary": header])])
         let query = ProjectionQuery(["v1", "owner", "web", "v1", "projects", "p1_70", "media", "rounds", "r"], projectID: "p")
         try shown.record(data, for: query, kind: .header)
-        let item: WatchValue = .object(["id": .string("i"), "round_id": .string("r"), "target_id": .string("t")])
+        let item: WatchValue = .object(["task": .object(["id": .string("ticket")]), "id": .string("i"), "round_id": .string("r"), "target_id": .string("t")])
         let page: WatchValue = .object(["project_id": .string("p"), "parent_id": .string("r"), "rows": .array([item])])
         try shown.record(page, for: .init(query.path + ["items"], arguments: arguments, projectID: "p"), kind: .items)
         return shown
@@ -51,6 +51,7 @@ final class MediaPresentationTests: XCTestCase {
         for (state, forms) in options {
             var media = try display(state, arguments: query.arguments)
             let stale = ["round": "r", "item": "i"]
+            XCTAssertTrue(media.listsTicket("ticket".opaqueID))
             XCTAssertEqual(try media.selection(stale).1, "i")
             try media.record(page, for: query, kind: .items)
             for (name, option) in forms {
@@ -59,10 +60,51 @@ final class MediaPresentationTests: XCTestCase {
             }
             XCTAssertEqual(try media.sheet(["sheet": "new_round", "round": "r", "item": "i"]), .newRound)
             XCTAssertEqual(try media.sheet(["sheet": "review_types", "round": "r", "item": "i"]), .reviewTypes)
+            XCTAssertFalse(media.listsTicket("ticket".opaqueID))
             XCTAssertThrowsError(try media.selection(stale))
             XCTAssertThrowsError(try media.sheet(["sheet": "link_item_ticket", "round": "r", "item": "i"]))
             XCTAssertThrowsError(try media.inspect(["round": "r", "item": "i", "target": "t", "reference": ""], project: "p"))
         }
+    }
+
+    @MainActor
+    func testAlertStartsOnItsRoundAndCannotSwitchPages() throws {
+        let surface = MediaSurface(project: .init(id: "p", name: "Media"), selection: "i", round: "r")
+        XCTAssertEqual(surface.start, ["project": "p", "tab": "media", "round": "r", "item": "i"])
+        XCTAssertTrue(surface.capabilities.contains("open_ticket"))
+        XCTAssertEqual(surface.requests["open_ticket"]?.press, true)
+        XCTAssertNil(surface.requests["navigate"])
+        XCTAssertFalse(surface.capabilities.contains("native_page"))
+        let old = ["operation": "navigate", "round": "r", "item": "i", "number": "1", "version": "1", "view": "v"]
+        XCTAssertThrowsError(try DesktopRequest(old, view: "v", after: 0))
+    }
+
+    @MainActor
+    func testOnlyTheCurrentProjectsDisplayedTicketCanOpenAndItIsCheckedAgainAtConfirmation() async throws {
+        let surface = MediaSurface(project: .init(id: "p", name: "Media"))
+        let path = "/v1/projects/p1_70/media/rounds/r"
+        let address = try PageAddress(path, route: NativeProjection.route(path, in: surface.routes))
+        let summary: WatchValue = .object(["project_id": .string("p"), "id": .string("r"),
+                                          "task": .object(["id": .string("ticket")])])
+        try surface.delivered(PageValue(.object(["item": .object(["summary": summary])])), for: address)
+        var opened: [WatchID] = []
+        var confirm: (() -> Void)?
+        surface.openTicket = { opened.append($0) }
+        surface.confirmTicket = { confirm = $0 }
+        func request(_ project: String, _ ticket: String) -> PageRequest {
+            .init(kind: "open_ticket", fields: ["project_id": project, "task_id": ticket], view: UUID(), number: 1)
+        }
+        surface.offer(request("other", "ticket"))
+        surface.offer(request("p", "other"))
+        XCTAssertNil(confirm)
+        let valid = request("p", "ticket")
+        _ = try await surface.perform(valid)
+        XCTAssertEqual(opened, [WatchID("p", "ticket")])
+        surface.offer(valid)
+        let accept = try XCTUnwrap(confirm)
+        surface.end()
+        accept()
+        XCTAssertEqual(opened.count, 1)
     }
 
     func testUnknownStaleAndMalformedActionsStayClosed() throws {

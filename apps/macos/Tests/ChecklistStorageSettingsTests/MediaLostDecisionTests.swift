@@ -94,49 +94,23 @@ final class MediaLostDecisionTests: MediaPageCase {
 
     // MARK: What the owner sees
 
-    /// The owner decides again on the card. The note is still there, and only the second decision counts.
-    func testTheCardTakesADecisionAgain() async throws {
-        let network = try await MediaPageNetwork([alone, alone])
-        network.loss.add(.request)
-        try await network.open { views, fixture in
-            let view = views[0]
-            fixture.device.permit(6)
-            try await view.wait("the watched loop") { view.isEnabled(self.accept(0)) }
-            type("Fine.", into: notes(view)[0])
-            try await view.press(accept(0))
-            try await view.wait("the open decision") { view.shows("Decision pending") && view.shows(waiting) && view.isEnabled("Check receipt") }
-            network.loss.add(nil)
-            network.contexts.add("context-2")
-            try await view.press("Check receipt")
-            try await view.wait("the way out") { view.shows(gone) && view.isEnabled(self.accept(0)) }
-            XCTAssertFalse(view.shows("Decision pending"))
-            XCTAssertEqual(notes(view)[0].stringValue, "Fine.")
-            XCTAssertTrue(network.decisions.values.isEmpty)
-            try await view.wait("the changed round") { self.context(fixture) == "context-2" && view.isEnabled(self.accept(0)) }
-            try await view.press(accept(0))
-            try await view.wait("the decision") { view.shows("Accept ✓, " + MediaPageNetwork.name(0)) && !view.shows(gone) }
-            XCTAssertEqual(network.decisions.values.map { $0.fields["note"] }, ["Fine."])
-            XCTAssertEqual(Set(fixture.requests(path).compactMap { $0.headers["checklist-command-id"] }).count, 2)
-        }
-    }
-
-    /// The same in Closer look, and in the form that Needs You opens.
-    func testCloserLookAndTheFormTakeADecisionAgain() async throws {
-        for isSheet in [true, false] {
+    /// Recovery on the trusted form, including a replaced target.
+    func testTrustedFormTakesADecisionAgain() async throws {
+        for replace in [false, true] {
             let network = try await MediaPageNetwork([alone, alone])
             network.loss.add(.request)
-            try await network.open(windows: isSheet ? 1 : 0) { views, fixture in
+            try await network.open(windows: 0) { _, fixture in
                 fixture.device.permit(6)
-                let form = try await isSheet ? sheet(of: views[0]) : self.form(fixture)
+                let form = try self.form(fixture)
                 defer { form.close() }
                 try await decide(in: form)
                 try await form.wait("the open decision") { form.shows("Decision pending") && form.shows(waiting) }
                 network.loss.add(nil)
                 network.contexts.add("context-2")
-                if !isSheet { network.replaced.add(0) }
+                if replace { network.replaced.add(0) }
                 try await form.press("Check receipt")
                 try await form.wait("the way out") { form.shows(gone) && !form.shows("Decision pending") }
-                if !isSheet { try await form.press("Refresh review") }
+                try await form.press("Refresh review")
                 try await form.wait("the changed round") { self.context(fixture) == "context-2" }
                 try await decide(in: form)
                 try await form.wait("the decision") { form.shows("Decision recorded") }
@@ -149,11 +123,6 @@ final class MediaLostDecisionTests: MediaPageCase {
     /// The context of the review that every view shows now.
     private func context(_ fixture: OwnerFixture) -> String? {
         (try? MediaDeskWorld.entry("item-0")).flatMap { MediaRoundDesk.of(fixture.client, .init("p", "round")).state($0).review?.contextToken }
-    }
-
-    private func sheet(of view: HostedView) async throws -> HostedView {
-        try await view.press("Closer look…")
-        return try await view.openedSheet()
     }
 
     private func form(_ fixture: OwnerFixture) throws -> HostedView {
@@ -194,22 +163,6 @@ final class MediaLostDecisionTests: MediaPageCase {
         }
     }
 
-    /// Only the reply is lost. The card finds the decision after the next change and does not call it missing.
-    func testTheCardFindsARecordedDecision() async throws {
-        let network = try await MediaPageNetwork([alone, alone])
-        network.loss.add(.reply)
-        try await network.open { views, fixture in
-            let view = views[0]
-            fixture.device.permit(4)
-            try await view.press(accept(0))
-            try await view.wait("the open decision") { view.shows("Decision pending") }
-            network.contexts.add("context-2")
-            try await view.press("Refresh round")
-            try await view.wait("the decision") { view.shows("Accept ✓, " + MediaPageNetwork.name(0)) && !view.shows("Decision pending") }
-            XCTAssertFalse(view.shows(gone))
-            XCTAssertEqual(fixture.requests(path).count, 1)
-        }
-    }
 }
 
 extension MediaLostDecisionTests {
@@ -245,61 +198,42 @@ extension MediaLostDecisionTests {
         }
     }
 
-    /// Card, Closer look and Needs You form all end cleanly with a true sentence for deleted rounds and expired receipts.
-    func testDeletedRoundAndExpiredReceiptEndInCardCloserLookAndForm() async throws {
-        for surface in ["card", "sheet", "form"] {
-            try await assertEnded(surface: surface, loss: .request, delete: true, expire: false, expected: deleted)
-            try await assertEnded(surface: surface, loss: .reply, delete: false, expire: true, expected: expired)
-            try await assertEnded(surface: surface, loss: .reply, delete: true, expire: true, expected: expired)
+    func testDeletedRoundAndExpiredReceiptEndInForm() async throws {
+        try await assertEnded(loss: .request, delete: true, expire: false, expected: deleted)
+        try await assertEnded(loss: .reply, delete: false, expire: true, expected: expired)
+        try await assertEnded(loss: .reply, delete: true, expire: true, expected: expired)
+    }
+
+    private func submittedForm(_ fixture: OwnerFixture) async throws -> HostedView {
+        fixture.device.permit(6)
+        let view = try form(fixture)
+        do {
+            try await decide(in: view)
+            return view
+        } catch {
+            view.close()
+            throw error
         }
     }
 
-    private func assertEnded(surface: String, loss: MediaPageNetwork.Loss, delete: Bool, expire: Bool, expected: String) async throws {
+    private func assertEnded(loss: MediaPageNetwork.Loss, delete: Bool, expire: Bool, expected: String) async throws {
         let network = try await MediaPageNetwork([alone, alone])
         network.loss.add(loss)
-        try await network.open(windows: surface == "form" ? 0 : 1) { views, fixture in
-            fixture.device.permit(6)
-            let view = try await openSurface(surface, views: views, fixture: fixture)
-            defer { if surface != "card" { view.close() } }
-            try await submitPending(surface, in: view)
+        try await network.open(windows: 0) { _, fixture in
+            let view = try await submittedForm(fixture)
+            defer { view.close() }
+            try await view.wait("pending") { view.shows("Decision pending") && view.shows(waiting) }
             network.loss.add(nil); network.isDeleted.add(delete); network.isExpired.add(expire)
             try await view.press("Check receipt")
-            try await verifyEnded(view, host: views.first, surface: surface, outcome: (delete, expire, expected), fixture: fixture)
-        }
-    }
-
-    private func openSurface(_ surface: String, views: [HostedView], fixture: OwnerFixture) async throws -> HostedView {
-        surface == "card" ? views[0] : surface == "sheet" ? try await sheet(of: views[0]) : try form(fixture)
-    }
-
-    private func submitPending(_ surface: String, in view: HostedView) async throws {
-        if surface == "card" { try await view.wait("loop") { view.isEnabled(self.accept(0)) }; try await view.press(accept(0)) }
-        else { try await decide(in: view) }
-        try await view.wait("pending") { view.shows("Decision pending") && view.shows(waiting) }
-    }
-
-    private func verifyEnded(
-        _ view: HostedView, host: HostedView?, surface: String, outcome: (delete: Bool, expire: Bool, expected: String), fixture: OwnerFixture
-    ) async throws {
-        try await view.wait("ended \(surface)") { view.shows(outcome.expected) && !view.shows("Decision pending") }
-        try await verifySurfaceState(view, host: host, surface: surface, outcome: outcome)
-        let left = try await fixture.client.pendingCommandIDs(), rows = try await MediaDecisionHistory.entries(using: fixture.client)
-        XCTAssertTrue(left.isEmpty && rows.isEmpty && fixture.requests(path).count == 1)
-    }
-
-    private func verifySurfaceState(
-        _ view: HostedView, host: HostedView?, surface: String, outcome: (delete: Bool, expire: Bool, expected: String)
-    ) async throws {
-        XCTAssertFalse(view.shows(waiting) || view.shows("Request refused · NOT_FOUND"))
-        if outcome.delete {
-            if let host {
-                try await host.wait("round unavailable \(surface)") { host.shows("Round unavailable") && host.shows(outcome.expected) }
-                XCTAssertFalse(host.shows("Request refused · NOT_FOUND") || host.shows(waiting))
+            try await view.wait("ended") { view.shows(expected) && !view.shows("Decision pending") }
+            XCTAssertFalse(view.shows(waiting) || view.shows("Request refused · NOT_FOUND"))
+            if delete {
+                try await view.wait("cleared") { !view.shows(sign) && view.shows(expected) }
+            } else {
+                try await view.wait("open review kept") { view.shows("Previous decision") && view.shows(expected) }
             }
-            try await view.wait("cleared \(surface)") { !view.shows(sign) && !view.shows(accept(0)) && view.shows(outcome.expected) }
-        } else if outcome.expire {
-            let marker = surface == "card" ? "Accept ✓, " + MediaPageNetwork.name(0) : "Previous decision"
-            try await view.wait("open review kept") { view.shows(marker) && view.shows(outcome.expected) }
+            let left = try await fixture.client.pendingCommandIDs(), rows = try await MediaDecisionHistory.entries(using: fixture.client)
+            XCTAssertTrue(left.isEmpty && rows.isEmpty && fixture.requests(path).count == 1)
         }
     }
 
@@ -307,12 +241,14 @@ extension MediaLostDecisionTests {
     func testRetryOnChangedRoundChecksReceiptByItself() async throws {
         let network = try await MediaPageNetwork([alone, alone])
         network.loss.add(.request)
-        try await network.open { views, fixture in
-            let view = views[0]
+        try await network.open(windows: 0) { _, fixture in
+            let view = try form(fixture)
+            defer { view.close() }
             fixture.device.permit(8)
-            try await view.wait("loop") { view.isEnabled(self.accept(0)) }
-            type("Fine.", into: notes(view)[0])
-            try await view.press(accept(0))
+            try await view.press("Inspect original")
+            try await view.pick("Approve", from: "Choose…")
+            type("Fine.", into: try XCTUnwrap(notes(view).last))
+            try await view.press(sign)
             try await view.wait("pending") { view.shows("Decision pending") && view.isEnabled("Retry original decision") }
             network.loss.add(nil); network.contexts.add("context-2"); network.foreign.add(true)
             try await view.press("Retry original decision")
@@ -323,9 +259,9 @@ extension MediaLostDecisionTests {
             network.foreign.add(false)
             try await view.press("Retry original decision")
             try await view.wait("auto-freed") {
-                view.shows(gone) && !view.shows("Decision pending") && self.context(fixture) == "context-2" && view.isEnabled(self.accept(0))
+                view.shows(gone) && !view.shows("Decision pending") && self.context(fixture) == "context-2"
             }
-            XCTAssertEqual(notes(view)[0].stringValue, "Fine.")
+            XCTAssertEqual(try XCTUnwrap(notes(view).last).stringValue, "Fine.")
             XCTAssertEqual(fixture.requests(path).count, 1)
         }
     }
@@ -335,10 +271,8 @@ extension MediaLostDecisionTests {
         let network = try await MediaPageNetwork([alone, alone])
         network.loss.add(.reply)
         try await network.open(windows: 0) { _, fixture in
-            fixture.device.permit(6)
-            let view = try form(fixture)
+            let view = try await submittedForm(fixture)
             defer { view.close() }
-            try await decide(in: view)
             try await view.wait("pending") { view.shows("Decision pending") && view.isEnabled("Retry original decision") }
             network.loss.add(nil); network.isExpired.add(true)
             try await view.press("Retry original decision")

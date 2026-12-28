@@ -1,4 +1,3 @@
-import ChecklistMedia
 import ChecklistEvidence
 import ChecklistOwner
 import ChecklistStyle
@@ -52,10 +51,16 @@ extension DisplayedMedia {
         return .round(action, round, item)
     }
 
-    func inspect(_ fields: [String: String], project: String) throws -> MediaSheet {
+    func inspect(_ fields: [String: String], project: String, waiting: [WatchValue] = []) throws -> MediaSheet {
         guard let round = fields["round"], let id = fields["item"], let target = fields["target"],
-              let ref = fields["reference"], let row = find(round: round.opaqueID, id: id.opaqueID, target: target.opaqueID)
-        else { throw WatchIssue.denied }
+              let ref = fields["reference"] else { throw WatchIssue.denied }
+        let current = find(round: round.opaqueID, id: id.opaqueID, target: target.opaqueID)
+        // Older servers list originals on the waiting take instead of a whole round.
+        let listed = waiting.first {
+            $0["project_id"].string.opaqueID == project.opaqueID && $0["round_id"].string.opaqueID == round.opaqueID &&
+                $0["id"].string.opaqueID == id.opaqueID && $0["target_id"].string.opaqueID == target.opaqueID
+        }
+        guard let row = try current ?? listed.map({ try Item($0) }) else { throw WatchIssue.denied }
         let matches = row.files.filter { ref.isEmpty || $0["reference_id"].string.opaqueID == ref.opaqueID }
         var targets = try matches.map { try DesktopOriginal(project: project, row: row, file: $0) }
         if ref.isEmpty {
@@ -118,56 +123,5 @@ struct DesktopInspection: View {
             }.frame(height: 420)
             Button("Done", action: done).keyboardShortcut(.cancelAction)
         }.padding().frame(width: 680)
-    }
-}
-
-struct DesktopRoundForm: View {
-    let workspace: MediaWorkspace
-    let option: MediaRoundSheet
-    let round: String
-    let item: String?
-    var result: WatchValue? = nil
-    let done: () -> Void
-    @State private var form: AnyView?
-    @State private var issue: String?
-    @State private var linkItem = false
-    @State private var linkPending = false
-    private var selected: MediaRoundSheet { linkItem ? .linkItem : option }
-
-    var body: some View {
-        VStack {
-            if option == .close {
-                if let count = result?["unsent"].string, count != "0" {
-                    Text("\(count) decisions are unsent. Send the result before closing to reach the linked tickets.").padding()
-                } else if result == nil {
-                    Text("A closed round cannot send its result. Check for unsent decisions before closing.").padding()
-                }
-            }
-            if option == .link, item != nil {
-                Picker("Link ticket to", selection: $linkItem) {
-                    Text("Round").tag(false)
-                    Text("Selected item").tag(true)
-                }.pickerStyle(.segmented).padding().disabled(linkPending)
-            }
-            if let form { form.id(selected) }
-            else if let issue {
-                Text(issue).padding()
-                Button("Done", action: done).keyboardShortcut(.cancelAction)
-            } else { ProgressView("Opening round…").padding() }
-        }
-        .onPreferenceChange(MediaLinkPending.self) { linkPending = $0 }
-        .task(id: selected) { await load(selected) }
-    }
-
-    private func load(_ action: MediaRoundSheet) async {
-        form = nil
-        issue = nil
-        do {
-            let view = try await workspace.form(action, round: round, item: item, done: done)
-            try Task.checkCancellation()
-            form = AnyView(view)
-        } catch {
-            if !Task.isCancelled { issue = ownerIssue(error) }
-        }
     }
 }

@@ -20,7 +20,7 @@ export const roundSheets = {
 };
 export const generalSheets = [["new_round", "New round…"], ["review_types", "Review types…"]];
 
-const kinds = new Set(["native_page", "round_sheet", "closer_look", "frames", "selection", "deselect", "place"]);
+const kinds = new Set(["open_ticket", "round_sheet", "closer_look", "frames", "selection", "deselect", "place"]);
 
 class DesktopHost {
   #port;
@@ -55,7 +55,7 @@ export function desktop(scope = globalThis.window) {
 }
 
 /** Whether decisions are possible around this page. The page itself never has a control for one. */
-export const isDesktop = () => ["strip", "round_sheets", "closer_look", "native_page"].some(name => desktop().can(name));
+export const isDesktop = () => ["strip", "round_sheets", "closer_look", "open_ticket"].some(name => desktop().can(name));
 
 function scaled(value) {
   const scale = Math.round(Math.min(1.8, Math.max(0.8, Number(value) || 1)) * 10) / 10;

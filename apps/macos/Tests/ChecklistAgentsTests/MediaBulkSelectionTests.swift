@@ -150,56 +150,10 @@ final class MediaBulkSelectionTests: XCTestCase, @unchecked Sendable {
     }
 
     func testSuggestionAndNoteFilterSharesExactWireWithBulk() throws {
-        var options = MediaListOptions()
-        options.hasNote = true
-        options.suggestions = .noChanges
-        let local = ["note-item".opaqueID: WatchValue.object(["note": .string("draft")]),
-                     "only-winner".opaqueID: .object(["winner_id": .string("take")])]
-        let filter = options.filter(noteItems: MediaListOptions.notedItems(local))
-        XCTAssertEqual(filter["note_item_ids"], .array([.string("note-item")]))
-        XCTAssertEqual(filter["agent_suggestion_excludes"], .array([.string("changes_requested")]))
-        let args = try MediaQueryWire.arguments(for: "media_bulk_selection", fields: ["filter": filter, "list": options.list])
+        let filter = try wire(["has_note": true, "note_item_ids": ["note-item"], "agent_suggestion_excludes": ["changes_requested"]])
+        let args = try MediaQueryWire.arguments(for: "media_bulk_selection", fields: ["filter": filter, "list": .object([:])])
         XCTAssertEqual(args.map(\.name), ["filter"])
         XCTAssertEqual(decodedBulkFilter(args.first?.value)?["filter"], filter)
-        options.suggestions = MediaSuggestionFilter.none
-        XCTAssertEqual(options.filter["has_agent_suggestion"], .boolean(false))
-    }
-
-    func testDirectionGroupDoesNotReuseCursorAfterScopedDraftNotesChange() async throws {
-        let noteIDs = Record<String>()
-        noteIDs.add("first-note")
-        let fixture = try OwnerFixture { request, reply, _ in
-            guard request.path == "/v1/queries/media_item_page" else { return false }
-            let decoded = bulkQuery(request)
-            XCTAssertNil(decoded.arguments["cursor"])
-            XCTAssertEqual(decoded.body?["metadata"], .object(["character": .string("Gina")]))
-            let noted = noteIDs.values.last ?? ""
-            XCTAssertEqual(decoded.body?["note_item_ids"], .array([.string(noted)]))
-            OwnerFixture.respond(reply, data: ["round_id": "round", "rows": [["id": noted]],
-                                              "has_more": true, "next_cursor": "page-" + noted])
-            return true
-        }
-        try await fixture.withSession { _ in
-            let api = MediaClient(client: fixture.client, project: "p")
-            let reader: MediaDecisionDraftRead = { _, scope in
-                XCTAssertEqual(scope, .init("p", "round"))
-                return [(noteIDs.values.last ?? "").opaqueID: .object(["note": .string("Editing")])]
-            }
-            var options = MediaListOptions()
-            options.hasNote = true
-            let meta: [String: WatchValue] = ["character": .string("Gina")]
-            let before = try await options.scopedFilter(api: api, round: "round", drafts: reader, metadata: meta)
-            let first = try await api.query("media_item_page", ["round_id": .string("round"), "filter": before])
-            var pager = MediaGroupPager()
-            try pager.install(MediaPage(first, round: "round"), append: false, filter: before)
-            XCTAssertEqual(pager.cursor(for: before), "page-first-note")
-            noteIDs.add("second-note")
-            let after = try await options.scopedFilter(api: api, round: "round", drafts: reader, metadata: meta)
-            let second = try await api.query("media_item_page", ["round_id": .string("round"), "filter": after])
-            XCTAssertNil(pager.cursor(for: after))
-            try pager.install(MediaPage(second, round: "round"), append: false, filter: after)
-            XCTAssertEqual(pager.rows.map(\.id), ["second-note"])
-        }
     }
 
     private func selection(_ fixture: OwnerFixture, ids: [String]? = nil) -> MediaBulkSelection {

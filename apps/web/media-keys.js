@@ -3,7 +3,7 @@ import {el} from "./dom.js";
 import {views} from "./rounds.js";
 
 const named = [["↓ ↑", "Next or previous item"], ["← → ↑ ↓", "Move by position in Directions"], ["Space", "Play or pause the current take"], ["P", "Play or pause all takes"],
-  ["E", "Past approved examples"], ["I", "Details"], ["Return", "Closer look at the focused picture"], ["V", "Next view"], ["R", "Choose a round"], ["O", "Options"], ["?", "This list"]];
+  ["E", "Past approved examples"], ["D", "Quick details and ticket controls in Cards"], ["I", "Full details"], ["Return", "Closer look at the focused picture"], ["V", "Next view"], ["R", "Choose a round"], ["O", "Options"], ["?", "This list"]];
 
 export const keyList = () => el("dl", {className: "keys"}, ...named.flatMap(([key, text]) => [el("dt", {}, el("kbd", {text: key})), el("dd", {text})]));
 
@@ -15,6 +15,7 @@ export class MediaKeys {
   constructor(page) {
     this.page = page;
     this.keys = {
+      d: row => row && page.showQuick(row),
       p: () => page.playAll(), e: row => row && void page.rounds.details.toggleExamples(row), i: row => row && page.openDetails(row, null), v: () => this.#nextView(),
       r: () => page.menus.rounds.open(), o: () => page.menus.options.open(), "?": () => page.showKeys(), " ": row => row && page.app.deck.toggle(row.id),
     };
@@ -22,9 +23,14 @@ export class MediaKeys {
 
   /** The keys of the page rest while somebody types, while a menu or a dialog is open, and when the reader turned them off. */
   #rests({target, defaultPrevented, repeat, metaKey, ctrlKey, altKey}) {
-    const {rounds, isShown, menus} = this.page;
+    const {rounds, isShown} = this.page;
     return !isShown || !rounds.header || !rounds.settings.hasKeys || defaultPrevented || repeat || metaKey || ctrlKey || altKey
-      || Boolean(target.closest?.(typing)) || menus.rounds.isOpen || menus.options.isOpen || Boolean(document.querySelector("dialog[open]"));
+      || Boolean(target.closest?.(typing)) || this.#overlayOpen();
+  }
+
+  #overlayOpen() {
+    const {quick, menus} = this.page;
+    return quick.isOpen || menus.rounds.isOpen || menus.options.isOpen || Boolean(document.querySelector("dialog[open]"));
   }
 
   press(event) {

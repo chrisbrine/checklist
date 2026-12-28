@@ -70,7 +70,7 @@ test("a single take is at least 350 px wide at normal desktop height and stays u
     title: `Take ${at + 1}`, hint: "Watch the tail and the pause just before landing.",
     facts: {character: "Juniper", animation_label: "Jump", direction: "SE", take: at + 1, frame_rate: 8},
     files: [R.file("take.mp4", bytes("take.mp4"), {id: `solo${at + 1}`}), R.reference("earlier.mp4", bytes("earlier.mp4"), 2, "Earlier take", `ref${at + 1}`)]}))});
-  const host = {capabilities: ["native_page", "chrome", "frames", "round_sheets", "closer_look", "strip", "place"]};
+  const host = {capabilities: ["chrome", "frames", "round_sheets", "closer_look", "strip", "place"]};
   const inspect = () => tab.run(() => {
     const card = document.querySelector(".card"), screen = card.querySelector(".take-screen").getBoundingClientRect();
     const caption = card.querySelector("figcaption").getBoundingClientRect(), toggle = card.querySelector(".take-toggle").getBoundingClientRect();
@@ -117,7 +117,7 @@ test("a single take is at least 350 px wide at normal desktop height and stays u
 });
 
 test("large text changes to the narrower layout, and nothing gets lost", {skip}, async () => {
-  await page.openRounds([takes()], {host: {capabilities: ["native_page", "strip"]}, hash: "&round=takes&item=tS"});
+  await page.openRounds([takes()], {host: {capabilities: ["strip"]}, hash: "&round=takes&item=tS"});
   const inView = () => tab.run(() => { const {top, bottom} = document.querySelector(".card[aria-current=true]").getBoundingClientRect(); return top < innerHeight && bottom > 0; });
   assert.ok(await inView());
   const rail = () => tab.run(() => Math.round(document.getElementById("rail").getBoundingClientRect().width));
@@ -165,20 +165,19 @@ test("a reader in a browser is told once where decisions are signed, and finds n
   assert.deepEqual([page.state.reads.length, page.state.refused], [before, []]);
 });
 
-test("a desktop app gets the sheets of the state of the round, the closer look and the way to its own page", {skip}, async () => {
-  const all = ["native_page", "round_sheets", "closer_look", "strip"], asked = () => tab.run(() => window.asked.filter(([kind]) => kind !== "selection"));
+test("a desktop app gets the sheets of the state of the round, the closer look and no secondary page", {skip}, async () => {
+  const all = ["round_sheets", "closer_look", "strip"], asked = () => tab.run(() => window.asked.filter(([kind]) => kind !== "selection"));
   await page.openRounds([stills()], {host: {capabilities: all}});
-  assert.deepEqual([await page.texts(".viewer"), await page.texts("#versions button")], [[], ["Shared", "Native"]]);
+  assert.deepEqual([await page.texts(".viewer"), await page.texts("#versions button")], [[], []]);
   await page.key("o");
   await tab.until("the options", () => document.querySelector(".pop.options:popover-open"));
   assert.deepEqual(await page.texts(".menu-column:last-child .menu-row"), ["Group decisions…", "Create rework tickets…", "Create follow-up round…", "Send result to ticket…", "Link ticket…", "Review context…", "Close round…", "Cancel round…", "New round…", "Review types…"]);
   await page.press(".pop.options .menu-row", "Close round…");
   await page.press(".card:nth-child(2) .links button", "Closer look…");
   await page.hit(".card:nth-child(1) .take-screen");
-  await page.tap("#native-page");
   const ids = {project_id: R.project, round_id: "stills"};
   assert.deepEqual(await asked(), [["round_sheet", {sheet: "close", ...ids, item_id: "s0"}], ["closer_look", {...ids, item_id: "s1", target_id: "target-s1", reference_id: null}],
-    ["closer_look", {...ids, item_id: "s0", target_id: "target-s0", reference_id: "0-0"}], ["native_page", {...ids, item_id: "s0"}]]);
+    ["closer_look", {...ids, item_id: "s0", target_id: "target-s0", reference_id: "0-0"}], [{...ids, item_id: "s0"}]]);
   assert.deepEqual(await page.texts(".card:first-child figcaption kbd"), ["1", "2", "3"], "the keys of the app's strip");
   // The strip follows the current item, whichever way it changes.
   await tab.run(() => window.__checklistPage.move(1));
@@ -206,7 +205,7 @@ test("the card of the current item leaves its advice to the app's strip, and eve
     assert.deepEqual(await says(), all.filter(one => one !== silent), item);
   }
   const retired = {type: {...R.stillType, retired: true}}, hash = "&round=stills&item=s0";
-  for (const [options, how] of [[{}, {}], [{}, {host: {capabilities: ["native_page", "closer_look"]}}], [{state: "closed"}, strip], [retired, strip]]) {
+  for (const [options, how] of [[{}, {}], [{}, {host: {capabilities: ["closer_look"]}}], [{state: "closed"}, strip], [retired, strip]]) {
     await page.openRounds([two(options)], {hash, ...how});
     assert.deepEqual(await says(), all, JSON.stringify([options.state, how]));
   }
@@ -240,8 +239,8 @@ test("a closed round shows its receipt instead of Send, and a retired type offer
 test("another version of the app counts as none, and an app that fails says so and changes nothing", {skip}, async () => {
   await page.openRounds([stills()], {host: {version: 2, capabilities: ["strip", "round_sheets"]}});
   assert.equal((await page.texts(".viewer")).length, 1);
-  await page.openRounds([stills()], {host: {capabilities: ["native_page"]}});
-  assert.deepEqual(await page.texts(".viewer"), ["You can look at everything here. To decide, press Native above."], "an app without its strip");
+  await page.openRounds([stills()], {host: {capabilities: ["round_sheets"]}});
+  assert.deepEqual(await page.texts(".viewer"), ["You can look at everything here. Decisions are unavailable in this window."], "an app without its strip");
   await page.openRounds([stills()], {host: {capabilities: ["closer_look"], answer: 'throw new Error("closed");'}});
   await page.press(".links button", "Closer look…");
   await tab.until("the words", () => document.getElementById("announcer").textContent === "The Checklist app could not open this.");
@@ -270,4 +269,36 @@ test("every part has a name and a role that a screen reader can use", {skip}, as
   assert.deepEqual(cards.filter(node => node.role?.value === "article").map(node => node.name.value), Array.from({length: 6}, (_, at) => `Brazier ${at}`));
   assert.deepEqual(cards.filter(node => node.role?.value === "image" && !node.name?.value), []);
   assert.deepEqual(await tab.run(() => [...document.querySelectorAll("h1, h2, h3")].filter(node => node.closest("#main")).map(node => node.tagName)), ["H1", ...Array(6).fill("H2")]);
+});
+
+test("D opens the current card’s details and scopes both ticket shortcuts to that card", {skip}, async () => {
+  const ids = {project_id: R.project, round_id: "stills"};
+  const round = stills();
+  await page.openRounds([round], {host: {capabilities: ["round_sheets", "open_ticket"]}});
+  await page.key("ArrowDown");
+  await page.key("d");
+  await tab.until("quick details", () => document.querySelector(".media-summary:popover-open h3")?.textContent.includes("Brazier 1"));
+  await page.key("ArrowDown");
+  assert.equal(await page.current(), "s1");
+  round.items[1].title = "Revised brazier";
+  page.change();
+  await tab.until("updated quick details", () => document.querySelector(".media-summary:popover-open h3")?.textContent.includes("Revised brazier"));
+  await page.press(".media-summary button", "Link ticket…");
+  await page.tap("[data-key='quick:s0']");
+  await page.press(".media-summary button", "LAN-412");
+  assert.deepEqual(await tab.run(() => window.asked), [
+    ["round_sheet", {...ids, sheet: "link_item_ticket", item_id: "s1"}],
+    ["open_ticket", {project_id: R.project, task_id: "task-412"}]]);
+  await page.openRounds([stills({state: "closed"})], {hash: "&round=stills", host: {capabilities: ["round_sheets"]}});
+  await page.key("d");
+  assert.deepEqual(await page.texts(".media-summary [data-key='quick-link']"), []);
+  await page.key("Escape");
+  assert.equal(await tab.run(() => Boolean(document.querySelector(".media-summary:popover-open"))), false);
+});
+
+test("each missing direction gets a named card without an item or decision target", {skip}, async () => {
+  await page.openRounds([takes()], {hash: "&view=directions"});
+  assert.equal(await tab.run(() => document.querySelectorAll(".cell.none article.missing-direction").length), 5);
+  assert.equal(await tab.run(() => document.querySelectorAll(".cell.none :is([data-item], button)").length), 0);
+  assert.match(await tab.run(() => document.querySelector('[data-place="E"] article').getAttribute("aria-label")), /Gather, East, No take yet/);
 });

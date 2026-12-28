@@ -20,35 +20,9 @@ final class MediaWorkspaceRenderTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let fixture = try OwnerFixture(route: Self.respond)
         try await fixture.withSession { _ in
-            let api = MediaClient(client: fixture.client, project: "p")
-            let draft = try wire(Self.round(state: "draft"))
-            let header = try wire(Self.round(state: "open"))
-            let first = try MediaRow(wire(Self.summary("opening", title: "Opening shot", disposition: "pending")))
-            let focused = MediaItemDetail(api: api, header: header, row: first, openTicket: { _ in }, changed: {})
-            let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: "render",
-                                                                         countingTakes: true)
-            let scene = MediaWorkspace(project: "p", client: fixture.client, configuration: configuration, openTicket: { _ in })
-            try await capture("media-browse", scene, folder: folder)
-            try await capture("media-open", focused, folder: folder)
-            let intake = MediaIntakeView(api: api, header: draft, initialIntakeID: "intake-one", changed: {})
-            try await capture("media-intake", intake, folder: folder)
-            try await capture("media-types", MediaTypeEditor(api: api, existing: nil) { _ in }, folder: folder)
-            let round = MediaRoundCommandView(api: api, header: header, option: .close, committed: {})
-            try await capture("media-round-actions", round, folder: folder)
-            let fixturePage = try MediaPage(wire(Self.itemPage), round: "round")
-            let group = MediaGroupReview(api: api, header: header, rows: fixturePage.rows, changed: {})
-            try await capture("media-group", group, folder: folder)
-            try await openRound(api, folder: folder)
             try await capture("media-blocked", try await blockedScene(fixture.client), folder: folder)
-            XCTAssertFalse(fixture.requests("/v1/queries/media_navigation").isEmpty)
             XCTAssertFalse(fixture.requests("/v1/queries/media_item_get").isEmpty)
-            XCTAssertFalse(fixture.requests("/v1/queries/media_item_page").isEmpty)
         }
-    }
-
-    private func openRound(_ api: MediaClient, folder: URL) async throws {
-        let round = MediaRoundWorkspace(api: api, roundID: "round", openTicket: { _ in }, changed: { _ in })
-        try await capture("media-item-list", round, folder: folder)
     }
 
     /// Every reason that the ticket names, beside its disabled button.
@@ -115,19 +89,8 @@ final class MediaWorkspaceRenderTests: XCTestCase {
                 "version": 1, "status": "open", "actionable_count": 2, "has_more": false, "next_cursor": NSNull(),
                 "rows": ["opening", "title"].map { mediaEntry($0, state: "open", target: "\($0)-target") }
             ]])
-        case "/v1/queries/media_type_get":
-            OwnerFixture.respond(reply, data: type("editorial", "Editorial review"))
-        case "/v1/queries/media_round_page":
-            let state = request.query?.contains("state=open") == true ? "open" : "draft"
-            OwnerFixture.respond(reply, data: ["rows": [round(state: state)], "offset": 0, "has_more": false])
         case "/v1/queries/media_round_header":
             OwnerFixture.respond(reply, data: round(state: "open"))
-        case "/v1/queries/media_item_page":
-            OwnerFixture.respond(reply, data: itemPage)
-        case "/v1/queries/media_item_counts":
-            OwnerFixture.respond(reply, data: ["round_id": "round", "counts": ["pending": 1]])
-        case "/v1/queries/media_intake_get":
-            OwnerFixture.respond(reply, data: intakePage)
         case "/v1/queries/media_item_get":
             OwnerFixture.respond(reply, data: item())
         default: return false
@@ -145,27 +108,6 @@ final class MediaWorkspaceRenderTests: XCTestCase {
          "type_revision": ["schema": ["layout": ["kind": "text_compare"], "fields": []]],
          "manifest": ["id": "manifest", "digest": String(repeating: "f", count: 64)],
          "intakes": [["id": "intake-one", "state": "preview"]]]
-    }
-
-    nonisolated private static var intakePage: [String: Any] {
-        ["id": "intake-one", "project_id": "p", "round_id": "round", "state": "preview", "revision": 1,
-         "rows": [["id": "intake-row", "title": "Caption draft", "status": "valid", "disposition": "include",
-                   "capture_state": "uncommitted", "slot_id": "text", "group_id": "Intro"]],
-         "row_count": 1, "plan": ["id": "plan-fixture", "digest": String(repeating: "f", count: 64)]]
-    }
-
-    nonisolated private static var itemPage: [String: Any] {
-        let rows = [summary("opening", title: "Opening shot", disposition: "pending"),
-                    summary("title", title: "Title card", disposition: "needs_look"),
-                    summary("walkthrough", title: "Walkthrough excerpt", disposition: "accepted")]
-        return ["round_id": "round", "rows": rows, "has_more": false, "next_cursor": NSNull(),
-                "counts": ["pending": 1, "accepted": 1, "needs_look": 1]]
-    }
-
-    nonisolated private static func summary(_ id: String, title: String, disposition: String) -> [String: Any] {
-        let direction = id == "opening" ? "N" : id == "title" ? "NE" : "E"
-        return ["id": id, "title": title, "revision": 1, "target_id": "\(id)-target", "disposition": disposition,
-                "metadata": ["direction": direction]]
     }
 
     nonisolated private static func item() -> [String: Any] {
@@ -213,49 +155,10 @@ extension MediaWorkspaceRenderTests {
         let scene = VStack(spacing: 0) {
             ProjectWorkspaceTabs(selected: .tickets, mediaSelected: read.isEnabled, allowsMedia: read.isEnabled,
                                  waiting: read.waiting, chooseTab: { _ in }, chooseMedia: {})
-            if read.isEnabled {
-                MediaWorkspace(project: project, client: client, configuration: read, openTicket: { _ in })
-            } else {
-                ContentUnavailableView("No tickets", systemImage: "checklist")
-            }
+            if !read.isEnabled { ContentUnavailableView("No tickets", systemImage: "checklist") }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         let name = expected ? "project-media-configured" : "project-media-unconfigured"
         try await capture(name, scene, folder: folder, title: expected ? "Storybook Studio" : "Northstar Tools")
-    }
-
-    func testDirectionGroupControlsRender() async throws {
-        guard let destination = ProcessInfo.processInfo.environment["CHECKLIST_MEDIA_EVIDENCE"] else {
-            throw XCTSkip("Set CHECKLIST_MEDIA_EVIDENCE to render the direction controls.")
-        }
-        let folder = URL(fileURLWithPath: destination, isDirectory: true)
-        let fixture = try OwnerFixture { request, reply, _ in
-            guard request.path == "/v1/queries/media_item_page" else { return false }
-            OwnerFixture.respond(reply, data: Self.directionPage)
-            return true
-        }
-        try await fixture.withSession { _ in
-            var header = Self.round(state: "open")
-            header["type_revision"] = ["schema": ["fields": [
-                ["id": "character"], ["id": "animation_label"], ["id": "direction"],
-            ]]]
-            let page = try MediaPage(wire(Self.directionPage), round: "round")
-            let api = MediaClient(client: fixture.client, project: "p")
-            let group = MediaGroupReview(api: api, header: try wire(header), rows: page.rows, changed: {})
-            try await capture("media-group", group, folder: folder)
-            XCTAssertFalse(fixture.requests("/v1/queries/media_item_page").isEmpty)
-        }
-    }
-
-    nonisolated private static var directionPage: [String: Any] {
-        let directions = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-        let rows = (0..<10).map { index -> [String: Any] in
-            var row = summary("frame-\(index)", title: "Walk take \(index + 1)", disposition: "pending")
-            row["metadata"] = ["character": index < 8 ? "Runner" : "Pilot", "animation_label": "Walk",
-                               "direction": directions[index % directions.count]]
-            return row
-        }
-        return ["round_id": "round", "rows": rows, "next_cursor": "direction-page-2", "has_more": true,
-                "counts": ["pending": 12]]
     }
 }

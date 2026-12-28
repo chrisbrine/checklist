@@ -4,13 +4,14 @@ import {button, el, note, replace} from "./dom.js";
 import {glyph} from "./glyphs.js";
 import {announce, ui} from "./layout.js";
 import {failureText} from "./loader.js";
-import {itemCard} from "./media-cards.js";
+import {itemCard, quickDetails} from "./media-cards.js";
 import {desktop, isDesktop} from "./media-host.js";
 import {MediaKeys, keyList} from "./media-keys.js";
 import {hasFilter} from "./media-options.js";
 import {arrangement} from "./media-pieces.js";
 import {originalItem} from "./media-view.js";
 import {compassView, groupedRows, tableView} from "./media-views.js";
+import {Popover} from "./popover.js";
 import {PlaceKeeper} from "./place-keeper.js";
 import {growGroups, notices, ribbon, roundFacts, roundFilters, roundTitle, roundTools} from "./round-head.js";
 import {roundMenus} from "./round-menus.js";
@@ -23,6 +24,7 @@ export class MediaPage {
   sounds = new Sounds();
   #end = null;
   #keysHelp = null;
+  #quickItem = null;
   #entryTop = false;
 
   constructor(app) {
@@ -31,6 +33,7 @@ export class MediaPage {
     app.rounds.page = this;
     this.menus = roundMenus(this);
     this.keys = new MediaKeys(this);
+    this.quick = new Popover({name: "media-summary", label: "Quick details", announce}, () => quickDetails(this));
     this.place = new PlaceKeeper(this.rounds);
     this.width = 0;
   }
@@ -57,6 +60,8 @@ export class MediaPage {
   clear() {
     this.#entryTop = false;
     this.menus.clear();
+    this.quick.clear();
+    this.#quickItem = null;
     this.place.clear();
     this.sounds.clear();
     this.#keysHelp?.remove();
@@ -66,14 +71,30 @@ export class MediaPage {
   context() {
     const {app, rounds} = this, {header} = rounds;
     return {app, rounds, header, layout: header.layout, core: app.core, deck: app.deck, media: app.media(rounds.project), selector: rounds.selector, sounds: this.sounds,
-      level: rounds.options.group || rounds.options.subgroup ? 3 : 2, look: (...what) => this.look(...what), ticketLink: task => this.#ticketLink(task), playAll: () => this.playAll(),
-      openDetails: (row, trigger) => this.openDetails(row, trigger), openRound: trigger => this.openRound(trigger)};
+      level: rounds.options.group || rounds.options.subgroup ? 3 : 2, look: (...what) => this.look(...what), ticketLink: (task, key) => this.#ticketLink(task, key), playAll: () => this.playAll(),
+      quickDetails: row => this.showQuick(row), openDetails: (row, trigger) => this.openDetails(row, trigger), openRound: trigger => this.openRound(trigger)};
   }
 
-  #ticketLink(task) {
+  #ticketLink(task, key = task?.id) {
     if (!task) return null;
     const {project} = this.rounds, view = {kind: "ticket", project, id: task.id, title: [task.key, task.title].filter(Boolean).join(" · ")};
-    return button(task.key ?? task.title ?? "Open ticket", event => void this.app.open(view, event.currentTarget), {className: "link ticket-link", data: {key: `ticket-link:${task.id}`}, attrs: {title: task.title}});
+    const open = event => {
+      this.quick.close();
+      if (desktop().can("open_ticket")) return void desktop().request("open_ticket", {project_id: project, task_id: task.id}).catch(() => this.#failed());
+      void this.app.open(view, event.currentTarget);
+    };
+    return button(task.key ?? task.title ?? "Open ticket", open, {className: "link ticket-link", data: {key: `ticket-link:${key}`}, attrs: {title: task.title}});
+  }
+
+  showQuick(row) {
+    const {rounds} = this;
+    if (rounds.view !== "cards") return;
+    rounds.select(row.id);
+    const anchor = ui.list.querySelector(`[data-key="${CSS.escape(`quick:${row.id}`)}"]`);
+    if (!anchor) return;
+    this.#quickItem = row.id;
+    this.quick.bind(anchor);
+    this.quick.open();
   }
 
   /** The content of the page for the list pane. */
@@ -129,7 +150,7 @@ export class MediaPage {
   /** Below the pictures a browser says calmly where decisions are made. On the desktop the app's own strip stands there. */
   #foot() {
     if (desktop().can("strip")) return null;
-    const words = `You can look at everything here. ${isDesktop() ? "To decide, press Native above." : "Decisions are signed in the Checklist desktop app."}`;
+    const words = `You can look at everything here. ${isDesktop() ? "Decisions are unavailable in this window." : "Decisions are signed in the Checklist desktop app."}`;
     return el("p", {className: "viewer"}, glyph("lock"), el("span", {text: words}));
   }
 
@@ -140,6 +161,8 @@ export class MediaPage {
     this.#measure();
     place.drawn();
     this.menus.refresh();
+    if (rounds.view === "cards" && rounds.current?.id === this.#quickItem && !rounds.isSearching) this.quick.refresh();
+    else this.quick.clear();
     this.sounds.sweep();
     if (rounds.returned) this.#comeBack(rounds.returned);
     if (rounds.landing) this.#land(rounds.landing);
@@ -229,11 +252,6 @@ export class MediaPage {
     const {project, roundId, currentId} = this.rounds;
     this.menus.options.close();
     desktop().request("round_sheet", {sheet, project_id: project, round_id: roundId, item_id: currentId}).catch(error => this.#failed(error));
-  }
-
-  openNative() {
-    const {project, roundId, currentId} = this.rounds;
-    desktop().request("native_page", {project_id: project, round_id: roundId, item_id: currentId}).catch(error => this.#failed(error));
   }
 
   setSetting(change) {

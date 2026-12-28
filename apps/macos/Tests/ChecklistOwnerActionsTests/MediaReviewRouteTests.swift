@@ -10,18 +10,6 @@ import ChecklistStyle
 /// CL-811, CL-814, CL-817: pending takes live in Media review, which opens the type and round of a waiting take.
 @MainActor
 final class MediaReviewRouteTests: XCTestCase {
-    func testMediaReviewLandsOnTheRoundThatWaitsForTheOwner() throws {
-        let one = [try MediaRow(wire(["id": "a"]))]
-        let two = one + [try MediaRow(wire(["id": "b"]))]
-        let open = MediaRoundLanding(opening: true, state: .open, rows: one, more: false)
-        XCTAssertNil(open.state)
-        XCTAssertEqual(open.round, "a")
-        XCTAssertEqual(MediaRoundLanding(opening: true, state: .open, rows: [], more: false).state, .draft)
-        XCTAssertNil(MediaRoundLanding(opening: false, state: .open, rows: [], more: false).state)
-        XCTAssertNil(MediaRoundLanding(opening: true, state: .open, rows: two, more: false).round)
-        XCTAssertNil(MediaRoundLanding(opening: true, state: .open, rows: one, more: true).round)
-    }
-
     func testMediaAlertOpensMediaReviewInsteadOfNeedsYou() throws {
         let preferences = try XCTUnwrap(UserDefaults(suiteName: "media-route-\(UUID().uuidString)"))
         let state = WorkspaceWindowState(windowID: nil, preferences: preferences)
@@ -29,7 +17,6 @@ final class MediaReviewRouteTests: XCTestCase {
         state.openInbox(project: "p", kind: "media", id: "take")
         XCTAssertEqual(state.destination, .tickets)
         XCTAssertTrue(state.reviewsMedia)
-        XCTAssertNil(state.inboxLink)
         XCTAssertEqual(state.mediaLink?.take, "take")
         let first = state.mediaLink
         state.openInbox(project: "p", kind: "media", id: "take")
@@ -49,8 +36,6 @@ final class MediaReviewRouteTests: XCTestCase {
             XCTAssertEqual(waiting.summary, "3 reviews wait for your decision")
             let empty = try await MediaWaiting.read(MediaClient(client: api.client, project: "empty"))
             XCTAssertEqual(empty.summary, "No review waits for your decision")
-            XCTAssertEqual(["retired-round", "story-round", "decided-round"].map(waiting.next), ["video-take", "old-take", "old-take"])
-            XCTAssertNil(MediaWaiting(takes: Array(waiting.takes.prefix(1))).next(after: "retired-round"), "The only review has no next one")
         }
         XCTAssertEqual(network.queries.count, 4)
         XCTAssertTrue(network.queries.allSatisfy { $0.contains("owner_inbox_kind=media") && $0.contains("owner_inbox_status=open") })
@@ -82,26 +67,19 @@ final class MediaReviewRouteTests: XCTestCase {
     }
 
     func testTheProjectShowsTheCountAndOpensTheWaitingItem() async throws {
-        try await assertProjectOpens("video-take", round: "video", link: nil)
-        try await assertProjectOpens("draft-take", round: "story", link: MediaReviewLink(take: "draft-take"))
-    }
-
-    private func assertProjectOpens(_ take: String, round: String, link: MediaReviewLink?) async throws {
         let network = MediaTakeNetwork()
         try await network.session { api in
             let configuration = try await Self.configuration(api)
             let tabs = ProjectWorkspaceTabs(selected: .tickets, mediaSelected: true, allowsMedia: true,
                                             waiting: configuration.waiting, chooseTab: { _ in }, chooseMedia: {})
-            let media = MediaWorkspace(project: "p", client: api.client, configuration: configuration, openTicket: { _ in })
-            let view = HostedView(VStack { tabs; media }.environment(\.mediaReviewLink, link))
+            let view = HostedView(tabs)
             defer { view.close() }
-            try await view.wait("the \(round) round") { view.shows("\(round) scene") }
-            try await view.wait("the waiting item") { network.items.contains { $0.contains("item_id=\(take)") } }
-            XCTAssertEqual(view.value(of: "Media review"), "3 reviews wait for your decision")
-            XCTAssertTrue(view.isEnabled("3 reviews wait for your decision"))
+            try await view.wait("the tab count") { view.value(of: "Media review") == "3 reviews wait for your decision" }
+            let alert = try await configuration.destination(for: .init(take: "draft-take"), project: api.project, client: api.client)
+            XCTAssertEqual(alert.link?.round, "story-round")
+            XCTAssertEqual(alert.link?.take, "draft-take")
+            XCTAssertNil(alert.notice)
         }
-        XCTAssertFalse(network.rounds.isEmpty)
-        XCTAssertTrue(network.rounds.allSatisfy { $0.contains("type_id=\(round)") }, "\(network.rounds)")
     }
 
     func testAnAlertCanBeNewerThanTheListThatTheProjectRead() async throws {
@@ -137,95 +115,6 @@ final class MediaReviewRouteTests: XCTestCase {
             XCTAssertNil(location)
             XCTAssertEqual(obstacle?.notice(alert: false), "The round of the waiting take is not available.")
         }
-    }
-
-    func testAFilterThatHidesTheTakeIsSetAsideAndStaysSaved() async throws {
-        var saved = MediaListOptions()
-        saved.disposition = "accepted"
-        saved.suggestions = .has
-        saved.hasNote = true
-        saved.sort = "Title"
-        let network = MediaTakeNetwork()
-        try await visit(network, saved: saved) { view in
-            try await view.wait("the hidden take") { network.items.contains { $0.contains("item_id=video-take") } }
-            XCTAssertTrue(view.shows(Self.filterNotice))
-            XCTAssertEqual(stored, saved)
-            try await view.press("Directions")
-            try await view.wait("another saved list option") { stored?.columns == ["direction"] }
-            saved.columns = ["direction"]
-            XCTAssertTrue(view.shows(Self.filterNotice))
-            view.close()
-            XCTAssertEqual(stored, saved, "After leaving")
-        }
-        try await visit(network, saved: saved) { view in
-            try await view.press("Use saved filter")
-            try await view.wait("the saved filter") { !view.shows(Self.filterNotice) && network.lastFilter["has_note"].bool == true }
-            XCTAssertEqual(stored, saved)
-        }
-        XCTAssertTrue(network.counts.isEmpty, "A complete list needs no other read")
-    }
-
-    func testAFilterThatShowsTheTakeStays() async throws {
-        var saved = MediaListOptions()
-        saved.disposition = "pending"
-        let network = MediaTakeNetwork([.longList])
-        try await visit(network, saved: saved) { view in
-            try await view.press("Load more items")
-            try await view.wait("the take on the second page") { network.items.contains { $0.contains("item_id=video-take") } }
-            XCTAssertFalse(view.shows(Self.filterNotice))
-            XCTAssertEqual(network.lastFilter["dispositions"], .array([.string("pending")]))
-        }
-        XCTAssertEqual(network.counts.count, 1)
-    }
-
-    func testTheWaitingCardIsSelectedUntilTheOwnerChoosesAnother() async throws {
-        let network = MediaTakeNetwork([.longList, .cards])
-        try await visit(network, saved: nil) { view in
-            try await view.wait("the first page") { view.isEnabled("Load more items") }
-            XCTAssertFalse(view.isEnabled("Keep selected…"))
-            try await view.press("Load more items")
-            try await view.wait("the marked take") { view.isEnabled("Keep selected…") && view.shows("Selected") }
-            XCTAssertTrue(view.isSelected("video-take"))
-            try await view.press("other")
-            try await view.wait("the owner's card") { view.isSelected("other") }
-            try await view.press("Refresh round")
-            try await view.press("Load more items")
-            try await view.wait("the late take") { view.isEnabled("video-take") }
-            XCTAssertTrue(view.isSelected("other") && !view.isSelected("video-take"))
-        }
-    }
-
-    func testALatePageKeepsTheItemThatTheOwnerChoseInTheList() async throws {
-        let network = MediaTakeNetwork([.longList])
-        try await visit(network, saved: nil) { view in
-            try await view.press("Cards")
-            try await view.press("other, Pending")
-            try await view.wait("the owner's item") { network.items.contains { $0.contains("item_id=other") } }
-            try await view.press("Load more items")
-            try await view.wait("the late take") { view.isEnabled("video-take, Pending") }
-            XCTAssertFalse(network.items.contains { $0.contains("item_id=video-take") })
-        }
-    }
-
-    private static let optionsKey = "media-list:p:video"
-    static let filterNotice =
-        "Your saved filter hides the waiting take, so the list shows every item for now. The filter stays saved."
-
-    /// Opens Media review on the waiting video take with these saved list options.
-    private func visit(_ network: MediaTakeNetwork, saved: MediaListOptions?,
-                       _ test: (HostedView) async throws -> Void) async throws {
-        UserDefaults.standard.set(try saved.map(JSONEncoder().encode), forKey: Self.optionsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.optionsKey) }
-        try await network.session { api in
-            let configuration = try await Self.configuration(api)
-            let view = HostedView(MediaWorkspace(project: "p", client: api.client, configuration: configuration) { _ in })
-            defer { view.close() }
-            try await test(view)
-        }
-    }
-
-    private var stored: MediaListOptions? {
-        UserDefaults.standard.data(forKey: Self.optionsKey).flatMap { try? JSONDecoder().decode(MediaListOptions.self, from: $0) }
     }
 
     private static func configuration(_ api: MediaClient) async throws -> ProjectMediaConfiguration {

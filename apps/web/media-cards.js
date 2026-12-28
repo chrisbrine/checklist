@@ -128,6 +128,21 @@ function examples(row, ctx) {
     !found.isLooking && (found.next || found.error) ? button(found.error ? "Try again" : "More", more, {className: "link", data: {key: `examples:more:${row.id}`}}) : null);
 }
 
+/** A read-only summary of the selected card. Rebuild it from the latest row on each refresh. */
+export function quickDetails(page) {
+  const {rounds, quick} = page, row = rounds.current, ctx = page.context(), {summary} = ctx.header;
+  const shown = arrangement(ctx.core, row, ctx.layout), task = row.task ?? summary.task;
+  const link = desktop().can("round_sheets") && !summary.type_retired && ["draft", "open"].includes(summary.state);
+  const act = callback => () => { quick.close(); callback(); };
+  return [el("h3", {text: shown.label}), stateMark(row.disposition, decided(row, shown)),
+    row.hint ? note(row.hint) : null, row.review.suggestion ? suggestionLine(row.review.suggestion, shown) : null,
+    row.decision?.note ? note(row.decision.note) : null,
+    el("div", {className: "links"}, ctx.ticketLink(task, "quick-ticket"),
+      link ? button("Link ticket…", act(() => page.openSheet("link_item_ticket")), {className: "link", data: {key: "quick-link"}}) : null,
+      button("Full details", act(() => page.openDetails(row, null)), {className: "link", data: {key: "quick-full"}}),
+      button("Close", () => quick.close(), {data: {key: "quick-close"}, attrs: {autofocus: true}}))];
+}
+
 function links(row, shown, ctx) {
   const key = name => ({className: "link", data: {key: `${name}:${row.id}`}}), isOpen = ctx.rounds.details.examples.has(row.id);
   return el("div", {className: "links"},
@@ -149,7 +164,9 @@ export function itemCard(row, ctx) {
   const pictures = pictureSlot(row, shown, ctx), sounds = soundsOf(row).filter(file => !layout.loops || shown.rest.includes(file));
   return el("article", {className: `card ${layout.loops ? "take" : "still"}`, data: {item: row.id}, attrs: {"aria-labelledby": id, "aria-current": isCurrent ? "true" : null},
     on: {click: event => { if (!event.target.closest("button, a, audio, .opens")) rounds.select(row.id); }}},
-  el("header", {}, el(`h${level}`, {text: shown.label, attrs: {id, tabindex: -1}, data: {key: `card:${row.id}`}}), stateMark(row.disposition, decided(row, shown)), links(row, shown, ctx)),
+  el("header", {}, el(`h${level}`, {attrs: {id, tabindex: -1}, data: {key: `card:${row.id}`}},
+    button(shown.label, event => { event.preventDefault(); ctx.quickDetails(row); }, {className: "link quick-title",
+      data: {key: `quick:${row.id}`}, attrs: {"aria-haspopup": "dialog", title: "Quick details"}})), stateMark(row.disposition, decided(row, shown)), links(row, shown, ctx)),
   el("div", {className: "body"}, el("div", {className: "main"}, pictures,
     sounds.length ? el("ul", {className: "sounds"}, ...sounds.map(file => soundRow(row, file, ctx))) : null, textColumns(row), files(row, shown, ctx),
     !pictures && !row.originals.length && !row.texts.length ? note("No originals are available for this review target.", "warning") : null),
