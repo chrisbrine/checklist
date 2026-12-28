@@ -15,6 +15,30 @@ final class AccountCompletionTests: XCTestCase {
         try await checkCompletion(.recoveredSuccess("Connected."))
     }
 
+    func testLockDuringReceiptWithoutAccountOffersOnlyDone() async throws {
+        let entered = AsyncGate(), release = AsyncGate()
+        let client = IntegrationsHTTPClient(bridge: .init(
+            read: { _ in XCTFail("Missing account identity"); throw IntegrationsClientError.invalidResponse },
+            stageCredential: { _ in throw IntegrationsClientError.invalidResponse },
+            command: { _ in throw IntegrationsClientError.invalidResponse },
+            recoverCommand: { id in
+                await entered.open()
+                await release.wait()
+                return .init(commandID: id, outcome: "committed", data: Data("{}".utf8))
+            }
+        ))
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+        model.outcome = .lostReply(commandID: "original", message: "", methodKind: .token)
+        let receipt = Task { await model.checkLostReplyReceipt() }
+        await entered.wait()
+        model.handleDismissOrLock()
+        await release.open()
+        await receipt.value
+        guard case .recoveredSuccess = model.outcome else { return XCTFail("Expected a confirmed write") }
+        XCTAssertEqual(model.organizations, .idle)
+        try await checkDoneButton(model)
+    }
+
     func testWizardOpensApprovalOnlyOnPressAndKeepsThePollHandleOutOfView() async throws {
         let client = FakeIntegrationsClient(), opened = Record<URL>()
         let reply = """
@@ -73,6 +97,11 @@ final class AccountCompletionTests: XCTestCase {
         let client = FakeIntegrationsClient()
         let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
         model.outcome = outcome
+        try await checkDoneButton(model)
+        XCTAssertTrue(client.startedChecks.isEmpty)
+    }
+
+    private func checkDoneButton(_ model: AddAccountViewModel) async throws {
         var completions: [Bool] = []
         let wizard = AddAccountWizardSheet(model: model) { completions.append($0) }
         let (window, host) = show(wizard)
@@ -89,7 +118,6 @@ final class AccountCompletionTests: XCTestCase {
         _ = (done as AnyObject).accessibilityPerformPress()
         try await wait { !completions.isEmpty }
         XCTAssertEqual(completions, [false])
-        XCTAssertTrue(client.startedChecks.isEmpty)
     }
 
     private func wait(until ready: () -> Bool) async throws {
