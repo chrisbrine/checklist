@@ -173,6 +173,17 @@ public struct IntegrationsHTTPClient: IntegrationsClientProtocol {
 
     public func recoverCommandReceipt(commandID: String) async throws -> CommandRecoveryOutcome {
         guard let reply = try await bridge.recoverCommand(commandID) else { return .absent }
+        return receiptOutcome(reply)
+    }
+
+    public func recoverAccount(commandID: String) async throws -> (CommandRecoveryOutcome, ConnectAccountResponse?) {
+        guard let reply = try await bridge.recoverCommand(commandID) else { return (.absent, nil) }
+        let outcome = receiptOutcome(reply)
+        let account = outcome == .committed ? try? decode(ConnectAccountResponse.self, from: reply.data) : nil
+        return (outcome, account)
+    }
+
+    private func receiptOutcome(_ reply: IntegrationsCommandReply) -> CommandRecoveryOutcome {
         if reply.outcome == "succeeded" || reply.outcome == "committed" { return .committed }
         if reply.outcome == "accepted" || reply.outcome == "unknown" { return .pending }
         return .rejected(reply.outcome)

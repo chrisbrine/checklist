@@ -65,15 +65,20 @@ public extension IntegrationCopy {
         guard connection.state == .needsAttention else { return .none }
         switch connection.reasonCode {
         case .credentialRejected, .credentialExpired:
-            if connection.setupMethod == .vaultReference { return .changeSecretName }
-            if connection.setupMethod == .appFlow { return .reconnect }
-            return .replaceToken
-        case .permissionMissing: return canOpenDirectSettings ? .openSettingsPage : .openSetup
+            return credentialFix(for: connection)
+        case .permissionMissing:
+            if connection.credentialKind == "oauth_token" { return .reconnect }
+            return canOpenDirectSettings ? .openSettingsPage : .openSetup
         case .approvalPending: return .checkAccess
         case .installationMissing: return .continueSetup
         case .vaultUnavailable: return .changeSecretName
         default: return .checkAccess
         }
+    }
+
+    private static func credentialFix(for connection: IntegrationConnection) -> ReasonFixAction {
+        if connection.credentialKind == "oauth_token" || connection.setupMethod == .appFlow { return .reconnect }
+        return connection.setupMethod == .vaultReference ? .changeSecretName : .replaceToken
     }
 
     static func fixAction(for link: IntegrationLink, accountFailed: Bool) -> ReasonFixAction {

@@ -152,10 +152,14 @@ public protocol IntegrationsClientProtocol: Sendable {
     func startCheck(_ request: StartCheckRequest) async throws -> IntegrationCheckStartResponse
     func saveSettings(_ request: SaveIntegrationSettingsRequest) async throws -> SaveIntegrationSettingsResponse
     func fetchExternalItem(projectID: String, taskID: String, externalItemID: String, refresh: Bool) async throws -> ExternalItemDetailResponse
+    func recoverAccount(commandID: String) async throws -> (CommandRecoveryOutcome, ConnectAccountResponse?)
     func recoverCommandReceipt(commandID: String) async throws -> CommandRecoveryOutcome
 }
 
 public extension IntegrationsClientProtocol {
+    func recoverAccount(commandID: String) async throws -> (CommandRecoveryOutcome, ConnectAccountResponse?) {
+        (try await recoverCommandReceipt(commandID: commandID), nil)
+    }
     func fetchStatus() async throws -> IntegrationStatusSnapshot { try await fetchStatus(projectID: nil) }
     func fetchOrganizations(_ request: ScopesListRequest) async throws -> IntegrationOrganizationsPage {
         throw IntegrationsClientError.featureUnavailable

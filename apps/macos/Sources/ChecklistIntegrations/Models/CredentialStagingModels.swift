@@ -1,7 +1,7 @@
 import Foundation
 
 public enum CredentialStageMethod: String, Codable, Equatable, Hashable, Sendable {
-    case token, appFlowCode = "app_flow_code"
+    case token, appFlowCode = "app_flow_code", oauthStart = "oauth_start", oauthPoll = "oauth_poll"
 }
 
 /// Non-journaled, redacted request for `POST /v1/integrations/credentials/stage` (§7.1).
@@ -19,9 +19,19 @@ public struct CredentialStageRequest: Encodable, Equatable, Sendable, CustomStri
     public var debugDescription: String { description }
 }
 
-public struct CredentialStageResponse: Codable, Equatable, Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+struct DeviceAuthorizationReply: Decodable, Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    let status: String, pollHandle: String?, userCode: String?, interval: Int?
+    enum CodingKeys: String, CodingKey {
+        case status, interval, pollHandle = "poll_handle", userCode = "user_code"
+    }
+    var description: String { "DeviceAuthorizationReply([REDACTED])" }
+    var debugDescription: String { description }
+}
+
+public struct CredentialStageResponse: Decodable, Equatable, Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public var credentialHandle: String, expiresAt: Date?
-    enum CodingKeys: String, CodingKey { case credentialHandle = "credential_handle", expiresAt = "expires_at" }
+    var oauth: DeviceAuthorizationReply?
+    enum CodingKeys: String, CodingKey { case credentialHandle = "credential_handle", expiresAt = "expires_at", oauth }
     public init(credentialHandle: String, expiresAt: Date? = nil) {
         self.credentialHandle = credentialHandle; self.expiresAt = expiresAt
     }

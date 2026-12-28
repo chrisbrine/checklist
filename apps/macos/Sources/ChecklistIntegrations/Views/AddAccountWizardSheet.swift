@@ -15,7 +15,7 @@ public struct AddAccountWizardSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) { sheetContent }
             .padding(Spacing.section).frame(width: 580).accessibilityIdentifier("integrations.addAccountSheet")
-            .onDisappear { model.handleDismissOrLock() }
+            .onDisappear { model.handleDismissOrLock(dismissing: true) }
             .onReceive(DistributedNotificationCenter.default().publisher(for: .init("com.apple.screenIsLocked"))) { _ in
                 model.handleDismissOrLock()
             }
@@ -67,6 +67,7 @@ public struct AddAccountWizardSheet: View {
             Label("Connected", systemImage: "checkmark.circle.fill")
                 .checklistFont(.title).foregroundStyle(StatusPillColors.foreground(category: "done"))
             Text(summary).checklistFont(.body).fixedSize(horizontal: false, vertical: true)
+            organizationSummary
             Text("To link a source, open Project Settings → Work → Integrations.")
                 .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -79,6 +80,33 @@ public struct AddAccountWizardSheet: View {
         }
     }
 
+    @ViewBuilder private var organizationSummary: some View {
+        switch model.organizations {
+        case .idle: EmptyView()
+        case .loading: ProgressView("Checking organization access…").controlSize(.small)
+        case .loaded(let rows):
+            if rows.isEmpty {
+                Text("No accessible organizations found.")
+            } else {
+                Text(model.deviceProvider == .github ? "Organizations and personal accounts" : "Organizations")
+                    .checklistFont(.bodyStrong)
+                organizationList(rows)
+            }
+        case .unavailable:
+            Text("Your account is connected. Reload to see its organizations.")
+            Button("Try again") { Task { await model.loadAccountOrganizations() } }
+        }
+    }
+
+    private func organizationList(_ rows: [IntegrationOrganization]) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Spacing.small) {
+                ForEach(rows) { row in Text(verbatim: row.displayName.isEmpty ? row.id : row.displayName) }
+            }
+        }
+        .frame(maxHeight: 140)
+    }
+
     private func connectedSummary(account: IntegrationConnection, scopeCount: Int?) -> String {
         let base = "Connected as \(account.accountDisplay)."
         if !account.permissionSummary.isEmpty { return "\(base) \(account.permissionSummary)" }
@@ -89,8 +117,8 @@ public struct AddAccountWizardSheet: View {
 
     private func handleCancel() {
         if model.isWaitingForAppFlow { model.cancelAppFlow(); return }
-        model.handleDismissOrLock(); dismiss()
+        model.handleDismissOrLock(dismissing: true); dismiss()
     }
 
-    private func finish() { model.handleDismissOrLock(); onFinished(false); dismiss() }
+    private func finish() { model.handleDismissOrLock(dismissing: true); onFinished(false); dismiss() }
 }

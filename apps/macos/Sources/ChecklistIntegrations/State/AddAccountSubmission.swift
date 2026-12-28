@@ -4,6 +4,11 @@ import Foundation
 @MainActor
 public extension AddAccountViewModel {
     func submitCredential() async {
+        if usesDeviceAuthorization {
+            guard !Task.isCancelled, let task = beginDeviceAuthorization() else { return }
+            await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            return
+        }
         guard let provider = selectedProvider, let method = currentMethod, connectBlockedReason == nil else { return }
         switch method.kind {
         case .token: await submitToken(provider: provider)
@@ -15,44 +20,56 @@ public extension AddAccountViewModel {
 
     func checkLostReplyReceipt() async {
         guard case .lostReply(let commandID, _, let methodKind) = outcome else { return }
+        let request = generation
         outcome = .checking
         do {
-            let result = try await client.recoverCommandReceipt(commandID: commandID)
-            applyLostReplyOutcome(result, commandID: commandID, methodKind: methodKind)
+            let (result, account) = try await accountCommand {
+                try await client.recoverAccount(commandID: commandID)
+            }
+            guard isCurrent(request) else { return }
+            if result == .committed, let account {
+                await connected(account)
+            } else {
+                await applyLostReplyOutcome(result, commandID: commandID, methodKind: methodKind)
+            }
         } catch {
-            let msg = methodKind == .token ? "Checklist is not sure the token arrived." : "Checklist is not sure this change arrived."
-            outcome = .lostReply(commandID: commandID, message: msg, methodKind: methodKind)
-            announce(msg)
+            guard isCurrent(request) else { return }
+            showUncertainReceipt(commandID, methodKind)
         }
     }
 
-    private func applyLostReplyOutcome(_ result: CommandRecoveryOutcome, commandID: String, methodKind: SetupMethodKind) {
+    private func applyLostReplyOutcome(_ result: CommandRecoveryOutcome, commandID: String, methodKind: SetupMethodKind) async {
         switch result {
         case .committed:
-            if let editingConnection {
-                outcome = .connected(connection: editingConnection, scopeCount: nil)
-                announce("Connected as \(editingConnection.accountDisplay).")
+            if let editingConnection, editingConnection.state != .revoked {
+                await connected(.init(connection: editingConnection))
             } else {
                 let msg = "Connected. Close this sheet to view the account."
                 outcome = .recoveredSuccess(msg); announce(msg)
             }
         case .pending:
-            let msg = methodKind == .token ? "Checklist is not sure the token arrived." : "Checklist is not sure this change arrived."
-            outcome = .lostReply(commandID: commandID, message: msg, methodKind: methodKind); announce(msg)
+            showUncertainReceipt(commandID, methodKind)
         case .absent:
             let msg = absentReceiptCopy(for: methodKind)
             outcome = .failed(msg); announce(msg)
         case .rejected:
-            let msg = methodKind == .token
+            let msg = methodKind == .token && !usesDeviceAuthorization
                 ? "The token was refused. Paste a new token and try again."
                 : "The server refused this connection. Review your details and try again."
             outcome = .failed(msg); announce(msg)
         }
     }
 
+    private func showUncertainReceipt(_ commandID: String, _ methodKind: SetupMethodKind) {
+        let message = methodKind == .token && !usesDeviceAuthorization
+            ? "Checklist is not sure the token arrived." : "Checklist is not sure this change arrived."
+        outcome = .lostReply(commandID: commandID, message: message, methodKind: methodKind)
+        announce(message)
+    }
+
     private func absentReceiptCopy(for methodKind: SetupMethodKind) -> String {
         switch methodKind {
-        case .token: "Paste the token again."
+        case .token: usesDeviceAuthorization ? "Start authorization again." : "Paste the token again."
         case .vaultReference: "The server did not receive the request. Try connecting again."
         case .appFlow: "The server did not receive the request. Start browser setup again."
         case .unknown: "Try connecting again."
@@ -64,15 +81,19 @@ public extension AddAccountViewModel {
         clearEphemeralToken()
         guard !tokenCopy.isEmpty else { return }
 
+        let request = generation
         outcome = .checking
         do {
             let staged = try await client.stageCredential(
                 CredentialStageRequest(providerID: provider.id, methodKind: .token, secretPayload: tokenCopy, host: effectiveHost)
             )
+            guard isCurrent(request) else { return }
+            guard staged.oauth == nil, !staged.credentialHandle.isEmpty else { throw IntegrationsClientError.invalidResponse }
             let response = try await finalizeAccount(provider: provider, method: .token, credentialHandle: staged.credentialHandle, vaultName: nil)
-            outcome = .connected(connection: response.connection, scopeCount: response.readableScopeCount)
-            announce("Connected as \(response.connection.accountDisplay).")
+            guard isCurrent(request) else { return }
+            await connected(response)
         } catch {
+            guard isCurrent(request) else { return }
             handleSubmissionError(error, methodKind: .token)
         }
     }
@@ -85,14 +106,26 @@ public extension AddAccountViewModel {
             let msg = IntegrationCopy.tokenInVaultWarning(tokenMethodLabel: tokenMethodLabel)
             vaultWarning = msg; announce(msg); return
         }
+        let request = generation
         outcome = .checking
         do {
             let response = try await finalizeAccount(provider: provider, method: .vaultReference, credentialHandle: nil, vaultName: name)
-            outcome = .connected(connection: response.connection, scopeCount: response.readableScopeCount)
-            announce("Connected as \(response.connection.accountDisplay).")
+            guard isCurrent(request) else { return }
+            await connected(response)
         } catch {
+            guard isCurrent(request) else { return }
             handleSubmissionError(error, methodKind: .vaultReference)
         }
+    }
+
+    private func accountCommand<Result: Sendable>(_ perform: () async throws -> Result) async rethrows -> Result {
+        let request = generation
+        accountCommandGeneration = request
+        organizations = .idle
+        defer {
+            if accountCommandGeneration == request { accountCommandGeneration = nil }
+        }
+        return try await perform()
     }
 
     internal func finalizeAccount(
@@ -105,21 +138,20 @@ public extension AddAccountViewModel {
             var req = EditConnectionRequest(connectionID: existing.id, expectedRevision: existing.revision)
             req.credentialHandle = credentialHandle
             req.vaultSecretName = vaultName
-            return try await client.editConnection(req)
+            return try await accountCommand { try await client.editConnection(req) }
         }
         var req = ConnectAccountRequest(
             providerID: provider.id, setupMethod: method, credentialHandle: credentialHandle, vaultSecretName: vaultName
         )
         req.host = effectiveHost
-        return try await client.connect(req)
+        return try await accountCommand { try await client.connect(req) }
     }
 
     internal func handleSubmissionError(_ error: Error, methodKind: SetupMethodKind) {
         if let wire = error as? IntegrationsClientError {
             if let commandID = wire.uncertainCommandID {
-                let text = methodKind == .token ? "Checklist is not sure the token arrived." : "Checklist is not sure this change arrived."
-                outcome = .lostReply(commandID: commandID, message: text, methodKind: methodKind)
-                announce(text); return
+                showUncertainReceipt(commandID, methodKind)
+                return
             }
             if applyRefusalOutcome(wire) { return }
         }

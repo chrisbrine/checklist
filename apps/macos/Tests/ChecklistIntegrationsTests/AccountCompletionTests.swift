@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import ChecklistIntegrations
+@testable import ChecklistTestFixtures
 
 @MainActor
 final class AccountCompletionTests: XCTestCase {
@@ -14,40 +15,81 @@ final class AccountCompletionTests: XCTestCase {
         try await checkCompletion(.recoveredSuccess("Connected."))
     }
 
-    private func checkCompletion(_ outcome: AccountValidationOutcome) async throws {
+    func testWizardOpensApprovalOnlyOnPressAndKeepsThePollHandleOutOfView() async throws {
+        let client = FakeIntegrationsClient(), opened = Record<URL>()
+        let reply = """
+        {"credential_handle":"","expires_at":"2099-01-01T00:00:00Z","oauth":{"status":"pending",
+        "poll_handle":"private-fixture","user_code":"CODE-TEST","interval":60}}
+        """
+        client.stageResult = .success(try IntegrationsJSONCodec.makeDecoder().decode(CredentialStageResponse.self, from: Data(reply.utf8)))
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()],
+                                        config: .init(openURL: { opened.add($0) }))
+        let wizard = AddAccountWizardSheet(model: model) { _ in XCTFail("Unexpected completion") }
+        let (window, host) = show(wizard)
+        defer { model.handleDismissOrLock(); publishElements(false); window.close() }
+        try await wait { button("Authorize with GitHub", in: host) != nil }
+        XCTAssertTrue(opened.values.isEmpty)
+        let start = try XCTUnwrap(button("Authorize with GitHub", in: host))
+        _ = (start as AnyObject).accessibilityPerformPress()
+        try await wait { labels(in: host).contains("CODE-TEST") }
+        let text = labels(in: host)
+        XCTAssertTrue(text.contains("CODE-TEST"))
+        XCTAssertTrue(text.contains { $0.contains("private repository contents") && $0.contains("read:org") })
+        XCTAssertFalse(text.contains { $0.contains("private-fixture") })
+        XCTAssertEqual(opened.values.map(\.absoluteString), ["https://github.com/login/device"])
+        let cancel = try XCTUnwrap(button("Cancel", in: host))
+        _ = (cancel as AnyObject).accessibilityPerformPress()
+        try await wait { model.deviceCode == nil }
+        XCTAssertNil(model.deviceCode)
+        XCTAssertNil(model.deviceTask)
+    }
+
+    private func labels(in host: NSView) -> [String] {
+        accessibilityElements(host).flatMap { node in
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { read($0, node) as? String }
+        }
+    }
+
+    private func button(_ name: String, in host: NSView) -> NSObject? {
+        accessibilityElements(host).first { node in
+            read("accessibilityRole", node) as? String == NSAccessibility.Role.button.rawValue &&
+            ["accessibilityTitle", "accessibilityLabel"].contains { read($0, node) as? String == name }
+        }
+    }
+
+    private func show(_ wizard: AddAccountWizardSheet) -> (NSWindow, NSView) {
         _ = NSApplication.shared
-        let client = FakeIntegrationsClient()
-        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
-        model.outcome = outcome
-        var completions: [Bool] = []
-        let wizard = AddAccountWizardSheet(model: model) { completions.append($0) }
         let host = NSHostingView(rootView: wizard)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 580, height: 360),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         publishElements(true)
-        defer { publishElements(false); window.close() }
         host.layoutSubtreeIfNeeded()
+        return (window, host)
+    }
 
-        try await wait { accessibilityElements(host).contains { isDone($0) } }
+    private func checkCompletion(_ outcome: AccountValidationOutcome) async throws {
+        let client = FakeIntegrationsClient()
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+        model.outcome = outcome
+        var completions: [Bool] = []
+        let wizard = AddAccountWizardSheet(model: model) { completions.append($0) }
+        let (window, host) = show(wizard)
+        defer { publishElements(false); window.close() }
+
+        try await wait { button("Done", in: host) != nil }
         let elements = accessibilityElements(host)
         let buttons = elements.filter { read("accessibilityRole", $0) as? String == NSAccessibility.Role.button.rawValue }
-        let text = elements.flatMap { node in
-            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { read($0, node) as? String }
-        }
+        let text = labels(in: host)
         XCTAssertTrue(text.contains { $0.contains("Project Settings → Work → Integrations") }, "\(text)")
         XCTAssertEqual(buttons.count, 1, "\(text)")
-        let done = try XCTUnwrap(buttons.first { isDone($0) }, "\(text)")
+        let done = try XCTUnwrap(button("Done", in: host), "\(text)")
         XCTAssertTrue(completions.isEmpty)
         _ = (done as AnyObject).accessibilityPerformPress()
         try await wait { !completions.isEmpty }
         XCTAssertEqual(completions, [false])
         XCTAssertTrue(client.startedChecks.isEmpty)
-    }
-
-    private func isDone(_ element: NSObject) -> Bool {
-        ["accessibilityTitle", "accessibilityLabel"].contains { read($0, element) as? String == "Done" }
     }
 
     private func wait(until ready: () -> Bool) async throws {
