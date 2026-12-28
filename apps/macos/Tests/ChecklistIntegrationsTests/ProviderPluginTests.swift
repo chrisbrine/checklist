@@ -109,6 +109,15 @@ final class ProviderPluginTests: XCTestCase {
         XCTAssertTrue(client.stagedRequests.isEmpty)
     }
 
+    func testLoopbackFormUsesOnlyTrustedSignInAndManifestDestinations() throws {
+        let action = try XCTUnwrap(URL(string: "https://github.com/settings/apps/new"))
+        let html = LoopbackOAuthValidator.manifestFormHTML(actionURL: action, manifestJSON: "{}")
+        XCTAssertTrue(html.contains(#"href="https://github.com/login""#))
+        XCTAssertTrue(html.contains("Continue to GitHub"))
+        let other = action.appendingPathComponent("unregistered")
+        XCTAssertTrue(LoopbackOAuthValidator.manifestFormHTML(actionURL: other, manifestJSON: "{}").isEmpty)
+    }
+
     func testAppRegistrationRequiresPinnedPathEvenOnAllowedHost() async {
         let client = FakeIntegrationsClient()
         client.appFlowStartResult = .success(.init(manifestURL: "https://github.com/other",

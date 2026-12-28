@@ -3,17 +3,32 @@ import Foundation
 /// Trusted client behavior only. The server supplies the available providers and methods.
 struct ProviderSetup: Sendable {
     var device: DeviceAuthorization? = nil
-    var appRegistration: URL? = nil
+    var appRegistration: AppRegistration? = nil
     var omitLegacyOrganizationInputs = false
 
     static let github = ProviderSetup(
         device: .github,
-        appRegistration: URL(string: "https://github.com/settings/apps/new")!,
+        appRegistration: AppRegistration(
+            name: "GitHub", actionURL: URL(string: "https://github.com/settings/apps/new")!,
+            signInURL: URL(string: "https://github.com/login")!
+        ),
         omitLegacyOrganizationInputs: true
     )
     static let sentry = ProviderSetup(device: .sentry, omitLegacyOrganizationInputs: true)
 
     static let definitions: [String: ProviderSetup] = ["github": .github, "sentry": .sentry]
+}
+
+struct AppRegistration: Sendable {
+    let name: String
+    let actionURL: URL
+    let signInURL: URL
+
+    static func trusted(for url: URL) -> AppRegistration? {
+        ProviderSetup.definitions.values.compactMap(\.appRegistration).first {
+            $0.actionURL.absoluteString == url.absoluteString
+        }
+    }
 }
 
 extension IntegrationProviderManifest {
@@ -25,7 +40,7 @@ extension IntegrationProviderManifest {
         return setup.device
     }
 
-    var appRegistration: URL? {
+    var appRegistration: AppRegistration? {
         guard enabled, setupMethods.contains(where: { $0.kind == .appFlow }) else { return nil }
         return setup.appRegistration
     }

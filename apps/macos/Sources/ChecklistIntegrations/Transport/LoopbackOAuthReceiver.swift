@@ -65,21 +65,23 @@ public enum LoopbackOAuthValidator {
     }
 
     public static func manifestFormHTML(actionURL: URL, manifestJSON: String, state: String? = nil) -> String {
-        let finalURL = appendingState(state, to: actionURL)
+        guard let registration = AppRegistration.trusted(for: actionURL) else { return "" }
+        let name = escapeHTML(registration.name), signIn = escapeHTML(registration.signInURL.absoluteString)
+        let finalURL = appendingState(state, to: registration.actionURL)
         let action = escapeHTML(finalURL.absoluteString), manifest = escapeHTML(manifestJSON)
         return """
         <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-        <title>Checklist · GitHub App</title><style>
+        <title>Checklist · \(name) App</title><style>
         body{color-scheme:light dark;font:17px/1.5 system-ui;max-width:34em;margin:10vh auto;padding:1em}
         button{font:inherit;padding:.5em 1em;border-radius:.5em;cursor:pointer}
         </style></head><body><main>
-        <h1>Connect a private GitHub App</h1>
-        <p><a href="https://github.com/login" target="_blank" rel="noopener noreferrer">Sign in to GitHub</a>
+        <h1>Connect a private \(name) App</h1>
+        <p><a href="\(signIn)" target="_blank" rel="noopener noreferrer">Sign in to \(name)</a>
         in a new tab, then return here. Already signed in? Continue below.</p>
         <form method="post" action="\(action)" target="_blank" rel="noopener noreferrer">
         <input type="hidden" name="manifest" value="\(manifest)">
-        <button type="submit">Continue to GitHub</button></form>
-        <p>If GitHub asks you to sign in or says the configuration is missing, come back here
+        <button type="submit">Continue to \(name)</button></form>
+        <p>If \(name) asks you to sign in or says the configuration is missing, come back here
         after signing in and continue again. Keep Checklist open during setup.</p>
         </main></body></html>
         """
@@ -135,12 +137,12 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
     }
 
     public func updateManifestPage(actionURL: URL, manifestJSON: String) throws {
-        guard actionURL.absoluteString == ProviderSetup.github.appRegistration?.absoluteString,
-              let manifest = try? JSONSerialization.jsonObject(with: Data(manifestJSON.utf8)) as? [String: Any],
+        guard let manifest = try? JSONSerialization.jsonObject(with: Data(manifestJSON.utf8)) as? [String: Any],
               let value = manifest["url"] as? String, let homepage = URL(string: value),
               homepage.scheme == "https", homepage.host?.isEmpty == false, homepage.user == nil, homepage.password == nil
         else { throw LoopbackOAuthError.invalidManifestURL }
         let html = LoopbackOAuthValidator.manifestFormHTML(actionURL: actionURL, manifestJSON: manifestJSON, state: state)
+        guard !html.isEmpty else { throw LoopbackOAuthError.invalidManifestURL }
         lock.withLock { manifestHTML = html }
     }
 

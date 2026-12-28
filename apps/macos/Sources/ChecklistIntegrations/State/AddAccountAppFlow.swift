@@ -19,7 +19,7 @@ public extension AddAccountViewModel {
             guard isCurrent(request) else { receiver.cancel(); return }
             guard let manifestURL = HostAllowlistValidator.validatedHTTPSURL(
                 start.manifestURL, allowlistTemplates: provider.hostAllowlistTemplates, configuredHost: effectiveHost
-            ), manifestURL.absoluteString == registration.absoluteString else { throw LoopbackOAuthError.invalidManifestURL }
+            ), manifestURL.absoluteString == registration.actionURL.absoluteString else { throw LoopbackOAuthError.invalidManifestURL }
             try receiver.updateManifestPage(actionURL: manifestURL, manifestJSON: start.manifestJSON)
             appFlowPhase = .waiting(launchURL: session.launchURL); openURL(session.launchURL)
             let callback = try await receiver.waitForCallback()
