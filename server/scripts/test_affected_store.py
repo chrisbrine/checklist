@@ -250,6 +250,29 @@ class AffectedStoreTests(unittest.TestCase):
             self.assertFalse(gates & cli)
         self.assertLessEqual(cli, self.routes.for_path("crates/checklist-cli/src/main.rs", False)[2])
 
+    def test_external_browser_fixtures_reach_the_full_plan(self):
+        readme = "deploy/nalgrove/README.md"
+        readers = {"browser_media_review", "browser_reader_m3", "incremental_backups", "native_container"}
+        shared = "apps/macos/Tests/Shared"
+        cases = {
+            readme: readers,
+            f"{shared}/change-families.json": {"browser_tickets"},
+            f"{shared}/next-step.json": {"browser_tickets"},
+            f"{shared}/live-classes.json": {"browser_requests"},
+        }
+        for path, expected in cases.items():
+            for mode in ("build", "test", "check"):
+                with self.subTest(path=path, mode=mode):
+                    _, commands, gates = plan(self.real_root, {path}, mode, routes=self.routes)
+                    targets = {name for cmd in commands for flag, name in zip(cmd, cmd[1:]) if flag == "--test"}
+                    self.assertEqual(targets, expected)
+                    self.assertEqual(gates, expected - {"native_container"})
+                    self.assertEqual(any(cmd[0] == "node" for cmd in commands), path != readme and mode != "build")
+        with patch("affected.workspace_packages") as metadata:
+            _, commands, gates = plan(self.real_root, {"deploy/nalgrove/other.md", "deploy/local/README.md"}, "test")
+            self.assertEqual((commands, gates), ([], set()))
+            metadata.assert_not_called()
+
     def test_shared_gate_fixtures_and_postgres_setup(self):
         tickets = {"browser_tickets", "browser_ticket_records"}
         cases = {

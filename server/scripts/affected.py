@@ -26,7 +26,7 @@ WORKSPACE_INPUTS = {
 }
 DIFFTEST = "checklist-difftest"
 DIFFTEST_FIXTURES = "crates/checklist-difftest/fixtures"
-DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", DIFFTEST_FIXTURES)
+DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", DIFFTEST_FIXTURES, "deploy/nalgrove/README.md")
 MOVE_FIXTURE_ROOTS = tuple(f"{DIFFTEST_FIXTURES}/{group}" for group in ("7Aa", "7Ab", "7Ac"))
 STORE_LEDGER = f"crates/{STORE_CORE}/migrations"
 STORE_BASELINE_PREFIX = tuple(f"{STORE_LEDGER}/{m}" for m in (
