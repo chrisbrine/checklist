@@ -21,12 +21,7 @@ extension DisplayedPeople {
         try install(staged, for: address, next: reply["next_cursor"].text)
     }
 
-    private func validatePlainText(
-        _ reply: PageValue,
-        address: PageAddress,
-        messageID: PageID,
-        projects: Set<PageID>
-    ) throws {
+    private func validatePlainText(_ reply: PageValue, address: PageAddress, messageID: PageID, projects: Set<PageID>) throws {
         guard reply.text != nil,
               let project = address.project,
               projects.contains(project),
@@ -34,12 +29,7 @@ extension DisplayedPeople {
         else { throw PageRefusal() }
     }
 
-    private func stageRoster(
-        _ reply: PageValue,
-        address: PageAddress,
-        projects: Set<PageID>,
-        into staged: inout PeoplePage
-    ) throws {
+    private func stageRoster(_ reply: PageValue, address: PageAddress, projects: Set<PageID>, into staged: inout PeoplePage) throws {
         let rows = try validatedPageRows(reply, expectedProject: address.project, expectedParent: nil)
         for row in rows {
             let key = try parseComputer(row, addressProject: address.project, projects: projects, into: &staged)
@@ -50,12 +40,8 @@ extension DisplayedPeople {
         }
     }
 
-    private func parseComputer(
-        _ row: PageValue,
-        addressProject: PageID?,
-        projects: Set<PageID>,
-        into staged: inout PeoplePage
-    ) throws -> ScopedKey {
+    private func parseComputer(_ row: PageValue, addressProject: PageID?, projects: Set<PageID>,
+                               into staged: inout PeoplePage) throws -> ScopedKey {
         guard row.names.isSubset(of: PeopleReads.computerFields), let project = row["project_id"].id,
               projects.contains(project),
               addressProject == nil || addressProject == project,
@@ -81,13 +67,8 @@ extension DisplayedPeople {
         }
     }
 
-    private func parseAgent(
-        _ row: PageValue,
-        expectedProject: PageID?,
-        expectedMachine: PageID?,
-        projects: Set<PageID>,
-        into staged: inout PeoplePage
-    ) throws -> ScopedKey {
+    private func parseAgent(_ row: PageValue, expectedProject: PageID?, expectedMachine: PageID?,
+                            projects: Set<PageID>, into staged: inout PeoplePage) throws -> ScopedKey {
         guard row.names.isSubset(of: PeopleReads.sessionFields), let project = row["project_id"].id,
               projects.contains(project),
               expectedProject == nil || expectedProject == project,
@@ -164,22 +145,20 @@ extension DisplayedPeople {
         else { throw PageRefusal() }
     }
 
-    private func stageReceived(
-        _ reply: PageValue,
-        address: PageAddress,
-        projects: Set<PageID>,
-        into staged: inout PeoplePage
-    ) throws {
+    private func stageReceived(_ reply: PageValue, address: PageAddress, projects: Set<PageID>, into staged: inout PeoplePage) throws {
         guard let project = address.project, projects.contains(project) else { throw PageRefusal() }
         let session = PageID(address.path[1])
         let rows = try validatedPageRows(reply, expectedProject: project, expectedParent: session)
         var seen = Set<PageID>()
-        var panel = ReceivedPanel(recipient: ScopedKey(project: project, id: session))
+        var panel = try receivedBase(ScopedKey(project: project, id: session), for: address)
         for row in rows {
             guard let id = row["id"].validID, seen.insert(id).inserted,
                   row["project_id"].id == project, row["session_id"].id == session,
                   let message = row["message_id"].validID else { throw PageRefusal() }
             try validateDelivery(row)
+            // PagedList keeps the first copy of a delivery repeated across pages.
+            guard panel.deliveries.insert(id).inserted else { continue }
+            if panel.first == nil { panel.first = id }
             panel.messages.insert(message)
             try stageReceivedTicket(row, into: &panel)
         }
@@ -215,11 +194,7 @@ extension DisplayedPeople {
         panel.tickets[taskID] = open && panel.tickets[taskID] != false
     }
 
-    private func validatedPageRows(
-        _ reply: PageValue,
-        expectedProject: PageID?,
-        expectedParent: PageID?
-    ) throws -> [PageValue] {
+    private func validatedPageRows(_ reply: PageValue, expectedProject: PageID?, expectedParent: PageID?) throws -> [PageValue] {
         guard reply.names.isSubset(of: PeopleReads.pageFields), reply.names.contains("rows"),
               reply["schema_version"].number == 1,
               reply["project_id"].id == expectedProject,

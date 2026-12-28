@@ -37,6 +37,7 @@ package final class AgentsSurface: PeopleSurface {
     }
 
     package let requests: [String: PageRequestRule] = [
+        "received_shown": .init(["project_id", "session_id", "first_delivery_id", "next_cursor"], immediate: true),
         "open_project": .init(["project_id"], press: true),
         "open_ticket": .init(["project_id", "task_id"], press: true),
         "open_triage": .init(["project_id", "triage_id"], press: true),
@@ -72,6 +73,12 @@ package final class AgentsSurface: PeopleSurface {
     }
 
     package func lists(_ file: PageFile) -> Bool { false }
+
+    package func received(_ request: PageRequest) throws -> [String: String]? {
+        guard request.kind == "received_shown" else { return nil }
+        try displayed.showReceived(request)
+        return [:]
+    }
 
     package func classes(of change: PageChange) -> [String] {
         PeopleReads.agentsClasses(family: change.family, kind: change.kind)

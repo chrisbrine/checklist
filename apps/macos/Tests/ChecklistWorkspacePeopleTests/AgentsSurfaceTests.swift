@@ -18,26 +18,17 @@ final class AgentsSurfaceTests: AgentCase {
             "/v1/agents/session-1/received?project_id=\(alphaSel)&limit=50",
             "/v1/agents/session-1/received?project_id=\(alphaSel)&message_id=msg-1",
         ]
-        for path in allowed {
-            XCTAssertNoThrow(try NativeProjection.route(path, in: surface.routes), path)
-        }
+        for path in allowed { XCTAssertNoThrow(try NativeProjection.route(path, in: surface.routes), path) }
         let refused = [
-            "/v1/workspace/activity",
-            "/v1/workspace/overview",
-            "/v1/projects/\(alphaSel)",
-            "/v1/commands/message_send",
+            "/v1/workspace/activity", "/v1/workspace/overview", "/v1/projects/\(alphaSel)", "/v1/commands/message_send",
             "/v1/agents/roster?project_id=proj-alpha",
-            "/v1/agents/roster?limit=0",
-            "/v1/agents/roster?limit=51",
-            "/v1/agents/roster?view=admin",
+            "/v1/agents/roster?limit=0", "/v1/agents/roster?limit=51", "/v1/agents/roster?view=admin",
             "/v1/agents/roster?limit=1&limit=2",
             "/v1/agents/session-1/received?limit=50",
             "/v1/agents/session-1/received?project_id=\(alphaSel)&message_id=msg-1&limit=50",
             "/v1/agents/session-1/received?project_id=\(alphaSel)&message_id=msg-1&cursor=abc",
         ]
-        for path in refused {
-            XCTAssertThrowsError(try NativeProjection.route(path, in: surface.routes), path)
-        }
+        for path in refused { XCTAssertThrowsError(try NativeProjection.route(path, in: surface.routes), path) }
     }
 
     func testClosedFieldsForeignRowsAndPlainTextMessageGating() async throws {

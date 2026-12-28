@@ -4,14 +4,15 @@ import XCTest
 @testable import ChecklistSharedWeb
 
 final class PeopleOrderingTests: AgentCase {
-    private func checkReply(_ session: String, allowed: Bool, in owner: PageProject = PeopleHarness.alpha) async throws {
-        let fields = ["sheet": "send_note", "project_id": owner.id, "session_id": session, "task_id": "task-8"]
-        let path = "/v1/agents/\(session)/received?project_id=\(owner.selector)&message_id=msg-1"
+    private func checkReply(_ session: String, allowed: Bool, row: Int? = nil, in owner: PageProject = PeopleHarness.alpha) async throws {
+        let ticket = row.map { "t\($0)" } ?? "task-8", message = row.map { "m\($0)" } ?? "msg-1"
+        let fields = ["sheet": "send_note", "project_id": owner.id, "session_id": session, "task_id": ticket]
+        let path = "/v1/agents/\(session)/received?project_id=\(owner.selector)&message_id=\(message)"
         do { _ = try await context.0.read(path, validator: ""); XCTAssertTrue(allowed) } catch { XCTAssertFalse(allowed) }
         try await ask(fields, allowed: allowed)
         if allowed {
             XCTAssertEqual(desk.checkedNotes.last?.session, PageID(session))
-            XCTAssertEqual(desk.openedComposers.last?.ticket, PageID("task-8"))
+            XCTAssertEqual(desk.openedComposers.last?.ticket, PageID(ticket))
         }
     }
     private func begin(_ path: String) throws -> PageAddress {
@@ -119,22 +120,55 @@ final class PeopleOrderingTests: AgentCase {
         try await checkReply("s51", allowed: false)
     }
 
+    private var notesPath: String { "/session-1/received?\(project)" }
+    private func notes(_ ids: [Int]) -> String {
+        let rows = ids.map { n in
+            let preview = n == 51 ? String(repeating: "A", count: 2048) : "Short"
+            return #"{"id":"d\#(n)","project_id":"proj-alpha","session_id":"session-1","message_id":"m\#(n)","task_id":"t\#(n)","status_category":"active","sender":"You","origin":"human_ui","kind":"note","created_at":"now","text_preview":"\#(preview)","truncated":\#(n == 51),"delivery_state":"queued"}"#
+        }.joined(separator: ",")
+        return #"{"schema_version":1,"project_id":"proj-alpha","parent_id":"session-1","rows":[\#(rows)],"has_more":false,"next_cursor":null}"#
+    }
+    private func shown(_ path: String, first: String, session: String = "session-1") throws {
+        let fields = ["project_id": "proj-alpha", "session_id": session, "first_delivery_id": first,
+                      "next_cursor": try XCTUnwrap(path.components(separatedBy: "&cursor=").last)]
+        if try surface.received(PageRequest(kind: "received_shown", fields: fields, view: UUID(), number: 1)) == nil { XCTFail() }
+    }
     func testPagedNotesSurviveFailedRefreshUntilRemoval() async throws {
         try await prepare()
-        let path = "/session-1/received?\(project)"
-        let rows = (1...50).map { n in
-            #"{"id":"d\#(n)","project_id":"proj-alpha","session_id":"session-1","message_id":"m\#(n)","sender":"You","origin":"human_ui","kind":"note","created_at":"now","text_preview":"A","truncated":false,"delivery_state":"queued"}"#
-        }.joined(separator: ",")
-        let head = #"{"schema_version":1,"project_id":"proj-alpha","parent_id":"session-1","rows":[\#(rows)],"has_more":false,"next_cursor":null}"#
-        let next = try await first(path, head)
-        let single = #"{"id":"d51","project_id":"proj-alpha","session_id":"session-1","message_id":"msg-1","task_id":"task-8","status_category":"active","sender":"You","origin":"human_ui","kind":"note","created_at":"now","text_preview":"B","truncated":false,"delivery_state":"queued"}"#
-        try await load(next, head.replacingOccurrences(of: rows, with: single))
+        let head = notes(Array(1...50)), next = try await first(notesPath, head)
+        try shown(next, first: "d1")
+        try await load(next, notes([51]))
         surface.scope(to: [PeopleHarness.alpha])
-        let retry = try await first(path, head)
+        let retry = try await first(notesPath, head)
         do { try await load(retry, "{}"); XCTFail() } catch {}
-        try await checkReply("session-1", allowed: true)
-        try await load(path, head)
-        try await checkReply("session-1", allowed: false)
+        try await checkReply("session-1", allowed: true, row: 51)
+        try await load(notesPath, head)
+        try await checkReply("session-1", allowed: false, row: 51)
+    }
+
+    func testReceivedWaitsForVisibleRowsAndRecoversAtOnePage() async throws {
+        try await prepare()
+        try await load(notesPath, notes(Array(1...50)))
+        let failed = try await first(notesPath, notes(Array(0...49)))
+        await source.failRead()
+        do { _ = try await context.0.read("/v1/agents" + failed, validator: ""); XCTFail() }
+        catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+        XCTAssertThrowsError(try shown(failed, first: "d0"))
+        try await checkReply("session-1", allowed: true, row: 50)
+        try await checkReply("session-1", allowed: false, row: 0)
+        for _ in 0..<2 {
+            let retry = try await first(notesPath, notes([51] + Array(0...48)))
+            XCTAssertThrowsError(try shown(retry + "x", first: "d51"))
+            XCTAssertThrowsError(try shown(retry, first: "d0"))
+            XCTAssertThrowsError(try shown(retry, first: "d51", session: "session-u"))
+            try shown(retry, first: "d51")
+            XCTAssertThrowsError(try shown(retry, first: "d51"))
+            try await checkReply("session-1", allowed: true, row: 51)
+            try await checkReply("session-1", allowed: false, row: 50)
+        }
+        let stale = try await first(notesPath, notes([52]))
+        surface.scope(to: [PeopleHarness.beta])
+        XCTAssertThrowsError(try shown(stale, first: "d52"))
     }
 
     func testSupersededRosterCannotReplaceOtherProjectWithSameIDs() async throws {

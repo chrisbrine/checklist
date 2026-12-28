@@ -5,35 +5,29 @@ import XCTest
 
 @MainActor
 final class ActivitySurfaceTests: XCTestCase {
+    private let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
+    private lazy var surface = ActivitySurface(projects: PeopleHarness.projects, desk: desk)
+    private lazy var context = PeopleHarness.reads(for: surface, source: source)
+    private var reads: DesktopReads { context.0 }
+    private var scope: PageScope { context.1 }
     private let alphaSel = PeopleHarness.alpha.selector
     private let betaSel = PeopleHarness.beta.selector
 
     func testClosedRouteQueryFieldsAndDTOBounds() async throws {
-        let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
-        let surface = ActivitySurface(projects: PeopleHarness.projects, desk: desk)
-        let (reads, _) = PeopleHarness.reads(for: surface, source: source)
-
         let allowed = [
             "/v1/workspace/activity?limit=50",
             "/v1/workspace/activity?project_id=\(alphaSel)&text=review+passed&limit=25",
             "/v1/workspace/activity?text=\(String(repeating: "a", count: 4_000))",
         ]
-        for path in allowed {
-            XCTAssertNoThrow(try NativeProjection.route(path, in: surface.routes), path)
-        }
+        for path in allowed { XCTAssertNoThrow(try NativeProjection.route(path, in: surface.routes), path) }
         let refusedRoutes = [
-            "/v1/agents/roster",
-            "/v1/workspace/overview?surface=overview",
-            "/v1/commands/task_edit",
-            "/v1/workspace/activity?limit=0",
-            "/v1/workspace/activity?limit=51",
+            "/v1/agents/roster", "/v1/workspace/overview?surface=overview", "/v1/commands/task_edit",
+            "/v1/workspace/activity?limit=0", "/v1/workspace/activity?limit=51",
             "/v1/workspace/activity?view=work",
             "/v1/workspace/activity?text=\(String(repeating: "a", count: 4_001))",
             "/v1/workspace/activity?text=bad%00text",
         ]
-        for path in refusedRoutes {
-            XCTAssertThrowsError(try NativeProjection.route(path, in: surface.routes), path)
-        }
+        for path in refusedRoutes { XCTAssertThrowsError(try NativeProjection.route(path, in: surface.routes), path) }
 
         await source.setJSON(PeopleHarness.activityJSON())
         _ = try await reads.read("/v1/workspace/activity?limit=50", validator: "")
@@ -53,10 +47,6 @@ final class ActivitySurfaceTests: XCTestCase {
     }
 
     func testBidirectionalCursorsAndCrossedCursorRefusal() async throws {
-        let source = ScriptedPeopleSource()
-        let surface = ActivitySurface(projects: PeopleHarness.projects, desk: SpyPeopleDesk())
-        let (reads, scope) = PeopleHarness.reads(for: surface, source: source)
-
         await source.setJSON(PeopleHarness.activityJSON(next: "srv-next", previous: "srv-prev"))
         let page = try await reads.read("/v1/workspace/activity?text=review&limit=50", validator: "")
         let data = try PeopleHarness.bodyObject(page)
@@ -88,9 +78,6 @@ final class ActivitySurfaceTests: XCTestCase {
     }
 
     func testPassiveHeadOnlyBecomesEligibleWhenShown() async throws {
-        let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
-        let surface = ActivitySurface(projects: PeopleHarness.projects, desk: desk)
-        let (reads, scope) = PeopleHarness.reads(for: surface, source: source)
         let path = "/v1/workspace/activity?limit=50"
         func open(_ id: String) async throws {
             _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": id], on: surface, scope: scope)
@@ -116,10 +103,7 @@ final class ActivitySurfaceTests: XCTestCase {
     }
 
     func testHandoffsRevalidationRevocationClassesAndPlaceSanitization() async throws {
-        let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
-        let surface = ActivitySurface(projects: PeopleHarness.projects, desk: desk)
         await surface.prepare()
-        let (reads, scope) = PeopleHarness.reads(for: surface, source: source)
         XCTAssertFalse(surface.capabilities.contains("native_sheet"))
 
         await source.setJSON(PeopleHarness.activityJSON(rowProject: "proj-alpha", taskID: nil))
@@ -155,7 +139,7 @@ final class ActivitySurfaceTests: XCTestCase {
         XCTAssertEqual(kept, #"{"isExact":true,"project":"proj-alpha"}"#)
 
         // Mid-flight revocation during revalidation aborts handoff.
-        desk.beforeRevalidate = { surface.scope(to: [PeopleHarness.beta]) }
+        desk.beforeRevalidate = { [surface] in surface.scope(to: [PeopleHarness.beta]) }
         do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope); XCTFail("Revoked mid-flight") } catch {}
         XCTAssertEqual(desk.openedTickets.count, 1)
         XCTAssertEqual(desk.kept, [PageID("proj-beta")])

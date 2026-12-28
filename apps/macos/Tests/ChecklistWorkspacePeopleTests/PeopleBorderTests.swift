@@ -60,17 +60,11 @@ final class PeopleBorderTests: XCTestCase {
 
     @MainActor
     func testBothSurfacesExposeZeroFiles() throws {
-        let project = PageProject(id: "alpha", name: "Alpha")
-        let desk = SpyPeopleDesk()
-        let activityDesk = SpyPeopleDesk()
+        let project = PeopleHarness.alpha, desk = SpyPeopleDesk()
         let agents = AgentsSurface(projects: [project], desk: desk)
-        let activity = ActivitySurface(projects: [project], desk: activityDesk)
-        let file = try PageFile(
-            .init(ticket: PageID("t1"), id: PageID("f1"), representation: "original"),
-            project: project,
-            version: "1",
-            digest: String(repeating: "a", count: 64)
-        )
+        let activity = ActivitySurface(projects: [project], desk: desk)
+        let file = try PageFile(.init(ticket: PageID("t1"), id: PageID("f1"), representation: "original"),
+                                project: project, version: "1", digest: String(repeating: "a", count: 64))
         XCTAssertFalse(agents.lists(file))
         XCTAssertFalse(activity.lists(file))
     }

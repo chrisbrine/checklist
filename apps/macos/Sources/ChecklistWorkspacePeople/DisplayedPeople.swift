@@ -25,6 +25,8 @@ struct SessionRecord {
 /// Only one Received panel exists. Scope every delivery and reply to its exact recipient.
 struct ReceivedPanel {
     let recipient: ScopedKey
+    var first: PageID?
+    var deliveries = Set<PageID>()
     var messages = Set<PageID>()
     var tickets: [PageID: Bool] = [:]
 }
@@ -52,6 +54,7 @@ private struct PeopleRead {
     var order = 0
     var id: UUID?
     var next: String?
+    var draft: ReceivedPanel?
     var pending: [PeoplePage] = []
 
     var renewed: Self { Self(wanted: wanted, listed: listed) }
@@ -111,7 +114,7 @@ struct DisplayedPeople {
         var read = reads[list] ?? PeopleRead()
         if let cursor {
             guard read.next == cursor else { return false }
-            if read.pending.isEmpty { read.wanted = read.count + 1 }
+            if list != .received, read.pending.isEmpty { read.wanted = read.count + 1 }
         } else {
             read = read.renewed
         }
@@ -128,6 +131,23 @@ struct DisplayedPeople {
         selected = key
         panel = nil
         reads[.received] = nil
+    }
+
+    func receivedBase(_ recipient: ScopedKey, for address: PageAddress) throws -> ReceivedPanel {
+        if address.query["cursor"] == nil { return ReceivedPanel(recipient: recipient) }
+        guard let prior = reads[.received]?.draft ?? panel, prior.recipient == recipient else { throw PageRefusal() }
+        return prior
+    }
+
+    /// Only the reader knows which open deliveries it followed. Never promote an in-flight continuation.
+    mutating func showReceived(_ request: PageRequest) throws {
+        guard let read = reads[.received], read.id == nil, let draft = read.draft, selected == draft.recipient,
+              draft.recipient.project == PageID(request.text("project_id")),
+              draft.recipient.id == PageID(request.text("session_id")),
+              draft.first == PageID(request.text("first_delivery_id")),
+              read.next == request.text("next_cursor") else { throw PageRefusal() }
+        panel = draft
+        reads[.received]?.draft = nil
     }
 
     func hasMessage(_ message: PageID, session: PageID, project: PageID) -> Bool {
@@ -195,6 +215,16 @@ struct DisplayedPeople {
         guard var read = reads[list], read.id == address.readID else { throw PageRefusal() }
         read.id = nil
         read.next = next
+        if let received = page.panel {
+            if next == nil { panel = received }
+            read.draft = next == nil ? nil : received
+        } else {
+            accumulate(page, list: list, read: &read)
+        }
+        reads[list] = read
+    }
+
+    private mutating func accumulate(_ page: PeoplePage, list: PeopleList, read: inout PeopleRead) {
         read.count += 1
         read.pending.append(page)
         if read.complete(for: selected) {
@@ -210,15 +240,9 @@ struct DisplayedPeople {
             read.wanted = max(read.wanted, read.count)
             if let selected, sessions[selected] == nil { select(nil) }
         }
-        reads[list] = read
     }
 
     private mutating func merge(_ page: PeoplePage, order: Int) {
-        if let next = page.panel {
-            guard panel != nil else { panel = next; return }
-            panel?.messages.formUnion(next.messages)
-            panel?.tickets.merge(next.tickets) { $0 && $1 }
-        }
         computers.merge(page.computers) { _, new in new }
         for (key, var row) in page.sessions {
             row.order = order
@@ -233,7 +257,7 @@ struct DisplayedPeople {
 
     private mutating func replace(_ list: PeopleList, order: Int, pages: [PeoplePage]) {
         switch list {
-        case .received: panel = nil
+        case .received: break
         case .sessions(let project, let machine, let ended):
             sessions = sessions.filter { key, row in
                 if let project, key.project != project { return true }
