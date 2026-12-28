@@ -220,6 +220,8 @@ The list has two numbers of its own: `review_count`, the rounds with an open ite
 
 **The web edge must know every query name.** The edge (Fleet `stacks/checklist/web-active.caddy.tmpl`, matcher `@api`) answers an unknown path or query name with 404 by itself. The gateway and the server never log such a read. Media review never worked on the live site until CL-877, because the edge did not know `owner_inbox_kind`. `apps/web/testing/edge.js` has a copy of the rules. `edge.test.js` checks every read of the page against it, and the test server refuses what the edge refuses. Change the edge and the copy together, and release the edge rule before a page that needs it.
 
+**Every request of the app is on a list (CL-992).** `apps/web/testing/requests/` asks the app's own address builders for each request that it can send, and `requests.test.js` fails when the list is not complete or when the copy of the edge refuses a request. A Fleet deploy runs the same program with the packed app against the real edge rules, before it closes the web, and stops the release for the same reasons. A new address builder, query name, section or state needs its question in `questions.js` in the same commit. A word that stands in a variable of a page that the questions already know is not seen there. The browser tests see it, because their servers refuse what the edge refuses.
+
 Still pictures follow the Mac app's page for them (CL-876, [ui.md](ui.md)):
 
 - All candidates and the approved picture stand in one row while each is at least 180 px wide, else in two columns. The page never scrolls sideways.
