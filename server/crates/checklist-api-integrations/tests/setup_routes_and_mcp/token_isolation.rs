@@ -6,6 +6,7 @@ use checklist_api_integrations::cli_stdin::{
     CliStdinError, StdinConnectOptions, StdinTarget, read_token_from_reader,
     stage_and_connect_from_stdin,
 };
+use checklist_integration_core::CredentialKind;
 use serde_json::{Value, json};
 
 use super::fixture::TestHarness;
@@ -55,7 +56,17 @@ async fn raw_tokens_in_mcp_or_http_args_are_refused_without_echo_or_storage() {
 
 #[tokio::test]
 async fn cli_stdin_connect_and_edit_stage_via_handle_and_leave_zero_plaintext_in_pg() {
+    check_stdin_rotation(None).await;
+}
+
+#[tokio::test]
+async fn cli_stdin_app_installation_connect_and_rotation_preserve_the_kind() {
+    check_stdin_rotation(Some(CredentialKind::GithubAppInstallation)).await;
+}
+
+async fn check_stdin_rotation(credential_kind: Option<CredentialKind>) {
     let h = TestHarness::open().await;
+    let expected = json!(credential_kind.unwrap_or(CredentialKind::FineGrainedPat));
 
     let connect_reply = run_cli_stdin(
         &h,
@@ -63,12 +74,16 @@ async fn cli_stdin_connect_and_edit_stage_via_handle_and_leave_zero_plaintext_in
         StdinTarget::Connect {
             provider_id: "github".into(),
             host: Some("api.github.com".into()),
-            credential_kind: None,
+            credential_kind,
             account_display: None,
         },
     )
     .await;
     assert_eq!(connect_reply["command_outcome"], "succeeded");
+    assert_eq!(
+        connect_reply["data"]["connection"]["credential_kind"],
+        expected
+    );
     assert!(!connect_reply.to_string().contains(VALID_GH_TOKEN));
     let conn_id = connect_reply["data"]["connection"]["id"]
         .as_str()
@@ -83,15 +98,28 @@ async fn cli_stdin_connect_and_edit_stage_via_handle_and_leave_zero_plaintext_in
             provider_id: "github".into(),
             expected_revision: 1,
             host: Some("api.github.com".into()),
-            credential_kind: None,
+            credential_kind,
             account_display: None,
         },
     )
     .await;
     assert_eq!(edit_reply["command_outcome"], "succeeded");
     assert_eq!(edit_reply["data"]["connection"]["revision"], 2);
+    assert_eq!(
+        edit_reply["data"]["connection"]["credential_kind"],
+        expected
+    );
     assert!(!edit_reply.to_string().contains(ROTATED_GH_TOKEN));
 
+    if credential_kind.is_none() {
+        check_vault_connection(&h).await;
+    }
+    assert_zero_plaintext_secrets_in_pg(&h, &[VALID_GH_TOKEN, ROTATED_GH_TOKEN, VALID_GITEA_TOKEN])
+        .await;
+    h.teardown().await;
+}
+
+async fn check_vault_connection(h: &TestHarness) {
     let (st, gt_reply) = h
         .call_mcp(
             &h.orch_token,
@@ -109,10 +137,6 @@ async fn cli_stdin_connect_and_edit_stage_via_handle_and_leave_zero_plaintext_in
         .unwrap();
     assert_eq!(st.as_u16(), 200);
     assert!(!gt_reply.to_string().contains(VALID_GITEA_TOKEN));
-
-    assert_zero_plaintext_secrets_in_pg(&h, &[VALID_GH_TOKEN, ROTATED_GH_TOKEN, VALID_GITEA_TOKEN])
-        .await;
-    h.teardown().await;
 }
 
 async fn run_cli_stdin(h: &TestHarness, stdin_text: String, target: StdinTarget) -> Value {

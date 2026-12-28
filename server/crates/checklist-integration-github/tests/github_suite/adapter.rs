@@ -45,6 +45,23 @@ pub(crate) fn pat_cred() -> ResolvedCredential {
     ResolvedCredential::new(CredentialKind::FineGrainedPat, PAT_VALID, "api.github.com")
 }
 
+#[tokio::test]
+async fn oauth_reports_repository_access_separately_from_pat_capabilities() {
+    let server = FakeGitHubServer::start().await;
+    let source = server.source();
+    let ctx = default_ctx(1_798_281_000);
+    let oauth = ResolvedCredential::new(CredentialKind::OauthToken, PAT_VALID, "api.github.com");
+    let account = source.validate_credential(&ctx, &oauth).await.unwrap();
+    assert_eq!(account.granted_scopes, ["repo", "read:org"]);
+    assert!(
+        account
+            .permission_summary
+            .contains("private repository contents")
+    );
+    let pat = source.validate_credential(&ctx, &pat_cred()).await.unwrap();
+    assert_eq!(pat.granted_scopes, ["issues:write", "metadata:read"]);
+}
+
 pub(crate) async fn fetch_issue_101(
     source: &GitHubIssueSource,
     ctx: &EdgeRequestContext,

@@ -169,7 +169,8 @@ fn resolve_kind(m: &IntegrationProviderManifest, mk: Smk, explicit: Option<Ck>) 
     let token = |k: &Ck| matches!(k, FineGrainedPat | InternalIntegrationToken | BotToken);
     let chosen = match (mk, explicit) {
         (Smk::OauthStart | Smk::OauthPoll, None) => Some(OauthToken),
-        (Smk::AppFlowCode, None | Some(GithubAppInstallation)) => Some(GithubAppInstallation),
+        (Smk::AppFlowCode, None | Some(GithubAppInstallation))
+        | (Smk::Token, Some(GithubAppInstallation)) => Some(GithubAppInstallation),
         (Smk::Token, None) => m.credential_kinds.iter().copied().find(token),
         (Smk::Token, Some(k)) if token(&k) => Some(k),
         _ => return Err(bad("credential_kind", "unsupported staging override")),

@@ -3,6 +3,20 @@ use checklist_integration_github::github_manifest;
 use checklist_integration_sentry::sentry_manifest;
 
 #[test]
+fn stdin_allows_explicit_app_installations_only_on_supported_providers() {
+    let app = Some(Ck::GithubAppInstallation);
+    let gh = github_manifest();
+    assert_eq!(
+        resolve_kind(&gh, Smk::Token, app).unwrap(),
+        Ck::GithubAppInstallation
+    );
+    assert!(resolve_kind(&sentry_manifest(), Smk::Token, app).is_err());
+    for refused in [Ck::VaultReference, Ck::OauthToken] {
+        assert!(resolve_kind(&gh, Smk::Token, Some(refused)).is_err());
+    }
+}
+
+#[test]
 fn oauth_uses_dedicated_credential_kind_without_changing_token_defaults() {
     for (manifest, token) in [
         (github_manifest(), Ck::FineGrainedPat),
