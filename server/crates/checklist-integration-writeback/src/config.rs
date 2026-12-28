@@ -1,8 +1,10 @@
 //! Per-link write-back configuration parsed from `integration_links.write_back_config` (§6.1–§6.2).
 
-use checklist_integration_core::ResolvePreference;
+use checklist_integration_core::{
+    IntegrationProviderManifest, ProviderCapabilities, ResolvePreference,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Outbound comment text selection style configured per link (§6.2).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -109,4 +111,26 @@ fn parse_close_on_done(map: &serde_json::Map<String, Value>, default: bool) -> b
         return !matches!(mode, "none" | "disabled" | "skip");
     }
     default
+}
+
+pub fn default_write_back_config(m: &IntegrationProviderManifest) -> Value {
+    let mut map: serde_json::Map<String, Value> = m
+        .actions
+        .iter()
+        .map(|a| (a.id.clone(), Value::Bool(a.default_enabled)))
+        .collect();
+    map.insert("comment_style".to_owned(), json!("agent_note_or_fixed"));
+    Value::Object(map)
+}
+
+pub fn bool_option_allowed(c: ProviderCapabilities, k: &str) -> Option<bool> {
+    Some(match k {
+        "close_on_done" => c.close || c.resolve,
+        "resolve_on_done" => c.resolve,
+        "comment_on_cancel" => c.comment,
+        "close_on_cancel" => c.close_not_planned || c.close,
+        "reopen_on_reopen" => c.reopen || c.unresolve,
+        "unresolve_on_reopen" => c.unresolve,
+        _ => return None,
+    })
 }

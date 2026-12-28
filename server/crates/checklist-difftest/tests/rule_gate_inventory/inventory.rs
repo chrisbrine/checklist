@@ -41,6 +41,7 @@ pub(super) const GATES: [Gate; 18] = [
             "integration_link_edit",
             "integration_link_preview",
             "integration_link_remove",
+            "integration_writeback_done",
         ],
     ),
     gate(
@@ -202,7 +203,7 @@ pub(super) const GATES: [Gate; 18] = [
 
 /// Production files that store, show or describe the policy switch without gating an
 /// agent command (owner app, policy storage, seeds and catalog text).
-pub(super) const OTHER_FILES: [&str; 22] = [
+pub(super) const OTHER_FILES: [&str; 23] = [
     "checklist-api-catalog/src/families/integrations/catalog.rs",
     "checklist-api-catalog/src/families/work.rs",
     "checklist-api-catalog/src/schema/compatibility.rs",
@@ -212,6 +213,8 @@ pub(super) const OTHER_FILES: [&str; 22] = [
     "checklist-store-agent-service/src/my_work/sql/failed_cleanups.sql",
     "checklist-store-core/migrations/020000_baseline.sql",
     "checklist-store-core/src/next_actions/cleanup.rs",
+    // CL-938 filters coverage of global receipt reads, without gating a project command.
+    "checklist-store-identity-service/src/assembly/authorization.rs",
     "checklist-store-owner-service/src/owner_inbox/ticket_context/decision.rs",
     "checklist-store-owner-service/src/owner_inbox/ticket_context/eligibility.rs",
     "checklist-store-owner-service/src/owner_inbox/ticket_context/rules.rs",

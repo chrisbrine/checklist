@@ -18,6 +18,7 @@ use crate::queries::parse_args;
 use crate::types::link_json;
 use checklist_domain::identity::identifier_valid;
 use checklist_integration_core::{IntegrationProviderRegistry as Reg, LinkFilterConfig, StartMode};
+use checklist_integration_writeback::planner::MissedDone;
 use checklist_store_admission::Receipt;
 use checklist_store_integrations as store;
 use serde_json::{Value, json};
@@ -42,7 +43,7 @@ struct LinkEditArgs {
     #[serde(default)]
     rotate_webhook_secret: bool,
 }
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LinkRemoveArgs {
     link_id: String,
@@ -140,24 +141,70 @@ async fn prepare_webhook_edit(
     Ok((Some(Some(ct)), Some(sec)))
 }
 
-pub(crate) async fn integration_link_remove(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
+#[derive(Clone)]
+enum LinkCommand {
+    Remove(LinkRemoveArgs),
+    Writeback(MissedDone),
+}
+
+pub(crate) async fn apply_link_command(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
     let pid = require_project_id(input.project_id)?;
-    let a: LinkRemoveArgs = parse_args(input.args)?;
-    if !identifier_valid(&a.link_id) {
+    let (method, command) = match input.method {
+        "integration_link_remove" => (
+            "integration_link_remove",
+            LinkCommand::Remove(parse_args(input.args)?),
+        ),
+        "integration_writeback_done" => (
+            "integration_writeback_done",
+            LinkCommand::Writeback(parse_args(input.args)?),
+        ),
+        _ => return Err(ApiError::not_found("command")),
+    };
+    let lid = match &command {
+        LinkCommand::Remove(a) => &a.link_id,
+        LinkCommand::Writeback(a) => &a.link_id,
+    };
+    if !identifier_valid(lid) {
         return Err(bad("link_id", "invalid"));
     }
-    let (pid_owned, lid, rev) = (pid.to_owned(), a.link_id, a.expected_revision);
-    submit_event(
-        svc,
-        input,
-        "integration_link_remove",
-        Some(pid),
-        move |db, a, p| {
-            let (pid, l) = (pid_owned.clone(), lid.clone());
-            Box::pin(async move { apply_remove(db, &pid, &l, rev, &a, p).await })
-        },
-    )
+    let (project, link) = (pid.to_owned(), lid.clone());
+    submit_event(svc, input, method, Some(pid), move |db, actor, proof| {
+        let (pid, lid, cmd) = (project.clone(), link.clone(), command.clone());
+        Box::pin(async move { execute_link_command(db, &pid, &lid, cmd, &actor, proof).await })
+    })
     .await
+}
+
+async fn execute_link_command(
+    db: &mut PgConnection,
+    pid: &str,
+    lid: &str,
+    cmd: LinkCommand,
+    actor: &str,
+    proof: Option<uuid::Uuid>,
+) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
+    let _ = load_owned(db, pid, lid, proof.is_some()).await?;
+    let (kind, revision, payload, reply) = match cmd {
+        LinkCommand::Writeback(a) => {
+            let data = a.enqueue(db, pid).await?;
+            ("integration_writeback_queued", None, data.clone(), data)
+        }
+        LinkCommand::Remove(a) => {
+            let o = store::links::remove_link(db, lid, a.expected_revision).await?;
+            let payload = json!({"link_id":lid,"actions_canceled":o.actions_canceled});
+            let revision = Some(o.link.revision);
+            let reply = json!({"link":link_json(o.link),"actions_canceled":o.actions_canceled});
+            ("integration_link_removed", revision, payload, reply)
+        }
+    };
+    let event = mk_event(
+        (Some(pid), Some(lid)),
+        (actor, proof),
+        kind,
+        revision,
+        payload,
+    );
+    Ok((reply, vec![event]))
 }
 
 pub(crate) async fn integration_links_resume(
@@ -232,30 +279,6 @@ async fn apply_edit(
         payload,
     );
     Ok((json!({ "link": link_json(u) }), vec![ev]))
-}
-
-async fn apply_remove(
-    db: &mut PgConnection,
-    pid: &str,
-    lid: &str,
-    rev: i64,
-    actor: &str,
-    proof: Option<uuid::Uuid>,
-) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
-    let _ = load_owned(db, pid, lid, proof.is_some()).await?;
-    let o = store::links::remove_link(db, lid, rev).await?;
-    let p = json!({ "link_id": o.link.id, "actions_canceled": o.actions_canceled });
-    let ev = mk_event(
-        (Some(&o.link.project_id), Some(&o.link.id)),
-        (actor, proof),
-        "integration_link_removed",
-        Some(o.link.revision),
-        p,
-    );
-    Ok((
-        json!({ "link": link_json(o.link), "actions_canceled": o.actions_canceled }),
-        vec![ev],
-    ))
 }
 
 async fn apply_resume(

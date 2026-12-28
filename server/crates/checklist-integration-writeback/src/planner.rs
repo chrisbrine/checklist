@@ -1,5 +1,7 @@
 //! Transactional write-back outbox planner and enqueuer (`CL-749`, §6.1).
 
+mod missed;
+pub use missed::MissedDone;
 mod persist;
 mod rules;
 

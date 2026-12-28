@@ -13,6 +13,7 @@ checklist-integration-edge.workspace = true
 checklist-integration-gitea.workspace = true
 checklist-integration-github.workspace = true
 checklist-integration-sentry.workspace = true
+checklist-integration-writeback.workspace = true
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }

@@ -47,6 +47,7 @@ pub const INTEGRATION_COMMAND_ROUTES: &[&str] = &[
     "/v1/commands/integration_link_create",
     "/v1/commands/integration_link_edit",
     "/v1/commands/integration_link_remove",
+    "/v1/commands/integration_writeback_done",
     "/v1/commands/integration_links_resume",
     "/v1/commands/integration_settings_save",
     "/v1/commands/integration_check_start",

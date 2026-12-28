@@ -205,6 +205,7 @@ const ADMIN: &[&str] = &[
     "integration_providers",
     "integration_scopes_list",
     "integration_settings_save",
+    "integration_writeback_done",
     "media_decision_list",
     "media_follow_up_record",
     "media_intake_capture",

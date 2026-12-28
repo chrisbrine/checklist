@@ -37,6 +37,7 @@ pub const RULE_CHANGE_GATES: &[(&str, &str)] = &[
     ("integration_link_edit", HUMAN),
     ("integration_link_preview", HUMAN),
     ("integration_link_remove", HUMAN),
+    ("integration_writeback_done", HUMAN),
     ("media_item_link_task", HUMAN),
     ("media_rework_create", HUMAN),
     ("media_round_archive", HUMAN),

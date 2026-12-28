@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use checklist_domain::identity::{Audience as A, Permission, identifier_valid};
 use checklist_integration_core::{
-    IntegrationProviderManifest as Manifest, IntegrationRefusalCode as R, ProviderCapabilities,
+    IntegrationProviderManifest as Manifest, IntegrationRefusalCode as R,
 };
+use checklist_integration_writeback::config::bool_option_allowed;
 use checklist_store_admission::{
     Access, Authorize, Caller, CommandOutcome, ReceiptBody, Scope, Terminal, TransactionWork,
 };
@@ -139,18 +140,6 @@ fn validate_wb_entry(m: &Manifest, k: &str, v: &Value) -> Result<(), ApiError> {
     Err(bad("write_back_config", format!("unknown option '{k}'")))
 }
 
-fn bool_option_allowed(c: ProviderCapabilities, k: &str) -> Option<bool> {
-    Some(match k {
-        "close_on_done" => c.close || c.resolve,
-        "resolve_on_done" => c.resolve,
-        "comment_on_cancel" => c.comment,
-        "close_on_cancel" => c.close_not_planned || c.close,
-        "reopen_on_reopen" => c.reopen || c.unresolve,
-        "unresolve_on_reopen" => c.unresolve,
-        _ => return None,
-    })
-}
-
 fn check_resolve_pref(m: &Manifest, v: &Value) -> Result<(), ApiError> {
     let p = v
         .as_str()
@@ -169,16 +158,6 @@ fn check_resolve_pref(m: &Manifest, v: &Value) -> Result<(), ApiError> {
         ));
     }
     Ok(())
-}
-
-pub(crate) fn default_write_back_config(m: &Manifest) -> Value {
-    let mut map: serde_json::Map<String, Value> = m
-        .actions
-        .iter()
-        .map(|a| (a.id.clone(), Value::Bool(a.default_enabled)))
-        .collect();
-    map.insert("comment_style".to_owned(), json!("agent_note_or_fixed"));
-    Value::Object(map)
 }
 
 pub struct OrchestratorCommandPolicy {

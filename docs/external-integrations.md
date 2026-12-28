@@ -474,6 +474,18 @@ When a ticket linked to one or more active external items changes status, Checkl
   - Before posting, `IssueSource::apply_action` inspects recent comments/notes on the external item for that exact marker. If already present (after a network timeout, worker crash or post-restore resume), it skips posting a duplicate comment, ensures the target close/resolve/reopen state is applied idempotently, and returns `applied` (`already_applied_marker`).
 - **Receipts:** Every outbox outcome (`pending`, `applied`, `skipped`, `failed` with `reason_code`, human-readable `text` and `at` timestamp) is stored on `integration_actions` and projected onto the ticket detail card and `task_context.external_refs`.
 
+#### Apply one missed Done update (CL-987)
+
+Changing link settings never scans closed tickets. When write-back was disabled at completion, refresh the issue with `external_item_get` and check the current ticket and its passing verdicts with `task_context`. Select exactly one open item and its link. For example, send `integration_writeback_done` with:
+
+```json
+{"project_id":"project-a","task_id":"APP-17","expected_revision":6,"current_manifest_id":"manifest-1","link_id":"link-1","external_item_id":"item-1"}
+```
+
+The revision belongs to the ticket. The command locks the Done ticket and verifies its current acceptance revision, a nonempty set of passing required gates, the exact live item, matching active link, provider, host, scope and account, and enabled Done policy. A pending or leased update or any previous Done row for this ticket and item blocks a fresh enqueue, including failed attempts with uncertain external effects. Use normal command receipt recovery for an interrupted request.
+
+The normal planner queues a GitHub or Gitea close or Sentry resolution using the reviewed manifest and link comment policy. The caller supplies no URL, comment, commit or credentials. The ticket and verdicts stay unchanged. The response identifies the action. Confirm delivery through the item receipt and a live refresh.
+
 ### 6.2 Public-safe `external_note` and commit-message rule
 
 - `work_submit` and `task_complete` accept an optional `external_note` (1–4,000 UTF-8 bytes) written for readers of the linked issue or error (CL-749).
@@ -557,6 +569,7 @@ Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP t
 | `POST /v1/commands/integration_disconnect` | Client | Owner-signed, designated orchestrator, or agent with `agent_rule_changes=allowed` scope (never across unauthorized/`owner_only` links); revokes connection, erases ciphertext, cancels pending outbox rows (`canceled_disconnect`), transitions links to `no_account`. |
 | `POST /v1/commands/integration_link_create` | Client | Owner-signed or project agent (`agent_rule_changes=allowed`); creates scope→project link (optional `enable_webhook` for Gitea returns one-time `webhook_secret` + `webhook_path` ephemerally, never stored in PG). |
 | `POST /v1/commands/integration_link_edit` | Client | Owner-signed or project agent (`agent_rule_changes=allowed`); edits Epic, filters, write-back, activity notes, cap or Gitea webhook secret (`enable_webhook` / `rotate_webhook_secret`) at `expected_revision` (connection, scope and project immutable; start mode immutable once locked). |
+| `POST /v1/commands/integration_writeback_done` | Client | Owner-signed or authorized project agent. Queue one [missed Done update](#apply-one-missed-done-update-cl-987). |
 | `POST /v1/commands/integration_link_remove` | Client | Owner-signed or project agent (`agent_rule_changes=allowed`); soft-removes link, cancels its pending outbox rows (`canceled_disconnect`), and preserves tickets and `external_items` tombstones. |
 | `POST /v1/commands/integration_links_resume` | Client | **Owner-signed Mac app only**; confirms no duplicate restored instance is running and resumes `paused_restore` links (one `link_id` or all paused links). |
 | `POST /v1/commands/integration_check_start` | Client | Owner or enrolled agent (`project` scope for accessible project; `global` requires owner, designated orchestrator, or an `agent_rule_changes=allowed` project); starts a check run or joins an active run via a caller-scoped observer operation (Section 3.2). |
@@ -583,6 +596,7 @@ All new MCP tools follow `CL-638` tool-set prefixes (`Work: ` or `Admin: `), omi
 | `integration_disconnect` | Admin | Write | Requires active Checklist orchestrator designation or `agent_rule_changes=allowed` scope (never across unauthorized/`owner_only` links); revokes connection at `expected_revision`. |
 | `integration_link_create` | Admin | Write | Project write grant + `agent_rule_changes=allowed` (else `HUMAN_CHANNEL_REQUIRED`). Optional Gitea `enable_webhook: true` provisions an edge-encrypted HMAC secret and returns one-time `webhook_secret` + `webhook_path` ephemerally. |
 | `integration_link_edit` | Admin | Write | Project write grant + `agent_rule_changes=allowed` (else `HUMAN_CHANNEL_REQUIRED`), revision-checked. Supports optional Gitea `enable_webhook` and `rotate_webhook_secret`. |
+| `integration_writeback_done` | Admin | Write | Project write grant + `agent_rule_changes=allowed` (else `HUMAN_CHANNEL_REQUIRED`). One reviewed Done ticket and external item. |
 | `integration_link_remove` | Admin | Write | Project write grant + `agent_rule_changes=allowed` (else `HUMAN_CHANNEL_REQUIRED`), revision-checked. |
 | `integration_settings_save` | Admin | Write | Requires active Checklist orchestrator designation or an `agent_rule_changes=allowed` project; updates `checklist.installation.integration_check_interval_hours` (`0.1..=720` or `null`) at `expected_revision` (checked against `integration_settings_revision`). |
 | `integration_check_start` | Work | Write (op) | `scope="project"` requires project write grant; `scope="global"` requires active Checklist orchestrator designation or an `agent_rule_changes=allowed` project. Starts a new check run or attaches a caller-scoped observer operation (`joined: true`) to an active run (never returning another principal's or mismatched-scope `operation_id`; Section 3.2). |

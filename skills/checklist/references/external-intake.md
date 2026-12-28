@@ -25,7 +25,7 @@ Discovered tools only; omit `command_id` on new writes; pass `expected_revision`
 
 ## Finishing and write-back
 
-- `external_note` (<= 4,000 B on `work_submit`/`task_complete`; shown in `review_context` with `external_refs[].visibility`): public repos are public—no ticket keys, internal/tailnet URLs, local paths, private notes, secrets or internal names. Omit (or `fixed_only`) for safe fallback (`Fixed in <sha>.`, `Resolved.`, `Closed.`, `Reopened.`).
-- Commits: cite `owner/repo#N` without closing words (`Fixes`, `Closes`, `Resolves`); Gitea mirrors to GitHub, and Checklist closes/resolves items on **Done** after review.
-- Effects: **Done** (after review, never `work_submit`/session end) closes/resolves + comments (`close_on_done`); **Canceled** comments only (`comment_on_cancel`, optional `close_on_cancel`); **Reopened** undoes only Checklist's close/resolve (else `skipped`).
-- Receipts: `task_context` `external_refs[].last_receipt` (`pending`/`applied`/`skipped`/`failed`, `reason_code`, `text`, `at`; `integration_actions` outbox); failures: `task_list` `external_state: "update_failed"`.
+- `external_note` (≤4,000 B on `work_submit`/`task_complete`) appears in review with item visibility. Omit it or use `fixed_only` for safe text. Never include keys, internal names or URLs, paths, private notes or secrets.
+- Gitea mirrors to GitHub. Cite `owner/repo#N` without closing words. Reviewed Done closes/resolves and comments. Cancel comments unless configured otherwise. Reopen undoes only Checklist’s closure.
+- Enabled write-back after Done? Verify current passes and refresh the open item. For one authorized item without a Done action, use `integration_writeback_done` ([selectors](tool-index-admin-integrations.md)). Keep the ticket Done.
+- Check `task_context.external_refs[].last_receipt` (pending/applied/skipped/failed) and refresh again. Filter `task_list` by `external_state: "update_failed"`.

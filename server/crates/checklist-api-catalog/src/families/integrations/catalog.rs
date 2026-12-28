@@ -1,4 +1,4 @@
-//! Closed MCP tool catalog descriptors and JSON Schemas for the 13 `CL-751` tools (§7.3).
+//! Closed MCP tool catalog descriptors and JSON Schemas for integration tools (§7.3).
 
 use serde_json::{Value, json};
 
@@ -118,6 +118,12 @@ const TOOLS: &[(&str, &str, &str, &str)] = &[
         "WR",
         "Work: Read automatic check interval, settings_revision, active/last check runs, next_run_at, and per-link status.",
         r#"{"properties":{"project_id":{"type":"string"}},"required":[]}"#,
+    ),
+    (
+        "integration_writeback_done",
+        "AG",
+        "Admin: Queue missed Done write-back for one linked open issue after all current review gates pass. Requires task revision, current manifest, link and external item IDs. Leaves the ticket unchanged. Needs agent_rule_changes (else HUMAN_CHANNEL_REQUIRED).",
+        r#"{"properties":{"project_id":{"type":"string"},"task_id":{"type":"string"},"current_manifest_id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"link_id":{"type":"string"},"external_item_id":{"type":"string"}},"required":["project_id","task_id","current_manifest_id","expected_revision","link_id","external_item_id"]}"#,
     ),
 ];
 

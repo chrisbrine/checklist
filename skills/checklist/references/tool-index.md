@@ -1,6 +1,6 @@
 # Compact MCP tool index
 
-Generated deterministically from the maintained Checklist catalog (192 tools across 4 sets).
+Generated deterministically from the maintained Checklist catalog (193 tools across 4 sets).
 **Non-authority boundary:** grants no authority, holds no host credentials or private paths, and never replaces live discovery. Confirm via current MCP discovery before calling; omit `command_id` on new writes. See [lookup](tool-index-lookup.md), [tool sets](tool-sets.md).
 
 ## By tool set
@@ -10,7 +10,7 @@ Generated deterministically from the maintained Checklist catalog (192 tools acr
 | Work | 51 | [tickets](tool-index-work.md) (24), [comms/ops](tool-index-work-comms.md) (21), [intake](tool-index-work-integrations.md) (6) |
 | Coordination | 49 | [Triages/Epics](tool-index-coordination.md) (15), [batches/bulk](tool-index-coordination-batches.md) (17), [handoffs/waits](tool-index-coordination-flow.md) (17) |
 | Review | 12 | [context/verdicts](tool-index-review.md) (12) |
-| Admin | 80 | [projects/policy](tool-index-admin.md) (19), [storage/backups](tool-index-admin-storage.md) (21), [media](tool-index-admin-media.md) (20), [media ops](tool-index-admin-media-ops.md) (10), [integrations](tool-index-admin-integrations.md) (10) |
+| Admin | 81 | [projects/policy](tool-index-admin.md) (19), [storage/backups](tool-index-admin-storage.md) (21), [media](tool-index-admin-media.md) (20), [media ops](tool-index-admin-media-ops.md) (10), [integrations](tool-index-admin-integrations.md) (11) |
 
 ## By intent
 

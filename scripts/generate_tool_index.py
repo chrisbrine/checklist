@@ -26,7 +26,7 @@ SECTIONS = (
     ('tool-index-admin-storage.md', 'Admin', 'Admin: storage, cleanup, backups, diagnostics and imports', 'diagnose.md:diagnostics_summary administration.md:archive_storage_settings,attachment_cleanup_preview,attachment_missing_list,attachment_missing_settle,backup_create,backup_incomplete_preview,backup_incomplete_retire,backup_retention_apply_answer,backup_retention_status,cleanup_job_cancel,cleanup_job_get,cleanup_job_list,cleanup_job_retry,import_commit,import_preview,import_receipt_get,import_rollback,storage_missing_list,storage_missing_settle,ticket_cleanup_receipts'),
     ('tool-index-admin-media.md', 'Admin', 'Admin: media types, rounds and intake', 'administration-media.md:media_intake_capture,media_intake_confirm,media_intake_get,media_intake_preview,media_intake_revise,media_item_link_task,media_round_archive,media_round_cancel,media_round_create,media_round_get,media_round_link_task,media_round_list,media_type_adopt,media_type_adopt_starter,media_type_create,media_type_get,media_type_list,media_type_restore,media_type_retire,media_type_revise'),
     ('tool-index-admin-media-ops.md', 'Admin', 'Admin: media publish, suggestions, decisions and rework', 'administration-media.md:media_decision_list,media_follow_up_record,media_rework_create,media_rework_preview,media_round_delete,media_round_deletion_get,media_round_finish,media_round_publish,media_round_successor,media_suggest'),
-    ('tool-index-admin-integrations.md', 'Admin', 'Admin: integration accounts, links and schedule', 'external-intake.md:integration_connect,integration_connection_edit,integration_disconnect,integration_link_create,integration_link_edit,integration_link_preview,integration_link_remove,integration_providers,integration_scopes_list,integration_settings_save'),
+    ('tool-index-admin-integrations.md', 'Admin', 'Admin: integration accounts, links and schedule', 'external-intake.md:integration_connect,integration_connection_edit,integration_disconnect,integration_link_create,integration_link_edit,integration_link_preview,integration_link_remove,integration_providers,integration_scopes_list,integration_settings_save,integration_writeback_done'),
 )
 STOPWORDS = frozenset('a an and as at by for from in into its of on or own that the this to with would your'.split())
 CLAUSE_RE = re.compile(r'\s+(?:against|with|from|without|for|by|at|on|in|as|after|before|over|through|between|that|which|whose|when|where|into)\s+')
@@ -77,7 +77,7 @@ def load_registered_names(repo: Path) -> set[str]:
             cleaned = re.sub(r'\.property\(\s*"[a-z0-9_]+"', '', path.read_text().split('#[cfg(test)]', 1)[0])
             for pat in (r'Tool::(?:read|write|workflow|command)\(\s*"([a-z0-9_]+)"', r'(?:^|\n|")([a-z][a-z0-9_]+)\|', r'\(\s*"([a-z][a-z0-9_]+)"\s*,'):
                 names.update(re.findall(pat, cleaned))
-    int_cat = (repo / 'server/crates/checklist-api-integrations/src/catalog.rs').read_text().split('#[cfg(test)]', 1)[0]
+    int_cat = (repo / 'server/crates/checklist-api-catalog/src/families/integrations/catalog.rs').read_text()
     names.update(re.findall(r'\(\s*"(integration_[a-z0-9_]+)"\s*,', int_cat))
     for rel, const in (('server/crates/checklist-client-transport/src/mcp.rs', 'SOURCE_TOOL'), ('server/crates/checklist-cli-container-relay/src/workspace_bind.rs', 'TOOL')):
         names.add(re.search(rf'pub const {const}: &str = "([a-z0-9_]+)"', (repo / rel).read_text()).group(1))

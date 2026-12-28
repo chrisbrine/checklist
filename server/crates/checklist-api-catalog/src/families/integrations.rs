@@ -160,13 +160,14 @@ mod tests {
             "integration_link_edit",
             "integration_link_preview",
             "integration_link_remove",
+            "integration_writeback_done",
             "integration_providers",
             "integration_scopes_list",
             "integration_settings_save",
         ];
 
         let tools = integration_mcp_tools();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
         assert!(tools.windows(2).all(|w| w[0].name < w[1].name));
         assert!(find_tool("integration_links_resume").is_none());
         let names: BTreeSet<&str> = tools.iter().map(|t| t.name).collect();
@@ -183,6 +184,7 @@ mod tests {
             "integration_link_edit",
             "integration_link_preview",
             "integration_link_remove",
+            "integration_writeback_done",
         ];
         const COMBINATORS: [&str; 7] = ["oneOf", "anyOf", "allOf", "not", "if", "then", "else"];
         const SHARED: [&str; 6] = [

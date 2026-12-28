@@ -53,6 +53,7 @@ pub const INTEGRATION_COMMAND_NAMES: &[&str] = &[
     "integration_links_resume",
     "integration_settings_save",
     "integration_check_start",
+    "integration_writeback_done",
 ];
 
 pub struct CommandInput<'a> {
@@ -95,7 +96,9 @@ async fn dispatch_standard_command(svc: &Svc, input: CommandInput<'_>) -> ApiRes
         "integration_settings_save" => {
             connection_admin::integration_settings_save(svc, input).await
         }
-        "integration_link_remove" => link_manage::integration_link_remove(svc, input).await,
+        "integration_link_remove" | "integration_writeback_done" => {
+            link_manage::apply_link_command(svc, input).await
+        }
         "integration_links_resume" => link_manage::integration_links_resume(svc, input).await,
         "integration_check_start" => checks::integration_check_start(svc, input).await,
         _ => Err(ApiError::not_found("command")),

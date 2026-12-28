@@ -1,6 +1,6 @@
 # Admin: integration accounts, links and schedule
 
-Generated from maintained catalog (`Admin`, 10 tools). Back: [tool index](tool-index.md) · [lookup guide](tool-index-lookup.md).
+Generated from maintained catalog (`Admin`, 11 tools). Back: [tool index](tool-index.md) · [lookup guide](tool-index-lookup.md).
 Confirm live presence and schema via current discovery; omit `command_id` on new writes. Grants no authority.
 
 | Tool | Required selectors | Purpose | Route |
@@ -15,3 +15,4 @@ Confirm live presence and schema via current discovery; omit `command_id` on new
 | `integration_providers` | — | List compiled-in external integration provider manifests | [external-intake](external-intake.md) |
 | `integration_scopes_list` | `connection_id` | List external repositories or projects visible to a connection | [external-intake](external-intake.md) |
 | `integration_settings_save` | `expected_revision` | Update the installation-wide automatic integration check | [external-intake](external-intake.md) |
+| `integration_writeback_done` | `project_id`, `current_manifest_id`, `expected_revision`, `external_item_id`, `link_id`, `task_id` | Queue missed Done write-back for one linked open issue | [external-intake](external-intake.md) |

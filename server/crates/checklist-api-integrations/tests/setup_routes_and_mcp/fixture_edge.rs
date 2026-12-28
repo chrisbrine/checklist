@@ -176,6 +176,16 @@ fn gitea_fake_config() -> FakeSourceConfig {
         "git.nalgrove.home.arpa",
         ExternalVisibility::Private,
     )];
+    cfg.items.insert(
+        "chris/checklist".into(),
+        vec![fake_item(
+            "gitea",
+            "git.nalgrove.home.arpa",
+            "chris/checklist",
+            "101",
+            NormalizedExternalState::Open,
+        )],
+    );
     cfg
 }
 

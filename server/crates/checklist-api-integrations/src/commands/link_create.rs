@@ -25,12 +25,13 @@ use crate::auth::{
     authorized_read_projects, precheck_project_link_access, require_project_rule_changes,
 };
 use crate::commands::edge_validate::{EphemeralWebhookSecret, provision_link_webhook};
-use crate::commands::helpers::{default_write_back_config, validate_write_back_config};
+use crate::commands::helpers::validate_write_back_config;
 use crate::commands::{CommandInput, mk_event, submit_ephemeral_event, validate_scope_and_cap};
 use crate::error::{ApiError, ApiRes, bad, conflict};
 use crate::queries::parse_args;
 use crate::queries_scopes::scope_identity;
 use crate::types::link_json;
+use checklist_integration_writeback::config::default_write_back_config;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

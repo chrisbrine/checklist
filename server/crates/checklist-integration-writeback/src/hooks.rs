@@ -197,7 +197,7 @@ async fn load_status_category(
     .await?)
 }
 
-async fn load_store_incarnation(db: &mut PgConnection) -> Result<Uuid, WritebackError> {
+pub(crate) async fn load_store_incarnation(db: &mut PgConnection) -> Result<Uuid, WritebackError> {
     Ok(
         sqlx::query_scalar("SELECT incarnation FROM checklist.installation WHERE singleton")
             .fetch_one(db)

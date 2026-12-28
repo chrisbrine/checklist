@@ -25,7 +25,7 @@ fn cl729_generated_tool_index_matches_compiled_catalog_and_broker_schemas() {
     let repo = repo_root();
     let refs_dir = repo.join("skills/checklist/references");
     let catalog = build_compiled_catalog(&repo);
-    assert_eq!(catalog.len(), 192);
+    assert_eq!(catalog.len(), 193);
     verify_compiled_media_and_registry(&repo, &catalog);
 
     let files = load_index_files(&refs_dir);

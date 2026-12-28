@@ -26,3 +26,5 @@ mod setup_links;
 mod suggestions_and_catalog;
 #[path = "setup_routes_and_mcp/token_isolation.rs"]
 mod token_isolation;
+#[path = "setup_routes_and_mcp/writeback.rs"]
+mod writeback;
