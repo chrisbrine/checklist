@@ -1,10 +1,8 @@
 import Foundation
 private extension HTTPReply {
     var ownerProofRefusal: ClientError? {
-        guard response.statusCode == 403, response.mimeType == "application/json", noStore, (try? CanonicalJSON.validate(body)) != nil,
-              let envelope = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
-              envelope["command_id"] == nil, envelope["command_outcome"] == nil, let error = envelope["error"] as? [String: Any],
-              error["code"] as? String == "OWNER_PROOF_REFUSED" else { return nil }
+        guard isAuthoritative(403, "OWNER_PROOF_REFUSED"), let envelope = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              envelope["command_id"] == nil, envelope["command_outcome"] == nil, let error = envelope["error"] as? [String: Any] else { return nil }
         let details = error["details"] as? [String: Any]
         let reason = (details?["reason"] as? String) ?? (error["reason"] as? String) ?? (error["message"] as? String)
         return .ownerProofRefused(reason.flatMap { $0.isEmpty ? nil : $0 })
@@ -144,9 +142,11 @@ extension ChecklistClient {
         guard id.isWireUUID, let scope = binding?.scope,
               let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }) else { throw ClientError.invalidRequest }
         try checkJournalTarget(command.intent.target); try await verifyCurrentAuthority()
-        let reply = try await fetchCommandReply(id)
+        let reply = try await fetchCommandReply(id), status = reply.response.statusCode
         try checkJournalTarget(command.intent.target)
-        let status = reply.response.statusCode
+        if rejectedCutoverOperation == nil, let rejection = CommandReceipt.revocationRejection(reply, for: command) {
+            try finish(rejection, scope: scope); return rejection
+        }
         noteRefusal(status, project: command.intent.target.projectID)
         if status == 404 && (command.intent != CutoverBackup.intent || reply.isAuthoritativeCommandAbsence) {
             try retireOn404(id, target: target, retiringAbsence: retiringAbsence, reply: reply, scope: scope)
@@ -158,8 +158,8 @@ extension ChecklistClient {
         do { receipt = try CommandReceipt(reply: reply, id: id, enrollment: command.intent.isEnrollment) }
         catch where status == 403 { throw ClientError.outcomeUnknown(id) }
         if let rejectedCutoverOperation {
-            guard receipt.terminal, receipt.outcome == "rejected", receipt.operationID.opaqueID == rejectedCutoverOperation.opaqueID, status == 409,
-                  reply.response.mimeType == "application/json", reply.noStore, reply.refusalCode == "OBJECT_EFFECT_UNPROVED" else { throw ClientError.stale }
+            guard receipt.outcome == "rejected", receipt.operationID.opaqueID == rejectedCutoverOperation.opaqueID,
+                  reply.isAuthoritative(409, "OBJECT_EFFECT_UNPROVED") else { throw ClientError.stale }
         }
         if receipt.terminal { try finish(receipt, scope: scope) }
         return receipt

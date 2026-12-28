@@ -203,13 +203,21 @@ final class RevocationScenario: Sendable {
     static let issuer = "fixture-machine-one"
     static let path = "/v1/auth/issuers/\(issuer)/revoke"
     static let computer = ["computer_id": "physical-fixture", "name": "Design Mac", "platform": "macos", "name_source": "reported"]
+    private let second: Bool
+    var enrollment: String { second ? "fixture-machine-two" : Self.issuer }
+    var route: String { "/v1/auth/issuers/\(enrollment)/revoke" }
+    private var session: String { second ? "second" : "selected" }
+    private var host: [String: String] {
+        second ? ["computer_id": "physical-two", "name": "Studio Mac", "platform": "macos", "name_source": "reported"] : Self.computer
+    }
     private let moved = Record<Bool>()
     private let moveDuringSigning: Bool
     private let routeStatus: Int?
     private let loseReply: Bool
     let effects = Record<String>()
 
-    init(moveDuringSigning: Bool, routeStatus: Int? = nil, loseReply: Bool = false, roster: Roster = .retained) {
+    init(moveDuringSigning: Bool, routeStatus: Int? = nil, loseReply: Bool = false, roster: Roster = .retained, second: Bool = false) {
+        self.second = second
         self.roster = roster
         self.loseReply = loseReply
         self.moveDuringSigning = moveDuringSigning
@@ -232,8 +240,8 @@ final class RevocationScenario: Sendable {
 
     func target(client: ChecklistClient, projectID: String = "p", grant: String = "1") throws -> AgentComputerAction {
         let project = AgentProjectIdentity(id: projectID, name: "Project")
-        let computer = try AgentRosterComputer(wire(Self.computer), project: nil)
-        let agent = try AgentRosterAgent(wire(rosterAgent("selected")), project: projectID)
+        let computer = try AgentRosterComputer(wire(host), project: nil)
+        let agent = try AgentRosterAgent(wire(rosterAgent(session)), project: projectID)
         let selection = AgentSelection(project: project, computer: computer, agent: agent)
         return .init(reads: AgentReads(client: client), computer: computer, selection: selection,
                      coverage: .init(project: projectID, generation: grant))
@@ -241,26 +249,35 @@ final class RevocationScenario: Sendable {
 
     func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
         switch request.path {
-        case "/v1/agents/selected/overview":
+        case "/v1/agents/\(session)/overview":
             overview(request, reply: reply)
         case "/v1/agents": legacy(request, reply: reply)
-        case Self.path:
+        case self.route:
             guard let id = request.headers["checklist-command-id"], request.body == Data("{}".utf8),
-                  service.verifiesCommand(request, normalizedArguments: ["issuer_id": Self.issuer]) else {
+                  service.verifiesCommand(request, normalizedArguments: ["issuer_id": enrollment]) else {
                 OwnerFixture.refuseOwnerProof(reply)
                 return true
             }
             respondToWrite(id, reply: reply)
         case let path where path.hasPrefix("/v1/commands/") && request.method == "GET":
             if let id = effects.values.first, path == "/v1/commands/" + id {
-                let data = ["issuer_id": receiptIssuer.values.last ?? Self.issuer]
-                reply.json(OwnerFixture.receipt(id, data: data, code: refused.values.last))
+                respondToLookup(id, reply: reply)
             } else {
                 reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
             }
         default: return false
         }
         return true
+    }
+
+    private func respondToLookup(_ id: String, reply: LoopbackHTTPS.Reply) {
+        if let code = refused.values.last {
+            reply.json(code == "NOT_FOUND" ? 404 : 403, ["command_id": id, "command_outcome": "rejected",
+                "error": ["code": code, "details": [String: String]()]], headers: ["Cache-Control": "no-store"])
+        } else {
+            reply.json(["command_id": id, "command_outcome": "succeeded",
+                        "data": ["issuer_id": receiptIssuer.values.last ?? enrollment]], headers: ["Cache-Control": "no-store"])
+        }
     }
 
     private func respondToWrite(_ id: String, reply: LoopbackHTTPS.Reply) {
@@ -271,7 +288,7 @@ final class RevocationScenario: Sendable {
         }
         effects.add(id)
         if loseReply { reply.drop() }
-        else { reply.json(OwnerFixture.receipt(id, data: ["issuer_id": Self.issuer])) }
+        else { reply.json(OwnerFixture.receipt(id, data: ["issuer_id": enrollment])) }
     }
 
     private var currentRoster: Roster { effects.values.isEmpty ? .retained : roster }
@@ -281,9 +298,9 @@ final class RevocationScenario: Sendable {
             reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
             return
         }
-        var data = rosterAgent("selected")
+        var data = rosterAgent(session)
         data["computer"] = currentRoster == .unknown
-            ? ["computer_id": "unknown", "name": "Host identity unavailable", "name_source": "derived"] : Self.computer
+            ? ["computer_id": "unknown", "name": "Host identity unavailable", "name_source": "derived"] : host
         data["projects"] = [["id": agentArgs(request)["project_id"] ?? "p", "name": "Project"]]
         data["received"] = ["items": [], "next": NSNull()]
         OwnerFixture.respond(reply, data: data)
@@ -293,7 +310,7 @@ final class RevocationScenario: Sendable {
         if currentRoster != .retained {
             let unknown = currentRoster == .unknown
             if let machine = agentArgs(request)["machine_id"] {
-                agentPage(reply, unknown && machine == "unknown" ? [agentSession("selected", machine: nil)] : [])
+                agentPage(reply, unknown && machine == "unknown" ? [agentSession(session, machine: nil)] : [])
             } else {
                 agentPage(reply, unknown ? [["machine_id": "unknown", "label": "Computer unknown"]] : [])
             }
@@ -301,10 +318,10 @@ final class RevocationScenario: Sendable {
         }
         let other = "fixture-other"
         if let machine = agentArgs(request)["machine_id"] {
-            let selected = moved.values.isEmpty ? Self.issuer : other
-            agentPage(reply, machine == selected ? [agentSession("selected", machine: machine)] : [])
+            let selected = moved.values.isEmpty ? enrollment : other
+            agentPage(reply, machine == selected ? [agentSession(session, machine: machine)] : [])
         } else {
-            agentPage(reply, [["machine_id": Self.issuer], ["machine_id": other]])
+            agentPage(reply, [["machine_id": enrollment], ["machine_id": other]])
         }
     }
 }

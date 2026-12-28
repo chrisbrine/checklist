@@ -11,33 +11,55 @@ package struct RevocationStatusBar: View {
 
     package var body: some View {
         if let grant = RevocationGrant(watcher) {
-            RevocationRow(watcher: watcher).id(grant)
+            RevocationList(watcher: watcher).id(grant)
+        }
+    }
+}
+
+private struct RevocationList: View {
+    let watcher: WatchModel
+    @State private var statuses = [RevocationStatus]()
+    @State private var revision = UUID()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if statuses.count > 2 {
+                ScrollView { rows }.frame(maxHeight: 140)
+            } else { rows }
+        }
+        .task(id: revision) {
+            let next = try? await RevocationStatus.available(in: watcher)
+            if !Task.isCancelled { statuses = next ?? [] }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: RevocationStatus.changed).receive(on: RunLoop.main)) { _ in
+            revision = UUID()
+        }
+    }
+
+    private func dismiss(_ status: RevocationStatus) {
+        statuses.removeAll { $0.id == status.id }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(statuses, id: \.id) { status in
+                RevocationRow(watcher: watcher, status: status) {
+                    dismiss(status)
+                }
+            }
         }
     }
 }
 
 private struct RevocationRow: View {
     let watcher: WatchModel
-    @State private var status: RevocationStatus?
-    @State private var revision = UUID()
+    let status: RevocationStatus
+    let dismiss: () -> Void
     @State private var issue: String?
     @State private var checking = false
     @State private var result: String?
 
     var body: some View {
-        VStack {
-            if let status { row(status) }
-        }
-        .task(id: revision) {
-            let next = try? await RevocationStatus.first(in: watcher)
-            if !Task.isCancelled { status = next }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: RevocationStatus.changed).receive(on: RunLoop.main)) { _ in
-            if !checking && result == nil { reset() }
-        }
-    }
-
-    private func row(_ status: RevocationStatus) -> some View {
         HStack {
             Label(result ?? "Revoking access for \(status.label)", systemImage: result == nil ? "clock" : "info.circle")
             Button("Copy command ID", systemImage: "doc.on.doc") {
@@ -47,24 +69,17 @@ private struct RevocationRow: View {
             .labelStyle(.iconOnly).help("Copy command ID \(status.id)")
             Spacer()
             if let issue { Text(issue) }
-            controls(status)
+            controls
         }
         .checklistFont(.caption).padding(Spacing.control).background(.bar)
     }
 
-    @ViewBuilder private func controls(_ status: RevocationStatus) -> some View {
-        if result != nil { Button("Dismiss") { reset() } }
-        else { Button("Check status") { Task { await check(status) } }.disabled(checking) }
+    @ViewBuilder private var controls: some View {
+        if result != nil { Button("Dismiss") { dismiss() } }
+        else { Button("Check status") { Task { await check() } }.disabled(checking) }
     }
 
-    private func reset() {
-        status = nil
-        result = nil
-        issue = nil
-        revision = UUID()
-    }
-
-    private func check(_ status: RevocationStatus) async {
+    private func check() async {
         guard !checking else { return }
         checking = true
         defer { checking = false }
@@ -75,7 +90,7 @@ private struct RevocationRow: View {
             else { result = "Access revoked for \(status.label)" }
         } catch let refusal as RevocationStatus.Refusal {
             result = "Couldn’t revoke access for \(status.label). \(refusal.message)"
-        } catch ClientError.stale { reset() }
+        } catch ClientError.stale { dismiss() }
         catch { issue = computerActionIssue(error) }
     }
 }

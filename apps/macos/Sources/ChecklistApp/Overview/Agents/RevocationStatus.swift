@@ -72,15 +72,19 @@ struct RevocationStatus {
     private let owner: InstallationScope
     private let grant: RevocationGrant
 
-    @MainActor static func first(in watcher: WatchModel) async throws -> Self? {
-        guard let grant = RevocationGrant(watcher), let client = watcher.client else { return nil }
+    @MainActor static func available(in watcher: WatchModel) async throws -> [Self] {
+        guard let grant = RevocationGrant(watcher), let client = watcher.client else { return [] }
         let owner = try await client.currentProjectScope(grant.project.rawValue)
+        var rows = [Self]()
         for id in try await client.pendingCommandIDs(includeSettledFeatures: true) {
-            guard let status = try await load(id, client: client, owner: owner, grant: grant) else { continue }
-            try await status.validate(watcher, client: client)
-            return status
+            try Task.checkCancellation()
+            if let status = try? await load(id, client: client, owner: owner, grant: grant) {
+                rows.append(status)
+            }
         }
-        return nil
+        // All rows came from the same installation and project grant.
+        try await rows.first?.validate(watcher, client: client)
+        return rows
     }
 
     private static func load(_ id: String, client: ChecklistClient, owner: InstallationScope,
