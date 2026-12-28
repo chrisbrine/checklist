@@ -77,6 +77,7 @@ public final class AddAccountViewModel {
     let announce: @MainActor (String) -> Void
     var activeReceiver: (any OAuthLoopbackControlling)?
     var generation = 0
+    @ObservationIgnored var accountCommandGeneration: Int?
     var organizations: AccountOrganizations = .idle
     var deviceCode: String?
     var deviceTask: Task<Void, Never>?
@@ -141,13 +142,14 @@ public final class AddAccountViewModel {
 
     public var inputsDisabled: Bool {
         if case .checking = outcome { return true }
+        if case .lostReply = outcome { return true }
         if case .creating = appFlowPhase { return true }
         return false
     }
 
     public var connectBlockedReason: String? {
+        if case .lostReply = outcome { return "Check the receipt before connecting again." }
         if inputsDisabled { return "Checking access…" }
-        if usesDeviceAuthorization, case .lostReply = outcome { return "Check the receipt before authorizing again." }
         if usesDeviceAuthorization { return deviceTask == nil ? nil : "Waiting for approval…" }
         guard let method = currentMethod else { return "Choose a provider first." }
         if let inputReason = missingInputReason(method: method) { return inputReason }
@@ -174,17 +176,23 @@ public final class AddAccountViewModel {
 
     public func clearEphemeralToken() { ephemeralToken = "" }
     private func resetSetup() {
-        handleDismissOrLock()
+        handleDismissOrLock(dismissing: true)
         appFlowPhase = .ready
     }
 
-    public func handleDismissOrLock() {
-        generation &+= 1
+    public func handleDismissOrLock(dismissing: Bool = false) {
         clearEphemeralToken()
         cancelDeviceAuthorization()
+        // A lock leaves the sheet and its signed command alive. Its original receipt
+        // may be retired by the in-flight lookup, so let that result settle once.
+        if !dismissing, accountCommandGeneration == generation {
+            organizations = .unavailable
+            return
+        }
+        generation &+= 1
         cancelAppFlow()
         if case .creating = appFlowPhase { appFlowPhase = .ready }
-        organizations = .idle
+        organizations = !dismissing && canReadOrganizations ? .unavailable : .idle
         if case .checking = outcome { outcome = .idle }
     }
 

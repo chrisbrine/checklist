@@ -63,6 +63,8 @@ extension AddAccountViewModel {
             let handle = try await approvedHandle(service)
             guard isCurrent(request) else { return }
             clearDeviceCode()
+            // Device approval has ended. Screen lock can cancel a grant, never the signed write.
+            deviceTask = nil
             outcome = .checking
             let response = try await finalizeAccount(provider: provider, method: .token, credentialHandle: handle, vaultName: nil)
             guard isCurrent(request) else { return }

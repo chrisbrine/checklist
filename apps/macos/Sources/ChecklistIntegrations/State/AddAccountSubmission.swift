@@ -23,7 +23,9 @@ public extension AddAccountViewModel {
         let request = generation
         outcome = .checking
         do {
-            let (result, account) = try await client.recoverAccount(commandID: commandID)
+            let (result, account) = try await accountCommand {
+                try await client.recoverAccount(commandID: commandID)
+            }
             guard isCurrent(request) else { return }
             if result == .committed, let account {
                 await connected(account)
@@ -116,6 +118,16 @@ public extension AddAccountViewModel {
         }
     }
 
+    private func accountCommand<Result: Sendable>(_ perform: () async throws -> Result) async rethrows -> Result {
+        let request = generation
+        accountCommandGeneration = request
+        organizations = .idle
+        defer {
+            if accountCommandGeneration == request { accountCommandGeneration = nil }
+        }
+        return try await perform()
+    }
+
     internal func finalizeAccount(
         provider: IntegrationProviderManifest,
         method: SetupMethodKind,
@@ -126,13 +138,13 @@ public extension AddAccountViewModel {
             var req = EditConnectionRequest(connectionID: existing.id, expectedRevision: existing.revision)
             req.credentialHandle = credentialHandle
             req.vaultSecretName = vaultName
-            return try await client.editConnection(req)
+            return try await accountCommand { try await client.editConnection(req) }
         }
         var req = ConnectAccountRequest(
             providerID: provider.id, setupMethod: method, credentialHandle: credentialHandle, vaultSecretName: vaultName
         )
         req.host = effectiveHost
-        return try await client.connect(req)
+        return try await accountCommand { try await client.connect(req) }
     }
 
     internal func handleSubmissionError(_ error: Error, methodKind: SetupMethodKind) {

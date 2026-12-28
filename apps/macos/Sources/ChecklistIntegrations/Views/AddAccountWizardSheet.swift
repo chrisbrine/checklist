@@ -15,7 +15,7 @@ public struct AddAccountWizardSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) { sheetContent }
             .padding(Spacing.section).frame(width: 580).accessibilityIdentifier("integrations.addAccountSheet")
-            .onDisappear { model.handleDismissOrLock() }
+            .onDisappear { model.handleDismissOrLock(dismissing: true) }
             .onReceive(DistributedNotificationCenter.default().publisher(for: .init("com.apple.screenIsLocked"))) { _ in
                 model.handleDismissOrLock()
             }
@@ -93,7 +93,7 @@ public struct AddAccountWizardSheet: View {
                 organizationList(rows)
             }
         case .unavailable:
-            Text("Your account is connected. Checklist couldn’t load its organizations.")
+            Text("Your account is connected. Reload to see its organizations.")
             Button("Try again") { Task { await model.loadAccountOrganizations() } }
         }
     }
@@ -117,8 +117,8 @@ public struct AddAccountWizardSheet: View {
 
     private func handleCancel() {
         if model.isWaitingForAppFlow { model.cancelAppFlow(); return }
-        model.handleDismissOrLock(); dismiss()
+        model.handleDismissOrLock(dismissing: true); dismiss()
     }
 
-    private func finish() { model.handleDismissOrLock(); onFinished(false); dismiss() }
+    private func finish() { model.handleDismissOrLock(dismissing: true); onFinished(false); dismiss() }
 }

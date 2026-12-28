@@ -14,13 +14,19 @@ extension AddAccountViewModel {
             return
         }
         outcome = .connected(connection: account, scopeCount: response.readableScopeCount)
+        if organizations == .unavailable && canReadOrganizations { return }
+        organizations = .idle
         announce("Connected as \(account.accountDisplay).")
         await loadAccountOrganizations()
     }
 
+    var canReadOrganizations: Bool {
+        guard case .connected(let account, _) = outcome else { return false }
+        return deviceProvider != nil && account.state == .active
+    }
+
     func loadAccountOrganizations() async {
-        guard case .connected(let account, _) = outcome, deviceProvider != nil,
-              account.state == .active, organizations != .loading else { return }
+        guard case .connected(let account, _) = outcome, canReadOrganizations, organizations != .loading else { return }
         let request = generation
         organizations = .loading
         do {
