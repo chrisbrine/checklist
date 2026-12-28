@@ -7,16 +7,18 @@ extension StorageVisit {
     func record(_ result: StorageResult) async throws -> AdminSnapshot {
         guard let request = pending, result.command == request.id else { throw ClientError.stale }
         try await validate(request.target.projectID)
-        receipt = receiptGroup(result)
-        if result.pending { return try waiting(result.statusText + ". Check progress for the original operation.") }
-        if result.succeeded {
-            try await verifyResult(result, for: request)
-            try await retireDraft(request)
+        if result.pending {
+            if let current = try await leaveObsoleteWait() { return current }
+            receipt = receiptGroup(result)
+            return try waiting(result.statusText + ". Check progress for the original operation.")
         }
+        if result.succeeded { try await verifyResult(result, for: request) }
         try await validate(request.target.projectID)
-        try await client.retireFeature(request.target, commandID: request.id)
+        guard let scope, let feature = try request.expectedFeature() else { throw ClientError.stale }
+        try await client.retireStorageCommand(request.id, feature: feature, in: scope, clearDraft: result.succeeded)
         pending = nil
         try await validate(request.target.projectID)
+        receipt = receiptGroup(result)
         if result.succeeded {
             try await finish(request, data: result.data)
         } else {

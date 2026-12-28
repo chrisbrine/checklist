@@ -47,7 +47,7 @@ extension StorageVisit {
             guard let entry = try? await client.pendingFeature(for: id),
                   StoragePending.recognizes(entry.method, form: entry.scope.form) else { continue }
             let pending = try StoragePending(id: id, target: entry.scope, method: entry.method, arguments: entry.arguments, original: nil)
-            guard includes(entry.scope.projectID), try await owns(pending) else { continue }
+            guard try await owns(pending) else { continue }
             if let key = entry.scope.projectID { project = try allowedProject(key) }
             try await validate(entry.scope.projectID)
             return pending
@@ -55,16 +55,30 @@ extension StorageVisit {
         return nil
     }
 
-    private func owns(_ request: StoragePending) async throws -> Bool {
-        guard let expected = try request.expectedFeature(),
+    func owns(_ request: StoragePending) async throws -> Bool {
+        guard includes(request), let expected = try request.expectedFeature(),
               let actual = try await client.featureCommand(for: request.target) else { return false }
         return actual.id.opaqueID == request.id.opaqueID && actual.content == expected.content
     }
 
-    private func includes(_ projectID: String?) -> Bool {
-        if let fixed = owner?.projectID { return projectID.opaqueID == fixed.opaqueID }
+    private func includes(_ request: StoragePending) -> Bool {
+        let projectID = request.target.projectID
+        if let fixed = owner?.projectID {
+            return request.availableInProject && projectID.opaqueID == fixed.opaqueID
+        }
         guard let projectID else { return true }
         return projects.contains { $0.id.opaqueID == projectID.opaqueID }
+    }
+
+    // A different window can finish a command while this visit is suspended.
+    // Never adopt its replacement, repeat the change or display the old receipt.
+    func leaveObsoleteWait() async throws -> AdminSnapshot? {
+        guard let pending, try await owns(pending) == false else { return nil }
+        try await validate(pending.target.projectID)
+        self.pending = nil
+        receipt = nil
+        _ = try await refresh()
+        return try page.snapshot(.stale, "The operation changed in another window. Review the current settings.")
     }
 
     func waiting(_ message: String = "Check progress to see the latest result.") throws -> AdminSnapshot {
@@ -122,6 +136,7 @@ extension StorageVisit {
     func reconcile() async throws -> AdminSnapshot {
         guard let pending else { throw ClientError.stale }
         try await validate(pending.target.projectID)
+        if let current = try await leaveObsoleteWait() { return current }
         let afterRestart = pending.original == nil
         let result = try await client.recoverCommand(pending.id, retiringAbsence: afterRestart)
         try await validate(pending.target.projectID)
@@ -130,15 +145,18 @@ extension StorageVisit {
             guard try await client.featureCommand(for: pending.target) == nil else { throw ClientError.stale }
             try await validate(pending.target.projectID)
             self.pending = nil
+            receipt = nil
             _ = try await refresh()
             return try page.snapshot(.stale, "The server has no record of this operation. Review before trying again.")
         }
+        if let current = try await leaveObsoleteWait() { return current }
         self.pending?.retryable = true
         return try waiting("No receipt found. You can retry the original change.")
     }
 
     func retry() async throws -> AdminSnapshot {
         guard let pending, pending.retryable, let original = pending.original else { throw ClientError.stale }
+        if let current = try await leaveObsoleteWait() { return current }
         guard dialogs.confirm(original) else { return try waiting("Retry cancelled.") }
         try await validate(pending.target.projectID)
         return try await send(original, retryID: pending.id)

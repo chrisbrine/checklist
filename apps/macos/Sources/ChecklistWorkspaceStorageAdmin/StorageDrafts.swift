@@ -23,7 +23,12 @@ private struct StorageDraft: Codable, Sendable {
 
     func applying(to section: StorageGroup) -> StorageGroup {
         var group = section
-        for key in edits.keys.sorted() {
+        var keys = Set(edits.keys)
+        if section.editor == "edit_archive" {
+            ArchiveDraftSize.restore(baseline: baseline, edits: edits, into: &group)
+            keys.subtract(["unit", "threshold", "budget"])
+        }
+        for key in keys.sorted() {
             guard let value = edits[key], let current = section.values[key], current != value else { continue }
             if baseline[key] != current {
                 group.add("Current " + key.storageLabel, current)
@@ -98,16 +103,10 @@ extension StorageVisit {
         editor.stored = marked
         editors[target] = editor
     }
-
-    func retireDraft(_ request: StoragePending) async throws {
-        guard let target = request.target.storageEditor, let scope,
-              let content = try request.expectedFeature()?.content else { return }
-        try await client.retireStorageDraft(target, in: scope, matching: content)
-    }
 }
 
-private extension ChecklistClient {
-    func replaceStorageDraft(_ target: DraftScope, in scope: InstallationScope, matching old: Data?, with new: Data?) throws {
+extension ChecklistClient {
+    fileprivate func replaceStorageDraft(_ target: DraftScope, in scope: InstallationScope, matching old: Data?, with new: Data?) throws {
         guard try currentScope() == scope else { throw ClientError.stale }
         try updateDraft(target) { existing in
             guard StorageDraft.sameEdit(old, existing) else { throw ClientError.stale }
@@ -115,9 +114,14 @@ private extension ChecklistClient {
         }
     }
 
-    func retireStorageDraft(_ target: DraftScope, in scope: InstallationScope, matching content: Data) throws {
-        guard try currentScope() == scope else { throw ClientError.stale }
-        guard let data = try draft(for: target),
+    // The exact feature check and both removals run in one client actor turn.
+    // Another visit must not clear the draft of a replacement with equal content.
+    func retireStorageCommand(_ id: String, feature: CommandFeature, in scope: InstallationScope, clearDraft: Bool) throws {
+        guard try currentScope() == scope, let current = try featureCommand(for: feature.scope),
+              current.id.opaqueID == id.opaqueID, current.content == feature.content else { throw ClientError.stale }
+        try retireFeature(feature.scope, commandID: id)
+        guard clearDraft, let target = feature.scope.storageEditor, let content = feature.content,
+              let data = try draft(for: target),
               let stored = try? JSONDecoder().decode(StorageDraft.self, from: data), stored.submitted == content else { return }
         try storeDraft(nil, at: target, in: scope)
     }

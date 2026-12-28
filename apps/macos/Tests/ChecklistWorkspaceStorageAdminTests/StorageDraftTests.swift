@@ -128,3 +128,74 @@ final class StorageDraftTests: XCTestCase {
         return group["values"]
     }
 }
+
+extension StorageDraftTests {
+    private struct Sizes {
+        let threshold: Int
+        let budget: Int
+        let unit: String
+
+        init(_ threshold: Int, _ budget: Int, _ unit: String) {
+            self.threshold = threshold
+            self.budget = budget
+            self.unit = unit
+        }
+
+        var factor: Int { unit == "mib" ? 1_048_576 : 1 }
+        var fields: [String: String] {
+            ["threshold": String(threshold), "budget": String(budget), "unit": unit, "preset": "keep_originals"]
+        }
+
+        func install(_ service: StorageService) {
+            service.threshold.add(threshold * factor)
+            service.budget.add(budget * factor)
+        }
+    }
+
+    func testThresholdStaysBoundToItsUnitWhenBudgetChanges() async throws {
+        let mib = 1_048_576
+        try await checkSizes(initial: Sizes(20, 50, "mib"), draft: Sizes(24, 50, "mib"),
+                             current: Sizes(20 * mib, 50 * mib + 1, "bytes"), expected: Sizes(24 * mib, 50 * mib + 1, "bytes"))
+        let old = Sizes(20 * mib, 50 * mib + 1, "bytes")
+        try await checkSizes(initial: old, draft: Sizes(24 * mib + 1, old.budget, "bytes"),
+                             current: Sizes(20, 60, "mib"), expected: Sizes(24 * mib + 1, 60 * mib, "bytes"))
+        try await checkSizes(initial: old, draft: Sizes(24 * mib, old.budget, "bytes"),
+                             current: Sizes(20, 60, "mib"), expected: Sizes(24, 60, "mib"))
+    }
+
+    func testBudgetAndUnitOnlyDraftsSurviveConcurrentChanges() async throws {
+        let mib = 1_048_576
+        try await checkSizes(initial: Sizes(20, 50, "mib"), draft: Sizes(20, 62, "mib"),
+                             current: Sizes(9, 50 * mib, "bytes"), expected: Sizes(9, 62 * mib, "bytes"))
+        try await checkSizes(initial: Sizes(20, 50, "mib"), draft: Sizes(20, 50, "bytes"),
+                             current: Sizes(20 * mib, 50 * mib + 1, "bytes"), expected: Sizes(20, 50, "bytes"), conflict: true)
+        try await checkSizes(initial: Sizes(20, 50, "bytes"), draft: Sizes(20, 50, "mib"),
+                             current: Sizes(20, 52, "bytes"), expected: Sizes(20, 50, "mib"), conflict: true)
+    }
+
+    private func checkSizes(initial: Sizes, draft: Sizes, current: Sizes, expected: Sizes, conflict: Bool = false) async throws {
+        let service = StorageService()
+        initial.install(service)
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let desk = StoragePrompts().desk(fixture.client, fixed: true)
+            _ = try await desk.read()
+            _ = try await desk.draft("edit_archive", values: draft.fields)
+            current.install(service)
+            service.revision.add(5)
+            let refreshed = try await desk.propose("refresh")
+            desk.end()
+            let restored = try await desk.read()
+            for page in [refreshed, restored] {
+                let values = try fields(page, "edit_archive")
+                for (key, value) in expected.fields { XCTAssertEqual(values[key].string, value, key) }
+                XCTAssertEqual(page.json.contains("Current Budget"), conflict)
+            }
+            fixture.device.permit()
+            let saved = try await desk.propose("save_archive")
+            XCTAssertTrue(saved.json.contains("recorded"))
+            XCTAssertEqual(service.threshold.values.last, expected.threshold * expected.factor)
+            XCTAssertEqual(service.budget.values.last, expected.budget * expected.factor)
+        }
+    }
+}

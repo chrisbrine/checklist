@@ -65,6 +65,7 @@ package final class StorageAdminDesk: AdminDesk {
                 throw error
             }
             try await visit.validate()
+            if let current = try await visit.leaveObsoleteWait() { return current }
             return try visit.refuse(error)
         }
     }
@@ -130,6 +131,7 @@ final class StorageVisit {
         try await validate()
         if export != nil { return try page.snapshot() }
         if pending == nil { pending = try await resumePending() }
+        if let current = try await leaveObsoleteWait() { return current }
         if pending != nil { return try waiting() }
         return try await display(screen, offset: page.page)
     }

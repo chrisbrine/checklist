@@ -14,6 +14,7 @@ final class StorageService: Sendable {
     let revision = Record<Int>()
     let purge = Record<Bool>()
     let days = Record<Int>()
+    let threshold = Record<Int>()
     let budget = Record<Int>()
     let history = Record<String>()
     let previews = Record<String>()
@@ -34,7 +35,7 @@ final class StorageService: Sendable {
             OwnerFixture.respond(reply, data: ["backup_id": backup, "status": "complete", "manifest_sha256": digest,
                                                "verified_at": "2026-12-06T12:00:00Z", "path": "/private/never"])
         case "/v1/projects/p/settings":
-            let policy: [String: Any] = ["preset": "keep_originals", "large_original_bytes": 55,
+            let policy: [String: Any] = ["preset": "keep_originals", "large_original_bytes": threshold.values.last ?? 55,
                                          "retained_budget_bytes": budget.values.last ?? 9]
             let cleanup: [String: Any] = ["closed_days": days.values.last ?? 35, "closed_purge_enabled": purge.values.last ?? true]
             let rev = revision.values.last ?? 4
@@ -98,6 +99,7 @@ final class StorageService: Sendable {
 
     private func updateProject(_ request: LoopbackHTTPS.Request) {
         if let archive = request.fields["archive_storage"] as? [String: Any] {
+            threshold.add(archive["large_original_bytes"] as? Int ?? -1)
             budget.add(archive["retained_budget_bytes"] as? Int ?? -1)
         }
         if let cleanup = request.fields["ticket_cleanup"] as? [String: Any] {
@@ -126,6 +128,7 @@ final class StorageService: Sendable {
 
     private func recovered() -> [String: Any] {
         guard let kind = receipt.values.last else { return ["backup_keep_count": 3] }
+        if kind == "managed" { return ["family": "managed", "record_id": "item", "state": "settled"] }
         if kind == "protected" { return ["backup_id": backup, "pinned": false, "upgrade_protection": "historical"] }
         if kind == "retired" { return ["backup_id": backup, "pinned": false, "upgrade_protection": NSNull()] }
         var loss: [String: Any] = ["family": "historical_backup_catalog", "record_id": "item", "relative_path": "private/item"]

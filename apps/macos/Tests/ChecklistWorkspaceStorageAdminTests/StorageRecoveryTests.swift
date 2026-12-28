@@ -23,6 +23,26 @@ final class StorageRecoveryTests: XCTestCase {
         try await recover(service, original, invalid: ["protected"], valid: "retired")
     }
 
+    func testProjectRecoversOrdinaryMissingFile() async throws {
+        let service = StorageService()
+        let intent = try StorageIntent("storage_missing_settle", project: "p", key: "managed:item",
+            fields: ["family": .string("managed"), "record_id": .string("item"),
+                     "relative_path": .string("private/item"), "expected_revision": .integer(7)])
+        try await recover(service, intent, invalid: [], valid: "managed")
+    }
+
+    private func assertProjectLeavesCatalog(_ client: ChecklistClient, target: DraftScope, id: String) async throws {
+        let project = StoragePrompts().desk(client, fixed: true)
+        let snapshot = try await project.read()
+        XCTAssertTrue(snapshot.json.contains("edit_cleanup"))
+        XCTAssertFalse(snapshot.json.contains("check_operation"))
+        let refused = try await project.propose("check_operation")
+        XCTAssertFalse(refused.json.contains("Receipt"))
+        XCTAssertFalse(refused.json.contains("Last Known"))
+        let saved = try await client.featureCommand(for: target)
+        XCTAssertEqual(saved?.id, id)
+    }
+
     private func recover(_ service: StorageService, _ original: StorageIntent, invalid: [String], valid: String) async throws {
         let fixture = try OwnerFixture(route: service.route)
         try await fixture.withSession { _ in
@@ -36,7 +56,15 @@ final class StorageRecoveryTests: XCTestCase {
             let replacement = try await fixture.reopen()
             let stream = try await fixture.startStream(replacement)
             defer { stream.cancel() }
-            let desk = StoragePrompts().desk(replacement)
+            if valid == "settled" {
+                let id = try XCTUnwrap(service.effects.values.first)
+                let target = original.intent.target
+                try await assertProjectLeavesCatalog(replacement, target: target, id: id)
+                service.receipt.add(valid)
+                _ = try await replacement.recoverCommand(id)
+                try await assertProjectLeavesCatalog(replacement, target: target, id: id)
+            }
+            let desk = StoragePrompts().desk(replacement, fixed: valid == "managed")
             for kind in invalid {
                 service.receipt.add(kind)
                 let waiting = try await desk.read()
@@ -49,7 +77,8 @@ final class StorageRecoveryTests: XCTestCase {
                 desk.end()
             }
             service.receipt.add(valid)
-            _ = try await desk.read()
+            let page = try await desk.read()
+            XCTAssertTrue(page.json.contains("check_operation"))
             let result = try await desk.propose("check_operation")
             XCTAssertTrue(result.json.contains("recorded"))
             XCTAssertFalse(result.json.contains("private/"))

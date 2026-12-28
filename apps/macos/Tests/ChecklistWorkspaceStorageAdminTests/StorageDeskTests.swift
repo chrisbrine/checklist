@@ -67,26 +67,25 @@ final class StorageDeskTests: XCTestCase {
             let replacement = try await fixture.reopen()
             let stream = try await fixture.startStream(replacement)
             defer { stream.cancel() }
-            // Same non-media branch as the connection's pending receipt pass.
             service.keep.add(3)
             service.lost.add(false)
-            for id in try await replacement.pendingCommandIDs(awaitingReceiptOnly: true) {
-                _ = try await replacement.recoverCommand(id)
-            }
-            let normal = try await replacement.pendingCommandIDs()
-            let awaiting = try await replacement.pendingCommandIDs(awaitingReceiptOnly: true, includeSettledFeatures: true)
-            let retained = try await replacement.pendingCommandIDs(includeSettledFeatures: true)
-            XCTAssertTrue(normal.isEmpty && awaiting.isEmpty)
-            XCTAssertEqual(retained, service.effects.values)
+            try await recoverOnReconnect(replacement, expected: service.effects.values)
             let next = prompts.desk(replacement)
             let page = try await next.read()
             XCTAssertTrue(page.json.contains("check_operation"))
+            let second = prompts.desk(replacement)
+            let waiting = try await second.read()
+            XCTAssertTrue(waiting.json.contains("check_operation"))
             let done = try await next.propose("check_operation")
             XCTAssertTrue(done.json.contains("recorded"))
             XCTAssertTrue(done.json.contains("Receipt"))
             XCTAssertEqual(service.effects.values.count, 1)
             let ids = try await replacement.pendingCommandIDs(includeSettledFeatures: true)
             XCTAssertTrue(ids.isEmpty)
+            let refreshed = try await second.propose("check_operation")
+            XCTAssertTrue(refreshed.json.contains("edit_retention"))
+            XCTAssertFalse(refreshed.json.contains("check_operation"))
+            XCTAssertFalse(refreshed.json.contains("Receipt"))
             let later = try await next.read()
             XCTAssertFalse(later.json.contains("Receipt"))
             _ = try await next.draft("edit_retention", values: ["keep": "4"])
@@ -97,6 +96,18 @@ final class StorageDeskTests: XCTestCase {
             XCTAssertEqual(service.effects.values.count, 2)
             await replacement.close()
         }
+    }
+
+    private func recoverOnReconnect(_ client: ChecklistClient, expected: [String]) async throws {
+        // Same non-media branch as the connection's pending receipt pass.
+        for id in try await client.pendingCommandIDs(awaitingReceiptOnly: true) {
+            _ = try await client.recoverCommand(id)
+        }
+        let normal = try await client.pendingCommandIDs()
+        let awaiting = try await client.pendingCommandIDs(awaitingReceiptOnly: true, includeSettledFeatures: true)
+        let retained = try await client.pendingCommandIDs(includeSettledFeatures: true)
+        XCTAssertTrue(normal.isEmpty && awaiting.isEmpty)
+        XCTAssertEqual(retained, expected)
     }
 
     func testCancelAndRevokedAccessHaveNoAdmission() async throws {

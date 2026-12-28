@@ -3,6 +3,17 @@ import ChecklistTransport
 import Foundation
 
 extension StoragePending {
+    // A project can be the access context for installation data. Only
+    // operations offered from a project tab belong to that tab's recovery.
+    var availableInProject: Bool {
+        switch method {
+        case "storage_missing_settle": args["family"].string != "historical_backup_catalog"
+        case "project_edit", "archive_storage_settings", "cleanup_job_cancel",
+             "cleanup_job_retry", "task_archive", "export_project": true
+        default: false
+        }
+    }
+
     // Recreate the same Storage feature digest as the native owner client.
     // Other areas also journal project_edit, task_archive and backup commands.
     func expectedFeature() throws -> CommandFeature? {
