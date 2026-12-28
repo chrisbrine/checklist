@@ -107,7 +107,7 @@ export function mountAdmin(root, port, resume) {
     edits.clear();
     queued = null;
     status.textContent = "";
-    content.replaceChildren(note("Settings are unavailable. Switch to Native or try again."),
+    content.replaceChildren(note("Settings are unavailable. Check your connection and try again."),
       button("Try again", read));
   }
 

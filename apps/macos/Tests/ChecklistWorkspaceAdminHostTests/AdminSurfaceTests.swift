@@ -141,20 +141,48 @@ final class AdminSurfaceTests: XCTestCase {
         XCTAssertThrowsError(try AdminSnapshot(display: ["not an object"]))
     }
 
-    func testIndependentNativeDefaultsAndFallback() throws {
+    func testUpgradeDiscardsBothOldPageChoicesForEveryAdminArea() throws {
         let key = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
         defer { defaults.removePersistentDomain(forName: key) }
-        let prefs = AdminPreferences(window: nil, defaults: defaults)
-        let choices = [prefs.settings, prefs.storage, prefs.intake, prefs.rounds]
-        XCTAssertTrue(choices.allSatisfy { !$0.shared })
-        prefs.intake.shared = true
-        XCTAssertEqual(choices.map(\.shared), [false, false, true, false])
-        XCTAssertTrue(AdminPreferences(window: nil, defaults: defaults).intake.shared)
-        XCTAssertFalse(AdminPreferences(window: UUID(), defaults: defaults).intake.shared)
-        prefs.intake.fallback(.handshake)
-        XCTAssertFalse(prefs.intake.shared)
-        XCTAssertNotNil(prefs.intake.reason)
-        XCTAssertFalse(AdminPreferences(window: nil, defaults: defaults).intake.shared)
+        for shared in [false, true] {
+            let keys = AdminArea.allCases.map { "workspace.page.admin_\($0.rawValue).primary.shared" }
+            for key in keys { defaults.set(shared, forKey: key) }
+            let prefs = AdminPreferences(window: nil, defaults: defaults)
+            XCTAssertTrue(keys.allSatisfy { defaults.object(forKey: $0) == nil })
+            let choices = [prefs.settings, prefs.storage, prefs.intake, prefs.rounds]
+            XCTAssertEqual(Set(choices.map(ObjectIdentifier.init)).count, 4)
+        }
+    }
+
+    func testAccessibleProposalNeedsMacConsentAndCurrentScope() async throws {
+        let desk = try FixtureDesk(AdminCase.load()[0])
+        let page = AdminSurface(desk: desk, project: project)
+        let first = try await read(page)
+        let proposal = request("admin_propose", ["snapshot": first, "control": desk.item.proposal])
+        page.confirm = { _ in false }
+        let cancelled = await offered(proposal, on: page)
+        XCTAssertEqual(cancelled, ["offered": "native"])
+        await refused(page, proposal)
+        XCTAssertEqual(desk.proposals, 0)
+
+        let next = try await read(page)
+        let action = request("admin_propose", ["snapshot": next, "control": desk.item.proposal])
+        page.confirm = { name in XCTAssertEqual(name, desk.item.proposal); return true }
+        let result = await offered(action, on: page)
+        XCTAssertTrue(result?["payload"]?.contains("recorded") == true)
+        await refused(page, action)
+        let final = try await read(page)
+        let stale = request("admin_propose", ["snapshot": final, "control": desk.item.proposal])
+        page.confirm = { [weak page] _ in page?.changed(); return true }
+        let response = await offered(stale, on: page)
+        XCTAssertNil(response)
+        XCTAssertEqual(desk.proposals, 1)
+    }
+
+    private func offered(_ request: PageRequest, on page: AdminSurface) async -> [String: String]? {
+        await withCheckedContinuation { continuation in
+            page.offer(request) { continuation.resume(returning: $0) }
+        }
     }
 }

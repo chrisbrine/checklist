@@ -17,6 +17,7 @@ package final class ProjectAdminDesk: AdminDesk {
     var prompts = ProjectPrompts()
     private var lifetime = UUID()
     private var busy = false
+    private var openRequirements: Bool
     private var installation: InstallationScope?
     var editor: ProjectEditor?
     var saved: Data?
@@ -25,7 +26,8 @@ package final class ProjectAdminDesk: AdminDesk {
     var target: DraftScope { .init(projectID: id, form: "project-settings:v1") }
 
     package init(client: ChecklistClient, projectID: String, authorized: @escaping @MainActor () -> Bool,
-                 refresh: @escaping @MainActor () -> Void) {
+                 refresh: @escaping @MainActor () -> Void, openRequirements: Bool = false) {
+        self.openRequirements = openRequirements
         self.client = client
         id = projectID
         permitted = authorized
@@ -91,12 +93,17 @@ package final class ProjectAdminDesk: AdminDesk {
             do { try JSONDecoder().decode(SettingsDraft.self, from: data).restore(into: &current) }
             catch { conflict = true }
         }
-        if let previous, pending == nil, !conflict, !current.archived, !previous.archived {
-            current.resumeNavigation(from: previous)
-        }
+        if pending == nil { restoreNavigation(&current, from: previous, hasDraft: data != nil) }
+        openRequirements = false
         saved = data
         waiting = pending?.id
         editor = current
+    }
+
+    private func restoreNavigation(_ current: inout ProjectEditor, from previous: ProjectEditor?, hasDraft: Bool) {
+        guard !current.archived else { return }
+        if let previous, !conflict, !previous.archived { current.resumeNavigation(from: previous) }
+        if openRequirements, !hasDraft { current.section = .workflow }
     }
 
     func snapshot(_ status: AdminStatus = .ready, _ message: String = "") throws -> AdminSnapshot {

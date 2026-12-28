@@ -190,7 +190,7 @@ test("Settings discards protected data on rejection, reloads without replay and 
   await tab.run(() => { desk.destroy(); resume(); });
   assert.equal(await tab.run(() => document.body.innerText), "");
   await tab.run(() => { window.desk = mount(null); });
-  assert.match(await tab.run(() => document.body.innerText), /Native/);
+  assert.match(await tab.run(() => document.body.innerText), /Settings are unavailable/);
 });
 
 async function pendingEdit(tab, edit) {

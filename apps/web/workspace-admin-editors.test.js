@@ -249,7 +249,7 @@ for (const [area, action] of Object.entries(actions)) {
         state.release();
       }, reason);
       await page.waitForFunction(() => !window.__checklistPage);
-      assert.equal(await page.locator("body").innerText(), reason === "close" ? "" : "Use Native to continue.");
+      assert.equal(await page.locator("body").innerText(), reason === "close" ? "" : "Page unavailable. Choose Retry in Checklist or reopen this page.");
       assert.equal(await page.evaluate(() => state.calls.some(call => call.kind === "admin_propose")), false);
     });
   }

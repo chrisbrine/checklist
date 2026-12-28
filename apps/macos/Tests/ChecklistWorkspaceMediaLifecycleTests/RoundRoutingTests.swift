@@ -42,6 +42,22 @@ extension RoundService {
 }
 
 extension MediaLifecycleTests {
+    func testDirectSendLinkForClosedRoundCannotOfferOrSignAnotherSend() async throws {
+        let service = RoundService("closed")
+        let fixture = try service.fixture()
+        try await fixture.withSession { _ in
+            let desk = makeDesk(fixture.client, place: .send_result)
+            let page = try await desk.read()
+            let data = try JSONSerialization.jsonObject(with: Data(page.json.utf8)) as? [String: Any]
+            let proposals = try XCTUnwrap(data?["proposals"] as? [String])
+            XCTAssertFalse(proposals.contains("send_result"))
+            let denied = try await desk.propose("send_result")
+            XCTAssertTrue(denied.json.contains("refused"))
+            XCTAssertTrue(service.sends.values.isEmpty)
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
     func testByteDistinctTicketsBothReceiveTheirOwnConfirmationLines() async throws {
         let service = RoundService()
         service.options.add(.withdrawal)

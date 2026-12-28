@@ -60,7 +60,7 @@ test("no unoffered action, extra fields, wrong scalar, UTF-8 overrun or mutated 
   assert.equal(sent, 1);
 });
 
-test("malformed or wrong-scope receipts trigger fallback without disclosing the failure", async () => {
+test("malformed or wrong-scope receipts trigger host recovery without disclosing the failure", async () => {
   const valid = receipt(fixture);
   const payload = JSON.parse(valid.payload);
   const malformed = [{proposals: ["x", "x"]}, {drafts: {edit: {field: 40000}}}, {status: "unknown"},
@@ -91,16 +91,18 @@ test("repeated versions, concurrent requests and late results never restore old 
   await assert.rejects(bridge.port.propose(version, fixture.proposal));
 });
 
-test("activation without a native press offers Native and cannot confirm a proposal", async () => {
+test("a cancelled Mac offer refreshes the view without confirming or replaying a proposal", async () => {
   const calls = [];
   const {port} = adminBridge("settings", {async request(kind) {
     calls.push(kind);
-    return kind === "admin_read" ? receipt(fixture) : {offered: "native"};
-  }}, reason => calls.push(reason));
+    return kind === "admin_read" ? receipt(fixture, crypto.randomUUID()) : {offered: "native"};
+  }}, assert.fail);
   const current = await port.read();
+  const fresh = await port.propose(current.version, fixture.proposal);
+  assert.equal(fresh.status, "ready");
+  assert.notEqual(fresh.version, current.version);
   await assert.rejects(port.propose(current.version, fixture.proposal));
-  await assert.rejects(port.propose(current.version, fixture.proposal));
-  assert.deepEqual(calls, ["admin_read", "admin_propose", "native"]);
+  assert.deepEqual(calls, ["admin_read", "admin_propose", "admin_read"]);
 });
 
 test("invalid UTF-8 lengths leave the same version editable, stale and refused replies are data", async () => {
@@ -152,14 +154,14 @@ test("a browser or unrelated desktop never opens administration, even with a for
   assert.deepEqual(calls, []);
 });
 
-test("an incompatible host, unknown area or missing feature returns to Native", async t => {
+test("an incompatible host, unknown area or missing feature requests host recovery", async t => {
   for (const [area, change] of [["settings", {version: 2}], ["rounds", {capabilities: ["admin_v1"]}],
     ["__proto__", {}], ["missing", {}], ["storage", {}]]) {
     const {calls} = install(t, "desktop", area);
     Object.assign(window.__checklistHost, change);
     assert.equal(await startAdmin(), true);
     assert.deepEqual(calls, ["failed"]);
-    assert.match(document.body.textContent, /Native/);
+    assert.match(document.body.textContent, /Choose Retry in Checklist/);
   }
 });
 

@@ -14,7 +14,7 @@ const assets = new Set([...css, "dom.js", "workspace-admin-intake-page.js", "wor
 function scenario(mountAdmin) {
   const root = document.querySelector("main");
   const cases = {
-    empty: ["", "new_type starter"], retired: ["type", "restore"],
+    empty: ["", "new_type starter"], retired: ["type state round", "restore open_retained_round"],
     home: ["type state round intake", "new_type starter edit review retire previous more new_round new_item links intake ready_set resume refresh"],
     type: ["starter", "save_type", "edit_type", "title definition rubric"],
     starter: ["starter", "enable_starter", "edit_title", "title"],
@@ -144,7 +144,7 @@ test("Media intake presents only offered controls, paged rows and the ready set"
   await proof(tab, "setup-light");
   for (const [page, keys] of Object.entries({
     home: "starter new_type edit review retire previous more new_round new_item links intake resume ready_set refresh",
-    empty: "new_type", retired: "restore", starter: "enable_starter", type: "save_type", adopt: "adopt", round: "create_round", item: "create_item",
+    empty: "new_type", retired: "restore open_retained_round", starter: "enable_starter", type: "save_type", adopt: "adopt", round: "create_round", item: "create_item",
     links: "search link unlink previous_tickets more_tickets", files: "choose_files preview", source: "resume",
     plan: "row-b include skip confirm more previous another", capture: "capture", ready: "publish", receipt: "check_receipt retry_original",
   })) {
@@ -154,6 +154,9 @@ test("Media intake presents only offered controls, paged rows and the ready set"
     if (page === "empty") {
       assert.match(await tab.run(() => document.body.innerText), /No review types/);
       assert.equal(await tab.run(() => !!at("new_round")), false);
+    }
+    if (page === "retired") {
+      assert.equal(await tab.run(() => !!(at("links") || at("new_round") || at("intake"))), false);
     }
     if (page === "plan") {
       assert.match(await tab.run(() => document.body.innerText), /Skipped/);
@@ -228,7 +231,7 @@ test("Receipt loss removes protected content, reads once, never replays, ignores
   });
   assert.match(await tab.run(() => document.body.innerText), /Loading/);
   await tab.run(() => { loading.destroy(); show(null); });
-  assert.match(await tab.run(() => document.body.innerText), /Use Native/);
+  assert.match(await tab.run(() => document.body.innerText), /Check your connection/);
 });
 
 test("An over-limit group never leaves a different slot selected from the one used by Include", {skip: !browser}, async t => {

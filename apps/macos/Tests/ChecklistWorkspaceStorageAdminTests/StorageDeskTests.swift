@@ -8,6 +8,38 @@ import XCTest
 
 @MainActor
 final class StorageDeskTests: XCTestCase {
+    func testTicketLinkOpensExactJobsAndRefusesAnotherProjectsTicket() async throws {
+        let project = Record<String>()
+        let fixture = try OwnerFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/queries/cleanup_job_list":
+                guard request.query == "project_id=p&task_id=t" else { return false }
+                OwnerFixture.respond(reply, data: ["cleanup_jobs": [["id": "j", "project_id": "p", "task_id": "t"]]])
+            case "/v1/projects/p/tickets/t":
+                OwnerFixture.respond(reply, data: ["id": "t", "project_id": project.values.last ?? "p",
+                                                   "title": "Archive me", "archived": true, "revision": 7])
+            default: return false
+            }
+            return true
+        }
+        try await fixture.withSession { _ in
+            let desk = StorageAdminDesk(client: fixture.client, projects: [.init(id: "p", name: "Birch")],
+                                        ticket: ("p", "t"), authorized: { true }, open: { _ in XCTFail() })
+            let current = try await desk.read()
+            XCTAssertTrue(current.json.contains("Archive me"))
+            XCTAssertTrue(current.json.contains("undo_archive"))
+            XCTAssertTrue(current.json.contains("select_job"))
+            project.add("q")
+            let changed = try await desk.read()
+            XCTAssertFalse(changed.json.contains("undo_archive"))
+            XCTAssertFalse(changed.json.contains("Archive me"))
+            project.add("p")
+            let restored = try await desk.propose("refresh")
+            XCTAssertTrue(restored.json.contains("undo_archive"))
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
     func testProjectExportSurvivesRefreshAndCancelledDestinationWithoutResending() async throws {
         let service = StorageService()
         let fixture = try OwnerFixture(route: service.route)

@@ -8,7 +8,7 @@ const record = value => value && typeof value === "object" && !Array.isArray(val
 const named = value => typeof value === "string" && identifier.test(value);
 
 function check(ok) {
-  if (!ok) throw new Error("This administration page changed. Read it again or use Native.");
+  if (!ok) throw new Error("This administration page changed. Reload it before continuing.");
 }
 
 function exact(value, keys) {
@@ -60,20 +60,23 @@ export function adminBridge(area, desktop, failure, history = {}) {
   let current = null, pending = null, closed = false;
   async function send(kind, fields) {
     check(!closed && !pending);
-    let nativeOffer = false;
     current = null;
     try {
       pending = desktop.request(kind, {area, schema: "1", ...fields});
-      const reply = await pending;
+      let reply = await pending;
       check(!closed);
-      nativeOffer = kind === "admin_propose" && reply?.offered === "native";
-      check(!nativeOffer);
+      // A declined Mac offer is not a receipt. Read again without replaying the proposal.
+      if (kind === "admin_propose" && reply?.offered === "native") {
+        pending = desktop.request("admin_read", {area, schema: "1"});
+        reply = await pending;
+        check(!closed);
+      }
       current = decode(reply, area, history.version);
       history.version = current.version;
       return current;
     } catch {
-      if (!closed) failure(nativeOffer ? "native" : "failed");
-      throw new Error("The app could not confirm the result. Check Native before trying again.");
+      if (!closed) failure("failed");
+      throw new Error("The app could not confirm the result. Check the result before trying again.");
     } finally {
       pending = null;
     }

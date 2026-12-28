@@ -141,7 +141,7 @@ async function recovery({page, start, key, click, calls}) {
   await click("cancel_round");
   assert.deepEqual((await calls()).map(([name]) => name), ["edit_round"]);
   await start("absent");
-  assert.match(await page.locator("main").innerText(), /Native/);
+  assert.match(await page.locator("main").innerText(), /Round unavailable/);
   await start("slow");
   assert.match(await page.locator("main").innerText(), /Loading/);
   await page.evaluate(() => { window.round.destroy(); window.release(); });

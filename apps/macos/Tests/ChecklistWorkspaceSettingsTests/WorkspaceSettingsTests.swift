@@ -21,7 +21,7 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(target?.projectID, "project-z")
         XCTAssertEqual(target?.row, archived)
         XCTAssertEqual(target?.row.title, "Studio")
-        XCTAssertEqual(Set(ProjectSettingsTab.allCases), [.identity, .work, .taxonomy, .storage, .media])
+        XCTAssertEqual(Set(ProjectSettingsTab.allCases), [.settings, .storage, .media, .integrations])
     }
 
     func testReopenReadsExactArchivedProjectAndRefusesChangedOrRevokedTargetWithoutWriting() async throws {

@@ -126,7 +126,7 @@ export function mountAdmin(root, port, resume) {
     if (!active) return;
     snapshot = dirty = resume = null;
     clearTimeout(timer);
-    content.replaceChildren(note("Use Native to continue.", "quiet"));
+    content.replaceChildren(note("Check your connection and reopen Media setup.", "quiet"));
     status.setAttribute("role", "alert");
     status.textContent = "Media setup is unavailable.";
     if (available) content.append(button("Read again", load));

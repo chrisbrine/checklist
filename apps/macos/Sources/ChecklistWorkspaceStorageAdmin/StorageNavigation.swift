@@ -110,7 +110,7 @@ extension StorageVisit {
     func refresh() async throws -> AdminSnapshot {
         if page.display.groups.first?.title == "Review required" {
             history = []
-            screen = try owner?.projectID.map { .project(try allowedProject($0)) } ?? .home
+            screen = try initialScreen()
         }
         return try await display(screen)
     }

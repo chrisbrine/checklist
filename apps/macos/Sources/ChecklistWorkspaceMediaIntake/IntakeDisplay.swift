@@ -144,6 +144,7 @@ struct IntakeControls {
         if state.roundOffset > 0 { actions.append("previous") }
         if state.moreRounds { actions.append("more") }
         if state.round == .null { display.summary = "No \(state.filter) rounds." }
+        if state.type["state"].string == "retired", state.round != .null { actions.append("open_retained_round") }
         guard state.enabled, state.live else { return }
         actions.append("links")
         if state.draft {

@@ -53,13 +53,11 @@ function session(area, transport, desktop) {
     detach();
     delete window.__checklistPage;
   }
-  function fail(reason) {
+  function fail() {
     if (signal.aborted) return;
     close();
-    document.body.textContent = "Use Native to continue.";
-    // An accessibility activation without a device press offers Native, without a startup error.
-    const action = reason === "native" ? "native" : "failed";
-    void Promise.resolve().then(() => transport.request(action)).catch(() => {});
+    document.body.textContent = "Page unavailable. Choose Retry in Checklist or reopen this page.";
+    void Promise.resolve().then(() => transport.request("failed")).catch(() => {});
   }
   window.addEventListener("pagehide", close, {once: true, signal});
 
@@ -74,6 +72,7 @@ function session(area, transport, desktop) {
         const root = document.createElement("main");
         root.setAttribute("aria-label", title);
         root.dataset.admin = area;
+        root.tabIndex = -1;
         document.body.replaceChildren(back, reload, root);
         bridge = adminBridge(area, desktop, fail, history);
         page = mountAdmin(root, bridge.port, edits);
@@ -83,7 +82,12 @@ function session(area, transport, desktop) {
     }
     document.title = title;
     const back = Object.assign(document.createElement("button"), {id: "back", hidden: true});
-    back.addEventListener("click", () => void desktop.request("native_page").catch(fail));
+    back.addEventListener("click", () => {
+      const root = document.querySelector("main");
+      const previous = root?.querySelector('button[data-key="back"], button[data-key="home"]');
+      if (previous) previous.click();
+      else root?.focus();
+    });
     const reload = Object.assign(document.createElement("button"), {id: "refresh", hidden: true});
     reload.addEventListener("click", refresh);
     window.__checklistPage = Object.freeze({version: 1, refresh});
@@ -96,7 +100,7 @@ function session(area, transport, desktop) {
   return {start, fail, signal};
 }
 
-/** Called before normal workspace startup. Unsupported desktop administration returns to Native. */
+/** Called before normal workspace startup. Report an unsupported desktop page to the host for recovery. */
 export async function startAdmin() {
   const transport = host(), opening = transport.capabilities;
   if (transport.kind !== "desktop" || opening?.start?.surface !== "administration") return false;

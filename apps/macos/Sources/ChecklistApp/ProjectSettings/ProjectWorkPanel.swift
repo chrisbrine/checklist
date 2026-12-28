@@ -1,16 +1,8 @@
 import ChecklistOwner
-import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
 package let projectTicketKinds = ["work", "bug", "asset", "playtest", "question"]
-
-enum ProjectWorkSection: String, CaseIterable {
-    case context = "Context"
-    case defaults = "Defaults"
-    case workflow = "Workflow"
-    case integrations = "Integrations"
-}
 
 package extension EnvironmentValues {
     @Entry var projectIntegrations: ProjectIntegrationsContent? = nil
@@ -28,35 +20,21 @@ package struct ProjectIntegrationsContent: Equatable {
     package static func == (lhs: Self, rhs: Self) -> Bool { lhs.refreshID == rhs.refreshID }
 }
 
-struct ProjectWorkPanel: View {
-    let access: ProjectPanelAccess
+struct ProjectIntegrationPane: View {
+    let project: WatchValue
+    let client: ChecklistClient?
     @Environment(\.projectIntegrations) private var integrations
-    @State private var page: ProjectWorkSection
-
-    init(access: ProjectPanelAccess, initialPage: ProjectWorkSection = .context) {
-        self.access = access
-        _page = State(initialValue: initialPage)
-    }
 
     var body: some View {
-        Picker("Work settings", selection: $page) {
-            ForEach(ProjectWorkSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        switch page {
-        case .context: ProjectContextPanel(access: access)
-        case .defaults: ProjectDefaultsPanel(access: access)
-        case .workflow: ProjectWorkflowPanel(access: access)
-        case .integrations:
-            if let integrations, let client = access.client, let id = access.project["id"].string, !id.isEmpty {
-                integrations.render(access.project, client)
+        if let integrations, let client, let id = project["id"].string, !id.isEmpty {
+            ScrollView {
+                integrations.render(project, client)
                     .id(id)
                     .id(ObjectIdentifier(client))
-                    .disabled(access.operation.blocked)
-            } else {
-                Text("Connect this Mac to Checklist to manage project integrations.").foregroundStyle(.secondary)
             }
+        } else {
+            ContentUnavailableView("Integrations unavailable", systemImage: "puzzlepiece.extension",
+                                   description: Text("Check your connection and integrations access."))
         }
     }
 }
@@ -135,71 +113,5 @@ package struct ProjectDefaultsDraft: Equatable {
         if alerts != observed.alerts { fields["alert_override"] = .string(alerts) }
         if health != observed.health { fields["work_health_settings"] = health }
         return fields
-    }
-}
-
-private struct ProjectDefaultsPanel: View {
-    let access: ProjectPanelAccess
-    @State private var draft: ProjectDefaultsDraft
-
-    init(access: ProjectPanelAccess) {
-        self.access = access
-        _draft = State(initialValue: ProjectDefaultsDraft(access.project))
-    }
-
-    var body: some View {
-        section("Capture defaults") {
-            ForEach($draft.hints) { $hint in
-                Toggle(hint.id.capitalized, isOn: enabled(hint.id))
-                    .disabled(hint.id == "work")
-                TextField("Brief hint", text: $hint.brief)
-                TextField("Outcome hint", text: $hint.outcome)
-            }
-            Picker("Default ticket type", selection: $draft.defaultKind) {
-                ForEach(projectTicketKinds.filter(draft.enabled.contains), id: \.self) { Text($0.capitalized).tag($0) }
-            }
-        }.disabled(!access.writable)
-        section("Ticket layout and alerts") {
-            ProjectStringPicker(title: "Group by", value: $draft.group, options: [
-                ("Status", "status"), ("Epic", "epic"), ("None", "none")
-            ])
-            ProjectStringPicker(title: "Order by", value: $draft.order, options: [
-                ("Manual", "manual"), ("Priority", "priority"), ("Recently updated", "updated_desc")
-            ])
-            ProjectStringPicker(title: "Desktop alerts", value: $draft.alerts, options: [
-                ("Inherit app preference", "inherit"), ("Actionable Needs You", "needs_you"), ("Quiet", "quiet")
-            ])
-        }.disabled(!access.writable)
-        section("Active work health") {
-            Toggle("Check active work", isOn: $draft.healthEnabled)
-            Stepper("Ask after \(draft.inactivity) minutes without progress", value: $draft.inactivity, in: 1...10080)
-            Stepper("Response grace: \(draft.grace) minutes", value: $draft.grace, in: 1...10080)
-            Button("Save project defaults", action: save)
-                .disabled(draft == ProjectDefaultsDraft(access.project))
-        }.disabled(!access.writable)
-    }
-
-    private func enabled(_ kind: String) -> Binding<Bool> {
-        Binding(get: { draft.enabled.contains(kind) }, set: { draft.setEnabled(kind, $0) })
-    }
-
-    private func save() {
-        guard access.writable, let basis = access.reference else { return }
-        let changes = draft.edits(from: .init(access.project))
-        guard !changes.isEmpty else { return }
-        access.submit(.edit(basis, changes))
-    }
-}
-
-struct ProjectStringPicker: View {
-    let title: String
-    @Binding var value: String
-    let options: [(String, String)]
-
-    var body: some View {
-        Picker(title, selection: $value) {
-            if !options.contains(where: { $0.1 == value }) { Text(value).tag(value) }
-            ForEach(options, id: \.1) { label, tag in Text(label).tag(tag) }
-        }
     }
 }

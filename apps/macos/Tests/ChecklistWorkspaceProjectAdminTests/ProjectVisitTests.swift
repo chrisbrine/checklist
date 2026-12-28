@@ -78,6 +78,28 @@ final class ProjectVisitTests: XCTestCase {
         }
     }
 
+    func testRequirementsLinkOpensWorkflowOnceWithoutReplacingARecoveredDraft() async throws {
+        let service = ProjectService()
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let desk = ProjectAdminDesk(client: fixture.client, projectID: "alpine", authorized: { true },
+                                        refresh: {}, openRequirements: true)
+            _ = try await desk.read()
+            XCTAssertEqual(desk.editor?.section, .workflow)
+            _ = try await desk.propose("show_context")
+            _ = try await desk.draft("edit_context_0", values: ["brief": "Keep this brief"])
+            _ = try await desk.read()
+            XCTAssertEqual(desk.editor?.section, .context)
+            desk.end()
+            let reopened = ProjectAdminDesk(client: fixture.client, projectID: "alpine", authorized: { true },
+                                            refresh: {}, openRequirements: true)
+            let page = try await reopened.read()
+            XCTAssertEqual(reopened.editor?.section, .context)
+            XCTAssertTrue(page.json.contains("Keep this brief"))
+            XCTAssertTrue(service.effects.values.isEmpty)
+        }
+    }
+
     private func customizeBugChecks(_ desk: ProjectAdminDesk) async throws {
         _ = try await desk.propose("show_workflow")
         _ = try await desk.draft("select_kind", values: ["kind": "bug"])

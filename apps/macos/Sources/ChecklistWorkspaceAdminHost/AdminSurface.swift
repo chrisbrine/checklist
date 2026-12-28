@@ -1,3 +1,4 @@
+import AppKit
 import ChecklistSharedWeb
 import ChecklistTransport
 import Foundation
@@ -14,6 +15,8 @@ final class AdminSurface: PageSurface {
     private var epoch = 0
     private var busy = false
     private var ended = false
+    private var alert: NSAlert?
+    var confirm: (@MainActor (String) -> Bool)?
 
     init(desk: any AdminDesk, project: PageProject) {
         self.desk = desk
@@ -58,7 +61,8 @@ final class AdminSurface: PageSurface {
         case .intake, .rounds:
             relevant = ProjectionInvalidationRules.changesMedia(change.family, kind: change.kind)
         case .storage:
-            relevant = ["", "backup", "backup_generation", "restore", "policy", "object", "project", "project_settings"].contains(family)
+            relevant = ["", "backup", "backup_generation", "restore", "policy", "object", "project", "project_settings",
+                        "task", "ticket", "cleanup_job", "ticket_cleanup"].contains(family)
         case .settings:
             relevant = ["", "project", "project_settings", "workspace", "policy", "status", "tag", "taxonomy"].contains(family)
         }
@@ -74,6 +78,7 @@ final class AdminSurface: PageSurface {
     func changed() {
         epoch += 1
         current = nil
+        if let alert, NSApp.modalWindow == alert.window { NSApp.abortModal() }
     }
 
     func end() {
@@ -93,9 +98,47 @@ final class AdminSurface: PageSurface {
         try Task.checkCancellation()
     }
 
+    private func matchesArea(_ request: PageRequest) -> Bool {
+        request.text("schema") == "1" && request.text("area") == area.rawValue
+    }
+
+    /// VoiceOver may activate a control without a key or mouse event. Ask on the Mac,
+    /// then run the same one-use proposal and the desk's normal confirmation.
+    func offer(_ request: PageRequest, reply: @escaping @MainActor @Sendable ([String: String]?) -> Void) {
+        let name = request.text("control")
+        guard request.kind == "admin_propose", matchesArea(request),
+              !busy, let shown = current, shown.version == request.text("snapshot"),
+              shown.snapshot.proposals.contains(name), (try? checkAccess()) != nil else { return reply(nil) }
+        busy = true
+        let accepted = confirm?(name) ?? ask(name)
+        busy = false
+        guard current?.version == shown.version, (try? checkAccess()) != nil else { return reply(nil) }
+        guard accepted else {
+            current = nil
+            return reply(["offered": "native"])
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return reply(nil) }
+            reply(try? await self.perform(request))
+        }
+    }
+
+    private func ask(_ name: String) -> Bool {
+        let prompt = NSAlert()
+        alert = prompt
+        defer { alert = nil }
+        prompt.messageText = title
+        let action = name.replacingOccurrences(of: "_", with: " ").capitalized
+        let target = binding == nil ? "this installation" : projects.first?.name ?? "this project"
+        prompt.informativeText = "Continue with “\(action)” for \(target)?"
+        prompt.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        prompt.addButton(withTitle: "Continue").keyEquivalent = ""
+        return prompt.runModal() == .alertSecondButtonReturn
+    }
+
     func perform(_ request: PageRequest) async throws -> [String: String] {
         try checkAccess()
-        guard !busy, request.text("schema") == "1", request.text("area") == area.rawValue else { throw PageRefusal() }
+        guard !busy, matchesArea(request) else { throw PageRefusal() }
         let before = epoch
         busy = true
         defer { busy = false }

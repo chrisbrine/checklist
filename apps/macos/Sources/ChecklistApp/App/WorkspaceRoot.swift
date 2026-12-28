@@ -1,4 +1,3 @@
-import ChecklistMedia
 import ChecklistOverview
 import ChecklistStyle
 import ChecklistTransport
@@ -37,8 +36,6 @@ extension EnvironmentValues {
 struct WorkspaceRoot: View {
     let runtime: ChecklistRuntime
     @Bindable var state: WorkspaceWindowState
-    @State private var settingsStorageReader = UUID()
-    @State private var settingsMediaID = UUID()
     @State private var captureEditor = CaptureLifecycle()
 
     var body: some View {
@@ -59,7 +56,6 @@ struct WorkspaceRoot: View {
             WorkspacePendingBar(connection: runtime.connection, check: runtime.checkPendingChanges)
             RevocationStatusBar(watcher: state.watcher)
             ChecklistWorkspace(watcher: state.watcher, inbox: state.inbox, globalInboxCount: runtime.windows.primary.inbox.count,
-                               agents: state.agents,
                                connectionLabel: runtime.connection.status, destination: $state.destination,
                                mediaProject: $state.mediaProject,
                                actions: .init(capture: { state.sheet = .capture },
@@ -85,7 +81,7 @@ struct WorkspaceRoot: View {
         case .projectSettings(let id):
             projectSettings(id, client: client)
         case .projectWorkSettings(let id):
-            projectSettings(id, client: client, tab: .work)
+            projectSettings(id, client: client, openRequirements: true)
         }
     }
 
@@ -110,13 +106,10 @@ struct WorkspaceRoot: View {
         state.watcher.refresh()
     }
 
-    @ViewBuilder private func projectSettings(_ id: WatchID, client: ChecklistClient?, tab: ProjectSettingsTab = .identity) -> some View {
+    @ViewBuilder private func projectSettings(_ id: WatchID, client: ChecklistClient?, openRequirements: Bool = false) -> some View {
         if let project = state.watcher.projects.value?.first(where: { $0.id == id }) {
-            ProjectSettingsSheet(project: project.value, client: client, refresh: state.watcher.refresh, initialTab: tab) {
-                if let client { projectStorage(project, client: client) }
-            }
-            .environment(\.projectSettingsNavigation, navigateSettings)
-            .environment(\.projectMediaSettings, projectMediaSettings(client))
+            ProjectSettingsSheet(project: project.value, client: client, openRequirements: openRequirements)
+                .environment(\.projectSettingsNavigation, navigateSettings)
         } else {
             ContentUnavailableView("Project unavailable", systemImage: "folder.badge.questionmark")
         }
@@ -128,26 +121,6 @@ struct WorkspaceRoot: View {
         state.watcher.selectProject(.init(project, project))
         state.watcher.selectTab(destination == .epics ? .epics : .tickets)
         state.sheet = nil
-    }
-
-    private func projectMediaSettings(_ client: ChecklistClient?) -> ProjectMediaSettingsContent? {
-        guard let client else { return nil }
-        return .init(client: client, viewID: settingsMediaID) { project in
-            guard let id = project["id"].string else { return AnyView(EmptyView()) }
-            return AnyView(MediaProjectSettings(project: id, client: client, writable: project["archived"].bool != true,
-                                                openTicket: openMediaTicket, changed: state.watcher.refresh)
-                .id(id).id(ObjectIdentifier(client)))
-        }
-    }
-
-    private func openMediaTicket(_ ticket: WatchID) {
-        state.sheet = nil
-        state.openTicket(ticket)
-    }
-
-    private func projectStorage(_ row: WatchRow, client: ChecklistClient) -> some View {
-        ProjectStorageSettingsView(client: StorageClient(client, namespace: settingsStorageReader), project: .init(id: row.id.project, name: row.title),
-                                   open: runtime.open)
     }
 }
 

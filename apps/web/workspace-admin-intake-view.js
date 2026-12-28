@@ -12,7 +12,7 @@ const labels = {
   edit: "Edit or rename", review: "Review changes", retire: "Retire", restore: "Restore",
   enable_starter: "Enable starter", save_type: "Save draft", adopt: "Adopt this revision",
   new_round: "New round", create_round: "Create round", new_item: "New item", create_item: "Create item",
-  links: "Link ticket", search: "Search", link: "Link ticket", unlink: "Clear link",
+  open_retained_round: "View retained round", links: "Link ticket", search: "Search", link: "Link ticket", unlink: "Clear link",
   intake: "Add media", choose_files: "Choose files…", preview: "Preview intake", resume: "Resume",
   include: "Include", skip: "Skip", confirm: "Confirm plan", capture: "Capture remaining rows",
   another: "Start another intake", ready_set: "Preview publication", publish: "Publish",
@@ -78,7 +78,7 @@ function workspace(view, action) {
     panel(bar(pick("type"), action("previous_types"), action("more_types")),
       bar(action("edit"), action("review"), action("retire"), action("restore"), action("new_type"), action("starter"))),
     panel(bar(pick("state"), pick("round"), action("previous"), action("more")),
-      bar(action("intake", true), action("new_item"), action("links"), action("ready_set"), action("new_round"))),
+      bar(action("open_retained_round"), action("intake", true), action("new_item"), action("links"), action("ready_set"), action("new_round"))),
     bar(pick("intake"), action("resume")),
   ];
 }

@@ -29,8 +29,7 @@ enum AdminRegistry {
     }
 }
 
-/// The switch, any failure reason and the native content remain available with a broken web package.
-package struct AdminPage<Native: View>: View {
+package struct AdminPage: View {
     private struct Identity: Hashable {
         let client: ObjectIdentifier
         let desk: ObjectIdentifier
@@ -43,38 +42,26 @@ package struct AdminPage<Native: View>: View {
     private let project: PageProject
     private let host: (ChecklistClient, DesktopEvents)
     private let preference: PagePreference
-    private let native: () -> Native
     @State private var commands = PageCommands()
 
     package init(desk: any AdminDesk, project: PageProject, host: (ChecklistClient, DesktopEvents),
-                 preference: PagePreference, @ViewBuilder native: @escaping () -> Native) {
+                 preference: PagePreference) {
         self.desk = desk
         self.project = project
         self.host = host
         self.preference = preference
-        self.native = native
     }
 
     package var body: some View {
-        let available = AdminSurface.canOpen(desk, project: project)
-        VStack(alignment: .leading) {
-            PageSwitch(preference: preference, page: desk.area.title)
-                .disabled(!available)
-            if let reason = preference.reason {
-                Text(reason).foregroundStyle(.secondary)
-            }
-            if available && preference.shared {
-                SharedPage(desk.area.rawValue, in: AdminRegistry.page(desk: desk, project: project),
-                           projects: [project], host: host, window: (preference, commands))
-                    .id(Identity(client: ObjectIdentifier(host.0), desk: ObjectIdentifier(desk),
-                                 project: PageID(project.id), owner: desk.projectID.map(PageID.init), area: desk.area))
-                    .focusedValue(\.sharedPage, commands)
-            } else {
-                native()
-            }
-        }
-        .onChange(of: available, initial: true) {
-            if !available && preference.shared { preference.shared = false }
+        if AdminSurface.canOpen(desk, project: project) {
+            SharedPage(desk.area.rawValue, in: AdminRegistry.page(desk: desk, project: project),
+                       projects: [project], host: host, window: (preference, commands))
+                .id(Identity(client: ObjectIdentifier(host.0), desk: ObjectIdentifier(desk),
+                             project: PageID(project.id), owner: desk.projectID.map(PageID.init), area: desk.area))
+                .focusedValue(\.sharedPage, commands)
+        } else {
+            ContentUnavailableView("Access changed", systemImage: "lock",
+                                   description: Text("Check your connection and reopen this page."))
         }
     }
 }

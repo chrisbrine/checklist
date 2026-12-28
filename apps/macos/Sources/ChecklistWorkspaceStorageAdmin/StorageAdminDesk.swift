@@ -3,11 +3,13 @@ import ChecklistTransport
 import ChecklistWorkspaceAdminHost
 import Foundation
 
-/// May be remounted after switching back to Native. Each mount gets a separate lifetime.
+/// Each mount, including a retry after disconnection, gets a separate lifetime.
 @MainActor
 package final class StorageAdminDesk: AdminDesk {
     package let area = AdminArea.storage
     package let projectID: String?
+    private(set) var cleanupTicket: String?
+    package var cleanupChanged: (@MainActor () -> Void)?
     private let client: ChecklistClient
     private let projects: [StorageProject]
     private let access: @MainActor () -> Bool
@@ -23,6 +25,12 @@ package final class StorageAdminDesk: AdminDesk {
         self.projectID = projectID
         self.access = authorized
         self.open = open
+    }
+
+    package convenience init(client: ChecklistClient, projects: [StorageProject], ticket: (project: String, id: String),
+                             authorized: @escaping @MainActor () -> Bool, open: @escaping @MainActor (StorageLink) -> Void) {
+        self.init(client: client, projects: projects, projectID: ticket.project, authorized: authorized, open: open)
+        cleanupTicket = ticket.id
     }
 
     package var authorized: Bool {
@@ -126,7 +134,7 @@ final class StorageVisit {
         try requireAccess()
         if scope == nil {
             scope = try await storage.scope(project: owner?.projectID)
-            if let id = owner?.projectID { screen = .project(try allowedProject(id)) }
+            screen = try initialScreen()
         }
         try await validate()
         if export != nil { return try page.snapshot() }
@@ -134,6 +142,17 @@ final class StorageVisit {
         if let current = try await leaveObsoleteWait() { return current }
         if pending != nil { return try waiting() }
         return try await display(screen, offset: page.page)
+    }
+
+    func initialScreen() throws -> StorageScreen {
+        guard let id = owner?.projectID else { return .home }
+        let fixed = try allowedProject(id)
+        if let ticket = owner?.cleanupTicket {
+            guard !ticket.isEmpty else { throw ClientError.stale }
+            project = fixed
+            return .jobs(ticket)
+        }
+        return .project(fixed)
     }
 
     func allowedProject(_ id: String) throws -> StorageProject {
@@ -149,7 +168,7 @@ final class StorageVisit {
             return try page.snapshot(.refused, "Check the selected values and try again.")
         }
         let stale = WatchIssue(error) == .stale || WatchIssue(error) == .changed
-        let message = stale ? "Storage changed. Refresh and review the current details." : "Could not load storage. Refresh or use Native."
+        let message = stale ? "Storage changed. Refresh and review the current details." : "Could not load storage. Check your connection and refresh."
         page = StoragePage("Storage and backups", .init(title: "Review required", actions: ["refresh"]))
         return try page.snapshot(stale ? .stale : .refused, message)
     }

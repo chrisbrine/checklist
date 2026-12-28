@@ -145,7 +145,8 @@ extension StorageVisit {
         let data = try await storage.read("cleanup_job_list", project: id, fields: ["task_id": task])
         try await validate(id)
         ticket = try await storage.read(["v1", "projects", id, "tickets", task], project: id)
-        guard ticket["id"].string.opaqueID == task.opaqueID else { throw ClientError.stale }
+        guard ticket["id"].string.opaqueID == task.opaqueID,
+              ticket["project_id"].string.opaqueID == id.opaqueID else { throw ClientError.stale }
         var summary = StorageGroup(title: ticket["title"].display ?? task, actions: ["refresh", "open_ticket"])
         if ticket["archived"].bool == true { summary.actions.append("undo_archive") }
         summary.show(data, ["total_count"])

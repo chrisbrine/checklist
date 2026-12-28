@@ -47,6 +47,7 @@ extension IntakeVisit {
 
     private func selectDetail(_ name: String) async throws -> Bool {
         switch name {
+        case "open_retained_round": try await openRetainedRound()
         case "links": try await linkPicker()
         case "intake", "another": try await editor(.source)
         case "ready_set": try await ready()
@@ -56,6 +57,13 @@ extension IntakeVisit {
         default: return try await page(name)
         }
         return true
+    }
+
+    private func openRetainedRound() async throws {
+        guard state.type["state"].string == "retired", let open = owner?.openRetainedRound else { throw WatchIssue.changed }
+        let round = try state.round.requiredText("id")
+        try await verify(IntakeCheck(state))
+        open(round)
     }
 
     private func page(_ name: String) async throws -> Bool {

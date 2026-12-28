@@ -78,7 +78,7 @@ final class AdminReconciliationTests: XCTestCase {
         }
     }
 
-    func testMediaChangedRevisionRefusesStarterClosureAndClosedSendForm() async throws {
+    func testMediaChangedRevisionRefusesStarterAndClosureAndRejectsClosedRound() async throws {
         let phase = Record<String>()
         let fixture = try OwnerFixture { request, reply, _ in
             Self.mediaRevisionDrift(request, reply, phase: phase.values.last ?? "open-v6")
@@ -97,10 +97,9 @@ final class AdminReconciliationTests: XCTestCase {
             XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
 
             phase.add("closed")
-            let workspace = MediaWorkspace(project: "p", client: fixture.client,
-                                           configuration: ProjectMediaConfiguration(types: []), openTicket: { _ in })
-            do { _ = try await workspace.form(.send, round: "round-1", item: nil, done: {}); XCTFail("Closed round must refuse send") }
-            catch { XCTAssertEqual(error as? WatchIssue, .changed) }
+            let closed = try await MediaRoundClosure.read("round-1", using: api)
+            XCTAssertNil(closed)
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
         }
     }
 

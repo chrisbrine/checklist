@@ -28,6 +28,29 @@ final class IntakeDeskTests: XCTestCase {
         XCTAssertTrue(saved.json.contains("Scene"))
     }
 
+    func testRetiredTypeOpensOnlyItsExactRetainedRoundWithoutSigning() async throws {
+        let model = IntakeFixture()
+        model.retired.add(true)
+        let fixture = try OwnerFixture(route: model.serve)
+        try await fixture.withSession { _ in
+            let desk = make(fixture.client, .reviewTypes)
+            var opened: [String] = []
+            desk.openRetainedRound = { opened.append($0) }
+            let initial = try await desk.read()
+            let offered = try read(initial)["proposals"].array.compactMap(\.string)
+            XCTAssertTrue(offered.contains("open_retained_round"))
+            XCTAssertFalse(offered.contains("new_round"))
+            XCTAssertFalse(offered.contains("links"))
+            _ = try await desk.propose("open_retained_round")
+            XCTAssertEqual(opened, ["round"])
+            model.revisions.add(5)
+            let changed = try await desk.propose("open_retained_round")
+            XCTAssertEqual(try read(changed)["status"].string, "stale")
+            XCTAssertEqual(opened, ["round"])
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
     func testRevisionChangeDuringConfirmationCancelsBeforeAdmission() async throws {
         let model = IntakeFixture()
         let fixture = try OwnerFixture(route: model.serve)

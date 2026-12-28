@@ -15,6 +15,7 @@ package final class IntakeDesk: AdminDesk {
     private var busy = false
     private(set) var current: IntakeVisit?
     var dialogs = IntakeDialogs()
+    package var openRetainedRound: (@MainActor (String) -> Void)?
 
     package init(client: ChecklistClient, project: String, authorized: @escaping @MainActor () -> Bool,
                  changed: @escaping @MainActor () -> Void, destination: IntakeDestination = .reviewTypes) {

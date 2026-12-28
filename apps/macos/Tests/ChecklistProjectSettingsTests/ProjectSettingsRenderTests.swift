@@ -16,10 +16,7 @@ final class ProjectSettingsRenderTests: XCTestCase {
         let fixture = try ProjectSettingsFixture()
         let artwork = try Data(contentsOf: folder.appending(path: "fixture-icon.png"))
         let icons = IconReadScenario(fixture: fixture, bytes: artwork, substituteAfterFirst: false)
-        let taxonomy = RetirementScenario(fixture: fixture)
-        fixture.configure { request, reply in
-            icons.reply(request, reply) || taxonomy.reply(request, reply)
-        }
+        fixture.configure { request, reply in icons.reply(request, reply) }
         let surfaces = ProcessInfo.processInfo.environment["CHECKLIST_P3_RENDER_SURFACES"] ?? ""
         let remotePanels = Set(surfaces.split(separator: ",").map(String.init))
         try await fixture.run { channel in
@@ -55,16 +52,16 @@ private struct SettingsScreens {
     func capture(dark: Bool, limitedTo: Set<String>) async throws {
         let projectID = ProjectSettingsFixture.project
         if limitedTo.isEmpty || limitedTo.contains("identity") {
-            try await save("identity", dark: dark, ProjectSettingsSheet(project: project, client: channel.client, refresh: {}) {
-                EmptyView()
-            }.environment(\.projectIconReaders, [projectID.opaqueID: reader]))
+            try await save("identity", dark: dark, ProjectSettingsSheet(project: project, client: channel.client)
+                .environment(\.projectIconReaders, [projectID.opaqueID: reader])
+                .environment(\.administrationPresenter, { request in
+                    XCTAssertEqual(request.place, .settings)
+                    return AnyView(Text("Project editor"))
+                }))
         }
         if limitedTo.isEmpty || limitedTo.contains("picker") { try await picker(dark: dark) }
         guard limitedTo.isEmpty else { return }
-        let access = ProjectPanelAccess(project: project, client: channel.client, operation: ProjectOperation(), complete: { _ in })
         try await save("create", dark: dark, NewProjectSheet(client: channel.client) { _ in })
-        try await work(access, dark: dark)
-        try await taxonomy(access, project: projectID, dark: dark)
         try await save("archive", dark: dark, ProjectRenderPanel(title: "Tickets") {
             ArchivedProjectBanner(project: archived, client: channel.client, refresh: {})
         })
@@ -77,36 +74,6 @@ private struct SettingsScreens {
                                         "icon": .string("leaf"), "accent": .string("green")])],
             currentID: id, select: { _ in }, create: {}, settings: {}
         ).environment(\.projectIconReaders, [id.opaqueID: reader]))
-    }
-
-    private func work(_ access: ProjectPanelAccess, dark: Bool) async throws {
-        for page in ProjectWorkSection.allCases {
-            let panel = ProjectRenderPanel(title: "Project settings") { ProjectWorkPanel(access: access, initialPage: page) }
-            try await save("work-" + page.rawValue.lowercased(), dark: dark, panel)
-        }
-        try await save("policy-preview", dark: dark, ProjectRenderPanel(title: "Workflow preview") {
-            ProjectPolicyImpact(data: .object([
-                "affected_tasks": .array([.object(["task_id": .string("fixture-item"), "key": .string("RW-1"),
-                                                  "before_gates": .array([.string("review")]),
-                                                  "after_gates": .array([.string("review"), .string("human_approval")])])]),
-                "active_rounds": .array([.object(["authority_revoked": .boolean(false)])])
-            ]))
-        })
-    }
-
-    private func taxonomy(_ access: ProjectPanelAccess, project: String, dark: Bool) async throws {
-        try await save("taxonomy", dark: dark, ProjectSettingsSheet(
-            project: access.project, client: channel.client, refresh: {}, initialTab: .taxonomy
-        ) { EmptyView() })
-        let data = try await channel.read("taxonomy", project: project)
-        let records = try ProjectTaxonomySnapshot(data, project: project)
-        let status = try XCTUnwrap(records.rows(.status).first { $0.recordID == "review-status" })
-        try await save("status-edit", dark: dark, ProjectTaxonomyForm(selection: .init(kind: .status, row: status), access: access))
-        try await save("status-add", dark: dark, ProjectTaxonomyForm(selection: .init(kind: .status, row: nil), access: access))
-        let tag = try XCTUnwrap(records.rows(.tag).first)
-        try await save("tag-edit", dark: dark, ProjectTaxonomyForm(selection: .init(kind: .tag, row: tag), access: access))
-        let replacements = records.rows(.status).filter { $0.id != status.id && $0.category == status.category }
-        try await save("status-retire", dark: dark, StatusRetirementSheet(status: status, replacements: replacements, access: access))
     }
 
     private var archived: WatchValue {

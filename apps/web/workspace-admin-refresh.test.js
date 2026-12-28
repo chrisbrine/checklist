@@ -112,7 +112,7 @@ for (const reason of ["revoked", "repeat"]) {
     await page.evaluate(key => { state[key] = true; }, reason);
     await enter(page, "Protected", "change");
     await page.waitForFunction(() => state.calls.at(-1).kind === "failed");
-    assert.equal(await page.locator("body").innerText(), "Use Native to continue.");
+    assert.equal(await page.locator("body").innerText(), "Page unavailable. Choose Retry in Checklist or reopen this page.");
     assert.equal(await page.evaluate(() => window.__checklistPage), undefined);
   });
 }

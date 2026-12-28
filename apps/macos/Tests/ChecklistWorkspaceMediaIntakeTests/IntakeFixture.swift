@@ -10,9 +10,11 @@ final class IntakeFixture: Sendable {
     let itemCommand = Record<String>()
     let drop = Record<Bool>()
     let active = Record<Bool>()
+    let retired = Record<Bool>()
 
     var type: [String: Any] {
-        ["id": "type", "project_id": "p", "title": "Scenes", "state": "adopted", "enabled": true,
+        ["id": "type", "project_id": "p", "title": "Scenes", "state": retired.values.last == true ? "retired" : "adopted",
+         "enabled": retired.values.last != true,
          "revision": 2, "adopted_revision_id": "old", "draft_revision_id": "rev",
          "observed_type_token": "private-observation", "draft_revision": ["id": "rev", "schema": ["name": "Story"]]]
     }
@@ -20,7 +22,8 @@ final class IntakeFixture: Sendable {
     var round: [String: Any] {
         let slots = [["id": "first", "label": "Take"], ["id": "second", "label": "Alternate"]]
         let intakes = active.values.last == true ? [["id": "intake", "state": "partial"]] : []
-        return ["id": "round", "title": "Forest", "project_id": "p", "type_id": "type", "state": "draft",
+        return ["id": "round", "title": "Forest", "project_id": "p", "type_id": "type",
+                "state": retired.values.last == true ? "canceled" : "draft",
                 "revision": revisions.values.last ?? 1, "observed_context_token": "private-round",
                 "type_revision": ["schema": ["slots": slots, "fields": [["id": "character"]]]], "intakes": intakes]
     }

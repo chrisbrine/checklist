@@ -67,7 +67,7 @@ export function mountAdmin(root, port, resume) {
     checks.clear();
     reset();
     snapshot = fields = section = resume = null;
-    notice.textContent = "Round unavailable. Check again or switch to Native.";
+    notice.textContent = "Round unavailable. Check your connection and try again.";
     body.replaceChildren(button("Check again", read));
     notice.focus();
   }

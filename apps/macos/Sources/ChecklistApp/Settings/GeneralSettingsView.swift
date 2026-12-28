@@ -10,12 +10,10 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
     let status: String
     let projects: [StorageProject]
     let alerts: DesktopAlertPreferences
-    let open: (StorageLink) -> Void
     let refresh: () -> Void
     let alertsChanged: () -> Void
     let connection: ConnectionContent
     let extraGeneral: AnyView?
-    let storageRefreshID: UUID?
     let integrationRefreshID: UUID?
     let integrationsAvailable: Bool
     @State private var settingsStorageReader = UUID()
@@ -27,10 +25,8 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
         status = context.status
         projects = context.projects
         alerts = context.alerts
-        open = context.open
         refresh = context.refresh
         alertsChanged = context.alertsChanged
-        storageRefreshID = context.storageRefreshID
         integrationRefreshID = context.integrationRefreshID
         integrationsAvailable = context.integrationsAvailable
         self.extraGeneral = extraGeneral
@@ -89,10 +85,7 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
 
     @ViewBuilder private var storage: some View {
         if let client {
-            StorageSettingsView(client: StorageClient(client, namespace: settingsStorageReader), projects: projects,
-                                refreshID: storageRefreshID, open: open)
-                .id(ObjectIdentifier(client))
-                .administration(.storage, client: client, project: nil)
+            AdministrationView(.storage, client: client, project: nil)
         } else {
             ContentUnavailableView("Storage unavailable", systemImage: "externaldrive",
                                    description: Text("Connect this Mac to Checklist in Connection."))
@@ -128,24 +121,19 @@ public struct SettingsContext {
     let status: String
     let projects: [StorageProject]
     let alerts: DesktopAlertPreferences
-    let open: (StorageLink) -> Void
     let refresh: () -> Void
     let alertsChanged: () -> Void
-    let storageRefreshID: UUID?
     var integrationRefreshID: UUID?
     var integrationsAvailable = true
 
-    public init(connection: Connection, projects: [StorageProject], alerts: DesktopAlertPreferences, actions: Actions,
-                storageRefreshID: UUID? = nil) {
+    public init(connection: Connection, projects: [StorageProject], alerts: DesktopAlertPreferences, actions: Actions) {
         client = connection.client
         identity = connection.identity
         status = connection.status
         self.projects = projects
         self.alerts = alerts
-        open = actions.open
         refresh = actions.refresh
         alertsChanged = actions.alertsChanged
-        self.storageRefreshID = storageRefreshID
     }
 
     public func withIntegrations(refreshID: UUID?, available: Bool) -> Self {
@@ -168,12 +156,10 @@ public struct SettingsContext {
     }
 
     public struct Actions {
-        let open: (StorageLink) -> Void
         let refresh: () -> Void
         let alertsChanged: () -> Void
 
-        public init(open: @escaping (StorageLink) -> Void, refresh: @escaping () -> Void, alertsChanged: @escaping () -> Void) {
-            self.open = open
+        public init(refresh: @escaping () -> Void, alertsChanged: @escaping () -> Void) {
             self.refresh = refresh
             self.alertsChanged = alertsChanged
         }

@@ -1,4 +1,5 @@
 import AppKit
+import ChecklistStyle
 import SwiftUI
 import XCTest
 @testable import ChecklistProjectSettings
@@ -6,14 +7,35 @@ import XCTest
 
 @MainActor
 final class IntegrationPaneTests: XCTestCase {
-    func testWorkSettingsHandsCurrentProjectAndOwnerClientToNativeIntegrations() async throws {
+    func testProjectSettingsAndRequirementsOpenTheSharedPresenterWithoutASelector() async throws {
         let fixture = try ProjectSettingsFixture()
         fixture.configure { _, _ in false }
         let project = try ProjectSettingsFixture.wire(ProjectSettingsFixture.row())
         try await fixture.run { channel in
-            let access = ProjectPanelAccess(project: project, client: channel.client, operation: ProjectOperation(), complete: { _ in })
+            for requirements in [false, true] {
+                var presented = false
+                let sheet = ProjectSettingsSheet(project: project, client: channel.client, openRequirements: requirements)
+                    .environment(\.administrationPresenter, { request in
+                        XCTAssertEqual(request.place, requirements ? .requirements : .settings)
+                        XCTAssertEqual(request.project, ProjectSettingsFixture.project)
+                        XCTAssertEqual(request.client, ObjectIdentifier(channel.client))
+                        presented = true
+                        return AnyView(Text("Project editor"))
+                    })
+                let host = NSHostingView(rootView: sheet)
+                XCTAssertGreaterThan(host.fittingSize.height, 0)
+                XCTAssertTrue(presented)
+            }
+        }
+    }
+
+    func testProjectSettingsHandsCurrentProjectAndOwnerClientToNativeIntegrations() async throws {
+        let fixture = try ProjectSettingsFixture()
+        fixture.configure { _, _ in false }
+        let project = try ProjectSettingsFixture.wire(ProjectSettingsFixture.row())
+        try await fixture.run { channel in
             var rendered = false
-            let panel = ProjectWorkPanel(access: access, initialPage: .integrations)
+            let panel = ProjectIntegrationPane(project: project, client: channel.client)
                 .environment(\.projectIntegrations, .init(refreshID: UUID()) { row, client in
                     XCTAssertTrue(client === channel.client)
                     XCTAssertEqual(row["id"].string, ProjectSettingsFixture.project)
@@ -27,9 +49,8 @@ final class IntegrationPaneTests: XCTestCase {
     }
 
     func testDisconnectedPanelCannotConstructIntegrationControls() {
-        let access = ProjectPanelAccess(project: .object(["id": .string("p")]), client: nil,
-                                        operation: ProjectOperation(), complete: { _ in })
-        let host = NSHostingView(rootView: ProjectWorkPanel(access: access, initialPage: .integrations)
+        let project = WatchValue.object(["id": .string("p")])
+        let host = NSHostingView(rootView: ProjectIntegrationPane(project: project, client: nil)
             .environment(\.projectIntegrations, .init(refreshID: UUID()) { _, _ in
                 XCTFail("No owner session")
                 return AnyView(EmptyView())

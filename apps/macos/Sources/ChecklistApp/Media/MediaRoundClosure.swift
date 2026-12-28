@@ -1,20 +1,9 @@
 import ChecklistOwner
-import ChecklistStyle
 import ChecklistTransport
-import SwiftUI
+import Foundation
 
-enum MediaClosureBlock: String, CaseIterable, Identifiable, Sendable {
+enum MediaClosureBlock: String, CaseIterable, Sendable {
     case pending, stale, missingFollowUp = "missing_follow_up"
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .pending: "Pending decisions"
-        case .stale: "Stale decisions"
-        case .missingFollowUp: "Missing follow-up"
-        }
-    }
 }
 
 struct MediaClosureReference: Equatable, Sendable {
@@ -84,89 +73,5 @@ package struct MediaRoundClosure: Equatable, Sendable {
             counts[kind] = count
         }
         return counts
-    }
-}
-
-struct MediaRoundCloseView: View {
-    let api: MediaClient
-    let round: String
-    let committed: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var readiness: MediaRoundClosure?
-    @State private var issue: String?
-    @State private var loading = true
-
-    var body: some View {
-        content.task { await load() }
-    }
-
-    @ViewBuilder private var content: some View {
-        if let issue {
-            MediaFeedbackSheet(title: "Close round", message: issue)
-        } else if loading {
-            ProgressView("Checking if the round can close…").padding(Spacing.page)
-        } else if let readiness, readiness.isBlocked {
-            MediaClosureBlockersView(readiness: readiness, dismiss: { dismiss() })
-        } else if let command = try? readiness?.command(using: api) {
-            MediaCommandDialog(api: api, command: command, unavailableMessage: "No closure available") { _ in committed() }
-        } else {
-            VStack(alignment: .leading, spacing: Spacing.group) {
-                Text("No closure readiness available").foregroundStyle(.secondary)
-                Button("Close", role: .cancel) { dismiss() }
-            }.padding(Spacing.page)
-        }
-    }
-
-    private func load() async {
-        defer { if !Task.isCancelled { loading = false } }
-        do {
-            let current = try await MediaRoundClosure.read(round, using: api)
-            try Task.checkCancellation()
-            readiness = current
-        } catch where !Task.isCancelled { issue = ownerIssue(error) }
-        catch {}
-    }
-}
-
-private struct MediaClosureBlockersView: View {
-    let readiness: MediaRoundClosure
-    let dismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.control) {
-            Text("Close round").checklistFont(.title)
-            summary
-            if let references = readiness.references, !references.isEmpty {
-                referenceList(references)
-            }
-            Button("Close", role: .cancel, action: dismiss)
-        }.padding(Spacing.page).frame(width: 500)
-    }
-
-    private var summary: some View {
-        ForEach(MediaClosureBlock.allCases) { kind in
-            if let count = readiness.counts[kind], count > 0 {
-                LabeledContent(kind.label, value: "\(count)")
-            }
-        }
-    }
-
-    private func referenceList(_ rows: [MediaClosureReference]) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Spacing.control) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, reference in details(reference) }
-            }
-        }.frame(maxHeight: 240)
-    }
-
-    private func details(_ row: MediaClosureReference) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.tight) {
-            Text(row.kind.label).checklistFont(.bodyStrong)
-            LabeledContent("Item", value: row.item)
-            LabeledContent("Target", value: row.target)
-            if let decision = row.decision { LabeledContent("Decision", value: decision) }
-            LabeledContent("Review basis", value: row.basis)
-        }.checklistFont(.caption).textSelection(.enabled)
     }
 }

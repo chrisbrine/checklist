@@ -9,13 +9,9 @@ import XCTest
 
 @MainActor
 final class MediaAdminHandoffTests: XCTestCase {
-    func testRareMediaSheetsEnforceStateTypeHistoryLinkAndIntakeContracts() throws {
+    func testMediaAdministrationEnforcesStateTypeLinkAndIntakeContracts() throws {
         XCTAssertEqual(MediaStarter.allCases.map(\.wireID), ["generic", "text", "animation", "video", "animation_video", "audio"])
         XCTAssertEqual(MediaStarter.animationVideo.schema(title: "Anim")["layout"]["review_in_draft"].bool, true)
-        let historyAccess = MediaRoundAccess(historyOnly: true)
-        XCTAssertTrue(historyAccess.allows(.group))
-        for sheet in MediaRoundSheet.allCases where sheet != .group { XCTAssertFalse(historyAccess.allows(sheet)) }
-        XCTAssertEqual(MediaRoundLanding(opening: true, state: .open, rows: [], more: false).state, .draft)
         let allowed: [String: Set<MediaRoundSheet>] = [
             "draft": [.item, .link, .linkItem, .intake, .publication, .cancel],
             "open": [.link, .linkItem, .bulk, .cancel, .close, .send, .rework, .successor, .context],

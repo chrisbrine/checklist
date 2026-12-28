@@ -240,7 +240,7 @@ async function recovery(tab) {
   assert.equal(await tab.run(async () => {
     pageDesk.destroy();
     const unavailable = mountAdmin(root, null);
-    if (!root.textContent.includes("Use Native")) return false;
+    if (!root.textContent.includes("Storage unavailable")) return false;
     unavailable.destroy();
     const pending = mountAdmin(root, {...port, read: () => new Promise(resolve => { state.release = resolve; })});
     if (!root.textContent.includes("Loading storage")) return false;

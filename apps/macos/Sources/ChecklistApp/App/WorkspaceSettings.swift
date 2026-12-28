@@ -43,9 +43,7 @@ struct WorkspaceSettings: View {
             StorageProject(id: $0.id.project, name: $0.title, archived: $0.value["archived"].bool == true)
         }
         return SettingsContext(connection: connection.settingsStatus, projects: projects,
-                               alerts: runtime.alertPreferences, actions: .init(open: runtime.open,
-                                   refresh: watcher.refresh, alertsChanged: runtime.refreshAlerts),
-                               storageRefreshID: watcher.storageInvalidationID)
+                               alerts: runtime.alertPreferences, actions: .init(refresh: watcher.refresh, alertsChanged: runtime.refreshAlerts))
             .withIntegrations(refreshID: watcher.integrationInvalidationID,
                               available: watcher.integrationsAvailable != false)
     }
@@ -54,6 +52,9 @@ struct WorkspaceSettings: View {
 extension WorkspaceWindowState {
     func adminPresenter(_ runtime: ChecklistRuntime) -> AdministrationPresenter {
         WorkspaceAdministration.presenter(watcher: watcher, preferences: administration,
-            events: runtime.connection.desktopEvents, open: runtime.open)
+            events: runtime.connection.desktopEvents, open: runtime.open) { [weak self] project, round in
+                self?.sheet = nil
+                self?.openRetainedRound(project: project, round: round)
+            }
     }
 }

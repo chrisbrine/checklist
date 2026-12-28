@@ -1,64 +1,6 @@
 import ChecklistOwner
-import ChecklistStyle
 import ChecklistTransport
-import SwiftUI
-
-struct ProjectContextPanel: View {
-    let access: ProjectPanelAccess
-    @State private var draft: ProjectContextDraft
-    @State private var available = true
-
-    init(access: ProjectPanelAccess) {
-        self.access = access
-        _draft = State(initialValue: ProjectContextDraft(access.project))
-    }
-
-    var body: some View {
-        section("Project context") {
-            if available {
-                editor
-            } else {
-                Text("No project context available")
-                    .foregroundStyle(Color.checklistSecondaryText)
-            }
-        }
-    }
-
-    private var editor: some View {
-        Group {
-            TextField("Project brief", text: $draft.brief, axis: .vertical).lineLimit(3...8)
-            decisionsEditor
-            Button("Save context", action: save).disabled(command == nil)
-        }
-        .textFieldStyle(.roundedBorder)
-        .disabled(!access.writable)
-    }
-
-    private var decisionsEditor: some View {
-        DisclosureGroup("Pinned decisions") {
-            ForEach($draft.decisions) { $decision in
-                ProjectDecisionFields(decision: $decision, remove: remove)
-            }
-            Button("Add pinned decision") { draft.decisions.append(.init(.null)) }
-                .disabled(draft.decisions.count >= 25)
-        }
-    }
-
-    private var command: ProjectCommand? {
-        guard let basis = access.reference else { return nil }
-        return draft.command(from: .init(access.project), basis: basis)
-    }
-
-    private func remove(_ id: UUID) { draft.decisions.removeAll { $0.id == id } }
-
-    private func save() {
-        guard available, access.writable, let command, let client = access.client else { return }
-        access.operation.run(client, start: { channel in try await ProjectStep.saveContext(command, through: channel) }) { result in
-            if result == .null { available = false }
-            else { access.complete(result) }
-        }
-    }
-}
+import Foundation
 
 package struct ProjectContextDraft {
     package var brief: String
@@ -126,31 +68,5 @@ package struct ProjectDecisionDraft: Identifiable {
         if let recordID { fields["id"] = .string(recordID) }
         if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields["title"] = .string(title) }
         return .object(fields)
-    }
-}
-
-private struct ProjectDecisionFields: View {
-    @Binding var decision: ProjectDecisionDraft
-    let remove: (UUID) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            TextField("Title (optional)", text: $decision.title)
-            TextField("Decision", text: $decision.body, axis: .vertical).lineLimit(2...5)
-            HStack {
-                ForEach(projectTicketKinds, id: \.self) { kind in
-                    Toggle(kind.capitalized, isOn: included(kind)).toggleStyle(.checkbox)
-                }
-            }
-            if decision.kinds.isEmpty { Text("Applies to all ticket types").foregroundStyle(.secondary) }
-            Button("Remove decision", role: .destructive) { remove(decision.id) }
-        }
-        .checklistCard(padding: Spacing.control)
-    }
-
-    private func included(_ kind: String) -> Binding<Bool> {
-        Binding(get: { decision.kinds.contains(kind) }, set: { included in
-            if included { decision.kinds.insert(kind) } else { decision.kinds.remove(kind) }
-        })
     }
 }

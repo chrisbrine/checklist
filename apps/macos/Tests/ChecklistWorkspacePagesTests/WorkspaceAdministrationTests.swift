@@ -41,18 +41,17 @@ final class WorkspaceAdministrationTests: XCTestCase {
         XCTAssertEqual(AdministrationPlan(.newRound("v")), .intake(.newRound(type: "v")))
     }
 
-    func testWindowSwitchesAreIndependentAndSharedOnlyWithinTheirOwnArea() throws {
+    func testEachWindowKeepsIndependentRecoveryStateForEachArea() throws {
         let suite = "checklist.test.admin.join.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let window = UUID()
-        let choices = AdminPreferences(window: window, defaults: defaults)
-        for area in AdminArea.allCases { XCTAssertFalse(WorkspaceAdministration.preference(for: area, in: choices).shared) }
-        choices.intake.shared = true
-        let restored = AdminPreferences(window: window, defaults: defaults)
-        XCTAssertTrue(WorkspaceAdministration.preference(for: .intake, in: restored).shared)
-        XCTAssertFalse(WorkspaceAdministration.preference(for: .rounds, in: restored).shared)
-        XCTAssertFalse(AdminPreferences(window: UUID(), defaults: defaults).intake.shared)
+        let first = AdminPreferences(window: UUID(), defaults: defaults)
+        let other = AdminPreferences(window: UUID(), defaults: defaults)
+        let pages = [first, other].flatMap { prefs in
+            AdminArea.allCases.map { ObjectIdentifier(WorkspaceAdministration.preference(for: $0, in: prefs)) }
+        }
+        XCTAssertEqual(Set(pages).count, AdminArea.allCases.count * 2)
+        XCTAssertTrue(WorkspaceAdministration.preference(for: .intake, in: first) === first.intake)
     }
 
     func testInstallationStorageRemainsUnscopedAndTheDeskExpiresOnCatalogAndGrantChanges() async throws {
@@ -84,17 +83,47 @@ final class WorkspaceAdministrationTests: XCTestCase {
         }
     }
 
+    private func workspaceWithArchive(_ client: ChecklistClient) throws -> WatchModel {
+        let model = WatchModel()
+        model.client = client
+        model.status = .current
+        model.projects = .loaded([try workspaceRow(), try workspaceRow(id: "q", archived: true)])
+        return model
+    }
+
+    func testTicketCleanupFromAllProjectsRequiresAnExplicitLiveTarget() async throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        try await fixture.withSession { _ in
+            let client = fixture.client
+            let model = try workspaceWithArchive(client)
+            let request = AdministrationRequest(place: .ticketCleanup("t"), client: ObjectIdentifier(client),
+                                                project: "p", sheet: true, changed: {})
+            let scope = try XCTUnwrap(AdministrationScope(watcher: model, request: request))
+            let owner = AdministrationOwner(watcher: model, scope: scope, request: request, open: { _ in XCTFail() })
+            let desk = owner.makeDesk(try XCTUnwrap(AdministrationPlan(request.place)), client: client)
+            XCTAssertEqual(desk.projectID, "p")
+            XCTAssertEqual(desk.area, .storage)
+            XCTAssertTrue(desk.authorized)
+            XCTAssertNil(AdministrationPlan(.ticketCleanup("")))
+            for project in [nil, "q", "unknown"] {
+                let invalid = AdministrationRequest(place: .ticketCleanup("t"), client: ObjectIdentifier(client),
+                                                    project: project, sheet: true, changed: {})
+                XCTAssertNil(AdministrationScope(watcher: model, request: invalid))
+            }
+            model.selectedProject = WatchID("q", "q")
+            XCTAssertFalse(desk.authorized)
+            XCTAssertNil(AdministrationScope(watcher: model, request: request))
+        }
+    }
+
     func testProjectDesksCannotSwitchProjectsClientsOrArchivedPrivileges() async throws {
         let fixture = try OwnerFixture { _, _, _ in false }
         try await fixture.withSession { _ in
             let client = fixture.client
-            let model = WatchModel()
-            model.client = client
-            model.status = .current
+            let model = try workspaceWithArchive(client)
             model.selectedProject = WatchID("p", "p")
-            model.projects = .loaded([try workspaceRow(), try workspaceRow(id: "q", archived: true)])
             let routes: [(AdministrationPlace, AdminArea)] = [
-                (.settings, .settings), (.storage, .storage), (.reviewTypes, .intake), (.round(.context, "r", nil), .rounds),
+                (.settings, .settings), (.requirements, .settings), (.storage, .storage), (.reviewTypes, .intake), (.round(.context, "r", nil), .rounds),
             ]
             var desks: [any AdminDesk] = []
             for (place, area) in routes {

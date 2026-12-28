@@ -1,8 +1,6 @@
 import AppKit
 import ChecklistOwner
-import ChecklistStyle
 import ChecklistTransport
-import SwiftUI
 
 package enum ProjectSetupGuidance {
     static let creationNote =
@@ -61,66 +59,5 @@ extension ProjectSettingsClient {
         if binding == .null { return nil }
         _ = try binding.requiredRevision()
         return try binding.requiredText("label")
-    }
-}
-
-struct ProjectVerifiedWorkspace: View {
-    let access: ProjectPanelAccess
-    @State private var label: String?
-    @State private var issue: String?
-    @State private var reading = true
-    @State private var copied = false
-    @State private var copyIssue: String?
-
-    var body: some View {
-        Group {
-            if reading {
-                ProgressView().controlSize(.small)
-            } else if let issue {
-                Text(issue).foregroundStyle(Color.checklistSecondaryText)
-            } else {
-                workspaceContent
-            }
-        }
-        .task(id: access.client.map(ObjectIdentifier.init)) { await read() }
-    }
-
-    @ViewBuilder
-    private var workspaceContent: some View {
-        LabeledContent("Verified workspace", value: label ?? "No verified binding")
-        if label == nil, let instruction = bindInstruction {
-            Button(copied ? "Copied folder binding instruction" : "Copy folder binding instruction") {
-                copy(instruction)
-            }
-            if let copyIssue { Text(copyIssue).foregroundStyle(Color.checklistSecondaryText) }
-        }
-    }
-
-    private var bindInstruction: String? {
-        guard access.writable, let client = access.client, let projectID = access.project["id"].string else { return nil }
-        return try? ProjectSetupGuidance.workspaceBindInstruction(projectID: projectID, origin: client.origin)
-    }
-
-    private func copy(_ instruction: String) {
-        copied = ProjectSetupGuidance.copy(instruction)
-        copyIssue = copied ? nil : "The instruction could not be copied."
-    }
-
-    private func read() async {
-        reading = true
-        label = nil
-        issue = nil
-        copied = false
-        copyIssue = nil
-        defer { if !Task.isCancelled { reading = false } }
-        guard let client = access.client, let project = access.project["id"].string else { return }
-        do {
-            let channel = try await access.operation.channel(for: client)
-            let current = try await channel.verifiedWorkspaceLabel(project: project)
-            try Task.checkCancellation()
-            label = current
-        } catch {
-            if !Task.isCancelled { issue = WatchIssue(error).title }
-        }
     }
 }

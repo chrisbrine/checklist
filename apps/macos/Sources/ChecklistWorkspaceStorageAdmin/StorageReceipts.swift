@@ -21,6 +21,9 @@ extension StorageVisit {
         receipt = receiptGroup(result)
         if result.succeeded {
             try await finish(request, data: result.data)
+            if ["task_archive", "cleanup_job_retry", "cleanup_job_cancel"].contains(request.method) {
+                owner?.cleanupChanged?()
+            }
         } else {
             try await resetPage()
         }
@@ -94,11 +97,7 @@ extension StorageVisit {
 
     private func resetPage() async throws {
         history = []
-        if let fixed = owner?.projectID {
-            _ = try await display(.project(allowedProject(fixed)))
-        } else {
-            _ = try await display(.home)
-        }
+        _ = try await display(initialScreen())
     }
 
     private func inspected(_ data: WatchValue, incomplete: Bool) async throws {

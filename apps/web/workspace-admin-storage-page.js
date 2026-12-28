@@ -109,7 +109,7 @@ export function mountAdmin(root, port, resume) {
     queued.clear();
     local.clear();
     lock(false);
-    status.textContent = "Storage unavailable. Use Native to continue.";
+    status.textContent = "Storage unavailable. Check your connection, then reload storage.";
     body.replaceChildren();
     if (port?.area === "storage") body.append(button("Reload storage", read));
   }

@@ -17,8 +17,11 @@ enum AdministrationPlan: Equatable {
 
     init?(_ place: AdministrationPlace) {
         switch place {
-        case .settings: self = .settings
+        case .settings, .requirements: self = .settings
         case .storage: self = .storage
+        case .ticketCleanup(let ticket):
+            guard !ticket.isEmpty else { return nil }
+            self = .storage
         case .reviewTypes: self = .intake(.reviewTypes)
         case .newRound(let type): self = .intake(.newRound(type: type))
         case .round(let option, let round, let item):
@@ -86,6 +89,13 @@ struct AdministrationScope: Hashable {
         return entries
     }
 
+    @MainActor private static func permitsSelection(_ request: AdministrationRequest, selected: WatchID?, id: OpaqueID) -> Bool {
+        if case .ticketCleanup = request.place {
+            return request.project != nil && (selected == nil || selected?.project.opaqueID == id)
+        }
+        return !request.sheet || selected?.project.opaqueID == id
+    }
+
     @MainActor init?(watcher: WatchModel, request: AdministrationRequest) {
         guard let plan = AdministrationPlan(request.place), let entries = Self.projects(watcher, client: request.client) else { return nil }
         let target = request.project.opaqueID
@@ -93,7 +103,7 @@ struct AdministrationScope: Hashable {
         let id = target ?? selected?.project.opaqueID ?? entries[0].id
         guard let anchor = entries.first(where: { $0.id == id }),
               plan.permits(archived: anchor.archived, project: request.project) else { return nil }
-        if request.sheet && selected?.project.opaqueID != id { return nil }
+        guard Self.permitsSelection(request, selected: selected, id: id) else { return nil }
         self.anchor = anchor
         self.client = request.client
         window = ObjectIdentifier(watcher)
@@ -107,16 +117,26 @@ struct AdministrationScope: Hashable {
 @MainActor
 package enum WorkspaceAdministration {
     package static func presenter(watcher: WatchModel, preferences: AdminPreferences,
-                                  events: DesktopEvents, open: @escaping @MainActor (StorageLink) -> Void) -> AdministrationPresenter {
-        { request, native in
+                                  events: DesktopEvents, open: @escaping @MainActor (StorageLink) -> Void,
+                                  openRound: @escaping @MainActor (String, String) -> Void) -> AdministrationPresenter {
+        { request in
             guard let scope = AdministrationScope(watcher: watcher, request: request),
-                  let client = watcher.client, let plan = AdministrationPlan(request.place) else { return native }
+                  let client = watcher.client, let plan = AdministrationPlan(request.place) else {
+                return AnyView(ContentUnavailableView("Page unavailable", systemImage: "lock",
+                    description: Text("Check your connection and project access, then reopen this page.")))
+            }
             let owner = AdministrationOwner(watcher: watcher, scope: scope, request: request, open: open)
             let desk = owner.makeDesk(plan, client: client)
+            if let intake = desk as? IntakeDesk {
+                intake.openRetainedRound = { round in
+                    guard owner.authorized() else { return }
+                    openRound(scope.anchor.id.rawValue, round)
+                }
+            }
             let preference = preference(for: desk.area, in: preferences)
             let project = PageProject(id: scope.anchor.id.rawValue, name: scope.anchor.name)
             return AnyView(AdministrationContent(mount: .init(owner, desk), project: project, preference: preference,
-                host: (client, events), native: native).id(scope))
+                host: (client, events)).id(scope))
         }
     }
 
@@ -160,8 +180,15 @@ final class AdministrationOwner {
         let project = scope.anchor.id.rawValue
         switch plan {
         case .settings:
-            return ProjectAdminDesk(client: client, projectID: project, authorized: authorized, refresh: changed)
+            return ProjectAdminDesk(client: client, projectID: project, authorized: authorized, refresh: changed,
+                                    openRequirements: request.place == .requirements)
         case .storage:
+            if case .ticketCleanup(let ticket) = request.place {
+                let desk = StorageAdminDesk(client: client, projects: scope.catalog.map(\.storage),
+                                            ticket: (project, ticket), authorized: authorized, open: open)
+                desk.cleanupChanged = changed
+                return desk
+            }
             return StorageAdminDesk(client: client, projects: scope.catalog.map(\.storage), projectID: scope.project?.rawValue,
                                     authorized: authorized, open: open)
         case .intake(let target):
@@ -185,18 +212,10 @@ private struct AdministrationContent: View {
     let project: PageProject
     let preference: PagePreference
     let host: (ChecklistClient, DesktopEvents)
-    let native: AnyView
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading) {
-            AdminPage(desk: mount.desk, project: project, host: host, preference: preference) { native }
-            if preference.shared, mount.owner.request.sheet {
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-        }
-        .frame(minWidth: preference.shared ? 560 : nil, minHeight: preference.shared ? 440 : nil)
-        .onAppear { mount.owner.active = true }
-        .onDisappear { mount.owner.active = false; mount.desk.end() }
+        AdminPage(desk: mount.desk, project: project, host: host, preference: preference)
+            .onAppear { mount.owner.active = true }
+            .onDisappear { mount.owner.active = false; mount.desk.end() }
     }
 }
