@@ -309,3 +309,51 @@ fn require_bearer_permissions_and_known_sentry_expiry() {
         assert!(reply.credential(id, "host".into(), now).is_err());
     }
 }
+
+#[tokio::test]
+async fn device_setup_failures_are_safe_and_never_create_grants() {
+    for (status, error, expected) in [
+        (
+            StatusCode::BAD_REQUEST,
+            "device_flow_disabled",
+            "device_flow_disabled",
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            "incorrect_client_credentials",
+            "invalid_client",
+        ),
+        (StatusCode::UNAUTHORIZED, "invalid_client", "invalid_client"),
+        (
+            StatusCode::OK,
+            "device_flow_disabled",
+            "device_flow_disabled",
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            "unknown_provider_text",
+            "registration_rejected",
+        ),
+    ] {
+        let mut service = offline_service(rejected_registration(status, error)).await;
+        service.oauth.clients.clear();
+        let req = request(StageMethodKind::OauthStart, "start:test-registration");
+        let response = service.stage_credential(req).await.unwrap();
+        assert!(response.credential_handle.is_empty());
+        assert_eq!(
+            serde_json::to_value(response.oauth).unwrap(),
+            json!({"status":expected})
+        );
+        assert!(service.oauth.grants.lock().unwrap().is_empty());
+    }
+}
+
+fn rejected_registration(status: StatusCode, error: &'static str) -> Router {
+    Router::new().route("/login/device/code", post(move || async move {
+        let body = json!({
+            "error": error, "error_description": "private", "error_uri": "https://wrong.invalid",
+            "user_code": "ABCD-WXYZ", "device_code": "hidden", "expires_in": 300
+        });
+        (status, Json(body))
+    }))
+}

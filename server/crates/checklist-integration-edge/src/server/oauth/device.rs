@@ -2,7 +2,7 @@
 use super::{INVALID, Result};
 use crate::credentials::{SecretString, StagedSecretInput};
 use crate::error::EdgeError;
-use crate::protocol::StageCredentialRequest;
+use crate::protocol::{OAuthProgress, StageCredentialRequest};
 use checklist_integration_core::{CredentialKind, IntegrationProviderManifest};
 use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
@@ -121,5 +121,32 @@ impl TokenReply {
             "sentry" => has("org:read") && has("project:read") && has("event:write"),
             _ => false,
         }
+    }
+}
+
+/// Expose only closed, local statuses. Descriptions and links are provider-controlled.
+pub(super) fn registration_error(code: &str) -> OAuthProgress {
+    match code {
+        "device_flow_disabled" => OAuthProgress::DeviceFlowDisabled,
+        "incorrect_client_credentials" | "invalid_client" => OAuthProgress::InvalidClient,
+        "access_denied" => OAuthProgress::Denied,
+        _ => OAuthProgress::RegistrationRejected,
+    }
+}
+
+#[derive(Deserialize)]
+struct StartEnvelope {
+    error: Option<String>,
+}
+
+pub(super) fn start_error(status: u16, raw: &[u8]) -> Result<Option<OAuthProgress>> {
+    if !matches!(status, 200 | 400 | 401 | 403) {
+        return Err(INVALID);
+    }
+    let envelope: StartEnvelope = serde_json::from_slice(raw).map_err(|_| INVALID)?;
+    match envelope.error {
+        Some(code) => Ok(Some(registration_error(&code))),
+        None if status == 200 => Ok(None),
+        None => Ok(Some(OAuthProgress::RegistrationRejected)),
     }
 }

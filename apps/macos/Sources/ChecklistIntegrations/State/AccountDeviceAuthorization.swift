@@ -21,7 +21,7 @@ enum DeviceProvider: String {
 }
 
 private enum DeviceFailure: Error {
-    case unavailable, denied, expired, invalidReply
+    case unavailable, denied, expired, invalidReply, disabled, invalidClient, registrationRejected
 }
 
 @MainActor
@@ -86,7 +86,8 @@ extension AddAccountViewModel {
     }
 
     private func approvedHandle(_ service: DeviceProvider) async throws -> String {
-        let start = needsDeviceClientID ? "start:" + deviceClientID : "start"
+        let suppliedID = needsDeviceClientID ? deviceClientID : ""
+        let start = suppliedID.isEmpty ? "start" : "start:" + suppliedID
         deviceClientID = ""
         var request = CredentialStageRequest(providerID: service.rawValue, methodKind: .oauthStart,
                                              secretPayload: start, host: effectiveHost)
@@ -98,11 +99,9 @@ extension AddAccountViewModel {
             try Task.checkCancellation()
             guard Date.now < deadline else { throw DeviceFailure.expired }
             guard let oauth = reply.oauth else {
-                guard request.methodKind == .oauthPoll, !reply.credentialHandle.isEmpty,
-                      reply.credentialHandle != request.secretPayload, let expiry = reply.expiresAt,
-                      expiry > .now else { throw DeviceFailure.invalidReply }
-                return reply.credentialHandle
+                return try validatedHandle(reply, for: request)
             }
+            if oauth.status == "device_flow_disabled" { deviceClientID = suppliedID }
             let pending = try pendingAuthorization(oauth, reply: reply)
             deadline = min(deadline, pending.expiry)
             scheduleExpiry(deadline)
@@ -112,6 +111,13 @@ extension AddAccountViewModel {
             request.secretPayload = pending.handle
             try await waitForPoll(pending.interval)
         }
+    }
+
+    private func validatedHandle(_ reply: CredentialStageResponse, for request: CredentialStageRequest) throws -> String {
+        guard request.methodKind == .oauthPoll, !reply.credentialHandle.isEmpty,
+              reply.credentialHandle != request.secretPayload, let expiry = reply.expiresAt,
+              expiry > .now else { throw DeviceFailure.invalidReply }
+        return reply.credentialHandle
     }
 
     private func pendingAuthorization(
@@ -129,6 +135,9 @@ extension AddAccountViewModel {
     private func requirePending(_ status: String) throws {
         switch status {
         case "unavailable": throw DeviceFailure.unavailable
+        case "device_flow_disabled": throw DeviceFailure.disabled
+        case "invalid_client": throw DeviceFailure.invalidClient
+        case "registration_rejected": throw DeviceFailure.registrationRejected
         case "expired": throw DeviceFailure.expired
         case "denied": throw DeviceFailure.denied
         case "pending": break
@@ -153,11 +162,30 @@ extension AddAccountViewModel {
         }
     }
 
+    private func registrationGuidance(_ error: Error) -> String {
+        let provider = selectedProvider?.displayName ?? "The provider"
+        if !needsDeviceClientID {
+            return "\(provider) rejected the server’s OAuth registration. Check its client ID and device flow settings."
+        }
+        if case DeviceFailure.invalidClient = error {
+            return "\(provider) rejected the client ID. Copy the public Client ID from your existing OAuth app and try again."
+        }
+        if deviceProvider == .github {
+            if case DeviceFailure.disabled = error {
+                return "GitHub says device flow is off. Open your OAuth app, select Enable Device Flow, save, then authorize again."
+            }
+            return "GitHub rejected the request. Check the Client ID and Enable Device Flow setting on your existing OAuth app."
+        }
+        return "\(provider) rejected the request. Check that this client ID supports device authorization."
+    }
+
     private func deviceFailure(_ error: Error) {
         let message: String
         switch error {
         case DeviceFailure.denied: message = "Authorization was declined. Start again or choose another method."
         case DeviceFailure.expired: message = "The code expired. Start again to get a new one."
+        case DeviceFailure.disabled, DeviceFailure.invalidClient, DeviceFailure.registrationRejected:
+            message = registrationGuidance(error)
         case DeviceFailure.unavailable:
             needsDeviceClientID = true
             message = "OAuth setup needs a registered client ID. You can also use the \(tokenMethodLabel) tab."

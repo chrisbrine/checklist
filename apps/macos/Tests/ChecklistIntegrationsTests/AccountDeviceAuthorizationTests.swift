@@ -47,6 +47,58 @@ final class AccountDeviceAuthorizationTests: XCTestCase {
         }
     }
 
+    func testDeviceRegistrationFailuresExplainRecoveryWithoutOpeningOrConnecting() async {
+        for (status, hint) in [("device_flow_disabled", "flow is off"), ("invalid_client", "rejected the client ID"),
+                               ("registration_rejected", "Enable Device Flow")] {
+            let wire = AuthorizationWire()
+            let client = wire.client { step in
+                let reason = step == 1 ? "unavailable" : status
+                return Data("""
+                {"credential_handle":"","oauth":{"status":"\(reason)","error_description":"private"}}
+                """.utf8)
+            }
+            let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()],
+                                            config: .init(openURL: { _ in XCTFail("Unexpected URL") }))
+            await model.submitCredential()
+            model.deviceClientID = "fixture123"
+            await model.submitCredential()
+            guard case .failed(let message) = model.outcome else { return XCTFail("Expected setup help") }
+            XCTAssertTrue(message.contains(hint))
+            XCTAssertFalse(message.contains("private") || message.contains("fixture123"))
+            XCTAssertEqual(model.deviceClientID, status == "device_flow_disabled" ? "fixture123" : "")
+            XCTAssertNil(model.deviceCode)
+            XCTAssertEqual(wire.stages.values.count, 2)
+            XCTAssertTrue(wire.commands.values.isEmpty)
+            model.handleDismissOrLock()
+            XCTAssertEqual(model.deviceClientID, "")
+        }
+    }
+
+    func testGitHubRetryAfterEnablingDeviceFlowReusesPublicIDOnlyOnPress() async {
+        let wire = AuthorizationWire(), urls = Record<URL>()
+        let client = wire.client { step in
+            switch step {
+            case 1: return Data(#"{"credential_handle":"","oauth":{"status":"device_flow_disabled"}}"#.utf8)
+            case 2: return AuthorizationWire.pending()
+            default: return AuthorizationWire.success
+            }
+        }
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()],
+                                        config: .init(openURL: { urls.add($0) }))
+        model.waitForPoll = { _ in }
+        model.needsDeviceClientID = true
+        model.deviceClientID = "fixture123"
+        await model.submitCredential()
+        XCTAssertTrue(urls.values.isEmpty)
+        XCTAssertTrue(wire.commands.values.isEmpty)
+        XCTAssertNil(model.connectBlockedReason)
+        await model.submitCredential()
+        XCTAssertEqual(wire.stages.values.compactMap { $0["secret_payload"] }, ["start:fixture123", "start:fixture123", "opaque"])
+        XCTAssertEqual(urls.values.map(\.absoluteString), ["https://github.com/login/device"])
+        XCTAssertEqual(wire.commands.values.count, 1)
+        XCTAssertTrue(model.deviceClientID.isEmpty)
+    }
+
     func testTokenFallbackDiscoversAllOrganizationPagesWithoutProjectOrSelection() async {
         let client = FakeIntegrationsClient(), reads = Record<ScopesListRequest>()
         client.organizationsHandler = { request in

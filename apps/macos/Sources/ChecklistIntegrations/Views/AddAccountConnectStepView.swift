@@ -43,8 +43,11 @@ struct AddAccountConnectStepView: View {
     private func clientRegistration(_ service: DeviceProvider) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             if service == .github {
-                Link("Register a GitHub OAuth App ↗", destination: URL(string: "https://github.com/settings/applications/new")!)
-                Text("Enable Device Flow for the app. Checklist uses a code instead of the callback URL.")
+                Link("Open your GitHub OAuth apps ↗", destination: URL(string: "https://github.com/settings/developers")!)
+                Text("Open the app, check Enable Device Flow and save. Copy its Client ID below.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Link("Register a new OAuth app ↗", destination: URL(string: "https://github.com/settings/applications/new")!)
+                    .checklistFont(.caption)
             } else {
                 Link("Sentry device authorization guide ↗", destination: URL(string: "https://docs.sentry.io/api/auth/")!)
             }

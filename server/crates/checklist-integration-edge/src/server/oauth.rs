@@ -12,7 +12,6 @@ use reqwest::{
     Method,
     header::{ACCEPT, CONTENT_TYPE, HeaderValue, USER_AGENT},
 };
-use serde::de::DeserializeOwned;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -150,7 +149,10 @@ impl DeviceFlows {
                 grant.next = now + Duration::seconds(grant.interval);
                 self.save(grant, now)?
             }
-            "access_denied" => OAuthProgress::Denied,
+            "access_denied"
+            | "device_flow_disabled"
+            | "incorrect_client_credentials"
+            | "invalid_client" => device::registration_error(error),
             "expired_token" | "token_expired" => OAuthProgress::Expired,
             _ => return Err(INVALID),
         };
@@ -226,7 +228,11 @@ impl EdgeService {
             ("device_code", grant.device_code.expose()),
             ("grant_type", GRANT_TYPE),
         ];
-        let reply = self.oauth_post(manifest, &req, spec.token, &form).await?;
+        let (status, raw) = self.oauth_post(manifest, &req, spec.token, &form).await?;
+        let reply: TokenReply = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
+        if status != 200 && !(status == 400 && reply.error.is_some()) {
+            return Err(INVALID);
+        }
         self.finish_grant(binding, grant, host, reply, OffsetDateTime::now_utc())
     }
 
@@ -248,8 +254,12 @@ impl EdgeService {
             ));
         };
         let form = [("client_id", id), ("scope", spec.scope)];
-        let reply = self.oauth_post(manifest, req, spec.start, &form).await?;
+        let (status, raw) = self.oauth_post(manifest, req, spec.start, &form).await?;
         let now = OffsetDateTime::now_utc();
+        if let Some(reason) = device::start_error(status, &raw)? {
+            return Ok(progress(host, reason, now));
+        }
+        let reply = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
         let grant = Grant::new(req, id.to_owned(), reply, now)?;
         let expires = grant.expires;
         Ok(progress(host, self.oauth.save(grant, now)?, expires))
@@ -273,13 +283,13 @@ impl EdgeService {
         self.save_staged(binding, staged, None, None)
     }
 
-    async fn oauth_post<T: DeserializeOwned>(
+    async fn oauth_post(
         &self,
         manifest: &IntegrationProviderManifest,
         req: &StageCredentialRequest,
         url: &str,
         form: &[(&str, &str)],
-    ) -> Result<T> {
+    ) -> Result<(u16, Zeroizing<Vec<u8>>)> {
         let mut post = EgressRequest::get(url, &req.correlation_id);
         post.method = Method::POST;
         post.reject_redirects = true;
@@ -304,14 +314,6 @@ impl EdgeService {
             .execute(manifest, post, &self.rate_limiter)
             .await
             .map_err(|_| EdgeError::AppFlowFailed("device authorization request failed"))?;
-        let raw = Zeroizing::new(response.body);
-        if response.status != 200
-            && !(response.status == 400
-                && req.method_kind == StageMethodKind::OauthPoll
-                && serde_json::from_slice::<TokenReply>(&raw).is_ok_and(|r| r.error.is_some()))
-        {
-            return Err(INVALID);
-        }
-        serde_json::from_slice(&raw).map_err(|_| INVALID)
+        Ok((response.status, Zeroizing::new(response.body)))
     }
 }

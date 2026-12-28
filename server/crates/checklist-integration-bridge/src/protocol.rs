@@ -77,6 +77,9 @@ pub struct StageCredentialRequest {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum OAuthProgress {
     Unavailable,
+    DeviceFlowDisabled,
+    InvalidClient,
+    RegistrationRejected,
     Denied,
     Expired,
     Pending {
