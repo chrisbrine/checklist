@@ -5,6 +5,68 @@ import XCTest
 @testable import ChecklistTransport
 
 final class ProjectOperationTests: XCTestCase {
+    private func holdRestore(_ fixture: ProjectSettingsFixture, at path: String) -> Record<LoopbackHTTPS.Reply> {
+        let replies = Record<LoopbackHTTPS.Reply>()
+        fixture.configure { request, reply in
+            if request.path == "/v1/projects" {
+                var row = ProjectSettingsFixture.row()
+                row["archived"] = true
+                reply.json(["data": ["projects": [row]]], headers: ProjectSettingsFixture.noStore)
+                return true
+            }
+            guard request.path == path else { return false }
+            _ = replies.add(reply)
+            return true
+        }
+        return replies
+    }
+
+    @MainActor
+    func testHeldRestoreUsesTheDisplayedRevisionAndSendsOnce() async throws {
+        let fixture = try ProjectSettingsFixture()
+        let path = "/v1/commands/project_archive"
+        let replies = holdRestore(fixture, at: path)
+        try await fixture.run { channel in
+            let project = ProjectSettingsFixture.project
+            let displayed = try await channel.project(project)
+            XCTAssertEqual(displayed["archived"].bool, true)
+            let basis = try ProjectRevision(displayed, project: project)
+            let command = ProjectCommand.archive(basis, archived: false)
+            let model = ProjectOperation()
+            var revisions = [Int64?]()
+            let press = { @MainActor in
+                model.run(channel.client, start: { try await ProjectStep.send(command, through: $0) }) { result in
+                    revisions.append(result["revision"].integer)
+                }
+            }
+            fixture.device.permit()
+            press()
+            let deadline = ContinuousClock.now + .seconds(3)
+            while replies.values.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let reply = try XCTUnwrap(replies.values.first)
+            XCTAssertTrue(model.blocked)
+            press()
+            XCTAssertTrue(revisions.isEmpty)
+            let request = try XCTUnwrap(fixture.posts(path).first)
+            XCTAssertEqual(request.fields["project_id"] as? String, project)
+            XCTAssertEqual(request.fields["expected_revision"] as? Int, 7)
+            XCTAssertEqual(request.fields["archived"] as? Bool, false)
+            let id = try XCTUnwrap(request.headers["checklist-command-id"])
+            let held = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(held, [id])
+            _ = fixture.command(request, reply, data: ProjectSettingsFixture.row(8))
+            try await settled(model)
+            XCTAssertEqual(revisions, [8])
+            XCTAssertTrue(model.canDismiss)
+            let pending = try await fixture.client.pendingCommandIDs()
+            XCTAssertTrue(pending.isEmpty)
+        }
+        XCTAssertEqual(fixture.posts(path).count, 1)
+        XCTAssertEqual(fixture.posts("/v1/command-admissions").count, 1)
+    }
+
     @MainActor
     func testAcceptedOperationCannotDismissUntilReceiptIsTerminal() async throws {
         let fixture = try ProjectSettingsFixture()

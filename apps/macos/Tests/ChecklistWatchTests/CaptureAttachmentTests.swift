@@ -46,10 +46,11 @@ final class CaptureAttachmentTests: XCTestCase {
         let ticket = WatchID("p", "ticket")
         let upload = CaptureAttachmentTransfer(file: staged, ticket: ticket, client: fixture.client, staging: staging)
         fixture.device.permit(2)
-        let first = try await upload.send()
+        let first = try await upload.send(displayedRevision: 4)
         XCTAssertEqual(first, .pending(witness.attachCommand))
-        let second = try await upload.send()
+        let second = try await upload.send(displayedRevision: 5)
         guard case let .committed(command, row) = second else { return XCTFail("Expected committed attachment") }
+        XCTAssertEqual(command, witness.attachCommand)
         XCTAssertEqual(row["id"].string, witness.seriesID)
         try await upload.acknowledge(command)
         try await upload.acknowledge(command)
@@ -110,7 +111,10 @@ private struct CaptureAttachmentFixture: Sendable {
         switch (request.method, request.path) {
         case ("GET", "/v1/projects"): WatchFixture.projects(reply)
         case ("GET", "/v1/tickets"): reply.json(WatchFixture.page(tasks: []))
-        case ("GET", "/v1/projects/p/tickets/ticket"): reply.json(["data": WatchFixture.record("ticket", "p", "queued")])
+        case ("GET", "/v1/projects/p/tickets/ticket"):
+            var ticket = WatchFixture.record("ticket", "p", "queued")
+            if seen.values.contains("attach") { ticket["revision"] = 5 }
+            reply.json(["data": ticket])
         case ("POST", "/v1/command-admissions"): admission(reply)
         case ("POST", "/v1/projects/p/uploads"): reserve(request, reply, service)
         case ("PUT", path): put(request, reply)

@@ -191,6 +191,14 @@ final class TicketsSurfaceTests: XCTestCase {
         )
     }
 
+    func testFilesAddCarriesHostRevision() async throws {
+        let (surface, sink, _) = makeSurface()
+        try deliverSingleTicket(on: surface)
+        try await ask("files_add", ["project_id": "p", "task_id": "t1"], on: surface)
+        let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("7"))
+        XCTAssertEqual(sink.intents, [.filesAdd(displayed)])
+    }
+
     func testBulkFormResolvesRevisionsFromHostAndRefusesForeignOrOverlappingRequests() async throws {
         let (surface, sink, _) = makeSurface()
         try deliverSingleTicket(on: surface)
@@ -236,6 +244,27 @@ final class TicketsSurfaceTests: XCTestCase {
         XCTAssertFalse(note.contains("secret query"))
         XCTAssertTrue(note.contains(#""kind":"tickets""#))
         XCTAssertTrue(note.contains(#""id":"t1""#))
+    }
+
+    func testArchivingClearsTheStripRefusesOldEditsAndStillOffersRestore() async throws {
+        let (surface, sink, _) = makeSurface()
+        try deliverSingleTicket(on: surface)
+        let selection = ["project_id": "p", "task_id": "t1", "revision": "7"]
+        try await ask("ticket_selection", selection, on: surface)
+        surface.scope(to: [PageProject(id: "p", name: "First", archived: true), projects[1]])
+        XCTAssertEqual(sink.intents.last, .deselect)
+        for (kind, fields) in [("ticket_selection", selection), ("new_ticket", ["project_id": "p"]),
+                               ("files_add", ["project_id": "p", "task_id": "t1"])] {
+            do {
+                try await ask(kind, fields, on: surface)
+                XCTFail("Archived project accepted \(kind)")
+            } catch is PageRefusal {}
+        }
+        try await ask("native_sheet", ["project_id": "p", "sheet": "project_settings"], on: surface)
+        XCTAssertEqual(sink.intents.last, .nativeSheet(project: TicketID("p"), sheet: .projectSettings))
+        surface.scope(to: projects)
+        try await ask("new_ticket", ["project_id": "p"], on: surface)
+        XCTAssertEqual(sink.intents.last, .newTicket(project: TicketID("p"), epic: nil))
     }
 
     func testReviewFormAcceptsFindingRequestAndTargetIDsAndRefusesConflicts() async throws {

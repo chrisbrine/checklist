@@ -193,7 +193,7 @@ TicketIntent.copyText(_:)
 TicketIntent.deselect
 TicketIntent.fileLookup(project:task:)
 TicketIntent.fileManage(_:)
-TicketIntent.filesAdd(project:task:)
+TicketIntent.filesAdd(_:)
 TicketIntent.formKind
 TicketIntent.groupForm(_:)
 TicketIntent.handOut(_:)

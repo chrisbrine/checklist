@@ -37,7 +37,7 @@ final class WorkPanelsContractTests: XCTestCase {
             XCTAssertNotNil(provider.form(for: intent, entry: .page, close: {}), form.rawValue)
         }
         // Unrelated forms return nil so other providers handle them.
-        XCTAssertNil(provider.form(for: .filesAdd(project: project, task: task), entry: .page, close: {}))
+        XCTAssertNil(provider.form(for: .filesAdd(displayed), entry: .page, close: {}))
         XCTAssertNil(provider.form(for: .newTicket(project: project, epic: nil), entry: .page, close: {}))
     }
 

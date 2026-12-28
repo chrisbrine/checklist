@@ -32,7 +32,10 @@ enum TicketsIntentBuilder {
         switch request.kind {
         case "note": return try note(request, shown: shown, projects: projects)
         case "note_correct": return try noteCorrect(request, shown: shown, projects: projects)
-        case "files_add": return try taskAction(request, shown: shown, projects: projects) { .filesAdd(project: $0, task: $1) }
+        case "files_add":
+            let proj = try project(request, in: projects), task = PageID(request.text("task_id"))
+            guard let ticket = shown.ticket(project: proj, id: task) else { throw PageRefusal() }
+            return .filesAdd(.init(project: TicketID(proj.text), id: TicketID(task.text), revision: TicketID(ticket.revision)))
         case "file_manage": return try fileManage(request, shown: shown, projects: projects)
         case "file_lookup": return try taskAction(request, shown: shown, projects: projects) { .fileLookup(project: $0, task: $1) }
         case "source_lookup": return try taskAction(request, shown: shown, projects: projects) { .sourceLookup(project: $0, task: $1) }

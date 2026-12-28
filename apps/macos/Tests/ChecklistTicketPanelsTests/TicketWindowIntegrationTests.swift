@@ -112,13 +112,29 @@ final class TicketWindowIntegrationTests: XCTestCase {
         XCTAssertFalse(host.drop(urls))
         watcher.open(.ticket(WatchID("p", "t")))
         XCTAssertTrue(host.drop(urls))
-        XCTAssertEqual(host.router.activeForm?.intent, .filesAdd(project: ticket.project, task: ticket.id))
+        let displayed = DisplayedRevision(project: ticket.project, id: ticket.id, revision: selection.revision)
+        XCTAssertEqual(host.router.activeForm?.intent, .filesAdd(displayed))
         XCTAssertFalse(host.drop(urls))
         host.router.dismissForm()
         watcher.close()
         XCTAssertTrue(host.router.receive(.deselect))
         XCTAssertTrue(host.drop(urls))
         XCTAssertEqual(host.router.activeForm?.intent, .newTicket(project: ticket.project, epic: nil))
+    }
+
+    func testArchivedTicketInAllProjectsRefusesDropsEvenAfterDeselect() throws {
+        let watcher = WatchModel()
+        let archived = try XCTUnwrap(WatchRow(.object([
+            "id": .string("p"), "project_id": .string("p"), "name": .string("Old"), "archived": .boolean(true),
+        ])))
+        watcher.projects = .loaded([archived])
+        let preference = TicketPagePreferences(window: nil, defaults: try isolatedPreferences()).tickets
+        let host = TicketPageHost(client: try offlineClient(), watcher: watcher, preference: preference)
+        watcher.open(.ticket(WatchID("p", "t")))
+        XCTAssertNil(host.windowAdapter.query.project)
+        XCTAssertEqual(host.windowAdapter.opened.last, ticket)
+        XCTAssertFalse(host.drop([URL(filePath: "/fixture/report.txt")]))
+        XCTAssertNil(host.router.activeForm)
     }
 
     func testNativeEpicSearchAndMemberDoNotReplaceTicketFilters() {

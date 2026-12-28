@@ -31,6 +31,7 @@ package final class TicketPageHost {
     package let router: TicketIntentRouter
     let notes: NoteFormProvider
     let edits: EditFormProvider
+    private let watcher: WatchModel
 
     package init(
         client: ChecklistClient,
@@ -40,6 +41,7 @@ package final class TicketPageHost {
         defaults: UserDefaults = .standard
     ) {
         let adapter = WatchTicketWindow(watcher: watcher, defaults: defaults)
+        self.watcher = watcher
         self.windowAdapter = adapter
         let refresh: @MainActor () -> Void = { [commands] in commands.ask(.refresh) }
         notes = NoteFormProvider(client: client, onDidChange: refresh)
@@ -63,12 +65,17 @@ package final class TicketPageHost {
 
     func drop(_ urls: [URL]) -> Bool {
         guard !router.isPresentingControl else { return false }
+        let target = windowAdapter.opened.last?.project ?? windowAdapter.query.project
+        if let target, watcher.projects.value?.contains(where: {
+            TicketID($0.id.project) == target && $0.value["archived"].bool == true
+        }) == true { return false }
         let drops = notes.dropCoordinator
         defer { drops.clearPendingTicketDrop() }
         switch drops.handleDrop(urls, selection: notes.strip.selection) {
         case let .attachToTicket(project, task, _):
             guard windowAdapter.opened.last == OpenedRecord(project: project, id: task, kind: .ticket) else { return false }
-            return router.receive(.filesAdd(project: project, task: task))
+            guard let revision = notes.strip.selection?.revision else { return false }
+            return router.receive(.filesAdd(.init(project: project, id: task, revision: revision)))
         case let .newTicket(files):
             // Capture starts with the project picker unselected in All Tickets.
             let project = windowAdapter.query.project ?? TicketID("")

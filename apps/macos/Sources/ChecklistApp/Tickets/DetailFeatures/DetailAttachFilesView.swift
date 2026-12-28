@@ -7,23 +7,25 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 package struct DetailAttachFilesView: View {
+    package typealias Selection = (revision: Int64, droppedURLs: [URL])
+
     let ticket: WatchID
     let client: ChecklistClient
     let entry: CommitEntry
-    let initialDroppedURLs: [URL]
+    let selection: Selection?
     let didChange: () -> Void
 
     package init(
         ticket: WatchID,
         client: ChecklistClient,
         entry: CommitEntry = .native,
-        initialDroppedURLs: [URL] = [],
+        selection: Selection? = nil,
         didChange: @escaping () -> Void
     ) {
         self.ticket = ticket
         self.client = client
         self.entry = entry
-        self.initialDroppedURLs = initialDroppedURLs
+        self.selection = selection
         self.didChange = didChange
     }
     @Environment(\.dismiss) private var dismiss
@@ -133,7 +135,7 @@ package struct DetailAttachFilesView: View {
             guard try await client.currentScope() == scope else { throw ClientError.stale }
             draft = saved
             ready = true
-            if !initialDroppedURLs.isEmpty { accept(initialDroppedURLs) }
+            if let urls = selection?.droppedURLs, !urls.isEmpty { accept(urls) }
         } catch {
             release()
             if !(error is CancellationError) { issue = ownerIssue(error) }
@@ -185,10 +187,18 @@ package struct DetailAttachFilesView: View {
 
     private func sendOne(_ file: StagedTicketAttachment) async throws -> Bool {
         guard draft.locked == nil || draft.locked == file.id else { throw ClientError.invalidResponse }
-        var next = draft
+        let original = draft
+        var next = original
         next.locked = file.id
         try await save(next)
-        let result = try await file.send(to: ticket, using: client)
+        let result: OwnerResult
+        do {
+            result = try await file.send(to: ticket, using: client, displayedRevision: selection?.revision)
+        } catch WatchIssue.changed {
+            // A stale selection failed before reservation. Preserve any earlier lock.
+            try await save(original)
+            throw WatchIssue.changed
+        }
         guard case .committed(let command, _) = result else { return false }
         next = draft
         next.files.removeAll { $0.id == file.id }

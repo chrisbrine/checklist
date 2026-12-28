@@ -40,7 +40,7 @@ package enum TicketIntent: Equatable, Sendable {
     case newTicket(project: TicketID, epic: TicketID?)
     case note(project: TicketID, target: TicketSelectionTarget)
     case noteCorrect(project: TicketID, message: TicketID)
-    case filesAdd(project: TicketID, task: TicketID)
+    case filesAdd(DisplayedRevision)
     case fileManage(FileManageIntent)
     case fileLookup(project: TicketID, task: TicketID)
     case sourceLookup(project: TicketID, task: TicketID)

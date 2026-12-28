@@ -29,6 +29,7 @@ package final class TicketsSurface: PageSurface {
     private var pageWindow: (any TicketPageWindow)? { window as? any TicketPageWindow }
     package private(set) var displayed = DisplayedTickets()
     private var selectionTurn = 0
+    private var selectionProject: PageID?
 
     package init(
         _ reader: any PageReader,
@@ -164,8 +165,21 @@ package final class TicketsSurface: PageSurface {
         if isSelectionKind(request.kind), request.number < selectionTurn {
             throw PageRefusal()
         }
+        let project = PageID(request.text("project_id"))
+        if !allowsArchived(intent.kind), projects.contains(where: { $0.archived && PageID($0.id) == project }) {
+            throw PageRefusal()
+        }
         if opensControl(intent), sink.isPresentingControl { throw PageRefusal() }
         guard sink.receive(intent) else { throw PageRefusal() }
+        if isSelectionKind(request.kind) { selectionProject = intent.kind == .deselect ? nil : project }
+    }
+
+    private func allowsArchived(_ kind: TicketIntentKind) -> Bool {
+        switch kind {
+        case .deselect, .fileLookup, .sourceLookup, .copyText, .handOut,
+             .openRequest, .openProject, .nativeSheet, .nativePage: true
+        default: false
+        }
     }
 
     private func isSelectionKind(_ kind: String) -> Bool {
@@ -176,7 +190,9 @@ package final class TicketsSurface: PageSurface {
         let lost = !projectIDs.isSubset(of: Set(projects.map { PageID($0.id) }))
         self.projects = projects
         displayed.keep(projectIDs)
-        if lost { clearSelection() }
+        if lost || projects.contains(where: { $0.archived && PageID($0.id) == selectionProject }) {
+            clearSelection()
+        }
     }
 
     package func end() {
@@ -185,6 +201,7 @@ package final class TicketsSurface: PageSurface {
     }
 
     private func clearSelection() {
+        selectionProject = nil
         pageWindow?.cancelRemoval()
         _ = sink?.receive(.deselect)
     }

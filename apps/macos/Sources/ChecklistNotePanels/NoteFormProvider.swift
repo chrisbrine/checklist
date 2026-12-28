@@ -72,16 +72,8 @@ package final class NoteFormProvider: TicketFormProvider, TicketStripPort {
                 target: (project: project, message: message), client: client,
                 entry: entry, onDidChange: onDidChange, close: close
             ))
-        case .filesAdd(let project, let task):
-            let drop = dropCoordinator.pendingTicketDrop
-            let urls = drop?.project == project && drop?.task == task ? drop?.urls ?? [] : []
-            return AnyView(DetailAttachFilesView(
-                ticket: WatchID(project.rawValue, task.rawValue),
-                client: client,
-                entry: commitEntry,
-                initialDroppedURLs: urls,
-                didChange: onDidChange
-            ))
+        case .filesAdd(let target):
+            return attachFiles(to: target, entry: commitEntry)
         case .fileManage(let manage):
             return AnyView(FileManageSheet(
                 intent: manage, client: client, entry: entry, onDidChange: onDidChange, close: close
@@ -89,6 +81,16 @@ package final class NoteFormProvider: TicketFormProvider, TicketStripPort {
         default:
             return secondaryForm(for: intent, entry: entry, commitEntry: commitEntry, close: close)
         }
+    }
+
+    private func attachFiles(to target: DisplayedRevision, entry: CommitEntry) -> AnyView? {
+        guard let revision = Int64(target.revision.rawValue), revision > 0 else { return nil }
+        let drop = dropCoordinator.pendingTicketDrop
+        let urls = drop?.project == target.project && drop?.task == target.id ? drop?.urls ?? [] : []
+        return AnyView(DetailAttachFilesView(
+            ticket: WatchID(target.project.rawValue, target.id.rawValue), client: client,
+            entry: entry, selection: (revision, urls), didChange: onDidChange
+        ))
     }
 
     private func secondaryForm(

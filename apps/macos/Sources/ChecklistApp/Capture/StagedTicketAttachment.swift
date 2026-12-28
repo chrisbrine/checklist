@@ -17,8 +17,8 @@ public struct StagedTicketAttachment: Codable, Equatable, Identifiable, Sendable
         CaptureStaging.application.discard(id)
     }
 
-    public func send(to ticket: WatchID, using client: ChecklistClient) async throws -> OwnerResult {
-        try await CaptureAttachmentTransfer(file: self, ticket: ticket, client: client).send()
+    public func send(to ticket: WatchID, using client: ChecklistClient, displayedRevision: Int64? = nil) async throws -> OwnerResult {
+        try await CaptureAttachmentTransfer(file: self, ticket: ticket, client: client).send(displayedRevision: displayedRevision)
     }
 
     public func acknowledge(_ command: String, ticket: WatchID, using client: ChecklistClient) async throws {
@@ -35,9 +35,9 @@ struct CaptureAttachmentTransfer: Sendable {
     var target: DraftScope { .init(projectID: ticket.project, form: "ticket-attachment:" + file.id.uuidString) }
     private var reserveTarget: DraftScope { .init(projectID: ticket.project, form: target.form + ":reserve") }
 
-    func send() async throws -> OwnerResult {
+    func send(displayedRevision: Int64? = nil) async throws -> OwnerResult {
         let scope = try await client.currentScope()
-        let proof = try await readyUpload(scope: scope)
+        let proof = try await readyUpload(scope: scope, displayedRevision: displayedRevision)
         let action = try OwnerAction("attachment_add", project: ticket.project, subject: file.id.uuidString,
                                      fields: proof.fields(for: ticket, file: file)) { [self] in
             try await verify(proof.revision)
@@ -62,13 +62,15 @@ struct CaptureAttachmentTransfer: Sendable {
         staging.discard(file.id)
     }
 
-    private func readyUpload(scope: InstallationScope) async throws -> CaptureUploadedFile {
+    private func readyUpload(scope: InstallationScope, displayedRevision: Int64?) async throws -> CaptureUploadedFile {
         let proof = try await loadProof()
         if try await client.featureCommand(for: target) != nil {
             guard let proof else { throw ClientError.stale }
             return proof
         }
+        // A journaled command above must recover with its own proof, even after a refresh.
         let revision = try await readRevision()
+        if let displayedRevision, revision != displayedRevision { throw WatchIssue.changed }
         if let proof, proof.revision == revision, proof.expiresAt > Date() { return proof }
         return try await transfer(revision: revision, scope: scope)
     }
