@@ -1,0 +1,82 @@
+// Callers retain the original blocks verbatim in their current conversation.
+// Scope includes current session, access generation, project, kind and tags.
+function scopeKey(scope) {
+  if (!scope) return null
+  const {session, access, project_id, kind, tag_ids} = scope
+  if (![session, access, project_id, kind].every(Boolean) || !Array.isArray(tag_ids)) return null
+  return JSON.stringify([session, access, project_id, kind, [...tag_ids].sort()])
+}
+
+export function taskRead(scope, task_id, previous, need) {
+  const args = {project_id: scope.project_id, task_id}
+  if (['body', 'history', 'evidence'].includes(need)) args.detail_level = 'full'
+  const key = scopeKey(scope)
+  if (key && previous?.verbatim && key === scopeKey(previous.scope)) {
+    args.context_versions = previous.versions
+  }
+  return args
+}
+
+// Keep one representation. Never discard the action, pending requests or findings.
+export function resultBody(reply) {
+  const body = reply.structuredContent ?? JSON.parse(reply.content[0].text)
+  if (reply.isError || body.error) {
+    const code = body.error?.code ?? body.code ?? 'READ_FAILED'
+    throw Object.assign(new Error(code), {code, body})
+  }
+  return body
+}
+
+function mergePage(members, page, incremental) {
+  const delta = page.changed_since_cursor
+  if (incremental && (!delta?.cursor_valid || page.page.exit_tracking_truncated)) {
+    throw Object.assign(new Error('Incomplete delta'), {code: 'CURSOR_RESET'})
+  }
+  for (const id of delta?.exited_task_ids ?? []) members.delete(id)
+  for (const row of page.members) members.set(row.task_id, row)
+}
+
+async function collect(read, args, prior) {
+  const members = new Map(prior?.members)
+  const seen = new Set()
+  const received = new Set()
+  let cursor
+  let first
+  do {
+    const page = await read(cursor ? {...args, cursor} : args)
+    first ??= page
+    for (const row of page.members) {
+      if (received.has(row.task_id)) throw Object.assign(new Error('Overlapping pages'), {code: 'CURSOR_RESET'})
+      received.add(row.task_id)
+    }
+    mergePage(members, page, Boolean(prior))
+    if (!page.page.has_more) break
+    cursor = page.page.next_cursor
+    if (!cursor || seen.has(cursor)) throw new Error('Incomplete overview')
+    seen.add(cursor)
+  } while (cursor)
+  if (members.size !== first.page.total_members || received.size !== first.page.total_matching) {
+    throw Object.assign(new Error('Membership changed'), {code: 'CURSOR_RESET'})
+  }
+  return {
+    members, summary: first.summary, changes: first.changed_since_cursor,
+    cursor: first.page.cursor_members_truncated ? null : first.snapshot_cursor,
+  }
+}
+
+// Process an already available burst in one read cycle. Commit only complete snapshots.
+// read returns the triage_overview body or throws a coded error. No background polling.
+export async function overview(read, scope, triage_id, prior) {
+  const args = {project_id: scope.project_id, triage_id}
+  const key = scopeKey(scope)
+  const saved = key && JSON.stringify([key, triage_id])
+  if (saved && prior?.key === saved && prior.cursor && prior.members instanceof Map) {
+    try {
+      const delta = {...args, since_cursor: prior.cursor, changed_only: true}
+      return {key: saved, ...await collect(read, delta, prior)}
+    } catch (error) {
+      if (!['CURSOR_RESET', 'ANCHOR_UNAVAILABLE'].includes(error.code)) throw error
+    }
+  }
+  return {key: saved, ...await collect(read, args, null)}
+}

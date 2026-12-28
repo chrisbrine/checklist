@@ -1,10 +1,10 @@
 # Quick start
 
-Discovered MCP schemas only. Omit `command_id` on new writes (`COMMAND_ADMISSION_REQUIRED` on client UUIDs); reuse `command_id` with identical input only for unknown-outcome retries. Cite `KEY "Title"` in text; pass UUIDs or keys (`EX-12`, `EX-T4`).
+Discover [needed schemas](tool-sets.md) only. Omit `command_id` on new writes (`COMMAND_ADMISSION_REQUIRED` on client UUIDs); reuse `command_id` with identical input only for unknown-outcome retries. Cite `KEY "Title"` in text; pass UUIDs or keys (`EX-12`, `EX-T4`).
 
-1. **Discover (`project_resolve`, `my_work`)**: `project_resolve({})` (`ambiguous` -> pick `candidates` ID; `unregistered` -> `project_list({})`). Start turns with `my_work({})` / `changes_list`.
+1. **Discover (`project_resolve`, `my_work`)**: `project_resolve({})` (`ambiguous` -> pick `candidates` ID; `unregistered` -> `project_list({})`). For assigned work scope `my_work` to the project with `include_suggestions:false` or use `changes_list`.
    - Done: `state:"registered"`, one `project_id`; if unbound, `project_create` + `project_workspace_bind` ([setup](setup.md)).
-2. **Read/Resume (`task_context`, `work_resume`)**: `task_context({"project_id":"<proj>","task_id":"EX-12"})` (`"summary"` default, `"full"` 50 records); `work_resume` after interruption.
+2. **Read/Resume (`task_context`, `work_resume`)**: `task_context({"project_id":"<proj>","task_id":"EX-12"})` (`"summary"` default, `"full"` only for missing history, body or evidence, 50 records); `work_resume` after interruption. [Reuse verbatim blocks](context-reuse.md).
    - Done: `task.revision`, `task.acceptance`, `source_revisions.acceptance_revision`, `direction_cursor`, `next_action`, `open_review_requests`, `pending_requests`, `project.pinned_decisions`. Wait on `wait_for_prerequisites`, `refine_draft`, `await_human_answer`/`await_human_approval`.
 3. **Claim (`work_claim`) at once**: `project_id`, `task_id`, `expected_revision` (+ `direction_cursor`/`file_scopes`; review adds `phase:"review"`, `review_request_id`, `target_manifest_id`, `gate`).
    - Done: `succeeded` -> `id` (`attempt_id`), `claim_token`, `revision`, `task.revision`, `triage_membership`. `accepted` -> `operation_wait({"operation_id","project_id"})`; `queued` -> `command_status`. Helpers seeing `triage_membership.state:"none"` on a Triage ticket notify the orchestrator.

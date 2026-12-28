@@ -2,6 +2,8 @@
 
 Choose a setup for the authorized cohort, name who owns each next action, and keep actual ticket claims separate from coordination. This is a working procedure for existing Codex, Claude, and Gemini (Antigravity) conversations. The Triage orchestrator contract (CL-269; repo doc: `docs/triage-orchestrators.md`) defines the model: a Triage is the work list of one orchestrator conversation, a Triage with no orchestrator is a plan, a ticket is in at most one Triage, and ticket notes reach both the ticket holder and the orchestrator. CL-125 (ownership and membership), CL-248 (routing) and CL-126 (app view) implement it; see [current build limits](orchestration-round-review.md#current-build-limits). There is no separate project orchestrator registry or Orchestrators tab. Discover the running server catalog before using any command below.
 
+Start with [dispatch, updates and refresh](efficient-rounds.md).
+
 ## Parts
 
 - [Choose the setup](orchestration-setup.md) and [select the agent tool](orchestration-tools.md).

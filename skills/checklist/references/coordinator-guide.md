@@ -1,6 +1,6 @@
 # Coordinator guide
 
-Triage pass example (Claude, Codex or Gemini). Omit `command_id` on new writes. One conversation orchestrates at most one Triage per project; each ticket joins at most one Triage, status changes keep membership, Active shows only In progress tickets.
+[Reuse workers, group progress and refresh changes once](efficient-rounds.md). Omit `command_id` on new writes. One conversation orchestrates at most one Triage per project; each ticket joins at most one Triage, status changes keep membership, Active shows only In progress tickets.
 
 1. **Start Triage & bulk preview/apply (`triage_orchestrate`, `task_bulk_edit`)**: `triage_orchestrate` (`action:"start"`, plan `triage_id` + `expected_revision`, or `name:"Pass 1"`). Preview up to 200 tickets (`task_bulk_edit`, `preview:true` default):
 
@@ -15,7 +15,7 @@ Check `rows[]` for blockers and `current_membership`. Apply atomically (`preview
 ```
 
 2. **Helpers or frozen batch (`batch_prepare`, `batch_claim`, `batch_submit`)**:
-   - **Helpers**: add tickets to your Triage first so helper `work_claim` keeps membership. Checkpoint via `triage_orchestrate` (`action:"checkpoint"`, `triage_id`, `expected_revision`, `progress`).
+   - **Helpers**: reuse eligible holders for fixes. Add tickets to your Triage first so helper `work_claim` keeps membership. Checkpoint via `triage_orchestrate` (`action:"checkpoint"`, `triage_id`, `expected_revision`, `progress`).
    - **Batch** (one session): `batch_prepare` (`phase:"implementation"`, `triage_id`, Triage `expected_revision`, `tasks:[{"task_id","expected_revision","file_scopes"}]`; unused -> `batch_discard` + `reason`) -> `batch_claim` (`batch_id`, `policy_revision`; partial -> `batch_release` + `reason`) -> `batch_submit` (live claims once; uncovered items refuse all):
 
 ```json

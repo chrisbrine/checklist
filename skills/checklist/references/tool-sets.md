@@ -1,6 +1,23 @@
 # Tool sets
 
-Each Checklist tool description starts with its set (CL-638). Search by set name to find the tools for your job.
+Each Checklist tool description starts with its set (CL-638). Select names first, then open just the schemas you need. Start with `project_resolve`. A worker usually needs `task_context` and `work_claim`, a coordinator `triage_overview` and a reviewer `review_context` and `work_claim`. Check each live schema before calling.
+
+In Codex Code Mode filter ALL_TOOLS by exact name. Return the shared Checklist paragraph once, preserving every tool-specific description, refusal, argument and constraint. Example for a worker after resolving the project:
+
+```js
+const wanted = new Set(["mcp__checklist__task_context", "mcp__checklist__work_claim"])
+const seen = new Set()
+for (const tool of ALL_TOOLS.filter(t => wanted.has(t.name))) {
+  text(tool.description.split("\n\n").filter(p => {
+    if (!p.startsWith("Checklist coordinates project-scoped tickets,")) return true
+    if (seen.has(p)) return false
+    seen.add(p)
+    return true
+  }).join("\n\n"))
+}
+```
+
+The host may repeat server instructions on each declaration. Keep any differing text. With limited search use `service_info.tool_index` or the installed tool index to locate names. Open only matching live declarations. Missing tools stay unavailable.
 
 - **Work**: routine ticket work. Read, claim, checkpoint, capture, submit (`work_submit_prepare`, `work_validate`), notes, attachments, owner requests and operations. Most turns need only these.
 - **Coordination**: Triages, batches, assignment, transitions, completion, delegation and handoffs.

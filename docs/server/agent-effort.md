@@ -1,0 +1,33 @@
+# Measure agent work per completed ticket
+
+Run on demand in this checkout with Node 22 or later. Feed **only** scoped event metadata. Never pass raw conversations, credentials or owner content. The report starts no models, polls no service and reads no host store. It measures recorded usage, not charges.
+
+## Compare the same work
+
+From the repository root, run the saved dispatch, failed check, follow-up, notification burst and independent review through the new helpers.
+
+```sh
+cd scripts/agent_effort
+node --input-type=module -e "import {replay} from './round.mjs'; for (const row of replay('after')) console.log(JSON.stringify(row))" | node report.mjs before.jsonl - --complete
+node --test *.test.mjs
+```
+
+The frozen sample and replay use **synthetic** counters and timestamps. They test accounting and workflows. Never extrapolate their token or time deltas to production. To test sensitivity replace `after` with `noisy`. To measure a real round use `node report.mjs events.jsonl` or compare two files with the same completed project and ticket aliases. Omit `--complete` for open or partial periods. Use comparable workloads, host versions and model mixes.
+
+## Event contract
+
+One JSON object per line. Use stable local aliases for project and ticket, and a unique event ID per project and kind. Use a public model name and a role of worker, coordinator, reviewer or unknown. `at` is milliseconds on one clock. Emit start once per actual agent start, including children later archived. Include an event for each distinct checklist call, plus a fullRead marker if applicable. Mark human-visible routine notices and unavoidable hostNotice events separately. Record failedCheck and rework. Emit done only for confirmed completion. Supply a unique response ID for each actual usage record. Retry with the same ID only for a replay of the same event.
+
+```jsonl
+{"project":"demo","ticket":"one","role":"worker","model":"example","kind":"start","id":"s","at":1}
+{"project":"demo","ticket":"one","role":"worker","model":"example","kind":"codex","response_id":"r","at":2,"usage":{"input_tokens":900,"cached_input_tokens":600,"output_tokens":40}}
+{"project":"demo","ticket":"one","role":"reviewer","model":"example","kind":"done","id":"d","at":3}
+```
+
+Copy Codex response counters once from the provider's usage metadata. The adapter subtracts cached input and keeps reasoning within output. For another provider use `kind:"usage"` with `id` and normalized `uncached`, `cached`, `output` counts. Omit missing counters. Never infer usage from payload length.
+
+Keep cross-ticket/shared work once with no ticket and use a separate project alias for unknown projects. Include known incomplete work with its ticket. Report projects and tickets by ordinal. Per-role completed counts overlap when multiple roles contributed. The project deduplicates completed tickets. Compare completed means alongside total deltas, unfinished and unassigned totals, failures and rework. Elapsed time spans first to last recorded event, including waits. Missing counters or times show as null. Use complete exports before drawing cost conclusions.
+
+## Live verification
+
+Use only authorized tools. Compare a cold scoped summary for each ticket against the same order with valid project versions. Compare a paged Triage snapshot with one unchanged incremental refresh. Count returned characters separately from model usage. For tool discovery measure only selected declarations, verify every parameter and restriction survives and count identical server guidance once. The host still controls its own injected text and completion messages.

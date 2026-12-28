@@ -2,11 +2,11 @@
 
 Keep routine reads small and project-scoped on worker and coordinator paths. See [scoped read examples](context-reuse-examples.md) for valid JSON calls.
 
-A sample `task_context` fell from 19,151 to 7,013 bytes with `context_versions`; an unarchived `triage_list` returned 4 groups instead of 163.
+Use one result body (`structuredContent` or parsed text). [Refresh a burst once](efficient-rounds.md).
 
 ## Small-read paths
 
-- **Worker**: cold `project_resolve({})` (`scope` default) -> `my_work` (`project_id`, `include_suggestions:false`) -> named `task_context` (`summary` default); save `context_versions` and `changes_continuation.cursor` after reading. Warm: pass `context_versions` (`task_context`/`work_resume`) or poll `changes_list` (`cursor`).
+- **Worker**: cold `project_resolve({})` (`scope` default) -> `my_work` (`project_id`, `include_suggestions:false`) -> named `task_context` (`summary` default); save `context_versions` and `changes_continuation.cursor` after reading. Warm: pass `context_versions` (`task_context`/`work_resume`) or use `changes_list` (`cursor`).
 - **Coordinator**: cold `project_resolve({})` -> `triage_list` (`include_archived:false`) -> `triage_overview` (save `snapshot_cursor`) or `task_list` (`triage_id` + `fields`). Warm: `triage_overview` (`since_cursor`, `changed_only:true`) or `changes_list` (`triage_id`, `cursor`), then `task_context` with `context_versions` for changed members.
 - **Opt-in broad reads**: `my_work` with `include_suggestions:true` (queue) or no `project_id` (cross-project); `detail_level:"full"` only for whole bodies or history.
 

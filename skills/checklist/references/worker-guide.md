@@ -2,7 +2,7 @@
 
 Example for an enrolled Claude, Codex or Gemini worker on `EX-12 "Fix parser timeout"`. Omit `command_id` on new writes; reuse a `command_id` only for exact unknown-outcome retries.
 
-## Example workflow
+Read summaries first. [Reuse context](context-reuse.md) only while verbatim. [Group routine progress](efficient-rounds.md) and send blockers now.
 
 1. **Discover & read**: `project_resolve({})`, then `task_context({"project_id":"<proj>","task_id":"EX-12"})`. Check `task.pickup_eligible: true`, `next_action: "claim_work"`, `task.revision: 5`, `direction_cursor`, `task.acceptance` (`0`, `1`) and `project.pinned_decisions`.
 2. **Claim at once**, before exploring code (`work_claim` with best-known scopes; [route](review-route.md)):
