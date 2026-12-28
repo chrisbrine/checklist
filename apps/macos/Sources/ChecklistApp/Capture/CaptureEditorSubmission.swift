@@ -10,7 +10,7 @@ extension CaptureEditor {
         issue = nil
         do {
             let ticket = try await ensureTicket()
-            guard let ticket, try await publishFiles(ticket) else { return nil }
+            guard let ticket, try await publishReferences(ticket), try await publishFiles(ticket) else { return nil }
             try await saveDismissableDraft()
             return ticket
         } catch {
@@ -38,7 +38,8 @@ extension CaptureEditor {
             return nil
         case let .committed(command, row):
             let ticket = try draft.createdTicket(row)
-            draft.created = .init(id: ticket.id, command: command)
+            let revision = draft.references?.isEmpty == false ? try row.requiredRevision() : nil
+            draft.created = .init(id: ticket.id, command: command, revision: revision)
             try await save()
             try await retireCreate(command)
             return ticket

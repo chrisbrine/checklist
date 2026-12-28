@@ -19,6 +19,17 @@ struct CaptureStaging: Sendable {
     }
 
     func copy(_ source: URL) throws -> StagedTicketAttachment {
+        try Self.withFile(source) { input, info in
+            guard info.st_size <= Self.byteLimit else { throw CaptureInputError.invalidFile }
+            return try write(name: source.lastPathComponent) { output in
+                let copy = try Self.copyBytes(input, to: output, expected: info.st_size)
+                guard Self.unchanged(info, try Self.info(input)) else { throw ClientError.integrity }
+                return copy
+            }
+        }
+    }
+
+    static func withFile<T>(_ source: URL, read: (FileHandle, stat) throws -> T) throws -> T {
         guard source.isFileURL else { throw CaptureInputError.invalidFile }
         let name = source.lastPathComponent
         try Self.verifyName(name)
@@ -28,13 +39,14 @@ struct CaptureStaging: Sendable {
         let input = try Self.openFile(source, flags: flags)
         defer { try? input.close() }
         let info = try Self.info(input)
-        guard (info.st_mode & S_IFMT) == S_IFREG, (0...Self.byteLimit).contains(info.st_size)
-        else { throw CaptureInputError.invalidFile }
-        return try write(name: name) { output in
-            let copy = try Self.copyBytes(input, to: output, expected: info.st_size)
-            guard Self.unchanged(info, try Self.info(input)) else { throw ClientError.integrity }
-            return copy
-        }
+        guard (info.st_mode & S_IFMT) == S_IFREG, info.st_size >= 0 else { throw CaptureInputError.invalidFile }
+        return try read(input, info)
+    }
+
+    static func digest(_ file: FileHandle, info: stat) throws -> String {
+        let digest = try copyBytes(file, to: nil, expected: info.st_size).1
+        guard unchanged(info, try Self.info(file)) else { throw ClientError.integrity }
+        return digest
     }
 
     func copy(_ data: Data, name: String) throws -> StagedTicketAttachment {
@@ -108,7 +120,7 @@ struct CaptureStaging: Sendable {
             original.st_ctimespec.tv_nsec == current.st_ctimespec.tv_nsec
     }
 
-    private static func copyBytes(_ input: FileHandle, to output: FileHandle, expected: Int64) throws -> (Int64, String) {
+    private static func copyBytes(_ input: FileHandle, to output: FileHandle?, expected: Int64) throws -> (Int64, String) {
         var hash = SHA256()
         var bytes: Int64 = 0
         while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
@@ -116,7 +128,7 @@ struct CaptureStaging: Sendable {
             bytes += Int64(data.count)
             guard bytes <= expected else { throw ClientError.integrity }
             hash.update(data: data)
-            try output.write(contentsOf: data)
+            try output?.write(contentsOf: data)
         }
         guard bytes == expected else { throw ClientError.integrity }
         return (bytes, hash.finalize().map { String(format: "%02x", $0) }.joined())

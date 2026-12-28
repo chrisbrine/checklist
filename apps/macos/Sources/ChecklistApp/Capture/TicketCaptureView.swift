@@ -58,7 +58,7 @@ public struct TicketCaptureView: View {
         } else {
             Text("This draft’s project is unavailable.").foregroundStyle(.secondary)
             if editor.canChangeProject { projectPicker }
-            else if editor.canEdit && editor.draft.files?.isEmpty == false { unavailableFileControls }
+            else if editor.canEdit && editor.draft.attachmentCount > 0 { unavailableFileControls }
         }
     }
 

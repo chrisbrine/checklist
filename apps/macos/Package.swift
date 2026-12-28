@@ -83,7 +83,7 @@ let package = Package(
             sources: ["NeedsYou", "OwnerActions"]
         ),
         .target(name: "ChecklistWatchCore", dependencies: ["ChecklistTransport", "ChecklistOwner", "ChecklistIntegrations"], path: "Sources/ChecklistApp/Tickets/Model"),
-        .target(name: "ChecklistCapture", dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner", "ChecklistTrustedControls"], path: "Sources/ChecklistApp/Capture"),
+        .target(name: "ChecklistCapture", dependencies: ["ChecklistFileReferences", "ChecklistTransport", "ChecklistStyle", "ChecklistOwner", "ChecklistTrustedControls"], path: "Sources/ChecklistApp/Capture"),
         .target(name: "ChecklistQuickCapture", dependencies: ["ChecklistCapture", "ChecklistStyle"], path: "Sources/ChecklistApp/App/QuickCapture"),
         .target(
             name: "ChecklistNativeHandoff",
@@ -218,7 +218,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistFileReferencesTests",
-            dependencies: ["ChecklistFileReferences", "ChecklistNeedsYou", "ChecklistNeedsYouPlace",
+            dependencies: ["ChecklistCapture", "ChecklistFileReferences", "ChecklistNeedsYou", "ChecklistNeedsYouPlace",
                            "ChecklistOwner", "ChecklistSharedNeedsYou", "ChecklistSharedWeb",
                            "ChecklistTransport", "ChecklistTestFixtures"]
         ),

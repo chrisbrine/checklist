@@ -15,6 +15,9 @@ package struct TicketCapture: Codable, Equatable, Sendable {
     var epicDraft: CaptureEpicDraft?
     var previousEpics: [OpaqueID: String]?
     package var files: [StagedTicketAttachment]?
+    var references: [CaptureReference]?
+    var settledReference: CaptureReferenceCompletion?
+    var attachmentCount: Int { (files?.count ?? 0) + (references?.count ?? 0) }
     var processedInputs: Set<UUID>?
     var created: CaptureCompletion?
     var settledFile: CaptureFileCompletion?
@@ -47,6 +50,10 @@ package struct TicketCapture: Codable, Equatable, Sendable {
             let result = try await client.ownerRead(["v1", "projects", project, "epics"], project: project,
                                                     arguments: [.init(name: "epic_id", value: epic)])
             guard result["groups"].array.contains(where: matchesEpic) else { throw ClientError.stale }
+            if let references, !references.isEmpty {
+                let workspace = try await CaptureWorkspace.read(project, using: client)
+                for reference in references { try reference.checkSelection(in: workspace) }
+            }
             if let kind {
                 let current = try await CaptureDirectory.project(project, using: client)
                 guard CaptureDefaults(current["capture_defaults"]).kinds.contains(kind) else { throw ClientError.stale }
@@ -108,6 +115,7 @@ extension TicketCapture {
 struct CaptureCompletion: Codable, Equatable, Sendable {
     let id: String
     let command: String
+    var revision: Int64?
 }
 
 struct CaptureFileCompletion: Codable, Equatable, Sendable {

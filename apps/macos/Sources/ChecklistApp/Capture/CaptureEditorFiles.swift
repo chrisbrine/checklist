@@ -19,7 +19,7 @@ extension CaptureEditor {
         guard canEdit, !selections.isEmpty else { return }
         if let inputID, draft.processedInputs?.contains(inputID) == true { return }
         let before = draft.files ?? []
-        guard before.count + selections.count <= 20 else {
+        guard draft.attachmentCount + selections.count <= 20 else {
             report(CaptureInputError.tooManyFiles)
             return
         }
@@ -59,11 +59,12 @@ extension CaptureEditor {
 
     func removeQueuedFiles() async {
         guard canEdit else { return }
-        await removeFiles(draft.files ?? [])
+        await removeFiles(draft.files ?? [], includingReferences: true)
     }
 
-    private func removeFiles(_ files: [StagedTicketAttachment]) async {
-        let before = draft.files
+    private func removeFiles(_ files: [StagedTicketAttachment], includingReferences: Bool = false) async {
+        let before = draft
+        if includingReferences { draft.references = nil }
         busy = true
         defer { busy = false }
         let discarded = Set(files.map(\.id))
@@ -72,7 +73,7 @@ extension CaptureEditor {
             try await save()
             files.forEach { staging.discard($0.id) }
         } catch {
-            draft.files = before
+            draft = before
             report(error)
         }
     }

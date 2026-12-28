@@ -1,3 +1,4 @@
+import ChecklistFileReferences
 import ChecklistOwner
 import ChecklistTransport
 import Foundation
@@ -8,6 +9,7 @@ final class CaptureEditor {
     let client: ChecklistClient
     let draftID: String?
     let staging: CaptureStaging
+    let references: FileReferenceService
     var draft = TicketCapture()
     var issue: String?
     var busy = false
@@ -19,7 +21,9 @@ final class CaptureEditor {
     private var epicRead = UUID()
     @ObservationIgnored private var saveTask: Task<Void, any Error>?
 
-    init(client: ChecklistClient, draftID: String?, staging: CaptureStaging = .application) {
+    init(client: ChecklistClient, draftID: String?, staging: CaptureStaging = .application,
+         signer: any FileProofSigning = MacHostFileProofSigner(), now: @escaping @Sendable () -> Date = Date.init) {
+        references = FileReferenceService(client: client, signer: signer, now: now)
         self.client = client
         self.draftID = draftID
         self.staging = staging
@@ -39,7 +43,7 @@ final class CaptureEditor {
 
     var canEdit: Bool { loaded && !busy && !draft.pending && draft.created == nil }
     var canChangeProject: Bool {
-        canEdit && draft.epicDraft?.pending != true && (draft.project.isEmpty || draft.files?.isEmpty != false)
+        canEdit && draft.epicDraft?.pending != true && (draft.project.isEmpty || draft.attachmentCount == 0)
     }
     var canSubmit: Bool {
         loaded && !busy && draft.epicDraft?.pending != true &&
@@ -184,8 +188,9 @@ final class CaptureEditor {
 
     func report(_ error: Error) {
         if let error = error as? CaptureInputError { issue = error.localizedDescription }
+        else if let error = error as? FileReferenceError { issue = error.userMessage }
         else if case ClientError.outcomeUnknown = error {
-            issue = "The upload is still unconfirmed. Check again to continue the original request."
+            issue = "The request is still unconfirmed. Check again to continue the original request."
         }
         else { issue = WatchIssue(error).title }
     }

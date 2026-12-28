@@ -16,7 +16,7 @@ struct CaptureFilesView: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             heading("Attachments")
             selectionButtons
-            Text("Drop files or an image here. Checklist saves a managed copy.")
+            Text("Pasted or dropped files are copied. Linked files stay on this Mac.")
                 .checklistFont(.caption).foregroundStyle(.secondary)
             fileRows
         }
@@ -30,14 +30,34 @@ struct CaptureFilesView: View {
 
     private var selectionButtons: some View {
         HStack {
-            Button("Add Files…", systemImage: "paperclip", action: chooseFiles)
+            Button("Add Copies…", systemImage: "paperclip", action: chooseFiles)
+            Button("Link File…", systemImage: "link", action: chooseReference)
+                .disabled(editor.draft.project.isEmpty)
+                .help("Link a file in the project folder without uploading it.")
             Button("Paste Image or Files", systemImage: "clipboard", action: requestPaste)
+                .help("Paste an image or files as managed copies.")
         }
+        .controlSize(.small)
         .disabled(!editor.canEdit)
     }
 
     private var fileRows: some View {
         ForEach(editor.draft.files ?? []) { file in row(file) }
+        ForEach(editor.draft.references ?? []) { reference in referenceRow(reference) }
+    }
+
+    private func referenceRow(_ reference: CaptureReference) -> some View {
+        HStack {
+            Label(reference.name, systemImage: "link").lineLimit(1)
+            Spacer()
+            Text("On this Mac").foregroundStyle(.secondary)
+            Button("Remove \(reference.name)", systemImage: "xmark.circle") {
+                Task { await editor.removeReference(reference) }
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            .disabled(!editor.canRemoveReference)
+        }
+        .checklistFont(.caption)
     }
 
     private func row(_ file: StagedTicketAttachment) -> some View {
@@ -50,6 +70,21 @@ struct CaptureFilesView: View {
                 .disabled(!editor.canEdit)
         }
         .checklistFont(.caption)
+    }
+
+    private func chooseReference() {
+        let view = generation
+        Task {
+            await editor.chooseReference {
+                guard view == generation else { return nil }
+                let panel = NSOpenPanel()
+                panel.resolvesAliases = false
+                panel.prompt = "Keep on Mac"
+                panel.message = "Choose a file in the project folder. Only a link will be attached."
+                guard await panel.begin() == .OK, view == generation else { return nil }
+                return panel.url
+            }
+        }
     }
 
     private func chooseFiles() {
@@ -83,7 +118,7 @@ struct CaptureFilesView: View {
 
     private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
         guard editor.canEdit, !providers.isEmpty else { return false }
-        guard providers.count + (editor.draft.files?.count ?? 0) <= 20 else {
+        guard providers.count + editor.draft.attachmentCount <= 20 else {
             editor.report(CaptureInputError.tooManyFiles)
             return false
         }

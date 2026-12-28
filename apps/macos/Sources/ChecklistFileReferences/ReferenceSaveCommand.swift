@@ -62,7 +62,7 @@ package struct FileReferenceService: Sendable {
         return try await save(spec, verifyTarget: verifyTarget)
     }
 
-    private func admissionBinder(
+    func admissionBinder(
         spec: SaveSpec, binding: WorkspaceBinding, scope: InstallationScope,
         captured: OSAllocatedUnfairLock<SignedMachineProof?>
     ) -> @Sendable (OwnerIntent, String, String, InstallationScope) async throws -> OwnerIntent {
@@ -132,7 +132,7 @@ package struct FileReferenceService: Sendable {
         return "task:\(spec.target.taskID)"
     }
 
-    private static func placeholderIntent(spec: SaveSpec, binding: WorkspaceBinding) throws -> OwnerIntent {
+    static func placeholderIntent(spec: SaveSpec, binding: WorkspaceBinding) throws -> OwnerIntent {
         try encodeIntent(spec: spec, fields: [
             "project_id": .string(spec.target.projectID),
             "task_id": .string(spec.target.taskID),
