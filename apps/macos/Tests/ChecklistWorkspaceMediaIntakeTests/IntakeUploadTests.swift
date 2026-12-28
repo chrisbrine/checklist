@@ -1,3 +1,4 @@
+import ChecklistMedia
 @testable import ChecklistTestFixtures
 import ChecklistTransport
 @testable import ChecklistWorkspaceMediaIntake
@@ -152,6 +153,25 @@ final class IntakeUploadTests: XCTestCase {
         var buffer = [UInt8](repeating: 0, count: bytes.count)
         XCTAssertEqual(stream.read(&buffer, maxLength: bytes.count), bytes.count)
         XCTAssertEqual(Data(buffer), bytes)
+    }
+
+    func testSnapshotOpenRefusesLinksAndExistingDestinations() async throws {
+        let scratch = try IntakeScratch()
+        defer { scratch.retire() }
+        let original = scratch.folder.appendingPathComponent("original")
+        let link = scratch.folder.appendingPathComponent("link")
+        let copy = scratch.folder.appendingPathComponent("copy")
+        let bytes = Data("Approved".utf8)
+        try bytes.write(to: original)
+        let version = try IntakeFile.Version(original)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        XCTAssertThrowsError(try MediaIntakeUpload.openSnapshot(link, to: copy, inode: version.file, size: version.size))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertThrowsError(try MediaIntakeUpload.openSnapshot(original, to: link, inode: version.file, size: version.size))
+        try bytes.write(to: copy)
+        XCTAssertThrowsError(try MediaIntakeUpload.openSnapshot(original, to: copy, inode: version.file, size: version.size))
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
     }
 
     func testInterruptedSecondUploadReconcilesExactFeaturesAfterClosureAndRestart() async throws {

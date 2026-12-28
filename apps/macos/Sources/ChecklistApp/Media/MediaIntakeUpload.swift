@@ -1,16 +1,13 @@
 import ChecklistOwner
 import ChecklistTransport
+import Darwin
 import Foundation
 
 @MainActor
 package final class MediaIntakeUpload {
     private struct Reservation {
-        let command: String
-        let upload: String
-        let object: String
-        let version: Int64
-        let size: Int64
-        let digest: String
+        let command, upload, object, digest: String
+        let version, size: Int64
         let binding: WatchValue
         private static let bindingKeys = ["upload_id", "object_id", "object_series_id", "object_version",
                                           "size", "sha256", "expires_at", "state"]
@@ -57,6 +54,19 @@ package final class MediaIntakeUpload {
         self.roundID = roundID
         self.file = file
         self.check = check
+    }
+
+    /// Open only the inspected regular file and an exclusive, read-only snapshot.
+    nonisolated package static func openSnapshot(_ original: URL, to copy: URL, inode: UInt64, size: Int64) throws -> (FileHandle, FileHandle) {
+        let source = open(original.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard source >= 0 else { throw WatchIssue.changed }
+        let input = FileHandle(fileDescriptor: source, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_ino == inode, info.st_size == size else { throw WatchIssue.changed }
+        let output = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o400)
+        guard output >= 0 else { throw WatchIssue.changed }
+        return (input, FileHandle(fileDescriptor: output, closeOnDealloc: true))
     }
 
     package func readSource(matching expected: String? = nil) async throws -> WatchValue {

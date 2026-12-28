@@ -1,5 +1,5 @@
+import ChecklistMedia
 import ChecklistOwner
-import Darwin
 import Foundation
 
 struct IntakeFile: Equatable, Sendable {
@@ -64,16 +64,8 @@ struct IntakeFile: Equatable, Sendable {
     }
 
     private func copyBytes(to destination: URL) throws {
-        let source = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        guard source >= 0 else { throw Self.changed }
-        let input = FileHandle(fileDescriptor: source, closeOnDealloc: true)
+        let (input, output) = try MediaIntakeUpload.openSnapshot(url, to: destination, inode: version.file, size: version.size)
         defer { try? input.close() }
-        var info = stat()
-        guard fstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_ino == version.file, info.st_size == version.size else { throw Self.changed }
-        let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o400)
-        guard descriptor >= 0 else { throw Self.changed }
-        let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? output.close() }
         var remaining = version.size
         while let bytes = try input.read(upToCount: 256 * 1024), !bytes.isEmpty {
