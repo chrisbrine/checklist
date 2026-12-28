@@ -28,16 +28,26 @@ class ShapedList extends PagedList {
 /** A row of a project that the reader lost stays out, also when an answer brings it late. */
 const granted = (app, onDenied) => ({keeps: row => app.state.projects.some(project => project.id === row.project_id), onDenied});
 
-/** The requests for the filter of the page. `onCounts` hears the numbers of each reply, and `onDenied` that a refusal has emptied the list. */
+/** Search counts matches. For the badges ask for one unfiltered row in the same project scope. */
+export const totalsPath = filter => paths.inbox({project: filter.project, status: "open"}, null, "1");
+
+/** The rows and their totals share a cancellation signal, including across changes of project or grants. */
 export function requestList(app, filterOf, onCounts, onDenied) {
   const source = () => {
     const filter = filterOf(), allowed = app.state.projects.map(project => project.id);
     return {build: cursor => paths.inbox(filter, cursor), decoder: "decodeNeedsYou", scope: filter.project ? {project_id: filter.project} : {allowed_projects: allowed}};
   };
-  return new ShapedList(app, source, data => {
-    onCounts(data);
-    return data;
-  }, granted(app, onDenied));
+  const page = async (build, cursor, decoder, scope, signal) => {
+    const filter = filterOf(), rows = app.reader.page(build, cursor, decoder, scope, signal);
+    const totals = () => app.reader.json(totalsPath(filter), decoder, scope, signal);
+    const [result, first] = await Promise.all([rows, filter.text && !cursor ? totals() : null]);
+    // A stale cursor restarts at page one, possibly with a different number of open requests.
+    const counts = filter.text && result.reset ? await totals() : first;
+    signal.throwIfAborted();
+    if (!filter.text || counts) onCounts((counts ?? result).data);
+    return {...result, data: cleaned(result.data)};
+  };
+  return new PagedList({run: (lane, read) => app.run(lane, read), reader: {page}}, source, granted(app, onDenied));
 }
 
 /** The open tickets that are assigned to the owner. `onCount` hears how many there are. */

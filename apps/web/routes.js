@@ -151,12 +151,12 @@ export const paths = {
   section: (project, ticket, section, cursor) =>
     projectPath(project, `/tickets/${segment(ticket)}/${section}${query({limit: pageLimit, cursor})}`),
   history: (project, ticket, cursor) => projectPath(project, `/history${query({task_id: ticket, limit: pageLimit, cursor})}`),
-  inbox: (filters, cursor) => `/v1/workspace${query({
+  inbox: (filters, cursor, limit = pageLimit) => `/v1/workspace${query({
     surface: "requests",
     project_id: filters.project ? projectSelector(filters.project) : null,
     owner_inbox_status: filters.status || null,
     text: clampText(filters.text ?? ""),
-    limit: pageLimit,
+    limit,
     cursor,
   })}`,
   mediaReviews: (project, cursor) => `/v1/workspace${query({surface: "requests", project_id: projectSelector(project), owner_inbox_kind: "media", limit: pageLimit, cursor})}`,

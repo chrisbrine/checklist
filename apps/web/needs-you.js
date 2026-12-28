@@ -10,7 +10,7 @@ import {PageKeys} from "./needs-you-keys.js";
 import {leaves} from "./needs-you-model.js";
 import {RequestPane} from "./needs-you-pane.js";
 import {PlaceTeller} from "./needs-you-place.js";
-import {requestKey, requestList, ticketList} from "./needs-you-reads.js";
+import {requestKey, requestList, ticketList, totalsPath} from "./needs-you-reads.js";
 import {Receipt} from "./needs-you-receipt.js";
 import {PageSteps} from "./needs-you-steps.js";
 import {clampText} from "./routes.js";
@@ -58,13 +58,14 @@ export class NeedsYouPage {
   maySee(project) { return this.app.state.projects.some(({id}) => id === project); }
 
   /** The number of open requests, also while a search or another filter is on. */
-  #count({open_count: open, snoozed_count: snoozed}) {
-    if (!this.filter.text) Object.assign(this.counts, {open, snoozed});
+  #count({open_count: open, snoozed_count: snoozed} = {open_count: null, snoozed_count: null}) {
+    Object.assign(this.counts, {open, snoozed});
   }
 
   /** The reader may not see the requests of the list. Nothing is told about them any more either. */
   #refused() {
     const {project} = this.filter;
+    this.#count();
     this.receipt.keep(one => project !== "" && one !== project);
     this.draw();
   }
@@ -134,7 +135,7 @@ export class NeedsYouPage {
   }
 
   /** What the page shows now. A live change of one of these has to be read again. */
-  paths() { return [this.list.path, this.tickets.path, ...this.pane.paths()]; }
+  paths() { return [this.list.path, ...(this.filter.text ? [totalsPath(this.filter)] : []), this.tickets.path, ...this.pane.paths()]; }
 
   /**
    * Reads what the page shows. Resolves true when it is current or definitely refused, and gives the error when what the owner asked for failed for now.
@@ -196,6 +197,7 @@ export class NeedsYouPage {
   }
 
   setFilter(change) {
+    if (change.project !== undefined && change.project !== this.filter.project) this.#count();
     this.filter = {...this.filter, ...change};
     if (!this.host.hasStrip && this.app.state.inbox) {
       this.app.state.inbox = this.filter;
