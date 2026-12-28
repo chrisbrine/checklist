@@ -29,8 +29,14 @@ extension RoundVisit {
         try await api.client.draft(for: key("group")).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    func rememberOperation(_ id: String?) async throws {
-        if try await savedOperation() != id { try await store(id.map { Data($0.utf8) }, purpose: "group") }
+    func rememberOperation(_ id: String) async throws {
+        if try await savedOperation() != id { try await store(Data(id.utf8), purpose: "group") }
+    }
+
+    func dismissGroup(_ id: String) async throws {
+        try await validate()
+        guard let scope else { throw ClientError.stale }
+        try await api.client.dismissRoundGroup(id, at: key("group"), in: scope)
     }
 
     func perform(_ name: String, confirm: @MainActor (String, String) -> Bool) async throws -> AdminSnapshot {
@@ -159,5 +165,13 @@ extension RoundVisit {
             if let value = count.integer { receipt.append(mediaTitle(key) + " · \(value)") }
         }
         return try snapshot(done ? .recorded : .pending)
+    }
+}
+
+private extension ChecklistClient {
+    // A stale window can close a receipt after another window has picked a different group.
+    func dismissRoundGroup(_ id: String, at key: DraftScope, in scope: InstallationScope) throws {
+        guard try currentScope() == scope else { throw ClientError.stale }
+        try updateDraft(key) { value in value == Data(id.utf8) ? nil : value }
     }
 }

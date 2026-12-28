@@ -154,7 +154,7 @@ import ChecklistWorkspaceAdminHost
             preview = nil
         }
         records = latest
-        if let id = try await savedOperation() { try await showOperation(id) }
+        try await restoreGroups()
         if latest.state != "open", place == .send_result, !showedDelivery {
             receipt = Self.delivery(latest.header["last_result_sent"])
             if receipt.isEmpty { receipt = ["No delivery recorded."] }
@@ -208,7 +208,7 @@ import ChecklistWorkspaceAdminHost
             preview = nil
             return try snapshot()
         }
-        if operation != nil { try await rememberOperation(nil) }
+        if let operation { try await dismissGroup(operation.requiredText("id")) }
         operation = nil
         receipt = []
         return try await read()

@@ -5,6 +5,7 @@ import XCTest
 
 final class RoundService: Sendable {
     enum Scenario: Sendable {
+        case superseded, withReceipt, confirmedFailure
         case withdrawal, noLinks, wrongProject, relinked, newDigest, closed, afterFirst
         case missingCharacter, withoutTakes, absence, ambiguous, decided, unicodeRoutes, missedApply
     }
@@ -18,6 +19,7 @@ final class RoundService: Sendable {
     let lookupAvailable = Record<Bool>()
     let failed = Record<Int>()
     let groupID = UUID().uuidString.lowercased()
+    let replacement = UUID().uuidString.lowercased()
     let reserved = (0...1).map { _ in UUID().uuidString.lowercased() }
     let chunks = (0...1).map { _ in UUID().uuidString.lowercased() }
     let followUp: Bool
@@ -44,7 +46,9 @@ final class RoundService: Sendable {
 
     private func lookup(_ id: String, reply: LoopbackHTTPS.Reply) {
         if lookupAvailable.values.last == false { reply.send(503); return }
-        if options.values.contains(.absence) {
+        if options.values.contains(.confirmedFailure) {
+            reply.json(OwnerFixture.receipt(id, data: ["state": "failed"]), headers: ["Cache-Control": "no-store"])
+        } else if options.values.contains(.absence) {
             reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
         } else if options.values.contains(.ambiguous) {
             reply.send(404)
@@ -77,7 +81,9 @@ final class RoundService: Sendable {
         case "/v1/queries/media_round_header": return header
         case "/v1/queries/media_item_page": return ["round_id": "round", "rows": [row(0), row(1)], "has_more": false]
         case "/v1/queries/media_bulk_selection": return selected(request)
-        case "/v1/queries/media_bulk_get": return operation
+        case "/v1/queries/media_bulk_get":
+            if request.query?.contains("operation_id=" + replacement) == true { return replacementOperation }
+            return operation
         case "/v1/queries/media_rework_preview": return rework
         case "/v1/projects/p/epics": return ["groups": [["id": "epic", "project_id": "p", "name": "Paint"]]]
         case "/v1/projects/p/tickets": return ["tasks": [["id": "ticket", "key": "ART-1", "project_id": "p", "title": "Art"]]]
@@ -174,7 +180,13 @@ final class RoundService: Sendable {
         return data
     }
 
+    private var replacementOperation: [String: Any] {
+        ["id": replacement, "project_id": "p", "round_id": "round", "action": ["disposition": "accepted"],
+         "chunk_results": [], "counts": ["uncommitted": 0]]
+    }
+
     private var operation: [String: Any] {
+        if options.values.contains(.superseded) { return supersededOperation }
         let count = max(0, posted.values.count - (options.values.contains(.missedApply) ? 1 : 0))
         let parts: [[String: Any]] = [0, 1].map { index in
             ["id": chunks[index], "command_id": reserved[index], "items": [entry(index)],

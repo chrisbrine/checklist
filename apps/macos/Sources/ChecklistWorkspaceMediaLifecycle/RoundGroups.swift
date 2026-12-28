@@ -88,20 +88,48 @@ extension RoundVisit {
         return .init(kind: .prepare_group, method: "media_bulk_prepare", fields: fields, lines: lines, observation: data)
     }
 
-    func lookup(_ id: String) async throws -> WatchValue {
+    private func projectOperation(_ id: String) async throws -> WatchValue {
         guard UUID(uuidString: id) != nil else { throw ClientError.invalidRequest }
         let data = try await api.query("media_bulk_get", ["operation_id": .string(id)])
         try await validate()
-        guard data["id"] == .string(id), data["round_id"] == .string(round),
-              data["project_id"] == .string(api.project) else { throw WatchIssue.changed }
+        guard data["id"] == .string(id), data["project_id"] == .string(api.project) else { throw WatchIssue.changed }
         return data
     }
 
-    func showOperation(_ id: String) async throws {
+    func lookup(_ id: String) async throws -> WatchValue {
+        let data = try await projectOperation(id)
+        guard data["round_id"] == .string(round) else { throw WatchIssue.changed }
+        return data
+    }
+
+    // The shared draft remembers a displayed receipt. The journal owns unresolved work,
+    // including a send that another window dismissed or replaced while it was in flight.
+    func restoreGroups() async throws {
+        let saved = try await savedOperation()
+        let waiting = try await api.client.pendingMediaGroups(project: api.project)
+        try await validate()
+        var recovered: WatchValue?
+        for id in Set(waiting).sorted() where id != saved {
+            let data = try await projectOperation(id)
+            guard data["round_id"] == .string(round) else { continue }
+            try await reconcileReceipts(data.requireArray("chunk_results"), operationID: id)
+            if recovered == nil { recovered = data }
+        }
+        if let saved { try await showOperation(saved, remember: false) }
+        else if let recovered { try presentGroup(recovered) }
+    }
+
+    func showOperation(_ id: String, remember: Bool = true) async throws {
         let data = try await lookup(id)
         let chunks = try data.requireArray("chunk_results")
-        try await rememberOperation(id)
+        if remember { try await rememberOperation(id) }
         try await reconcileReceipts(chunks, operationID: id)
+        try presentGroup(data)
+    }
+
+    private func presentGroup(_ data: WatchValue) throws {
+        let id = try data.requiredText("id")
+        let chunks = try data.requireArray("chunk_results")
         let rows = records?.rows ?? []
         let names = Dictionary(uniqueKeysWithValues: rows.map { ($0.id.opaqueID, $0.label) })
         var lines = ["Group \(id)", mediaTitle(try data["action"].requiredText("disposition"))]
@@ -126,16 +154,17 @@ extension RoundVisit {
         for chunk in chunks {
             let reserved = try chunk.requiredText("command_id")
             guard let id = waiting.first(where: { $0.opaqueID == reserved.opaqueID }) else { continue }
-            let unsent = chunk["state"].string == "uncommitted"
+            let state = try chunk.requiredText("state")
+            let receiptless = chunk["receipt"] == .null && (state == "uncommitted" || state == "superseded")
             try await validate()
             pending = true
             let receipt = try await api.client.recoverReservedMediaChunk(
                 project: api.project, operation: operationID, chunk: chunk.requiredText("id"),
-                commandID: id, retiringAbsence: unsent)
+                commandID: id, retiringAbsence: receiptless)
             try await validate()
             // The operation keeps the original reservation even after a proved absence.
             // If the receipt disagrees with the operation, refresh instead of sending again.
-            if unsent {
+            if receiptless {
                 let remaining = try await api.client.pendingCommandIDs()
                 guard receipt == nil, !remaining.contains(where: { $0.opaqueID == id.opaqueID }) else {
                     throw ClientError.outcomeUnknown(id)
@@ -150,6 +179,7 @@ extension RoundVisit {
 
     func resume(_ shown: WatchValue, confirm: @MainActor (String, String) -> Bool) async throws -> AdminSnapshot {
         let id = try shown.requiredText("id")
+        if try await api.client.pendingMediaGroups(project: api.project).contains(id) { return try await read() }
         let chunks = try MediaBulkPlan(operation: shown).unsent(in: api.project)
         guard !chunks.isEmpty, try await lookup(id) == shown else { throw WatchIssue.changed }
         guard confirm("Send \(chunks.count) remaining parts?", receipt.joined(separator: "\n")) else {
@@ -161,11 +191,11 @@ extension RoundVisit {
             do {
                 try await chunk.send(using: api.client) { [self] in try await verify(chunk, in: before) }
             } catch {
-                try await showOperation(id)
+                try await showOperation(id, remember: false)
                 return try snapshot(.pending, "Stopped. Check the saved receipts before resuming.")
             }
             didChange = true
-            try await showOperation(id)
+            try await showOperation(id, remember: false)
             guard let latest = operation else { throw WatchIssue.changed }
             current = latest
         }
@@ -174,7 +204,8 @@ extension RoundVisit {
 
     private func verify(_ chunk: MediaReservedChunk, in data: WatchValue) async throws {
         try await validate()
-        guard try await lookup(chunk.operationID) == data,
+        guard try await api.client.pendingCommandIDs(awaitingReceiptOnly: true).contains(chunk.commandID) == false,
+              try await lookup(chunk.operationID) == data,
               let part = data["chunk_results"].array.first(where: { $0["id"] == .string(chunk.chunkID) }),
               let records else { throw WatchIssue.changed }
         let items = try part.requireArray("items")

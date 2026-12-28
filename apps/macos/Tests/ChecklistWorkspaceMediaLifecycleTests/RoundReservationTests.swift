@@ -10,32 +10,17 @@ extension MediaLifecycleTests {
     }
 
     private func verifyAbsence(relinked: Bool) async throws {
-        let service = RoundService()
-        service.lookupAvailable.add(false)
-        service.lose.add("media_bulk_apply")
-        service.options.add(.missedApply)
+        let service = lostApply()
         let fixture = try service.fixture()
         try await fixture.withSession { _ in
-            let original = makeDesk(fixture.client)
-            _ = try await original.read()
-            var selection = form
-            selection["mode"] = "all"
-            _ = try await original.draft("preview_group", values: selection)
-            fixture.device.permit(2)
-            _ = try await original.propose("prepare_group")
+            let original = try await preparedDesk(fixture)
             _ = try await original.propose("resume_group")
             original.end()
             service.lookupAvailable.add(true)
             service.options.add(.ambiguous)
             if relinked { service.options.add(.relinked); service.changes.add(10) }
             try await reopened(fixture) { client in
-                let desk = makeDesk(client)
-                let uncertain = try await desk.read()
-                XCTAssertTrue(uncertain.json.contains("check_receipt"), uncertain.json)
-                XCTAssertFalse(uncertain.json.contains("resume_group"))
-                let retained = try await client.pendingCommandIDs()
-                XCTAssertEqual(retained, [service.reserved[0]])
-                service.options.add(.absence)
+                let desk = try await uncertainDesk(client, service)
                 try await rejectOtherChunk(client, service)
                 let restored = try await desk.propose("check_receipt")
                 XCTAssertTrue(restored.json.contains("resume_group"), restored.json)

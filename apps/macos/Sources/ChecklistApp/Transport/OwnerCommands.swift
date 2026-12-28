@@ -38,8 +38,7 @@ extension ChecklistClient {
     func retireExactTerminalFeature(_ intent: OwnerIntent, commandID: String, scope: InstallationScope) throws {
         guard binding?.scope == scope, !commandFlights.contains(commandID.opaqueID) else { throw ClientError.stale }
         try retireFeature(intent.target, commandID: commandID, removeDraft: false) { command in
-            guard command.hasTerminalReceipt, command.feature == CommandFeature(scope: intent.target) else { return false }
-            return try command.intent.matches(intent)
+            try command.hasTerminalReceipt && command.feature == CommandFeature(scope: intent.target) && command.intent.matches(intent)
         }
     }
     public func retireFeature(_ target: DraftScope, commandID: String, removeDraft: Bool = false) throws {
@@ -98,6 +97,12 @@ extension ChecklistClient {
         var record = Journal.Command(admission: admission, intent: try await bindAdmitted(intent, admission, scope), feature: feature)
         if record.isLinkedMediaDecision { record.decisionReceipt = .awaitingLookup }
         return try await submit(record, scope: scope, firstSend: true, verifyTarget: verifyTarget)
+    }
+    package func pendingMediaGroups(project: String) throws -> [String] {
+        try journal(currentProjectScope(project)).commands.compactMap { entry in
+            guard !entry.hasTerminalReceipt, entry.feature == nil, entry.intent.method == "media_bulk_apply", entry.intent.target.projectID.opaqueID == project.opaqueID else { return nil }
+            return try JSONDecoder().decode([String: String].self, from: entry.intent.arguments)["operation_id"]
+        }
     }
     private func reservedMediaIntent(_ project: String, _ operation: String, _ chunk: String) throws -> OwnerIntent {
         OwnerIntent(method: "media_bulk_apply", target: .init(projectID: project, form: "media-bulk:\(operation):\(chunk)"),
@@ -247,13 +252,11 @@ extension ChecklistClient {
     private struct SignedPostSpec {
         let method: String, path: [String], id: String, project: String?, normalized: Data, admission: String?
     }
-
     /// Sends an owner-signed, non-journaled POST (`no-store` JSON reply) for ephemeral integration setup.
     public func sendEphemeralOwnerPost(method: String, path: [String], body: Data) async throws -> Data {
         guard live, let service, let scope = binding?.scope else { throw ClientError.stale }
         let canonical = try CanonicalJSON.encode(body), stamp = authorityStamp
-        let spec = SignedPostSpec(method: method, path: path, id: UUID().uuidString.lowercased(),
-                                  project: nil, normalized: canonical, admission: nil)
+        let spec = SignedPostSpec(method: method, path: path, id: UUID().uuidString.lowercased(), project: nil, normalized: canonical, admission: nil)
         var request = try await signedOwnerRequest(spec, scope: scope, service: service, stamp: stamp) {}
         request.httpBody = canonical
         let reply = try await http.exchange(request, limit: 256 * 1024)
@@ -264,7 +267,6 @@ extension ChecklistClient {
         try CanonicalJSON.validate(reply.body)
         return reply.body
     }
-
     private func prepareSubmission(_ record: Journal.Command, scope: InstallationScope, service: ServiceIdentity, stamp: UUID, verifyTarget: @Sendable () async throws -> Void) async throws -> URLRequest {
         let intent = record.intent, id = record.admission.command_id, fields = try intent.parts()
         let spec = SignedPostSpec(method: intent.method, path: intent.route ?? ["v1", "commands", intent.method],
@@ -277,7 +279,6 @@ extension ChecklistClient {
         } else { request.httpBody = fields.wire }
         return request
     }
-
     private func signedOwnerRequest(_ spec: SignedPostSpec, scope: InstallationScope, service: ServiceIdentity, stamp: UUID, verifyTarget: @Sendable () async throws -> Void) async throws -> URLRequest {
         let digest = try commandDigest(method: spec.method, project: spec.project, normalized: spec.normalized)
         var challengeFields = ["method": spec.method, "command_id": spec.id, "payload_sha256": digest]
