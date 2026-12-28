@@ -160,7 +160,7 @@ pub(crate) fn app(
         });
     }
     match credential.kind {
-        CredentialKind::FineGrainedPat => Ok(None),
+        CredentialKind::FineGrainedPat | CredentialKind::OauthToken => Ok(None),
         CredentialKind::VaultReference if !credential.secret().trim_start().starts_with('{') => {
             Ok(None)
         }

@@ -1161,6 +1161,18 @@
       ]
     },
     {
+      "id": "0c2a624ee1ea",
+      "sql": "UPDATE checklist.integration_connections SET account_display = $3, credential_ciphertext = CASE WHEN $4 THEN $5 ELSE credential_ciphertext END, credential_key_version = CASE WHEN $4 THEN $6 ELSE credential_key_version END, vault_secret_name = CASE WHEN $4 THEN $7 ELSE vault_secret_name END, granted_scopes = $8, missing_permissions = $9, permission_summary = $10, expires_at = $11, last_checked_at = $12, credential_kind = COALESCE($13, credential_kind), setup_method = COALESCE($14, setup_method), revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND state <> 'revoked' RETURNING id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections.rs",
+          "function": "apply_connection_edit",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "0c2f676bf411",
       "sql": "WITH keys AS MATERIALIZED ( SELECT checklist.reference_token_keys($1::text[]) AS keys ), documents AS ( SELECT j.id,j.project_id,checklist.storage_job_document(j) AS doc FROM checklist.storage_jobs j WHERE j.kind NOT IN ('ticket_object_delete','ticket_cleanup_pass') AND checklist.reference_tokens(checklist.storage_job_document(j)) && (SELECT keys FROM keys) UNION ALL SELECT j.id,j.project_id,i.descriptor::jsonb FROM checklist.storage_job_items i    CROSS JOIN LATERAL ( SELECT id,project_id FROM checklist.storage_jobs WHERE id=i.job_id AND kind NOT IN ('ticket_object_delete','ticket_cleanup_pass') OFFSET 0 ) j  WHERE i.reference_match AND checklist.reference_tokens(i.descriptor) && (SELECT keys FROM keys) ), hits AS ( SELECT DISTINCT j.id::text AS job_id,j.project_id::text AS project,t.target FROM documents j CROSS JOIN LATERAL ( SELECT token FROM jsonb_path_query(j.doc, 'strict $.**') AS tree(token) WHERE CASE jsonb_typeof(token)   WHEN 'object' THEN CASE WHEN cardinality($1) <= 16 THEN token ?| $1 ELSE true END WHEN 'string' THEN (token #>> '{}') COLLATE \"C\"=ANY($1) ELSE false END ) matched CROSS JOIN LATERAL ( SELECT key AS target FROM jsonb_object_keys(CASE jsonb_typeof(token) WHEN 'object' THEN token ELSE '{}'::jsonb END) key UNION ALL SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string' ) t WHERE t.target COLLATE \"C\"=ANY($1) ) SELECT checklist.epic_reference_source_id('storage_jobs','record',jsonb_build_object('id',job_id))::text AS source_id, project,target FROM hits LIMIT $2",
       "sites": [
@@ -26814,18 +26826,6 @@
           "file": "server/crates/checklist-store-project-transfer/src/materialize/removal.rs",
           "function": "blockers",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "f328e7a08ac6",
-      "sql": "UPDATE checklist.integration_connections SET account_display = $3, credential_ciphertext = CASE WHEN $4 THEN $5 ELSE credential_ciphertext END, credential_key_version = CASE WHEN $4 THEN $6 ELSE credential_key_version END, vault_secret_name = CASE WHEN $4 THEN $7 ELSE vault_secret_name END, granted_scopes = $8, missing_permissions = $9, permission_summary = $10, expires_at = $11, last_checked_at = $12, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND state <> 'revoked' RETURNING id::text, provider_id, host, account_display, setup_method, credential_kind, (credential_ciphertext IS NOT NULL) AS has_ciphertext, credential_key_version, vault_secret_name, granted_scopes, missing_permissions, permission_summary, state, reason_code, expires_at, last_checked_at, revision::bigint, created_at, created_by, updated_at, revoked_at",
-      "sites": [
-        {
-          "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/connections.rs",
-          "function": "apply_connection_edit",
-          "kind": "query_as"
         }
       ]
     },

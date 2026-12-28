@@ -2,7 +2,8 @@
 //! scope uniqueness, revocation, and L3 Epic reference masking (`CL-744`).
 
 use checklist_integration_core::{
-    ExternalActionKind, IntegrationReasonCode, IntegrationRefusalCode, LinkCursorState, StartMode,
+    CredentialKind, ExternalActionKind, IntegrationReasonCode, IntegrationRefusalCode,
+    LinkCursorState, SetupMethodKind, StartMode,
 };
 use checklist_store_integrations::{
     ConnectionState, CredentialStorage, EditConnectionInput, EditLinkInput, EpicMode,
@@ -69,9 +70,12 @@ async fn assert_connection_edit(fx: &PgFixture, conn_id: &str) {
             id: conn_id.into(),
             expected_revision: 1,
             account_display: Some("acme-app".into()),
-            credential: Some(CredentialStorage::VaultSecret {
-                vault_secret_name: "github/acme-app".into(),
-            }),
+            credential: Some((
+                CredentialKind::VaultReference,
+                CredentialStorage::VaultSecret {
+                    vault_secret_name: "github/acme-app".into(),
+                },
+            )),
             granted_scopes: Some(vec!["issues:read".into()]),
             missing_permissions: Some(vec!["issues:write".into()]),
             permission_summary: Some("Read-only".into()),
@@ -80,6 +84,8 @@ async fn assert_connection_edit(fx: &PgFixture, conn_id: &str) {
         })
         .await
         .unwrap();
+    assert_eq!(edited.credential_kind, CredentialKind::VaultReference);
+    assert_eq!(edited.setup_method, SetupMethodKind::VaultReference);
     assert_eq!(
         (
             edited.revision,
@@ -370,4 +376,34 @@ async fn assert_link_remove_and_relink(fx: &PgFixture, conn_id: &str, link_id: &
     let relinked = fx.store.create_link(&input).await.unwrap();
     assert_eq!(relinked.project_id, "proj-b");
     assert_eq!(relinked.initial_cutoff_at, Some(relinked.created_at));
+}
+
+#[tokio::test]
+async fn oauth_rotation_replaces_method_and_expiry_together() {
+    let fx = PgFixture::open().await;
+    let mut input = sample_connection_input("github", "api.github.com");
+    input.setup_method = SetupMethodKind::AppFlow;
+    input.credential_kind = CredentialKind::GithubAppInstallation;
+    let original = fx.store.create_connection(&input).await.unwrap();
+    let expires = time::OffsetDateTime::from_unix_timestamp(1900000000).unwrap();
+    let changed = fx
+        .store
+        .edit_connection(&EditConnectionInput {
+            id: original.id.clone(),
+            expected_revision: original.revision,
+            account_display: None,
+            credential: Some((CredentialKind::OauthToken, input.credential)),
+            granted_scopes: None,
+            missing_permissions: None,
+            permission_summary: None,
+            expires_at: Some(Some(expires)),
+            last_checked_at: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(changed.credential_kind, CredentialKind::OauthToken);
+    assert_eq!(changed.setup_method, SetupMethodKind::Token);
+    assert_eq!(changed.expires_at, Some(expires));
+    assert!(changed.has_ciphertext);
+    fx.teardown().await;
 }

@@ -68,6 +68,9 @@ pub(crate) async fn stage_credential(
     };
     let mut i: StageInput =
         serde_json::from_value(raw).map_err(|_| bad_req("invalid staging payload"))?;
+    if matches!(i.method_kind, Smk::OauthStart | Smk::OauthPoll) {
+        crate::auth::require_owner_audience(access)?;
+    }
     validate_meta(&i)?;
     let m = svc.registry.require_enabled(&i.provider_id)?;
     let kind = resolve_kind(m, i.method_kind, i.credential_kind)?;
@@ -160,26 +163,27 @@ fn validate_meta(i: &StageInput) -> ApiRes<()> {
 }
 
 fn resolve_kind(m: &IntegrationProviderManifest, mk: Smk, explicit: Option<Ck>) -> ApiRes<Ck> {
-    let unsup = |msg| {
-        ApiError::refusal(
-            R::IntegrationActionUnsupported,
-            msg,
-            json!({ "provider_id": m.id }),
-        )
+    use Ck::{
+        BotToken, FineGrainedPat, GithubAppInstallation, InternalIntegrationToken, OauthToken,
     };
+    let token = |k: &Ck| matches!(k, FineGrainedPat | InternalIntegrationToken | BotToken);
     let chosen = match (mk, explicit) {
-        (_, Some(Ck::VaultReference)) => return Err(bad("credential_kind", "vault cannot stage")),
-        (_, Some(k)) => k,
-        (Smk::AppFlowCode, None) => Ck::GithubAppInstallation,
-        (Smk::Token, None) => m
-            .credential_kinds
-            .iter()
-            .copied()
-            .find(|k| !matches!(k, Ck::VaultReference | Ck::GithubAppInstallation))
-            .ok_or_else(|| unsup("no token kind"))?,
+        (Smk::OauthStart | Smk::OauthPoll, None) => Some(OauthToken),
+        (Smk::AppFlowCode, None | Some(GithubAppInstallation)) => Some(GithubAppInstallation),
+        (Smk::Token, None) => m.credential_kinds.iter().copied().find(token),
+        (Smk::Token, Some(k)) if token(&k) => Some(k),
+        _ => return Err(bad("credential_kind", "unsupported staging override")),
     };
-    m.credential_kinds
-        .contains(&chosen)
-        .then_some(chosen)
-        .ok_or_else(|| unsup("unsupported kind"))
+    chosen
+        .filter(|k| m.credential_kinds.contains(k))
+        .ok_or_else(|| {
+            ApiError::refusal(
+                R::IntegrationActionUnsupported,
+                "unsupported kind",
+                json!({ "provider_id": m.id }),
+            )
+        })
 }
+
+#[cfg(test)]
+mod tests;

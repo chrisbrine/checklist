@@ -1567,6 +1567,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-integration-bridge"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-integration-core",
+ "serde",
+ "time",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "checklist-integration-core"
 version = "0.1.0"
 dependencies = [
@@ -1584,6 +1596,7 @@ dependencies = [
  "axum-server",
  "base64 0.22.1",
  "checklist-domain",
+ "checklist-integration-bridge",
  "checklist-integration-core",
  "checklist-integration-gitea",
  "checklist-integration-github",
@@ -1596,12 +1609,14 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "tikv-jemallocator",
  "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

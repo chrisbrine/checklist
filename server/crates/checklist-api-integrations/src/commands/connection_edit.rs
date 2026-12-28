@@ -1,7 +1,7 @@
 //! `integration_connection_edit` command handler (rotate credential, `validate_only`, metadata).
 
 use checklist_domain::identity::identifier_valid;
-use checklist_integration_core::{IntegrationRefusalCode as R, ValidatedAccount};
+use checklist_integration_core::{CredentialKind, IntegrationRefusalCode as R, ValidatedAccount};
 use checklist_integration_edge::{EdgeCredentialInput as Eci, validate_vault_secret_name};
 use checklist_store_admission::Receipt;
 use checklist_store_integrations::{
@@ -127,30 +127,24 @@ async fn prepare_edit(
     if let Some(h) = a.credential_handle.as_deref() {
         let mat = consume_staged_handle(svc, &cur.provider_id, &cur.id, h, principal).await?;
         let acct = require_valid_account(svc, &cur.provider_id, mat.edge_cred).await?;
-        return Ok((
-            build_edit(a, Some(mat.storage), Some((acct, mat.expires_at))),
-            true,
-        ));
+        let rotation = Some((mat.kind, mat.storage));
+        let account = Some((acct, mat.expires_at));
+        return Ok((build_edit(a, rotation, account), true));
     }
     if let Some(v) = a.vault_secret_name.as_deref() {
         validate_vault_secret_name(v).map_err(|_| bad("vault_secret_name", "invalid"))?;
-        let t = v.trim().to_owned();
+        let vault_secret_name = v.trim().to_owned();
         let cred = Eci::VaultReference {
-            vault_secret_name: t.clone(),
+            vault_secret_name: vault_secret_name.clone(),
             host: cur.host.clone(),
             account_hint: a.account_display.clone(),
         };
         let acct = require_valid_account(svc, &cur.provider_id, cred).await?;
-        return Ok((
-            build_edit(
-                a,
-                Some(CredentialStorage::VaultSecret {
-                    vault_secret_name: t,
-                }),
-                Some((acct, None)),
-            ),
-            true,
-        ));
+        let storage = (
+            CredentialKind::VaultReference,
+            CredentialStorage::VaultSecret { vault_secret_name },
+        );
+        return Ok((build_edit(a, Some(storage), Some((acct, None))), true));
     }
     if a.validate_only {
         let (_, cred) = load_usable_connection_credential(svc, &cur.id).await?;
@@ -162,27 +156,23 @@ async fn prepare_edit(
 
 fn build_edit(
     a: &EditArgs,
-    credential: Option<CredentialStorage>,
+    credential: Option<(CredentialKind, CredentialStorage)>,
     validated: Option<(ValidatedAccount, Option<OffsetDateTime>)>,
 ) -> EditConnectionInput {
-    let (display, granted, missing, summary, expires) = match validated {
-        Some((acct, exp)) => (
-            a.account_display.clone().or(Some(acct.account_display)),
-            Some(acct.granted_scopes),
-            Some(Vec::new()),
-            Some(acct.permission_summary),
-            Some(acct.expires_at.or(exp)),
-        ),
-        None => (a.account_display.clone(), None, None, None, None),
-    };
+    let (acct, expiry) = validated.unzip();
+    let display = a
+        .account_display
+        .clone()
+        .or_else(|| acct.as_ref().map(|v| v.account_display.clone()));
+    let expires = acct.as_ref().map(|v| v.expires_at.or(expiry.flatten()));
     EditConnectionInput {
         id: a.connection_id.clone(),
         expected_revision: a.expected_revision,
         account_display: display,
         credential,
-        granted_scopes: granted,
-        missing_permissions: missing,
-        permission_summary: summary,
+        granted_scopes: acct.as_ref().map(|v| v.granted_scopes.clone()),
+        missing_permissions: acct.as_ref().map(|_| Vec::new()),
+        permission_summary: acct.map(|v| v.permission_summary),
         expires_at: expires,
         last_checked_at: Some(OffsetDateTime::now_utc()),
     }

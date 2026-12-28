@@ -40,7 +40,7 @@ macro_rules! bridge_req {
 
 bridge_req!(
     StageCredentialRequest => |s| match s.method_kind {
-        StageMethodKind::Token => EdgeOperationLabel::StageToken,
+        StageMethodKind::Token | StageMethodKind::OauthStart | StageMethodKind::OauthPoll => EdgeOperationLabel::StageToken,
         StageMethodKind::AppFlowCode => EdgeOperationLabel::StageAppFlowCode,
     },
     ConsumeHandleRequest => |_s| EdgeOperationLabel::ConsumeHandle,

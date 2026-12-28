@@ -170,3 +170,22 @@ fn assert_rows_lack_secrets(sql: &str, rows: &[String], secrets: &[&str]) {
         );
     }
 }
+
+#[tokio::test]
+async fn agent_setup_rights_cannot_start_or_poll_owner_oauth() {
+    use checklist_api_integrations::http::ROUTE_STAGE_CREDENTIAL;
+    let h = TestHarness::open().await;
+    for method in ["oauth_start", "oauth_poll"] {
+        let payload = json!({
+            "provider_id":"github", "method_kind":method, "secret_payload":"private-poll-state"
+        });
+        let (status, reply) = h
+            .http_post_bearer(ROUTE_STAGE_CREDENTIAL, &h.orch_token, &payload)
+            .await;
+        assert_eq!(status, 403);
+        assert_eq!(reply["error"]["code"], "HUMAN_CHANNEL_REQUIRED");
+        assert!(!reply.to_string().contains("private-poll-state"));
+    }
+    assert_zero_plaintext_secrets_in_pg(&h, &["private-poll-state"]).await;
+    h.teardown().await;
+}

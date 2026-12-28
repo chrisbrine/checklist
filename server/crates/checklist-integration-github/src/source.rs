@@ -132,7 +132,7 @@ impl GitHubIssueSource {
         {
             return Err(SourceError::CredentialExpired {
                 expired_at: Some(exp),
-                message: "GitHub personal access token has expired".to_owned(),
+                message: "GitHub access token has expired".to_owned(),
             });
         }
         let user: GhUser = GitHubHttpClient::parse_json(&user_resp.body)?;
@@ -152,8 +152,8 @@ impl GitHubIssueSource {
             resolved_api_host: Some(ctx.host.clone()),
             granted_scopes: vec!["issues:write".to_owned(), "metadata:read".to_owned()],
             missing_permissions: Vec::new(),
-            permission_summary:
-                "Fine-grained token verified. Comments appear under your own account.".to_owned(),
+            permission_summary: "GitHub access verified. Comments appear under your own account."
+                .to_owned(),
             expires_at: header_expiry,
         })
     }
