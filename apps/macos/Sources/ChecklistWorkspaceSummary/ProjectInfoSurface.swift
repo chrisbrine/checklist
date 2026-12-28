@@ -16,7 +16,8 @@ package final class ProjectInfoSurface: PageSurface {
     private let selectedProject: PageID
     private let desk: any ProjectInfoDesk
     private var reads: [String: UUID] = [:]
-    private var displayed: UUID?
+    private var displayed: PageAddress?
+    private var showsInfo: Bool { displayed?.query["view"] == "info" }
     private var displayedIcon: VerifiedIcon?
     private var revisions = PartRevisions()
 
@@ -32,13 +33,11 @@ package final class ProjectInfoSurface: PageSurface {
         "native_sheet": .init(["sheet", "project_id"], press: true),
     ]
 
-    package func prepare() async {
-        desk.keep(projects.isEmpty ? [] : [selectedProject])
-    }
+    package func prepare() async { desk.keep(projects.isEmpty ? [] : [selectedProject]) }
 
     package func accepts(_ address: PageAddress) -> Bool {
         guard !projects.isEmpty, SummaryReads.acceptsProjectInfo(address, project: selectedProject) else { return false }
-        if address.path.count == 2 {
+        if address.path.count == 2, !showsInfo || address.query["view"] == "info" {
             displayed = nil
             displayedIcon = nil
         }
@@ -47,7 +46,8 @@ package final class ProjectInfoSurface: PageSurface {
     }
 
     private func part(_ address: PageAddress) -> String {
-        address.path.count == 2 ? "project" : address.path.last ?? ""
+        // The heading requests the plain project while Info loads its extended projection.
+        address.path.count == 2 ? address.query["view"] ?? "project" : address.path.last ?? ""
     }
 
     package func delivered(_ reply: PageValue, for address: PageAddress) throws {
@@ -55,10 +55,7 @@ package final class ProjectInfoSurface: PageSurface {
               reply["schema_version"].number == 1, address.project == selectedProject else { throw PageRefusal() }
         reads[part(address)] = nil
         let item = reply["item"]
-        if address.path.count == 2 {
-            try deliverProjectPart(item)
-            displayed = address.readID
-        }
+        if address.path.count == 2 { try deliverProjectPart(item, for: address) }
         else if address.path.count == 3, address.path[2] == "policy" { try deliverPolicyPart(item) }
         else if address.path.count == 3, address.path[2] == "taxonomy" { try deliverTaxonomyPart(item) }
         else { throw PageRefusal() }
@@ -112,38 +109,34 @@ package final class ProjectInfoSurface: PageSurface {
     }
 
     package func perform(_ request: PageRequest) async throws -> [String: String] {
-        guard allowed(request), let stamp = displayed else { throw PageRefusal() }
+        guard allowed(request), let stamp = displayed?.readID else { throw PageRefusal() }
         let settings = request.kind == "native_sheet"
         let valid = settings ? await desk.validateSettings(project: selectedProject) : await desk.validateProject(selectedProject)
-        guard valid, stamp == displayed, !Task.isCancelled else { throw PageRefusal() }
+        guard valid, stamp == displayed?.readID, !Task.isCancelled else { throw PageRefusal() }
         if settings { desk.openSettings(project: selectedProject) }
         else { desk.openProject(selectedProject) }
         return [:]
     }
 
     package func offer(_ request: PageRequest) {
-        guard allowed(request), let stamp = displayed else { return }
+        guard allowed(request), let stamp = displayed?.readID else { return }
         desk.offer(request.kind == "native_sheet" ? "Open project settings" : "Open project") { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, stamp == displayed else { return }
+                guard let self, stamp == displayed?.readID else { return }
                 _ = try? await perform(request)
             }
         }
     }
 
-    private func deliverProjectPart(_ item: PageValue) throws {
+    private func deliverProjectPart(_ item: PageValue, for address: PageAddress) throws {
         guard let current = projects.first, item["id"].id == selectedProject, item["selector"].text == current.selector,
               let revision = SummaryReads.parsePositiveRevision(item["revision"].text),
               revision >= revisions.project else { throw PageRefusal() }
+        // A late heading reply at the same revision cannot replace Info's icon or cancel a Settings check.
+        if showsInfo, address.query.isEmpty, revision == revisions.project { return }
+        displayed = address
         revisions.project = revision
-        let icon = item["icon"]
-        if let objectID = icon["object_id"].id, let version = icon["version"].text,
-           SummaryReads.parsePositiveRevision(version) != nil,
-           let sha256 = icon["sha256"].text, SummaryReads.isValidSHA256(sha256) {
-            displayedIcon = VerifiedIcon(objectID: objectID, version: version, sha256: sha256)
-        } else {
-            displayedIcon = nil
-        }
+        displayedIcon = VerifiedIcon(item["icon"])
     }
 
     private func deliverPolicyPart(_ item: PageValue) throws {
@@ -162,13 +155,19 @@ package final class ProjectInfoSurface: PageSurface {
         }
         revisions.taxonomy = revision
     }
-
 }
 
 private struct VerifiedIcon {
     let objectID: PageID
     let version: String
     let sha256: String
+
+    init?(_ icon: PageValue) {
+        guard let id = icon["object_id"].id, let version = icon["version"].text,
+              SummaryReads.parsePositiveRevision(version) != nil,
+              let sha = icon["sha256"].text, SummaryReads.isValidSHA256(sha) else { return nil }
+        (objectID, self.version, sha256) = (id, version, sha)
+    }
 }
 
 private struct PartRevisions {
