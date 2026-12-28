@@ -15972,18 +15972,6 @@
       ]
     },
     {
-      "id": "8e913b5919ca",
-      "sql": "SELECT 1 FROM checklist.external_items i JOIN checklist.integration_links l ON l.id=i.link_id AND l.project_id=i.project_id AND (l.provider_id,l.host,l.external_scope)=(i.provider_id,i.host,i.external_scope) JOIN checklist.integration_connections c ON c.id=l.connection_id AND (c.provider_id,c.host)=(l.provider_id,l.host) WHERE i.project_id=$1 AND i.task_id=$2 AND l.id=$3 AND i.id=$4 AND i.disposition IN ('imported','linked') AND i.normalized_state='open' AND i.checklist_closed_by_action_id IS NULL AND i.checklist_resolved_at IS NULL AND l.removed_at IS NULL AND l.state='active' AND l.health_state='healthy' AND c.state='active' AND c.missing_permissions='[]'::jsonb AND (c.expires_at IS NULL OR c.expires_at > now()) FOR UPDATE OF i FOR SHARE OF l,c",
-      "sites": [
-        {
-          "crate": "checklist-integration-writeback",
-          "file": "server/crates/checklist-integration-writeback/src/planner/missed.rs",
-          "function": "lock_target",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "8ea209aceb37",
       "sql": "SELECT w.id::text,w.project_id::text,w.root_ref::text,w.root_fingerprint::bytea FROM checklist.workspace_grants w JOIN checklist.issuer_bindings m ON m.id=w.machine_id AND m.revoked_at IS NULL JOIN checklist.project_grants g ON g.issuer_id=m.id AND g.project_id=w.project_id AND (g.workspace_id IS NULL OR g.workspace_id=w.id) AND g.revoked_at IS NULL WHERE w.id=ANY($1) AND w.revoked_at IS NULL AND checklist.container_scope(w.binding_scope)",
       "sites": [
@@ -23523,6 +23511,18 @@
           "file": "server/crates/checklist-store-identity-service/src/assembly/review_report/worker/reservation.rs",
           "function": "reserve_report_upload",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "d30ff035db5f",
+      "sql": "SELECT c.host FROM checklist.external_items i JOIN checklist.integration_links l ON l.id=i.link_id AND l.project_id=i.project_id AND (l.provider_id,l.host,l.external_scope)=(i.provider_id,i.host,i.external_scope) JOIN checklist.integration_connections c ON c.id=l.connection_id AND c.provider_id=l.provider_id AND (c.host=l.host OR l.provider_id='sentry') WHERE i.project_id=$1 AND i.task_id=$2 AND l.id=$3 AND i.id=$4 AND i.disposition IN ('imported','linked') AND i.normalized_state='open' AND i.checklist_closed_by_action_id IS NULL AND i.checklist_resolved_at IS NULL AND l.removed_at IS NULL AND l.state='active' AND l.health_state='healthy' AND c.state='active' AND c.missing_permissions='[]'::jsonb AND (c.expires_at IS NULL OR c.expires_at > now()) FOR UPDATE OF i FOR SHARE OF l,c",
+      "sites": [
+        {
+          "crate": "checklist-integration-writeback",
+          "file": "server/crates/checklist-integration-writeback/src/planner/missed.rs",
+          "function": "lock_target",
+          "kind": "query_scalar"
         }
       ]
     },

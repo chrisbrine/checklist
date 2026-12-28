@@ -76,14 +76,22 @@ async fn enqueue_missed_done(
     details: &Value,
     (link, item_id): (&str, &str),
 ) -> Result<IntegrationActionRecord, WritebackError> {
-    lock_target(db, project, task, link, item_id).await?;
+    let account_host = lock_target(db, project, task, link, item_id).await?;
     let item = list_ticket_external_items(db, project, task)
         .await?
         .into_iter()
         .find(|i| i.id == item_id)
         .ok_or(INELIGIBLE)?;
     let registry = shared_provider_registry();
-    registry.require_enabled(&item.identity.provider_id)?;
+    let provider = registry.require_enabled(&item.identity.provider_id)?;
+    // A relink keeps its original Sentry host. The edge resolves the current
+    // organization region from the credential before delivering the action.
+    if provider.id == "sentry"
+        && (!provider.host_allowed(&account_host, None)
+            || !provider.host_allowed(&item.identity.host, None))
+    {
+        return Err(INELIGIBLE);
+    }
     let sha = extract_commit_sha(details);
     let note = validate_optional_external_note(details["external_note"].as_str())?;
     let input = WritebackTransitionInput {
@@ -118,13 +126,13 @@ async fn lock_target(
     task: &str,
     link: &str,
     item: &str,
-) -> Result<(), WritebackError> {
-    let target: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM checklist.external_items i
+) -> Result<String, WritebackError> {
+    let target: Option<String> = sqlx::query_scalar(
+        "SELECT c.host FROM checklist.external_items i
          JOIN checklist.integration_links l ON l.id=i.link_id AND l.project_id=i.project_id
           AND (l.provider_id,l.host,l.external_scope)=(i.provider_id,i.host,i.external_scope)
          JOIN checklist.integration_connections c ON c.id=l.connection_id
-          AND (c.provider_id,c.host)=(l.provider_id,l.host)
+          AND c.provider_id=l.provider_id AND (c.host=l.host OR l.provider_id='sentry')
          WHERE i.project_id=$1 AND i.task_id=$2 AND l.id=$3 AND i.id=$4
            AND i.disposition IN ('imported','linked') AND i.normalized_state='open'
            AND i.checklist_closed_by_action_id IS NULL AND i.checklist_resolved_at IS NULL
@@ -139,7 +147,7 @@ async fn lock_target(
     .bind(item)
     .fetch_optional(&mut *db)
     .await?;
-    target.ok_or(INELIGIBLE)?;
+    let account_host = target.ok_or(INELIGIBLE)?;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM checklist.integration_actions
          WHERE project_id=$1 AND task_id=$2 AND external_item_id=$3
@@ -153,5 +161,5 @@ async fn lock_target(
     if exists {
         return Err(INELIGIBLE);
     }
-    Ok(())
+    Ok(account_host)
 }

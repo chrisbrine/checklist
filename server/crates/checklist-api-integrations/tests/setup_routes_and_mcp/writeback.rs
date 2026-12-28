@@ -72,8 +72,12 @@ async fn complete(h: &TestHarness, task: &str) {
 
 async fn select(h: &TestHarness, provider: &str) -> Value {
     let link = make_link(h, provider).await;
-    let (task, item) = import(h, &link, "101").await;
-    let (_, other) = import(h, &link, "102").await;
+    select_link(h, &link).await
+}
+
+async fn select_link(h: &TestHarness, link: &str) -> Value {
+    let (task, item) = import(h, link, "101").await;
+    let (_, other) = import(h, link, "102").await;
     sqlx::query("UPDATE checklist.external_items SET task_id=$1 WHERE id=$2")
         .bind(&task)
         .bind(other)
@@ -182,4 +186,63 @@ async fn missed_done_refuses_stale_unreviewed_disabled_and_unauthorized_targets(
         .unwrap();
     assert_eq!(count, 0);
     h.teardown().await;
+}
+
+#[tokio::test]
+async fn missed_done_accepts_a_new_import_after_regional_sentry_relink() {
+    let h = TestHarness::open().await;
+    let old = make_link(&h, "sentry").await;
+    // Model a legacy regional account and link in the disposable fixture.
+    sqlx::raw_sql(
+        "UPDATE checklist.integration_connections SET host='de.sentry.io';
+         UPDATE checklist.integration_links SET host='de.sentry.io'",
+    )
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let (status, removed) = h
+        .owner_command(
+            "integration_link_remove",
+            Some("proj-a"),
+            &json!({"link_id":old,"expected_revision":1}),
+        )
+        .await;
+    assert_eq!(status, 200, "{removed}");
+    let link = make_link(&h, "sentry").await;
+    let args = select_link(&h, &link).await;
+    let hosts: (String, String, String) = sqlx::query_as(
+        "SELECT i.host,l.host,c.host FROM checklist.external_items i
+         JOIN checklist.integration_links l ON l.id=i.link_id
+         JOIN checklist.integration_connections c ON c.id=l.connection_id WHERE i.id=$1",
+    )
+    .bind(args["external_item_id"].as_str().unwrap())
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        hosts,
+        (
+            "de.sentry.io".into(),
+            "de.sentry.io".into(),
+            "sentry.io".into()
+        )
+    );
+    let (status, reply) = call(&h, &args).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(call(&h, &args).await.0, 409);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn missed_done_rejects_wrong_code_hosts_and_untrusted_sentry_hosts() {
+    for provider in ["github", "gitea", "sentry"] {
+        let h = TestHarness::open().await;
+        let args = select(&h, provider).await;
+        sqlx::query("UPDATE checklist.integration_connections SET host='other.example.com'")
+            .execute(&h.pool)
+            .await
+            .unwrap();
+        assert_eq!(call(&h, &args).await.0, 409, "{provider}");
+        h.teardown().await;
+    }
 }
