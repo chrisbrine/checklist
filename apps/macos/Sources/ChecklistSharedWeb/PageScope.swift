@@ -56,7 +56,8 @@ final class PageScope: @unchecked Sendable {
 
     func bootstrap(sequence: Int?) throws -> Wire {
         let list: [Wire] = projects.map {
-            ["id": $0.id, "selector": $0.selector, "name": $0.name, "tickets_readable": true, "revision": "1"]
+            ["id": $0.id, "selector": $0.selector, "name": $0.name,
+             "archived": $0.archived, "tickets_readable": true, "revision": "1"]
         }
         var body: Wire = ["data": ["projects": list]]
         if let sequence {

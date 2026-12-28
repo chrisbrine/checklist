@@ -9,6 +9,14 @@ import ChecklistTrustedControls
 import ChecklistWatchCore
 import SwiftUI
 
+extension WatchModel {
+    var ticketPageProjects: [PageProject] {
+        (projects.value ?? []).map {
+            PageProject(id: $0.id.project, name: $0.title, archived: $0.value["archived"].bool == true)
+        }
+    }
+}
+
 /// Hosts either the shared Tickets/Epics page or the native `WatchView`.
 /// When the active page's switch is Native, no `SharedPage` or `WKWebView` is mounted.
 package struct SharedTicketsView<Native: View>: View {
@@ -34,16 +42,12 @@ package struct SharedTicketsView<Native: View>: View {
 
     private var activePreference: PagePreference { preferences.preference(for: watcher.tab) }
 
-    private var projects: [PageProject] {
-        (watcher.projects.value ?? []).map { PageProject(id: $0.id.project, name: $0.title) }
-    }
-
     private var isShared: Bool {
         switch watcher.navigation.current?.destination {
         case .project, .evidence: return false
         default:
             return activePreference.shared && events != nil && watcher.status == .current
-                && watcher.client != nil && !projects.isEmpty
+                && watcher.client != nil && !watcher.ticketPageProjects.isEmpty
         }
     }
 
@@ -124,9 +128,7 @@ private struct SharedTicketsMounted: View {
         ))
     }
 
-    private var projects: [PageProject] {
-        (watcher.projects.value ?? []).map { PageProject(id: $0.id.project, name: $0.title) }
-    }
+    private var projects: [PageProject] { watcher.ticketPageProjects }
 
     private var start: TicketsSurfaceStart {
         TicketsSurfaceStart(

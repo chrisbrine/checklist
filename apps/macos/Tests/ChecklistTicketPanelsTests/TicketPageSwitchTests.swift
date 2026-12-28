@@ -1,7 +1,7 @@
 import ChecklistListOptions
 import ChecklistSharedTickets
 import ChecklistTicketIntents
-import ChecklistTicketPages
+@testable import ChecklistTicketPages
 import SwiftUI
 import WebKit
 import XCTest
@@ -18,6 +18,30 @@ final class TicketPageSwitchTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
         return defaults
+    }
+
+    func testArchiveOnlyChangeReachesBootstrapAndLiveCatalogInBothTabs() throws {
+        let watcher = WatchModel()
+        let scope = PageScope([])
+        for (offset, archived) in [true, false, true].enumerated() {
+            let project = try XCTUnwrap(WatchRow(.object([
+                "id": .string("p"), "project_id": .string("p"), "name": .string("Same"),
+                "archived": .boolean(archived),
+            ])))
+            watcher.projects = .loaded([project])
+            XCTAssertTrue(scope.replace(with: watcher.ticketPageProjects))
+            XCTAssertEqual(scope.epoch, offset + 1)
+            watcher.tab = .epics
+            XCTAssertFalse(scope.replace(with: watcher.ticketPageProjects))
+            watcher.tab = .tickets
+            for sequence: Int? in [nil, 7] {
+                let body = try XCTUnwrap(scope.bootstrap(sequence: sequence)["body"] as? String)
+                let reply = try JSONDecoder().decode(WatchValue.self, from: Data(body.utf8))
+                let row = try XCTUnwrap(reply["data"]["projects"].array.first)
+                XCTAssertEqual(row["archived"].bool, archived)
+                XCTAssertEqual(row["id"].string, "p")
+            }
+        }
     }
 
     func testSwitchesDefaultToNativeAndAreIndependentPerPageAndPerWindow() throws {

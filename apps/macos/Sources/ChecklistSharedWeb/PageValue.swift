@@ -11,11 +11,14 @@ package struct PageID: Hashable, Sendable {
 package struct PageProject: Equatable, Sendable {
     package let id: String
     package let name: String
+    package let archived: Bool
     package var selector: String { "p1_" + id.utf8.map { String(format: "%02x", $0) }.joined() }
-    package init(id: String, name: String) { (self.id, self.name) = (id, name) }
+    package init(id: String, name: String, archived: Bool = false) {
+        (self.id, self.name, self.archived) = (id, name, archived)
+    }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id.opaqueID == rhs.id.opaqueID && lhs.name.opaqueID == rhs.name.opaqueID
+        lhs.id.opaqueID == rhs.id.opaqueID && lhs.name.opaqueID == rhs.name.opaqueID && lhs.archived == rhs.archived
     }
 }
 
