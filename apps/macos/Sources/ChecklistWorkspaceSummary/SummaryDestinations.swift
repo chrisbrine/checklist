@@ -23,6 +23,7 @@ package protocol SummaryDesk: AnyObject, Sendable {
 }
 
 package protocol OverviewDesk: SummaryDesk {
+    func offerClear(_ action: @escaping @MainActor (Bool) -> Void)
     func digestKey(project: PageID?) async throws -> String
     func validateTicket(_ ticket: PageID, in project: PageID) async -> Bool
     func validateRequest(project: PageID, kind: String, id: PageID) async -> Bool
@@ -41,6 +42,7 @@ package extension SummaryDesk {
 }
 
 package extension OverviewDesk {
+    func offerClear(_ action: @escaping @MainActor (Bool) -> Void) { action(false) }
     func digestKey(project: PageID?) async throws -> String { throw PageRefusal() }
     func validateTicket(_ ticket: PageID, in project: PageID) async -> Bool { false }
     func validateRequest(project: PageID, kind: String, id: PageID) async -> Bool { false }

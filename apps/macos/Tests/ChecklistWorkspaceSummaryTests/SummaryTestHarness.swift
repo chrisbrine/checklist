@@ -3,7 +3,6 @@ import ChecklistWorkspaceSummary
 import Foundation
 import XCTest
 
-
 @MainActor
 final class SpySummaryDesk: OverviewDesk, ProjectInfoDesk {
     var kept: Set<PageID> = []
@@ -13,10 +12,8 @@ final class SpySummaryDesk: OverviewDesk, ProjectInfoDesk {
     var openedInbox: [(PageID?, String?, PageID?, String?)] = []
     var openedSettings: [PageID] = []
     var offered: [(String, @MainActor () -> Void)] = []
-    var allowProject = true
-    var allowTicket = true
-    var allowRequest = true
-    var allowSettings = true
+    var confirmClear: (@MainActor (Bool) -> Void)?
+    var allowProject = true, allowTicket = true, allowRequest = true, allowSettings = true
     var beforeValidate: @MainActor () async -> Void = {}
 
     func keep(_ projects: Set<PageID>) { kept = projects }
@@ -26,6 +23,7 @@ final class SpySummaryDesk: OverviewDesk, ProjectInfoDesk {
     func openInbox(project: PageID?, kind: String?, id: PageID?, query: String?) { openedInbox.append((project, kind, id, query)) }
     func openSettings(project: PageID) { openedSettings.append(project) }
     func offer(_ title: String, action: @escaping @MainActor () -> Void) { offered.append((title, action)) }
+    func offerClear(_ action: @escaping @MainActor (Bool) -> Void) { confirmClear = action }
 
     func validateProject(_ project: PageID) async -> Bool { _ = project; await beforeValidate(); return allowProject }
     func validateTicket(_ ticket: PageID, in project: PageID) async -> Bool { _ = (ticket, project); await beforeValidate(); return allowTicket }
@@ -103,10 +101,7 @@ final class SummaryReadHarness {
     }
 
     func refuse(_ kind: String, _ fields: [String: String] = [:], line: UInt = #line) async {
-        do {
-            try await ask(kind, fields)
-            XCTFail("Allowed " + kind, line: line)
-        } catch {}
+        do { try await ask(kind, fields); XCTFail("Allowed " + kind, line: line) } catch {}
     }
 
     func makeRequest(_ kind: String, _ fields: [String: String] = [:]) -> PageRequest {
@@ -115,11 +110,9 @@ final class SummaryReadHarness {
     }
 
     static func placeValue(_ json: String, fields: Set<String>, projects: [PageProject]) async throws -> PageValue {
-        let stub = PlaceStubSurface(projects: projects, fields: fields), fetcher = ScriptedBodySource()
-        await fetcher.enqueue(#"{"data":\#(json)}"#)
-        let source = PageSource(fetch: { _ in try await fetcher.next() }, load: { _, _ in throw PageRefusal() })
-        let reads = DesktopReads(surface: stub, rules: PageRules(stub), scope: PageScope(projects), view: UUID().uuidString, source: source)
-        return try await reads.value(PageAddress("/v1/place"))
+        let stub = SummaryReadHarness(surface: PlaceStubSurface(projects: projects, fields: fields))
+        await stub.fetcher.enqueue(#"{"data":\#(json)}"#)
+        return try await stub.reads.value(PageAddress("/v1/place"))
     }
 
     static func iconFile(project: PageProject, object: String, version: String, digest: String) throws -> PageFile {

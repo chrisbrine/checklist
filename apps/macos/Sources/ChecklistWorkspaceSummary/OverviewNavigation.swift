@@ -67,7 +67,6 @@ extension OverviewSurface {
     }
 
     package func offer(_ request: PageRequest) {
-        // Clear must return a new visit to the page. An offer alone never changes the preference.
         guard let target = try? destination(request) else { return }
         let stamp = generation
         desk.offer(target.label) { [weak self] in

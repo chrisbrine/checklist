@@ -51,14 +51,16 @@ package final class OverviewSurface: PageSurface {
     }
 
     package func scope(to projects: [PageProject]) {
-        let before = projectIDs
+        let before = projectIDs, updated = self.projects != projects
         self.projects = projects
         if before != projectIDs { reset(to: nil) }
+        else if updated { invalidateReads() }
         desk.keep(projectIDs)
     }
 
     package func changed() {
-        invalidateReads()
+        // Live refresh repeats only the current page. Recheck it against this visit's earlier pages.
+        invalidateReads(keepingTrail: true)
         desk.reread()
     }
 
@@ -74,11 +76,11 @@ package final class OverviewSurface: PageSurface {
         invalidateReads()
     }
 
-    private func invalidateReads() {
+    private func invalidateReads(keepingTrail: Bool = false) {
         generation = UUID()
         groupRead = nil
         groups = OverviewDeliveredBatch()
-        display = DigestDisplay()
+        display.loading(continuation: keepingTrail)
         clearSummary()
     }
 
@@ -126,7 +128,7 @@ package final class OverviewSurface: PageSurface {
         switch Optional(address.readID) {
         case groupRead:
             groupRead = nil
-            groups = try OverviewValidation.validateOverview(reply, address: address, allowed: projectIDs)
+            groups = try OverviewValidation.validateOverview(reply, address: address, projects: projects)
             display.record(groups.digest)
         case summaryRead:
             summaryRead = nil
@@ -172,6 +174,21 @@ package final class OverviewSurface: PageSurface {
               request.fields["project_id"].map(PageID.init) == current.project,
               clearing ? display.clearable : (display.initial && !current.advanced) else { throw PageRefusal() }
         return current
+    }
+
+    package func offer(_ request: PageRequest, reply: @escaping @MainActor @Sendable ([String: String]?) -> Void) {
+        guard request.kind == "clear_digest" else {
+            offer(request)
+            return reply(["offered": "native"])
+        }
+        guard (try? verified(request, clearing: true)) != nil else { return reply(nil) }
+        let stamp = generation
+        desk.offerClear { [weak self] confirmed in
+            Task { @MainActor [weak self] in
+                guard confirmed, let self, self.generation == stamp else { return reply(nil) }
+                reply(try? await self.record(request))
+            }
+        }
     }
 
     private func record(_ request: PageRequest) async throws -> [String: String] {

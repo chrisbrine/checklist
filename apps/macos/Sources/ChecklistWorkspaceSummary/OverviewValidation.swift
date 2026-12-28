@@ -13,21 +13,45 @@ struct OverviewDeliveredBatch {
 /// Refuses the entire reply on any foreign row, duplicate key, count mismatch, or denied-slice leak.
 enum OverviewValidation {
     private struct ValidatedGroup {
-        let keys: [SummaryScopedKey]
-        let tickets: [SummaryScopedKey]
+        var keys: [SummaryScopedKey] = []
+        var tickets: [SummaryScopedKey] = []
+        var counts: [PageID: UInt64] = [:]
         let total: UInt64
         let nextCursor: String?
 
         var digest: DigestPageInput { .init(rows: keys, total: total, next: nextCursor) }
+
+        mutating func append(_ row: PageValue, key: SummaryScopedKey, name: String) throws {
+            keys.append(key)
+            if name == "project_counts" {
+                guard key.id == key.project, let count = SummaryReads.parseDecimal(row["ticket_count"].text) else { throw PageRefusal() }
+                counts[key.project] = count
+            } else if name == "recent_reviews" {
+                guard let task = row["task_id"].id else { throw PageRefusal() }
+                tickets.append(.init(project: key.project, id: task))
+            } else { tickets.append(key) }
+        }
+
+        // Match topProjects in workspace-overview-model.js. Stable ties retain bootstrap order.
+        func topProjects(_ projects: [PageProject]) -> Set<PageID> {
+            let ranked = projects.compactMap { project in
+                counts[PageID(project.id)].map { (project, $0) }
+            }.sorted { left, right in
+                if left.1 != right.1 { return left.1 > right.1 }
+                return left.0.name.compare(right.0.name, options: .numeric, locale: Locale(identifier: "en")) == .orderedAscending
+            }
+            return Set(ranked.prefix(5).map { PageID($0.0.id) })
+        }
     }
 
-    static func validateOverview(_ reply: PageValue, address: PageAddress, allowed: Set<PageID>) throws -> OverviewDeliveredBatch {
+    static func validateOverview(_ reply: PageValue, address: PageAddress, projects: [PageProject]) throws -> OverviewDeliveredBatch {
         guard reply["schema_version"].number == 1, reply["workspace_version"].number == 1,
               let surface = address.query["surface"], reply["surface"].text == surface else { throw PageRefusal() }
+        let allowed = Set(projects.map { PageID($0.id) })
         let scoped = address.project.map { Set([$0]) } ?? allowed
         guard scoped.isSubset(of: allowed) else { throw PageRefusal() }
         return surface == "overview"
-            ? try validateCombined(reply, allowed: scoped)
+            ? try validateCombined(reply, allowed: scoped, projects: projects)
             : try validateFocused(reply, surface: surface, address: address, allowed: scoped)
     }
 
@@ -51,7 +75,7 @@ enum OverviewValidation {
         return OverviewDeliveredBatch(requests: [.init(project: project, kind: kind, id: expectedID)])
     }
 
-    private static func validateCombined(_ reply: PageValue, allowed: Set<PageID>) throws -> OverviewDeliveredBatch {
+    private static func validateCombined(_ reply: PageValue, allowed: Set<PageID>, projects: [PageProject]) throws -> OverviewDeliveredBatch {
         let groups = reply["groups"]
         guard groups.names.isSubset(of: SummaryReads.groupOrder) else { throw PageRefusal() }
         var parsed: [String: ValidatedGroup] = [:]
@@ -64,7 +88,7 @@ enum OverviewValidation {
         }
         let working = workingPreviewKeys(from: parsed)
         var batch = OverviewDeliveredBatch(tickets: working)
-        if let counts = parsed["project_counts"] { batch.projects = Set(counts.keys.prefix(5).map(\.project)) }
+        if let counts = parsed["project_counts"] { batch.projects = counts.topProjects(projects) }
         if let done = parsed["completed_since"] { batch.digest = .initial(done.digest, working: working) }
         // The page renders three unique completions, then three remaining results.
         for name in ["completed_since", "recent_reviews"] {
@@ -100,28 +124,13 @@ enum OverviewValidation {
         guard group.names.contains("rows"), let total = SummaryReads.parseDecimal(group["total"].text), rows.count <= cap,
               total >= UInt64(rows.count), let hasMore = group["has_more"].flag,
               hasMore == (nextCursor != nil) else { throw PageRefusal() }
-        var seen = Set<SummaryScopedKey>(), ordered: [SummaryScopedKey] = [], tickets: [SummaryScopedKey] = []
+        var seen = Set<SummaryScopedKey>(), result = ValidatedGroup(total: total, nextCursor: nextCursor)
         for row in rows {
-            let (rowKey, ticketKey) = try validateGroupRow(row, name: name, allowed: allowed)
-            guard seen.insert(rowKey).inserted else { throw PageRefusal() }
-            ordered.append(rowKey)
-            if let ticketKey { tickets.append(ticketKey) }
+            let key = try validateTicketRow(row, allowed: allowed)
+            guard seen.insert(key).inserted else { throw PageRefusal() }
+            try result.append(row, key: key, name: name)
         }
-        return ValidatedGroup(keys: ordered, tickets: tickets, total: total, nextCursor: nextCursor)
-    }
-
-    private static func validateGroupRow(_ row: PageValue, name: String, allowed: Set<PageID>) throws -> (SummaryScopedKey, SummaryScopedKey?) {
-        guard let project = row["project_id"].id, allowed.contains(project), let id = row["id"].id else { throw PageRefusal() }
-        let key = SummaryScopedKey(project: project, id: id)
-        if name == "project_counts" {
-            guard id == project, SummaryReads.parseDecimal(row["ticket_count"].text) != nil else { throw PageRefusal() }
-            return (key, nil)
-        }
-        if name == "recent_reviews" {
-            guard let task = row["task_id"].id else { throw PageRefusal() }
-            return (key, SummaryScopedKey(project: project, id: task))
-        }
-        return (key, key)
+        return result
     }
 
     private static func validateSummaryTickets(_ page: PageValue, available: Bool, allowed: Set<PageID>) throws -> Set<SummaryScopedKey> {

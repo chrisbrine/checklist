@@ -14,8 +14,8 @@ final class OverviewSurfaceTests: XCTestCase {
     private var saved: Date? { defaults.object(forKey: "installation.owner.all") as? Date }
     private let overview = "/v1/workspace/overview?surface=overview&since="
 
-    private func window() async -> SummaryReadHarness {
-        let surface = OverviewSurface(projects: [alpha, beta], desk: desk, defaults: defaults) { [unowned self] in now }
+    private func window(_ projects: [PageProject]? = nil) async -> SummaryReadHarness {
+        let surface = OverviewSurface(projects: projects ?? [alpha, beta], desk: desk, defaults: defaults) { [unowned self] in now }
         await surface.prepare()
         return SummaryReadHarness(surface: surface)
     }
@@ -116,32 +116,49 @@ final class OverviewSurfaceTests: XCTestCase {
         let h = await window()
         let visit = try await h.ask("begin_digest"), fields = try handle(visit)
         let path = try "/v1/workspace/overview?surface=completed_since&limit=50&since=" + since(visit)
-        let first = #"{"schema_version":1,"workspace_version":1,"surface":"completed_since","rows":[\#(row("one"))],"total":"2","has_more":true,"next_cursor":"raw-p2"}"#
-        let last = #"{"schema_version":1,"workspace_version":1,"surface":"completed_since","rows":[\#(row("two"))],"total":"2","has_more":false,"previous_cursor":"raw-p1"}"#
+        let rows = (1...50).map { row("row-\($0)") }.joined(separator: ",")
+        let first = #"{"schema_version":1,"workspace_version":1,"surface":"completed_since","rows":[\#(rows)],"total":"51","has_more":true,"next_cursor":"raw-p2"}"#
+        let last = #"{"schema_version":1,"workspace_version":1,"surface":"completed_since","rows":[\#(row("last"))],"total":"51","has_more":false,"previous_cursor":"raw-p1"}"#
         let reply = try await h.deliver(first, path: path)
         let cursor = try XCTUnwrap(reply["next_cursor"] as? String)
         XCTAssertNotEqual(cursor, "raw-p2")
         await h.refuse("clear_digest", fields)
-        try await h.deliver(last.replacingOccurrences(of: "two", with: "one"), path: path + "&cursor=" + cursor)
+        let page = path + "&cursor=" + cursor
+        try await h.deliver(last.replacingOccurrences(of: "last", with: "row-1"), path: page)
+        await h.refuse("clear_digest", fields)
+        try await h.deliver(first.replacingOccurrences(of: "raw-p2", with: "new-chain"), path: path)
+        try await h.deliver(last, path: page)
         await h.refuse("clear_digest", fields)
         try await h.deliver(first, path: path)
-        try await h.deliver(last, path: path + "&cursor=" + cursor)
+        try await h.deliver(last.replacingOccurrences(of: "51", with: "52"), path: page)
+        await h.refuse("clear_digest", fields)
+        try await h.deliver(last, path: page)
+        await h.refuse("clear_digest", fields)
+        try await h.deliver(first, path: path)
+        try await h.deliver(last, path: page)
+        h.surface.changed()
+        await h.refuse("clear_digest", fields)
+        do { try await h.deliver("{}", path: page); XCTFail("Invalid page") } catch {}
+        await h.refuse("clear_digest", fields)
+        try await h.deliver(last, path: page)
         await h.refuse("advance_digest", fields)
         XCTAssertEqual(h.surface.requests["clear_digest"]?.press, true)
-        h.surface.offer(h.makeRequest("clear_digest", fields))
         XCTAssertEqual(saved, now.addingTimeInterval(-86_400))
         await h.refuse("clear_digest", fields.merging(["since": "2026-12-26T15:00:00Z"]) { $1 })
         await h.refuse("clear_digest", fields.merging(["project_id": "alpha"]) { $1 })
+        desk.allowProject = false
+        await h.refuse("clear_digest", fields)
+        desk.allowProject = true
         try await h.ask("clear_digest", fields)
         XCTAssertEqual(saved, now)
+        await h.refuse("clear_digest", fields)
     }
 
     func testProjectChangesOldViewLateReadsAndRevocationDuringSave() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let h = await window()
         let all = try await h.ask("begin_digest"), originalPath = try overview + since(all)
-        let route = try NativeProjection.route(originalPath, in: h.surface.routes)
-        let old = PageAddress(originalPath, route: route)
+        let route = try NativeProjection.route(originalPath, in: h.surface.routes), old = PageAddress(originalPath, route: route)
         XCTAssertTrue(h.surface.accepts(old))
         let scoped = try await h.ask("begin_digest", ["project_id": "alpha"])
         let path = try overview + since(scoped) + "&project_id=" + alpha.selector
@@ -169,10 +186,83 @@ final class OverviewSurfaceTests: XCTestCase {
         XCTAssertEqual(saved, now.addingTimeInterval(-86_400))
         XCTAssertEqual(desk.kept, [PageID("beta")])
     }
-
 }
 
 extension OverviewSurfaceTests {
+    func testAccessibleClearReturnsReplacementOnlyOnCurrentNativeConfirmation() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let h = await window(), baseline = now.addingTimeInterval(-86_400)
+        let visit = try await h.ask("begin_digest"), fields = try handle(visit), path = try overview + since(visit)
+        let renamed = [PageProject(id: "alpha", name: "Renamed"), beta]
+        @MainActor func offer(_ confirm: Bool) async -> [String: String]? {
+            await withCheckedContinuation { reply in
+                desk.confirmClear = nil
+                h.surface.offer(h.makeRequest("clear_digest", fields)) { reply.resume(returning: $0) }
+                XCTAssertEqual(saved, baseline)
+                desk.confirmClear?(confirm)
+            }
+        }
+        try await h.deliver(payload(["a", "b", "c", "d"]), path: path)
+        let clipped = await offer(true)
+        XCTAssertNil(clipped)
+        XCTAssertNil(desk.confirmClear)
+        try await h.deliver(payload(["a"]), path: path)
+        let cancelled = await offer(false)
+        XCTAssertNil(cancelled)
+        desk.beforeValidate = { [weak surface = h.surface] in surface?.scope(to: renamed) }
+        let obsolete = await offer(true)
+        XCTAssertNil(obsolete)
+        desk.beforeValidate = {}
+        try await h.deliver(payload(["a"]), path: path)
+        let reply = await offer(true), next = try XCTUnwrap(reply)
+        XCTAssertNotEqual(next["visit"], visit["visit"])
+        XCTAssertEqual(saved, now)
+        try await h.deliver(payload(["new"]), path: overview + since(next))
+        await h.refuse("clear_digest", fields)
+        try await h.ask("advance_digest", handle(next))
+    }
+
+    func testReentryAfterRenameAcceptsBothCompanionOrdersAndRefusesOldReplies() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let h = await window(), path = "/v1/workspace/overview/summary?limit=25"
+        let route = try NativeProjection.route(path, in: h.surface.routes)
+        let json = #"{"schema_version":1,"tickets_page":{"tickets_available":false,"requests_available":true,"overview_request_count":"0","overview_requests":[]}}"#
+        let reply = try await SummaryReadHarness.placeValue(json, fields: h.surface.replyFields, projects: [alpha])
+        var visit = try await h.ask("begin_digest")
+        for summaryFirst in [true, false] {
+            let old = PageAddress(path, route: route), current = PageAddress(path, route: route)
+            XCTAssertTrue(h.surface.accepts(old))
+            h.surface.scope(to: [PageProject(id: "alpha", name: summaryFirst ? "New" : "Alpha"), beta])
+            let prior = try handle(visit)
+            visit = try await h.ask("begin_digest")
+            XCTAssertTrue(h.surface.accepts(current))
+            XCTAssertThrowsError(try h.surface.delivered(reply, for: old))
+            if summaryFirst { try h.surface.delivered(reply, for: current) }
+            try await h.deliver(payload(["a"]), path: overview + since(visit))
+            if !summaryFirst { try h.surface.delivered(reply, for: current) }
+            try await h.ask("open_inbox")
+            await h.refuse("clear_digest", prior)
+        }
+        let stale = PageAddress(path, route: route)
+        XCTAssertTrue(h.surface.accepts(stale))
+        try await h.ask("begin_digest", ["project_id": "alpha"])
+        XCTAssertThrowsError(try h.surface.delivered(reply, for: stale))
+        await h.refuse("open_inbox")
+        XCTAssertEqual(desk.openedInbox.count, 2)
+    }
+
+    func testProjectPreviewUsesSharedTopFiveAfterSorting() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let projects = ["Zulu", "Echo", "Bay", "Cape", "Delta", "Acre"].enumerated().map { PageProject(id: String($0.offset), name: $0.element) }
+        let h = await window(projects), visit = try await h.ask("begin_digest")
+        let rows = projects.map { #"{"id":"\#($0.id)","project_id":"\#($0.id)","ticket_count":"7"}"# }.joined(separator: ",")
+        let json = #"{"schema_version":1,"workspace_version":1,"surface":"overview","groups":{"project_counts":{"rows":[\#(rows)],"total":"6","has_more":false}}}"#
+        try await h.deliver(json, path: overview + since(visit))
+        for project in projects.dropFirst() { try await h.ask("open_project", ["project_id": project.id]) }
+        await h.refuse("open_project", ["project_id": "0"])
+        XCTAssertEqual(desk.openedProjects, projects.dropFirst().map { PageID($0.id) })
+    }
+
     func testSummarySearchRequestAndTicketDestinationsAreCurrentAndRevalidated() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let h = await window()
