@@ -326,7 +326,18 @@ pub struct InstallationIntegrationSettings {
 impl InstallationIntegrationSettings {
     pub const HOURS: std::ops::RangeInclusive<f64> = 0.1..=720.0;
 
-    pub fn interval_duration(hours: f64) -> time::Duration {
-        time::Duration::seconds_f64(hours * 3600.0)
+    pub const FAILED_AUTO_CHECK_RETRY_SECONDS: i64 = 3_600;
+}
+
+impl CheckRunRecord {
+    /// Shared by the scheduler, diagnostics, and both status projections.
+    pub fn next_automatic_check(&self, hours: f64) -> OffsetDateTime {
+        let start = self.started_at.unwrap_or(self.created_at);
+        if self.state == CheckRunState::Failed && self.trigger == CheckRunTrigger::Schedule {
+            let retry = InstallationIntegrationSettings::FAILED_AUTO_CHECK_RETRY_SECONDS;
+            self.finished_at.unwrap_or(start) + time::Duration::seconds(retry)
+        } else {
+            start + time::Duration::seconds_f64(hours * 3600.0)
+        }
     }
 }

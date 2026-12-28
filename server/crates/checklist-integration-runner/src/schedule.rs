@@ -6,11 +6,11 @@
 use std::collections::HashSet;
 
 use checklist_store_integrations::{
-    CheckRunRecord, CheckRunScopeKind, CheckRunState, CheckRunTrigger, CheckRunWaitReason,
-    ConnectionRecord, ConnectionState, InstallationIntegrationSettings, IntegrationLinkRecord,
-    IntegrationStore, LinkState,
+    CheckRunRecord, CheckRunScopeKind, CheckRunTrigger, CheckRunWaitReason, ConnectionRecord,
+    ConnectionState, InstallationIntegrationSettings, IntegrationLinkRecord, IntegrationStore,
+    LinkState,
 };
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 use crate::admission::{WriteAdmissionGate, WriteAdmissionStatus};
 use crate::admit::{CheckScope, CheckStartRequest, start_or_join_check};
@@ -24,7 +24,8 @@ pub const MIN_CHECK_INTERVAL_HOURS: f64 = *InstallationIntegrationSettings::HOUR
 /// Maximum permitted non-null automatic check interval in hours (§3.1).
 pub const MAX_CHECK_INTERVAL_HOURS: f64 = *InstallationIntegrationSettings::HOURS.end();
 /// Minimum cooldown after a failed automatic global check before retrying (§3.1 #5).
-pub const FAILED_AUTO_CHECK_RETRY_SECONDS: i64 = 3_600;
+pub const FAILED_AUTO_CHECK_RETRY_SECONDS: i64 =
+    InstallationIntegrationSettings::FAILED_AUTO_CHECK_RETRY_SECONDS;
 
 /// Why an automatic global check turn did not enqueue a new run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,7 +86,7 @@ pub fn compute_next_automatic_run_at(
     if is_active_run_state(last.state) {
         return None;
     }
-    Some(due_timestamp_after(last, hours))
+    Some(last.next_automatic_check(hours))
 }
 
 /// Pure trigger predicate for the automatic global check (§3.1 #1–#5).
@@ -123,7 +124,7 @@ fn evaluate_against_latest(
     if is_active_run_state(last.state) {
         return ScheduleEvaluation::Skip(ScheduleSkipReason::AlreadyActive);
     }
-    let due_at = due_timestamp_after(last, interval_hours);
+    let due_at = last.next_automatic_check(interval_hours);
     if now >= due_at {
         ScheduleEvaluation::DueNow
     } else {
@@ -131,18 +132,6 @@ fn evaluate_against_latest(
             next_run_at: due_at,
         })
     }
-}
-
-fn due_timestamp_after(last: &CheckRunRecord, interval_hours: f64) -> OffsetDateTime {
-    if last.state == CheckRunState::Failed && last.trigger == CheckRunTrigger::Schedule {
-        let failed_at = last
-            .finished_at
-            .or(last.started_at)
-            .unwrap_or(last.created_at);
-        return failed_at + Duration::seconds(FAILED_AUTO_CHECK_RETRY_SECONDS);
-    }
-    let started = last.started_at.unwrap_or(last.created_at);
-    started + InstallationIntegrationSettings::interval_duration(interval_hours)
 }
 
 fn valid_interval_hours(hours: Option<f64>) -> Option<f64> {

@@ -321,11 +321,7 @@ async fn create_link_with_epic(
     .await
 }
 
-pub(crate) async fn record_two_project_global_run(
-    h: &TestHarness,
-    link_a_id: &str,
-    link_b_id: &str,
-) {
+pub(super) async fn start_scheduled_run(h: &TestHarness) -> String {
     let store = h.service.store.integrations();
     let started = store
         .start_or_join_check_run(&StartCheckRunInput {
@@ -337,6 +333,16 @@ pub(crate) async fn record_two_project_global_run(
         })
         .await
         .unwrap();
+    started.run.id
+}
+
+pub(crate) async fn record_two_project_global_run(
+    h: &TestHarness,
+    link_a_id: &str,
+    link_b_id: &str,
+) {
+    let store = h.service.store.integrations();
+    let id = start_scheduled_run(h).await;
     let results = vec![
         CheckRunLinkResult {
             link_id: link_a_id.into(),
@@ -367,16 +373,13 @@ pub(crate) async fn record_two_project_global_run(
         carried_over: 0,
         failed: 0,
     };
+    let _ = store.mark_check_run_running(&id, 2).await.unwrap();
     let _ = store
-        .mark_check_run_running(&started.run.id, 2)
+        .update_check_run_progress(&id, 2, None, counts, &results)
         .await
         .unwrap();
     let _ = store
-        .update_check_run_progress(&started.run.id, 2, None, counts, &results)
-        .await
-        .unwrap();
-    let _ = store
-        .finish_check_run(&started.run.id, true, counts, &results)
+        .finish_check_run(&id, true, counts, &results)
         .await
         .unwrap();
 }

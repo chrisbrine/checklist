@@ -274,3 +274,46 @@ async fn verify_gateway_valid_browser_cursor(h: &TestHarness) {
     assert_eq!(p2.body.links.len(), 1);
     assert_ne!(p1.body.links[0].id, p2.body.links[0].id);
 }
+
+#[tokio::test]
+async fn status_and_browser_honor_failed_automatic_cooldown_at_six_minutes() {
+    use super::client_alignment::start_scheduled_run;
+    use time::format_description::well_known::Rfc3339;
+
+    let h = TestHarness::open().await;
+    let connection = h.connect_github_vault().await;
+    assert_eq!(
+        h.create_github_link(&h.orch_token, &connection).await.0,
+        200
+    );
+    let store = h.service.store.integrations();
+    store
+        .save_installation_settings(Some(0.1), 1)
+        .await
+        .unwrap();
+    let id = &start_scheduled_run(&h).await;
+    store.mark_check_run_running(id, 1).await.unwrap();
+    let (failed, _) = store
+        .finish_check_run(id, false, Default::default(), &[])
+        .await
+        .unwrap();
+    let retry = (failed.finished_at.unwrap() + time::Duration::hours(1))
+        .format(&Rfc3339)
+        .unwrap();
+    let (code, status) = h
+        .call_mcp(&h.orch_token, "integration_status", json!({}), None, None)
+        .await
+        .unwrap();
+    assert_eq!(code, 200);
+    let browser = browser_integrations_read(
+        &h.service,
+        &["proj-a".to_owned()],
+        &BrowserIntegrationsQuery::default(),
+        &json!({"reader": "br-1"}),
+    )
+    .await
+    .unwrap();
+    h.teardown().await;
+    assert_eq!(status["data"]["next_run_at"], retry);
+    assert_eq!(browser.body.next_run_at.as_deref(), Some(retry.as_str()));
+}

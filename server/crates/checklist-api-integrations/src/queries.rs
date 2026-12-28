@@ -256,10 +256,9 @@ pub(crate) async fn compute_next_run_at(
     if !links.iter().any(|l| active.contains(&l.connection_id)) {
         return Ok(None);
     }
-    let next = match latest.and_then(|r| r.started_at.or(Some(r.created_at))) {
-        Some(ts) => {
-            ts + checklist_store_integrations::InstallationIntegrationSettings::interval_duration(h)
-        }
+    let next = match latest {
+        Some(run) if is_active_run(run.state) => return Ok(None),
+        Some(run) => run.next_automatic_check(h),
         None => OffsetDateTime::now_utc(),
     };
     Ok(next.format(&Rfc3339).ok())

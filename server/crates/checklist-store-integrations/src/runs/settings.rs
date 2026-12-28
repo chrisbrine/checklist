@@ -135,30 +135,22 @@ async fn query_latest_check_run(
     finished_only: bool,
 ) -> Result<Option<CheckRunRecord>, IntegrationStoreError> {
     validate_scope(scope_kind, project_id)?;
-    let row = match (scope_kind, project_id, finished_only) {
-        (CheckRunScopeKind::Global, None, false) => {
-            sqlx::query_as::<_, CheckRunRow>(concat!(
-                "SELECT ",
-                run_columns!(),
-                " FROM checklist.integration_check_runs
+    let query = match (scope_kind, project_id, finished_only) {
+        (CheckRunScopeKind::Global, None, false) => sqlx::query_as::<_, CheckRunRow>(concat!(
+            "SELECT ",
+            run_columns!(),
+            " FROM checklist.integration_check_runs
                   WHERE scope_kind = 'global' AND project_id IS NULL
                   ORDER BY created_at DESC, id LIMIT 1"
-            ))
-            .fetch_optional(db)
-            .await?
-        }
-        (CheckRunScopeKind::Global, None, true) => {
-            sqlx::query_as::<_, CheckRunRow>(concat!(
-                "SELECT ",
-                run_columns!(),
-                " FROM checklist.integration_check_runs
+        )),
+        (CheckRunScopeKind::Global, None, true) => sqlx::query_as::<_, CheckRunRow>(concat!(
+            "SELECT ",
+            run_columns!(),
+            " FROM checklist.integration_check_runs
                   WHERE scope_kind = 'global' AND project_id IS NULL
                     AND state IN ('succeeded', 'failed')
                   ORDER BY created_at DESC, id LIMIT 1"
-            ))
-            .fetch_optional(db)
-            .await?
-        }
+        )),
         (CheckRunScopeKind::Project, Some(pid), false) => {
             sqlx::query_as::<_, CheckRunRow>(concat!(
                 "SELECT ",
@@ -168,25 +160,19 @@ async fn query_latest_check_run(
                   ORDER BY created_at DESC, id LIMIT 1"
             ))
             .bind(pid)
-            .fetch_optional(db)
-            .await?
         }
-        (CheckRunScopeKind::Project, Some(pid), true) => {
-            sqlx::query_as::<_, CheckRunRow>(concat!(
-                "SELECT ",
-                run_columns!(),
-                " FROM checklist.integration_check_runs
+        (CheckRunScopeKind::Project, Some(pid), true) => sqlx::query_as::<_, CheckRunRow>(concat!(
+            "SELECT ",
+            run_columns!(),
+            " FROM checklist.integration_check_runs
                   WHERE scope_kind = 'project' AND project_id = $1
                     AND state IN ('succeeded', 'failed')
                   ORDER BY created_at DESC, id LIMIT 1"
-            ))
-            .bind(pid)
-            .fetch_optional(db)
-            .await?
-        }
+        ))
+        .bind(pid),
         _ => return Err(IntegrationStoreError::invalid("invalid scope")),
     };
-    row.map(decode_run).transpose()
+    query.fetch_optional(db).await?.map(decode_run).transpose()
 }
 
 /// Read installation-wide integration schedule settings from `checklist.installation` (§2.1 #6).
