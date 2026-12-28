@@ -25,27 +25,43 @@ function mandatory(event) {
     event.expects_reply || event.action_requested
 }
 
-export function planUpdates(events, delivered = new Set()) {
-  const immediate = []
-  const routine = new Map()
-  // A later blocker must not be masked by an earlier optional copy.
-  const seen = new Set(delivered)
-  const ordered = [...events.filter(mandatory), ...events.filter(event => !mandatory(event))]
-  for (const event of ordered) {
+// Resolve coverage before scheduling. A progress receipt never acknowledges a blocker.
+// Keep the original two-part key for routine progress, including older ledgers.
+function collectUpdates(events) {
+  const immediate = new Map()
+  const progress = new Map()
+  const covered = new Set()
+  for (const event of events) {
     const destination = route(event)
-    const key = JSON.stringify([destination, event.eventId])
-    if (seen.has(key)) continue
-    seen.add(key)
-    const item = {key, event}
-    // Only optional progress may be covered by a host report.
+    const base = [destination, event.eventId]
+    const key = JSON.stringify(base)
     if (mandatory(event)) {
-      immediate.push([item])
-    } else if (event.hostCovered !== true) {
-      if (!routine.has(destination)) routine.set(destination, [])
-      routine.get(destination).push(item)
+      covered.add(key)
+      const receipt = JSON.stringify([...base, event.kind])
+      if (!immediate.has(receipt)) immediate.set(receipt, {key: receipt, event})
+    } else if (event.hostCovered === true) {
+      covered.add(key)
+    } else if (!progress.has(key)) {
+      progress.set(key, {destination, event})
     }
   }
-  return [...immediate, ...routine.values()]
+  return {immediate, progress, covered}
+}
+
+export function planUpdates(events, delivered = []) {
+  const confirmed = new Set(delivered)
+  const {immediate, progress, covered} = collectUpdates(events)
+  const notices = []
+  for (const item of immediate.values()) {
+    if (!confirmed.has(item.key)) notices.push([item])
+  }
+  const routine = new Map()
+  for (const [key, {destination, event}] of progress) {
+    if (covered.has(key) || confirmed.has(key)) continue
+    if (!routine.has(destination)) routine.set(destination, [])
+    routine.get(destination).push({key, event})
+  }
+  return [...notices, ...routine.values()]
 }
 
 // In Code Mode pass only the requested declarations, selected by exact name.

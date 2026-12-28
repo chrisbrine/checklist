@@ -29,7 +29,8 @@ function ticketRequests(scope, input) {
 
 function triageRequests(project_id, input) {
   const requests = []
-  for (const key of unique(input.counts)) {
+  const keys = [...unique(input.counts)].map(key => key.trim().toUpperCase())
+  for (const key of new Set(keys)) {
     const args = {project_id, key, fields: ['member_count', 'member_counts_by_status']}
     requests.push({tool: 'triage_list', args})
   }

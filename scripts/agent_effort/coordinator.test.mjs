@@ -116,3 +116,38 @@ test('required notices precede any lookup failure', async () => {
   }), /Refresh available/)
   assert.deepEqual(calls, ['mandatory', 'x'])
 })
+
+test('a confirmed progress receipt cannot swallow a later escalation or replay it', () => {
+  const blocker = {...event, kind: 'blocker', required: true, hostCovered: true}
+  const required = {...event, required: true}
+  for (const progress of [event, required]) {
+    const delivered = planBurst({scope, updates: [progress]}).notices.flat().map(item => item.key)
+    for (const updates of [[progress, blocker], [blocker, progress]]) {
+      const pending = planBurst({scope, updates, delivered}).notices.flat()
+      assert.deepEqual(pending.map(item => updates[item.index]), [blocker])
+      const receipts = delivered.concat(pending[0].key)
+      assert.deepEqual(planBurst({scope, updates, delivered: receipts}).notices, [])
+    }
+  }
+  for (const updates of [[required, blocker], [blocker, required]]) {
+    const items = planBurst({scope, updates}).notices.flat()
+    assert.deepEqual(items.map(item => updates[item.index].kind).sort(), ['blocker', 'progress'])
+    assert.equal(new Set(items.map(item => item.key)).size, 2)
+  }
+})
+
+test('host coverage is independent of arrival order and isolated by recipient', () => {
+  const covered = {...event, hostCovered: true}
+  const other = {...event, recipient: 'other'}
+  for (const pair of [[covered, event], [event, covered]]) {
+    const updates = [...pair, other]
+    const items = planBurst({scope, updates}).notices.flat()
+    assert.deepEqual(items.map(item => updates[item.index]), [other])
+  }
+})
+
+test('one count lookup per case-insensitive Triage key without folding opaque IDs', () => {
+  const counts = ['CL-T168', 'cl-t168', 'CL-T169', ' Cl-T169 ']
+  const plan = planBurst({scope, counts, changes: ['a', 'A']})
+  assert.deepEqual(plan.requests.map(r => r.args.key ?? r.args.triage_id), ['CL-T168', 'CL-T169', 'a', 'A'])
+})
