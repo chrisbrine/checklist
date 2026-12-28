@@ -505,3 +505,7 @@ Keep Fleet's native `prep.caddy` bytes and native `checklist.{$DOMAIN}:443` prob
 - **Strict read-only isolation:** Browser bearer tokens receive HTTP `403 FORBIDDEN` on every integration setup, credential staging, app-flow, query, command, check, resume and webhook route (and Caddy rejects unknown paths/query names with `404`).
 
 See [external integrations](../external-integrations.md#75-browser-read-only-contract-cl-757).
+
+## Startup retries
+
+Bootstrap and initial list retries wait for a visible, online tab. Returning to the foreground while connected resumes one pending attempt. Closing the workspace cancels the wait and removes its listeners. Access failures still take effect immediately.

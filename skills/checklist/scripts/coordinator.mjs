@@ -1,5 +1,5 @@
 // One invocation per burst in a single verified scope. No timers or persistent cache.
-import {planUpdates, declarations} from './coordination.mjs'
+import {planUpdates, declarations, hostCoverage, route} from './coordination.mjs'
 import {taskRead, statusKeys, statusArgs, ticketStatuses, overview, retainedContext} from './reads.mjs'
 
 function unique(values = []) {
@@ -44,9 +44,21 @@ function triageRequests(project_id, input) {
 function noticeGroups(input) {
   const {scope, updates = []} = input
   if (updates.some(event => event.project !== scope.project_id)) throw Error('Mixed projects')
-  const indices = new Map(updates.map((event, i) => [event, i]))
-  return planUpdates(updates, unique(input.delivered)).map(group =>
+  const invalid = []
+  const indices = new Map()
+  updates.forEach((event, index) => {
+    try {
+      route(event)
+      indices.set(event, index)
+    } catch {
+      invalid.push(index)
+    }
+  })
+  const valid = [...indices.keys()]
+  const covered = hostCoverage(valid, unique(input.covered))
+  const notices = planUpdates(valid, [...unique(input.delivered), ...covered]).map(group =>
     group.map(({event, key}) => ({index: indices.get(event), key})))
+  return {notices, covered, invalid}
 }
 
 function readPlan(input) {
@@ -58,7 +70,7 @@ function readPlan(input) {
 }
 
 export function planBurst(input) {
-  return {notices: noticeGroups(input), ...readPlan(input)}
+  return {...noticeGroups(input), ...readPlan(input)}
 }
 
 function validateCounts(reply, key) {
@@ -84,8 +96,28 @@ async function readOne(request, scope, host) {
 // Only the caller can authorize delivery. Process notices before any optional reads.
 // A completion event is not permission to poll or to assume a ticket is done.
 export async function coordinate(input, host) {
-  for (const group of noticeGroups(input)) {
-    await host.notice(group.map(({index, key}) => ({event: input.updates[index], key})))
+  const {notices, covered, invalid} = noticeGroups(input)
+  const failed = invalid.map(index => ({index, error: Error('Verify event and destination first')}))
+  const deferred = []
+  const attempted = []
+  const blocked = new Set()
+  for (const group of notices) {
+    const destination = JSON.parse(group[0].key)[0]
+    if (blocked.has(destination)) {
+      deferred.push(group)
+      continue
+    }
+    attempted.push(group)
+    try {
+      await host.notice(group.map(({index, key}) => ({event: input.updates[index], key})))
+    } catch (error) {
+      if (error?.scope !== 'destination' || ['FORBIDDEN', 'UNAUTHORIZED'].includes(error.code)) throw error
+      blocked.add(destination)
+      failed.push({error, group})
+    }
+  }
+  if (failed.length) {
+    throw Object.assign(new AggregateError(failed.map(f => f.error), 'Reconcile failed notices'), {failed, deferred, attempted, covered})
   }
   const plan = readPlan(input)
   const completions = new Map()
@@ -94,7 +126,7 @@ export async function coordinate(input, host) {
   const schemas = declarations(host.available ?? [], names)
   if (schemas.length) await host.discover(schemas)
   const reads = await readBurst(plan.requests, input, host)
-  return {completions, reads}
+  return {completions, reads, covered}
 }
 
 async function readBurst(requests, {scope, previous}, host) {

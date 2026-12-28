@@ -16,7 +16,9 @@ Reuse `context_versions` or a cursor only when session, project, permissions, `k
 
 **Never reuse a version when the corresponding content is unavailable.** If unsure, omit `context_versions` and fetch fresh context. Versions only shorten reads, never authorize writes. Unchanged blocks move to `project.unchanged`; owner directions (`unresolved_directions`/`new_directions`), pending approvals (`pending_requests`), findings (`unresolved_findings`), review requests, and relevant evidence stay visible.
 
-Must re-fetch (omit `context_versions` or drop cursor):
+Shortened ticket history alone is safe with `project.blocks_complete=true` and verbatim blocks.
+
+Re-fetch without versions or cursor when needed.
 
 - **Cold starts**: first read in a conversation or project — take a fresh snapshot.
 - **Lost content after compaction**: compaction, summarization, or truncated/offloaded output drops prior context; re-read full `task_context`/`work_resume`.

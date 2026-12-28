@@ -13,7 +13,9 @@ use tokio::sync::Mutex;
 use crate::admission::{AdmissionWaitCtx, WriteAdmissionGate, wait_until_admission_open};
 use crate::error::RunnerError;
 use crate::health::is_active_run_state;
-use crate::link_exec::{LinkExecState, execute_single_link};
+use crate::link_exec::{
+    LinkExecState, LinkTallies, execute_single_link, finalize_link_success, link_result,
+};
 use crate::processor::{CheckRunEvent, CheckRunEventSink, LinkItemProcessor, NoopEventSink};
 
 pub use config::{
@@ -143,10 +145,10 @@ impl IntegrationCheckRunner {
             project_id: run.project_id.as_deref(),
             links_total,
         };
+        let mut pending = Vec::new();
         for (idx, link) in links.iter().enumerate() {
-            let link_res = execute_single_link(&exec, link).await?;
-            accumulate_counts(counts, &link_res);
-            results.push(link_res);
+            let ready = run_counted_link(&exec, link, counts, results).await?;
+            pending.extend(ready.map(|tallies| (link, tallies)));
             let update = ProgressUpdate {
                 links_total,
                 links_done: i32::try_from(idx + 1).unwrap_or(i32::MAX),
@@ -155,7 +157,12 @@ impl IntegrationCheckRunner {
             };
             self.record_progress(run, &update, results).await?;
         }
+        // Existing-ticket updates are coalesced across links. Until they commit,
+        // retry from the previous watermark and rely on item idempotency.
         self.flush_processor(run, links_total).await?;
+        for (link, tallies) in pending {
+            finalize_link_success(&exec, link, &tallies).await?;
+        }
         self.complete_run(run, links_total, *counts, results).await
     }
 
@@ -304,9 +311,27 @@ impl IntegrationCheckRunner {
     }
 }
 
-fn accumulate_counts(total: &mut CheckRunCounts, link: &CheckRunLinkResult) {
-    total.new += link.new;
-    total.skipped += link.skipped;
-    total.carried_over += link.carried_over;
-    total.failed += link.failed;
+async fn run_counted_link(
+    exec: &LinkExecState<'_>,
+    link: &IntegrationLinkRecord,
+    counts: &mut CheckRunCounts,
+    results: &mut Vec<CheckRunLinkResult>,
+) -> Result<Option<LinkTallies>, RunnerError> {
+    let mut tallies = LinkTallies::default();
+    let outcome = execute_single_link(exec, link, &mut tallies).await;
+    let (receipt, failure) = match outcome {
+        Ok(receipt) => (receipt, None),
+        Err(error) => {
+            let mut partial = link_result(link, &tallies, None);
+            partial.failed = 1;
+            (partial, Some(error))
+        }
+    };
+    let ready = (receipt.failed == 0).then_some(tallies);
+    counts.new += receipt.new;
+    counts.skipped += receipt.skipped;
+    counts.carried_over += receipt.carried_over;
+    counts.failed += receipt.failed;
+    results.push(receipt);
+    failure.map_or(Ok(ready), Err)
 }

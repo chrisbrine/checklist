@@ -82,15 +82,24 @@ pub(super) fn group_waits_by_destination(waits: &[Value]) -> Vec<DestinationGrou
                 exact_session_id: if is_exact { sess_id } else { None },
                 exact_session_generation: bound_gen,
                 wait_ids: Vec::new(),
+                wait_state: BTreeMap::new(),
             },
             reasons: Vec::new(),
         });
         entry.target.wait_ids.push(wid.to_owned());
+        entry.target.wait_state.insert(wid.to_owned(), wait_state(w));
         if let Some(reason) = w["reason"].as_str() {
             entry.reasons.push(reason.to_owned());
         }
     }
     map.into_values().collect()
+}
+
+pub(super) fn wait_state(wait: &Value) -> Value {
+    json!({
+        "revision":wait["revision"], "release_event":wait["release_event"], "reason":wait["reason"],
+        "met":wait["release_condition_met"], "target_status":wait["target"]["status_category"]
+    })
 }
 
 fn destination_key(is_exact: bool, task: Option<&str>, sess: Option<&str>, bound_gen: Option<i64>, wid: &str) -> String {
@@ -106,15 +115,21 @@ fn destination_key(is_exact: bool, task: Option<&str>, sess: Option<&str>, bound
     task.map_or_else(|| format!("wait:{wid}"), |t| format!("ticket:{t}"))
 }
 
+fn event_purpose(event: &str, waits: &BTreeMap<String, Value>) -> &'static str {
+    match event {
+        "handoff" => "handoff",
+        "decision" | "review_verdict" => "decision",
+        "blocker_change" => "blocker",
+        "completion" if waits.values().any(|w| w["met"] == true && w["target_status"] == "done") => "dependency_ready",
+        _ => "status_update",
+    }
+}
+
 pub(super) fn build_planned_destination(
     (source, input, summary): (&SourceMeta, &PrepareInput, &str),
     (group, ready, dedup_key): (&DestinationGroup, ReadyDestination, String),
 ) -> PlannedDestination {
-    let purpose = match input.event_kind {
-        "handoff" => "handoff",
-        "decision" => "decision",
-        _ => "dependency_ready",
-    };
+    let purpose = event_purpose(input.event_kind, &group.target.wait_state);
     let next_text = input
         .next_step
         .clone()
@@ -160,6 +175,7 @@ pub(super) fn planned_to_preview_json(p: &PlannedDestination, existing: Option<&
         "waiting_task_title": p.target.waiting_task_title,
         "exact_session_id": p.target.exact_session_id,
         "wait_ids": p.target.wait_ids,
+        "wait_conditions": p.target.wait_state,
         "current_recipients": p.current_recipients,
         "no_current_handler": p.no_current_handler,
         "expected_delivery_status": p.expected_delivery_status,
@@ -272,4 +288,19 @@ fn opt_clean_text(raw: Option<&Value>, field: &str, max: usize, scan_creds: bool
         .ok_or_else(|| invalid(field, &format!("non-empty text up to {max} bytes")))?;
     if scan_creds { reject_credentials_in_text(s, field)?; }
     Ok(Some(s.to_owned()))
+}
+
+#[cfg(test)]
+mod purpose_tests {
+    use super::*;
+
+    #[test]
+    fn only_verified_completion_reports_dependency_ready() {
+        let mut waits = BTreeMap::new();
+        assert_eq!(event_purpose("completion", &waits), "status_update");
+        waits.insert("one".into(), json!({"met":true,"target_status":"done"}));
+        assert_eq!(event_purpose("completion", &waits), "dependency_ready");
+        assert_eq!(event_purpose("review_verdict", &waits), "decision");
+        assert_eq!(event_purpose("blocker_change", &waits), "blocker");
+    }
 }

@@ -12,10 +12,14 @@ export function followUp(job, worker) {
 // One recipient, project, waiting ticket and conversation per delivery.
 // Feed pending events again after reconnect with the ledger of confirmed sends.
 // An unknown write outcome must be reconciled before passing it here again.
-function route(event) {
+export function route(event) {
   const fields = [event.project, event.ticket, event.recipient, event.conversation]
   if (![...fields, event.eventId].every(value => typeof value === 'string' && value.trim())) {
     throw new Error('Verify event and destination first')
+  }
+  if (event.generation != null) {
+    if (!Number.isSafeInteger(event.generation) || event.generation < 1) throw Error('Invalid recipient generation')
+    fields.push(event.generation)
   }
   return JSON.stringify(fields)
 }
@@ -65,6 +69,19 @@ function confirmedKeys(delivered) {
     }
   }
   return confirmed
+}
+
+export function hostCoverage(events, prior = []) {
+  const keys = new Set(prior)
+  for (const event of events) {
+    if (event.hostCovered === true && !mandatory(event)) keys.add(JSON.stringify([route(event), event.eventId]))
+  }
+  // Host confirmations may cover only two-part optional receipts.
+  return [...keys].filter(key => {
+    let parts
+    try { parts = JSON.parse(key) } catch { return false }
+    return Array.isArray(parts) && parts.length === 2 && parts.every(value => typeof value === 'string')
+  })
 }
 
 export function planUpdates(events, delivered = []) {

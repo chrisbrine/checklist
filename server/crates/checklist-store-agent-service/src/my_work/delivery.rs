@@ -194,12 +194,15 @@ fn role_match(e: &Value, role: Option<&str>) -> bool {
         || canonical_role(er) == canonical_role(role)
 }
 
-fn owes_reply(exp: &Value, sid: &str, role: Option<&str>, has_exact: bool) -> bool {
-    let open = matches!(
+fn reply_open(exp: &Value, sid: &str) -> bool {
+    matches!(
         exp["state"].as_str(),
         Some("pending" | "partially_answered")
-    );
-    if !open || exp["sender_session_id"] == sid {
+    ) && exp["sender_session_id"] != sid
+}
+
+fn owes_reply(exp: &Value, sid: &str, role: Option<&str>, has_exact: bool) -> bool {
+    if !reply_open(exp, sid) {
         return false;
     }
     let norm = canonical_role(role);
@@ -216,7 +219,11 @@ fn owes_reply(exp: &Value, sid: &str, role: Option<&str>, has_exact: bool) -> bo
         return list.iter().any(|e| hit(e) && e["state"] == "pending");
     }
     let any_pend = list.iter().any(|e| mine(e) && e["state"] == "pending");
-    exp["responsible_role"].is_null() && !has_exact && any_pend
+    if has_exact && any_pend {
+        return false;
+    }
+    // An answered entry for another duty must not hide a transferred one.
+    session_owes_reply(exp, sid, &roles)
 }
 
 fn is_owner_dir(m: &DeliveryRow, unread: bool) -> bool {
@@ -279,4 +286,20 @@ fn sort_prepared(out: &mut PreparedDeliveries) {
             .cmp(&(!b.active_owner_dir, !b.expects_reply))
             .then_with(|| cmp_desc(a, b))
     });
+}
+
+#[cfg(test)]
+mod takeover_tests {
+    use super::*;
+
+    #[test]
+    fn separate_delivery_roles_keep_the_remaining_duty_visible() {
+        let exp = serde_json::json!({
+            "state":"partially_answered", "responsible_role":"all_recipients",
+            "recipients":[{"session_id":"s","role":"triage_orchestrator","state":"answered"},
+                          {"session_id":"old","role":"handler","state":"pending"}]
+        });
+        assert!(!owes_reply(&exp, "s", Some("triage_orchestrator"), true));
+        assert!(owes_reply(&exp, "s", Some("handler"), true));
+    }
 }

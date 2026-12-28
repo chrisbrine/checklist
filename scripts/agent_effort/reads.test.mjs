@@ -105,3 +105,27 @@ test('cursor-only truncation keeps complete membership but forces a fresh read',
     return page([first])
   }, scope, 'group', base)
 })
+
+test('omit only an exact plain-text rendering in the model copy', () => {
+  const message = {id: 'm', body: 'one\ntwo', grants_authority: false, purpose_label: 'Question',
+    action_requested: 'Confirm', text_fallback: '[Question] Action requested: Confirm\n\none\ntwo'}
+  const project = m => resultBody({structuredContent: {items: [{message: m}]}}).items[0].message
+  assert.equal(project(message).text_fallback, undefined)
+  assert.ok(message.text_fallback)
+  for (const edit of [{body_truncated: true}, {text_fallback: 'different'}, {content: {}}, {body: ''}]) {
+    const item = {...message, ...edit}
+    assert.deepEqual(project(item), item)
+  }
+})
+
+test('a same-size membership swap restarts once, repeated drift stays unknown', async () => {
+  const segment = (revision, member, next) => ({...page([member], 2, next), triage: {revision}})
+  for (const drift of [false, true]) {
+    const replies = [segment(1, first, 'n'), segment(2, {task_id: 'three'}), segment(2, second, 'n'),
+      segment(drift ? 3 : 2, {task_id: 'three'})]
+    const result = overview(() => replies.shift(), scope, 'g')
+    if (drift) await assert.rejects(result, {code: 'CURSOR_RESET'})
+    else assert.deepEqual([...(await result).members.keys()], ['two', 'three'])
+    assert.equal(replies.length, 0)
+  }
+})

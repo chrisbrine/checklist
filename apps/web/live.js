@@ -5,7 +5,7 @@ import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
 import {applyTicketProjects} from "./ticket-window.js";
-import {LiveConnection, batchDelay, pause} from "./live-refresh.js";
+import {LiveConnection, batchDelay, pause, waitForVisibleNetwork} from "./live-refresh.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
@@ -163,8 +163,11 @@ export class Workspace {
     this.app.status("Loading Checklist…");
     const epoch = this.#epoch;
     const backoff = new Backoff();
+    const signal = this.#pause.signal;
     while (true) {
       try {
+        await waitForVisibleNetwork(signal);
+        if (epoch !== this.#epoch) return;
         const {core} = this.app;
         const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, core.decodeBootstrap, core.decodeProjects));
         if (epoch !== this.#epoch) return;
@@ -176,7 +179,6 @@ export class Workspace {
         if (error instanceof TemporaryReadFailure) {
           this.app.status(waitText(error, this.app), true);
           await pause(backoff.next(), this.#pause.signal);
-          if (epoch !== this.#epoch) return;
           continue;
         }
         this.app.status("Checklist could not start this session. Try Refresh.");
@@ -191,6 +193,8 @@ export class Workspace {
     const backoff = new Backoff();
     while (true) {
       try {
+        await waitForVisibleNetwork(this.#pause.signal);
+        if (epoch !== this.#epoch) return;
         await this.#visibleCurrent(mode);
         break;
       } catch (error) {
@@ -319,7 +323,7 @@ export class Workspace {
 
   /** Refresh the visible views once and resume replay at the last successfully applied change. */
   recheck() {
-    if (!this.app.session.active || this.#connection?.suspended) return;
+    if (!this.app.session.active || (this.#pause && !this.#connection) || this.#connection?.suspended) return;
     this.#connection?.resume();
     this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
     void this.#reconcile();

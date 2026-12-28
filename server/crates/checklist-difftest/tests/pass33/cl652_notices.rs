@@ -8,6 +8,7 @@ pub(crate) async fn run(env: &Pass33Env, mcp_a: &mut Mcp, mcp_b: &mut Mcp) {
         .seed_managed_attachment(PROJECT, TASK_A1, &env.worker_a.issuer_id, ("result.md", "Done", json!({})))
         .await;
     let ev_refs = json!([{"kind": "attachment", "id": att_id, "sha256": att_sha}]);
+    verify_withdrawn_plan(env, mcp_a).await;
     let plan = verify_preview(env, mcp_a, &ev_refs).await;
     let plan_id = plan["notice_plan_id"].as_str().unwrap().to_owned();
     let sent_ids = verify_send_and_dedup(env, mcp_a, mcp_b, &plan_id, &ev_refs).await;
@@ -35,6 +36,28 @@ async fn setup_waits(env: &Pass33Env, mcp_a: &mut Mcp, mcp_b: &mut Mcp) -> (Stri
     (att_a2, tok_a2)
 }
 
+async fn verify_withdrawn_plan(env: &Pass33Env, mcp: &mut Mcp) {
+    let wait = env.ok(mcp, "work_wait_record", json!({
+        "project_id": PROJECT, "action":"register", "target_task_id":TASK_A1,
+        "waiting_task_id":TASK_A3,"release_event":"review_verdict","reason":"Await review",
+        "responsible_party":{"kind":"role","role":"implementer"}
+    })).await["data"].clone();
+    let plan = env.ok(mcp, "wait_notice_prepare", json!({
+        "project_id":PROJECT,"source_task_id":TASK_A1,"event_kind":"review_verdict",
+        "result_summary":"Review rejected","wait_ids":[wait["id"]]
+    })).await["data"].clone();
+    assert_eq!(plan["planned_notices"][0]["purpose"], "decision");
+    env.ok(mcp, "work_wait_record", json!({
+        "project_id":PROJECT,"action":"withdraw","wait_id":wait["id"],
+        "expected_revision":wait["revision"],"reason":"No longer waiting"
+    })).await;
+    let refused = env.err(mcp, "wait_notice_send", json!({
+        "project_id":PROJECT,"notice_plan_id":plan["notice_plan_id"]
+    })).await;
+    assert_eq!(refused["error"]["code"], "RECIPIENT_CHANGED");
+    assert_eq!(count_notes(env, TASK_A3).await, 0);
+}
+
 async fn verify_preview(env: &Pass33Env, mcp_a: &mut Mcp, ev_refs: &Value) -> Value {
     let plan = env.ok(mcp_a, "wait_notice_prepare", json!({
         "project_id": PROJECT, "source_task_id": TASK_A1, "event_kind": "completion",
@@ -42,9 +65,26 @@ async fn verify_preview(env: &Pass33Env, mcp_a: &mut Mcp, ev_refs: &Value) -> Va
         "evidence_refs": ev_refs
     })).await["data"].clone();
     assert_preview_envelope(&plan, ev_refs);
+    verify_event_identity(env, mcp_a, ev_refs).await;
     assert_preview_destinations(&plan, &env.worker_b.issuer_id);
     assert_eq!(count_notes(env, TASK_A2).await, 0, "prepare must send zero notes");
     plan
+}
+
+async fn verify_event_identity(env: &Pass33Env, mcp: &mut Mcp, evidence: &Value) {
+    let mut args = json!({
+        "project_id":PROJECT, "source_task_id":TASK_A1, "event_kind":"blocker_change",
+        "evidence_refs":evidence, "result_summary":"Waiting for a decision"
+    });
+    let first = env.ok(mcp, "wait_notice_prepare", args.clone()).await["data"].clone();
+    assert_eq!(first["planned_notices"][0]["purpose"], "blocker");
+    sqlx::query("UPDATE checklist.tickets SET revision=revision+1 WHERE project_id=$1 AND id=$2")
+        .bind(PROJECT).bind(TASK_A1).execute(&env.fixture.pool).await.unwrap();
+    let again = env.ok(mcp, "wait_notice_prepare", args.clone()).await["data"].clone();
+    assert_eq!(first["event"]["event_key"], again["event"]["event_key"]);
+    args["result_summary"] = json!("Decision received");
+    let changed = env.ok(mcp, "wait_notice_prepare", args).await["data"].clone();
+    assert_ne!(first["event"]["event_key"], changed["event"]["event_key"]);
 }
 
 fn assert_preview_envelope(plan: &Value, ev_refs: &Value) {
@@ -63,6 +103,8 @@ fn assert_preview_destinations(plan: &Value, worker_b_id: &str) {
     let a2 = find_dest(notices, "ticket:p33-task-a2");
     assert_eq!(a2["wait_ids"].as_array().unwrap().len(), 2);
     assert_eq!(a2["no_current_handler"], false);
+    assert_eq!(a2["wait_conditions"].as_object().unwrap().len(), 2);
+    assert_eq!(a2["purpose"], "status_update");
     assert_eq!(a2["expected_delivery_status"], "queued");
     assert_eq!(a2["current_recipients"][0]["session_id"], worker_b_id);
     assert!(a2["current_recipients"][0]["delivery_capability"].is_string());
@@ -139,6 +181,11 @@ async fn verify_stale_recheck_and_unresolved(
         "project_id": PROJECT, "notice_plan_id": stale_plan
     })).await;
     assert_eq!(refused["error"]["code"], "RECIPIENT_CHANGED", "{refused}");
+    let changed = env.ok(mcp_a, "wait_notice_prepare", json!({
+        "project_id":PROJECT,"source_task_id":TASK_A1,"event_kind":"completion","event_id":"evt-a1-complete"
+    })).await["data"].clone();
+    let dest = find_dest(changed["planned_notices"].as_array().unwrap(), "ticket:p33-task-a2");
+    assert_eq!(dest["already_sent"], false);
     verify_gen2_session_separation(env, mcp_a).await;
 }
 
@@ -194,7 +241,14 @@ async fn verify_history_only_and_prereq_step(env: &Pass33Env, mcp_a: &mut Mcp) {
     assert_eq!(sent["counts"]["history_only"], 1);
     assert_eq!(sent["counts"]["sent"], 0);
     assert_eq!(sent["receipts"][0]["outcome"], "history_only");
+    let prior = env.ok(mcp_a, "wait_notice_prepare", json!({
+        "project_id":PROJECT,"source_task_id":TASK_A1,"event_kind":"blocker_change","event_id":"before-prereq"
+    })).await["data"].clone();
     env.link_prereq(mcp_a, PROJECT, TASK_A3, TASK_A1, true).await;
+    let stale = env.err(mcp_a, "wait_notice_send", json!({
+        "project_id":PROJECT,"notice_plan_id":prior["notice_plan_id"],"destination_keys":["ticket:p33-task-a3"]
+    })).await;
+    assert_eq!(stale["error"]["code"], "RECIPIENT_CHANGED");
     let prereq_plan = env.ok(mcp_a, "wait_notice_prepare", json!({
         "project_id": PROJECT, "source_task_id": TASK_A1, "event_kind": "blocker_change", "event_id": "evt-prereq"
     })).await["data"].clone();

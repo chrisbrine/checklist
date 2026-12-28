@@ -44,14 +44,16 @@ fn a_command_receipt_gets_the_field_under_data() {
 }
 
 #[test]
-fn no_items_say_only_that_notes_may_wait_and_odd_shapes_stay_unchanged() {
+fn distinguish_partial_unavailable_and_system_only_without_claiming_unread_notes() {
     let mut result = tool_result(json!({}));
     attach_pending_notes(&mut result, notes(json!([]), true));
     let line = result["content"][1]["text"].as_str().unwrap();
     assert!(
-        line.starts_with("Checklist: notes for you may be waiting."),
+        line.starts_with("Checklist checked part of the inbox."),
         "{line}"
     );
+    assert!(pickup_line(&pending_notes_unavailable()).contains("could not check"));
+    assert!(pickup_line(&json!({"observation_state":"system_only"})).contains("only system"));
     for data in [json!([1]), json!({"_checklist":"text"})] {
         let mut result = tool_result(data);
         let before = result.clone();
@@ -102,4 +104,32 @@ fn each_item_carries_the_sealed_pointer_once_and_a_compact_route() {
     attach_pointer(&mut unsealed, &caller, None);
     assert!(unsealed.get("notification_ref").is_none());
     assert_eq!(unsealed["read_route"], item["read_route"]);
+}
+
+#[test]
+fn project_bound_and_system_only_are_not_confirmed_unread() {
+    let caller = Subject {
+        audience: Audience::Agent,
+        id: "session".into(),
+        principal: "session".into(),
+        generation: 1,
+        epoch: 1,
+    };
+    assert!(
+        Observation::for_projects(16)
+            .finish(&caller, None)
+            .is_none()
+    );
+    let partial = Observation::for_projects(17).finish(&caller, None).unwrap();
+    assert_eq!(partial["observation_state"], "incomplete");
+    assert_eq!(partial["coverage_complete"], false);
+    assert!(partial["items"].as_array().unwrap().is_empty());
+    let system = Observation {
+        count_system: 1,
+        ..Observation::default()
+    };
+    assert_eq!(
+        system.finish(&caller, None).unwrap()["observation_state"],
+        "system_only"
+    );
 }

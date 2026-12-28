@@ -174,3 +174,44 @@ test('mandatory receipt covers later optional-only replay, isolated by event, ro
     }
   }
 })
+
+test('retain complete project blocks when only ticket history was shortened', async () => {
+  const versions = {brief: 'a', pins: 'b', policy: 'c'}
+  const project = {id: 'p', brief: 'instructions', pinned_decisions: [], policy: {},
+    context_versions: versions, blocks_complete: true}
+  const value = {task: {kind: 'work', tag_ids: []}, truncated: true, project}
+  for (const reply of [value, {...value, incomplete: true}, {...value, project: {...project, truncated: true}},
+    {...value, project: {...project, brief: null}}]) {
+    const {reads} = await coordinate({scope, actions: ['A', 'B']}, {available, discover() {}, read: () => reply})
+    assert.deepEqual(reads[1].request.args.context_versions, reply === value ? versions : undefined)
+  }
+})
+
+test('keep coverage for the same generation, never for a blocker or a different recipient', async () => {
+  const original = {...event, generation: 3}
+  const {covered} = await coordinate({scope, updates: [{...original, hostCovered: true}]}, {})
+  const updates = [original, {...original, kind: 'blocker'}, {...event, generation: 4}, {...original, recipient: 'r2'}]
+  assert.deepEqual(planBurst({scope, updates, covered}).notices.flat().map(x => x.index), [1, 2, 3])
+})
+
+test('a destination error quarantines that route and access loss stops the whole burst', async () => {
+  const updates = ['a', 'b', 'a'].map((recipient, i) => ({...event, recipient, kind: 'blocker', eventId: String(i)}))
+  for (const code of ['UNCERTAIN', 'FORBIDDEN']) {
+    const attempted = []
+    await assert.rejects(coordinate({scope, updates}, {notice: ([item]) => {
+      attempted.push(item.event.recipient)
+      if (item.event.recipient === 'a') throw Object.assign(Error(code), {code, scope: 'destination'})
+    }}), code === 'FORBIDDEN' ? /FORBIDDEN/ : /Reconcile/)
+    assert.deepEqual(attempted, code === 'FORBIDDEN' ? ['a'] : ['a', 'b'])
+  }
+})
+
+test('invalid destinations are identified without suppressing valid independent blockers', async () => {
+  const updates = [{...event, recipient: ''}, {...event, kind: 'blocker'}]
+  const called = []
+  const input = {scope, updates}
+  assert.deepEqual(planBurst(input).invalid, [0])
+  await assert.rejects(coordinate(input, {notice: ([item]) => called.push(item.event)}),
+    error => error.failed[0].index === 0 && error.attempted.length === 1)
+  assert.deepEqual(called, [updates[1]])
+})

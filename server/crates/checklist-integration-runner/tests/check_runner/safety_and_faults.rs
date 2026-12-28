@@ -265,3 +265,79 @@ async fn run_project_check(
     .unwrap();
     runner.execute_run(&admitted.run_id).await.unwrap()
 }
+
+#[tokio::test]
+async fn page_limit_resumes_without_skipping_the_tail() {
+    let (fx, link) = paged_link().await;
+    let runner = fx
+        .open_runner(Arc::new(RecordingProcessor {
+            store: fx.store.clone(),
+        }))
+        .with_config(checklist_integration_runner::RunnerConfig {
+            page_limit: 1,
+            max_pages_per_link: 2,
+            ..Default::default()
+        });
+    let first = run_project_check(&fx, &runner, "proj-alpha").await;
+    assert_eq!((first.counts.new, first.counts.carried_over), (2, 1));
+    let paused = fx.store.get_link(&link).await.unwrap().cursor_state;
+    assert!(
+        paused.opaque_cursor.is_some() && paused.since_timestamp.is_none() && paused.etag.is_none()
+    );
+    let last = run_project_check(&fx, &runner, "proj-alpha").await;
+    assert_eq!((last.counts.new, last.counts.carried_over), (1, 0));
+    let finished = fx.store.get_link(&link).await.unwrap().cursor_state;
+    assert!(finished.opaque_cursor.is_none() && finished.since_timestamp.is_some());
+    fx.teardown().await;
+}
+
+struct FailFlush;
+
+impl LinkItemProcessor for FailFlush {
+    fn handle_item<'a>(
+        &'a self,
+        _: RetrievedItemHandoff,
+    ) -> RunnerFuture<'a, Result<ItemProcessOutcome, RunnerError>> {
+        Box::pin(async { Ok(ItemProcessOutcome::New) })
+    }
+    fn finish_run<'a>(&'a self, _: &'a str) -> RunnerFuture<'a, Result<(), RunnerError>> {
+        Box::pin(async { Err(RunnerError::Aborted("fixture".into())) })
+    }
+}
+
+#[tokio::test]
+async fn failed_activity_flush_preserves_cursor_and_completed_counts() {
+    let (fx, link) = paged_link().await;
+    let run = fx.admit_owner_global_check().await;
+    assert!(
+        fx.open_runner(Arc::new(FailFlush))
+            .execute_run(&run.run_id)
+            .await
+            .is_err()
+    );
+    let result = fx.store.get_check_run(&run.run_id).await.unwrap();
+    assert_eq!(result.state, CheckRunState::Failed);
+    assert_eq!(result.counts.new, 3);
+    assert!(
+        fx.store
+            .get_link(&link)
+            .await
+            .unwrap()
+            .cursor_state
+            .since_timestamp
+            .is_none()
+    );
+    fx.teardown().await;
+}
+
+async fn paged_link() -> (TestHarness, String) {
+    let fx = TestHarness::start(build_registry(
+        cap_overlap_config(OffsetDateTime::now_utc()),
+    ))
+    .await;
+    let conn = fx.create_encrypted_connection("tok_cap_ok", "bot").await;
+    let link = fx
+        .create_link(&conn, "proj-alpha", "acme/cap-repo", 25)
+        .await;
+    (fx, link)
+}

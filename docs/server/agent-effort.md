@@ -54,3 +54,7 @@ Record one `wake` for an observed coordinator turn caused by a wake. Use a proje
 ```
 
 The report retains individual wake totals by ordinal, mean counters per wake, wake counts per completed ticket, missing usage and unlinked coordinator response counts. An unmeasured wake invalidates affected totals and means. Responses with no wake label remain in project accounting only for the relevant role and ticket. Report partial periods as partial. Billing and provider-side wake suppression are outside this integration.
+
+## Contribution coverage
+
+Attribute usage to the ticket, model and role. Supply the same stable `run_id` on each start and its usage when a contributor starts more than once. Missing or ambiguous measurements leave the affected totals and comparisons unknown. The report counts uncovered starts in `missingUsageRuns` and reports `partial: true` even with `--complete`. Project `observedUsage` contains only recorded subtotals and never enters comparisons. The frozen before sample has two unattributed worker starts, so its usage delta is intentionally unknown. Explicit zero remains a measurement. Keep observed values separate from estimates and keep delivery, wake, response and acknowledgment events distinct.

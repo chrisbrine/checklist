@@ -17,6 +17,26 @@ export function pause(delay, signal) {
   });
 }
 
+// Startup can fail before a LiveConnection exists. Keep one cancellable waiter.
+export function waitForVisibleNetwork(signal) {
+  const doc = globalThis.document, win = globalThis.window;
+  const paused = () => doc?.hidden || win?.navigator?.onLine === false;
+  if (signal.aborted || !paused()) return Promise.resolve();
+  return new Promise(resolve => {
+    function resume() {
+      if (!signal.aborted && paused()) return;
+      doc?.removeEventListener("visibilitychange", resume);
+      win?.removeEventListener("online", resume);
+      signal.removeEventListener("abort", resume);
+      resolve();
+    }
+    doc?.addEventListener("visibilitychange", resume);
+    win?.addEventListener("online", resume);
+    signal.addEventListener("abort", resume);
+    resume();
+  });
+}
+
 /** One stream per visible workspace. Keep the last applied cursor through pauses and failures. */
 export class LiveConnection {
   #stream = null;

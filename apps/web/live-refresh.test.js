@@ -151,3 +151,32 @@ test("a missing optional integrations route settles the flag without retrying", 
   t.mock.timers.tick(10000);
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+test("startup parks without polling when hidden or offline, resumes once and cancels", async t => {
+  const doc = Object.assign(new EventTarget(), {hidden: true});
+  const win = Object.assign(new EventTarget(), {navigator: {onLine: false}});
+  const original = {document: globalThis.document, window: globalThis.window};
+  Object.assign(globalThis, {document: doc, window: win});
+  t.after(() => Object.assign(globalThis, original));
+  let calls = 0;
+  const workspace = new Workspace({
+    cache: {clear() {}}, abort() {}, status() {}, main: {}, detail: {clear() {}}, core: {},
+    session: {bootstrap() { calls++; throw Error("stop"); }},
+  });
+  const first = workspace.bootstrap(false);
+  await setImmediate();
+  assert.equal(calls, 0);
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  await setImmediate();
+  assert.equal(calls, 0);
+  win.navigator.onLine = true;
+  win.dispatchEvent(new Event("online"));
+  await first;
+  assert.equal(calls, 1);
+  doc.hidden = true;
+  const pending = workspace.bootstrap(false);
+  workspace.stop();
+  await pending;
+  assert.equal(calls, 1);
+});

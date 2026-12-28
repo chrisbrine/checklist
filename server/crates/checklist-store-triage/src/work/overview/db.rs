@@ -124,6 +124,7 @@ pub(super) struct OverviewDb {
     pub latest_verdicts: BTreeMap<String, LatestVerdictRow>,
     pub owner_deps: BTreeMap<String, OwnerDepRow>,
     pub replies: BTreeMap<String, Vec<OutstandingReplyRow>>,
+    pub replies_at_bound: bool,
 }
 
 impl OverviewDb {
@@ -150,7 +151,7 @@ impl OverviewDb {
         let open_reviews = load_open_reviews(db, project, &task_ids).await?;
         let latest_verdicts = load_latest_verdicts(db, project, &task_ids).await?;
         let owner_deps = load_owner_deps(db, project, &task_ids).await?;
-        let replies =
+        let (replies, replies_at_bound) =
             load_outstanding_replies(db, project, &task_ids, caller_owner, caller_session).await?;
         Ok(Self {
             project_id: project.to_owned(),
@@ -165,6 +166,7 @@ impl OverviewDb {
             latest_verdicts,
             owner_deps,
             replies,
+            replies_at_bound,
         })
     }
 }

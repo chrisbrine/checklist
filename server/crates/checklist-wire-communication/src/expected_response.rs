@@ -131,7 +131,7 @@ fn update_recipient_entries(
     for entry in list.iter_mut() {
         let is_caller = entry["session_id"] == actor_session;
         let still_open = entry["state"] == "pending";
-        if is_caller || (sender_resolves && still_open) {
+        if (is_caller || sender_resolves) && still_open {
             entry["state"] = json!(target_state);
             entry["answered_by_message_id"] = json!(reply_id);
             entry["answered_by_session_id"] = json!(actor_session);
@@ -139,7 +139,10 @@ fn update_recipient_entries(
             matched = true;
         }
     }
-    if !matched && !sender_resolves {
+    if !matched && !sender_resolves && (actor_role.is_some() || list.is_empty()) {
+        if responsible_role.is_none() && !list.is_empty() {
+            return;
+        }
         record_handoff_answer(
             list,
             actor_role,
@@ -167,12 +170,16 @@ fn record_handoff_answer(
         .unwrap_or("handler");
     if let Some(slot) = list
         .iter_mut()
-        .find(|e| e["state"] == "pending" && e["role"] == role)
+        .find(|e| role_slot_pending(e, role, &[role]))
     {
         slot["state"] = json!(target_state);
         slot["answered_by_message_id"] = json!(reply_id);
         slot["answered_by_session_id"] = json!(actor_session);
         slot["resolved_at"] = json!(now);
+        return;
+    }
+    // Another open role is not a substitute for the one this responder holds.
+    if !list.is_empty() {
         return;
     }
     list.push(json!({
@@ -251,8 +258,11 @@ pub fn session_owes_reply(expected: &Value, caller_session: &str, caller_roles: 
     let Some(list) = expected["recipients"].as_array() else {
         return role_matches(expected["responsible_role"].as_str(), caller_roles);
     };
-    if let Some(entry) = list.iter().find(|r| r["session_id"] == caller_session) {
-        return entry["state"] == "pending";
+    if list
+        .iter()
+        .any(|r| r["session_id"] == caller_session && r["state"] == "pending")
+    {
+        return true;
     }
     let Some(role) = expected["responsible_role"].as_str() else {
         return false;
@@ -271,7 +281,7 @@ fn role_slot_pending(entry: &Value, role: &str, caller_roles: &[&str]) -> bool {
     if entry["state"] != "pending" {
         return false;
     }
-    if matches!(role, "all_recipients" | "recipient") {
+    if role == "recipient" && entry["role"].is_null() {
         return true;
     }
     caller_roles.iter().any(|cr| {
@@ -280,7 +290,7 @@ fn role_slot_pending(entry: &Value, role: &str, caller_roles: &[&str]) -> bool {
         } else {
             *cr
         };
-        entry["role"] == norm
+        entry["role"] == norm || (norm == "handler" && entry["role"] == "registered_child")
     })
 }
 
@@ -294,4 +304,68 @@ fn role_matches(responsible_role: Option<&str>, caller_roles: &[&str]) -> bool {
     caller_roles
         .iter()
         .any(|r| *r == role || (role == "handler" && *r == "registered_child"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question() -> Value {
+        initial_expectation(
+            ("sender", "agent"),
+            ("tracked", false),
+            Some("all_recipients".into()),
+            vec![
+                json!({"session_id":"old","role":"handler","state":"pending"}),
+                json!({"session_id":"coord","role":"triage_orchestrator","state":"pending"}),
+            ],
+            "then",
+        )
+    }
+
+    #[test]
+    fn handoff_answer_is_not_a_request_to_answer_for_the_coordinator() {
+        let mut exp = question();
+        apply_response_transition(
+            &mut exp,
+            false,
+            Some("handler"),
+            ("reply", "new", None, "", "now"),
+        );
+        assert_eq!(exp["state"], "partially_answered");
+        assert!(!session_owes_reply(&exp, "new", &["handler"]));
+        assert!(session_owes_reply(&exp, "coord", &["triage_orchestrator"]));
+        apply_response_transition(
+            &mut exp,
+            false,
+            Some("handler"),
+            ("again", "new", None, "", "now"),
+        );
+        assert_eq!(exp["answered_count"], 1);
+    }
+
+    #[test]
+    fn two_distinct_duties_after_takeover_require_deliberate_answers() {
+        let mut exp = question();
+        apply_response_transition(
+            &mut exp,
+            false,
+            Some("handler"),
+            ("one", "coord", None, "", "now"),
+        );
+        assert!(session_owes_reply(
+            &exp,
+            "coord",
+            &["handler", "triage_orchestrator"]
+        ));
+        apply_response_transition(
+            &mut exp,
+            false,
+            Some("handler"),
+            ("two", "coord", None, "", "now"),
+        );
+        assert_eq!(exp["state"], "answered");
+        assert_eq!(exp["recipients"][1]["answered_by_message_id"], "one");
+        assert!(!session_owes_reply(&exp, "coord", &["handler"]));
+    }
 }

@@ -22,11 +22,13 @@ export function taskRead(scope, task_id, previous, need) {
 // A later response may omit an unchanged block. Never reconstruct it from a cursor.
 export function retainedContext(scope, reply, sentVersions) {
   const {task, project} = reply
-  if (reply.truncated !== false || !project?.context_versions || !task) return
+  if (!project?.context_versions || !task || reply.incomplete || project.truncated) return
+  if (reply.truncated !== false && project.blocks_complete !== true) return
   const actual = {...scope, project_id: project.id, kind: task.kind, tag_ids: task.tag_ids}
   if (!scopeKey(scope) || scopeKey(scope) !== scopeKey(actual)) return
   const blocks = ['brief', 'pinned_decisions', 'policy']
-  const present = key => project[key] != null || (sentVersions && project.unchanged?.includes(key))
+  const present = key => project[key] != null ||
+    (sentVersions?.[key === 'pinned_decisions' ? 'pins' : key] && project.unchanged?.includes(key))
   if (!blocks.every(present)) return
   return {scope: actual, versions: project.context_versions, verbatim: true}
 }
@@ -37,6 +39,36 @@ export function resultBody(reply) {
   if (reply.isError || body.error) {
     const code = body.error?.code ?? body.code ?? 'READ_FAILED'
     throw Object.assign(new Error(code), {code, body})
+  }
+  return presentResult(body)
+}
+
+// Only remove the exact compatibility rendering of a complete structured note.
+// Keep user-provided content, owner decisions and evidence opaque.
+function presentResult(body) {
+  if (!body || typeof body !== 'object') return body
+  if (Array.isArray(body)) {
+    const values = body.map(presentResult)
+    return values.some((v, i) => v !== body[i]) ? values : body
+  }
+  let result = body
+  for (const key of ['data', 'items', 'item', 'message', 'messages', 'recent_messages', 'entries', 'revisions']) {
+    if (!Object.hasOwn(body, key)) continue
+    const value = presentResult(body[key])
+    if (value !== body[key]) result = {...result, [key]: value}
+  }
+  return compactNote(result)
+}
+
+function compactNote(body) {
+  if (!body.id || typeof body.body !== 'string' || !body.body || body.body_truncated ||
+      body.truncated || body.content != null || body.grants_authority !== false) return body
+  const header = [body.purpose_label && '[' + body.purpose_label + ']',
+    body.action_requested && 'Action requested: ' + body.action_requested].filter(Boolean).join(' ')
+  if (body.text_fallback === (header ? header + '\n\n' : '') + body.body) {
+    const result = {...body}
+    delete result.text_fallback
+    return result
   }
   return body
 }
@@ -62,6 +94,14 @@ function validatePage(page, received) {
   }
 }
 
+function checkSnapshot(first, page) {
+  if (first && (first.triage?.revision !== page.triage?.revision ||
+        first.page.total_members !== page.page.total_members ||
+        JSON.stringify(first.summary) !== JSON.stringify(page.summary))) {
+    throw Object.assign(new Error('Triage changed between pages'), {code: 'CURSOR_RESET'})
+  }
+}
+
 async function collect(read, args, prior) {
   const members = new Map(prior?.members)
   const seen = new Set()
@@ -73,6 +113,7 @@ async function collect(read, args, prior) {
     const page = await read(cursor ? {...args, cursor} : args)
     validatePage(page, received)
     cursorTruncated ||= page.page.cursor_members_truncated
+    checkSnapshot(first, page)
     first ??= page
     mergePage(members, page, Boolean(prior))
     if (!page.page.has_more) break
@@ -92,16 +133,17 @@ async function collect(read, args, prior) {
 // Process an already available burst in one read cycle. Commit only complete snapshots.
 // read returns the triage_overview body or throws a coded error. No background polling.
 export async function overview(read, scope, triage_id, prior) {
-  const args = {project_id: scope.project_id, triage_id}
+  const args = {project_id: scope.project_id, triage_id, limit: 100}
   const key = scopeKey(scope)
   const saved = key && JSON.stringify([key, triage_id])
-  if (saved && prior?.key === saved && prior.cursor && prior.members instanceof Map) {
-    try {
+  try {
+    if (saved && prior?.key === saved && prior.cursor && prior.members instanceof Map) {
       const delta = {...args, since_cursor: prior.cursor, changed_only: true}
       return {key: saved, ...await collect(read, delta, prior)}
-    } catch (error) {
-      if (!['CURSOR_RESET', 'ANCHOR_UNAVAILABLE'].includes(error.code)) throw error
     }
+    return {key: saved, ...await collect(read, args, null)}
+  } catch (error) {
+    if (!['CURSOR_RESET', 'ANCHOR_UNAVAILABLE'].includes(error.code)) throw error
   }
   return {key: saved, ...await collect(read, args, null)}
 }

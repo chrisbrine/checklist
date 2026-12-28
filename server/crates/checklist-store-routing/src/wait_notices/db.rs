@@ -7,6 +7,7 @@ use checklist_store_projects::Fault;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::BTreeMap;
 
 pub(super) struct SourceMeta {
     pub kind: &'static str,
@@ -27,6 +28,8 @@ pub struct DestinationTarget {
     pub exact_session_id: Option<String>,
     pub exact_session_generation: Option<i64>,
     pub wait_ids: Vec<String>,
+    #[serde(default)]
+    pub wait_state: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

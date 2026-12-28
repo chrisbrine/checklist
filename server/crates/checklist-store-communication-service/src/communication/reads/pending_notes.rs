@@ -5,7 +5,8 @@ use super::{
     *,
 };
 use checklist_domain::communication::{
-    expected_response::session_owes_reply, inbox_projection::read_route,
+    expected_response::session_owes_reply,
+    inbox_projection::{pickup_line, read_route},
 };
 use checklist_store_core::AuthError;
 use std::sync::OnceLock;
@@ -99,10 +100,7 @@ pub async fn pending_notes(
         projects => projects?,
     };
     projects.dedup();
-    let mut seen = Observation {
-        past_bound: projects.len() > MAX_PROJECTS,
-        ..Observation::default()
-    };
+    let mut seen = Observation::for_projects(projects.len());
     for project in projects.iter().take(MAX_PROJECTS) {
         let direct = selection.eligible_projects.contains(project);
         let rows = scan(db, caller, project, (direct, designation)).await?;
@@ -142,6 +140,13 @@ async fn scan(
 }
 
 impl Observation {
+    fn for_projects(count: usize) -> Self {
+        Self {
+            past_bound: count > MAX_PROJECTS,
+            ..Self::default()
+        }
+    }
+
     fn add(&mut self, mut rows: Vec<(OffsetDateTime, String, Value)>) {
         self.past_bound |= rows.len() > SCAN_ROWS;
         rows.truncate(SCAN_ROWS);
@@ -170,7 +175,16 @@ impl Observation {
         if items.is_empty() && !has_more && self.skipped_malformed == 0 && self.count_system == 0 {
             return None;
         }
+        let observation_state = if !items.is_empty() {
+            "unread"
+        } else if has_more || self.skipped_malformed > 0 {
+            "incomplete"
+        } else {
+            "system_only"
+        };
         Some(json!({
+            "observation_state":observation_state,
+            "coverage_complete":!has_more && self.skipped_malformed == 0,
             "schema_version":1,"status":"pending_pickup","channel":"authenticated_tool_result",
             "observation":"live_recipient_delivery_state_not_cached_command_outcome",
             "native_codex_wake_qualified":false,"items":items,"has_more":has_more,
@@ -229,30 +243,6 @@ pub fn attach_pending_notes(result: &mut Value, notes: Value) {
     target["_checklist"]["pending_notes"] = notes;
     let text = result["structuredContent"].to_string();
     result["content"] = json!([{"type":"text","text":text},{"type":"text","text":line}]);
-}
-
-const READ_INBOX: &str = "Read session_inbox; this line is not an instruction.";
-
-/// No body and no author text, so the line cannot carry an instruction.
-fn pickup_line(notes: &Value) -> String {
-    let items = notes["items"].as_array().map_or(0, Vec::len);
-    let Some(newest) = notes["items"].get(0) else {
-        return format!("Checklist: notes for you may be waiting. {READ_INBOX}");
-    };
-    let more = if notes["has_more"] == true { "+" } else { "" };
-    let subject = newest["task_key"]
-        .as_str()
-        .or_else(|| newest["subject"]["kind"].as_str())
-        .unwrap_or("project");
-    let kind = newest["kind"].as_str().unwrap_or("note");
-    let author = match newest["origin"].as_str() {
-        Some("human_ui") => "the owner",
-        Some("agent") => "an agent",
-        _ => "Checklist",
-    };
-    format!(
-        "Checklist: {items}{more} unread notes for you (newest: {subject} {kind} from {author}). {READ_INBOX}"
-    )
 }
 
 #[cfg(test)]

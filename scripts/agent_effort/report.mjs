@@ -25,7 +25,13 @@ function normalize(row) {
   if (kind === 'done' && !validId(ticket)) throw new Error('Missing ticket')
   const wake = wakeId(row)
   const usage = kind === 'usage' ? counters.map(name => count(row[name])) : []
-  return {kind, id, project, model, role, wake, at: count(at), ticket: validId(ticket) ? ticket : null, usage}
+  const run = runId(row.run_id)
+  return {kind, id, project, model, role, wake, run, at: count(at), ticket: validId(ticket) ? ticket : null, usage}
+}
+
+function runId(run = null) {
+  if (run !== null && !validId(run)) throw Error('Invalid run')
+  return run
 }
 
 function wakeId({kind, id, wake_id, role}) {
@@ -68,6 +74,18 @@ function missingUsage(rows, field) {
   return assigned.size - observed.size
 }
 
+// Match measured responses to starts within one project, ticket, model and role.
+// Multiple starts without explicit attribution cannot prove coverage.
+function missingRuns(rows) {
+  const groups = partition(rows, r => JSON.stringify([r.ticket, r.model, r.role, r.run]))
+  let missing = 0
+  for (const group of groups.values()) {
+    const starts = group.filter(r => r.kind === 'start').length
+    if (starts && (starts > 1 || !group.some(r => r.kind === 'usage'))) missing += starts
+  }
+  return missing
+}
+
 function totals(rows) {
   const sums = Object.fromEntries([...actions, ...counters].map(key => [key, 0]))
   let first = Infinity
@@ -89,8 +107,9 @@ function totals(rows) {
   }
   const missingUsageTickets = missingUsage(rows, 'ticket')
   const missingUsageWakes = missingUsage(rows, 'wake')
-  if (!responses || missingUsageTickets || missingUsageWakes) for (const name of counters) sums[name] = null
-  return {...sums, responses, missingUsageTickets, missingUsageWakes, elapsedMs: missingTime || !rows.length ? null : last - first}
+  const missingUsageRuns = missingRuns(rows)
+  if (!responses || missingUsageTickets || missingUsageWakes || missingUsageRuns) for (const name of counters) sums[name] = null
+  return {...sums, responses, missingUsageRuns, missingUsageTickets, missingUsageWakes, elapsedMs: missingTime || !rows.length ? null : last - first}
 }
 
 function partition(rows, key) {
@@ -134,6 +153,15 @@ function wakeSummary(rows) {
     row.role === 'coordinator' && row.kind === 'usage' && !row.wake).length}
 }
 
+// Expose observations independently. Never subtract these partial subtotals.
+function observedUsage(rows) {
+  const measured = rows.filter(row => row.kind === 'usage')
+  return Object.fromEntries(counters.map((name, i) => {
+    const values = measured.map(row => row.usage[i]).filter(value => value != null)
+    return [name, values.length ? values.reduce((a, b) => a + b, 0) : null]
+  }))
+}
+
 function projectSummary(rows, index) {
   const done = rows.filter(row => row.kind === 'done')
     .sort((a, b) => a.ticket.localeCompare(b.ticket))
@@ -144,6 +172,7 @@ function projectSummary(rows, index) {
   const groups = partition(work, row => JSON.stringify([row.model, row.role]))
   return {
     project: index + 1, ...summarize(rows, completed), ...wakeSummary(rows),
+    observedUsage: observedUsage(rows),
     tickets: done.map((row, i) => ({ordinal: i + 1, ...totals(tickets.get(row.ticket))})),
     byModelRole: [...groups.values()].map(group => ({
       model: group[0].model, role: group[0].role, ...summarize(group, completed),
@@ -154,7 +183,12 @@ function projectSummary(rows, index) {
 export function report(rows, partial = true) {
   const events = unique(rows)
   const projects = partition(events, row => row.project)
-  return {partial, projects: [...projects.values()].map(projectSummary)}
+  const summaries = [...projects.values()].map(projectSummary)
+  return {partial: partial || summaries.some(incomplete), projects: summaries}
+}
+
+function incomplete(project) {
+  return counters.some(name => project.all[name] == null)
 }
 
 function completedKeys(rows) {
@@ -174,7 +208,8 @@ export function compare(before, after, partial = true) {
   }
   const left = groups(before)
   const right = groups(after)
-  return {partial, comparison: left.map((base, i) => {
+  const missing = left.some(incomplete) || right.some(incomplete)
+  return {partial: partial || missing, comparison: left.map((base, i) => {
     const current = right[i]
     const delta = Object.fromEntries(Object.keys(base.all).map(name => {
       const a = base.all[name]

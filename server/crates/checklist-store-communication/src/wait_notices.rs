@@ -30,7 +30,7 @@ pub async fn send(db: &mut PgConnection, work: &mut Write<'_>, args: &Value) -> 
     let actor = notice_actor(work);
     let (plan, existing) = load_verified_plan(db, work.project, &actor, plan_id).await?;
     let selected = select_destinations(&plan, filter.as_ref())?;
-    let stale = recheck_destinations(db, work.project, work.actor.session.as_deref(), &selected, &existing).await?;
+    let stale = recheck_destinations(db, work.project, work.actor.session.as_deref(), &plan.source_id, &selected, &existing).await?;
     if !stale.is_empty() {
         return Err(Fault::Rule("RECIPIENT_CHANGED", json!({"stale_destinations": stale})));
     }

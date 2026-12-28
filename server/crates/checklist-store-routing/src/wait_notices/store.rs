@@ -132,34 +132,67 @@ pub async fn load_verified_plan(
     Ok((plan, existing))
 }
 
+fn stale_destination(dest: &PlannedDestination, live: LiveDestination) -> Option<Value> {
+    match live {
+        LiveDestination::Unresolved(u) => Some(json!({
+            "destination_key": dest.target.destination_key, "reason": "destination_unresolved", "details": u
+        })),
+        LiveDestination::Ready(live) if live.snapshot_digest != dest.recipient_snapshot_digest => {
+            Some(json!({
+                "destination_key": dest.target.destination_key,
+                "waiting_task_id": dest.target.waiting_task_id,
+                "reason": "recipient_changed_since_prepare",
+                "planned_recipients": dest.current_recipients,
+                "live_recipients": live.recipients
+            }))
+        }
+        LiveDestination::Ready(live)
+            if live.next_allowed_step != dest.next_allowed_step
+                || live.expected_delivery_status != dest.expected_delivery_status =>
+        {
+            Some(
+                json!({"destination_key": dest.target.destination_key, "reason":"next_step_changed_since_prepare"}),
+            )
+        }
+        LiveDestination::Ready(_) => None,
+    }
+}
+
+fn waits_changed(dest: &PlannedDestination, active: &BTreeMap<&str, Value>) -> bool {
+    dest.target.wait_ids.iter().any(|id| {
+        active
+            .get(id.as_str())
+            .is_none_or(|state| Some(state) != dest.target.wait_state.get(id))
+    })
+}
+
 /// Recheck live recipients for all unsent selected destinations; returns any stale entries.
 pub async fn recheck_destinations(
     db: &mut PgConnection,
     project: &str,
     sender_session: Option<&str>,
+    source: &str,
     selected: &[&PlannedDestination],
     existing: &BTreeMap<String, Value>,
 ) -> Result<Vec<Value>, Fault> {
+    if selected.iter().all(|dest| existing.contains_key(&dest.dedup_key)) {
+        return Ok(Vec::new());
+    }
+    let waits = super::load_waits_for_target(db, project, source, false).await?;
+    let active: BTreeMap<_, _> = waits.iter().filter_map(|w| {
+        Some((w["id"].as_str()?, super::format::wait_state(w)))
+    }).collect();
     let mut stale = Vec::new();
     for dest in selected {
         if existing.contains_key(&dest.dedup_key) {
             continue;
         }
-        match resolve_destination_live(db, project, sender_session, &dest.target).await? {
-            LiveDestination::Unresolved(u) => stale.push(json!({
-                "destination_key": dest.target.destination_key, "reason": "destination_unresolved", "details": u
-            })),
-            LiveDestination::Ready(live) if live.snapshot_digest != dest.recipient_snapshot_digest => {
-                stale.push(json!({
-                    "destination_key": dest.target.destination_key,
-                    "waiting_task_id": dest.target.waiting_task_id,
-                    "reason": "recipient_changed_since_prepare",
-                    "planned_recipients": dest.current_recipients,
-                    "live_recipients": live.recipients
-                }));
-            }
-            LiveDestination::Ready(_) => {}
+        if waits_changed(dest, &active) {
+            stale.push(json!({"destination_key": dest.target.destination_key, "reason":"wait_changed_since_prepare"}));
+            continue;
         }
+        let live = resolve_destination_live(db, project, sender_session, &dest.target).await?;
+        stale.extend(stale_destination(dest, live));
     }
     Ok(stale)
 }

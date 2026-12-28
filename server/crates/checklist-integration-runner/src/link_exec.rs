@@ -3,6 +3,12 @@
 //! Strictly holds zero database connections or locks during outbound edge HTTP calls:
 //! reads link/connection state in a short query, calls `checklist-integration-edge`,
 //! then opens short writes for item handoff and cursor advancement.
+//!
+//! Commit cursors only after coalesced activity succeeds. A partial scan keeps
+//! its previous timestamp, drops the ETag and saves the next provider cursor
+//! unless intake deferred items. In that case replay the original page range.
+//! A saved continuation contributes a lower bound of one carried item. Missing
+//! or looping continuations fail the link without losing committed counts.
 
 mod classify;
 mod items;
@@ -46,38 +52,36 @@ pub(crate) struct LinkTallies {
     pub(crate) carried_over: u64,
     pub(crate) high_water: Option<OffsetDateTime>,
     pub(crate) latest_etag: Option<String>,
+    resume: Option<String>,
 }
 
 /// Execute one active link end-to-end with fault isolation and zero DB locks during I/O.
 pub(crate) async fn execute_single_link(
     exec: &LinkExecState<'_>,
     link: &IntegrationLinkRecord,
+    tallies: &mut LinkTallies,
 ) -> Result<CheckRunLinkResult, RunnerError> {
     exec.runner
         .wait_for_write_admission(exec.run_id, exec.project_id, exec.links_total)
         .await?;
     let credential = match load_link_credential(exec, link).await? {
         Ok(cred) => cred,
-        Err(reason) => return Ok(failed_link_result(link, reason)),
+        Err(reason) => return Ok(link_result(link, tallies, Some(reason))),
     };
     let target = LinkTarget {
         link,
         scope: link_to_scope(link),
         credential,
     };
-    let mut tallies = LinkTallies {
-        high_water: link.cursor_state.since_timestamp,
-        latest_etag: link.cursor_state.etag.clone(),
-        ..LinkTallies::default()
-    };
-    if let Some(failure) = run_link_pages(exec, &target, &mut tallies).await? {
+    tallies.high_water = link.cursor_state.since_timestamp;
+    if let Some(failure) = run_link_pages(exec, &target, tallies).await? {
         exec.runner
             .wait_for_write_admission(exec.run_id, exec.project_id, exec.links_total)
             .await?;
         apply_link_failure_health(exec.runner.store(), link, &failure).await;
-        return Ok(failed_link_result(link, failure.reason_code));
+        return Ok(link_result(link, tallies, Some(failure.reason_code)));
     }
-    finalize_link_success(exec, link, &tallies).await
+    Ok(link_result(link, tallies, None))
 }
 
 async fn load_link_credential(
@@ -114,11 +118,8 @@ async fn run_link_pages(
     target: &LinkTarget<'_>,
     tallies: &mut LinkTallies,
 ) -> Result<Option<ClassifiedFailure>, RunnerError> {
-    let mut cursor = LinkCursorState {
-        since_timestamp: target.link.cursor_state.since_timestamp,
-        opaque_cursor: None,
-        etag: target.link.cursor_state.etag.clone(),
-    };
+    let mut cursor = target.link.cursor_state.clone();
+    let mut seen = std::collections::BTreeSet::from_iter(cursor.opaque_cursor.clone());
     for page_idx in 0..exec.runner.config().max_pages_per_link {
         let req = build_list_request(exec, target, &cursor, page_idx);
         let page = match exec.runner.edge().execute(&req).await {
@@ -133,20 +134,37 @@ async fn run_link_pages(
         {
             return Ok(Some(failure));
         }
-        if !page.has_more || page.next_cursor.is_none() {
+        if !page.has_more {
             break;
         }
-        cursor.opaque_cursor = page.next_cursor;
+        let Some(next) = continuation(page.next_cursor, &mut seen) else {
+            return Ok(Some(classify_edge_failure(
+                &checklist_integration_edge::EdgeClientError::InvalidResponse,
+            )));
+        };
+        cursor.opaque_cursor = Some(next);
         cursor.etag = None;
+        // Never step over items deferred by the intake limit.
+        if page_idx + 1 == exec.runner.config().max_pages_per_link && tallies.carried_over == 0 {
+            tallies.resume = cursor.opaque_cursor.take();
+            tallies.carried_over = 1;
+        }
     }
     Ok(None)
 }
 
-async fn finalize_link_success(
+fn continuation(
+    next: Option<String>,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> Option<String> {
+    next.filter(|cursor| !cursor.trim().is_empty() && seen.insert(cursor.clone()))
+}
+
+pub(crate) async fn finalize_link_success(
     exec: &LinkExecState<'_>,
     link: &IntegrationLinkRecord,
     tallies: &LinkTallies,
-) -> Result<CheckRunLinkResult, RunnerError> {
+) -> Result<(), RunnerError> {
     exec.runner
         .wait_for_write_admission(exec.run_id, exec.project_id, exec.links_total)
         .await?;
@@ -157,6 +175,7 @@ async fn finalize_link_success(
         "skipped": tallies.skipped,
         "carried_over": tallies.carried_over,
         "failed": 0_u64,
+        "page_limit_reached": tallies.resume.is_some(),
     });
     exec.runner
         .store()
@@ -168,36 +187,35 @@ async fn finalize_link_success(
             .set_link_health(&link.id, LinkHealthState::Healthy, None)
             .await?;
     }
-    Ok(CheckRunLinkResult {
-        link_id: link.id.clone(),
-        project_id: link.project_id.clone(),
-        provider_id: link.provider_id.clone(),
-        external_scope: link.external_scope.clone(),
-        new: tallies.new,
-        skipped: tallies.skipped,
-        carried_over: tallies.carried_over,
-        failed: 0,
-        error_code: None,
-    })
+    Ok(())
 }
 
 fn compute_next_cursor(prev: &LinkCursorState, tallies: &LinkTallies) -> LinkCursorState {
     if tallies.carried_over > 0 {
         return LinkCursorState {
             since_timestamp: prev.since_timestamp,
-            opaque_cursor: None,
+            opaque_cursor: tallies
+                .resume
+                .clone()
+                .or_else(|| prev.opaque_cursor.clone()),
             etag: None,
         };
     }
     LinkCursorState {
         since_timestamp: max_timestamp(prev.since_timestamp, tallies.high_water),
         opaque_cursor: None,
-        etag: tallies.latest_etag.clone().or_else(|| prev.etag.clone()),
+        etag: if prev.opaque_cursor.is_some() {
+            None
+        } else {
+            tallies.latest_etag.clone()
+        },
     }
 }
 
 fn update_page_watermarks(page: &ChangedItemsPage, tallies: &mut LinkTallies) {
-    if let Some(etag) = &page.etag {
+    if let Some(etag) = &page.etag
+        && tallies.latest_etag.is_none()
+    {
         tallies.latest_etag = Some(etag.clone());
     }
     tallies.high_water = max_timestamp(tallies.high_water, page.high_water_updated_at);
@@ -247,19 +265,35 @@ fn extract_changed_page(result: EdgeOperationResult) -> Result<ChangedItemsPage,
     }
 }
 
-fn failed_link_result(
+pub(crate) fn link_result(
     link: &IntegrationLinkRecord,
-    reason_code: IntegrationReasonCode,
+    tallies: &LinkTallies,
+    reason: Option<IntegrationReasonCode>,
 ) -> CheckRunLinkResult {
     CheckRunLinkResult {
         link_id: link.id.clone(),
         project_id: link.project_id.clone(),
         provider_id: link.provider_id.clone(),
         external_scope: link.external_scope.clone(),
-        new: 0,
-        skipped: 0,
-        carried_over: 0,
-        failed: 1,
-        error_code: Some(reason_code),
+        new: tallies.new,
+        skipped: tallies.skipped,
+        carried_over: tallies.carried_over,
+        failed: u64::from(reason.is_some()),
+        error_code: reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_fresh_continuations_can_advance_a_partial_scan() {
+        let mut seen = std::collections::BTreeSet::new();
+        for missing in [None, Some(" ".into())] {
+            assert!(super::continuation(missing, &mut seen).is_none());
+        }
+        for index in 1..=100 {
+            assert!(super::continuation(Some(index.to_string()), &mut seen).is_some());
+        }
+        assert!(super::continuation(Some("1".into()), &mut seen).is_none());
     }
 }

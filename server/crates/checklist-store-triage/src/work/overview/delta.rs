@@ -1,6 +1,6 @@
 //! Fingerprinting and incremental delta classification for `triage_overview` (CL-653).
 
-use super::db::{ExitedMemberRow, LatestVerdictRow, OpenReviewRow, OverviewMemberRow};
+use super::db::{ExitedMemberRow, OverviewMemberRow};
 use checklist_domain::identity::Digest;
 use checklist_store_projects::{
     ReadError,
@@ -14,36 +14,9 @@ pub(super) struct DeltaResult {
     pub json: Value,
 }
 
-pub(super) fn member_fingerprint(
-    m: &OverviewMemberRow,
-    open_reqs: &[OpenReviewRow],
-    latest_v: Option<&LatestVerdictRow>,
-    (out_waits, in_waits, prereqs): (&[Value], &[Value], &[Value]),
-    (pending_req, blocking_req, open_dirs, replies_len, cp_id): (i64, i64, i64, usize, Option<&str>),
-) -> Result<String, ReadError> {
-    let out_sig: Vec<_> = out_waits
-        .iter()
-        .map(|w| (&w["id"], &w["revision"], &w["release_condition_met"]))
-        .collect();
-    let in_sig: Vec<_> = in_waits
-        .iter()
-        .map(|w| (&w["id"], &w["revision"], &w["release_condition_met"]))
-        .collect();
-    let prereq_sig: Vec<_> = prereqs
-        .iter()
-        .map(|p| (&p["task_id"], &p["required"], &p["satisfied"]))
-        .collect();
-    let rev_sig: Vec<_> = open_reqs
-        .iter()
-        .map(|r| (&r.review_request_id, &r.gate, &r.state, &r.reviewer_session_id))
-        .collect();
-    let payload = json!([
-        m.revision, m.status_id, m.active_attempt_id, m.attempt_revision,
-        m.current_manifest_id, m.waiting_for_resource, m.open_blocking_findings,
-        cp_id, rev_sig, latest_v.map(|v| &v.review_id),
-        out_sig, in_sig, prereq_sig, pending_req, blocking_req, open_dirs, replies_len
-    ]);
-    let digest = Digest::canonical(&payload).map_err(checklist_store_core::Error::from)?;
+// Fingerprint exactly the scoped view, before setting transient change flags.
+pub(super) fn member_fingerprint(view: &Value) -> Result<String, ReadError> {
+    let digest = Digest::canonical(view).map_err(checklist_store_core::Error::from)?;
     Ok(digest.to_string()[..12].to_owned())
 }
 
@@ -76,4 +49,20 @@ pub(super) fn classify_delta(
         "moved_members": moved
     });
     DeltaResult { changed_set: changed, json }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_counts_do_not_hide_partial_answers_or_replacements() {
+        let mut view = json!({"outstanding_reply":{"count":1,"items":[{"message_id":"m","state":"pending"}]}});
+        let before = member_fingerprint(&view).unwrap();
+        view["outstanding_reply"]["items"][0]["state"] = json!("partially_answered");
+        let partial = member_fingerprint(&view).unwrap();
+        assert_ne!(before, partial);
+        view["outstanding_reply"]["items"][0]["message_id"] = json!("new");
+        assert_ne!(partial, member_fingerprint(&view).unwrap());
+    }
 }

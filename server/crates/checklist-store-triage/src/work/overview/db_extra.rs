@@ -100,9 +100,9 @@ pub(super) async fn load_outstanding_replies(
     task_ids: &[String],
     caller_owner: bool,
     caller_session: &str,
-) -> Result<BTreeMap<String, Vec<OutstandingReplyRow>>, ReadError> {
+) -> Result<(BTreeMap<String, Vec<OutstandingReplyRow>>, bool), ReadError> {
     if task_ids.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), false));
     }
     type Row = (String, String, String, Option<String>, serde_json::Value, String, String);
     let rows: Vec<Row> = sqlx::query_as(
@@ -135,6 +135,8 @@ pub(super) async fn load_outstanding_replies(
         &windows,
     )
     .await?;
+    // Reaching the bounded query cannot establish complete coverage.
+    let at_bound = rows.len() == 100;
     let mut grouped: BTreeMap<String, Vec<OutstandingReplyRow>> = BTreeMap::new();
     for (task_id, message_id, state, responsible_role, recipients, _, _) in rows {
         if !hidden.contains(&message_id) {
@@ -146,5 +148,5 @@ pub(super) async fn load_outstanding_replies(
             });
         }
     }
-    Ok(grouped)
+    Ok((grouped, at_bound))
 }

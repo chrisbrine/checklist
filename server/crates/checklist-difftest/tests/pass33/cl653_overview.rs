@@ -73,7 +73,41 @@ async fn verify_overview_paging_and_fields(env: &Pass33Env, mcp_a: &mut Mcp) -> 
     let p2 = env.ok(mcp_a, "triage_overview", json!({"project_id": PROJECT, "triage_id": TRIAGE_A, "limit": 2, "cursor": p1["page"]["next_cursor"]})).await;
     assert_eq!(p2["members"].as_array().unwrap().len(), 2);
     assert_ne!(p1["members"][0]["task_id"], p2["members"][0]["task_id"]);
-    p1["snapshot_cursor"].as_str().unwrap().to_owned()
+    let snapshot = p1["snapshot_cursor"].as_str().unwrap();
+    let cursor = &p1["page"]["next_cursor"];
+    verify_question_change(env, mcp_a, snapshot, cursor).await;
+    verify_incomplete_question_coverage(env, mcp_a).await;
+    snapshot.to_owned()
+}
+
+async fn verify_incomplete_question_coverage(env: &Pass33Env, mcp: &mut Mcp) {
+    sqlx::query("INSERT INTO checklist.messages
+        (project_id,id,revision,task_id,author,author_kind,author_session_id,origin,kind,effective_audience,body,details,created_at)
+        SELECT $1,'question-'||n,1,$2,$3,'worker',$3,'agent','note','all','Question',$4,clock_timestamp()
+        FROM generate_series(1,100) n")
+        .bind(PROJECT).bind(TASK_A1).bind(&env.worker_a.issuer_id)
+        .bind(json!({"expected_response":{"state":"pending","recipients":[]}}))
+        .execute(&env.fixture.pool).await.unwrap();
+    let view = env.ok(mcp, "triage_overview", json!({"project_id":PROJECT,"triage_id":TRIAGE_A})).await;
+    let coverage = &view["members"][0]["outstanding_reply"];
+    assert_eq!(coverage["complete"], false);
+    assert_eq!(coverage["continuation"]["arguments"]["task_id"], TASK_A1);
+    assert_eq!(coverage["continuation"]["tool"], "history_list");
+}
+
+async fn verify_question_change(env: &Pass33Env, mcp: &mut Mcp, snapshot: &str, cursor: &Value) {
+    // Only the message changes. The number of questions and ticket revision stay fixed.
+    sqlx::query("UPDATE checklist.messages SET details=jsonb_set(details, '{expected_response,state}', to_jsonb('partially_answered'::text)) WHERE project_id=$1 AND task_id=$2 AND details->'expected_response'->>'state'='pending'")
+        .bind(PROJECT).bind(TASK_A1).execute(&env.fixture.pool).await.unwrap();
+    let reset = env.err(mcp, "triage_overview", json!({
+        "project_id":PROJECT,"triage_id":TRIAGE_A,"limit":2,"cursor":cursor
+    })).await;
+    assert_eq!(reset["error"]["code"], "CURSOR_RESET");
+    let delta = env.ok(mcp, "triage_overview", json!({
+        "project_id":PROJECT,"triage_id":TRIAGE_A,"since_cursor":snapshot,"changed_only":true
+    })).await;
+    let item = delta["members"].as_array().unwrap().iter().find(|m| m["task_id"] == TASK_A1).unwrap();
+    assert_eq!(item["outstanding_reply"]["items"][0]["state"], "partially_answered");
 }
 
 async fn verify_review_reject_held_pass_and_move_during_review(

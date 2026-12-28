@@ -34,7 +34,7 @@ pub type OverviewCaller<'a> = TriageReadCaller<'a>;
 struct OverviewQuery<'a> {
     triage_id: &'a str,
     limit: usize,
-    offset: usize,
+    page_cursor: Option<&'a str>,
     changed_only: bool,
     page_scope: Value,
     snap_scope: Value,
@@ -57,9 +57,8 @@ fn parse_overview_query<'a>(
     }
     let page_scope = triage_cursor_scope(caller, project, triage_id, "triage_overview_page", Some((limit, changed_only, since_cursor)));
     let snap_scope = triage_cursor_scope(caller, project, triage_id, "triage_overview_snap", None);
-    let offset = page_cursor.map(|tok| open_offset(cursor_key, &page_scope, tok)).transpose()?.unwrap_or(0) as usize;
     let prior = since_cursor.map(|tok| SnapshotCursorState::from_value(&open_json(cursor_key, &snap_scope, tok)?)).transpose()?;
-    Ok(OverviewQuery { triage_id, limit, offset, changed_only, page_scope, snap_scope, prior })
+    Ok(OverviewQuery { triage_id, limit, page_cursor, changed_only, page_scope, snap_scope, prior })
 }
 
 /// Build the compact, consistent actionable overview for one selected Triage.
@@ -81,7 +80,7 @@ pub async fn read_triage_overview(
         caller,
         OverviewInputs { loaded: &loaded, out_waits: &out_waits, in_waits: &in_waits, prereqs: &prereqs },
         q.prior.as_ref(),
-        (q.limit, q.offset, q.changed_only),
+        (q.limit, q.page_cursor, q.changed_only),
         (cursor_key, &q.page_scope, &q.snap_scope),
     )
 }
@@ -128,7 +127,7 @@ fn assemble_overview(
     caller: OverviewCaller<'_>,
     inputs: OverviewInputs<'_>,
     prior: Option<&SnapshotCursorState>,
-    (limit, offset, changed_only): (usize, usize, bool),
+    (limit, page_cursor, changed_only): (usize, Option<&str>, bool),
     (cursor_key, page_scope, snap_scope): (&[u8; 32], &Value, &Value),
 ) -> Result<Value, ReadError> {
     let loaded = inputs.loaded;
@@ -144,9 +143,15 @@ fn assemble_overview(
         built.views
     };
     let total_filtered = filtered.len();
+    let page_scope = if page_cursor.is_some() || total_filtered > limit {
+        json!([page_scope, build_triage_header(loaded, &built.counts), built.fingerprints, delta.as_ref().map(|d| &d.json)])
+    } else {
+        Value::Null
+    };
+    let offset = page_cursor.map(|tok| open_offset(cursor_key, &page_scope, tok)).transpose()?.unwrap_or(0) as usize;
     let page_slice: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
     let has_more = offset + page_slice.len() < total_filtered;
-    let next_cursor = has_more.then(|| seal_offset(cursor_key, page_scope, (offset + page_slice.len()) as i64)).transpose()?;
+    let next_cursor = has_more.then(|| seal_offset(cursor_key, &page_scope, (offset + page_slice.len()) as i64)).transpose()?;
     let truncated = built.fingerprints.len() > MAX_CURSOR_FINGERPRINTS;
     let exit_tracking_truncated = prior.is_some_and(|p| p.truncated);
     let snap_payload = json!({

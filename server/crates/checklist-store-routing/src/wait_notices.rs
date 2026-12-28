@@ -43,10 +43,7 @@ pub async fn prepare(
         .result_summary
         .clone()
         .unwrap_or_else(|| synthesis_summary(&source, input.event_kind));
-    let event_id = input
-        .event_id
-        .clone()
-        .unwrap_or_else(|| format!("{}:rev:{}:{}", source.id, source.revision, input.event_kind));
+    let event_id = event_identity(&source, &input)?;
     let event_key = compute_event_key(project, &source, input.event_kind, &event_id)?;
     let all_waits = load_waits_for_target(db, project, &source.id, !input.wait_ids.is_empty()).await?;
     let (active_waits, mut unresolved) = select_waits(all_waits, &input.wait_ids)?;
@@ -62,8 +59,7 @@ pub async fn prepare(
         )
         .await?;
     }
-    let dedup_keys: Vec<String> = planned.iter().map(|p| p.dedup_key.clone()).collect();
-    let existing = load_existing_dispatches(db, project, &dedup_keys).await?;
+    let existing = prior_receipts(db, project, &event_key, &mut planned).await?;
     let (plan_id, plan_digest, expires_at) = save_notice_plan(
         db,
         (project, actor),
@@ -77,6 +73,32 @@ pub async fn prepare(
         (&source, input.event_kind, &event_id, &event_key, &summary, &input.evidence_refs),
         (&planned, &existing, &unresolved),
     ))
+}
+
+async fn prior_receipts(
+    db: &mut PgConnection,
+    project: &str,
+    event_key: &str,
+    planned: &mut [PlannedDestination],
+) -> Result<BTreeMap<String, Value>, Fault> {
+    let dedup_keys: Vec<String> = planned.iter().map(|p| p.dedup_key.clone()).collect();
+    let mut existing = load_existing_dispatches(db, project, &dedup_keys).await?;
+    let changes = changed_recipient_keys(project, event_key, planned, &existing)?;
+    existing.extend(load_existing_dispatches(db, project, &changes).await?);
+    Ok(existing)
+}
+
+fn event_identity(source: &db::SourceMeta, input: &format::PrepareInput) -> Result<String, Fault> {
+    if let Some(id) = &input.event_id {
+        return Ok(id.clone());
+    }
+    // Stable evidence identifies a retry across unrelated source edits. Without
+    // evidence retain the revision fence so two distinct changes are never muted.
+    if input.evidence_refs.iter().any(|r| r["id"].is_string() || r["sha256"].is_string()) {
+        let payload = json!([source.status_name, input.result_summary, input.next_step, input.evidence_refs]);
+        return Ok(format!("evidence:{}", Digest::canonical(&payload)?));
+    }
+    Ok(format!("{}:rev:{}:{}", source.id, source.revision, input.event_kind))
 }
 
 fn select_waits(
@@ -134,6 +156,28 @@ async fn evaluate_group(
         }
     }
     Ok(())
+}
+
+// Preserve existing receipts. A replacement handler or new grant needs its own notice.
+fn changed_recipient_keys(
+    project: &str,
+    event_key: &str,
+    planned: &mut [PlannedDestination],
+    existing: &BTreeMap<String, Value>,
+) -> Result<Vec<String>, Fault> {
+    let mut keys = Vec::new();
+    for dest in planned {
+        let Some(old) = existing.get(&dest.dedup_key) else { continue; };
+        let Some(recipients) = old["recipients"].as_array() else { continue; };
+        let target = &dest.target.destination_key;
+        let original = format::snapshot_digest(target, recipients, dest.no_current_handler)?;
+        if original != dest.recipient_snapshot_digest {
+            let scoped = json!([target, dest.recipient_snapshot_digest]).to_string();
+            dest.dedup_key = compute_dedup_key(project, event_key, &scoped)?;
+            keys.push(dest.dedup_key.clone());
+        }
+    }
+    Ok(keys)
 }
 
 fn compute_event_key(

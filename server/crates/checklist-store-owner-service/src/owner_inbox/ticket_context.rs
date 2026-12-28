@@ -76,20 +76,19 @@ impl TicketHistory<'_> {
             result["historical_project_context"] =
                 historical_project_context(db, project, selector).await?;
         }
-        if let Some(task) = result["task"]["id"].as_str().map(str::to_owned) {
-            attach_external_refs(db, project, &task, result).await?;
-            if result["task"]["trashed"] != true
-                && result["task"]["purged"] != true
-                && let Some(cat) = result["task"]["status_category"]
-                    .as_str()
-                    .filter(|c| checklist_domain::tickets::closing(c))
-                    .map(str::to_owned)
-            {
-                let viewer = worker.as_ref().map(|w| w.session);
-                result["closeout"] =
-                    checklist_store_projects::closeout::load(db, project, &task, &cat, viewer)
-                        .await?;
-            }
+        let Some(task) = result["task"]["id"].as_str().map(str::to_owned) else { return Ok(()); };
+        attach_external_refs(db, project, &task, result).await?;
+        if result["task"]["trashed"] != true
+            && result["task"]["purged"] != true
+            && let Some(cat) = result["task"]["status_category"]
+                .as_str()
+                .filter(|c| checklist_domain::tickets::closing(c))
+                .map(str::to_owned)
+        {
+            let viewer = worker.as_ref().map(|w| w.session);
+            result["closeout"] =
+                checklist_store_projects::closeout::load(db, project, &task, &cat, viewer)
+                    .await?;
         }
         Ok(())
     }
@@ -158,6 +157,8 @@ async fn extend_worker_context(
     summary["next_responsible_role"] = json!(evaluated.next_responsible_role);
     summary["allowed_actions"] = json!(evaluated.allowed_actions);
     version_context(&worker.versions(), project, ticket, &mut context, args)?;
+    // Summary truncation covers ticket sections, never these versioned blocks.
+    context["blocks_complete"] = json!(true);
     summary["project"] = context;
     summary["source_revisions"] = revisions(settings, ticket);
     summary["history_ref"] = json!({"method":"history_list","project_id":project,"task_id":task});

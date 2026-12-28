@@ -102,3 +102,25 @@ test('missing ticket usage cannot become zero in completed means or deltas', () 
   const [onlyDone] = report(missing.filter(row => row.kind !== 'start')).projects
   assert.equal(onlyDone.byModelRole[0].meanPerCompleted.uncached, null)
 })
+
+test('a worker response cannot cover an unmeasured reviewer or ambiguous child starts', () => {
+  const start = {...usage, kind: 'start', id: 'review', role: 'reviewer'}
+  const missing = [usage, start, done]
+  const known = [...missing, {...usage, id: 'answer', role: 'reviewer', uncached: 120}]
+  const [row] = compare(known, missing, false).comparison
+  assert.equal(row.delta.uncached, null)
+  assert.equal(row.after.all.missingUsageRuns, 1)
+  assert.equal(row.before.all.uncached, 220)
+  const starts = ['first', 'second'].map(id => ({...start, id, run_id: id}))
+  const observed = starts.map(s => ({...s, kind: 'usage', uncached: 0}))
+  assert.equal(report([...starts, ...observed]).projects[0].all.uncached, 0)
+  assert.equal(report([...starts, ...observed.slice(1)]).projects[0].all.uncached, null)
+})
+
+test('requesting a complete export cannot mask unknown run totals', () => {
+  const result = compare(replay('before'), sample, false)
+  assert.equal(result.partial, true)
+  assert.ok(result.comparison[0].before.observedUsage.uncached > 0)
+  assert.equal(result.comparison[0].delta.uncached, null)
+  assert.equal(compare(sample, sample, false).partial, false)
+})

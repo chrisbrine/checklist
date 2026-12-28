@@ -50,26 +50,25 @@ pub(super) fn build_member_view(
         replies,
         cp.and_then(|c| c.next_responsible_role.as_deref()),
     );
-    let fp = member_fingerprint(
-        m,
-        open_reqs,
-        latest_v,
-        waits,
-        (
-            deps.0,
-            deps.1,
-            deps.2,
-            replies.len(),
-            cp.map(|c| c.checkpoint_id.as_str()),
-        ),
-    )?;
-    let view = build_member_json(
+    let mut view = build_member_json(
         m,
         loaded.orchestrator.is_none(),
         (open_reqs, latest_v, replies, cp),
         (waits.0, waits.1, &req_blockers),
         (deps, &flags, caller_session, next_role),
     );
+    if loaded.replies_at_bound {
+        view["outstanding_reply"]["complete"] = json!(false);
+        view["outstanding_reply"]["continuation"] = json!({
+            "tool":"history_list","arguments":{"project_id":loaded.project_id,"task_id":m.task_id}
+        });
+    }
+    let prereqs: Vec<_> = waits
+        .2
+        .iter()
+        .map(|item| (&item["task_id"], &item["required"], &item["satisfied"]))
+        .collect();
+    let fp = member_fingerprint(&json!([view, m.current_manifest_id, prereqs]))?;
     Ok((view, fp, flags.is_active))
 }
 
