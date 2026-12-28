@@ -73,7 +73,7 @@ final class AgentsHandoffTests: XCTestCase {
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-9"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-10"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "forged"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "machine_id": "machine-1", "session_id": "session-1"],
+            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "machine_id": "machine-1"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-7"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": ""],
             ["sheet": "send_note", "project_id": "proj-alpha"],
