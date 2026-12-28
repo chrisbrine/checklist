@@ -84,8 +84,11 @@ extension WorkflowEditor {
         if let kind {
             var rows = requirements["kind_overrides"].array.filter { $0["kind"].string != kind }
             if item != .null { rows.append(.object(["kind": .string(kind), "requirement": item])) }
-            config["kind_overrides"] = .array(rows)
+            // Removing a temporary override must not create a policy change
+            // just because the server omitted an empty collection.
+            let omitted = originalRequirements?.fields["kind_overrides"] == nil
+            config["kind_overrides"] = rows.isEmpty && omitted ? nil : .array(rows)
         } else { config["default"] = item == .null ? nil : item }
-        draft.policy["review_requirements"] = .object(config)
+        draft.policy["review_requirements"] = config.isEmpty && originalRequirements == nil ? nil : .object(config)
     }
 }

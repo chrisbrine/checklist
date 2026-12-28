@@ -70,18 +70,13 @@ package final class ProjectAdminDesk: AdminDesk {
 
     package func read() async throws -> AdminSnapshot {
         try await session { channel in
-            // A live refresh can arrive before the first keystroke is saved.
-            // Keep only the section within this visit, never the old row handles.
-            let section = self.editor?.section
             try await self.reload(channel)
-            if let section, self.saved == nil, self.waiting == nil, self.editor?.archived == false {
-                _ = try self.editor?.navigate(section.control.name)
-            }
             return try self.snapshot()
         }
     }
 
     func reload(_ channel: ProjectSettingsClient) async throws {
+        let previous = waiting == nil && !conflict ? editor : nil
         editor = nil
         let record = try await channel.projectSettings(id)
         let taxonomy = try await channel.read("taxonomy", project: id)
@@ -95,6 +90,9 @@ package final class ProjectAdminDesk: AdminDesk {
         if let data {
             do { try JSONDecoder().decode(SettingsDraft.self, from: data).restore(into: &current) }
             catch { conflict = true }
+        }
+        if let previous, pending == nil, !conflict, !current.archived, !previous.archived {
+            current.resumeNavigation(from: previous)
         }
         saved = data
         waiting = pending?.id
@@ -175,8 +173,8 @@ package final class ProjectAdminDesk: AdminDesk {
         guard let control = current.display.controls.first(where: { $0.name == name }) else { throw ClientError.invalidRequest }
         if let warning = current.unfinishedEdit(before: name) { return try snapshot(.refused, warning) }
         if try current.navigate(name) {
-            if saved != nil || ["add_pin", "remove_pin", "customize_checks", "reset_checks", "add_check"].contains(name)
-                || name.hasPrefix("remove_check_") {
+            let edits = ["add_pin", "remove_pin", "customize_checks", "reset_checks", "add_check"]
+            if (name == "cancel_edit" && saved != nil) || edits.contains(name) || name.hasPrefix("remove_check_") {
                 try await keep(current, channel: channel)
             } else { editor = current }
             return try snapshot()

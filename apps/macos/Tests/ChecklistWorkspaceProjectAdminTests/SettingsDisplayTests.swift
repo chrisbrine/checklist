@@ -36,6 +36,43 @@ final class SettingsDisplayTests: XCTestCase {
         XCTAssertEqual(editor.identity.name, "Ridge")
     }
 
+    func testReturningToInheritanceKeepsExistingChecksAndExactPolicyShape() throws {
+        let rule = WatchValue.object(["checks": .array([]), "reject_bar": .string("Keep this")])
+        let sibling = WatchValue.object(["kind": .string("work"), "requirement": rule])
+        let originals: [WatchValue?] = [
+            nil, .object([:]), .object(["kind_overrides": .array([])]), .object(["default": rule]),
+            .object(["default": rule, "kind_overrides": .array([sibling])])
+        ]
+        for original in originals {
+            var policy = Self.project["policy"].fields
+            policy["review_requirements"] = original
+            var workflow = WorkflowEditor(.object(policy))
+            workflow.kind = "bug"
+            XCTAssertTrue(try workflow.navigate("customize_checks"))
+            XCTAssertTrue(try workflow.navigate("reset_checks"))
+            XCTAssertEqual(workflow.draft.policy, policy)
+        }
+    }
+
+    func testRefreshDoesNotReplaceAnotherWindowsStatusDraftWithTagControls() throws {
+        let taxonomy = WatchValue.object(["tags": .array([]), "statuses": .array([])])
+        var tags = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: taxonomy)
+        XCTAssertTrue(try tags.navigate("show_tags"))
+        var statuses = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: taxonomy)
+        XCTAssertTrue(try statuses.navigate("show_statuses"))
+        XCTAssertTrue(try statuses.navigate("add_status"))
+        try statuses.edit("edit_status", values: ["name": "Keep me", "color": "teal", "order": "0", "category": "queued"])
+        let saved = try SettingsDraft(statuses)
+        var current = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: taxonomy)
+        try saved.restore(into: &current)
+        current.resumeNavigation(from: tags)
+        XCTAssertEqual(current.section, .tags)
+        XCTAssertTrue(current.display.groups.contains { $0.title.contains("Save or cancel") })
+        XCTAssertTrue(current.display.groups.allSatisfy { $0.draft == nil && $0.actions.isEmpty })
+        XCTAssertTrue(try current.navigate("show_statuses"))
+        XCTAssertEqual(try SettingsDraft(current).taxon?.name, "Keep me")
+    }
+
     func testLongRejectionRuleSurvivesEvidenceToggle() throws {
         let existing = String(repeating: "界", count: 667)
         var project = Self.project.fields

@@ -4,13 +4,17 @@ import ChecklistTransport
 import Foundation
 
 struct WorkflowEditor {
+    let originalRequirements: WatchValue?
     var draft: ProjectWorkflowDraft
     var preview: ProjectPolicyPreview?
     var reason = ""
     var kind: String?
     var page = 0
 
-    init(_ policy: WatchValue) { draft = .init(policy) }
+    init(_ policy: WatchValue) {
+        originalRequirements = policy.fields["review_requirements"]
+        draft = .init(policy)
+    }
 
     var change: ProjectPolicyChange { .init(policy: draft.wire, mode: draft.mode) }
 

@@ -44,6 +44,8 @@ struct ProjectEditor {
         if archived {
             groups = [.init("Archived project", detail: "Restore this project to make changes.",
                             actions: [.init("restore", "Restore project…", "primary")])]
+        } else if let warning = unfinishedEdit(before: section.control.name) {
+            groups = [.init(warning)]
         } else {
             switch section {
             case .identity: groups = identityGroups
@@ -72,13 +74,26 @@ struct ProjectEditor {
         }
     }
 
+    // The journal is shared across windows. Only a new visit takes its starting
+    // section from that draft. Never carry row handles or previews across reads.
+    mutating func resumeNavigation(from previous: Self) {
+        show(previous.section)
+        policy.kind = previous.policy.kind
+        if context.decisions.map(\.wire) == previous.context.decisions.map(\.wire) {
+            pinIndex = previous.pinIndex
+        }
+    }
+
+    private mutating func show(_ next: SettingsSection) {
+        section = next
+        guard next == .statuses || next == .tags, !taxa.hasEdits else { return }
+        let kind: ProjectTaxonomyKind = next == .tags ? .tag : .status
+        if kind != taxa.kind { taxa = TaxonEditor(kind: kind) }
+    }
+
     mutating func navigate(_ name: String) throws -> Bool {
         if let next = SettingsSection.allCases.first(where: { $0.control.name == name }) {
-            if next == .statuses || next == .tags {
-                let kind: ProjectTaxonomyKind = next == .tags ? .tag : .status
-                if kind != taxa.kind { taxa = TaxonEditor(kind: kind) }
-            }
-            section = next
+            show(next)
             return true
         }
         switch section {

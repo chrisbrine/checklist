@@ -84,7 +84,7 @@ struct SettingsDraft: Codable {
         editor.context = .init(values)
         editor.pinIndex = min(pin, max(0, editor.context.decisions.count - 1))
         editor.defaults = .init(values)
-        editor.policy = .init(values["policy"])
+        editor.policy.draft = .init(values["policy"])
         editor.policy.draft.mode = mode
         editor.policy.kind = kind
         editor.section = section

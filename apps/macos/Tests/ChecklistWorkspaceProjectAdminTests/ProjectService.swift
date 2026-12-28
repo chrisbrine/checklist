@@ -16,7 +16,8 @@ final class ProjectService: Sendable {
 
     private var project: [String: Any] {
         ["id": "alpine", "revision": revisions.values.last ?? 7, "name": "Alpine", "key_prefix": "AL",
-         "archived": false, "policy": ["agent_rule_changes": "owner_only", "routing_preset": "shared"],
+         "archived": false, "policy": ["agent_rule_changes": "owner_only", "routing_preset": "shared",
+                                      "review_requirements": [String: Any]()] as [String: Any],
          "workspace_binding": ["label": "Builds", "revision": 2, "root_ref": "secret-ref"]]
     }
 

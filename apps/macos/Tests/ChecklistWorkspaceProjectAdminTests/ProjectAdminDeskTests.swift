@@ -157,11 +157,7 @@ final class ProjectAdminDeskTests: XCTestCase {
     }
 
     func testWorkflowApplyIsInvalidatedByAnEdit() async throws {
-        let service = ProjectService()
-        let fixture = try OwnerFixture(route: service.route)
-        try await fixture.withSession { _ in
-            let desk = TestPrompts().desk(fixture.client)
-            _ = try await desk.read()
+        try await opened { _, fixture, _, desk in
             _ = try await desk.propose("show_workflow")
             _ = try await desk.propose("customize_checks")
             fixture.device.permit()
@@ -201,9 +197,9 @@ final class ProjectAdminDeskTests: XCTestCase {
     private func opened(_ inspect: @MainActor (ProjectService, OwnerFixture, TestPrompts, ProjectAdminDesk) async throws -> Void) async throws {
         let service = ProjectService()
         let fixture = try OwnerFixture(route: service.route)
+        let prompts = TestPrompts()
+        let desk = prompts.desk(fixture.client)
         try await fixture.withSession { _ in
-            let prompts = TestPrompts()
-            let desk = prompts.desk(fixture.client)
             _ = try await desk.read()
             try await inspect(service, fixture, prompts, desk)
         }
