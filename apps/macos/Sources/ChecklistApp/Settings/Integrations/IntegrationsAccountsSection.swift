@@ -88,6 +88,8 @@ private struct AccountRowView: View {
 
     @ViewBuilder private var methodEditButton: some View {
         switch account.setupMethod {
+        case .token where account.credentialKind == "oauth_token":
+            Button("Reconnect…") { actions.onEdit(account, .token) }.disabled(store.isStale)
         case .vaultReference: Button("Change secret name…") { actions.onEdit(account, .vaultReference) }.disabled(store.isStale)
         case .appFlow:
             Button(account.reasonCode == .installationMissing ? "Continue setup…" : "Reconnect app…") { actions.onEdit(account, .appFlow) }.disabled(store.isStale)

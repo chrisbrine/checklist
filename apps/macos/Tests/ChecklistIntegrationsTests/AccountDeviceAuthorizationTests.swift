@@ -1,0 +1,236 @@
+import Foundation
+import XCTest
+@testable import ChecklistIntegrations
+@testable import ChecklistTestFixtures
+
+@MainActor
+final class AccountDeviceAuthorizationTests: XCTestCase {
+    func testFirstChoiceUsesDeviceAuthorizationWithoutAccountInputsOnOlderServers() async {
+        for provider in [IntegrationTestFixtures.githubManifest(), IntegrationTestFixtures.sentryManifest()] {
+            let client = FakeIntegrationsClient()
+            client.stageResult = .failure(IntegrationsClientError.featureUnavailable)
+            let model = AddAccountViewModel(client: client, providers: [provider], config: .init(receiverFactory: { FakeLoopbackReceiver() }))
+            XCTAssertNil(model.connectBlockedReason)
+            XCTAssertTrue(model.currentMethod?.inputs.isEmpty ?? true)
+            await model.submitCredential()
+            XCTAssertEqual(client.stagedRequests.map { $0.methodKind.rawValue }, ["oauth_start"])
+            XCTAssertEqual(client.stagedRequests.first?.secretPayload, "start")
+            XCTAssertTrue(client.connectRequests.isEmpty)
+            guard case .failed(let message) = model.outcome else { XCTFail("Expected setup guidance"); continue }
+            XCTAssertTrue(message.contains("Token"))
+        }
+    }
+
+    func testTokenFallbackDiscoversAllOrganizationPagesWithoutProjectOrSelection() async {
+        let client = FakeIntegrationsClient(), reads = Record<ScopesListRequest>()
+        client.organizationsHandler = { request in
+            reads.add(request)
+            let first = request.cursor == nil
+            return .init(connectionID: request.connectionID, providerID: "github",
+                         organizations: [.init(id: first ? "a" : "b", displayName: "Studio")],
+                         hasMore: first, nextCursor: first ? "next" : nil)
+        }
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+        model.selectMethod(index: 1)
+        model.ephemeralToken = "fixture"
+        await model.submitCredential()
+        XCTAssertEqual(client.connectRequests.first?.setupMethod, .token)
+        XCTAssertEqual(reads.values.map(\.cursor), [nil, "next"])
+        XCTAssertTrue(reads.values.allSatisfy { $0.projectID == nil && $0.organization == nil && $0.gitRemotes.isEmpty })
+    }
+}
+
+private struct AuthorizationWire: Sendable {
+    let stages = Record<[String: String]>()
+    let commands = Record<IntegrationsCommandRequest>()
+    let reads = Record<IntegrationsReadRequest>()
+
+    func client(
+        _ provider: String = "github", reply: @escaping @Sendable (Int) async throws -> Data
+    ) -> IntegrationsHTTPClient {
+        .init(bridge: .init(
+            read: { request in
+                reads.add(request)
+                return Data("""
+                {"connection_id":"id","provider_id":"\(provider)","organizations":[{"id":"me","display_name":"Me"}],"has_more":false}
+                """.utf8)
+            },
+            stageCredential: { body in
+                let request = try JSONDecoder().decode([String: String].self, from: body)
+                return try await reply(stages.add(request))
+            },
+            command: { request in
+                commands.add(request)
+                let result = """
+                {"data":{"connection":{"id":"id","provider_id":"\(provider)","account_display":"Me","state":"active"}}}
+                """
+                return .init(commandID: "ok", outcome: "succeeded", data: Data(result.utf8))
+            }
+        ))
+    }
+
+    static func pending(_ delay: Int = 5, handle: String = "opaque", expires: Date = .now.addingTimeInterval(300)) -> Data {
+        let timestamp = Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(expires)
+        return Data("""
+        {"data":{"credential_handle":"","expires_at":"\(timestamp)","oauth":{"status":"pending","interval":\(delay),
+        "user_code":"ABCD-WXYZ","poll_handle":"\(handle)","verification_uri":"https://wrong.invalid/"}}}
+        """.utf8)
+    }
+
+    static let success = Data(#"{"credential_handle":"staged","expires_at":"2099-03-01T00:00:00Z"}"#.utf8)
+}
+
+extension AccountDeviceAuthorizationTests {
+    func testEphemeralRequestAndReplyDiagnosticsRedactBothCodes() async throws {
+        let wire = AuthorizationWire()
+        let client = wire.client { _ in AuthorizationWire.pending() }
+        let request = CredentialStageRequest(providerID: "github", methodKind: .oauthPoll, secretPayload: "opaque")
+        let response = try await client.stageCredential(request)
+        let pending = try XCTUnwrap(response.oauth)
+        let text = "\(request) \(response) \(pending) \(String(reflecting: request)) \(String(reflecting: response)) \(String(reflecting: pending))"
+        XCTAssertFalse(text.contains("opaque"))
+        XCTAssertFalse(text.contains("ABCD-WXYZ"))
+    }
+
+    func testGitHubPollsAtUpdatedIntervalsThenUsesOnlyStagedHandleAndReadsAccounts() async throws {
+        let wire = AuthorizationWire(), urls = Record<URL>(), delays = Record<Int>(), messages = Record<String>()
+        let client = wire.client { step in
+            switch step {
+            case 1: return AuthorizationWire.pending()
+            case 2: return AuthorizationWire.pending(10, handle: "rotated")
+            default: return AuthorizationWire.success
+            }
+        }
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()],
+                                        config: .init(openURL: { urls.add($0) }, announce: { messages.add($0) }))
+        model.waitForPoll = { delays.add($0) }
+        XCTAssertTrue(model.usesDeviceAuthorization)
+        XCTAssertTrue(wire.stages.values.isEmpty)
+        await model.submitCredential()
+        XCTAssertEqual(urls.values.map(\.absoluteString), ["https://github.com/login/device"])
+        XCTAssertEqual(delays.values, [5, 10])
+        XCTAssertEqual(wire.stages.values.compactMap { $0["method_kind"] }, ["oauth_start", "oauth_poll", "oauth_poll"])
+        XCTAssertEqual(wire.stages.values.compactMap { $0["secret_payload"] }, ["start", "opaque", "rotated"])
+        XCTAssertNil(model.deviceCode)
+        XCTAssertNil(model.deviceTask)
+        XCTAssertEqual(messages.values, ["Connected as Me."])
+        XCTAssertEqual(wire.commands.values.map(\.method), ["integration_connect"])
+        let command = try XCTUnwrap(wire.commands.values.first)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: command.arguments),
+                       ["provider_id": "github", "setup_method": "token", "credential_handle": "staged", "host": "api.github.com"])
+        XCTAssertEqual(wire.reads.values.count, 1)
+        XCTAssertEqual(model.organizations, .loaded([.init(id: "me", displayName: "Me")]))
+    }
+
+    func testSentryEditUsesRevisionAndHandleAndReconnectMakesNewAccount() async throws {
+        for state in [ConnectionState.active, .revoked] {
+            let wire = AuthorizationWire(), urls = Record<URL>()
+            let client = wire.client("sentry") { $0 == 1 ? AuthorizationWire.pending() : AuthorizationWire.success }
+            var account = IntegrationConnection(id: "id", providerID: "sentry", accountDisplay: "Me", state: state)
+            account.credentialKind = "oauth_token"
+            account.setupMethod = .token
+            account.revision = 8
+            let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.sentryManifest()],
+                                            config: .init(editing: account, preferredMethod: .token, openURL: { urls.add($0) }))
+            model.waitForPoll = { _ in }
+            XCTAssertTrue(model.usesDeviceAuthorization)
+            await model.submitCredential()
+            XCTAssertEqual(urls.values.map(\.absoluteString), ["https://sentry.io/oauth/device/"])
+            let command = try XCTUnwrap(wire.commands.values.first)
+            if state == .active {
+                XCTAssertEqual(command.method, "integration_connection_edit")
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: command.arguments) as? [String: Any])
+                XCTAssertEqual(body["connection_id"] as? String, "id")
+                XCTAssertEqual(body["expected_revision"] as? Int, 8)
+                XCTAssertEqual(body["credential_handle"] as? String, "staged")
+                XCTAssertNil(body["setup_method"])
+            } else { XCTAssertEqual(command.method, "integration_connect") }
+            XCTAssertEqual(wire.reads.values.count, 1)
+        }
+    }
+
+    func testTerminalRepliesAndMalformedPendingStopWithoutOpeningOrConnecting() async {
+        let replies = [
+            (#"{"status":"unavailable"}"#, "setup"),
+            (#"{"status":"expired"}"#, "expired"),
+            (#"{"status":"denied"}"#, "declined"),
+            (#"{"status":"pending","poll_handle":"opaque","interval":1}"#, "Try again"),
+            (#"{"status":"pending","poll_handle":"SAME-CODE","user_code":"SAME-CODE","interval":1}"#, "Try again")
+        ]
+        for (oauth, expected) in replies {
+            let wire = AuthorizationWire()
+            let client = wire.client { _ in Data("""
+                {"credential_handle":"","expires_at":"2099-01-01T00:00:00Z","oauth":\(oauth)}
+                """.utf8) }
+            let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.sentryManifest()],
+                                            config: .init(openURL: { _ in XCTFail("Unexpected URL") }))
+            await model.submitCredential()
+            guard case .failed(let message) = model.outcome else { XCTFail("Expected failure"); continue }
+            XCTAssertTrue(message.contains(expected))
+            XCTAssertNil(model.deviceCode)
+            XCTAssertEqual(wire.stages.values.count, 1)
+            XCTAssertTrue(wire.commands.values.isEmpty)
+        }
+    }
+
+    func testLockBackAndMethodChangesRejectLatePollSuccessAndClearCode() async throws {
+        for action in 0...2 {
+            let wire = AuthorizationWire(), held = AsyncGate(), release = AsyncGate()
+            let client = wire.client { step in
+                if step == 1 { return AuthorizationWire.pending() }
+                await held.open()
+                await release.wait()
+                return AuthorizationWire.success
+            }
+            let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+            model.waitForPoll = { _ in }
+            let task = try XCTUnwrap(model.beginDeviceAuthorization())
+            await held.wait()
+            XCTAssertEqual(model.deviceCode, "ABCD-WXYZ")
+            XCTAssertNil(model.beginDeviceAuthorization())
+            switch action {
+            case 0: model.handleDismissOrLock()
+            case 1: model.selectMethod(index: 1)
+            default: model.goBackToProviders()
+            }
+            XCTAssertNil(model.deviceCode)
+            await release.open()
+            await task.value
+            XCTAssertEqual(model.outcome, .idle)
+            XCTAssertTrue(wire.commands.values.isEmpty)
+            XCTAssertEqual(wire.stages.values.count, 2)
+        }
+    }
+
+    func testExpiryDuringWaitStopsBeforeFirstPoll() async {
+        let wire = AuthorizationWire()
+        let client = wire.client { _ in AuthorizationWire.pending(10, expires: .now.addingTimeInterval(0.3)) }
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+        await model.submitCredential()
+        guard case .failed(let message) = model.outcome else { return XCTFail("Expected expired code") }
+        XCTAssertTrue(message.contains("expired"))
+        XCTAssertNil(model.deviceCode)
+        XCTAssertEqual(wire.stages.values.count, 1)
+        XCTAssertTrue(wire.commands.values.isEmpty)
+    }
+
+    func testDeniedPollAndExpiredOrReusedHandlesNeverBecomeCredentials() async {
+        let replies = [
+            #"{"credential_handle":"","expires_at":"2000-01-01T00:00:00Z","oauth":{"status":"denied"}}"#,
+            #"{"credential_handle":"expired","expires_at":"2000-01-01T00:00:00Z"}"#,
+            #"{"credential_handle":"opaque","expires_at":"2099-01-01T00:00:00Z"}"#
+        ]
+        for reply in replies {
+            let wire = AuthorizationWire()
+            let client = wire.client { $0 == 1 ? AuthorizationWire.pending() : Data(reply.utf8) }
+            let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+            model.waitForPoll = { _ in }
+            await model.submitCredential()
+            guard case .failed(let message) = model.outcome else { return XCTFail("Expected a closed authorization") }
+            if reply.contains("denied") { XCTAssertTrue(message.contains("declined")) }
+            XCTAssertEqual(wire.stages.values.count, 2)
+            XCTAssertNil(model.deviceCode)
+            XCTAssertTrue(wire.commands.values.isEmpty)
+        }
+    }
+}

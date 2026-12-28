@@ -13,11 +13,44 @@ struct AddAccountConnectStepView: View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             header
             if model.showsMethodPicker { methodPicker }
-            if let method = model.currentMethod { methodBody(method) }
+            if model.usesDeviceAuthorization, let service = model.deviceProvider {
+                deviceAuthorization(service)
+            } else if let method = model.currentMethod { methodBody(method) }
         }
         .onAppear { focusFirstEmptyInput() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.verifyAppInstallation(explicitCheck: false) }
+        }
+    }
+
+    private func deviceAuthorization(_ service: DeviceProvider) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.group) {
+            Text(service.permissions).checklistFont(.callout).fixedSize(horizontal: false, vertical: true)
+            if let code = model.deviceCode {
+                Text("Enter this code on \(provider.displayName) to approve access. Keep it private.")
+                Text(verbatim: code).font(.title.monospaced().bold()).privacySensitive()
+                    .accessibilityIdentifier("integrations.addAccount.userCode")
+                Button("Open browser again") { model.openURL(service.verificationURL) }
+            }
+            AddAccountOutcomeBanner(model: model, providerName: provider.displayName)
+            deviceControls
+        }
+    }
+
+    private var deviceControls: some View {
+        HStack {
+            if model.deviceTask != nil && !model.inputsDisabled {
+                ProgressView().controlSize(.small)
+                Text(model.deviceCode == nil ? "Getting a code…" : "Waiting for approval…")
+            }
+            Spacer()
+            Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+            if model.deviceTask == nil {
+                Button("Authorize with \(provider.displayName)") { model.beginDeviceAuthorization() }
+                    .buttonStyle(.borderedProminent).tint(.checklistAccent)
+                    .keyboardShortcut(.defaultAction).disabled(model.connectBlockedReason != nil)
+                    .accessibilityIdentifier("integrations.addAccount.authorize")
+            }
         }
     }
 
@@ -38,6 +71,7 @@ struct AddAccountConnectStepView: View {
     }
     private var methodPicker: some View {
         Picker("Setup method", selection: Binding(get: { model.selectedMethodIndex }, set: { model.selectMethod(index: $0) })) {
+            if model.deviceProvider != nil { Text("OAuth").tag(AddAccountViewModel.deviceMethodIndex) }
             ForEach(Array(provider.setupMethods.enumerated()), id: \.offset) { idx, method in Text(method.label).tag(idx) }
         }
         .pickerStyle(.segmented).labelsHidden().disabled(model.inputsDisabled).accessibilityIdentifier("integrations.addAccount.methodPicker")

@@ -76,7 +76,12 @@ public final class AddAccountViewModel {
     let receiverFactory: @Sendable () -> any OAuthLoopbackControlling
     let announce: @MainActor (String) -> Void
     var activeReceiver: (any OAuthLoopbackControlling)?
-    var appFlowTask: Task<Void, Never>?
+    var generation = 0
+    var organizations: AccountOrganizations = .idle
+    var deviceCode: String?
+    var deviceTask: Task<Void, Never>?
+    @ObservationIgnored var expiryTask: Task<Void, Never>?
+    @ObservationIgnored var waitForPoll: @MainActor (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
 
     public init(
         client: any IntegrationsClientProtocol,
@@ -89,11 +94,15 @@ public final class AddAccountViewModel {
     }
 
     public var currentMethod: SetupMethodSpec? {
-        guard let provider = selectedProvider, !provider.setupMethods.isEmpty else { return nil }
-        return provider.setupMethods[min(max(0, selectedMethodIndex), provider.setupMethods.count - 1)]
+        guard let provider = selectedProvider, provider.setupMethods.indices.contains(selectedMethodIndex) else { return nil }
+        var method = provider.setupMethods[selectedMethodIndex]
+        if deviceProvider != nil {
+            method.inputs.removeAll { $0.id == "org" || $0.id == "organization" }
+        }
+        return method
     }
 
-    public var showsMethodPicker: Bool { (selectedProvider?.setupMethods.count ?? 0) > 1 }
+    public var showsMethodPicker: Bool { (selectedProvider?.setupMethods.count ?? 0) > (deviceProvider == nil ? 1 : 0) }
     public var tokenMethodLabel: String { selectedProvider?.tokenMethodLabel ?? "Token" }
 
     public var vaultFieldSpec: SetupInputField? {
@@ -103,7 +112,7 @@ public final class AddAccountViewModel {
     public var sheetTitle: String {
         let name = selectedProvider?.displayName ?? "account"
         guard let editing = editingConnection else { return "Connect \(name)" }
-        if editing.state == .revoked { return "Reconnect \(name)" }
+        if editing.state == .revoked || usesDeviceAuthorization { return "Reconnect \(name)" }
         if editing.reasonCode == .installationMissing { return "Continue \(name) setup" }
         if currentMethod?.kind == .vaultReference { return "Change secret name" }
         return "Replace \(tokenMethodLabel.lowercased())"
@@ -137,32 +146,49 @@ public final class AddAccountViewModel {
     }
 
     public var connectBlockedReason: String? {
-        guard let method = currentMethod, selectedProvider != nil else { return "Choose a provider first." }
         if inputsDisabled { return "Checking access…" }
+        if usesDeviceAuthorization, case .lostReply = outcome { return "Check the receipt before authorizing again." }
+        if usesDeviceAuthorization { return deviceTask == nil ? nil : "Waiting for approval…" }
+        guard let method = currentMethod else { return "Choose a provider first." }
         if let inputReason = missingInputReason(method: method) { return inputReason }
         return credentialBlockedReason(kind: method.kind)
     }
 
     public func selectProvider(_ provider: IntegrationProviderManifest) {
-        clearEphemeralToken(); cancelAppFlow()
-        selectedProvider = provider; selectedMethodIndex = 0
+        resetSetup()
+        selectedProvider = provider; selectedMethodIndex = deviceProvider == nil ? 0 : Self.deviceMethodIndex
         inputValues = [:]; vaultSecretName = ""; vaultWarning = nil
         appFlowInstallStatus = nil; outcome = .idle; step = .connect
     }
 
     public func selectMethod(index: Int) {
         guard index != selectedMethodIndex else { return }
-        clearEphemeralToken(); cancelAppFlow()
+        resetSetup()
         selectedMethodIndex = index; vaultWarning = nil; appFlowInstallStatus = nil; outcome = .idle
     }
 
     public func goBackToProviders() {
-        clearEphemeralToken(); cancelAppFlow()
+        resetSetup()
         step = .chooseProvider; appFlowInstallStatus = nil; outcome = .idle
     }
 
     public func clearEphemeralToken() { ephemeralToken = "" }
-    public func handleDismissOrLock() { clearEphemeralToken(); cancelAppFlow() }
+    private func resetSetup() {
+        handleDismissOrLock()
+        appFlowPhase = .ready
+    }
+
+    public func handleDismissOrLock() {
+        generation &+= 1
+        clearEphemeralToken()
+        cancelDeviceAuthorization()
+        cancelAppFlow()
+        if case .creating = appFlowPhase { appFlowPhase = .ready }
+        organizations = .idle
+        if case .checking = outcome { outcome = .idle }
+    }
+
+    func isCurrent(_ request: Int) -> Bool { generation == request && !Task.isCancelled }
 
     public func updateVaultSecretName(_ newValue: String) {
         if SecretShapeDetector.looksLikeSecret(newValue) {
@@ -178,7 +204,7 @@ public final class AddAccountViewModel {
         if let editing, let match = providers.first(where: { $0.id == editing.providerID }) {
             configureEditing(editing, provider: match, preferredMethod: preferredMethod)
         } else if providers.count == 1, let only = providers.first {
-            selectedProvider = only; step = .connect
+            selectProvider(only)
         }
     }
 
@@ -187,12 +213,17 @@ public final class AddAccountViewModel {
         provider: IntegrationProviderManifest,
         preferredMethod: SetupMethodKind?
     ) {
-        selectedProvider = provider; step = .connect
+        selectProvider(provider)
         let desired = preferredMethod ?? editing.setupMethod
-        if let desired, let idx = provider.setupMethods.firstIndex(where: { $0.kind == desired }) { selectedMethodIndex = idx }
+        let useOAuth = deviceProvider != nil && (editing.state == .revoked || editing.credentialKind == "oauth_token")
+        if !useOAuth, let desired, let idx = provider.setupMethods.firstIndex(where: { $0.kind == desired }) { selectedMethodIndex = idx }
         if provider.host.mode == .configurable, !editing.host.isEmpty { inputValues["host"] = editing.host }
         if let existingVault = editing.vaultSecretName { vaultSecretName = existingVault }
-        guard editing.reasonCode == .installationMissing, let raw = editing.installURL,
+        resumeAppInstallation(editing, provider: provider)
+    }
+
+    private func resumeAppInstallation(_ editing: IntegrationConnection, provider: IntegrationProviderManifest) {
+        guard currentMethod?.kind == .appFlow, editing.reasonCode == .installationMissing, let raw = editing.installURL,
               let valid = HostAllowlistValidator.validatedHTTPSURL(
                 raw, allowlistTemplates: provider.hostAllowlistTemplates, configuredHost: editing.host
               ) else { return }

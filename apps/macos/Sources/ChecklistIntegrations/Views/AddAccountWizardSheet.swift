@@ -67,6 +67,7 @@ public struct AddAccountWizardSheet: View {
             Label("Connected", systemImage: "checkmark.circle.fill")
                 .checklistFont(.title).foregroundStyle(StatusPillColors.foreground(category: "done"))
             Text(summary).checklistFont(.body).fixedSize(horizontal: false, vertical: true)
+            organizationSummary
             Text("To link a source, open Project Settings → Work → Integrations.")
                 .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -77,6 +78,33 @@ public struct AddAccountWizardSheet: View {
                     .accessibilityIdentifier("integrations.addAccount.done")
             }
         }
+    }
+
+    @ViewBuilder private var organizationSummary: some View {
+        switch model.organizations {
+        case .idle: EmptyView()
+        case .loading: ProgressView("Checking organization access…").controlSize(.small)
+        case .loaded(let rows):
+            if rows.isEmpty {
+                Text("No accessible organizations found.")
+            } else {
+                Text(model.deviceProvider == .github ? "Organizations and personal accounts" : "Organizations")
+                    .checklistFont(.bodyStrong)
+                organizationList(rows)
+            }
+        case .unavailable:
+            Text("Your account is connected. Checklist couldn’t load its organizations.")
+            Button("Try again") { Task { await model.loadAccountOrganizations() } }
+        }
+    }
+
+    private func organizationList(_ rows: [IntegrationOrganization]) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Spacing.small) {
+                ForEach(rows) { row in Text(verbatim: row.displayName.isEmpty ? row.id : row.displayName) }
+            }
+        }
+        .frame(maxHeight: 140)
     }
 
     private func connectedSummary(account: IntegrationConnection, scopeCount: Int?) -> String {
