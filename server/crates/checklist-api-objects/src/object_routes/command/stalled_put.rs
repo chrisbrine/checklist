@@ -169,12 +169,30 @@ async fn lock_authority(db: &mut PgConnection, input: &Submission<'_>, issuer: &
         Err(ObjectsError::Forbidden) => return Err(upload_failure(StatusCode::FORBIDDEN, "FORBIDDEN", ("access_revoked", false, MSG_ACCESS), ctx, None)),
         Err(err) => return Err(Failure::from(err)),
     };
-    if let Err(err) = input.identity.authenticate(input.caller.access, input.caller.subject.audience()).await {
-        let mut f = Failure::from(err);
-        if matches!(f.status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) { attach_upload_fields(&mut f, ("access_revoked", false, MSG_ACCESS), ctx); }
-        return Err(f);
+    let subject = match input
+        .identity
+        .authenticate_on(db, input.caller.access, input.caller.subject.audience())
+        .await
+    {
+        Ok(subject) => subject,
+        Err(err) => return Err(revoked_auth_failure(err, ctx)),
+    };
+    if subject.issuer_id() != input.caller.subject.issuer_id()
+        || subject.principal() != auth.principal
+        || subject.generation() != auth.issuer_generation
+        || subject.authority_epoch() != auth.epoch
+    {
+        return Err(revoked_auth_failure(checklist_store_core::AuthError::Unauthenticated, ctx));
     }
     Ok(auth)
+}
+
+fn revoked_auth_failure(err: checklist_store_core::AuthError, ctx: &ReconciliationContext<'_>) -> Failure {
+    let mut failure = Failure::from(err);
+    if matches!(failure.status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
+        attach_upload_fields(&mut failure, ("access_revoked", false, MSG_ACCESS), ctx);
+    }
+    failure
 }
 
 async fn load_staged(db: &mut PgConnection, project: &str, issuer: &Issuer<'_>, auth: &Authority, upload: Uuid) -> Result<Option<StagedRow>, Failure> {
