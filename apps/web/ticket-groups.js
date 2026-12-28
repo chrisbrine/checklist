@@ -63,6 +63,12 @@ export function triageMatchSummary(triage, filtered) {
   return `${matched} of ${total} match`;
 }
 
+const isArchived = ticket => ticket.archived && !ticket.trashed;
+
+function statusSection(category) {
+  return {key: category, category, label: categoryLabels[category] ?? category, order: categoryOrder(category)};
+}
+
 function sectionOf(ticket, group, facets) {
   if (group === "epic") {
     if (!ticket.epic_id) return {key: "epic:none", label: "No Epic", order: 1};
@@ -70,22 +76,35 @@ function sectionOf(ticket, group, facets) {
     return {key: `epic:${scopedKey(ticket.project_id, ticket.epic_id)}`, label: epic?.name ?? "Epic", order: 0};
   }
   if (group === "none") return {key: "all", label: "Tickets", order: 0};
-  const category = displayCategory(ticket);
-  return {key: category, label: categoryLabels[category] ?? category, order: categoryOrder(category)};
+  return statusSection(displayCategory(ticket));
+}
+
+// The service and native status list group by archive flag before category.
+// An archived-only list already shows the archive state on every row.
+function orderedSections(current, archived) {
+  const sorted = groups => [...groups.values()].sort((a, b) => a.order - b.order);
+  if (!archived.size) return sorted(current);
+  if (!current.size) return sorted(archived);
+  const result = sorted(current);
+  for (const section of sorted(archived)) {
+    result.push({...section, key: `archived:${section.key}`, label: `Archived · ${section.label}`});
+  }
+  return result;
 }
 
 function groupByStatus(tickets) {
-  const groups = new Map();
+  const current = new Map(), archived = new Map();
   for (const ticket of tickets) {
     const category = displayCategory(ticket);
+    const groups = isArchived(ticket) ? archived : current;
     let group = groups.get(category);
     if (!group) {
-      group = {category, label: categoryLabels[category] ?? category, order: categoryOrder(category), tickets: []};
+      group = {...statusSection(category), tickets: []};
       groups.set(category, group);
     }
     group.tickets.push(ticket);
   }
-  return [...groups.values()].sort((a, b) => a.order - b.order);
+  return orderedSections(current, archived);
 }
 
 function ensureTriage(triages, ticket, facets) {
@@ -141,7 +160,7 @@ export function visibleOrder(arranged, expanded) {
  */
 export function arrange(window, group, extraMembers = null) {
   const triages = indexTriages(window.units);
-  const sections = new Map();
+  const current = new Map(), archived = new Map();
   const seenTickets = new Set();
   for (const unit of window.units) {
     if (unit.kind !== "ticket") continue;
@@ -156,6 +175,7 @@ export function arrange(window, group, extraMembers = null) {
       continue;
     }
     const meta = sectionOf(ticket, group, window.facets);
+    const sections = meta.category && isArchived(ticket) ? archived : current;
     const section = sections.get(meta.key) ?? {...meta, entries: []};
     sections.set(meta.key, section);
     section.entries.push(ticket);
@@ -163,7 +183,7 @@ export function arrange(window, group, extraMembers = null) {
   appendExtraMembers(triages, extraMembers, seenTickets);
   return {
     triages: [...triages.values()].map(({triage, members}) => ({triage, members, statusGroups: groupByStatus(members)})),
-    sections: [...sections.values()].sort((a, b) => a.order - b.order),
+    sections: orderedSections(current, archived),
     loadedTickets: seenTickets.size,
   };
 }
