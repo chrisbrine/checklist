@@ -34,4 +34,17 @@ final class IntakePlanTests: XCTestCase {
         state.plan = .init(id: "other", record: .null, rows: [], remaining: [], skipped: 0)
         XCTAssertNotEqual(second, try state.editor(project: "p"))
     }
+
+    func testRequiredTSVTextAndRetirementEffectAreExplicit() throws {
+        var state = IntakeState()
+        state.start(.source)
+        state.input = .tsv
+        let instructions = IntakeControls(state).display.summary
+        XCTAssertTrue(instructions.contains("Required column · text"))
+        XCTAssertTrue(instructions.contains("Optional columns · title, slot, group"))
+        state.type = .object(["id": .string("t"), "title": .string("Animation"), "revision": .integer(2)])
+        let command = try state.request("retire")
+        XCTAssertTrue(command.detail.contains("Animation"))
+        XCTAssertTrue(command.detail.contains("History and originals will be kept"))
+    }
 }

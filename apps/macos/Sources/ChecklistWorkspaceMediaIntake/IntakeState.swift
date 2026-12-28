@@ -51,7 +51,8 @@ struct IntakeState {
     var ticketPage = IntakeCursor()
     var search = ""
     var input = MediaIntakeInput.lines
-    var files: [URL] = []
+    var files: [IntakeFile] = []
+    var interruptedUpload = false
     var intakeID: String?
     var plan: IntakePlan?
     var row = WatchValue.null
@@ -69,6 +70,13 @@ struct IntakeState {
     var declaredFields: [String] { round["type_revision"]["schema"]["fields"].array.compactMap { $0["id"].string } }
     var title: String { (fields["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var target: WatchValue { item == .null ? round : item }
+    var mappingChanged: Bool {
+        guard section == .plan, row != .null else { return false }
+        let current = (fields["group"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = row["group_id"].string ?? row["id"].string
+        let group = current.isEmpty ? row["id"].string : current
+        return group.opaqueID != original.opaqueID || slot.opaqueID != row["slot_id"].string.opaqueID
+    }
     var activeIntake: String? {
         round["intakes"].array.last { ["preview", "partial", "capturing"].contains($0["state"].string ?? "") }?["id"].string
     }
@@ -111,7 +119,7 @@ struct IntakeState {
     func editor(project: String) throws -> DraftScope {
         let keys = [section.rawValue, type["id"].string, type["revision"].display, round["id"].string,
                     round["revision"].display, input.rawValue, plan?.id, plan?.record["revision"].display,
-                    row["id"].string, starter.wireID]
+                    section == .plan ? nil : row["id"].string, starter.wireID]
         return DraftScope(projectID: project, form: "media-editor:" + (try JSONEncoder().encode(keys)).ownerDigest)
     }
 }

@@ -11,6 +11,7 @@ extension IntakeVisit {
             return try show()
         }
         guard controls?.actions.contains(name) == true else { throw WatchIssue.changed }
+        if name == "check_receipt" && state.interruptedUpload { return try await reconcileUploads() }
         if name == "check_receipt" || name == "retry_original" { return try await recover(retry: name == "retry_original") }
         if try await hasPending() { return try waiting() }
         try await validate()
@@ -89,7 +90,12 @@ extension IntakeVisit {
         guard let files = owner?.dialogs.choose(), !files.isEmpty else { return try show(.cancelled, "Selection cancelled.") }
         try await validate()
         guard files.allSatisfy(\.isFileURL), Set(files).count == files.count else { throw WatchIssue.changed }
-        state.files = files
+        state.files = []
+        for url in files {
+            let selected = try await IntakeFile.inspect(url)
+            try await validate()
+            state.files.append(selected)
+        }
         state.offset = 0
         uploads = [:]
         return try show(.saved)
@@ -113,26 +119,36 @@ extension IntakeVisit {
         let check = try IntakeCheck(state)
         let title = state.input == .files ? "Upload and preview" : "Preview intake"
         guard try await approve(title, detail: detail, check: check) else { return try show(.cancelled, "Preview cancelled.") }
-        if state.input == .files { fields["sources"] = try await sources(round, check: check) }
+        if state.input == .files {
+            return try await previewFiles(round, fields: fields, title: title, detail: detail, check: check)
+        }
         return try await submit(.init(.preview, round, fields, title, detail), approved: true)
     }
 
-    private func sources(_ round: String, check: IntakeCheck) async throws -> WatchValue {
+    private func previewFiles(_ round: String, fields: [String: WatchValue], title: String, detail: String,
+                              check: IntakeCheck) async throws -> AdminSnapshot {
+        let batch = IntakeUploads.begin()
+        defer { IntakeUploads.finish(batch) }
+        var fields = fields
         var sources: [WatchValue] = []
         for file in state.files {
+            try await file.verify()
             try await validate()
-            let upload = uploads[file] ?? MediaIntakeUpload(api: api, roundID: round, file: file) { [weak self] in
+            let upload = MediaIntakeUpload(api: api, roundID: round, file: file.url) { [weak self] in
                 guard let self else { throw ClientError.revoked }
                 try await self.verify(check)
+                try file.checkVersion()
             }
-            uploads[file] = upload
-            sources.append(try await upload.readSource())
+            upload.recoveryTag = batch
+            uploads[file.url] = upload
+            sources.append(try await upload.readSource(matching: file.digest))
         }
-        return .array(sources)
+        fields["sources"] = .array(sources)
+        return try await submit(.init(.preview, round, fields, title, detail), approved: true)
     }
 
     private func capture() async throws -> AdminSnapshot {
-        guard let frozen = state.plan, frozen.frozen, !frozen.remaining.isEmpty else { throw WatchIssue.changed }
+        guard let frozen = state.plan, frozen.frozen, !frozen.finished, !state.mappingChanged else { throw WatchIssue.changed }
         let detail = "\(state.roundLabel)\n\(frozen.remaining.count) remaining · \(frozen.skipped) skipped\n"
             + (try frozen.record["plan"].requiredText("digest"))
         guard try await approve("Capture remaining rows", detail: detail, check: IntakeCheck(state))
@@ -141,7 +157,11 @@ extension IntakeVisit {
     }
 
     private func captureChunks(_ frozen: IntakePlan) async throws -> AdminSnapshot {
+        let approved = IntakeCaptureScope(state)
         for start in stride(from: 0, to: frozen.remaining.count, by: 200) {
+            guard approved.matches(state), !state.mappingChanged else {
+                return try show(.stale, "Capture stopped. Check the changed round and the remaining rows before continuing.")
+            }
             guard let plan = state.plan, plan.id.opaqueID == frozen.id.opaqueID, plan.frozen,
                   plan.record["plan"] == frozen.record["plan"] else { throw WatchIssue.changed }
             let chunk = Array(frozen.remaining.dropFirst(start).prefix(200))

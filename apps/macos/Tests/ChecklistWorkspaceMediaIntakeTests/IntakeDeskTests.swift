@@ -98,10 +98,10 @@ final class IntakeDeskTests: XCTestCase {
             let cancelled = try await desk.propose("choose_files")
             XCTAssertEqual(try read(cancelled)["status"].string, "cancelled")
             XCTAssertFalse(cancelled.json.contains("\"preview\""))
-            desk.dialogs.picker = { [URL(fileURLWithPath: "/private/synthetic/Take.mov")] }
+            desk.dialogs.picker = { [intakeFixtureFile] }
             let chosen = try await desk.propose("choose_files")
-            XCTAssertTrue(chosen.json.contains("Take.mov"))
-            XCTAssertFalse(chosen.json.contains("synthetic"))
+            XCTAssertTrue(chosen.json.contains(intakeFixtureFile.lastPathComponent))
+            XCTAssertFalse(chosen.json.contains("ChecklistOwnerActionsTests"))
             desk.dialogs.review = { _, _ in false }
             let stopped = try await desk.propose("preview")
             XCTAssertEqual(try read(stopped)["status"].string, "cancelled")
@@ -155,6 +155,51 @@ final class IntakeDeskTests: XCTestCase {
             XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 1)
             let pendingIDs = try await client.pendingCommandIDs()
             XCTAssertTrue(pendingIDs.isEmpty)
+            await client.close()
+        }
+    }
+
+}
+
+extension IntakeDeskTests {
+    func testAbsentCommandAfterRestartRestoresDraftOnlyOnAuthoritativeReply() async throws {
+        let model = IntakeFixture()
+        model.drop.add(true)
+        let proven = Record<Bool>()
+        let fixture = try OwnerFixture { request, reply, service in
+            guard let id = model.itemCommand.values.first, request.path == "/v1/commands/" + id
+            else { return model.serve(request, reply, service) }
+            let headers = proven.values.isEmpty ? [:] : ["Cache-Control": "no-store"]
+            reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: headers)
+            return true
+        }
+        try await fixture.withSession { _ in
+            let desk = make(fixture.client)
+            try await prepare(desk)
+            let feature = try XCTUnwrap(desk.current?.feature)
+            fixture.device.permit()
+            _ = try await desk.propose("create_item")
+            desk.end()
+            await fixture.client.close()
+            model.revisions.add(8)
+            let client = try await fixture.reopen()
+            let next = make(client)
+            _ = try await next.read()
+            let uncertain = try await next.propose("check_receipt")
+            XCTAssertEqual(try read(uncertain)["status"].string, "pending")
+            let refusedRetry = try await next.propose("retry_original")
+            XCTAssertEqual(try read(refusedRetry)["status"].string, "pending")
+            let retained = try await client.featureCommand(for: feature)
+            XCTAssertEqual(retained?.id, model.itemCommand.values.first)
+            proven.add(true)
+            let absent = try await next.propose("check_receipt")
+            XCTAssertEqual(try read(absent)["status"].string, "stale")
+            XCTAssertEqual(try read(absent)["display"]["fields"]["title"].string, "Scene")
+            XCTAssertEqual(next.current?.state.round["revision"].integer, 8)
+            let cleared = try await client.featureCommand(for: feature)
+            XCTAssertNil(cleared)
+            XCTAssertEqual(model.itemCommand.values.count, 1)
+            XCTAssertEqual(fixture.requests("/v1/command-admissions").count, 1)
             await client.close()
         }
     }

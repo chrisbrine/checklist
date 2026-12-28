@@ -84,6 +84,7 @@ final class IntakeVisit {
     var uploads: [URL: MediaIntakeUpload] = [:]
     var pending: IntakePending?
     var pendingID: String?
+    var interrupted: [DraftScope: String] = [:]
     var requiresRefresh = false
     var feature: DraftScope { DraftScope(projectID: api.project, form: "shared-media-intake-v1") }
 
@@ -104,7 +105,7 @@ final class IntakeVisit {
     }
 
     func read(_ destination: IntakeDestination) async throws -> AdminSnapshot {
-        if try await hasPending() { return try waiting() }
+        if try await hasPending(includeUploads: true) { return try waiting() }
         if controls == nil || requiresRefresh || state.section == .receipt {
             try await open(destination)
         } else if state.section == .home {
@@ -125,8 +126,12 @@ final class IntakeVisit {
     }
 
     func refuse(_ error: any Error) async throws -> AdminSnapshot {
-        if try await hasPending() { return try waiting("The result is still unconfirmed. Check the receipt before continuing.") }
+        if try await hasPending(includeUploads: true) { return try waiting("The result is still unconfirmed. Check the receipt before continuing.") }
         try await validate()
+        if (error as? IntakeProblem)?.message == IntakeFile.changed.message {
+            state.files = []
+            uploads = [:]
+        }
         if let problem = error as? IntakeProblem, controls != nil { return try show(.refused, problem.message) }
         if case ClientError.refused(409, _) = error, controls != nil {
             return try show(.refused, "Check the selected rows, their slots and groups, then try again.")

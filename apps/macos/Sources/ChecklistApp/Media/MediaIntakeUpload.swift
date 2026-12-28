@@ -50,6 +50,7 @@ package final class MediaIntakeUpload {
     private var reading = false
     private var settled: (reserve: DraftScope, commit: DraftScope, commitID: String)?
     private var source: WatchValue?
+    package var recoveryTag: Data?
 
     package init(api: MediaClient, roundID: String, file: URL, check: @escaping @Sendable () async throws -> Void = {}) {
         self.api = api
@@ -58,17 +59,19 @@ package final class MediaIntakeUpload {
         self.check = check
     }
 
-    package func readSource() async throws -> WatchValue {
+    package func readSource(matching expected: String? = nil) async throws -> WatchValue {
         guard !reading else { throw ClientError.stale }
         reading = true
         defer { reading = false }
         let scope = try await api.client.currentProjectScope(api.project)
         guard self.scope == nil || self.scope == scope else { throw ClientError.stale }
         self.scope = scope
-        if let source { return source }
+        if let source, expected == nil { return source }
         let accessed = file.startAccessingSecurityScopedResource()
         defer { if accessed { file.stopAccessingSecurityScopedResource() } }
         let (size, digest) = try await UploadFile.hash(file)
+        guard expected == nil || expected == digest else { throw WatchIssue.changed }
+        if let source { return source }
         let reserve = try reserveTarget(digest)
         let (reservation, handle) = try await reserveUpload(reserve, scope: scope, size: size, digest: digest)
         return try await publish(reservation, original: handle, reserve: reserve, scope: scope)
@@ -159,7 +162,7 @@ package final class MediaIntakeUpload {
         if let existing {
             result = try await action.retry(existing, using: api.client, scope: scope, feature: target)
         } else {
-            result = try await action.send(using: api.client, scope: scope, feature: .init(scope: target))
+            result = try await action.send(using: api.client, scope: scope, feature: .init(scope: target, content: recoveryTag))
         }
         guard try await api.client.currentProjectScope(api.project) == scope else { throw ClientError.stale }
         return result
@@ -169,7 +172,8 @@ package final class MediaIntakeUpload {
     private func reserveTarget(_ digest: String) throws -> DraftScope {
         let exact = try JSONEncoder().encode([roundID, file.lastPathComponent, digest])
         let subject = exact.ownerDigest
-        return DraftScope(projectID: api.project, form: "intake-reserve:" + subject)
+        let prefix = recoveryTag == nil ? "intake-reserve:" : "shared-intake-reserve:"
+        return DraftScope(projectID: api.project, form: prefix + subject)
     }
 
     private func reservationCommand(_ target: DraftScope, size: Int64, digest: String) throws -> OwnerAction {

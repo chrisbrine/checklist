@@ -30,10 +30,16 @@ extension IntakeVisit {
         return true
     }
 
-    func hasPending() async throws -> Bool {
+    func hasPending(includeUploads: Bool = false) async throws -> Bool {
         let recorded = try await api.client.featureCommand(for: feature)
         try await validate()
-        guard let recorded else { pending = nil; pendingID = nil; return false }
+        guard let recorded else {
+            pending = nil
+            pendingID = nil
+            if includeUploads { interrupted = try await interruptedUploads() }
+            return !interrupted.isEmpty
+        }
+        interrupted = [:]
         guard let content = recorded.content else { throw WatchIssue.changed }
         pending = try JSONDecoder().decode(IntakePending.self, from: content)
         pendingID = recorded.id
@@ -41,11 +47,12 @@ extension IntakeVisit {
     }
 
     func waiting(_ message: String = "Check the receipt before making another change.") throws -> AdminSnapshot {
-        guard let pending else { throw WatchIssue.changed }
+        guard pending != nil || !interrupted.isEmpty else { throw WatchIssue.changed }
         state = IntakeState()
         state.start(.receipt)
         uploads = [:]
-        state.notice = pending.title
+        state.interruptedUpload = !interrupted.isEmpty
+        state.notice = pending?.title ?? "Interrupted file upload"
         return try show(.pending, message)
     }
 
@@ -77,23 +84,34 @@ extension IntakeVisit {
     }
 
     func recover(retry: Bool) async throws -> AdminSnapshot {
-        guard let scope, let pending, let saved = try await api.client.featureCommand(for: feature),
+        guard let pending, let saved = try await api.client.featureCommand(for: feature),
               saved.id.opaqueID == pendingID.opaqueID, let content = saved.content else { throw WatchIssue.changed }
         try await validate()
         let record = try JSONDecoder().decode(IntakePending.self, from: content)
         guard record.effect == pending.effect, record.subject.opaqueID == pending.subject.opaqueID,
               record.editor == pending.editor else { throw WatchIssue.changed }
-        let result: OwnerResult
-        if retry {
-            guard try await approve("Retry " + record.title, detail: record.detail, check: record.check)
-            else { return try waiting("Retry cancelled. The result still needs checking.") }
-            let body = try JSONDecoder().decode(WatchValue.self, from: saved.arguments)
-            guard body["project_id"].string.opaqueID == api.project.opaqueID else { throw WatchIssue.changed }
-            let original = try command(record, body.fields)
-            result = try await original.retry(saved.id, using: api.client, scope: scope, feature: feature)
-        } else {
-            result = try await OwnerResult.recoverFeature(saved.id, target: feature, using: api.client)
+        if retry, try await api.client.answerAbsent(saved.id, at: feature) {
+            return try await resend(saved.id, arguments: saved.arguments, record: record)
         }
+        return try await checkReceipt(saved.id, arguments: saved.arguments, record: record)
+    }
+
+    private func resend(_ id: String, arguments: Data, record: IntakePending) async throws -> AdminSnapshot {
+        guard let scope else { throw ClientError.stale }
+        guard try await approve("Retry " + record.title, detail: record.detail, check: record.check)
+        else { return try waiting("Retry cancelled. The result still needs checking.") }
+        let body = try JSONDecoder().decode(WatchValue.self, from: arguments)
+        guard body["project_id"].string.opaqueID == api.project.opaqueID else { throw WatchIssue.changed }
+        let original = try command(record, body.fields)
+        let result = try await original.retry(id, using: api.client, scope: scope, feature: feature)
+        return try await receive(result, record: record)
+    }
+
+    private func checkReceipt(_ id: String, arguments: Data, record: IntakePending) async throws -> AdminSnapshot {
+        guard let receipt = try await api.client.recoverCommand(id, retiringAbsence: true) else {
+            return try await resolveAbsence(record, arguments: arguments)
+        }
+        let result = try await OwnerResult.observe(receipt, feature: feature, using: api.client)
         return try await receive(result, record: record)
     }
 

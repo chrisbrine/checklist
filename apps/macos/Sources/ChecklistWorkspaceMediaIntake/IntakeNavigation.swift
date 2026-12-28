@@ -158,6 +158,6 @@ extension IntakeVisit {
         let rows = page.filter { $0["capture_state"].string != "committed" }
         let next = rows.first { $0["disposition"].string == "unresolved" } ?? rows.first
         state.selectRow(plan.editable ? (next ?? .null) : .null)
-        if state.row != .null { try await restore() }
+        if plan.editable { try await restore() }
     }
 }

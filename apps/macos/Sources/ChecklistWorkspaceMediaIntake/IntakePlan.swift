@@ -63,6 +63,7 @@ struct IntakePlan {
     }
 
     var frozen: Bool { record["confirmed_plan_id"] != .null && record["confirmed_plan_id"] == record["plan_id"] }
+    var finished: Bool { record["state"].string == "captured" || (frozen && remaining.isEmpty) }
     var editable: Bool { record["state"].string != "captured" }
     var unresolved: Bool { rows.contains { $0["disposition"].string == "unresolved" } }
 

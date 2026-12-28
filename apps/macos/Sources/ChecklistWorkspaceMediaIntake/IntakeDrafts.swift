@@ -26,6 +26,10 @@ extension IntakeVisit {
         try await validate()
         state.savedDraft = saved?.ownerDigest
         guard let saved else { return }
+        if state.section == .plan {
+            try state.resumeMapping(saved)
+            return
+        }
         let values = try JSONDecoder().decode([String: String].self, from: saved)
         let controls = IntakeControls(state)
         guard controls.drafts.values.contains(where: { Set($0.keys) == Set(values.keys) })
@@ -51,12 +55,14 @@ extension IntakeVisit {
         guard let scope else { throw ClientError.revoked }
         if let mapping = values["mapping"], !["true", "false"].contains(mapping) { throw WatchIssue.changed }
         let target = try state.editor(project: api.project)
-        let data = try JSONEncoder().encode(values)
+        var next = state
+        next.fields = values
+        let data = try next.draftBytes()
         guard try await api.client.replaceIntakeDraft(data, at: target, in: scope, matching: state.savedDraft)
         else { throw WatchIssue.changed }
         try await validate()
-        state.savedDraft = data.ownerDigest
-        state.fields = values
+        next.savedDraft = data?.ownerDigest
+        state = next
         return try show(.saved, saving: true)
     }
 
@@ -88,7 +94,9 @@ extension IntakeVisit {
             guard let plan = state.plan else { throw WatchIssue.changed }
             state.selectRow(try plan.rows.exact(id))
             try await restore()
-        case "select_slot": state.slot = id
+        case "select_slot":
+            state.slot = id
+            _ = try await save(state.fields)
         default: throw WatchIssue.changed
         }
     }

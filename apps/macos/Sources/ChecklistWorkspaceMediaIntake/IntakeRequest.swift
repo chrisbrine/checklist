@@ -83,7 +83,8 @@ extension IntakeState {
             let detail = [label, fields["definition"] ?? "", fields["rubric"] ?? ""].joined(separator: "\n")
             return IntakeRequest(.adopt, id, body, "Adopt revision", detail)
         }
-        return IntakeRequest(name == "retire" ? .retire : .restore, id, body, mediaTitle(name) + " review type", label)
+        let detail = name == "retire" ? label + "\nHistory and originals will be kept. Restore this type to create new rounds." : label
+        return IntakeRequest(name == "retire" ? .retire : .restore, id, body, mediaTitle(name) + " review type", detail)
     }
 
     private func link(_ name: String) throws -> IntakeRequest {
@@ -114,7 +115,7 @@ extension IntakeState {
     }
 
     func confirm() throws -> IntakeRequest {
-        guard let plan, !plan.unresolved else { throw WatchIssue.changed }
+        guard let plan, !plan.unresolved, !plan.frozen, plan.editable, !mappingChanged else { throw WatchIssue.changed }
         let header = plan.record["plan"]
         let body: [String: WatchValue] = ["plan_id": .string(try header.requiredText("id")),
                                          "plan_digest": .string(try header.requiredText("digest"))]

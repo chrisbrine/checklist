@@ -53,7 +53,7 @@ struct IntakeControls {
         case .links: links(state)
         case .plan: plan(state)
         case .ready: ready(state)
-        case .receipt: actions = ["check_receipt", "retry_original"]
+        case .receipt: actions = state.interruptedUpload ? ["check_receipt"] : ["check_receipt", "retry_original"]
         }
     }
 
@@ -170,7 +170,10 @@ struct IntakeControls {
             display.rows = window(state.files, state.offset).map { .init(title: $0.lastPathComponent) }
         } else {
             drafts["edit_source"] = ["text": 32768]
-            if state.input == .tsv { display.summary = "Column names · " + (["title", "slot", "group"] + state.declaredFields).joined(separator: ", ") }
+            if state.input == .tsv {
+                display.summary = "Required column · text\nOptional columns · " +
+                    (["title", "slot", "group"] + state.declaredFields).joined(separator: ", ")
+            }
         }
         if state.input != .files || !state.files.isEmpty { actions.append("preview") }
         intakes(state)
@@ -189,14 +192,22 @@ struct IntakeControls {
         actions.append("publish")
     }
 
-    private mutating func plan(_ state: IntakeState) {
-        guard let plan = state.plan else { return }
+    private mutating func planActions(_ plan: IntakePlan, state: IntakeState) {
         let number = plan.record["plan_revision"].display ?? ""
         display.summary = "Plan \(number) · \(plan.rows.count) rows · \(plan.remaining.count) remaining · \(plan.skipped) skipped"
         actions.append("another")
-        if !plan.editable { actions.append("ready_set") }
-        else if plan.frozen && !plan.remaining.isEmpty { actions.append("capture") }
+        if state.mappingChanged {
+            display.summary += "\nUse Include or Skip to apply this row before continuing."
+        } else if plan.finished {
+            display.summary += "\nNo rows left to capture."
+            if plan.skipped < plan.rows.count { actions.append("ready_set") }
+        } else if plan.frozen { actions.append("capture") }
         else if !plan.unresolved { actions.append("confirm") }
+    }
+
+    private mutating func plan(_ state: IntakeState) {
+        guard let plan = state.plan else { return }
+        planActions(plan, state: state)
         if state.row != .null {
             drafts["edit_row"] = ["group": 256]
             for slot in state.slots { pick("slot", slot["id"].string ?? "", slot.text("label", "id") ?? "Slot", state.slot) }
