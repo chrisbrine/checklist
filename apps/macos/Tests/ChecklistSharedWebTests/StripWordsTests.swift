@@ -55,7 +55,7 @@ extension StripFieldTests {
         try await network.open(windows: 0) { _, fixture in
             let session = StripSession(), view = HostedView(DecisionStrip(session: session))
             defer { view.close(); session.clear() }
-            session.propose(try MediaPageNetwork.selection(0), client: fixture.client)
+            session.display(try MediaPageNetwork.selection(0), client: fixture.client)
             try await view.wait("waiting looping take") {
                 view.shows("Watch one full loop.") && self.button("keep", view)?.isEnabled == false
             }
@@ -72,7 +72,7 @@ extension StripFieldTests {
         try await network.open(windows: 0) { _, fixture in
             let session = StripSession(), view = HostedView(DecisionStrip(session: session))
             defer { view.close(); session.clear() }
-            session.propose(try MediaPageNetwork.selection(0), client: fixture.client)
+            session.display(try MediaPageNetwork.selection(0), client: fixture.client)
             try await view.wait("preview failure with Retry") {
                 session.card?.failed == true && view.shows("Preview unavailable. Inspect in Closer look.") &&
                     view.isEnabled("Retry") && self.button("keep", view)?.isEnabled == false

@@ -293,7 +293,8 @@ A desktop app sets `window.__checklistHost` before the page starts: `{version: 1
 | `round_sheets` | `round_sheet` with the name of the action. Options lists those that the service accepts in the state of the round. A closed round never offers Send. |
 | `closer_look` | `closer_look` with the IDs of the item and, after a press on a picture, of the file. |
 | `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. The page also shows a GIF then, from its own address without a request here. |
-| `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. Its strip shows the advice for a waiting item, so the page leaves the text out of that one card. |
+| `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. Its strip shows the advice for a waiting item, so the page leaves the text out of that one card. Its place stays empty, so no picture changes its size when another item becomes the current one. |
+| `sight` | `sight` with the round, the item, the target and one of `shown`, `away` and `moving`, whenever that changes. `next` names the item that the owner scrolled to. The app answers `follow` with `yes`, `no` or `later`. |
 | `chrome` | None. The app draws the rail and the tabs. |
 | `place` | `place` with a note of at most 8,000 bytes after each drawing and each scroll that rests, when it says something new. A new page finds the last note in `place` of the host. |
 
@@ -308,6 +309,20 @@ The Mac app closes the page while its connection is down. The next page has a ne
 - **A long round is looked through in parts,** because a round has no greatest size. One part has at most 30 pages and takes at most half of the 15 second deadline. A second later the next one goes on at the cursor. A change of the round starts the look again from the top. Only the end of the last page says that a group is gone. The same holds for an item or a place that is further down than one part. Until then the page says "Looking for the place that you had open…". It proposes nothing and tells no place, so the app keeps the note. When the owner chooses something else, the search ends.
 - **The scroll position** is held while pictures give their cards the final height and the strip appears. The owner's first scroll, key or press ends that.
 - **The strip starts anew.** The item is proposed like any other. A press, a settle time or an inspection from before the drop counts for nothing. Unsent notes stay on the native desk.
+
+#### The take on the screen
+
+The strip of the app stands outside the page and decides the current item. Two layers keep both on the same take (CL-1023). Neither needs the other.
+
+- **The page follows the owner** (`sight.js`, `sight-rule.js`). A scroll rests after 150 ms without a step. Then the item that shows the most of its pictures, sounds and texts counts. One that is taller than the window counts by how much of the window it fills. Nine tenths are whole, so a nudge changes nothing. Of several whole ones the nearest to a line counts: the middle of the window, and near both ends of the page the end itself, because the first and the last item can never reach the middle. The current item stays until another one shows clearly more (8 percent), so two halves do not take turns.
+- **Why not simply the middle:** in a window with room for one card and a half, the middle can fall on a cut card while a whole one stands beside it.
+- **Only a scroll of the owner chooses.** The page knows where it stopped by itself: after a landing, a return, a drawing or a change of heights. A change of the window's height never chooses, because the strip changes it itself and that could go round in circles. What the owner looks at stays at its place then, also in an engine without scroll anchoring.
+- **An own choice stays** while a scroll hides no more of it than there was to see. Menus, dialogs, Details and a held button stop the choosing. The app says `no` while the owner writes a note or inspects an original, and `later` while a decision is on its way. The page asks again after `later`, not after `no`.
+- **The app trusts only the last word of the page** (`StripSight.swift`). Each wheel step, press and key in the page makes it old. The app then asks with the event `checklistSight` and the detail `look`, 200 ms after the last input, so a busy page cannot leave an old answer standing. Without `shown` for exactly the round, item and target of the strip, nothing can be pressed, no loop counts, and the 400 ms of the strip's guard start again. `show` brings the current item back, out of Details or of a view that does not have it.
+
+A browser has neither capability. Its page selects as before, and a press on a control of a card stays only that.
+
+`sight.test.js` checks the rule by numbers. `sight-scroll-browser.test.js`, `sight-still-browser.test.js` and `sight-away-browser.test.js` use real wheel steps, and `sight-random-browser.test.js` mixes everything in a random order beside a strip with the rule of the app. `StripSightTests.swift` checks the app's side.
 
 The page sets `window.__checklistPage` with `refresh`, `move`, `select`, `playAll` and `setTextScale` (0.8 to 1.8). None of them decides anything. Another version of the app counts as none.
 
@@ -427,6 +442,7 @@ The version 1 `strip` capability lets the page report the selected row
 through `selection` with project, round, item, target and decimal item
 revision. The adapter verifies the project and sends only `round`, `item`,
 `target` and `revision` in a `proposal`. Losing the row sends `deselect`.
+With `sight` the page says [whether that row is on the screen](#the-take-on-the-screen).
 The Mac derives every choice from its own read. Even the note field is
 outside WebKit. In a browser there is no strip capability, media write
 grant or decision button. WebView2 decisions remain disabled.

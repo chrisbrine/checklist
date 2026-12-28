@@ -19,7 +19,7 @@ import XCTest
             let session = StripSession()
             let view = HostedView(DecisionStrip(session: session))
             defer { view.close(); session.clear() }
-            session.propose(try MediaPageNetwork.selection(0, waiting: waiting), client: fixture.client)
+            session.display(try MediaPageNetwork.selection(0, waiting: waiting), client: fixture.client)
             try await view.wait("the first take") { session.card?.review != nil && session.card?.state.isReading == false }
             let card = try XCTUnwrap(session.card)
             // As in SharedDeskTests, start the offscreen interaction with inspected synthetic originals.
@@ -134,7 +134,7 @@ import XCTest
             let session = StripSession()
             let view = HostedView(DecisionStrip(session: session), size: CGSize(width: 600, height: 440))
             defer { view.close(); session.clear() }
-            session.propose(try MediaPageNetwork.selection(0), client: fixture.client)
+            session.display(try MediaPageNetwork.selection(0), client: fixture.client)
             try await view.wait("the wrapped small-window take") { session.card?.review != nil && session.card?.state.isReading == false }
             let card = try XCTUnwrap(session.card)
             card.seen = Set(try XCTUnwrap(card.review).evidence)
@@ -225,6 +225,14 @@ import XCTest
 }
 
 extension StripFieldTests {
+    func testAnInputInThePageBetweenBothHalvesOfAPressEndsIt() async throws {
+        try await withStrip(praise) { _, card, _, _ in
+            XCTAssertTrue(card.gate.current())
+            card.session?.stirred()
+            XCTAssertFalse(card.gate.current(), "The guard asks again when the button goes up")
+        }
+    }
+
     func testInstantPageReadKeepsWithdrawBoundToThePreviousTake() async throws {
         try await withStrip(praise, waiting: 2) { view, card, fixture, network in
             let session = try XCTUnwrap(card.session)
@@ -232,7 +240,7 @@ extension StripFieldTests {
             network.onRecorded.add { [weak session, weak card, weak fixture] in
                 guard let session, let fixture, session.card === card else { return }
                 XCTAssertTrue(card?.state.isSending == true)
-                session.propose(next, client: fixture.client)
+                session.display(next, client: fixture.client)
             }
             try XCTUnwrap(button("keep", view)).activate()
             try await view.wait("Withdraw for take 1 on take 2") {
@@ -256,12 +264,12 @@ extension StripFieldTests {
             let session = try XCTUnwrap(card.session)
             try XCTUnwrap(button("keep", view)).activate()
             try await view.wait("acceptance") { !card.state.isBusy && card.state.decision.result != nil }
-            session.propose(try MediaPageNetwork.selection(0, revision: 4, waiting: 0), client: fixture.client)
+            session.display(try MediaPageNetwork.selection(0, revision: 4, waiting: 0), client: fixture.client)
             try await view.wait("Send result") { self.button("send", view)?.isEnabled == true }
             XCTAssertNil(button("next", view))
             XCTAssertTrue(view.shows("All decided · 1 unsent"))
             XCTAssertFalse(view.texts.contains { $0.contains("cannot send") || $0.contains("Watching") })
-            session.propose(try MediaPageNetwork.selection(0, revision: 4, waiting: 0, sent: true), client: fixture.client)
+            session.display(try MediaPageNetwork.selection(0, revision: 4, waiting: 0, sent: true), client: fixture.client)
             try await view.wait("Next round") { self.button("next", view)?.isEnabled == true }
             XCTAssertNil(button("send", view))
             XCTAssertTrue(view.shows("All decided"))

@@ -82,6 +82,26 @@ A web preview by itself earns no credit. Use Play for a non-looping movie
 or when Reduce Motion is on. If the preview cannot show all the files,
 use **More decisions** to inspect them.
 
+The strip always decides the take that you look at (CL-1023). When a
+scroll rests, the take that shows the most of its pictures becomes the
+selected one, and card, ribbon and strip name it. Of several whole takes
+it is the one nearest to the middle of the window, at the start and the
+end of the page the first and the last. Rows of List and the cells of
+Directions follow the same rule. The page never scrolls because of it.
+A take that you chose with a click, a key or the ribbon, or that came
+after a decision, stays selected while a scroll hides no more of it. A
+click on a picture or on any control of a card selects its take too.
+Nothing is selected for you while you hold a button, write a note, or
+have a menu, a dialog, **Details** or **Closer look** open. While a
+decision is being sent, the page waits, and then goes on from where you
+are.
+
+The buttons and their keys work only while the selected take is on the
+screen, with a third of its pictures or more, or alone in **Details**.
+Otherwise the strip says **Not on the screen.** and **Show** brings the
+take back. While the page moves it says **Scrolling…**. A loop counts for
+the inspection only as far as its take was on the screen meanwhile.
+
 **Keep** signs the suggestion on display. The strip shows its text and
 who gave it, so the selected card does not repeat them. **Details** still
 has every suggestion. For a suggested picture,
