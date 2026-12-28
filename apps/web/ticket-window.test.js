@@ -6,7 +6,7 @@ const {scopedKey} = await import("./routes.js");
 const {TicketHost, writeTicketsPlace} = await import("./ticket-intents.js");
 const {offerHostCommands} = await import("./ticket-select.js");
 const {buildViewPopoverArgs} = await import("./ticket-views.js");
-const {decodeTicketWindow, openedRecords, selectTicketWindow} = await import("./ticket-window.js");
+const {applyTicketProjects, decodeTicketWindow, openedRecords, selectTicketWindow} = await import("./ticket-window.js");
 
 const ticket = {kind: "ticket", project, id: "task-1"};
 const epic = {kind: "epic", project, id: "epic-1"};
@@ -24,7 +24,7 @@ function press(node, key) {
 function setup(t, initial) {
   const place = writeTicketsPlace({project, tab: "tickets", open: triage, openTriages: [triage]});
   return ticketApp(t, {place,
-    capabilities: ["place", "view", "saved_view", "ticket_selection", "deselect", "group_form", "bulk_form"],
+    capabilities: ["place", "view", "saved_view", "ticket_selection", "deselect", "group_form", "bulk_form", "native_sheet", "new_ticket"],
     reply(kind, payload) {
       if (kind === "view" && !payload.query) return initial;
       if (kind === "saved_view") return snapshot([], "tickets", {search: payload.form});
@@ -141,4 +141,66 @@ test("desktop Move and detail chevrons open the adjacent visible ticket with its
   assert.deepEqual(selected, [other, first]);
   await window.__checklistPage.move(-1);
   assert.equal(selected.length, 2);
+});
+
+test("desktop Move follows the expanded Triage and then ordinary tickets in both directions", {skip}, async t => {
+  const {app} = setup(t, snapshot([ticket]));
+  await app.main.load("initial");
+  const page = app.main.page.data.tickets_page;
+  const member = page.units.find(unit => unit.kind === "ticket").ticket;
+  const ordinary = {...member, id: "outside", key: "CL-99", triage_id: null};
+  app.main.page.data.tickets_page = {...page, units: [{kind: "ticket", ticket: ordinary}, ...page.units]};
+  app.state.expanded.add("triage:" + scopedKey(project, triage.id));
+  app.main.render("toolbar");
+  assert.deepEqual(app.main.orderedTickets.map(row => row.id), [ticket.id, ordinary.id]);
+  const opened = [];
+  app.select = (row, trigger) => {
+    opened.push(row.id);
+    app.state.selected = trigger.dataset.key;
+  };
+  offerHostCommands(app.main);
+  await window.__checklistPage.move(1);
+  await window.__checklistPage.move(-1);
+  assert.deepEqual(opened, [ordinary.id, ticket.id]);
+});
+
+test("desktop Back keeps the Triage parent while Close dismisses the stack", {skip}, async t => {
+  const {app} = setup(t, snapshot([triage, ticket]));
+  await app.main.load("initial");
+  await app.detail.load("passive");
+  offerHostCommands(app.main);
+  assert.deepEqual(openedRecords(app.detail), [triage, ticket]);
+  await window.__checklistPage.back();
+  assert.deepEqual(openedRecords(app.detail), [triage]);
+  window.__checklistPage.close();
+  assert.deepEqual(openedRecords(app.detail), []);
+});
+
+test("the Mac project catalog applies archive and restore to an open ticket with the same ID and name", {skip}, async t => {
+  const {app, calls} = setup(t, snapshot([ticket]));
+  function catalog(archived, first = false) {
+    const data = {projects: projects.map(row => ({...row, archived, revision: "1"}))};
+    const raw = first ? {data, events_covered: true, event_cursor: "view_1"} : {data};
+    return JSON.parse(app.core[first ? "decodeBootstrap" : "decodeProjects"](JSON.stringify(raw))).projects;
+  }
+  app.state.projects = catalog(true, true);
+  await app.main.load("initial");
+  await app.detail.load("passive");
+  for (const archived of [true, false, true]) {
+    await applyTicketProjects(app, catalog(archived));
+    assert.equal(app.detail.readOnly, archived);
+    for (const key of ["toolbar:new-ticket", "toolbar:new-triage", "toolbar:select"]) {
+      assert.equal(Boolean(button(ui.toolbar, key)), !archived, key);
+    }
+    assert.equal(Boolean(button(ui.toolbar, "archived:restore")), archived);
+    if (archived) {
+      press(ui.toolbar, "archived:restore");
+      assert.deepEqual(calls.at(-1), {kind: "native_sheet", payload: {project_id: project, sheet: "project_settings"}});
+    } else {
+      assert.ok(calls.some(call => call.kind === "ticket_selection"));
+      app.main.selection.enter();
+    }
+  }
+  assert.equal(app.main.selection.active, false);
+  assert.deepEqual(openedRecords(app.detail), [ticket]);
 });

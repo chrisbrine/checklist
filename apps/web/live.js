@@ -4,6 +4,7 @@ import {integrationsPath, normalizeIntegrationsPayload, setIntegrationsAvailabil
 import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
+import {applyTicketProjects} from "./ticket-window.js";
 import {LiveConnection, batchDelay, pause} from "./live-refresh.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
 
@@ -216,7 +217,7 @@ export class Workspace {
     const {projects} = await this.app.run(this.rail, signal => readAllProjects(
       async () => JSON.parse(decode((await cachedAuxRead(this.app.cache, "/v1/projects", signal, projectsInfo)).text)),
       signal, decode));
-    return this.app.applyProjects(projects);
+    return applyTicketProjects(this.app, projects);
   }
 
   async #refreshMain(batch, listed, detailed) {
