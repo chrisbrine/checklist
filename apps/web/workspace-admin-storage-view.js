@@ -51,20 +51,37 @@ function field([name, title, options], group, limit) {
   return el("label", {className: "field"}, title, input);
 }
 
-function conflict([key, title, options], current, form, update) {
-  const input = form.elements.namedItem(key);
+const unitName = unit => unit === "mib" ? "MiB" : "bytes";
+
+function conflictText([key, title, options], values, draft) {
+  const current = values[key];
+  if (key === "unit") {
+    return "The amounts changed. Both are in " + unitName(current) + ". Your choice applies " +
+      unitName(draft.edits.unit) + " to both numbers.";
+  }
+  if (draft.units[key]) {
+    return title + " is now " + current + " " + unitName(values.unit) + ". You entered " +
+      draft.edits[key] + " " + unitName(draft.units[key]) + ".";
+  }
   const label = options === "check" ? (current === "true" ? "On" : "Off") : options?.[current] ?? current;
+  return title + " changed to “" + label + "”.";
+}
+
+function conflict(spec, values, draft, form, update) {
+  const [key] = spec, current = values[key];
+  const input = form.elements.namedItem(key);
   const useCurrent = () => {
     if (input.type === "checkbox") input.checked = current === "true";
     else input.value = current;
     update(input);
     input.focus();
   };
-  const message = title + " changed to “" + label + "”.";
+  const message = conflictText(spec, values, draft);
+  const keep = draft.units[key] ? "Use my number in the selected unit" : "Keep my edit";
   return el("div", {className: "storage-conflict toolbar", data: {conflict: key}, attrs: {role: "group", "aria-label": message}},
     el("span", {text: message}),
     button("Use current", useCurrent, {data: {key: "current-" + key}}),
-    button("Keep my edit", () => { update(input); input.focus(); }, {data: {key: "keep-" + key}}));
+    button(keep, () => { update(input); input.focus(); }, {data: {key: "keep-" + key}}));
 }
 
 function editor(group, {snapshot, local, change, propose}) {
@@ -86,7 +103,7 @@ function editor(group, {snapshot, local, change, propose}) {
     input: event => update(event.target),
   }}, ...fields.map(spec => field(spec, shown, limits[spec[0]])));
   for (const spec of fields) {
-    if (draft?.conflicts.has(spec[0])) form.append(conflict(spec, group.values[spec[0]], form, update));
+    if (draft?.conflicts.has(spec[0])) form.append(conflict(spec, group.values, draft, form, update));
   }
   if (group.actions.includes(save) && snapshot.proposals.includes(save)) {
     form.append(el("button", {text: labels.get(save), attrs: {type: "submit"}, data: {key: save}}));

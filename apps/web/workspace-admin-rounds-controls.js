@@ -1,6 +1,10 @@
 import {button, el, note} from "./dom.js";
 
 const choices = {accepted: "Accept", changes_requested: "Request changes", needs_look: "Needs a look", excluded: "Exclude"};
+const modes = {items: "Items", group: "Group", all: "All matching"};
+const filters = {pending: "Pending", stale: "Stale", accepted: "Accepted", changes_requested: "Changes requested",
+  needs_look: "Needs a look", excluded: "Excluded"};
+export const roundOptions = {decision: choices, mode: modes, filter: filters};
 const options = object => Object.entries(object).map(([ref, title]) => ({ref, title}));
 const bar = (...children) => el("div", {className: "round-actions"}, ...children);
 const lines = list => list?.map(text => note(text, "round-line")) ?? [];
@@ -36,9 +40,6 @@ function check(ctx, name, row, label) {
     const selected = new Set(list(ctx.fields[name]));
     if (box.checked) selected.add(row.ref);
     else selected.delete(row.ref);
-    if (!box.checked && name === "successors") {
-      ctx.fields.carry = list(ctx.fields.carry).filter(id => id !== row.ref).join(",");
-    }
     ctx.update(name, [...selected].join(","), key);
   }}});
   return el("label", {className: "round-check"}, box, label);
@@ -60,19 +61,13 @@ function items(ctx, name) {
     return el("li", {}, check(ctx, name, row, label), carry && check(ctx, "carry", row, "Carry decision"));
   });
   return el("div", {}, bar(el("strong", {text: selected.length + " selected"}),
-    selected.length > 0 && button("Clear", () => {
-      if (name === "successors") ctx.fields.carry = "";
-      ctx.update(name, "");
-    })),
+    selected.length > 0 && button("Clear", () => ctx.update(name, ""))),
   children.length ? el("ul", {className: "round-items", attrs: {"aria-label": "Round items"}}, ...children)
     : note("No eligible items on this page.", "quiet"), pager(ctx, "items"));
 }
 
 function group(ctx) {
   const {fields, display, action} = ctx;
-  const modes = {items: "Items", group: "Group", all: "All matching"};
-  const filters = {pending: "Pending", stale: "Stale", accepted: "Accepted", changes_requested: "Changes requested",
-    needs_look: "Needs a look", excluded: "Excluded"};
   const oneGroup = fields.mode === "group";
   const canPreview = {items: fields.items, group: visible(display.groups, fields.group), all: true}[fields.mode];
   const needNote = ["changes_requested", "excluded"].includes(fields.decision);

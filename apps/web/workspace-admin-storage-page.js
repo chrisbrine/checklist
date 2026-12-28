@@ -25,6 +25,7 @@ function unchanged(before, after, name, values) {
 }
 
 const editorValues = (display, name) => display.groups.find(group => group.editor === name)?.values;
+const amounts = ["threshold", "budget"];
 
 // Keep only fields the user actually edited. A form sent over the bridge also
 // contains untouched settings, which must always come from the latest reply.
@@ -38,12 +39,24 @@ function reconcile(local, before, next, sent) {
   }
 }
 
+function reconcileAmount(draft, key, current, changed) {
+  if (!amounts.includes(key) || draft.units[key] === current.unit) return false;
+  // Even equal digits have different meanings. An explicit local unit
+  // choice covers both amounts unless the amounts themselves changed.
+  if (!draft.edits.unit || changed(key)) draft.conflicts.add(key);
+  return true;
+}
+
 function reconcileFields(draft, current, previous, limits, accepted) {
+  const changed = key => current[key] !== accepted?.[key] && current[key] !== previous?.[key];
   for (const [key, value] of Object.entries(draft.edits)) {
-    if (!limits?.[key] || !Object.hasOwn(current ?? {}, key) || value === current[key]) {
+    const offered = limits?.[key] && Object.hasOwn(current ?? {}, key);
+    if (offered && reconcileAmount(draft, key, current, changed)) continue;
+    if (!offered || value === current[key]) {
       delete draft.edits[key];
+      delete draft.units[key];
       draft.conflicts.delete(key);
-    } else if (current[key] !== accepted?.[key] && current[key] !== previous?.[key]) {
+    } else if (changed(key) || (key === "unit" && amounts.some(changed))) {
       draft.conflicts.add(key);
     }
   }
@@ -149,8 +162,12 @@ export function mountAdmin(root, port, resume) {
   }
 
   function change(name, key, value) {
-    const draft = local.get(name) ?? {edits: {}, conflicts: new Set()};
+    const draft = local.get(name) ?? {edits: {}, units: {}, conflicts: new Set()};
     draft.edits[key] = value;
+    if (key === "unit") {
+      for (const amount of amounts) if (amount in draft.edits) draft.units[amount] = value;
+    }
+    if (amounts.includes(key)) draft.units[key] = draft.edits.unit ?? editorValues(snapshot.display, name).unit;
     draft.conflicts.delete(key);
     local.set(name, draft);
     queueDraft(name, draft);

@@ -46,10 +46,17 @@ function target({scope, section, typeName, roundName, choices, rows}) {
   return {scope, section, typeName, roundName, selected, row: rows.find(value => value.selected)?.ref};
 }
 
+// The desk compares native selections and remints their action refs on read.
+// Older desks without this identity must still match the exact handles.
+function editor(display) {
+  const {scope, section} = display;
+  return typeof scope === "string" && scope ? {scope, section} : target(display);
+}
+
 function typing(content, name) {
   return [...content.querySelectorAll("[data-draft]")].filter(input => input.dataset.draft === name).map(input => ({
     key: input.dataset.key, value: input.value, checked: input.checked, from: input.selectionStart, to: input.selectionEnd,
-    focused: input === document.activeElement,
+    direction: input.selectionDirection, focused: input === document.activeElement,
   }));
 }
 
@@ -59,8 +66,8 @@ function restoreTyping(content, edits) {
     if (!input) continue;
     input.value = edit.value;
     if (input.type === "checkbox") input.checked = edit.checked;
-    if (edit.from != null) input.setSelectionRange(edit.from, edit.to);
     if (edit.focused) input.focus({preventScroll: true});
+    if (edit.from != null) input.setSelectionRange(edit.from, edit.to, edit.direction);
   }
 }
 
@@ -136,7 +143,7 @@ export function mountAdmin(root, port, resume) {
     const name = dirty || sending;
     if (!name) return;
     const edits = typing(content, name).filter(edit => changed.has(edit.key));
-    return {name, target: target(snapshot.display), limits: snapshot.drafts[name], edits};
+    return {name, target: editor(snapshot.display), limits: snapshot.drafts[name], edits};
   }
 
   function loaded(next) {
@@ -144,7 +151,7 @@ export function mountAdmin(root, port, resume) {
     resume = undefined;
     paint(next);
     if (!saved || !equivalent(saved.limits, next.drafts[saved.name]) ||
-        !equivalent(saved.target, target(next.display))) return;
+        !equivalent(saved.target, editor(next.display))) return;
     restoreTyping(content, saved.edits);
     saved.edits.forEach(edit => changed.add(edit.key));
     dirty = saved.name;

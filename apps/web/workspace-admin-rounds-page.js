@@ -1,5 +1,6 @@
 import {button, el, heading, note} from "./dom.js";
 import {roundBody} from "./workspace-admin-rounds-controls.js";
+import {rememberRound, recoverRound, resumeRoundFocus} from "./workspace-admin-rounds-refresh.js";
 
 const initial = {mode: "items", group: "", filter: "", items: "", decision: "needs_look", note: "", operation: "",
   successors: "", carry: "", title: "", epic: "", rework: "", direction: "", reason: "", context_reason: "", ticket: "", item: "", query: ""};
@@ -50,13 +51,16 @@ export function mountAdmin(root, port, resume) {
   let recovery;
   const reset = () => { dirty.clear(); recovery = null; };
   const has = name => Object.hasOwn(snapshot.drafts, name) || snapshot.proposals.includes(name);
-  const read = () => run(() => port.read(), "Loading round…");
+  function read() {
+    if (closed || busy) return;
+    resume = suspend();
+    return run(() => port.read(), "Loading round…");
+  }
 
   function suspend() {
-    if (!snapshot) return resume;
-    if (!snapshot.display.target || !dirty.size) return;
-    return {target: snapshot.display.target, scope: snapshot.display.scope, section,
-      text: Object.fromEntries([...dirty].map(key => [key, fields[key]]))};
+    if (resume || !snapshot) return resume;
+    const changes = Object.fromEntries([...dirty].map(key => [key, fields[key]]));
+    return rememberRound(body, snapshot.display, section, changes);
   }
 
   function failed() {
@@ -68,17 +72,22 @@ export function mountAdmin(root, port, resume) {
     notice.focus();
   }
 
-  function paint(key) {
+  function paint(key, saved) {
     checks.clear();
     const display = {...empty, ...snapshot.display};
     const scroll = body.querySelector(".round-items")?.scrollTop ?? 0;
-    const linksOpen = body.querySelector("details[data-links]")?.open;
-    const ctx = {display, fields, has, section, update, action, draft, linksOpen, go(target) {
+    const linksOpen = saved?.linksOpen ?? body.querySelector("details[data-links]")?.open;
+    const refresh = button("Refresh", () => { if (body.contains(refresh)) void read(); }, {data: {key: "refresh"}});
+    refresh.addEventListener("mousedown", event => event.preventDefault());
+    const current = () => body.contains(refresh) && !busy && !closed;
+    const ctx = {display, fields, has, section, action, linksOpen,
+      update: (...args) => current() && update(...args), draft: (...args) => current() && draft(...args), go(target) {
+      if (!current()) return;
       section = target;
       paint("nav-" + target);
     }};
     const title = el("header", {}, heading(1, display.title || "Media round"),
-      el("span", {className: "round-state", text: display.state}), button("Refresh", read, {data: {key: "refresh"}}));
+      el("span", {className: "round-state", text: display.state}), refresh);
     body.replaceChildren(title, ...roundBody(ctx).filter(Boolean));
     if (recovery && !display.title && !display.target) {
       for (const [name, value] of Object.entries(recovery.text)) {
@@ -89,6 +98,7 @@ export function mountAdmin(root, port, resume) {
     const list = body.querySelector(".round-items");
     if (list && key) list.scrollTop = scroll;
     notice.textContent = message;
+    if (saved?.focus) return resumeRoundFocus(body, saved);
     if (!key) return;
     focus(key);
   }
@@ -99,24 +109,24 @@ export function mountAdmin(root, port, resume) {
     (next ?? fallback ?? body.querySelector("h1")).focus();
   }
 
-  function resumeEditing(fresh) {
-    const saved = resume;
-    resume = undefined;
-    if (!saved || saved.target !== fresh.display.target || saved.scope !== fresh.display.scope) return;
-    const keys = Object.keys(saved.text);
-    if (!keys.every(key => fresh.drafts.edit_round?.[key])) return;
-    recovery = saved;
-    section = saved.section;
-    for (const key of keys) dirty.add(key);
+  function resumeEditing(fresh, saved) {
+    reset();
+    fields = {...initial, ...fresh.display.fields, ...saved?.changes};
+    section = saved?.section || fresh.display.section;
+    for (const key of Object.keys(saved?.changes ?? {})) dirty.add(key);
+    edited = dirty.size > 0;
+  }
+
+  function keepText() {
+    for (const key of dirty) if (!typed.includes(key)) dirty.delete(key);
+    if (!dirty.size) return;
+    recovery ??= {target: snapshot.display.target || snapshot.display.title, section,
+      text: Object.fromEntries([...dirty].map(name => [name, fields[name]]))};
   }
 
   function restoreDraft(fresh) {
     const target = fresh.display.target || fresh.display.title;
-    resumeEditing(fresh);
-    if (snapshot && dirty.size && problem(fresh.status)) {
-      recovery ??= {target: snapshot.display.target || snapshot.display.title, section,
-        text: Object.fromEntries([...dirty].map(name => [name, fields[name]]))};
-    }
+    if (snapshot && problem(fresh.status)) keepText();
     fields = {...initial, ...fresh.display.fields};
     if (recovery && target && recovery.target === target) {
       Object.assign(fields, recovery.text);
@@ -125,17 +135,21 @@ export function mountAdmin(root, port, resume) {
     } else {
       edited = false;
       if (!problem(fresh.status) || target) reset();
+      section = recovery?.section || fresh.display.section || section;
     }
   }
 
   function install(fresh, key) {
     if (!fresh?.version || !fresh.display || !fresh.drafts || !Array.isArray(fresh.proposals)) return failed();
-    restoreDraft(fresh);
+    const saved = recoverRound(resume, fresh);
+    if (resume) resumeEditing(fresh, saved);
+    else restoreDraft(fresh);
+    resume = undefined;
     snapshot = fresh;
-    if (!edited) section = recovery?.section || fresh.display.section || section;
     message = fresh.message || notices[fresh.status] || "";
+    if (saved && edited) message += " Review your unsaved edits before continuing.";
     body.inert = false;
-    paint(key);
+    paint(key, saved);
   }
 
   async function run(work, progress) {
@@ -164,11 +178,18 @@ export function mountAdmin(root, port, resume) {
   function update(name, value, key = name) {
     if (closed || busy) return;
     fields[name] = value;
-    if (name === "query") fields.ticket = "";
+    dirty.add(name);
+    if (name === "query") {
+      fields.ticket = "";
+      dirty.add("ticket");
+    }
+    if (name === "successors" && fields.carry) {
+      fields.carry = fields.carry.split(",").filter(ref => value.split(",").includes(ref)).join(",");
+      dirty.add("carry");
+    }
     edited = true;
     message = "Unsaved draft";
     if (typed.includes(name)) {
-      dirty.add(name);
       notice.textContent = message;
       // Keep the actual text control in place during composition and multi-line edits.
       for (const [control, check] of checks) control.disabled = Boolean(check());

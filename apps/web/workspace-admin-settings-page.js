@@ -33,13 +33,19 @@ function stillOffered(snapshot, name) {
 export function mountAdmin(root, port, resume) {
   let active = true, inFlight = false, queued = null, timer, snapshot, sending;
   const edits = new Map();
-  const earlier = new Set();
+  const earlier = new Map();
   const status = el("p", {className: "ps-status", attrs: {role: "status", "aria-atomic": "true"}});
   const previous = el("div", {className: "ps-recovery"});
   const content = el("div", {className: "ps-content"});
   root.replaceChildren(el("div", {className: "project-settings"}, status, previous, content));
 
   function show(restored, focus = focused(content)) {
+    for (const [entries, {origin, panel}] of earlier) {
+      if (!accessible(origin, snapshot)) {
+        earlier.delete(entries);
+        panel.remove();
+      }
+    }
     content.replaceChildren(settingsView(snapshot, change, press, restored));
     restore(content, focus);
     announce();
@@ -49,27 +55,35 @@ export function mountAdmin(root, port, resume) {
     if (!snapshot) return resume;
     if (!edits.size && !earlier.size) return;
     return {before: snapshot, entries: collect(content, snapshot, edits), sending, focus: focused(content),
-      earlier: [...earlier]};
+      earlier: [...earlier].map(([entries, {origin}]) => [entries, origin])};
   }
 
-  function keep(entries) {
+  function keep(entries, {scope, target, section, sections}) {
     const panel = recovery(entries, () => earlier.delete(entries));
     if (!panel) return;
-    earlier.add(entries);
+    earlier.set(entries, {origin: {scope, target, section, sections}, panel});
     previous.append(panel);
   }
 
-  function samePlace(before, next) {
-    return before.scope === next.scope && before.section === next.section && before.target === next.target;
+  function accessible(before, next) {
+    const {display} = next;
+    if (next.status === "pending" || before.scope !== display.scope || before.target !== display.target) return false;
+    // A clean journal can return a different tab. An earlier edit is only
+    // available for comparison while the desk still offers its section.
+    if (!before.sections.length) return before.section === display.section;
+    return display.sections.some(item => item.name === before.section) && next.proposals.includes(before.section);
   }
 
   function loaded(next) {
     const saved = resume;
     resume = undefined;
     snapshot = next;
-    if (!saved || !samePlace(saved.before.display, next.display)) return show();
-    saved.earlier.forEach(keep);
+    if (!saved) return show();
+    for (const [entries, origin] of saved.earlier) {
+      if (accessible(origin, next)) keep(entries, origin);
+    }
     const {before, entries, sending, focus} = saved;
+    if (!accessible(before.display, next)) return show();
     if (matches(before, next) || (sending && matches(before, next, sending.name, sending.values))) {
       show(new Map(entries.map(({key, text}) => [key, text])), focus);
       // Rebind the new form readers without scheduling an automatic resubmission.
@@ -77,7 +91,7 @@ export function mountAdmin(root, port, resume) {
       if (edits.size) status.textContent += " Review your unsaved edits before continuing.";
     } else {
       show();
-      keep(entries);
+      keep(entries, before.display);
     }
   }
 
@@ -166,7 +180,7 @@ export function mountAdmin(root, port, resume) {
   }
 
   function redisplay(before) {
-    keep(collect(content, before, edits));
+    if (accessible(before.display, snapshot)) keep(collect(content, before, edits), before.display);
     edits.clear();
     show();
     if (!status.textContent) status.textContent = "Settings changed. Review them before continuing.";
