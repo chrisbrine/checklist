@@ -3,41 +3,33 @@ import Foundation
 import XCTest
 @testable import ChecklistSharedWeb
 
-@MainActor
-final class PeopleOrderingTests: XCTestCase {
-    private let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
-    private lazy var surface = AgentsSurface(projects: PeopleHarness.projects, desk: desk)
-    private lazy var context = PeopleHarness.reads(for: surface, source: source)
-    private let project = "project_id=\(PeopleHarness.alpha.selector)"
-
-    @discardableResult private func load(_ path: String, _ data: String) async throws -> Wire {
-        await source.setJSON(data)
-        return try await context.0.read("/v1/agents" + path, validator: "")
-    }
-
-    private func checkReply(_ session: String, allowed: Bool) async throws {
-        let fields = ["sheet": "send_note", "project_id": "proj-alpha", "session_id": session, "task_id": "task-8"]
-        let path = "/v1/agents/\(session)/received?\(project)&message_id=msg-1"
+final class PeopleOrderingTests: AgentCase {
+    private func checkReply(_ session: String, allowed: Bool, in owner: PageProject = PeopleHarness.alpha) async throws {
+        let fields = ["sheet": "send_note", "project_id": owner.id, "session_id": session, "task_id": "task-8"]
+        let path = "/v1/agents/\(session)/received?project_id=\(owner.selector)&message_id=msg-1"
         do { _ = try await context.0.read(path, validator: ""); XCTAssertTrue(allowed) } catch { XCTAssertFalse(allowed) }
-        do {
-            _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: context.1)
-            XCTAssertTrue(allowed)
+        try await ask(fields, allowed: allowed)
+        if allowed {
             XCTAssertEqual(desk.checkedNotes.last?.session, PageID(session))
             XCTAssertEqual(desk.openedComposers.last?.ticket, PageID("task-8"))
-        } catch is PageRefusal { XCTAssertFalse(allowed) }
+        }
     }
-
+    private func begin(_ path: String) throws -> PageAddress {
+        let request = try address(path)
+        XCTAssertTrue(surface.accepts(request))
+        return request
+    }
+    private func first(_ path: String, _ page: String) async throws -> String {
+        let paged = page.replacingOccurrences(of: #""has_more":false,"next_cursor":null"#, with: #""has_more":true,"next_cursor":"next""#)
+        let result = try await load(path, paged)
+        return path + "&cursor=" + (try XCTUnwrap(PeopleHarness.bodyObject(result)["next_cursor"] as? String))
+    }
     func testLateReceivedFirstAndContinuationCannotReplaceSelection() async throws {
-        await surface.prepare()
-        try await load("/roster", PeopleHarness.rosterJSON().replacingOccurrences(of: "ended", with: "active"))
-        let first = "/session-1/received?\(project)", body = PeopleHarness.receivedJSON()
-        let paged = body.replacingOccurrences(of: #""has_more":false,"next_cursor":null"#, with: #""has_more":true,"next_cursor":"next""#)
-        let page = try await load(first, paged)
-        let cursor = try XCTUnwrap(PeopleHarness.bodyObject(page)["next_cursor"] as? String)
-        for suffix in ["&cursor=\(cursor)", ""] {
-            let path = "/v1/agents" + first + suffix
-            let late = PageAddress(path, route: try NativeProjection.route(path, in: surface.routes))
-            XCTAssertTrue(surface.accepts(late))
+        try await prepare(PeopleHarness.rosterJSON().replacingOccurrences(of: "ended", with: "active"))
+        let path = "/session-1/received?\(project)", body = PeopleHarness.receivedJSON()
+        let next = try await first(path, body)
+        for target in [next, path] {
+            let late = try begin(target)
             try await load("/session-u/received?\(project)", PeopleHarness.receivedJSON(session: "session-u"))
             XCTAssertThrowsError(try surface.delivered(PeopleHarness.value(body), for: late))
             try await checkReply("session-u", allowed: true)
@@ -46,30 +38,90 @@ final class PeopleOrderingTests: XCTestCase {
         XCTAssertEqual(desk.checkedNotes.count, 2)
     }
 
-    func testPartialRosterAndExpandedSessionsInEitherOrder() async throws {
-        let rows = (1...13).map { n in
+    private let list = "?project_id=\(PeopleHarness.alpha.selector)&machine_id=m&view=work"
+    private func page(_ range: ClosedRange<Int>, preview: Int? = nil) -> String {
+        let rows = range.map { n in
             #"{"id":"s\#(n)","project_id":"proj-alpha","machine_id":"m","label":"S","provider":"codex","lifecycle":"active","role":"worker","observation":"observed","work":[{"kind":"ticket","project_id":"proj-alpha","id":"t\#(n)","key":"A-\#(n)","title":"T","state":"active","role":"implementer"}]}"#
-        }
-        let preview = #"{"id":"m","project_id":"proj-alpha","label":"M","session_count":"13","sessions":[\#(rows.prefix(12).joined(separator: ","))]}"#
-        func page(_ contents: String, project: String = #""proj-alpha""#) -> String {
-            #"{"schema_version":1,"project_id":\#(project),"parent_id":null,"rows":[\#(contents)],"has_more":false,"next_cursor":null}"#
-        }
-        let list = "?\(project)&machine_id=m&view=work", roster = page(preview, project: "null")
-        let fields = ["project_id": "proj-alpha", "session_id": "s13"]
+        }.joined(separator: ",")
+        let body = preview.map { #"{"id":"m","project_id":"proj-alpha","label":"M","session_count":"\#($0)","sessions":[\#(rows)]}"# } ?? rows
+        let owner = preview == nil ? #""proj-alpha""# : "null"
+        return #"{"schema_version":1,"project_id":\#(owner),"parent_id":null,"rows":[\#(body)],"has_more":false,"next_cursor":null}"#
+    }
+    func testPartialRosterAndExpandedSessionsInEitherOrder() async throws {
+        let roster = page(1...12, preview: 13), fields = ["project_id": "proj-alpha", "session_id": "s13"]
         await surface.prepare()
-        try await load("/roster?view=work", roster)
+        try await load("/roster", roster)
         for rosterLast in [true, false] {
-            if !rosterLast { try await load("/roster?view=work", roster) }
-            try await load(list, page(rows.joined(separator: ",")))
+            if !rosterLast { try await load("/roster", roster) }
+            try await load(list, page(1...13))
             try await load("/s13/received?\(project)", PeopleHarness.receivedJSON(session: "s13"))
-            if rosterLast { try await load("/roster?view=work", roster) }
+            if rosterLast { try await load("/roster", roster) }
             try await checkReply("s13", allowed: true)
-            _ = try await PeopleHarness.ask("open_work", fields, on: surface, scope: context.1)
-            if rosterLast { try await load(list, page(rows.prefix(12).joined(separator: ","))) }
-            else { surface.scope(to: [PeopleHarness.beta]) }
+            try await ask(fields, "open_work")
+            if rosterLast { try await load(list, page(1...12)) } else { surface.scope(to: [PeopleHarness.beta]) }
             try await checkReply("s13", allowed: false)
-            do { _ = try await PeopleHarness.ask("open_work", fields, on: surface, scope: context.1); XCTFail() } catch is PageRefusal {}
+            try await ask(fields, "open_work", allowed: false)
         }
-        XCTAssertEqual(desk.openedWork.count, 2)
+    }
+
+    func testPagedSessionsKeepReceivedBeforeAndAfterContinuation() async throws {
+        let roster = page(1...12, preview: 51), path = "/s51/received?\(project)", notes = PeopleHarness.receivedJSON(session: "s51")
+        await surface.prepare()
+        try await load("/roster", roster)
+        let next = try await first(list, page(1...50))
+        try await load(next, page(51...51))
+        try await load(path, notes)
+        for early in [true, false] {
+            let pending = try begin(path)
+            if early { try surface.delivered(PeopleHarness.value(notes), for: pending) }
+            let tail = try await first(list, page(1...50))
+            try await load("/roster", roster)
+            try await checkReply("s51", allowed: true)
+            try await load(tail, page(51...51))
+            if !early { try surface.delivered(PeopleHarness.value(notes), for: pending) }
+            try await checkReply("s51", allowed: true)
+        }
+        try await load(list, page(1...50))
+        try await checkReply("s51", allowed: false)
+    }
+
+    func testPagedNotesSurviveFailedRefreshUntilRemoval() async throws {
+        try await prepare()
+        let path = "/session-1/received?\(project)"
+        let rows = (1...50).map { n in
+            #"{"id":"d\#(n)","project_id":"proj-alpha","session_id":"session-1","message_id":"m\#(n)","sender":"You","origin":"human_ui","kind":"note","created_at":"now","text_preview":"A","truncated":false,"delivery_state":"queued"}"#
+        }.joined(separator: ",")
+        let head = #"{"schema_version":1,"project_id":"proj-alpha","parent_id":"session-1","rows":[\#(rows)],"has_more":false,"next_cursor":null}"#
+        let next = try await first(path, head)
+        let single = #"{"id":"d51","project_id":"proj-alpha","session_id":"session-1","message_id":"msg-1","task_id":"task-8","status_category":"active","sender":"You","origin":"human_ui","kind":"note","created_at":"now","text_preview":"B","truncated":false,"delivery_state":"queued"}"#
+        try await load(next, head.replacingOccurrences(of: rows, with: single))
+        let retry = try await first(path, head)
+        do { try await load(retry, "{}"); XCTFail() } catch {}
+        try await checkReply("session-1", allowed: true)
+        try await load(path, head)
+        try await checkReply("session-1", allowed: false)
+    }
+
+    func testSupersededRosterCannotReplaceOtherProjectWithSameIDs() async throws {
+        await surface.prepare()
+        let alpha = try begin("/roster?\(project)"), beta = PeopleHarness.beta
+        func roster(_ id: String) -> String {
+            PeopleHarness.rosterJSON(project: id).replacingOccurrences(of: #""project_id":null"#, with: #""project_id":"\#(id)""#)
+        }
+        try await load("/roster?project_id=\(beta.selector)", roster(beta.id))
+        try await load("/session-1/received?project_id=\(beta.selector)", PeopleHarness.receivedJSON(project: beta.id))
+        XCTAssertThrowsError(try surface.delivered(PeopleHarness.value(roster("proj-alpha")), for: alpha))
+        try await checkReply("session-1", allowed: true, in: beta)
+        try await ask(["project_id": beta.id, "session_id": "session-1"], "open_work")
+    }
+
+    func testEarlierPreviewCannotOverwriteNewerSessionWork() async throws {
+        let stale = page(1...1, preview: 2).replacingOccurrences(of: "t1", with: "stale")
+        try await load("/roster", stale)
+        let preview = try begin("/roster")
+        try await load(list, page(1...2))
+        try surface.delivered(PeopleHarness.value(stale), for: preview)
+        try await ask(["project_id": "proj-alpha", "task_id": "t1"], "open_ticket")
+        try await ask(["project_id": "proj-alpha", "task_id": "stale"], "open_ticket", allowed: false)
     }
 }

@@ -60,9 +60,9 @@ package final class AgentsSurface: PeopleSurface {
     package func accepts(_ address: PageAddress) -> Bool {
         guard !ended else { return false }
         if let project = address.project, !projectIDs.contains(project) { return false }
-        if address.path.count == 3, let project = address.project {
-            return displayed.beginReceived(address, for: .init(project: project, id: PageID(address.path[1])))
-        }
+        let previous = displayed.selected
+        guard displayed.begin(address) else { return false }
+        if previous != displayed.selected { scopeGeneration += 1 }
         return true
     }
 

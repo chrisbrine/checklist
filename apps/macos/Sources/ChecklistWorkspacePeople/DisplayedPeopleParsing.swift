@@ -8,7 +8,7 @@ extension DisplayedPeople {
             try validatePlainText(reply, address: address, messageID: PageID(messageID), projects: projects)
             return
         }
-        var staged = DisplayedPeople()
+        var staged = PeoplePage()
         if address.path == ["agents", "roster"] {
             try stageRoster(reply, address: address, projects: projects, into: &staged)
         } else if address.path == ["agents"] {
@@ -18,7 +18,7 @@ extension DisplayedPeople {
         } else {
             throw PageRefusal()
         }
-        try install(staged, for: address, more: reply["has_more"].flag == true)
+        try install(staged, for: address, next: reply["next_cursor"].text)
     }
 
     private func validatePlainText(
@@ -38,13 +38,15 @@ extension DisplayedPeople {
         _ reply: PageValue,
         address: PageAddress,
         projects: Set<PageID>,
-        into staged: inout DisplayedPeople
+        into staged: inout PeoplePage
     ) throws {
         let rows = try validatedPageRows(reply, expectedProject: address.project, expectedParent: nil)
-        var seen = Set<ScopedKey>()
         for row in rows {
             let key = try parseComputer(row, addressProject: address.project, projects: projects, into: &staged)
-            guard seen.insert(key).inserted else { throw PageRefusal() }
+            guard row["sessions"].rows.count <= PeopleReads.maxRows else { throw PageRefusal() }
+            for session in row["sessions"].rows {
+                _ = try parseAgent(session, expectedProject: key.project, expectedMachine: key.id, projects: projects, into: &staged)
+            }
         }
     }
 
@@ -52,7 +54,7 @@ extension DisplayedPeople {
         _ row: PageValue,
         addressProject: PageID?,
         projects: Set<PageID>,
-        into staged: inout DisplayedPeople
+        into staged: inout PeoplePage
     ) throws -> ScopedKey {
         guard row.names.isSubset(of: PeopleReads.computerFields), let project = row["project_id"].id,
               projects.contains(project),
@@ -65,49 +67,16 @@ extension DisplayedPeople {
         let sessions = row["sessions"].rows
         guard UInt64(sessions.count) <= count else { throw PageRefusal() }
         let key = ScopedKey(project: project, id: id)
+        guard staged.computers[key] == nil else { throw PageRefusal() }
         staged.computers[key] = ComputerRecord(label: label, nameSource: source, partial: UInt64(sessions.count) < count)
-        try stageEmbeddedSessions(sessions, computer: key, projects: projects, into: &staged)
         return key
     }
 
-    private func stageEmbeddedSessions(
-        _ rows: [PageValue],
-        computer: ScopedKey,
-        projects: Set<PageID>,
-        into staged: inout DisplayedPeople
-    ) throws {
-        guard rows.count <= PeopleReads.maxRows else { throw PageRefusal() }
-        var seen = Set<ScopedKey>()
-        for session in rows {
-            let key = try parseAgent(
-                session,
-                expectedProject: computer.project,
-                expectedMachine: computer.id,
-                projects: projects,
-                into: &staged
-            )
-            guard seen.insert(key).inserted else { throw PageRefusal() }
-        }
-    }
-
-    private func stageSessions(
-        _ reply: PageValue,
-        address: PageAddress,
-        projects: Set<PageID>,
-        into staged: inout DisplayedPeople
-    ) throws {
+    private func stageSessions(_ reply: PageValue, address: PageAddress, projects: Set<PageID>, into staged: inout PeoplePage) throws {
         let rows = try validatedPageRows(reply, expectedProject: address.project, expectedParent: nil)
-        let expectedMachine = address.query["machine_id"].map(PageID.init)
-        var seen = Set<ScopedKey>()
+        let machine = address.query["machine_id"].map(PageID.init)
         for row in rows {
-            let key = try parseAgent(
-                row,
-                expectedProject: address.project,
-                expectedMachine: expectedMachine,
-                projects: projects,
-                into: &staged
-            )
-            guard seen.insert(key).inserted else { throw PageRefusal() }
+            let key = try parseAgent(row, expectedProject: address.project, expectedMachine: machine, projects: projects, into: &staged)
             staged.sessions[key]?.fromList = true
         }
     }
@@ -117,7 +86,7 @@ extension DisplayedPeople {
         expectedProject: PageID?,
         expectedMachine: PageID?,
         projects: Set<PageID>,
-        into staged: inout DisplayedPeople
+        into staged: inout PeoplePage
     ) throws -> ScopedKey {
         guard row.names.isSubset(of: PeopleReads.sessionFields), let project = row["project_id"].id,
               projects.contains(project),
@@ -199,7 +168,7 @@ extension DisplayedPeople {
         _ reply: PageValue,
         address: PageAddress,
         projects: Set<PageID>,
-        into staged: inout DisplayedPeople
+        into staged: inout PeoplePage
     ) throws {
         guard let project = address.project, projects.contains(project) else { throw PageRefusal() }
         let session = PageID(address.path[1])
@@ -214,7 +183,6 @@ extension DisplayedPeople {
             panel.messages.insert(message)
             try stageReceivedTicket(row, into: &panel)
         }
-        panel.next = reply["next_cursor"].text
         staged.panel = panel
     }
 

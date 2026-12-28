@@ -4,243 +4,160 @@ import XCTest
 @testable import ChecklistSharedWeb
 
 @MainActor
-final class AgentsHandoffTests: XCTestCase {
-    private let alphaSel = PeopleHarness.alpha.selector
+class AgentCase: XCTestCase {
+    let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
+    lazy var surface = AgentsSurface(projects: PeopleHarness.projects, desk: desk)
+    lazy var context = PeopleHarness.reads(for: surface, source: source)
+    let project = "project_id=\(PeopleHarness.alpha.selector)"
+    let note = ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1"]
+    let control = ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"]
 
-    private func preparedSurface(sheets: Set<String> = ["send_note", "grant", "rename", "revoke"]) async throws
-        -> (AgentsSurface, SpyPeopleDesk, PageScope)
-    {
-        let desk = SpyPeopleDesk()
-        desk.enabledSheets = sheets
-        let (surface, scope) = try await load(desk, from: ScriptedPeopleSource())
-        return (surface, desk, scope)
+    @discardableResult func load(_ path: String, _ data: String) async throws -> Wire {
+        await source.setJSON(data)
+        return try await context.0.read("/v1/agents" + path, validator: "")
     }
-
-    private func load(_ desk: any PeopleDesk, from source: ScriptedPeopleSource) async throws -> (AgentsSurface, PageScope) {
-        let surface = AgentsSurface(projects: PeopleHarness.projects, desk: desk)
+    func prepare(_ roster: String = PeopleHarness.rosterJSON()) async throws {
         await surface.prepare()
-        let (reads, scope) = PeopleHarness.reads(for: surface, source: source)
-        await source.setJSON(PeopleHarness.rosterJSON())
-        _ = try await reads.read("/v1/agents/roster?view=work&limit=50", validator: "")
-        await source.setJSON(PeopleHarness.receivedJSON())
-        _ = try await reads.read("/v1/agents/session-1/received?project_id=\(alphaSel)&limit=50", validator: "")
-        return (surface, scope)
+        try await load("/roster?view=work", roster)
+        try await load("/session-1/received?\(project)", PeopleHarness.receivedJSON())
     }
+    func address(_ path: String) throws -> PageAddress {
+        let url = "/v1/agents" + path
+        return PageAddress(url, route: try NativeProjection.route(url, in: surface.routes))
+    }
+    func ask(_ fields: [String: String], _ kind: String = "native_sheet", allowed: Bool = true) async throws {
+        do {
+            _ = try await PeopleHarness.ask(kind, fields, on: surface, scope: context.1)
+            XCTAssertTrue(allowed, "\(kind) \(fields)")
+        } catch { if allowed { throw error } }
+    }
+}
 
+final class AgentsHandoffTests: AgentCase {
     func testCapabilitiesPressRulesAndUnknownOperationRefusal() async throws {
-        let (emptySurface, _, scope) = try await preparedSurface(sheets: [])
-        XCTAssertFalse(emptySurface.capabilities.contains("native_sheet"))
-        let (filteredSurface, _, _) = try await preparedSurface(sheets: ["send_note", "project_settings", "t3_open"])
-        XCTAssertTrue(filteredSurface.capabilities.contains("native_sheet"))
-        XCTAssertTrue(filteredSurface.capabilities.contains("send_note"))
-        XCTAssertFalse(filteredSurface.capabilities.contains("project_settings"))
-        XCTAssertFalse(filteredSurface.capabilities.contains("t3_open"))
-        XCTAssertEqual(
-            emptySurface.requests.filter(\.value.press).keys.sorted(),
-            ["native_sheet", "open_project", "open_ticket", "open_triage", "open_work"]
-        )
-        for (kind, fields) in [
-            ("message_send", ["project_id": "proj-alpha"]),
-            ("machine_revoke", ["project_id": "proj-alpha"]),
-            ("t3_start", ["project_id": "proj-alpha"]),
-            ("open_t3", ["project_id": "proj-alpha"]),
-            ("native_sheet", ["sheet": "project_settings", "project_id": "proj-alpha"]),
-        ] {
-            do { _ = try await PeopleHarness.ask(kind, fields, on: filteredSurface, scope: scope); XCTFail(kind) } catch {}
-        }
+        desk.enabledSheets = []
+        await surface.prepare()
+        XCTAssertFalse(surface.capabilities.contains("native_sheet"))
+        desk.enabledSheets = ["send_note", "project_settings", "t3_open"]
+        try await prepare()
+        XCTAssertEqual(Set(surface.capabilities).intersection(["send_note", "project_settings", "t3_open", "native_sheet"]), ["native_sheet", "send_note"])
+        XCTAssertEqual(surface.requests.filter(\.value.press).keys.sorted(), ["native_sheet", "open_project", "open_ticket", "open_triage", "open_work"])
+        for kind in ["message_send", "machine_revoke", "t3_start", "open_t3"] { try await ask(["project_id": "proj-alpha"], kind, allowed: false) }
+        try await ask(["sheet": "project_settings", "project_id": "proj-alpha"], allowed: false)
     }
 
     func testComposerHandoffEnforcesCurrentSessionAndOpenTicket() async throws {
-        let (surface, desk, scope) = try await preparedSurface()
-        _ = try await PeopleHarness.ask(
-            "native_sheet",
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1"],
-            on: surface, scope: scope
-        )
-        _ = try await PeopleHarness.ask(
-            "native_sheet",
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-8"],
-            on: surface, scope: scope
-        )
-        XCTAssertEqual(desk.openedComposers, [
-            PeopleNoteTarget(project: PageID("proj-alpha"), session: PageID("session-1"), ticket: nil, sessionLabel: "Session 1"),
-            PeopleNoteTarget(project: PageID("proj-alpha"), session: PageID("session-1"), ticket: PageID("task-8"), sessionLabel: "Session 1"),
-        ])
-
-        // Ended session, closed ticket, unknown-status ticket, forged ticket, and machine_id on composer must refuse.
-        for fields in [
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-u"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-9"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-10"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "forged"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "machine_id": "machine-1"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-7"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": ""],
-            ["sheet": "send_note", "project_id": "proj-alpha"],
-        ] {
-            do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail("\(fields)") } catch {}
+        try await prepare()
+        for id: String? in [nil, "task-8"] {
+            var fields = note
+            fields["task_id"] = id
+            try await ask(fields)
+            XCTAssertEqual(desk.openedComposers.last, PeopleNoteTarget(project: PageID("proj-alpha"), session: PageID("session-1"), ticket: id.map(PageID.init), sessionLabel: "Session 1"))
         }
+        for change in [["session_id": "session-u"], ["task_id": "task-9"], ["task_id": "task-10"], ["task_id": "forged"],
+                       ["machine_id": "machine-1"], ["task_id": "task-7"], ["task_id": ""]] {
+            try await ask(note.merging(change) { $1 }, allowed: false)
+        }
+        try await ask(note.filter { $0.key != "session_id" }, allowed: false)
+        XCTAssertEqual(desk.openedComposers.count, 2)
     }
 
     func testComputerControlHandoffsForGrantRenameAndRevoke() async throws {
-        let (surface, desk, scope) = try await preparedSurface()
-        for sheet in ["grant", "rename", "revoke"] {
-            _ = try await PeopleHarness.ask(
-                "native_sheet",
-                ["sheet": sheet, "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"],
-                on: surface, scope: scope
-            )
-        }
+        try await prepare()
+        for sheet in ["grant", "rename", "revoke"] { try await ask(control.merging(["sheet": sheet]) { $1 }) }
         XCTAssertEqual(desk.openedComputers.map(\.action), [.grant, .rename, .revoke])
         XCTAssertEqual(desk.openedComputers.first?.nameSource, .verified)
-
-        // Unknown computer, mismatched session computer, forged computer, and task_id on computer control must refuse.
-        for fields in [
-            ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "unknown", "session_id": "session-u"],
-            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1"],
-            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-u"],
-            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": ""],
-            ["sheet": "rename", "project_id": "proj-alpha"],
-            ["sheet": "rename", "project_id": "proj-beta", "machine_id": "machine-1", "session_id": "session-1"],
-            ["sheet": "rename", "project_id": "proj-alpha", "machine_id": "forged", "session_id": "session-1"],
-            ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1", "task_id": "task-7"],
-        ] {
-            do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail("\(fields)") } catch {}
+        for change in [["machine_id": "unknown", "session_id": "session-u"], ["session_id": "session-u"], ["session_id": ""],
+                       ["project_id": "proj-beta"], ["machine_id": "forged"], ["task_id": "task-7"]] {
+            try await ask(control.merging(change) { $1 }, allowed: false)
         }
+        for key in ["session_id", "machine_id"] { try await ask(control.filter { $0.key != key }, allowed: false) }
+    }
+
+    private func switchDuringValidation(_ fields: [String: String]) async throws {
+        let sibling = #"{"id":"other","project_id":"proj-alpha","machine_id":"machine-1","label":"Other","provider":"codex","lifecycle":"active","role":"worker","observation":"observed"}"#
+        try await prepare(PeopleHarness.rosterJSON().replacingOccurrences(of: #""session_count":"1""#, with: #""session_count":"2""#)
+            .replacingOccurrences(of: #"{"id":"session-1""#, with: sibling + #",{"id":"session-1""#))
+        let path = "/other/received?\(project)", other = try address(path)
+        surface.offer(PageRequest(kind: "native_sheet", fields: fields, view: UUID(), number: 1))
+        let offer = try XCTUnwrap(desk.offers.first)
+        desk.beforeRevalidate = { [surface] in XCTAssertTrue(surface.accepts(other)) }
+        try await ask(fields, allowed: false)
+        desk.beforeRevalidate = {}
+        try await load(path, PeopleHarness.receivedJSON(session: "other"))
+        offer.1()
+        try await ask(fields.merging(["session_id": "other"]) { $1 })
+        await Task.yield()
     }
 
     func testNativeButtonExpiresOnASelectionChangeWithinOneComputer() async throws {
-        let (surface, desk, scope) = try await preparedSurface()
-        let source = ScriptedPeopleSource()
-        let (reads, _) = PeopleHarness.reads(for: surface, source: source)
-        let sibling = #"{"id":"other","project_id":"proj-alpha","machine_id":"machine-1","label":"Other","provider":"codex","lifecycle":"active","role":"worker","observation":"observed"}"#
-        let roster = PeopleHarness.rosterJSON()
-            .replacingOccurrences(of: #""session_count":"1""#, with: #""session_count":"2""#)
-            .replacingOccurrences(of: #"{"id":"session-1""#, with: sibling + #",{"id":"session-1""#)
-        await source.setJSON(roster)
-        _ = try await reads.read("/v1/agents/roster?view=work", validator: "")
-        let path = "/v1/agents/other/received?project_id=\(alphaSel)"
-        let other = try PageAddress(path, route: NativeProjection.route(path, in: surface.routes))
-        let fields = ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"]
-        var switched = false
-        desk.beforeRevalidate = { switched = surface.accepts(other) }
-        do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail() }
-        catch is PageRefusal {}
-        XCTAssertTrue(switched)
-        XCTAssertTrue(desk.openedComputers.isEmpty)
-        desk.beforeRevalidate = {}
-        await source.setJSON(PeopleHarness.receivedJSON(session: "other"))
-        _ = try await reads.read(path, validator: "")
-        var selected = fields
-        selected["session_id"] = "other"
-        _ = try await PeopleHarness.ask("native_sheet", selected, on: surface, scope: scope)
+        try await switchDuringValidation(control)
         XCTAssertEqual(desk.openedComputers.map(\.session), [PageID("other")])
     }
 
+    func testStandaloneAndOfferedNoteExpireOnSwitch() async throws {
+        try await switchDuringValidation(note)
+        XCTAssertEqual(desk.checkedNotes.map(\.session), [PageID("session-1"), PageID("other")])
+        XCTAssertEqual(desk.openedComposers.map(\.session), [PageID("other")])
+        XCTAssertNil(desk.openedComposers.first?.ticket)
+        try await ask(note.merging(["session_id": "other", "task_id": "task-8"]) { $1 })
+        XCTAssertEqual(desk.openedComposers.last?.ticket, PageID("task-8"))
+    }
+
     func testNavigationFreshRevalidationMidFlightRevocationAndOffers() async throws {
-        let (surface, desk, scope) = try await preparedSurface()
-        _ = try await PeopleHarness.ask("open_project", ["project_id": "proj-alpha"], on: surface, scope: scope)
-        _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope)
-        _ = try await PeopleHarness.ask("open_triage", ["project_id": "proj-alpha", "triage_id": "triage-1"], on: surface, scope: scope)
-        _ = try await PeopleHarness.ask("open_work", ["project_id": "proj-alpha", "session_id": "session-1"], on: surface, scope: scope)
-        XCTAssertEqual(desk.openedProjects, [PageID("proj-alpha")])
-        XCTAssertEqual(desk.openedTickets.count, 1)
-        XCTAssertEqual(desk.openedTriages.count, 1)
-        XCTAssertEqual(desk.openedWork.count, 1)
-
-        // Forged ticket, triage, work, and foreign project refuse.
-        for (kind, fields) in [
-            ("open_ticket", ["project_id": "proj-alpha", "task_id": "forged"]),
-            ("open_triage", ["project_id": "proj-alpha", "triage_id": "forged"]),
-            ("open_work", ["project_id": "proj-alpha", "session_id": "forged"]),
-            ("open_project", ["project_id": "proj-foreign"]),
-        ] {
-            do { _ = try await PeopleHarness.ask(kind, fields, on: surface, scope: scope); XCTFail(kind) } catch {}
+        try await prepare()
+        let alpha = ["project_id": "proj-alpha"]
+        try await ask(alpha, "open_project")
+        for (kind, key, id) in [("open_ticket", "task_id", "task-7"), ("open_triage", "triage_id", "triage-1"), ("open_work", "session_id", "session-1")] {
+            try await ask(alpha.merging([key: id]) { $1 }, kind)
+            try await ask(alpha.merging([key: "forged"]) { $1 }, kind, allowed: false)
         }
-
-        // Fresh host revalidation refusal blocks handoff.
+        try await ask(["project_id": "proj-foreign"], "open_project", allowed: false)
         desk.failRevalidation = true
-        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope); XCTFail("Stale host") } catch {}
-        XCTAssertEqual(desk.openedTickets.count, 1)
+        try await ask(["project_id": "proj-alpha", "task_id": "task-7"], "open_ticket", allowed: false)
         desk.failRevalidation = false
-
-        // VoiceOver offer ignores forged requests and re-checks scope on activation.
         surface.offer(PageRequest(kind: "open_ticket", fields: ["project_id": "proj-alpha", "task_id": "forged"], view: UUID(), number: 1))
         surface.offer(PageRequest(kind: "open_triage", fields: ["project_id": "proj-alpha", "triage_id": "triage-1"], view: UUID(), number: 2))
         XCTAssertEqual(desk.offers.map(\.0), ["Open Triage"])
-
-        // Mid-flight revocation during host revalidation aborts handoff.
-        desk.beforeRevalidate = { surface.scope(to: [PeopleHarness.beta]) }
-        do {
-            _ = try await PeopleHarness.ask(
-                "native_sheet",
-                ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"],
-                on: surface, scope: scope
-            )
-            XCTFail("Revoked mid-flight")
-        } catch {}
-        XCTAssertTrue(desk.openedComputers.isEmpty)
+        desk.beforeRevalidate = { [surface] in surface.scope(to: [PeopleHarness.beta]) }
+        try await ask(control.merging(["sheet": "revoke"]) { $1 }, allowed: false)
         desk.beforeRevalidate = {}
         desk.offers.first?.1()
         await Task.yield()
-        await Task.yield()
-        XCTAssertEqual(desk.openedTriages.count, 1, "Revoked offer must not fire")
+        XCTAssertTrue(desk.openedComputers.isEmpty)
+        XCTAssertEqual(desk.openedProjects, [PageID("proj-alpha")])
+        XCTAssertEqual([desk.openedTickets.count, desk.openedTriages.count, desk.openedWork.count], [1, 1, 1])
     }
 
     func testReopenedTicketRestoresComposer() async throws {
-        let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
-        let (surface, scope) = try await load(desk, from: source)
-        do {
-            _ = try await PeopleHarness.ask(
-                "native_sheet",
-                ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-9"],
-                on: surface, scope: scope
-            )
-            XCTFail("Closed ticket must refuse")
-        } catch {}
-
-        let reopened = PeopleHarness.receivedJSON().replacingOccurrences(of: #""status_category":"done""#, with: #""status_category":"active""#)
-        let (reads, _) = PeopleHarness.reads(for: surface, source: source)
-        await source.setJSON(reopened)
-        _ = try await reads.read("/v1/agents/session-1/received?project_id=\(alphaSel)&limit=50", validator: "")
-        _ = try await PeopleHarness.ask(
-            "native_sheet",
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-9"],
-            on: surface, scope: scope
-        )
+        try await prepare()
+        let reply = note.merging(["task_id": "task-9"]) { $1 }
+        try await ask(reply, allowed: false)
+        try await load("/session-1/received?\(project)", PeopleHarness.receivedJSON().replacingOccurrences(of: "done", with: "active"))
+        try await ask(reply)
         XCTAssertEqual(desk.openedComposers.map(\.ticket), [PageID("task-9")])
     }
 
     func testLegacyDeskCannotDropTicketOrBypassValidation() async throws {
-        let desk = BaselineBridgeDesk(), source = ScriptedPeopleSource()
-        let (surface, scope) = try await load(desk, from: source)
-        for fields in [
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-8"],
-            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"],
-        ] {
-            do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail() } catch is PageRefusal {}
-        }
-        XCTAssertTrue(desk.sheetsOpened.isEmpty)
+        let legacy = BaselineBridgeDesk()
+        surface = AgentsSurface(projects: PeopleHarness.projects, desk: legacy)
+        try await prepare()
+        try await ask(note.merging(["task_id": "task-8"]) { $1 }, allowed: false)
+        try await ask(control, allowed: false)
+        XCTAssertTrue(legacy.sheetsOpened.isEmpty)
     }
 
     func testExactReceivedGroupAndFreshValidation() async throws {
-        let (surface, desk, scope) = try await preparedSurface()
-        let source = ScriptedPeopleSource()
-        let (reads, _) = PeopleHarness.reads(for: surface, source: source)
-        let fields = ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-8"]
-        let roster = PeopleHarness.rosterJSON().replacingOccurrences(of: "ended", with: "active")
-        await source.setJSON(roster)
-        _ = try await reads.read("/v1/agents/roster?view=work", validator: "")
-        let crossed = fields.merging(["session_id": "session-u"]) { $1 }
-        do { _ = try await PeopleHarness.ask("native_sheet", crossed, on: surface, scope: scope); XCTFail() } catch is PageRefusal {}
+        try await prepare(PeopleHarness.rosterJSON().replacingOccurrences(of: "ended", with: "active"))
+        let reply = note.merging(["task_id": "task-8"]) { $1 }
+        try await ask(reply.merging(["session_id": "session-u"]) { $1 }, allowed: false)
         XCTAssertTrue(desk.checkedNotes.isEmpty)
         desk.failRevalidation = true
-        do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail() } catch is PageRefusal {}
+        try await ask(reply, allowed: false)
         XCTAssertEqual(desk.checkedNotes.first?.ticket, PageID("task-8"))
         desk.failRevalidation = false
-        await source.setJSON(PeopleHarness.receivedJSON().replacingOccurrences(of: "active", with: "canceled"))
-        _ = try await reads.read("/v1/agents/session-1/received?project_id=\(alphaSel)", validator: "")
-        do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail() } catch is PageRefusal {}
+        try await load("/session-1/received?\(project)", PeopleHarness.receivedJSON().replacingOccurrences(of: "active", with: "canceled"))
+        try await ask(reply, allowed: false)
         XCTAssertEqual(desk.checkedNotes.count, 1)
         XCTAssertTrue(desk.openedComposers.isEmpty)
     }
