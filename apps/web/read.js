@@ -2,6 +2,7 @@ import {applicationFetch, host} from "./host.js";
 
 export {applicationFetch};
 
+export const deadlineMilliseconds = 15000;
 const pageBytes = 4 * 1024 * 1024;
 const errorBytes = 64 * 1024;
 const corePaths = new Set(["/v1/web/session", "/v1/workspace/bootstrap", "/v1/projects", "/v1/events"]);
@@ -256,14 +257,29 @@ export class BrowserSession {
   }
 }
 
-export async function loadWebCore(deadlineMilliseconds) {
+export function desktopOverview(page) {
+  return page.kind === "desktop" && page.capabilities?.chrome === "host" &&
+    page.capabilities.start?.surface === "overview";
+}
+
+// The verified Overview host can start the decoder while the workspace modules load.
+// Keep even a rejected initialization for the normal startup error path in this view.
+const overviewCores = new WeakMap();
+export function loadWebCore(timeout = deadlineMilliseconds) {
+  const page = host();
+  if (!desktopOverview(page)) return initializeCore(timeout);
+  if (!overviewCores.has(page)) overviewCores.set(page, initializeCore(timeout));
+  return overviewCores.get(page);
+}
+
+async function initializeCore(milliseconds) {
   const request = new AbortController();
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       request.abort();
       reject(request.signal.reason);
-    }, deadlineMilliseconds);
+    }, milliseconds);
   });
   try {
     return await Promise.race([(async () => {

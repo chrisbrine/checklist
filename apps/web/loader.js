@@ -1,12 +1,11 @@
 import {alignContinuationPath, cachePageFacets, cachedRead, canFilterDelta, fetchProjectFacets, mergeFacets} from "./cache.js";
 import {categoryAliases, ticketMatchesFilters} from "./filters-view.js";
 import {hasSourceFilterFields} from "./integrations-filter.js";
-import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
+import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, deadlineMilliseconds, readResponse} from "./read.js";
 import {describe, scopedKey} from "./routes.js";
 
-export {cachePageFacets, fetchProjectFacets, mergeFacets, ticketMatchesFilters};
+export {cachePageFacets, deadlineMilliseconds, fetchProjectFacets, mergeFacets, ticketMatchesFilters};
 
-export const deadlineMilliseconds = 15000;
 const capabilityNames = {
   projects_read: "Project reading", tickets_read: "Ticket reading", epics_read: "Epic reading",
   ticket_detail_read: "Ticket detail reading", needs_you_read: "Needs You reading", agents_read: "Agent reading", media_read: "Media review",

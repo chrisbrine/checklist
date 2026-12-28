@@ -124,6 +124,10 @@ enum DesktopAdapter {
             host.capabilities = Object.freeze(capabilities);
             host.request = request;
             Object.freeze(host);
+            if (capabilities.start?.surface === "overview") {
+              // Load only the pinned decoder. The ordinary entry awaits the same result and reports any failure.
+              void import("checklist-app://localhost/read.js").then(module => module.loadWebCore()).catch(() => {});
+            }
             __SCRIPT__
             const nav = new URLSearchParams(Object.entries(capabilities.start).sort());
             history.replaceState(null, "", "#" + nav);

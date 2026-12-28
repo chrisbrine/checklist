@@ -4,6 +4,7 @@ import {integrationGlyph} from "./integrations-model.js";
 import {host} from "./host.js";
 import {interrupted} from "./loader.js";
 import {desktop} from "./media-host.js";
+import {desktopOverview} from "./read.js";
 import {navToHash, parseNavHash, paths} from "./routes.js";
 import {canShowVersions} from "./workspace-pages.js";
 
@@ -134,6 +135,7 @@ export function setHeadingIcon(node) {
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
   if (hostedInfo(state)) return;
+  if (state.surface === "overview" && document.documentElement.dataset.chrome === "host" && desktopOverview(host())) return;
   const surfaces = [
     ["overview", "Overview", "overview"],
     ["all", "All Tickets", "list"],
