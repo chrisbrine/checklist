@@ -1,14 +1,17 @@
 //! Shared HTTP, enrollment, header, privacy and JCS helpers for `browser_workspace_people`.
 
+pub(crate) use crate::{
+    browser_support::enroll_projects,
+    reads::{enroll_single, get_browser, get_browser_inm, get_owner_web},
+};
 use crate::{
-    fixtures::{Fixture, Key, PROJECT},
+    fixtures::{Fixture, PROJECT},
     net::Http,
-    reader::{LOGIN, ORIGIN, Reader, approve_projects, pair},
+    reader::Reader,
 };
 use axum::http::{StatusCode, header};
-use checklist_domain::{browser_selector, identity::encode_secret};
-use checklist_store_runtime::identity::BrowserPeer;
-use reqwest::{Method, Response};
+use checklist_domain::browser_selector;
+use reqwest::Response;
 use serde_json::{Value, json};
 
 pub(crate) const ARCHIVED_PROJECT: &str = "archived-people-project";
@@ -22,8 +25,7 @@ pub(crate) fn selector(project_id: &str) -> String {
 }
 
 pub(crate) async fn start_people_fixture() -> (Fixture, Http, crate::net::Running) {
-    let f = Fixture::new().await;
-    f.store.prepare_event_window().await.unwrap();
+    let f = crate::browser_support::event_fixture().await;
     crate::seed::seed_tickets(&f).await;
     crate::seed_people::seed_all(&f).await;
     let (http, running) = Http::start(&f).await;
@@ -40,59 +42,6 @@ pub(crate) async fn enroll_agent_pair(f: &Fixture, seed_base: u8) -> (Reader, Re
     let agents_only =
         enroll_single(f, json!(["projects_read", "agents_read"]), seed_base + 1).await;
     (full, agents_only)
-}
-
-pub(crate) async fn enroll_projects(f: &Fixture, projects: Value, seed_byte: u8) -> Reader {
-    let issuer = uuid::Uuid::new_v4().to_string();
-    let key = Key::new();
-    let approved = approve_projects(f, &issuer, &key, projects).await;
-    let session = encode_secret(&[seed_byte; 16]);
-    let peer = BrowserPeer {
-        login: LOGIN,
-        origin: ORIGIN,
-        session: &session,
-    };
-    Reader {
-        credentials: pair(f, &approved, &issuer, &key, peer).await,
-        key,
-        session,
-    }
-}
-
-pub(crate) async fn enroll_single(f: &Fixture, capabilities: Value, seed_byte: u8) -> Reader {
-    enroll_projects(
-        f,
-        json!([{"project_id": PROJECT, "capabilities": capabilities}]),
-        seed_byte,
-    )
-    .await
-}
-
-fn browser_get(http: &Http, reader: &Reader, path: &str) -> reqwest::RequestBuilder {
-    http.browser_request(&http.gateway, Method::GET, path, reader)
-}
-
-pub(crate) async fn get_browser(http: &Http, reader: &Reader, path: &str) -> Response {
-    browser_get(http, reader, path).send().await.unwrap()
-}
-
-pub(crate) async fn get_browser_inm(
-    http: &Http,
-    reader: &Reader,
-    path: &str,
-    etag: &str,
-) -> Response {
-    let conditional = browser_get(http, reader, path).header(header::IF_NONE_MATCH, etag);
-    conditional.send().await.unwrap()
-}
-
-pub(crate) async fn get_owner_web(http: &Http, f: &Fixture, path: &str) -> Response {
-    http.native
-        .get(format!("{}/v1/owner/web{path}", http.url))
-        .bearer_auth(&f.owner.access_token)
-        .send()
-        .await
-        .unwrap()
 }
 
 pub(crate) async fn json_ok(resp: Response, label: &str) -> (Value, Option<String>) {

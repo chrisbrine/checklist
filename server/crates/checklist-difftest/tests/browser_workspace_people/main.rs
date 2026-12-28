@@ -2,17 +2,11 @@
 //! shared Agents work-view, Received, and Activity timeline reads across
 //! browser gateway and `/v1/owner/web`.
 
-#[path = "../identity_support/agent.rs"]
-pub mod fixtures;
-#[path = "../browser_reader/net.rs"]
-pub mod net;
-#[path = "../browser_reader/reader.rs"]
-pub mod reader;
-#[path = "../browser_reader/seed.rs"]
-pub mod seed;
-
-use fixtures::Fixture;
-use reader::{LOGIN, ORIGIN, Reader};
+#[path = "../browser_support/mod.rs"]
+mod browser_support;
+pub use browser_support::{fixtures, net, reader, seed};
+#[path = "../browser_support/reads.rs"]
+mod reads;
 
 mod helpers;
 mod seed_people;

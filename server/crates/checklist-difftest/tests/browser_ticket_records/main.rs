@@ -1,18 +1,14 @@
 //! Full PostgreSQL integration suite for `checklist-store-ticket-records` (CL-921 / CL-864 T8).
 
-#[path = "../identity_support/agent.rs"]
-pub mod fixtures;
+#[path = "../browser_support/mod.rs"]
+mod browser_support;
+pub use browser_support::{fixtures, net, reader, seed};
 #[path = "../browser_reader_m2/seed.rs"]
 pub mod m2_seed;
-#[path = "../browser_reader/net.rs"]
-pub mod net;
-#[path = "../browser_reader/reader.rs"]
-pub mod reader;
-#[path = "../browser_reader/seed.rs"]
-pub mod seed;
+#[path = "../browser_support/reads.rs"]
+mod reads;
 
 use fixtures::Fixture;
-use reader::{LOGIN, ORIGIN, Reader};
 
 mod helpers;
 mod pg_counter;

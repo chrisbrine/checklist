@@ -1,13 +1,8 @@
 //! PostgreSQL integration suite for `checklist-store-ticket-browser` and CL-914 (CL-864 T1).
 
-#[path = "../identity_support/agent.rs"]
-pub mod fixtures;
-#[path = "../browser_reader/net.rs"]
-pub mod net;
-#[path = "../browser_reader/reader.rs"]
-pub mod reader;
-#[path = "../browser_reader/seed.rs"]
-pub mod seed;
+#[path = "../browser_support/mod.rs"]
+mod browser_support;
+pub use browser_support::{fixtures, net, reader, seed};
 #[path = "../browser_reader_m2/seed.rs"]
 pub mod m2_seed;
 
@@ -22,7 +17,6 @@ use axum::http::StatusCode;
 use fixtures::Fixture;
 use helpers::{assert_parity, get_browser, setup_seeded, start_env};
 use net::Http;
-use reader::{LOGIN, ORIGIN, Reader};
 use serde_json::Value;
 
 #[tokio::test]

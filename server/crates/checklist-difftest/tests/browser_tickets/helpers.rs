@@ -1,12 +1,11 @@
-use super::fixtures::{Fixture, Key, PROJECT, sign_command};
+use super::fixtures::{Fixture, PROJECT, sign_command};
 use super::m2_seed;
 use super::net::{Http, Running, body};
-use super::reader::{self, LOGIN, ORIGIN, Reader, approve_projects, pair};
+use super::reader::{self, Reader};
 use super::seed;
 use axum::http::{StatusCode, header};
 use checklist_domain::{browser_selector, identity::encode_secret};
 use checklist_store_events::{EventDraft, finish_transaction};
-use checklist_store_runtime::identity::BrowserPeer;
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -20,8 +19,7 @@ pub(crate) struct TestEnv {
 }
 
 pub(crate) async fn setup_seeded() -> Fixture {
-    let f = Fixture::new().await;
-    f.store.prepare_event_window().await.unwrap();
+    let f = crate::browser_support::event_fixture().await;
     seed::seed_tickets(&f).await;
     m2_seed::seed(&f).await;
     f
@@ -97,21 +95,7 @@ pub(crate) async fn get_with_etag(
 }
 
 pub(crate) async fn enroll_scope(f: &Fixture, scope: Value) -> Reader {
-    let issuer = Uuid::new_v4().to_string();
-    let key = Key::new();
-    let session = encode_secret(&[29; 16]);
-    let approved = approve_projects(f, &issuer, &key, scope).await;
-    let peer = BrowserPeer {
-        login: LOGIN,
-        origin: ORIGIN,
-        session: &session,
-    };
-    let credentials = pair(f, &approved, &issuer, &key, peer).await;
-    Reader {
-        credentials,
-        key,
-        session,
-    }
+    crate::browser_support::enroll_projects(f, scope, 29).await
 }
 
 fn command_router(f: &Fixture) -> axum::Router {

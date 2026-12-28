@@ -1,11 +1,9 @@
-#[path = "identity_support/agent.rs"]
-pub mod fixtures;
-#[path = "browser_reader_m2/bounds.rs"]
-mod m2_bounds;
-#[path = "browser_reader_m2/caching_fixture.rs"]
-mod caching_fixture;
+mod browser_support;
+pub use browser_support::{fixtures, net, reader, seed};
 #[path = "browser_reader_m2/caching.rs"]
 mod caching;
+#[path = "browser_reader_m2/caching_fixture.rs"]
+mod caching_fixture;
 #[path = "browser_reader_m2/caching_invalidation.rs"]
 mod caching_invalidation;
 #[path = "browser_reader_m2/caching_part2.rs"]
@@ -16,32 +14,26 @@ mod caching_part2_invalidation;
 mod caching_part2_regressions;
 #[path = "browser_reader_m2/caching_part2_regressions_io.rs"]
 mod caching_part2_regressions_io;
+#[path = "browser_reader_m2/bounds.rs"]
+mod m2_bounds;
 #[path = "browser_reader_m2/events.rs"]
 mod m2_events;
 #[path = "browser_reader_m2/seed.rs"]
 mod m2_seed;
-#[path = "browser_reader/net.rs"]
-pub mod net;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
-#[path = "browser_reader/seed.rs"]
-pub mod seed;
 
 #[path = "browser_reader_m2/caddy.rs"]
 mod caddy;
 
 use axum::http::{StatusCode, header};
 use checklist_domain::{browser_selector, identity::encode_secret};
-use checklist_store_runtime::identity::BrowserPeer;
-use fixtures::{Fixture, Key, OTHER_PROJECT, PROJECT};
+use fixtures::{Fixture, OTHER_PROJECT, PROJECT};
 use net::{Http, body};
-use reader::{LOGIN, ORIGIN, Reader, approve_projects, pair};
+use reader::Reader;
 use reqwest::{Method, RequestBuilder};
 use serde_json::json;
 
 pub(crate) async fn start_m2_http() -> (Fixture, Reader, Http, net::Running) {
-    let f = Fixture::new().await;
-    f.store.prepare_event_window().await.unwrap();
+    let f = crate::browser_support::event_fixture().await;
     seed::seed_tickets(&f).await;
     m2_seed::seed(&f).await;
     let reader = enroll(&f).await;
@@ -105,21 +97,7 @@ async fn enroll(f: &Fixture) -> Reader {
 }
 
 async fn enroll_scope(f: &Fixture, scope: serde_json::Value) -> Reader {
-    let issuer = uuid::Uuid::new_v4().to_string();
-    let key = Key::new();
-    let session = encode_secret(&[22; 16]);
-    let approved = approve_projects(f, &issuer, &key, scope).await;
-    let peer = BrowserPeer {
-        login: LOGIN,
-        origin: ORIGIN,
-        session: &session,
-    };
-    let credentials = pair(f, &approved, &issuer, &key, peer).await;
-    Reader {
-        credentials,
-        key,
-        session,
-    }
+    crate::browser_support::enroll_projects(f, scope, 22).await
 }
 
 const ROUTES: &[(&str, &str)] = &[

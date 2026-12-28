@@ -1,15 +1,16 @@
 //! Shared HTTP, enrollment, validator, and privacy helpers for `browser_ticket_records` (CL-921).
 
+pub(crate) use crate::reads::{get_browser, get_browser_inm, get_owner_web};
 use crate::{
-    fixtures::{Fixture, Key, PROJECT},
+    fixtures::{Fixture, PROJECT},
     net::{Http, Running},
-    reader::{self, LOGIN, ORIGIN, Reader, approve_projects, pair},
+    reader::{self, Reader},
+    reads::enroll_single,
     seed_records,
 };
 use axum::http::{StatusCode, header};
-use checklist_domain::{browser_selector, identity::encode_secret};
-use checklist_store_runtime::identity::BrowserPeer;
-use reqwest::{Method, Response};
+use checklist_domain::browser_selector;
+use reqwest::Method;
 use serde_json::{Value, json};
 
 pub(crate) const PRIVATE_MARKER: &str = "PRIVATE_MARKER";
@@ -24,8 +25,7 @@ pub(crate) struct SeededEnv {
 }
 
 pub(crate) async fn start_seeded_env() -> SeededEnv {
-    let f = Fixture::new().await;
-    f.store.prepare_event_window().await.unwrap();
+    let f = crate::browser_support::event_fixture().await;
     seed_records::seed_full(&f).await;
     let full = reader::enroll_all(&f).await;
     let (http, _running) = Http::start(&f).await;
@@ -56,51 +56,7 @@ pub(crate) fn all_eleven_paths(sel: &str, ticket: &str) -> [String; 11] {
 }
 
 pub(crate) async fn enroll_caps(f: &Fixture, capabilities: Value) -> Reader {
-    let issuer = uuid::Uuid::new_v4().to_string();
-    let key = Key::new();
-    let session = encode_secret(&[44; 16]);
-    let scope = json!([{"project_id": PROJECT, "capabilities": capabilities}]);
-    let approved = approve_projects(f, &issuer, &key, scope).await;
-    let peer = BrowserPeer {
-        login: LOGIN,
-        origin: ORIGIN,
-        session: &session,
-    };
-    let credentials = pair(f, &approved, &issuer, &key, peer).await;
-    Reader {
-        credentials,
-        key,
-        session,
-    }
-}
-
-pub(crate) async fn get_browser(http: &Http, reader: &Reader, path: &str) -> Response {
-    http.browser_request(&http.gateway, Method::GET, path, reader)
-        .send()
-        .await
-        .unwrap()
-}
-
-pub(crate) async fn get_browser_inm(
-    http: &Http,
-    reader: &Reader,
-    path: &str,
-    etag: &str,
-) -> Response {
-    http.browser_request(&http.gateway, Method::GET, path, reader)
-        .header(header::IF_NONE_MATCH, etag)
-        .send()
-        .await
-        .unwrap()
-}
-
-pub(crate) async fn get_owner_web(http: &Http, f: &Fixture, path: &str) -> Response {
-    http.native
-        .get(format!("{}/v1/owner/web{path}", http.url))
-        .bearer_auth(&f.owner.access_token)
-        .send()
-        .await
-        .unwrap()
+    enroll_single(f, capabilities, 44).await
 }
 
 pub(crate) async fn get_json_browser(
