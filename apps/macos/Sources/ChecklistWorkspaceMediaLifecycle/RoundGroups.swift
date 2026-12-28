@@ -25,14 +25,23 @@ extension RoundVisit {
         }
         let choice = try choice()
         let shown = try MediaBulkPreview(snapshot: data, query: query, choice: choice, drafts: notes, open: pending)
-        guard !shown.items.isEmpty else { throw ClientError.invalidRequest }
         let args = try shown.arguments
         var lines = ["\(shown.items.count) selected · \(mediaTitle(form["decision"]))", form["note"]]
-        if shown.omitted > 0 { lines.append("\(shown.omitted) excluded, including any pending edits.") }
+        lines += Self.omissionLines(shown)
         if shown.agentChanges > 0 { lines.append("\(shown.agentChanges) flagged for changes by an agent.") }
         lines += shown.rows.map(\.label)
         return .init(kind: .prepare_group, method: "media_bulk_prepare", fields: args,
                      lines: lines.filter { !$0.isEmpty }, observation: data)
+    }
+
+    static func omissionLines(_ shown: MediaBulkPreview) -> [String] {
+        var lines: [String] = []
+        for reason in MediaBulkOmission.allCases {
+            guard let count = shown.omissions[reason], count > 0 else { continue }
+            lines.append("\(count) skipped · \(reason.rawValue)")
+            lines += (shown.skipped[reason] ?? []).map { "Skipped · " + $0 }
+        }
+        return lines
     }
 
     private func choice() throws -> MediaBulkChoice {
@@ -51,7 +60,13 @@ extension RoundVisit {
         if ids == nil, form["mode"] == "group" {
             let row = try form.reference("group", kind: "items")
             guard !row.group.isEmpty else { throw ClientError.invalidRequest }
-            filter["metadata"] = .object(row.group)
+            // Server metadata filters match subsets. Bind the exact path, including missing fields.
+            let disposition = form["filter"]
+            let members = records.rows.filter { candidate in
+                candidate.group == row.group && (disposition.isEmpty || candidate.disposition == disposition)
+            }
+            guard !members.isEmpty else { throw ClientError.invalidRequest }
+            ids = members.map(\.id)
         }
         if !form["filter"].isEmpty { filter["dispositions"] = .array([.string(form["filter"])]) }
         return .init(api: api, round: round, list: records.list, explicit: ids, filter: .object(filter))
@@ -149,9 +164,12 @@ extension RoundVisit {
         let items = try part.requireArray("items")
         let ids = try items.map { try $0.requiredText("item_id") }
         let query = try selection(records, retry: ids)
-        guard let check = try await query.read(), check["manifest_id"] == data["manifest_id"],
-              check["observed_context_token"] == data["intent"]["observed_context_token"],
-              check["entries"].array.count == ids.count else { throw WatchIssue.changed }
+        guard let check = try await query.read(), check["entries"].array.count == ids.count,
+              check["context_attention"].bool == false, check["manifest_id"] == data["manifest_id"] else {
+            throw WatchIssue.changed
+        }
+        let fence = try MediaBulkPreview.fence(check)
+        guard fence.allSatisfy({ data["intent"][$0.key] == $0.value }) else { throw WatchIssue.changed }
         try await verifyItems(items, check: check)
         try await validate()
     }

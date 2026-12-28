@@ -40,7 +40,9 @@ struct RoundControls {
                 drafts["preview_rework"] = RoundForm.limits
                 if records.closure?.isBlocked == false { proposals.append("close_round") }
             }
-            if !records.links.isEmpty { proposals.append("send_result") }
+            if records.hasDestinations {
+                proposals.append("send_result")
+            }
         }
         if ["open", "closed"].contains(records.state), !records.attention { proposals.append("create_successor") }
         if ["closed", "canceled"].contains(records.state) { proposals.append("archive_round") }
@@ -69,7 +71,9 @@ extension RoundVisit {
             view.receipts = ["Waiting for the original receipt."]
         } else if let preview {
             view.preview = Array(form.slice(preview.lines, "preview"))
-            controls.proposals = [preview.kind.rawValue]
+            if preview.kind != .prepare_group || !preview.fields["items", default: .null].array.isEmpty {
+                controls.proposals = [preview.kind.rawValue]
+            }
             controls.drafts["back"] = ["section": 20]
         } else if !receipt.isEmpty {
             try showReceipt(&view)

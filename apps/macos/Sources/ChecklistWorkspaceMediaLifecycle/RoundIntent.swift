@@ -21,6 +21,7 @@ struct RoundIntent: Equatable, Sendable {
 extension RoundVisit {
     func intent(_ kind: RoundEffect, _ records: RoundRecords) async throws -> RoundIntent {
         switch kind {
+        case .send_result: return try await deliveryIntent(records)
         case .prepare_group: return try await group(records, prior: operation)
         case .create_rework: return try await rework(records)
         case .create_successor: return try successor(records)
@@ -36,9 +37,6 @@ extension RoundVisit {
         case .close_round:
             guard let closure = records.closure, !closure.isBlocked, !records.attention else { throw WatchIssue.changed }
             return .init(kind: kind, method: "media_round_finish", fields: closure.fields, lines: ["All closure checks passed."])
-        case .send_result:
-            try records.verifyLinks(project: api.project)
-            return .init(kind: kind, method: "media_round_send_result", fields: args, lines: records.links)
         case .archive_round:
             return .init(kind: kind, method: "media_round_archive", fields: args, lines: ["The round remains in history."])
         case .cancel_round, .delete_round:

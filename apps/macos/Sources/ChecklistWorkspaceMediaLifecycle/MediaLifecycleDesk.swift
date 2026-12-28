@@ -15,7 +15,8 @@ import ChecklistWorkspaceAdminHost
     private let changed: @MainActor () -> Void
     private var visit: RoundVisit?
     private var working = false
-    var confirm: @MainActor (String, String) -> Bool = showConfirmation
+    var confirm: (@MainActor (String, String) -> Bool)?
+    private(set) var alert: NSAlert?
 
     package init(client: ChecklistClient, project: String, round: String,
                  authorized: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void) {
@@ -38,7 +39,7 @@ import ChecklistWorkspaceAdminHost
 
     package func propose(_ name: String) async throws -> AdminSnapshot {
         try await use { current in
-            let reply = try await current.perform(name, confirm: confirm)
+            let reply = try await current.perform(name, confirm: confirm ?? showConfirmation)
             try await current.validate()
             if current.didChange {
                 MediaRoundDesk.of(api.client, .init(api.project, round)).follow()
@@ -51,6 +52,13 @@ import ChecklistWorkspaceAdminHost
     package func end() {
         visit?.active = false
         visit = nil
+        guard let alert else { return }
+        self.alert = nil
+        alert.informativeText = ""
+        let scroll = alert.accessoryView as? NSScrollView
+        (scroll?.documentView as? NSTextView)?.string = ""
+        if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+        alert.window.orderOut(nil)
     }
 
     private func use(_ action: (RoundVisit) async throws -> AdminSnapshot) async throws -> AdminSnapshot {
@@ -74,7 +82,7 @@ import ChecklistWorkspaceAdminHost
         }
     }
 
-    private static func showConfirmation(_ title: String, _ detail: String) -> Bool {
+    private func showConfirmation(_ title: String, _ detail: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.alertStyle = .warning
@@ -90,7 +98,9 @@ import ChecklistWorkspaceAdminHost
         }
         alert.addButton(withTitle: "Go back").keyEquivalent = "\r"
         alert.addButton(withTitle: "Confirm").keyEquivalent = ""
-        return alert.runModal() == .alertSecondButtonReturn
+        self.alert = alert
+        defer { self.alert = nil }
+        return alert.runModal() == .alertSecondButtonReturn && self.alert === alert && authorized
     }
 }
 
@@ -131,11 +141,12 @@ import ChecklistWorkspaceAdminHost
 
     func read() async throws -> AdminSnapshot {
         controls = RoundControls()
-        if try await recover() { return try snapshot(pending ? .pending : .recorded) }
+        let recovery = try await recover()
+        if recovery == .receipt { return try snapshot(pending ? .pending : .recorded) }
         if deleted { return try await deletionReceipt() }
         let latest = try await RoundRecords.fetch(api, round: round, search: records?.search)
         try await validate()
-        if records != latest {
+        if records != latest || recovery == .absent {
             let saved = try await loadNotes()
             form = RoundForm()
             form.values = saved
@@ -148,6 +159,9 @@ import ChecklistWorkspaceAdminHost
             receipt = Self.delivery(latest.header["last_result_sent"])
             if receipt.isEmpty { receipt = ["No delivery recorded."] }
             showedDelivery = true
+        }
+        if recovery == .absent {
+            return try snapshot(.stale, "The server never received this change. Review the round before trying again.")
         }
         return try snapshot()
     }

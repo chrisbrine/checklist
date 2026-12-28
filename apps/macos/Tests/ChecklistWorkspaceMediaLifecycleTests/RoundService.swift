@@ -4,6 +4,12 @@ import XCTest
 @testable import ChecklistTestFixtures
 
 final class RoundService: Sendable {
+    enum Scenario: Sendable {
+        case withdrawal, noLinks, wrongProject, relinked, newDigest, closed, afterFirst
+        case missingCharacter, withoutTakes, absence, ambiguous, decided
+    }
+
+    let options = Record<Scenario>()
     let state: String
     let changes = Record<Int>()
     let sends = Record<String>()
@@ -28,12 +34,22 @@ final class RoundService: Sendable {
                 return true
             }
             if request.method == "GET", let id = posted.values.first, request.path == "/v1/commands/" + id {
-                if lookupAvailable.values.last == false { reply.send(503); return true }
-                reply.json(OwnerFixture.receipt(id, data: ["id": "round"]), headers: ["Cache-Control": "no-store"])
+                lookup(id, reply: reply)
                 return true
             }
             guard request.method == "POST", request.path.hasPrefix("/v1/commands/media_") else { return false }
             return respond(request, reply, service)
+        }
+    }
+
+    private func lookup(_ id: String, reply: LoopbackHTTPS.Reply) {
+        if lookupAvailable.values.last == false { reply.send(503); return }
+        if options.values.contains(.absence) {
+            reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
+        } else if options.values.contains(.ambiguous) {
+            reply.send(404)
+        } else {
+            reply.json(OwnerFixture.receipt(id, data: ["id": "round"]), headers: ["Cache-Control": "no-store"])
         }
     }
 
@@ -67,29 +83,51 @@ final class RoundService: Sendable {
         case "/v1/projects/p/tickets": return ["tasks": [["id": "ticket", "key": "ART-1", "project_id": "p", "title": "Art"]]]
         case "/v1/queries/media_round_deletion_get":
             return ["project_id": "p", "round_id": "round", "deleted": true, "counts": ["file": 2]]
-        default: return nil
+        default: return resultRead(request.path)
         }
     }
 
     private func response(_ command: String) -> [String: Any] {
         switch command {
         case "media_bulk_prepare": operation
-        case "media_round_send_result": ["sends": [["task_key": "ART-1", "delivery_state": "queued"]]]
+        case "media_round_send_result":
+            ["sends": [["task_key": options.values.contains(.withdrawal) ? "ART-2" : "ART-1", "delivery_state": "queued"]]]
         default: ["id": "round"]
         }
     }
 
     private var header: [String: Any] {
-        ["id": "round", "project_id": "p", "title": "Painted skies", "revision": changes.values.last ?? 9,
+        var data: [String: Any] = ["id": "round", "project_id": "p", "title": "Painted skies", "revision": changes.values.last ?? 9,
          "state": state, "observed_context_token": "private-observation", "task_id": "ticket",
          "task": ["id": "ticket", "key": "ART-1"], "manifest": ["id": "manifest", "digest": fixtureDigest],
          "type_revision": ["schema": ["fields": [["id": "location"]]]],
          "closure_readiness": ["pending": 0, "stale": 0, "missing_follow_up": 0], "closure_readiness_blockers": []]
+        if options.values.contains(.withdrawal) {
+            data["last_result_sent"] = ["sends": [
+                ["task_id": "ticket", "task_key": "ART-1", "decision_ids": ["unchanged"]],
+                ["task_id": "B", "task_key": "ART-2", "decision_ids": ["before"]],
+            ]]
+        }
+        if options.values.contains(.noLinks) { data["task_id"] = nil; data["task"] = nil }
+        return data
     }
 
     private func row(_ index: Int) -> [String: Any] {
         var data: [String: Any] = ["id": "item-\(index)", "target_id": "target-\(index)", "title": "Sky \(index)",
                                    "revision": 2, "disposition": "pending", "group_path": [["field_id": "location", "value": "West"]]]
+        if options.values.contains(.withdrawal) {
+            data["decision_id"] = index == 1 ? "withdrawal" : "unchanged"
+            data["disposition"] = index == 1 ? "pending" : "accepted"
+        }
+        if options.values.contains(.decided) {
+            data["disposition"] = "accepted"
+            data["decision_id"] = "accepted"
+        }
+        if options.values.contains(.missingCharacter) {
+            let character: Any = index == 0 ? NSNull() as Any : "Mira"
+            data["group_path"] = [["field_id": "character", "value": character],
+                                  ["field_id": "animation_label", "value": "Walk"]]
+        }
         if followUp {
             data["disposition"] = "changes_requested"
             data["decision_id"] = "decision-\(index)"
@@ -99,7 +137,7 @@ final class RoundService: Sendable {
 
     private func entry(_ index: Int) -> [String: Any] {
         ["item_id": "item-\(index)", "title": "Sky \(index)", "target_id": "target-\(index)", "expected_revision": 2,
-         "review_basis_signature": fixtureDigest, "disposition": "pending", "candidate_ids": ["take-\(index)"]]
+         "review_basis_signature": fixtureDigest, "disposition": "pending", "candidate_ids": options.values.contains(.withoutTakes) ? [] : ["take-\(index)"]]
     }
 
     private func selected(_ request: LoopbackHTTPS.Request) -> [String: Any] {
@@ -116,8 +154,11 @@ final class RoundService: Sendable {
     }
 
     private var selection: [String: Any] {
-        ["round_id": "round", "expected_revision": 9, "observed_context_token": "private-observation", "state": state,
-         "manifest_id": "manifest", "manifest_digest": fixtureDigest, "context_attention": false, "selected_count": 2,
+        let changed = options.values.contains(.relinked) || (options.values.contains(.afterFirst) && !posted.values.isEmpty)
+        return ["round_id": "round", "expected_revision": changed ? 10 : 9, "observed_context_token": "private-observation",
+         "state": options.values.contains(.closed) ? "closed" : state,
+         "manifest_id": "manifest", "manifest_digest": options.values.contains(.newDigest) ? String(repeating: "b", count: 64) : fixtureDigest,
+         "context_attention": false, "selected_count": 2,
          "unpublished": 0, "entries": [entry(0), entry(1)]]
     }
 
@@ -137,7 +178,8 @@ final class RoundService: Sendable {
              "state": count > index ? (failed.values.contains(index) ? "failed" : "committed") : "uncommitted"]
         }
         return ["id": groupID, "project_id": "p", "round_id": "round", "manifest_id": "manifest",
-                "action": ["disposition": "accepted"], "intent": ["observed_context_token": "private-observation"],
+                "action": ["disposition": "accepted"], "intent": ["observed_context_token": "private-observation",
+                    "expected_revision": 9, "round_id": "round", "manifest_id": "manifest", "manifest_digest": fixtureDigest],
                 "failed_item_ids": failed.values.map { "item-\($0)" },
                 "chunk_results": parts, "counts": ["uncommitted": 2 - count], "selection": [entry(0), entry(1)]]
     }

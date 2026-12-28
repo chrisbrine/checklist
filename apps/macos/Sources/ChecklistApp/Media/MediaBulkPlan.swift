@@ -92,7 +92,8 @@ package struct MediaBulkPreview {
     let choice: MediaBulkChoice
     package let items: [WatchValue]
     package let rows: [MediaRow]
-    let omissions: [MediaBulkOmission: Int64]
+    package let omissions: [MediaBulkOmission: Int64]
+    package let skipped: [MediaBulkOmission: [String]]
     package let agentChanges: Int
     package var omitted: Int64 { omissions.values.reduce(0, +) }
     var blocked: String? { items.isEmpty ? "No item in this selection can take this decision." : nil }
@@ -104,12 +105,15 @@ package struct MediaBulkPreview {
         var entries: [WatchValue] = []
         var shown: [MediaRow] = []
         var leftOut: [MediaBulkOmission: Int64] = [.unpublished: snapshot["unpublished"].integer ?? 0]
+        var excluded: [MediaBulkOmission: [String]] = [:]
         var changes = 0
         for row in try snapshot.requireArray("entries") {
             let id = try row.requiredText("item_id")
             let draft = drafts[id.opaqueID] ?? .null
             switch open.contains(id.opaqueID) ? .failure(.openDecision) : Self.entry(row, draft: draft, choice: choice) {
-            case .failure(let reason): leftOut[reason, default: 0] += 1
+            case .failure(let reason):
+                leftOut[reason, default: 0] += 1
+                excluded[reason, default: []].append(row.text("title") ?? id)
             case .success(let entry):
                 entries.append(try .object(MediaBulkPlan.entry(row).fields.merging(entry) { _, value in value }))
                 shown.append(try MediaRow(row, key: "item_id"))
@@ -121,6 +125,7 @@ package struct MediaBulkPreview {
         items = entries
         rows = shown
         omissions = leftOut
+        skipped = excluded
         agentChanges = changes
     }
     package var arguments: [String: WatchValue] {
@@ -163,7 +168,7 @@ package struct MediaBulkPreview {
     }
 }
 
-enum MediaBulkOmission: String, CaseIterable, Error {
+package enum MediaBulkOmission: String, CaseIterable, Error {
     case unpublished = "unpublished"
     case sameDecision = "already have this decision"
     case otherDecision = "already have another decision"

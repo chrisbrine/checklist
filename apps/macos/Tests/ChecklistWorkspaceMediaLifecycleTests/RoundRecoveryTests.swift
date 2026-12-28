@@ -68,6 +68,7 @@ extension MediaLifecycleTests {
 
     func testDirectionAndDeliveryUseTrustedFields() async throws {
         let service = RoundService()
+        service.options.add(.decided)
         let fixture = try service.fixture()
         try await fixture.withSession { _ in
             let desk = makeDesk(fixture.client)

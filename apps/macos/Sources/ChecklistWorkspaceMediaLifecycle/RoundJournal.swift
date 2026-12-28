@@ -80,21 +80,35 @@ extension RoundVisit {
         return "Recorded."
     }
 
-    func recover() async throws -> Bool {
+    enum Recovery { case none, receipt, absent }
+
+    func recover() async throws -> Recovery {
         let target = key("command")
-        guard let saved = try await api.client.featureCommand(for: target) else { pending = false; return false }
+        guard let saved = try await api.client.featureCommand(for: target) else { pending = false; return .none }
         guard let content = saved.content, let kind = RoundEffect(rawValue: String(decoding: content, as: UTF8.self))
         else { throw WatchIssue.changed }
         pending = true
         try await validate()
         do {
-            let reply = try await OwnerResult.recoverFeature(saved.id, target: target, using: api.client)
+            // Only the transport can verify an authoritative absence and rule out an in-flight send.
+            guard let result = try await api.client.recoverCommand(saved.id, retiringAbsence: true) else {
+                try await validate()
+                guard try await api.client.featureCommand(for: target) == nil else { throw WatchIssue.changed }
+                try await validate()
+                pending = false
+                preview = nil
+                operation = nil
+                receipt = []
+                return .absent
+            }
+            try await validate()
+            let reply = try await OwnerResult.observe(result, feature: target, using: api.client)
             try await settle(reply, kind: kind)
         } catch {
             pending = try await api.client.featureCommand(for: target) != nil
             throw error
         }
-        return true
+        return .receipt
     }
 
     private func settle(_ result: OwnerResult, kind: RoundEffect) async throws {
@@ -104,13 +118,10 @@ extension RoundVisit {
         guard case let .committed(id, data) = result else { return }
         switch kind {
         case .prepare_group:
-            let operationID = try data.requiredText("id")
-            guard data["round_id"] == .string(round), data["project_id"] == .string(api.project) else { throw WatchIssue.changed }
-            if records == nil { records = try await RoundRecords.fetch(api, round: round) }
-            try await showOperation(operationID)
+            try await prepared(data)
         case .delete_round:
-            deleted = true
             _ = try await deletionReceipt()
+            guard deleted else { return }
         case .send_result: receipt = Self.delivery(data)
         case .create_rework: receipt = ["Rework tickets recorded."] + data["created_task_ids"].array.compactMap(\.string)
         case .create_successor: receipt = ["Follow-up created · " + (data.text("title") ?? "Draft")]
@@ -123,10 +134,24 @@ extension RoundVisit {
         didChange = true
     }
 
+    private func prepared(_ data: WatchValue) async throws {
+        let operationID = try data.requiredText("id")
+        guard data["round_id"] == .string(round), data["project_id"] == .string(api.project) else { throw WatchIssue.changed }
+        if records == nil { records = try await RoundRecords.fetch(api, round: round) }
+        try await showOperation(operationID)
+    }
+
     func deletionReceipt() async throws -> AdminSnapshot {
         let data = try await api.query("media_round_deletion_get", ["round_id": .string(round)])
         guard data["project_id"] == .string(api.project), data["round_id"] == .string(round),
               let done = data["deleted"].bool else { throw WatchIssue.changed }
+        if done, !deleted {
+            try await store(nil, purpose: "text")
+            try await store(nil, purpose: "group")
+            form = RoundForm()
+            operation = nil
+            deleted = true
+        }
         receipt = [done ? "Round deleted" : "Deletion in progress"]
         if let state = data.text("cleanup_state") { receipt.append("File cleanup · " + mediaTitle(state)) }
         if let reason = data.text("reason") { receipt.append(reason) }

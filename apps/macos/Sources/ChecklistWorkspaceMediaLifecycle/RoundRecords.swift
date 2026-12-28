@@ -81,22 +81,16 @@ struct RoundRecords: Equatable, Sendable {
         return try await api.client.ownerRead(["v1", "projects", api.project, "epics"], project: api.project, arguments: args)
     }
 
+    var hasDestinations: Bool {
+        !links.isEmpty || !header["last_result_sent"]["sends"].array.isEmpty
+    }
+
     var links: [String] {
         var seen = Set<OpaqueID>()
         return ([header] + rows.map(\.record)).compactMap { row in
             guard let id = row["task_id"].string ?? row["task"]["id"].string,
                   seen.insert(id.opaqueID).inserted else { return nil }
             return row["task"].text("key", "title") ?? id
-        }
-    }
-
-    func verifyLinks(project: String) throws {
-        guard !links.isEmpty else { throw WatchIssue.changed }
-        for record in [header] + rows.map(\.record) {
-            let task = record["task"]
-            guard let id = record["task_id"].string ?? task["id"].string else { continue }
-            guard id.opaqueID == task["id"].string.opaqueID, task["key"].string != nil, task["purged"].bool != true,
-                  task["project_id"].string.map({ $0.opaqueID == project.opaqueID }) != false else { throw WatchIssue.changed }
         }
     }
 }
@@ -107,11 +101,11 @@ extension MediaRow {
     var canCarry: Bool { !["stale", "pending"].contains(disposition) && record["decision_id"].string != nil }
     var group: [String: WatchValue] {
         record["group_path"].array.reduce(into: [:]) { result, field in
-            if let id = field["field_id"].string, field["value"] != .null { result[id] = field["value"] }
+            if let id = field["field_id"].string { result[id] = field["value"] }
         }
     }
     var groupName: String {
-        record["group_path"].array.compactMap { $0["value"].display }.joined(separator: " › ")
+        record["group_path"].array.map { $0["value"].display ?? "Unspecified" }.joined(separator: " › ")
     }
     var label: String { record.text("title", "name") ?? id }
 }
