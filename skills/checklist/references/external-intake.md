@@ -11,7 +11,7 @@ Discovered tools only; omit `command_id` on new writes; pass `expected_revision`
 
 ## Checks
 
-- Automatic global check defaults to **48 h** (`integration_check_interval_hours`: 24–720 or `null` off via `integration_settings_save`).
+- Automatic global check defaults to **48 h** (`integration_check_interval_hours`: 0.1–720 or `null` off via `integration_settings_save`).
 - Run `integration_check_start`: `scope: "project"` (`project_id`) or `"global"` (orchestrator or `agent_rule_changes=allowed`). Active runs join (`joined: true`) with your own `operation_id` and `run_id`.
 - Wait via `operation_wait`; read runs, `reason_code`, `carried_over` via `integration_status`.
 - Restore pauses links (`INTEGRATION_LINK_PAUSED_RESTORE`); `integration_links_resume` is Mac-app owner-only (`human_request_create`).

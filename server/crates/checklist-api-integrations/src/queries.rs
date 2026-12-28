@@ -10,7 +10,7 @@ use checklist_store_integrations::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::IntegrationApiService as Svc;
 use crate::auth::{authenticate_caller, authorized_read_projects, filter_rule_allowed_projects};
@@ -142,7 +142,7 @@ async fn integration_status(svc: &Svc, access: &str, args: &Value) -> ApiRes {
         .count() as u64;
     let lv: Vec<_> = links.into_iter().map(link_json).collect();
     Ok(json!({
-        "interval_hours": cfg.check_interval_hours, "settings_revision": cfg.settings_revision,
+        "interval_hours": wire_hours(cfg.check_interval_hours), "settings_revision": cfg.settings_revision,
         "last_run": last, "next_run_at": next, "active_run": active,
         "paused_restore_count": paused, "links": lv,
     }))
@@ -152,7 +152,7 @@ async fn load_status_runs(
     svc: &Svc,
     pid: Option<&str>,
     allowed: Option<(&[String], i32)>,
-    hours: Option<i32>,
+    hours: Option<f64>,
 ) -> ApiRes<(Option<Value>, Option<Value>, Option<String>)> {
     let store = svc.store.integrations();
     let global = store.latest_check_run(Sk::Global, None).await?;
@@ -238,7 +238,7 @@ pub(crate) const fn is_active_run(s: Cs) -> bool {
 
 pub(crate) async fn compute_next_run_at(
     svc: &Svc,
-    hours: Option<i32>,
+    hours: Option<f64>,
     latest: Option<&CheckRunRecord>,
 ) -> ApiRes<Option<String>> {
     let Some(h) = hours else { return Ok(None) };
@@ -257,7 +257,9 @@ pub(crate) async fn compute_next_run_at(
         return Ok(None);
     }
     let next = match latest.and_then(|r| r.started_at.or(Some(r.created_at))) {
-        Some(ts) => ts + Duration::hours(i64::from(h)),
+        Some(ts) => {
+            ts + checklist_store_integrations::InstallationIntegrationSettings::interval_duration(h)
+        }
         None => OffsetDateTime::now_utc(),
     };
     Ok(next.format(&Rfc3339).ok())
@@ -276,4 +278,12 @@ pub(crate) fn validate_opt_project_id(pid: Option<&str>) -> ApiRes<()> {
     pid.is_none_or(identifier_valid)
         .then_some(())
         .ok_or_else(|| bad("project_id", "invalid project_id"))
+}
+
+/// Preserve integer JSON for existing whole-hour clients.
+pub(crate) fn wire_hours(interval: Option<f64>) -> Value {
+    match interval {
+        Some(hours) if hours.fract() == 0.0 => Value::from(hours as i32),
+        other => json!(other),
+    }
 }

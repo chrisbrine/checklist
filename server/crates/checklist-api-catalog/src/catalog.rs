@@ -62,6 +62,19 @@ pub fn catalog_result(project: Option<String>, permitted: &[bool]) -> String {
 #[cfg(test)]
 #[test]
 fn reviewer_communication_grants_match_dispatch() {
+    let grants = |actions: &[AgentAction]| {
+        actions
+            .iter()
+            .map(|action| {
+                (
+                    action.method,
+                    action.capability,
+                    action.role,
+                    action.permission.as_str(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
     for name in [
         "message_mentions_prepare",
         "human_request_create",
@@ -69,19 +82,6 @@ fn reviewer_communication_grants_match_dispatch() {
         "human_request_cancel",
     ] {
         let tool = tools().iter().find(|tool| tool.name == name).unwrap();
-        let grants = |actions: &[AgentAction]| {
-            actions
-                .iter()
-                .map(|action| {
-                    (
-                        action.method,
-                        action.capability,
-                        action.role,
-                        action.permission.as_str(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
         let expected = [
             (name, name, "worker", "write"),
             (name, name, "reviewer", "write"),

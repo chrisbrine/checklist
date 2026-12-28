@@ -31,7 +31,7 @@ human_requests details=small_json form=small_json form_revision=revision_number 
 identity_owner_state principal=entity_id
 identity_token_families authority_epoch=revision_number issuer_id=entity_id
 import_records details=small_json id=entity_id import_receipt_id=entity_id project_id=entity_id receipt_family=text revision=revision_number source_family=text source_id=text source_namespace=text
-installation admission_mode=text authority_epoch=revision_number backup_keep_count=integer event_floor=bigint event_head=bigint event_window_epoch=bigint integration_check_interval_hours=integer integration_settings_revision=revision_number
+installation admission_mode=text authority_epoch=revision_number backup_keep_count=integer event_floor=bigint event_head=bigint event_window_epoch=bigint integration_check_interval_hours=numeric integration_settings_revision=revision_number
 integration_actions action_kind=text attempts=integer comment_body=text commit_sha=text connection_id=entity_id external_item_id=entity_id id=entity_id idempotency_marker=text last_error_code=text lease_owner=text link_id=entity_id max_attempts=integer project_id=entity_id receipt_json=jsonb state=text task_id=entity_id trigger_event=text
 integration_check_run_observers project_id=entity_id run_id=entity_id scope_kind=text
 integration_check_runs counts=jsonb current_scope=text id=entity_id links_done=integer links_total=integer per_link_results=jsonb project_id=entity_id scope_kind=text state=text trigger=text triggered_by=text wait_reason=text

@@ -110,8 +110,8 @@ const TOOLS: &[(&str, &str, &str, &str)] = &[
     (
         "integration_settings_save",
         "A",
-        "Admin: Update the installation-wide automatic integration check interval (24..=720 hours or null to disable) at expected_revision. Requires orchestrator designation or an agent_rule_changes=allowed project.",
-        r#"{"properties":{"integration_check_interval_hours":{"type":["integer","null"],"minimum":24,"maximum":720},"expected_revision":{"type":"integer","minimum":0}},"required":["expected_revision"]}"#,
+        "Admin: Update the installation-wide automatic integration check interval (0.1..=720 hours or null to disable) at expected_revision. Requires orchestrator designation or an agent_rule_changes=allowed project.",
+        r#"{"properties":{"integration_check_interval_hours":{"type":["number","null"],"minimum":0.1,"maximum":720},"expected_revision":{"type":"integer","minimum":0}},"required":["expected_revision"]}"#,
     ),
     (
         "integration_status",

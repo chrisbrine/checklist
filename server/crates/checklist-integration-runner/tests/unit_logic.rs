@@ -23,7 +23,7 @@ fn base_time() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid timestamp")
 }
 
-fn sample_settings(hours: Option<i32>, rev: i64) -> InstallationIntegrationSettings {
+fn sample_settings(hours: Option<f64>, rev: i64) -> InstallationIntegrationSettings {
     InstallationIntegrationSettings {
         check_interval_hours: hours,
         settings_revision: rev,
@@ -137,7 +137,7 @@ fn sample_link(
 #[test]
 fn schedule_predicate_respects_interval_bounds_and_off_state() {
     let now = base_time();
-    let default_cfg = sample_settings(Some(48), 1);
+    let default_cfg = sample_settings(Some(48.0), 1);
     assert_eq!(
         evaluate_global_schedule(default_cfg, None, true, WriteAdmissionStatus::Open, now),
         ScheduleEvaluation::DueNow
@@ -154,7 +154,7 @@ fn schedule_predicate_respects_interval_bounds_and_off_state() {
     );
     assert_eq!(
         evaluate_global_schedule(
-            sample_settings(Some(23), 2),
+            sample_settings(Some(0.099), 2),
             None,
             true,
             WriteAdmissionStatus::Open,
@@ -183,17 +183,31 @@ fn schedule_predicate_respects_interval_bounds_and_off_state() {
 #[test]
 fn schedule_predicate_enforces_interval_and_one_hour_failed_retry_wait() {
     let t0 = base_time();
-    let cfg_48 = sample_settings(Some(48), 1);
+    for (hours, seconds) in [
+        (0.1, 360),
+        (0.125, 450),
+        (1.5, 5400),
+        (23.75, 85500),
+        (48.0, 172800),
+        (720.0, 2592000),
+    ] {
+        assert_interval_boundary(t0, hours, seconds);
+    }
+    assert_failed_auto_retry_cooldown(sample_settings(Some(0.1), 1), t0);
+}
+
+fn assert_interval_boundary(t0: OffsetDateTime, hours: f64, seconds: i64) {
+    let cfg = sample_settings(Some(hours), 1);
     let succeeded = sample_run(
         CheckRunTrigger::Schedule,
         CheckRunState::Succeeded,
         t0,
         Some(t0 + Duration::minutes(2)),
     );
-    let expected_due = t0 + Duration::hours(48);
+    let expected_due = t0 + Duration::seconds(seconds);
     assert_eq!(
         evaluate_global_schedule(
-            cfg_48,
+            cfg,
             Some(&succeeded),
             true,
             WriteAdmissionStatus::Open,
@@ -205,7 +219,7 @@ fn schedule_predicate_enforces_interval_and_one_hour_failed_retry_wait() {
     );
     assert_eq!(
         evaluate_global_schedule(
-            cfg_48,
+            cfg,
             Some(&succeeded),
             true,
             WriteAdmissionStatus::Open,
@@ -213,7 +227,6 @@ fn schedule_predicate_enforces_interval_and_one_hour_failed_retry_wait() {
         ),
         ScheduleEvaluation::DueNow
     );
-    assert_failed_auto_retry_cooldown(cfg_48, t0);
 }
 
 fn assert_failed_auto_retry_cooldown(cfg: InstallationIntegrationSettings, t0: OffsetDateTime) {
@@ -329,7 +342,7 @@ fn sample_diagnostics_input(t0: OffsetDateTime) -> DiagnosticsInput {
         ),
     ];
     DiagnosticsInput {
-        settings: sample_settings(Some(24), 4),
+        settings: sample_settings(Some(24.0), 4),
         last_run: Some(last_run),
         active_run: None,
         links,
@@ -343,7 +356,10 @@ fn diagnostics_projection_computes_schedule_counts_and_omits_secrets_or_urls() {
     let now = t0 + Duration::hours(2);
     let input = sample_diagnostics_input(t0);
     let diag = build_integration_diagnostics(&input, now);
-    assert_eq!((diag.interval_hours, diag.settings_revision), (Some(24), 4));
+    assert_eq!(
+        (diag.interval_hours, diag.settings_revision),
+        (Some(24.0), 4)
+    );
     assert_eq!(diag.paused_restore_count, 1);
     assert_eq!(
         diag.next_automatic_run_at,

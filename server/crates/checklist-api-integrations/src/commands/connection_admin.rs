@@ -29,7 +29,7 @@ struct DisconnectArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsArgs {
-    integration_check_interval_hours: Option<i32>,
+    integration_check_interval_hours: Option<f64>,
     expected_revision: i64,
 }
 
@@ -71,13 +71,13 @@ pub(crate) async fn integration_settings_save(
     input: CommandInput<'_>,
 ) -> ApiRes<Receipt> {
     let a: SettingsArgs = parse_args(input.args)?;
-    if a.integration_check_interval_hours
-        .is_some_and(|h| !(24..=720).contains(&h))
-    {
+    if a.integration_check_interval_hours.is_some_and(|h| {
+        !checklist_store_integrations::InstallationIntegrationSettings::HOURS.contains(&h)
+    }) {
         let d = json!({ "field": "integration_check_interval_hours" });
         return Err(ApiError::refusal(
             R::IntegrationCheckIntervalInvalid,
-            "24..=720 or null",
+            "0.1..=720 or null",
             d,
         ));
     }
@@ -117,13 +117,13 @@ async fn apply_disconnect(
 
 async fn apply_settings(
     db: &mut PgConnection,
-    iv: Option<i32>,
+    iv: Option<f64>,
     rev: i64,
     actor: &str,
     proof: Option<Uuid>,
 ) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
     let s = runs::save_installation_settings(db, iv, rev).await?;
-    let p = json!({ "integration_check_interval_hours": s.check_interval_hours, "settings_revision": s.settings_revision });
+    let p = json!({ "integration_check_interval_hours": crate::queries::wire_hours(s.check_interval_hours), "settings_revision": s.settings_revision });
     let ev = mk_event(
         (None, None),
         (actor, proof),

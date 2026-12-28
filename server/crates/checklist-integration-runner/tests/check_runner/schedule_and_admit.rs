@@ -134,7 +134,7 @@ async fn assert_interval_and_off_and_failed_retry(
     );
     let _ = fx
         .store
-        .save_installation_settings(Some(24), saved.settings_revision)
+        .save_installation_settings(Some(24.0), saved.settings_revision)
         .await
         .unwrap();
     assert_failed_auto_retry_wait(fx, gate, anchor + Duration::hours(24)).await;

@@ -2112,7 +2112,7 @@ Browser clients can read integration status and source information on authorized
 | `integration_connect` | `POST /v1/commands/integration_connect` | Client. Setup authority required. |
 | `integration_connection_edit` | `POST /v1/commands/integration_connection_edit` | Client. Setup authority and current revision required. |
 | `integration_disconnect` | `POST /v1/commands/integration_disconnect` | Client. Setup authority and current revision required. |
-| `integration_settings_save` | `POST /v1/commands/integration_settings_save` | Client. Setup authority and current revision required. Set the interval to 24–720 hours or `null` to turn off automatic checks. |
+| `integration_settings_save` | `POST /v1/commands/integration_settings_save` | Client. Setup authority and current revision required. Set the interval to 0.1–720 hours or `null` to turn off automatic checks. |
 | `integration_link_create` | `POST /v1/commands/integration_link_create` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`). |
 | `integration_link_edit` | `POST /v1/commands/integration_link_edit` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`, revision-checked). |
 | `integration_link_remove` | `POST /v1/commands/integration_link_remove` | Client; Catalog, App (owner-signed or project agent with `agent_rule_changes=allowed`, revision-checked; preserves tickets & `external_items` tombstones). |

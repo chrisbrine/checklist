@@ -162,37 +162,38 @@ async fn assert_run_completion_and_project_projection(
 
 async fn assert_installation_interval_settings(fx: &PgFixture) {
     let initial = fx.store.get_installation_settings().await.unwrap();
-    assert_eq!(initial.check_interval_hours, Some(48));
+    assert_eq!(initial.check_interval_hours, Some(48.0));
     assert_eq!(initial.settings_revision, 1);
 
-    for invalid in [Some(0), Some(23), Some(721)] {
-        let err = fx
-            .store
-            .save_installation_settings(invalid, 1)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err.code(),
-            IntegrationRefusalCode::IntegrationCheckIntervalInvalid.as_str()
-        );
-    }
-    let stale = fx
-        .store
-        .save_installation_settings(Some(24), 9)
-        .await
-        .unwrap_err();
-    assert_eq!(stale.code(), "REVISION_CONFLICT");
-
+    assert_bad_intervals_rejected(fx).await;
     let saved = fx
         .store
-        .save_installation_settings(Some(720), 1)
+        .save_installation_settings(Some(720.0), 1)
         .await
         .unwrap();
-    assert_eq!(saved.check_interval_hours, Some(720));
+    assert_eq!(saved.check_interval_hours, Some(720.0));
     assert_eq!(saved.settings_revision, 2);
     let disabled = fx.store.save_installation_settings(None, 2).await.unwrap();
     assert_eq!(disabled.check_interval_hours, None);
     assert_eq!(disabled.settings_revision, 3);
+    assert_fractional_round_trips(fx).await;
+}
+
+async fn assert_fractional_round_trips(fx: &PgFixture) {
+    for hours in [0.1, 0.125, 1.5, 23.99] {
+        let revision = fx
+            .store
+            .get_installation_settings()
+            .await
+            .unwrap()
+            .settings_revision;
+        fx.store
+            .save_installation_settings(Some(hours), revision)
+            .await
+            .unwrap();
+        let actual = fx.store.get_installation_settings().await.unwrap();
+        assert_eq!(actual.check_interval_hours, Some(hours));
+    }
 }
 
 #[tokio::test]
@@ -361,4 +362,30 @@ async fn assert_paused_blocks_work_and_resumes(fx: &PgFixture, link_id: &str, op
         ),
         (1, LinkState::Active, None, 1)
     );
+}
+
+async fn assert_bad_intervals_rejected(fx: &PgFixture) {
+    for invalid in [
+        Some(-1.0),
+        Some(0.0),
+        Some(0.099),
+        Some(720.1),
+        Some(f64::NAN),
+    ] {
+        let err = fx
+            .store
+            .save_installation_settings(invalid, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            IntegrationRefusalCode::IntegrationCheckIntervalInvalid.as_str()
+        );
+    }
+    let stale = fx
+        .store
+        .save_installation_settings(Some(24.0), 9)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), "REVISION_CONFLICT");
 }

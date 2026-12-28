@@ -193,53 +193,43 @@ async fn query_latest_check_run(
 pub async fn get_installation_settings(
     db: &mut PgConnection,
 ) -> Result<InstallationIntegrationSettings, IntegrationStoreError> {
-    let (interval, rev): (Option<i32>, i64) = sqlx::query_as(
-        "SELECT integration_check_interval_hours, integration_settings_revision::bigint
+    Ok(sqlx::query_as(
+        "SELECT integration_check_interval_hours::float8 AS check_interval_hours, integration_settings_revision::bigint AS settings_revision
          FROM checklist.installation WHERE singleton",
     )
     .fetch_one(db)
-    .await?;
-    Ok(InstallationIntegrationSettings {
-        check_interval_hours: interval,
-        settings_revision: rev,
-    })
+    .await?)
 }
 
 /// Revision-checked save of `checklist.installation.integration_check_interval_hours` (§2.1 #6, §3.1).
 pub async fn save_installation_settings(
     db: &mut PgConnection,
-    check_interval_hours: Option<i32>,
+    check_interval_hours: Option<f64>,
     expected_revision: i64,
 ) -> Result<InstallationIntegrationSettings, IntegrationStoreError> {
     if let Some(hours) = check_interval_hours
-        && !(24..=720).contains(&hours)
+        && !InstallationIntegrationSettings::HOURS.contains(&hours)
     {
         return Err(IntegrationStoreError::refusal(
             IntegrationRefusalCode::IntegrationCheckIntervalInvalid,
-            "integration_check_interval_hours must be null or within 24..=720",
+            "integration_check_interval_hours must be null or within 0.1..=720",
         ));
     }
-    let updated: Option<(Option<i32>, i64)> = sqlx::query_as(
+    let updated = sqlx::query_as(
         "UPDATE checklist.installation
-         SET integration_check_interval_hours = $1,
+         SET integration_check_interval_hours = $1::float8::text::numeric,
              integration_settings_revision = integration_settings_revision + 1
          WHERE singleton AND integration_settings_revision = $2
-         RETURNING integration_check_interval_hours, integration_settings_revision::bigint",
+         RETURNING integration_check_interval_hours::float8 AS check_interval_hours, integration_settings_revision::bigint AS settings_revision",
     )
     .bind(check_interval_hours)
     .bind(expected_revision)
     .fetch_optional(&mut *db)
     .await?;
-    match updated {
-        Some((interval, rev)) => Ok(InstallationIntegrationSettings {
-            check_interval_hours: interval,
-            settings_revision: rev,
-        }),
-        None => {
-            let current = get_installation_settings(db).await?;
-            Err(IntegrationStoreError::RevisionConflict {
-                current_revision: current.settings_revision,
-            })
-        }
+    if let Some(settings) = updated {
+        return Ok(settings);
     }
+    Err(IntegrationStoreError::RevisionConflict {
+        current_revision: get_installation_settings(db).await?.settings_revision,
+    })
 }

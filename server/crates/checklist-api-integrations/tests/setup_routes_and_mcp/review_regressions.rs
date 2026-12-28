@@ -114,7 +114,7 @@ async fn verify_command_and_browser_respond(h: &TestHarness, base: &str) {
         &format!("{base}/v1/commands/integration_settings_save"),
         "integration_settings_save",
         Some((bad_id, "unused")),
-        &json!({ "integration_check_interval_hours": 5, "expected_revision": 2 }),
+        &json!({ "integration_check_interval_hours": 0.01, "expected_revision": 2 }),
     )
     .await;
     assert_eq!(cmd_err.status(), 400);

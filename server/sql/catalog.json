@@ -14026,6 +14026,18 @@
       ]
     },
     {
+      "id": "7d2632e0da61",
+      "sql": "UPDATE checklist.installation SET integration_check_interval_hours = $1::float8::text::numeric, integration_settings_revision = integration_settings_revision + 1 WHERE singleton AND integration_settings_revision = $2 RETURNING integration_check_interval_hours::float8 AS check_interval_hours, integration_settings_revision::bigint AS settings_revision",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "save_installation_settings",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7d2a7c30f783",
       "sql": "SELECT g.manifest_object,g.manifest_sha256::bytea, m.provider_version IS NULL AND m.bucket='checklist-recovery' AND m.object_key='system/backups/'||g.id||'/manifest/'||m.id::text FROM checklist.backup_generations g JOIN checklist.objects m ON m.id=g.manifest_object WHERE g.id=$1 AND g.state='complete' AND g.verified_at IS NOT NULL AND m.bucket_role='operator_recovery' AND m.state='available' AND g.manifest_sha256=m.sha256 FOR SHARE OF g,m",
       "sites": [
@@ -16483,18 +16495,6 @@
       ]
     },
     {
-      "id": "93f196beb44c",
-      "sql": "UPDATE checklist.installation SET integration_check_interval_hours = $1, integration_settings_revision = integration_settings_revision + 1 WHERE singleton AND integration_settings_revision = $2 RETURNING integration_check_interval_hours, integration_settings_revision::bigint",
-      "sites": [
-        {
-          "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
-          "function": "save_installation_settings",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "93fa387a4911",
       "sql": "SELECT d.details->'desktop_relay_result',d.details->'recipient_grant', d.details->'claude_observation_failures',d.details->'transport_receipt', d.details->'route_receipts', to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.deliveries d JOIN checklist.delivery_effect_attempts a ON a.project_id=d.project_id AND a.delivery_id=d.id WHERE d.project_id=$1 AND d.id=$2 AND a.job_id=$3 AND a.lease_epoch=$4 AND a.intent_id=$5 AND a.recipient_generation=d.recipient_generation FOR UPDATE OF d,a",
       "sites": [
@@ -18912,18 +18912,6 @@
           "file": "server/crates/checklist-store-records/src/importer/project/metadata.rs",
           "function": "project_designation",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "a8128950c6bc",
-      "sql": "SELECT integration_check_interval_hours, integration_settings_revision::bigint FROM checklist.installation WHERE singleton",
-      "sites": [
-        {
-          "crate": "checklist-store-integrations",
-          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
-          "function": "get_installation_settings",
-          "kind": "query_as"
         }
       ]
     },
@@ -23655,6 +23643,18 @@
           "file": "server/crates/checklist-store-tickets/src/mutations/create.rs",
           "function": "create",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "d4a4660dd890",
+      "sql": "SELECT integration_check_interval_hours::float8 AS check_interval_hours, integration_settings_revision::bigint AS settings_revision FROM checklist.installation WHERE singleton",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
+          "function": "get_installation_settings",
+          "kind": "query_as"
         }
       ]
     },

@@ -316,9 +316,17 @@ pub struct CheckRunObserverRecord {
     pub created_at: OffsetDateTime,
 }
 
-/// Additive installation integration schedule settings (§2.1 #6, §3.1).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Installation integration schedule settings (§2.1 #6, §3.1).
+#[derive(Clone, Copy, Debug, PartialEq, sqlx::FromRow)]
 pub struct InstallationIntegrationSettings {
-    pub check_interval_hours: Option<i32>,
+    pub check_interval_hours: Option<f64>,
     pub settings_revision: i64,
+}
+
+impl InstallationIntegrationSettings {
+    pub const HOURS: std::ops::RangeInclusive<f64> = 0.1..=720.0;
+
+    pub fn interval_duration(hours: f64) -> time::Duration {
+        time::Duration::seconds_f64(hours * 3600.0)
+    }
 }

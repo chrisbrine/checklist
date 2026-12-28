@@ -313,6 +313,17 @@ mod capability_tests {
         ),
     ];
 
+    fn assert_role_capabilities(column: usize, role: &str) {
+        let capabilities = crate::catalog_capabilities(role);
+        for (route, capability, expected) in FAMILY_CAPS {
+            assert_eq!(
+                capabilities.contains(capability),
+                expected[column],
+                "{role}/{route}"
+            );
+        }
+    }
+
     #[test]
     fn communication_and_host_capability_fixtures_cover_every_family_route() {
         use crate::catalog_capabilities;
@@ -320,14 +331,7 @@ mod capability_tests {
             .into_iter()
             .enumerate()
         {
-            let capabilities = catalog_capabilities(role);
-            for (route, capability, expected) in FAMILY_CAPS {
-                assert_eq!(
-                    capabilities.contains(capability),
-                    expected[column],
-                    "{role}/{route}"
-                );
-            }
+            assert_role_capabilities(column, role);
         }
         let assistant = catalog_capabilities("assistant");
         assert!(assistant.is_empty());

@@ -26,13 +26,13 @@ pub struct BrowserIntegrationsRead {
     pub cache_control: &'static str,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BrowserIntegrationsResponse {
     pub schema_version: u32,
     pub providers: Vec<BrowserProviderMeta>,
     pub accounts: Vec<BrowserAccountView>,
     pub links: Vec<BrowserLinkView>,
-    pub interval_hours: Option<i32>,
+    pub interval_hours: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<BrowserCheckRunView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

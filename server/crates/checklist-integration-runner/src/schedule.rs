@@ -20,9 +20,9 @@ use crate::health::is_active_run_state;
 /// Internal service principal owning automatic global issue checks (§3.1, §8.1).
 pub const SERVICE_INTEGRATION_CHECK_PRINCIPAL: &str = "service:integration-check";
 /// Minimum permitted non-null automatic check interval in hours (§3.1).
-pub const MIN_CHECK_INTERVAL_HOURS: i32 = 24;
+pub const MIN_CHECK_INTERVAL_HOURS: f64 = *InstallationIntegrationSettings::HOURS.start();
 /// Maximum permitted non-null automatic check interval in hours (§3.1).
-pub const MAX_CHECK_INTERVAL_HOURS: i32 = 720;
+pub const MAX_CHECK_INTERVAL_HOURS: f64 = *InstallationIntegrationSettings::HOURS.end();
 /// Minimum cooldown after a failed automatic global check before retrying (§3.1 #5).
 pub const FAILED_AUTO_CHECK_RETRY_SECONDS: i64 = 3_600;
 
@@ -114,7 +114,7 @@ pub fn evaluate_global_schedule(
 
 fn evaluate_against_latest(
     latest_global: Option<&CheckRunRecord>,
-    interval_hours: i32,
+    interval_hours: f64,
     now: OffsetDateTime,
 ) -> ScheduleEvaluation {
     let Some(last) = latest_global else {
@@ -133,7 +133,7 @@ fn evaluate_against_latest(
     }
 }
 
-fn due_timestamp_after(last: &CheckRunRecord, interval_hours: i32) -> OffsetDateTime {
+fn due_timestamp_after(last: &CheckRunRecord, interval_hours: f64) -> OffsetDateTime {
     if last.state == CheckRunState::Failed && last.trigger == CheckRunTrigger::Schedule {
         let failed_at = last
             .finished_at
@@ -142,10 +142,10 @@ fn due_timestamp_after(last: &CheckRunRecord, interval_hours: i32) -> OffsetDate
         return failed_at + Duration::seconds(FAILED_AUTO_CHECK_RETRY_SECONDS);
     }
     let started = last.started_at.unwrap_or(last.created_at);
-    started + Duration::hours(i64::from(interval_hours))
+    started + InstallationIntegrationSettings::interval_duration(interval_hours)
 }
 
-fn valid_interval_hours(hours: Option<i32>) -> Option<i32> {
+fn valid_interval_hours(hours: Option<f64>) -> Option<f64> {
     hours.filter(|h| (MIN_CHECK_INTERVAL_HOURS..=MAX_CHECK_INTERVAL_HOURS).contains(h))
 }
 

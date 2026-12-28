@@ -157,7 +157,7 @@ async fn verify_stale_and_valid_rotation(h: &TestHarness, conn_id: &str) {
 }
 
 async fn verify_settings_flow(h: &TestHarness) {
-    for bad in [23, 721] {
+    for bad in [-1.0, 0.0, 0.099, 720.1] {
         let (st, err) = h
             .owner_command(
                 "integration_settings_save",
@@ -172,11 +172,11 @@ async fn verify_settings_flow(h: &TestHarness) {
         .owner_command(
             "integration_settings_save",
             None,
-            &json!({ "integration_check_interval_hours": 72, "expected_revision": 1 }),
+            &json!({ "integration_check_interval_hours": 0.1, "expected_revision": 1 }),
         )
         .await;
     assert_eq!(st, 200);
-    assert_eq!(saved["data"]["integration_check_interval_hours"], 72);
+    assert_eq!(saved["data"]["integration_check_interval_hours"], 0.1);
     assert_eq!(saved["data"]["settings_revision"], 2);
 
     let (st, off) = h
@@ -253,7 +253,7 @@ async fn pre_admission_command_refusals_emit_command_id_rejected_outcome_and_err
             None,
             minted.command_id.as_uuid(),
             Some(minted.proof()),
-            &json!({ "integration_check_interval_hours": 23, "expected_revision": 1 }),
+            &json!({ "integration_check_interval_hours": 0, "expected_revision": 1 }),
         )
         .await;
     assert_rejected_envelope(

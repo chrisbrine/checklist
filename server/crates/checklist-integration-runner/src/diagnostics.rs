@@ -28,9 +28,9 @@ pub struct DiagnosticsInput {
 }
 
 /// Top-level `diagnostics_summary.integrations` JSON structure (§3.3 #6).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationDiagnostics {
-    pub interval_hours: Option<i32>,
+    pub interval_hours: Option<f64>,
     pub settings_revision: i64,
     pub last_run: Option<DiagnosticCheckRun>,
     #[serde(with = "opt_rfc3339")]

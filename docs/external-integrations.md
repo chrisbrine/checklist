@@ -232,7 +232,7 @@ pub trait IssueSource: Send + Sync {
 | `INTEGRATION_SCOPE_ALREADY_LINKED` | 409 | `(provider_id, host, external_scope)` is already linked to a Checklist project (`details.existing_project_name` when authorized). |
 | `INTEGRATION_ITEM_ALREADY_LINKED` | 409 | External item is already linked to another live ticket (`external_item_link`). |
 | `INTEGRATION_LINK_PAUSED_RESTORE` | 409 | Link is paused after a backup restore or incarnation change until the owner confirms resumption. |
-| `INTEGRATION_CHECK_INTERVAL_INVALID` | 400 | `integration_check_interval_hours` is not `null` and outside `24..=720`. |
+| `INTEGRATION_CHECK_INTERVAL_INVALID` | 400 | `integration_check_interval_hours` is not `null` and outside `0.1..=720`. |
 | `INTEGRATION_ACTION_UNSUPPORTED` | 400 | Requested link option or action is not in the provider's declared capabilities. |
 | `INTEGRATION_EDGE_UNAVAILABLE` | 503 | `checklist-integration-edge` is unreachable or timed out (`Retry-After` when known). |
 | `INTEGRATION_WEBHOOK_SIGNATURE_INVALID` | 401 | Missing or invalid `X-Gitea-Signature` HMAC on the Gitea webhook nudge route. |
@@ -303,7 +303,7 @@ Integration storage (`CL-744`) adds five provider-neutral record families in sch
 
 6. **Additive installation settings on `checklist.installation`:**
    - Mirroring the live singleton installation-settings pattern in `040210_backup_keep_count.sql` (`backup_keep_count`) and `060300_desktop_relay.sql` (`codex_desktop_activated_at`), `CL-744` adds two columns to `checklist.installation`:
-     - `integration_check_interval_hours integer DEFAULT 48 CHECK (integration_check_interval_hours IS NULL OR (integration_check_interval_hours >= 24 AND integration_check_interval_hours <= 720))` (`NULL` disables the automatic global check; default `48`).
+     - `integration_check_interval_hours numeric DEFAULT 48 CHECK (integration_check_interval_hours BETWEEN 0.1 AND 720)` (`NULL` disables the automatic global check; default `48`).
      - `integration_settings_revision revision_number NOT NULL DEFAULT 1` (optimistic concurrency revision checked and incremented atomically by `integration_settings_save` at `expected_revision`, and exposed as `settings_revision` by `integration_status` and `diagnostics_summary`).
    - `CL-744` updates `move_verify` installation schema/default checks alongside this migration, matching `backup_keep_count`.
 
@@ -331,7 +331,9 @@ Per the owner's 19 December 2026 direction, Checklist uses a **low-frequency glo
 
 ### 3.1 Automatic global check
 
-- **Installation setting:** `checklist.installation.integration_check_interval_hours` (Section 2.1 #6) — default **`48`**, allowed integers **`24..=720`** (1 day to 30 days), or **`null`** (`off`), with optimistic concurrency guarded by `checklist.installation.integration_settings_revision`. Values outside `24..=720` refuse with `INTEGRATION_CHECK_INTERVAL_INVALID`.
+- **Installation setting:** `checklist.installation.integration_check_interval_hours` (Section 2.1 #6) — default **`48`**, allowed hours **`0.1..=720`** (6 minutes to 30 days, including fractional hours), or **`null`** (`off`), with optimistic concurrency guarded by `checklist.installation.integration_settings_revision`. Values outside `0.1..=720` refuse with `INTEGRATION_CHECK_INTERVAL_INVALID`.
+- Keep the default at 48 hours. The global scheduler permits fractional hours down to 0.1 (six minutes), or ten runs per hour. A run may need several API requests per link for pages, details, comments and attachments. Recheck usage before shortening the interval as the number of links grows.
+- [GitHub](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) ordinarily shares 5,000 authenticated requests per hour across a user and also enforces secondary limits. [Sentry](https://docs.sentry.io/api/ratelimits/) limits requests per caller and endpoint, including concurrent requests. [Gitea](https://docs.gitea.com/administration/config-cheat-sheet) does not publish a universal polling allowance. Check instance and proxy limits. The minimum interval cannot guarantee a request budget.
 - **Host loop:** Runs inside `checklist-server`'s existing 30-second maintenance loop (identical in structure to scheduled backups in [server architecture](server/architecture.md#deployments)). No cron daemon, no hidden CLI runtime, no model call and no agent turn is ever started.
 - **Principal:** `service:integration-check` (`origin = 'service'`). No HTTP or MCP caller can act as this principal.
 - **Trigger predicate:** Fires when all of the following hold:
@@ -558,7 +560,7 @@ Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP t
 | `POST /v1/commands/integration_link_remove` | Client | Owner-signed or project agent (`agent_rule_changes=allowed`); soft-removes link, cancels its pending outbox rows (`canceled_disconnect`), and preserves tickets and `external_items` tombstones. |
 | `POST /v1/commands/integration_links_resume` | Client | **Owner-signed Mac app only**; confirms no duplicate restored instance is running and resumes `paused_restore` links (one `link_id` or all paused links). |
 | `POST /v1/commands/integration_check_start` | Client | Owner or enrolled agent (`project` scope for accessible project; `global` requires owner, designated orchestrator, or an `agent_rule_changes=allowed` project); starts a check run or joins an active run via a caller-scoped observer operation (Section 3.2). |
-| `POST /v1/commands/integration_settings_save` | Client | Owner-signed, designated orchestrator, or agent with an `agent_rule_changes=allowed` project; updates `checklist.installation.integration_check_interval_hours` (`24..=720` or `null`) guarded by `expected_revision` against `integration_settings_revision`. |
+| `POST /v1/commands/integration_settings_save` | Client | Owner-signed, designated orchestrator, or agent with an `agent_rule_changes=allowed` project; updates `checklist.installation.integration_check_interval_hours` (`0.1..=720` or `null`) guarded by `expected_revision` against `integration_settings_revision`. |
 | `POST /v1/commands/external_item_link` | Client | Owner or project worker; attaches an existing ticket to an external item (refuses if already linked to another live ticket). |
 | `POST /v1/commands/external_item_unlink` | Client | Owner or project worker; unlinks an external item from a ticket while keeping the `external_items` record. |
 | `GET /v1/integrations` (`limit,cursor`) | Browser | Verified private gateway ingress only, `projects_read` capability; read-only status view (Section 7.5). |
@@ -582,7 +584,7 @@ All new MCP tools follow `CL-638` tool-set prefixes (`Work: ` or `Admin: `), omi
 | `integration_link_create` | Admin | Write | Project write grant + `agent_rule_changes=allowed` (else `HUMAN_CHANNEL_REQUIRED`). Optional Gitea `enable_webhook: true` provisions an edge-encrypted HMAC secret and returns one-time `webhook_secret` + `webhook_path` ephemerally. |
 | `integration_link_edit` | Admin | Write | Project write grant + `agent_rule_changes=allowed` (else `HUMAN_CHANNEL_REQUIRED`), revision-checked. Supports optional Gitea `enable_webhook` and `rotate_webhook_secret`. |
 | `integration_link_remove` | Admin | Write | Project write grant + `agent_rule_changes=allowed` (else `HUMAN_CHANNEL_REQUIRED`), revision-checked. |
-| `integration_settings_save` | Admin | Write | Requires active Checklist orchestrator designation or an `agent_rule_changes=allowed` project; updates `checklist.installation.integration_check_interval_hours` (`24..=720` or `null`) at `expected_revision` (checked against `integration_settings_revision`). |
+| `integration_settings_save` | Admin | Write | Requires active Checklist orchestrator designation or an `agent_rule_changes=allowed` project; updates `checklist.installation.integration_check_interval_hours` (`0.1..=720` or `null`) at `expected_revision` (checked against `integration_settings_revision`). |
 | `integration_check_start` | Work | Write (op) | `scope="project"` requires project write grant; `scope="global"` requires active Checklist orchestrator designation or an `agent_rule_changes=allowed` project. Starts a new check run or attaches a caller-scoped observer operation (`joined: true`) to an active run (never returning another principal's or mismatched-scope `operation_id`; Section 3.2). |
 | `external_item_get` | Work | Read | Project read grant; reads stored snapshot (`refresh=false` default) or fetches latest via edge (`refresh=true`) with bounded output and attachment refs, creating no notes or tickets. |
 | `external_item_link` | Work | Write | Project write grant; links an existing ticket to an external item (refuses with `INTEGRATION_ITEM_ALREADY_LINKED` if linked to another live ticket). |
@@ -675,7 +677,7 @@ Fleet uses Gitea as the forge. Under the owner’s 19 December 2026 exception, o
 | `CL-744` | PostgreSQL migration, `checklist-store-integrations`, dedicated pool, tombstones, export/backup/restore pause. |
 | `CL-745` | `checklist-integration-core` (`IssueSource`, versioned registry, normalized model, mapping hooks, `FakeIssueSource`, conformance suite). |
 | `CL-746` | `checklist-integration-edge` binary, credential staging/encryption, vault resolution, SSRF guard, allowlist and rate limits. |
-| `CL-747` | Global automatic check (48 h default, 24–720 h or off), on-demand global/per-project checks, join-in-flight and `diagnostics_summary`. |
+| `CL-747` | Global automatic check (48 h default, 0.1–720 h or off), on-demand global/per-project checks, join-in-flight and `diagnostics_summary`. |
 | `CL-748` | Provider-neutral intake: Draft tickets, header + untrusted block, starter fields, snapshot/attachments, lazy Epic/Triage, preview, caps, regressions. |
 | `CL-749` | Durable write-back outbox on Done/cancel/reopen, hidden idempotency marker, `external_note` on `work_submit`/`task_complete` and receipts. |
 | `CL-750` | External activity notes on linked open tickets (ignoring Checklist's own marker actions). |

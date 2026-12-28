@@ -132,7 +132,7 @@ async fn assert_global_and_paused_diagnostics(
             last_run.counts.new,
             last_run.counts.failed,
         ),
-        (Some(48), 1, true, true, 0, run_id, 1, 1)
+        (Some(48.0), 1, true, true, 0, run_id, 1, 1)
     );
     assert_eq!(global_diag.links.len(), 3);
     let ok_entry = global_diag
