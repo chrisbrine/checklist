@@ -4,12 +4,13 @@ import XCTest
 @testable import ChecklistSharedWeb
 
 @MainActor
-final class AgentsSurfaceTests: XCTestCase {
+final class AgentsSurfaceTests: AgentCase {
+    private var reads: DesktopReads { context.0 }
+    private var scope: PageScope { context.1 }
     private let alphaSel = PeopleHarness.alpha.selector
     private let betaSel = PeopleHarness.beta.selector
 
     func testClosedRoutesAndQueryAllowlist() throws {
-        let surface = AgentsSurface(projects: PeopleHarness.projects, desk: SpyPeopleDesk())
         let allowed = [
             "/v1/agents/roster?view=work&include_quiet=true&limit=50",
             "/v1/agents/roster?project_id=\(alphaSel)&limit=1&cursor=abc",
@@ -40,14 +41,8 @@ final class AgentsSurfaceTests: XCTestCase {
     }
 
     func testClosedFieldsForeignRowsAndPlainTextMessageGating() async throws {
-        let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
-        let surface = AgentsSurface(projects: PeopleHarness.projects, desk: desk)
-        let (reads, _) = PeopleHarness.reads(for: surface, source: source)
-
-        await source.setJSON(PeopleHarness.rosterJSON())
-        _ = try await reads.read("/v1/agents/roster?view=work&limit=50", validator: "")
-        await source.setJSON(PeopleHarness.receivedJSON())
-        _ = try await reads.read("/v1/agents/session-1/received?project_id=\(alphaSel)&limit=50", validator: "")
+        try await load("/roster?view=work&limit=50", PeopleHarness.rosterJSON())
+        try await load("/session-1/received?project_id=\(alphaSel)&limit=50", PeopleHarness.receivedJSON())
 
         // Plain-text read succeeds for delivered message_id and refuses forged/cross-session message_id before transport.
         await source.setText("Exact plain text\n<script>no</script>")
@@ -80,18 +75,12 @@ final class AgentsSurfaceTests: XCTestCase {
     }
 
     func testCursorMaskingAndCrossedCursorRefusal() async throws {
-        let source = ScriptedPeopleSource()
-        let surface = AgentsSurface(projects: PeopleHarness.projects, desk: SpyPeopleDesk())
-        let (reads, scope) = PeopleHarness.reads(for: surface, source: source)
-
-        await source.setJSON(PeopleHarness.rosterJSON(nextCursor: "secret-roster-cursor"))
-        let first = try await reads.read("/v1/agents/roster?view=work&limit=50", validator: "")
+        let first = try await load("/roster?view=work&limit=50", PeopleHarness.rosterJSON(nextCursor: "secret-roster-cursor"))
         let handle = try XCTUnwrap(PeopleHarness.bodyObject(first)["next_cursor"] as? String)
         XCTAssertFalse(handle.contains("secret-roster-cursor"))
 
         // Same route and query continues cleanly.
-        await source.setJSON(PeopleHarness.rosterJSON(nextCursor: nil))
-        _ = try await reads.read("/v1/agents/roster?view=work&limit=50&cursor=\(handle)", validator: "")
+        try await load("/roster?view=work&limit=50&cursor=\(handle)", PeopleHarness.rosterJSON(nextCursor: nil))
 
         // Crossed route, scope, query flag, raw service cursor, or post-revocation cursor are refused before transport.
         await PeopleHarness.rejectReads([
@@ -113,17 +102,11 @@ final class AgentsSurfaceTests: XCTestCase {
         XCTAssertEqual(PageScope(many).projects.count, 2_048)
         XCTAssertTrue(PageScope(many + [PeopleHarness.alpha]).projects.isEmpty)
 
-        let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
-        let surface = AgentsSurface(projects: PeopleHarness.projects, desk: desk)
         await surface.prepare()
-        let (reads, scope) = PeopleHarness.reads(for: surface, source: source)
-        await source.setJSON(PeopleHarness.rosterJSON(project: "proj-alpha", nextCursor: "next"))
-        let first = try await reads.read("/v1/agents/roster?view=work&limit=50", validator: "")
+        let first = try await load("/roster?view=work&limit=50", PeopleHarness.rosterJSON(project: "proj-alpha", nextCursor: "next"))
         let cursor = try XCTUnwrap(PeopleHarness.bodyObject(first)["next_cursor"] as? String)
-        await source.setJSON(PeopleHarness.rosterJSON(project: "proj-beta"))
-        _ = try await reads.read("/v1/agents/roster?view=work&limit=50&cursor=\(cursor)", validator: "")
-        await source.setJSON(PeopleHarness.receivedJSON(project: "proj-alpha"))
-        _ = try await reads.read("/v1/agents/session-1/received?project_id=\(alphaSel)&limit=50", validator: "")
+        try await load("/roster?view=work&limit=50&cursor=\(cursor)", PeopleHarness.rosterJSON(project: "proj-beta"))
+        try await load("/session-1/received?project_id=\(alphaSel)&limit=50", PeopleHarness.receivedJSON(project: "proj-alpha"))
 
         // Place note keeps verified session/anchor and strips search/draft/message/foreign data.
         let rawPlace = try PeopleHarness.value(

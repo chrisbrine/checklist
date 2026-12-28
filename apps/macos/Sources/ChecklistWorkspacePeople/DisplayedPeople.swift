@@ -44,14 +44,26 @@ private enum PeopleList: Hashable {
     }
 }
 
-/// Keep the displayed pages intact until the refresh reaches the same depth or ends.
+/// The published list survives refresh failures. Only expanded session lists follow a selected row.
 private struct PeopleRead {
     var wanted = 1
+    var listed = Set<ScopedKey>()
     var count = 0
     var order = 0
     var id: UUID?
     var next: String?
     var pending: [PeoplePage] = []
+
+    var renewed: Self { Self(wanted: wanted, listed: listed) }
+    var replacing: Bool { count == pending.count }
+
+    func complete(for selected: ScopedKey?) -> Bool {
+        // Match PagedList.#follow's four spare reads when an insertion pushes the open row down.
+        guard next != nil, count < wanted + 4 else { return true }
+        guard count >= wanted else { return false }
+        guard replacing, let selected, listed.contains(selected) else { return true }
+        return pending.contains { $0.sessions[selected] != nil }
+    }
 }
 
 /// Decode into a temporary value before replacing any part of the view.
@@ -99,8 +111,9 @@ struct DisplayedPeople {
         var read = reads[list] ?? PeopleRead()
         if let cursor {
             guard read.next == cursor else { return false }
+            if read.pending.isEmpty { read.wanted = read.count + 1 }
         } else {
-            read = PeopleRead(wanted: read.wanted)
+            read = read.renewed
         }
         if read.pending.isEmpty {
             order += 1
@@ -164,7 +177,14 @@ struct DisplayedPeople {
     }
 
     mutating func keep(_ projects: Set<PageID>) {
-        reads.removeAll()
+        if let rosterProject, !projects.contains(rosterProject) { self = .init(); return }
+        // A grant change invalidates every cursor and in-flight answer, but not retained list depths.
+        reads = reads.filter { list, _ in
+            guard case .sessions(let project?, _, _) = list else { return true }
+            return projects.contains(project)
+        }.mapValues { read in
+            PeopleRead(wanted: read.wanted, listed: read.listed.filter { projects.contains($0.project) })
+        }
         computers = computers.filter { projects.contains($0.key.project) }
         sessions = sessions.filter { projects.contains($0.key.project) }
         if let selected, sessions[selected] == nil { select(nil) }
@@ -177,9 +197,15 @@ struct DisplayedPeople {
         read.next = next
         read.count += 1
         read.pending.append(page)
-        if next == nil || read.count >= read.wanted {
-            if read.count == read.pending.count { replace(list, order: read.order, pages: read.pending) }
-            for part in read.pending { merge(part, order: read.order) }
+        if read.complete(for: selected) {
+            if read.replacing {
+                replace(list, order: read.order, pages: read.pending)
+                read.listed.removeAll()
+            }
+            for part in read.pending {
+                if case .sessions = list { read.listed.formUnion(part.sessions.keys) }
+                merge(part, order: read.order)
+            }
             read.pending.removeAll()
             read.wanted = max(read.wanted, read.count)
             if let selected, sessions[selected] == nil { select(nil) }

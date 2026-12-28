@@ -64,6 +64,34 @@ final class PeopleOrderingTests: AgentCase {
         }
     }
 
+    func testInsertionPushesSelectionBeyondFirstPageThroughTimeoutAndRetry() async throws {
+        let path = "/s50/received?\(project)", notes = PeopleHarness.receivedJSON(session: "s50")
+        let send = ["sheet": "send_note", "session_id": "s50", "project_id": "proj-alpha"]
+        await surface.prepare()
+        try await load("/roster", page(1...12, preview: 50))
+        try await load(list, page(1...50))
+        try await load(path, notes)
+        try await load("/roster", page(0...11, preview: 51))
+        try await load(path, notes)
+        let failed = try await first(list, page(0...49))
+        await source.failRead()
+        do { _ = try await context.0.read("/v1/agents" + failed, validator: ""); XCTFail() }
+        catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+        try await checkReply("s50", allowed: true)
+        try await ask(send)
+        let delayed = try begin(path)
+        let tail = try await first(list, page(0...49))
+        try await load(tail, page(50...50))
+        try surface.delivered(PeopleHarness.value(notes), for: delayed)
+        try await checkReply("s50", allowed: true)
+        try await ask(send)
+        let revoked = try begin(path)
+        surface.scope(to: [PeopleHarness.beta])
+        XCTAssertThrowsError(try surface.delivered(PeopleHarness.value(notes), for: revoked))
+        try await checkReply("s50", allowed: false)
+        try await ask(send, allowed: false)
+    }
+
     func testPagedSessionsKeepReceivedBeforeAndAfterContinuation() async throws {
         let roster = page(1...12, preview: 51), path = "/s51/received?\(project)", notes = PeopleHarness.receivedJSON(session: "s51")
         await surface.prepare()
@@ -71,6 +99,10 @@ final class PeopleOrderingTests: AgentCase {
         let next = try await first(list, page(1...50))
         try await load(next, page(51...51))
         try await load(path, notes)
+        let old = try begin(path)
+        _ = context.1.end("proj-beta")
+        surface.scope(to: [PeopleHarness.alpha])
+        XCTAssertThrowsError(try surface.delivered(PeopleHarness.value(notes), for: old))
         for early in [true, false] {
             let pending = try begin(path)
             if early { try surface.delivered(PeopleHarness.value(notes), for: pending) }
@@ -81,7 +113,9 @@ final class PeopleOrderingTests: AgentCase {
             if !early { try surface.delivered(PeopleHarness.value(notes), for: pending) }
             try await checkReply("s51", allowed: true)
         }
+        let removed = try begin(path)
         try await load(list, page(1...50))
+        XCTAssertThrowsError(try surface.delivered(PeopleHarness.value(notes), for: removed))
         try await checkReply("s51", allowed: false)
     }
 
@@ -95,6 +129,7 @@ final class PeopleOrderingTests: AgentCase {
         let next = try await first(path, head)
         let single = #"{"id":"d51","project_id":"proj-alpha","session_id":"session-1","message_id":"msg-1","task_id":"task-8","status_category":"active","sender":"You","origin":"human_ui","kind":"note","created_at":"now","text_preview":"B","truncated":false,"delivery_state":"queued"}"#
         try await load(next, head.replacingOccurrences(of: rows, with: single))
+        surface.scope(to: [PeopleHarness.alpha])
         let retry = try await first(path, head)
         do { try await load(retry, "{}"); XCTFail() } catch {}
         try await checkReply("session-1", allowed: true)

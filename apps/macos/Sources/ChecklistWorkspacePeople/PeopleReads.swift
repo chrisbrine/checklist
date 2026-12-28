@@ -9,58 +9,26 @@ package enum PeopleReads {
     static let maxKindChars = 128
     static let maxReasonChars = 256
 
+    private static let pageQuery: [String: PageRule] = [
+        "project_id": .project, "limit": .number(1...maxRows), "cursor": .cursor,
+    ]
+
+    private static func paged(_ path: String, _ extra: [String: PageRule]) -> PageRoute {
+        PageRoute(path, query: pageQuery.merging(extra) { original, _ in original })
+    }
+
     package static let agentsRoutes: [PageRoute] = [
-        PageRoute(
-            "agents/roster",
-            query: [
-                "project_id": .project,
-                "include_quiet": .words(["true", "false"]),
-                "view": .words(["work"]),
-                "limit": .number(1...maxRows),
-                "cursor": .cursor,
-            ]
-        ),
-        PageRoute(
-            "agents",
-            query: [
-                "project_id": .project,
-                "machine_id": .id,
-                "include_ended": .words(["true", "false"]),
-                "view": .words(["work"]),
-                "limit": .number(1...maxRows),
-                "cursor": .cursor,
-            ]
-        ),
-        PageRoute(
-            "agents/{id}/received",
-            query: [
-                "project_id": .project,
-                "limit": .number(1...maxRows),
-                "cursor": .cursor,
-            ],
-            required: ["project_id"]
-        ),
-        PageRoute(
-            "agents/{id}/received",
-            query: [
-                "project_id": .project,
-                "message_id": .id,
-            ],
-            required: ["project_id", "message_id"],
-            plainText: true
-        ),
+        paged("agents/roster", ["include_quiet": .words(["true", "false"]), "view": .words(["work"])]),
+        paged("agents", [
+            "machine_id": .id, "include_ended": .words(["true", "false"]), "view": .words(["work"]),
+        ]),
+        PageRoute("agents/{id}/received", query: pageQuery, required: ["project_id"]),
+        PageRoute("agents/{id}/received", query: ["project_id": .project, "message_id": .id],
+                  required: ["project_id", "message_id"], plainText: true),
     ]
 
     package static let activityRoutes: [PageRoute] = [
-        PageRoute(
-            "workspace/activity",
-            query: [
-                "project_id": .project,
-                "text": .text(maxSearchBytes),
-                "limit": .number(1...maxRows),
-                "cursor": .cursor,
-            ]
-        ),
+        paged("workspace/activity", ["text": .text(maxSearchBytes)]),
     ]
 
     static let pageFields: Set<String> = [

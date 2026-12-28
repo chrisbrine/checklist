@@ -48,7 +48,7 @@ final class SpyPeopleDesk: PeopleDesk, ActivityDesk {
 }
 
 actor ScriptedPeopleSource {
-    private var jsonReply = #"{"data":{}}"#
+    private var jsonReply: String?
     private var textReply = ""
     private(set) var fetchCount = 0
     private(set) var textCount = 0
@@ -56,7 +56,9 @@ actor ScriptedPeopleSource {
     func setJSON(_ dataBody: String) { jsonReply = #"{"data":\#(dataBody)}"# }
     func setText(_ text: String) { textReply = text }
 
-    func nextJSON() -> (Data, String?) {
+    func failRead() { jsonReply = nil }
+    func nextJSON() throws -> (Data, String?) {
+        guard let jsonReply else { throw URLError(.timedOut) }
         fetchCount += 1
         return (Data(jsonReply.utf8), nil)
     }
@@ -73,41 +75,20 @@ enum PeopleHarness {
     static let projects = [alpha, beta]
 
     @MainActor
-    static func reads(
-        for surface: any PageSurface,
-        projects: [PageProject] = projects,
-        source: ScriptedPeopleSource
-    ) -> (DesktopReads, PageScope) {
+    static func reads(for surface: any PageSurface, projects: [PageProject] = projects,
+                      source: ScriptedPeopleSource) -> (DesktopReads, PageScope) {
         let scope = PageScope(projects)
-        let pageSource = PageSource(
-            fetch: { _ in await source.nextJSON() },
-            text: { _ in await source.nextText() },
-            load: { _, _ in throw PageRefusal() }
-        )
-        let reads = DesktopReads(
-            surface: surface,
-            rules: PageRules(surface),
-            scope: scope,
-            view: "people-view",
-            source: pageSource
-        )
-        return (reads, scope)
+        let pageSource = PageSource(fetch: { _ in try await source.nextJSON() }, text: { _ in await source.nextText() },
+                                    load: { _, _ in throw PageRefusal() })
+        return (DesktopReads(surface: surface, rules: PageRules(surface), scope: scope,
+                             view: "people-view", source: pageSource), scope)
     }
 
     @MainActor
-    static func ask(
-        _ kind: String,
-        _ fields: [String: String],
-        on surface: any PageSurface,
-        scope: PageScope
-    ) async throws -> [String: String] {
+    static func ask(_ kind: String, _ fields: [String: String], on surface: any PageSurface,
+                    scope: PageScope) async throws -> [String: String] {
         let view = UUID()
-        let body = fields.merging([
-            "view": view.uuidString,
-            "version": "1",
-            "number": "1",
-            "operation": kind,
-        ]) { $1 }
+        let body = fields.merging(["view": view.uuidString, "version": "1", "number": "1", "operation": kind]) { $1 }
         _ = try DesktopRequest(body, view: view.uuidString, after: 0, rules: surface.requests)
         let request = PageRequest(kind: kind, fields: fields, view: view, number: 1)
         guard scope.allows(request) else { throw PageRefusal() }
