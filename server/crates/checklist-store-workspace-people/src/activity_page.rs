@@ -5,9 +5,10 @@ use checklist_wire_people::{ActivityPage, ActivityRow};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CursorState {
     pub(crate) head: i64,
+    pub(crate) basis: String,
     pub(crate) offset: i64,
     pub(crate) prev: Option<i64>,
 }
@@ -21,26 +22,38 @@ pub(crate) struct PageBuildSpec<'a> {
     pub(crate) cap: usize,
 }
 
-pub(crate) fn encode_cursor(state: CursorState) -> Result<Vec<u8>, Error> {
-    serde_json::to_vec(&json!([state.head, state.offset, state.prev])).map_err(|_| Error::Conflict)
+pub(crate) fn encode_cursor(state: &CursorState) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec(&(state.head, state.offset, state.prev, &state.basis))
+        .map_err(|_| Error::Conflict)
 }
 
 pub(crate) fn decode_cursor(bytes: &[u8]) -> Result<CursorState, Error> {
-    let (head, offset, prev): (i64, i64, Option<i64>) =
+    let (head, offset, prev, basis): (i64, i64, Option<i64>, String) =
         serde_json::from_slice(bytes).map_err(|_| Error::CursorReset)?;
-    if offset < 0 || prev.is_some_and(|p| p < 0 || p >= offset) {
+    if basis.is_empty() || offset < 0 || prev.is_some_and(|p| p < 0 || p >= offset) {
         return Err(Error::CursorReset);
     }
-    Ok(CursorState { head, offset, prev })
+    Ok(CursorState {
+        head,
+        offset,
+        prev,
+        basis,
+    })
 }
 
 fn seal_cursor(
     codec: &impl ActivityCursorCodec,
     norm: &Value,
-    now: i64,
-    state: CursorState,
+    spec: &PageBuildSpec<'_>,
+    offset: i64,
+    prev: Option<i64>,
 ) -> Result<String, Error> {
-    codec.seal(norm, now, &encode_cursor(state)?)
+    let state = CursorState {
+        offset,
+        prev,
+        ..spec.state.clone()
+    };
+    codec.seal(norm, spec.now, &encode_cursor(&state)?)
 }
 
 pub(crate) fn build_activity_page(
@@ -50,34 +63,13 @@ pub(crate) fn build_activity_page(
     mut rows: Vec<ActivityRow>,
 ) -> Result<ActivityPage, Error> {
     let prev_cursor = seal_previous(spec, norm, codec)?;
-    let sample_next = seal_cursor(
-        codec,
-        norm,
-        spec.now,
-        CursorState {
-            head: spec.state.head,
-            offset: spec.state.offset + spec.limit as i64,
-            prev: Some(spec.state.offset),
-        },
-    )?;
+    let next = |offset| seal_cursor(codec, norm, spec, offset, Some(spec.state.offset));
+    let sample_next = next(spec.state.offset + spec.limit as i64)?;
     let count = fit_activity_rows(spec, &rows, prev_cursor.as_deref(), &sample_next)?;
     rows.truncate(count);
     let next_offset = spec.state.offset + count as i64;
     let has_more = next_offset < spec.total;
-    let next_cursor = has_more
-        .then(|| {
-            seal_cursor(
-                codec,
-                norm,
-                spec.now,
-                CursorState {
-                    head: spec.state.head,
-                    offset: next_offset,
-                    prev: Some(spec.state.offset),
-                },
-            )
-        })
-        .transpose()?;
+    let next_cursor = has_more.then(|| next(next_offset)).transpose()?;
     Ok(ActivityPage {
         schema_version: 1,
         workspace_version: 1,
@@ -104,16 +96,7 @@ fn seal_previous(
         .prev
         .unwrap_or_else(|| (spec.state.offset - spec.limit as i64).max(0))
         .clamp(0, spec.state.offset - 1);
-    let token = seal_cursor(
-        codec,
-        norm,
-        spec.now,
-        CursorState {
-            head: spec.state.head,
-            offset: back,
-            prev: None,
-        },
-    )?;
+    let token = seal_cursor(codec, norm, spec, back, None)?;
     Ok(Some(token))
 }
 

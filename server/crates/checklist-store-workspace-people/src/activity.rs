@@ -24,6 +24,7 @@ struct InstallationWindow {
 #[derive(sqlx::FromRow)]
 struct RawActivityPage {
     total: i64,
+    basis: String,
     rows: Json<Vec<ActivityRow>>,
 }
 
@@ -60,36 +61,39 @@ pub async fn read_activity(
         state,
         limit,
     };
-    project_activity_page(db, scope.project, &fetch, &window, &norm, codec).await
+    project_activity_page(db, scope.project, fetch, &window, &norm, codec).await
 }
 
 async fn project_activity_page(
     db: &mut PgConnection,
     project: Option<&str>,
-    fetch: &ActivityFetch<'_>,
+    fetch: ActivityFetch<'_>,
     window: &InstallationWindow,
     norm: &Value,
     codec: &impl ActivityCursorCodec,
 ) -> Result<Value, Error> {
     if fetch.projects.is_empty() || fetch.state.head <= 0 {
-        if fetch.state.offset > 0 {
+        if !fetch.state.basis.is_empty() {
             return Err(Error::CursorReset);
         }
         return serialize_page(empty_page(project));
     }
-    let (total, rows) = fetch_rows(db, fetch, window.floor).await?;
-    if fetch.state.offset > 0 && rows.is_empty() {
+    let raw = fetch_rows(db, &fetch, window.floor).await?;
+    if !fetch.state.basis.is_empty() && fetch.state.basis != raw.basis {
         return Err(Error::CursorReset);
     }
     let spec = PageBuildSpec {
         project,
-        state: fetch.state,
+        state: CursorState {
+            basis: raw.basis,
+            ..fetch.state
+        },
         now: window.now,
         limit: fetch.limit,
-        total,
+        total: raw.total,
         cap: PAGE_BYTES,
     };
-    serialize_page(build_activity_page(&spec, norm, codec, rows)?)
+    serialize_page(build_activity_page(&spec, norm, codec, raw.rows.0)?)
 }
 
 async fn installation_window(db: &mut PgConnection) -> Result<InstallationWindow, Error> {
@@ -152,6 +156,7 @@ fn open_cursor_state(
     let Some(token) = token else {
         return Ok(CursorState {
             head: window.head,
+            basis: String::new(),
             offset: 0,
             prev: None,
         });
@@ -168,7 +173,7 @@ async fn fetch_rows(
     db: &mut PgConnection,
     fetch: &ActivityFetch<'_>,
     floor: i64,
-) -> Result<(i64, Vec<ActivityRow>), Error> {
+) -> Result<RawActivityPage, Error> {
     // Imported events can arrive out of timestamp order. Use the retained
     // sequence range rather than assuming the two endpoints are time extrema.
     let (start, end): (Option<String>, Option<String>) = sqlx::query_as(
@@ -191,5 +196,5 @@ async fn fetch_rows(
         .bind(floor)
         .fetch_one(db)
         .await?;
-    Ok((raw.total, raw.rows.0))
+    Ok(raw)
 }

@@ -92,18 +92,21 @@ fn recognizes_people_read_kinds_and_ticket_slice_visibility() {
 fn activity_cursor_round_trips_and_rejects_malformed_or_invalid_offsets() {
     let state = CursorState {
         head: 500,
+        basis: "visible".into(),
         offset: 50,
         prev: Some(0),
     };
-    let bytes = encode_cursor(state).unwrap();
+    let bytes = encode_cursor(&state).unwrap();
     assert_eq!(decode_cursor(&bytes).unwrap(), state);
 
     for bad in [
         b"[]".as_slice(),
-        b"[500,-1,null]",
-        b"[500,10,10]",
-        b"[500,10,-1]",
-        b"[500,0,0]",
+        b"[500,0,null]",
+        br#"[500,0,null,""]"#,
+        br#"[500,-1,null,"visible"]"#,
+        br#"[500,10,10,"visible"]"#,
+        br#"[500,10,-1,"visible"]"#,
+        br#"[500,0,0,"visible"]"#,
         b"not-json",
     ] {
         assert!(matches!(decode_cursor(bad), Err(Error::CursorReset)));
@@ -131,6 +134,7 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
         project: None,
         state: CursorState {
             head: 100,
+            basis: "stable".into(),
             offset: 0,
             prev: None,
         },
@@ -146,6 +150,7 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
     let next_token = page.next_cursor.as_deref().unwrap();
     let next_state = decode_cursor(&TestCodec.open(&norm, spec.now, next_token).unwrap()).unwrap();
     assert_eq!(next_state.head, 100);
+    assert_eq!(next_state.basis, spec.state.basis);
     assert_eq!(next_state.offset, page.rows.len() as i64);
     assert_eq!(next_state.prev, Some(0));
 
@@ -160,4 +165,17 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
         build_activity_page(&tiny, &norm, &TestCodec, rows),
         Err(Error::ResultTooLarge)
     ));
+}
+
+#[test]
+fn work_cursor_requires_a_positive_offset_and_snapshot() {
+    use crate::agents::work_position;
+    assert_eq!(work_position(None).unwrap(), (0, None));
+    assert_eq!(
+        work_position(Some(br#"[2,"snapshot"]"#)).unwrap(),
+        (2, Some("snapshot".to_owned()))
+    );
+    for bad in [br#"[0,"s"]"#.as_slice(), br#"[-1,"s"]"#, br#"[2,""]"#, b"2"] {
+        assert!(matches!(work_position(Some(bad)), Err(Error::CursorReset)));
+    }
 }

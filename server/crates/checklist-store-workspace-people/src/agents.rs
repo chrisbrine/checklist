@@ -13,25 +13,34 @@ const AGENTS_ROSTER_WORK_SQL: &str = concat!(
     " )",
     include_str!("agents_work_cte.sql"),
     include_str!("agents_roster_work_tail.sql"),
+    include_str!("agents_work_page.sql"),
 );
 
 const AGENTS_SESSIONS_WORK_SQL: &str = concat!(
     include_str!("agents_session_base.sql"),
-    " WHERE r.project_id = ANY($1::text[]) AND ($3::text IS NULL OR (r.machine_id = $3 AND COALESCE(m_ib.id, 'unknown') = $3)) AND ($4::boolean OR (",
+    " WHERE r.project_id = ANY($1::text[]) AND ($3::text IS NULL OR display.computer_id = $3) AND ($6::boolean OR (",
     include_str!("agents_live_filter.sql"),
     " )) )",
     include_str!("agents_work_cte.sql"),
     include_str!("agents_sessions_work_tail.sql"),
+    include_str!("agents_work_page.sql"),
 );
+
+pub struct PeoplePage {
+    pub rows: Vec<Value>,
+    pub keys: Option<Vec<Vec<u8>>>,
+}
 
 pub async fn page(
     db: &mut PgConnection,
     scope: &PeopleScope<'_>,
     window: &PeopleWindow,
-) -> Result<Vec<Value>, Error> {
-    let work_view = scope.query.get("view") == Some("work");
-    match scope.kind {
-        ReadKind::Roster | ReadKind::Agents if work_view => work_view_page(db, scope, window).await,
+    cursor: Option<&[u8]>,
+) -> Result<PeoplePage, Error> {
+    if scope.query.get("view") == Some("work") {
+        return work_view_page(db, scope, window, cursor).await;
+    }
+    let rows = match scope.kind {
         ReadKind::Roster => legacy_roster(
             db,
             scope,
@@ -56,7 +65,8 @@ pub async fn page(
         .collect(),
         ReadKind::Received => received(db, scope, window).await,
         _ => Err(Error::InvalidInput),
-    }
+    }?;
+    Ok(PeoplePage { rows, keys: None })
 }
 
 async fn work_project_slices(
@@ -83,36 +93,77 @@ async fn work_project_slices(
     Ok((effective, tickets))
 }
 
+#[derive(sqlx::FromRow)]
+struct WorkRows {
+    basis: String,
+    rows: sqlx::types::Json<Vec<Value>>,
+}
+
 async fn work_view_page(
     db: &mut PgConnection,
     scope: &PeopleScope<'_>,
     window: &PeopleWindow,
-) -> Result<Vec<Value>, Error> {
+    cursor: Option<&[u8]>,
+) -> Result<PeoplePage, Error> {
     let (projects, tickets) = work_project_slices(db, scope).await?;
-    if projects.is_empty() {
-        return Ok(Vec::new());
+    let (offset, prior) = work_position(cursor)?;
+    let raw: WorkRows = match scope.kind {
+        ReadKind::Roster => {
+            sqlx::query_as(AGENTS_ROSTER_WORK_SQL)
+                .bind(&projects)
+                .bind(&tickets)
+                .bind(scope.query.get("include_quiet") == Some("true"))
+                .bind(window.fetch())
+                .bind(offset)
+                .fetch_one(db)
+                .await?
+        }
+        ReadKind::Agents => {
+            sqlx::query_as(AGENTS_SESSIONS_WORK_SQL)
+                .bind(&projects)
+                .bind(&tickets)
+                .bind(scope.query.get("machine_id"))
+                .bind(window.fetch())
+                .bind(offset)
+                .bind(scope.query.get("include_ended") == Some("true"))
+                .fetch_one(db)
+                .await?
+        }
+        _ => return Err(Error::InvalidInput),
+    };
+    if prior.is_some_and(|basis| basis != raw.basis) {
+        return Err(Error::CursorReset);
     }
-    if scope.kind == ReadKind::Roster {
-        let rows: Vec<Value> = sqlx::query_scalar(AGENTS_ROSTER_WORK_SQL)
-            .bind(&projects)
-            .bind(&tickets)
-            .bind(scope.query.get("include_quiet") == Some("true"))
-            .bind(window.fetch())
-            .bind(window.offset)
-            .fetch_all(db)
-            .await?;
-        return rows.into_iter().map(typed_row::<ComputerWork>).collect();
+    let convert = if scope.kind == ReadKind::Roster {
+        typed_row::<ComputerWork>
+    } else {
+        typed_row::<AgentWork>
+    };
+    let rows = raw
+        .rows
+        .0
+        .into_iter()
+        .map(convert)
+        .collect::<Result<Vec<_>, _>>()?;
+    let keys = (1..=rows.len())
+        .map(|n| serde_json::to_vec(&(offset + n as i64, &raw.basis)).map_err(|_| Error::Conflict))
+        .collect::<Result<_, _>>()?;
+    Ok(PeoplePage {
+        rows,
+        keys: Some(keys),
+    })
+}
+
+pub(crate) fn work_position(cursor: Option<&[u8]>) -> Result<(i64, Option<String>), Error> {
+    let Some(bytes) = cursor else {
+        return Ok((0, None));
+    };
+    let (offset, basis): (i64, String) =
+        serde_json::from_slice(bytes).map_err(|_| Error::CursorReset)?;
+    if offset <= 0 || basis.is_empty() {
+        return Err(Error::CursorReset);
     }
-    let rows: Vec<Value> = sqlx::query_scalar(AGENTS_SESSIONS_WORK_SQL)
-        .bind(&projects)
-        .bind(&tickets)
-        .bind(scope.query.get("machine_id"))
-        .bind(scope.query.get("include_ended") == Some("true"))
-        .bind(window.fetch())
-        .bind(window.offset)
-        .fetch_all(db)
-        .await?;
-    rows.into_iter().map(typed_row::<AgentWork>).collect()
+    Ok((offset, Some(basis)))
 }
 
 async fn legacy_roster(

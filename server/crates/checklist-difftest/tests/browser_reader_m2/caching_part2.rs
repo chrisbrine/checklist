@@ -347,7 +347,7 @@ async fn prepared_ticket_fence(m: &MeasuredFixture) -> String {
         .unwrap();
     let prefix = include_str!("../../../checklist-store-project-access/src/browser/rich/fence.sql");
     sqlx::query_scalar(
-        "SELECT statement FROM pg_prepared_statements WHERE starts_with(statement, $1) AND cardinality(parameter_types) = 14",
+        "SELECT statement FROM pg_prepared_statements WHERE starts_with(statement, $1) AND cardinality(parameter_types) = 15",
     )
     .bind(prefix)
     .fetch_one(&m.f.pool)
@@ -381,6 +381,7 @@ async fn explain_ticket_fence(m: &MeasuredFixture) {
     .bind(validator)
     .bind(true)
     .bind(Vec::<&str>::new())
+    .bind(Option::<Vec<&str>>::None)
     .fetch_all(&m.f.pool)
     .await
     .unwrap();

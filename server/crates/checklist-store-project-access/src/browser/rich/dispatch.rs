@@ -186,6 +186,18 @@ impl ActivityCursorCodec for ActivityCursor<'_> {
     }
 }
 
+// Both the work projection and its event fence intersect these grants
+// with the projects selected by AgentsRead.
+pub(super) fn ticket_projects<'a>(scope: &'a Scope<'_>) -> Vec<&'a str> {
+    scope
+        .reader
+        .grants()
+        .iter()
+        .filter(|g| g.capabilities.contains(&BrowserCapability::TicketsRead))
+        .map(|g| g.project_id.as_str())
+        .collect()
+}
+
 fn people_scope<'a>(scope: &'a Scope<'a>) -> PeopleScope<'a> {
     PeopleScope {
         kind: scope.kind,
@@ -193,13 +205,7 @@ fn people_scope<'a>(scope: &'a Scope<'a>) -> PeopleScope<'a> {
         project: scope.project.as_deref(),
         session: scope.object.as_deref(),
         ids: &scope.ids,
-        ticket_ids: scope
-            .reader
-            .grants()
-            .iter()
-            .filter(|g| g.capabilities.contains(&BrowserCapability::TicketsRead))
-            .map(|g| g.project_id.as_str())
-            .collect(),
+        ticket_ids: ticket_projects(scope),
         has_grants: !scope.reader.grants().is_empty(),
         query: scope.query,
     }
@@ -209,12 +215,20 @@ pub(super) async fn read_people(
     scope: &Scope<'_>,
     db: &mut PgConnection,
     w: &Window,
-) -> Result<Vec<Value>, Error> {
+) -> Result<Rows, Error> {
+    let scope = people_scope(scope);
     let window = PeopleWindow {
         offset: w.offset,
         limit: w.limit,
     };
-    checklist_store_workspace_people::page(db, &people_scope(scope), &window).await
+    let page =
+        checklist_store_workspace_people::page(db, &scope, &window, w.cursor_bytes.as_deref())
+            .await?;
+    Ok(Rows {
+        rows: page.rows,
+        keys: page.keys,
+        metadata: json!({}),
+    })
 }
 
 pub(super) async fn prepare_received(

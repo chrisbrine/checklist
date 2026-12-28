@@ -33,6 +33,7 @@ struct FencePolicy<'a> {
     page: bool,
     names: bool,
     gate_requests: bool,
+    work_tickets: Option<Vec<&'a str>>,
 }
 
 fn policy<'a>(scope: &'a Scope<'_>) -> Result<FencePolicy<'a>, Error> {
@@ -67,6 +68,8 @@ fn policy<'a>(scope: &'a Scope<'_>) -> Result<FencePolicy<'a>, Error> {
         page,
         names,
         gate_requests,
+        work_tickets: (scope.query.get("view") == Some("work"))
+            .then(|| dispatch::ticket_projects(scope)),
     })
 }
 
@@ -119,11 +122,7 @@ pub(super) async fn fence<'a>(
         } else {
             &["sessions"]
         })
-        .bind(scope.query.get("machine_id").or_else(|| {
-            (scope.kind == ReadKind::Received)
-                .then_some(scope.object.as_deref())
-                .flatten()
-        }))
+        .bind(agent_selector(scope))
         .bind(policy.page.then_some(scope.object.as_deref()).flatten())
         .bind(scope.reader.is_owner())
         .bind(&policy.agents)
@@ -133,6 +132,7 @@ pub(super) async fn fence<'a>(
         .bind(&policy.validator_events)
         .bind(policy.gate_requests)
         .bind(&policy.requests)
+        .bind(policy.work_tickets.as_deref())
         .fetch_optional(db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -152,6 +152,18 @@ pub(super) async fn fence<'a>(
         state,
         bucket: now.div_euclid(3600),
     })
+}
+
+fn agent_selector<'a>(scope: &'a Scope<'_>) -> Option<&'a str> {
+    if scope.kind == ReadKind::Received {
+        return scope.object.as_deref();
+    }
+    // Revision selectors are issuers. The work cursor instead binds the
+    // computer selector in the normalized query and its projected rows.
+    scope
+        .query
+        .get("machine_id")
+        .filter(|_| scope.query.get("view") != Some("work"))
 }
 
 pub(super) enum PageTags {

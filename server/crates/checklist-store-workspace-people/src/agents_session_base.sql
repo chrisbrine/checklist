@@ -1,9 +1,22 @@
-WITH RECURSIVE live_sessions AS MATERIALIZED (
+-- A reassociation that simply repeats a name is not a rename. On a
+-- timestamp tie default to reported, never promote an uncertain name.
+WITH RECURSIVE latest_name AS (
+    SELECT DISTINCT ON (computer_id) computer_id, name, by_owner
+    FROM (
+        SELECT computer_id, name, created_at, true AS by_owner
+        FROM checklist.roster_host_history
+        UNION ALL
+        SELECT computer_id, name, created_at, false
+        FROM checklist.roster_machine_host_history
+        WHERE previous_name IS DISTINCT FROM name
+    ) changes
+    ORDER BY computer_id, created_at DESC, by_owner
+), live_sessions AS MATERIALIZED (
     SELECT r.project_id,
            s.id AS session_id,
            s.principal,
            s.authorization_generation,
-           COALESCE(m_ib.id, 'unknown') AS computer_id,
+           display.computer_id,
            CASE
                WHEN m_ib.id IS NULL THEN 'Unknown computer'
                WHEN h.computer_id IS NOT NULL THEN h.name
@@ -11,10 +24,7 @@ WITH RECURSIVE live_sessions AS MATERIALIZED (
            END AS computer_label,
            CASE
                WHEN m_ib.id IS NULL THEN 'unknown'
-               WHEN h.computer_id IS NOT NULL AND EXISTS (
-                   SELECT 1 FROM checklist.roster_host_history rh
-                   WHERE rh.computer_id = h.computer_id
-               ) THEN 'verified'
+               WHEN provenance.by_owner AND provenance.name = h.name THEN 'verified'
                WHEN h.computer_id IS NOT NULL THEN 'reported'
                WHEN NULLIF(btrim(m_ib.display_label), '') IS NOT NULL THEN 'verified'
                ELSE 'unknown'
@@ -79,3 +89,12 @@ WITH RECURSIVE live_sessions AS MATERIALIZED (
      AND m_ib.revoked_at IS NULL AND m_ib.id <> 'unknown'
     LEFT JOIN checklist.roster_physical_hosts h
       ON h.computer_id = machine.physical_host_id AND m_ib.id IS NOT NULL
+    LEFT JOIN latest_name provenance ON provenance.computer_id = h.computer_id
+    -- One display-only selector per physical computer. Keep pre-host
+    -- enrollments distinct without exposing their issuer as a selector.
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(encode(sha256(convert_to(
+            COALESCE('checklist:people:host:' || h.computer_id,
+                     'checklist:people:legacy:' || m_ib.id), 'UTF8'
+        )), 'hex'), 'unknown') AS computer_id
+    ) display

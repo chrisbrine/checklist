@@ -69,4 +69,4 @@ pub fn is_people_kind(kind: ReadKind) -> bool {
 }
 
 pub use activity::read_activity;
-pub use agents::{message, page, require_session};
+pub use agents::{PeoplePage, message, page, require_session};

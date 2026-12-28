@@ -70,14 +70,8 @@ async fn read_ticket_ids(
     let needs_you = scope.needs_you_projects();
     let rights = scope.reader_rights(&needs_you);
     let rows = Rows::from_browser(
-        checklist_store_ticket_browser::tickets::page(
-            db,
-            &scope.ids,
-            scope.query,
-            &window,
-            rights,
-        )
-        .await?,
+        checklist_store_ticket_browser::tickets::page(db, &scope.ids, scope.query, &window, rights)
+            .await?,
     );
     let wrapped = json!({"data": envelope(scope, &rows, rows.rows.len(), None)});
     if json_bytes(&wrapped)? > scope.kind.byte_limit(scope.query) {
@@ -94,7 +88,7 @@ fn open_page_cursor(
     scope: &Scope<'_>,
     cursor: &Cursor<'_>,
 ) -> Result<(i64, Option<Vec<u8>>), Error> {
-    if scope.kind == ReadKind::Tickets {
+    if scope.kind == ReadKind::Tickets || scope.query.get("view") == Some("work") {
         let bytes = scope
             .query
             .get("cursor")
@@ -165,7 +159,7 @@ async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Re
         }
         NeedsYou => requests::page(db, scope, window).await,
         kind if checklist_store_workspace_people::is_people_kind(kind) => {
-            dispatch::read_people(scope, db, window).await.map(Into::into)
+            dispatch::read_people(scope, db, window).await
         }
         _ => Err(Error::InvalidInput),
     }

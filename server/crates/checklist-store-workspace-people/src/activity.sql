@@ -19,15 +19,23 @@ WITH visible AS MATERIALIZED (
     WHERE (($6::boolean AND e.visibility IN ('project', 'owner', 'session', 'conversation'))
         OR (e.visibility IN ('project', 'owner') AND t.id IS NOT NULL
             AND e.occurred_at >= COALESCE(t.created_at, '-infinity'::timestamptz)))
-), matching AS (
+), matching AS MATERIALIZED (
     SELECT * FROM visible WHERE $3 = ''
         OR strpos(lower(kind), lower($3)) > 0
         OR strpos(lower(replace(kind, '_', ' ')), lower($3)) > 0
         OR strpos(lower(reason), lower($3)) > 0
+), coverage AS (
+    -- The head freezes appends, but trash and restore can change old event
+    -- membership (or just the ticket link in an owner audit row).
+    SELECT count(*) AS total,
+           encode(checklist.owner_inbox_digest(
+               int8send(seq) || boolsend(task_id IS NOT NULL) ORDER BY seq
+           ), 'hex') AS basis
+    FROM matching
 ), page AS (
     SELECT * FROM matching ORDER BY occurred_at DESC, seq DESC OFFSET $4 LIMIT $5
 )
-SELECT (SELECT count(*) FROM matching) AS total,
+SELECT (SELECT total FROM coverage) AS total, (SELECT basis FROM coverage) AS basis,
        COALESCE(jsonb_agg(jsonb_build_object(
            'id', id, 'project_id', project_id, 'kind', kind, 'created_at', occurred_at,
            'data', jsonb_strip_nulls(jsonb_build_object('reason', reason)), 'task_id', task_id

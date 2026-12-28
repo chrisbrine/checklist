@@ -34,19 +34,19 @@
            ) FILTER (WHERE session_rn <= 12) AS sessions
     FROM visible_agents
     GROUP BY project_id, computer_id
+), ranked AS (
+    SELECT row_number() OVER (
+               ORDER BY project_id COLLATE "C", computer_id = 'unknown',
+                        label COLLATE "C", computer_id COLLATE "C"
+           ) AS ordinal,
+           jsonb_strip_nulls(jsonb_build_object(
+               'project_id', project_id,
+               'id', computer_id,
+               'label', label,
+               'session_count', session_count::text,
+               'name_source', name_source,
+               'platform', platform,
+               'sessions', COALESCE(sessions, '[]'::jsonb)
+           )) AS item
+    FROM computers
 )
-SELECT jsonb_strip_nulls(jsonb_build_object(
-    'project_id', project_id,
-    'id', computer_id,
-    'label', label,
-    'session_count', session_count::text,
-    'name_source', name_source,
-    'platform', platform,
-    'sessions', COALESCE(sessions, '[]'::jsonb)
-))
-FROM computers
-ORDER BY project_id COLLATE "C",
-         CASE WHEN computer_id = 'unknown' THEN 1 ELSE 0 END,
-         label COLLATE "C",
-         computer_id COLLATE "C"
-LIMIT $4 OFFSET $5

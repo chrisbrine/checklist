@@ -18,4 +18,6 @@ mod helpers;
 mod seed_people;
 mod test_activity;
 mod test_agents_work;
+mod test_computers;
+mod test_paging;
 mod test_received;

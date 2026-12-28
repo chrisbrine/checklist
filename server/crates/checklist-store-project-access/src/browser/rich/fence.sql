@@ -3,7 +3,8 @@
 -- validator-only invalidation families ($12) for validator-first 304s.
 -- $1 projects, $2 cursor entity kinds, $3 owner visibility, $4 agent families, $5 agent selector,
 -- $8 agent-read projects, $9 detail-read projects, $10 gate session, $11 gate notes/files,
--- $12 validator entity kinds (superset of $2), $13 gate requests, $14 needs-you projects.
+-- $12 validator entity kinds (superset of $2), $13 gate requests, $14 needs-you projects,
+-- $15 ticket-readable work projects (NULL outside the Agents work view).
 SELECT COALESCE(f.cursor_seq, 0),
        COALESCE(f.validator_seq, 0),
        COALESCE(f.event_count, 0),
@@ -24,6 +25,8 @@ LEFT JOIN LATERAL (
       AND (NOT $10 OR family<>'session' OR project_id=ANY($8::text[]))
       AND (NOT $11 OR family NOT IN ('message','delivery','conversation','attachment','object') OR project_id=ANY($9::text[]))
       AND (NOT $13 OR family NOT IN ('request','human_request') OR project_id=ANY($14::text[]))
+      AND ($15::text[] IS NULL OR family NOT IN ('task','ticket','triage','group','attempt')
+           OR project_id=ANY($15))
       AND family=ANY($12::text[]) AND family<>''
 ) f ON true
 WHERE i.singleton

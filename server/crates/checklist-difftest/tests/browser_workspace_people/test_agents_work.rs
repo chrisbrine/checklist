@@ -39,11 +39,14 @@ async fn check_parity_and_boundaries(f: &Fixture, http: &Http, full: &crate::rea
     );
 
     let rows = browser["data"]["rows"].as_array().unwrap();
-    let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, vec![MACHINE_REPORTED, MACHINE_VERIFIED, "unknown"]);
-    assert!(!ids.contains(&MACHINE_REVOKED));
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["id"], "unknown");
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
+    for issuer in [MACHINE_VERIFIED, MACHINE_REPORTED, MACHINE_REVOKED] {
+        assert!(!browser.to_string().contains(issuer));
+    }
 
-    let verified = find_row(rows, MACHINE_VERIFIED);
+    let verified = &rows[1];
     assert_eq!(verified["label"], "Verified Mac");
     assert_eq!(verified["name_source"], "verified");
     assert_eq!(verified["session_count"], "2");
@@ -57,7 +60,7 @@ async fn check_parity_and_boundaries(f: &Fixture, http: &Http, full: &crate::rea
 }
 
 fn assert_reported_computer(rows: &[Value]) {
-    let reported = find_row(rows, MACHINE_REPORTED);
+    let reported = &rows[0];
     assert_eq!(reported["label"], "Nalgrove Worker");
     assert_eq!(reported["name_source"], "reported");
     assert_eq!(reported["platform"], "linux");
@@ -91,10 +94,8 @@ async fn check_quiet_and_ended_separation(f: &Fixture, http: &Http, full: &crate
     let (owner, _) = owner_json(http, f, &quiet_path).await;
     assert_eq!(browser["data"], owner["data"]);
 
-    let verified = find_row(
-        browser["data"]["rows"].as_array().unwrap(),
-        MACHINE_VERIFIED,
-    );
+    let verified = &browser["data"]["rows"][1];
+    let computer = verified["id"].as_str().unwrap();
     assert_eq!(verified["session_count"], "3");
     let sessions = verified["sessions"].as_array().unwrap();
     let quiet = find_row(sessions, "sess-quiet");
@@ -109,9 +110,8 @@ async fn check_quiet_and_ended_separation(f: &Fixture, http: &Http, full: &crate
     }
 
     // Ended history appears only with include_ended=true on /v1/agents
-    let ended_path = format!(
-        "/v1/agents?project_id={sel}&machine_id={MACHINE_VERIFIED}&view=work&include_ended=true"
-    );
+    let ended_path =
+        format!("/v1/agents?project_id={sel}&machine_id={computer}&view=work&include_ended=true");
     let (ended, _) = browser_json(http, full, &ended_path).await;
     let rows = ended["data"]["rows"].as_array().unwrap();
     assert_eq!(find_row(rows, "sess-ended")["lifecycle"], "ended");
@@ -153,15 +153,12 @@ async fn check_agents_without_tickets_read(http: &Http, agents_only: &crate::rea
     let (roster, _) = browser_json(http, agents_only, &active_only).await;
     let rows = roster["data"]["rows"].as_array().unwrap();
     // sess-working (180m old) and sess-orch (240m old) MUST NOT appear active without TicketsRead
-    assert!(rows.iter().all(|c| c["id"] != MACHINE_VERIFIED));
+    assert!(rows.iter().all(|c| c["label"] != "Verified Mac"));
     assert!(rows.iter().all(|c| c["id"] != "unknown"));
 
     let with_quiet = format!("/v1/agents/roster?project_id={sel}&view=work&include_quiet=true");
     let (quiet_roster, _) = browser_json(http, agents_only, &with_quiet).await;
-    let verified = find_row(
-        quiet_roster["data"]["rows"].as_array().unwrap(),
-        MACHINE_VERIFIED,
-    );
+    let verified = &quiet_roster["data"]["rows"][1];
     let worker = find_row(verified["sessions"].as_array().unwrap(), "sess-working");
     assert_eq!(worker["activity"], "quiet");
     assert!(
