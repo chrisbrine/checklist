@@ -10,6 +10,9 @@ final class ProjectService: Sendable {
     let ticketRevisions = Record<Int>()
     let effects = Record<String>()
     let lost = Record<Bool>()
+    let interrupted = Record<Bool>()
+    let absent = Record<String>()
+    let authoritative = Record<Bool>()
 
     private var project: [String: Any] {
         ["id": "alpine", "revision": revisions.values.last ?? 7, "name": "Alpine", "key_prefix": "AL",
@@ -37,11 +40,19 @@ final class ProjectService: Sendable {
         case "/v1/projects/alpine/tickets": tickets(request, reply)
         default:
             guard request.path.hasPrefix("/v1/commands/") else { return false }
-            if request.method == "GET", let id = effects.values.first, request.path == "/v1/commands/" + id {
-                reply.json(OwnerFixture.receipt(id, data: project), headers: ["Cache-Control": "no-store"])
-            } else { commit(request, reply, service) }
+            if request.method == "GET" { result(request, reply) }
+            else { commit(request, reply, service) }
         }
         return true
+    }
+
+    private func result(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) {
+        if let id = effects.values.first, request.path == "/v1/commands/" + id {
+            reply.json(OwnerFixture.receipt(id, data: project), headers: ["Cache-Control": "no-store"])
+        } else if let id = absent.values.first, request.path == "/v1/commands/" + id {
+            let headers = authoritative.values.last == true ? ["Cache-Control": "no-store"] : [:]
+            reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: headers)
+        } else { reply.end() }
     }
 
     private func tickets(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) {
@@ -56,6 +67,10 @@ final class ProjectService: Sendable {
     private func commit(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) {
         guard let id = request.headers["checklist-command-id"], service.verifiesCommand(request, projectIDInBody: true)
         else { return OwnerFixture.refuseOwnerProof(reply) }
+        if interrupted.values.last == true {
+            absent.add(id)
+            return reply.end()
+        }
         effects.add(id)
         if lost.values.last == true { return reply.end() }
         var data = project

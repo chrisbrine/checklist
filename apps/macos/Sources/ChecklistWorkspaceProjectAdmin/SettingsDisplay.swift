@@ -59,6 +59,9 @@ struct SettingsGroup: Encodable {
 }
 
 struct SettingsField: Encodable {
+    static let hintLimit = 400
+    static let taxonNameLimit = 100
+
     struct Choice: Encodable {
         let value: String
         let label: String

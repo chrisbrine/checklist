@@ -93,23 +93,44 @@ extension ProjectAdminDesk {
         return try snapshot(.recorded, "Preview ready. Check the affected tickets before applying.")
     }
 
-    func reconcile(_ id: String, channel: ProjectSettingsClient) async throws -> AdminSnapshot {
-        guard let pending = try await client.featureCommand(for: target), pending.id.opaqueID == id.opaqueID,
-              let savedAction = pending.content else { throw ClientError.stale }
-        let action = try JSONDecoder().decode(SettingsAction.self, from: savedAction)
-        let method = try await client.pendingFeature(for: id)?.method
+    // The transport checks the no-store NOT_FOUND envelope and rules out a
+    // concurrent send before retiring an absent command. Never replay it here.
+    private func lookup(_ id: String, channel: ProjectSettingsClient) async throws -> OwnerResult? {
         try await channel.authorize()
-        let result = try await OwnerResult.recoverFeature(id, target: target, using: client)
+        let receipt: CommandReceipt?
+        do { receipt = try await client.recoverCommand(id, retiringAbsence: true) }
+        catch ClientError.outcomeUnknown, ClientError.invalidResponse, ClientError.offline {
+            return .pending(id)
+        }
+        try await channel.authorize()
+        guard let receipt else {
+            guard try await client.featureCommand(for: target) == nil else { return .pending(id) }
+            return nil
+        }
+        return try await OwnerResult.observe(receipt, feature: target, using: client)
+    }
+
+    private func recordedAction(_ id: String) async throws -> (action: SettingsAction, method: String, arguments: Data) {
+        guard let pending = try await client.featureCommand(for: target), pending.id.opaqueID == id.opaqueID,
+              let savedAction = pending.content, let entry = try await client.pendingFeature(for: id),
+              entry.scope == target, entry.arguments == pending.arguments else { throw ClientError.stale }
+        let action = try JSONDecoder().decode(SettingsAction.self, from: savedAction)
+        return (action, entry.method, pending.arguments)
+    }
+
+    func reconcile(_ id: String, channel: ProjectSettingsClient) async throws -> AdminSnapshot {
+        let entry = try await recordedAction(id)
+        guard let result = try await lookup(id, channel: channel) else {
+            try await channel.authorize()
+            try await reload(channel)
+            return try snapshot(.stale, "The server has no record of this change. Review the settings before trying again.")
+        }
         try await channel.authorize()
         guard case .committed(_, let data) = result else { return try snapshot() }
-        if action.name == "preview_workflow" && !conflict && action.draftDigest == saved?.ownerDigest {
-            return try await recoveredPreview(id, data: data, arguments: pending.arguments, channel: channel)
+        if entry.action.name == "preview_workflow" {
+            return try await recoveredPreview(id, data: data, arguments: entry.arguments, action: entry.action, channel: channel)
         }
-        if action.name == "preview_workflow" {
-            try await client.retireFeature(target, commandID: id)
-            throw ClientError.stale
-        }
-        if method == "upload_reserve" || method == "upload_commit" {
+        if entry.method == "upload_reserve" || entry.method == "upload_commit" {
             try await client.retireFeature(target, commandID: id)
             try await reload(channel)
             return try snapshot(.cancelled, "The image transfer stopped before import. Choose the image again.")
@@ -117,10 +138,11 @@ extension ProjectAdminDesk {
         return try await finish(id, channel: channel)
     }
 
-    private func recoveredPreview(_ id: String, data: WatchValue, arguments: Data,
+    private func recoveredPreview(_ id: String, data: WatchValue, arguments: Data, action: SettingsAction,
                                   channel: ProjectSettingsClient) async throws -> AdminSnapshot {
         let args = try JSONDecoder().decode(WatchValue.self, from: arguments)
-        guard let editor, args["policy"] == editor.policy.change.policy, args["mode"].string == editor.policy.change.mode else {
+        guard !conflict, action.draftDigest == saved?.ownerDigest, let editor,
+              args["policy"] == editor.policy.change.policy, args["mode"].string == editor.policy.change.mode else {
             try await client.retireFeature(target, commandID: id)
             throw ClientError.stale
         }
@@ -129,9 +151,7 @@ extension ProjectAdminDesk {
 
     private func finish(_ id: String, channel: ProjectSettingsClient) async throws -> AdminSnapshot {
         try await channel.authorize()
-        guard let command = try await client.featureCommand(for: target), command.id == id,
-              let content = command.content else { throw ClientError.stale }
-        let action = try JSONDecoder().decode(SettingsAction.self, from: content)
+        let action = try await recordedAction(id).action
         if let previous = saved, action.draftDigest == previous.ownerDigest {
             var draft = try JSONDecoder().decode(SettingsDraft.self, from: previous)
             let latest = try await channel.projectSettings(self.id)

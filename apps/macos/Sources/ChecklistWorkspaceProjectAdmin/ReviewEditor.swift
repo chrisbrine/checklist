@@ -25,7 +25,7 @@ extension WorkflowEditor {
         var fields = checks.enumerated().map { index, check in
             SettingsField("check_\(index)", "Review check \(index + 1)", check["text"].string ?? "", 2_000, kind: "long")
         }
-        fields.append(.init("reject", "Reject or block when", rule["reject_bar"].string ?? "", 2_000, kind: "long"))
+        fields.append(.init("reject", "Reject or block when", rule["reject_bar"].string ?? "", 4_000, kind: "long"))
         fields += evidence.map { key, label in .check(key, label, rule["required_evidence_types"].array.contains(.string(key))) }
         var actions = [SettingsControl("reset_checks", "Use inherited checks")]
         if checks.count < 20 { actions.append(.init("add_check", "Add review check")) }

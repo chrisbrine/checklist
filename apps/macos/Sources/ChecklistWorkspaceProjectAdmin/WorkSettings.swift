@@ -86,8 +86,8 @@ extension ProjectEditor {
             .init("grace", "Response grace in minutes", String(defaults.grace), 5, kind: "number")
         ]
         let capture = defaults.hints.map { hint in
-            var inputs = [SettingsField("brief", "Brief hint", hint.brief, 2_000),
-                          .init("outcome", "Outcome hint", hint.outcome, 2_000)]
+            var inputs = [SettingsField("brief", "Brief hint", hint.brief, SettingsField.hintLimit),
+                          .init("outcome", "Outcome hint", hint.outcome, SettingsField.hintLimit)]
             if hint.id != "work" { inputs.insert(.check("enabled", "Enabled", defaults.enabled.contains(hint.id)), at: 0) }
             return SettingsGroup(hint.id.capitalized, draft: "starter_" + hint.id, fields: inputs)
         }

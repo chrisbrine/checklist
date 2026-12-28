@@ -36,6 +36,53 @@ final class SettingsDisplayTests: XCTestCase {
         XCTAssertEqual(editor.identity.name, "Ridge")
     }
 
+    func testLongRejectionRuleSurvivesEvidenceToggle() throws {
+        let existing = String(repeating: "界", count: 667)
+        var project = Self.project.fields
+        var policy = Self.project["policy"].fields
+        policy["review_requirements"] = .object(["default": .object([
+            "reject_bar": .string(existing), "required_evidence_types": .array([]), "checks": .array([])
+        ])])
+        project["policy"] = .object(policy)
+        var editor = try ProjectEditor(project: .object(project), id: "alpine", taxonomy: .object(["tags": .array([]), "statuses": .array([])]))
+        XCTAssertTrue(try editor.navigate("show_workflow"))
+        var fields = try inputs(editor, "edit_review", limits: ["reject": 4_000])
+        XCTAssertEqual(fields["reject"]?.utf8.count, 2_001)
+        fields["image"] = "true"
+        try editor.edit("edit_review", values: fields)
+        let rule = editor.policy.change.policy["review_requirements"]["default"]
+        XCTAssertEqual(rule["reject_bar"], .string(existing))
+        XCTAssertEqual(rule["required_evidence_types"], .array([.string("image")]))
+    }
+
+    func testOfferedByteLimitsMatchValidationForStartersStatusesAndTags() throws {
+        var editor = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: .object(["tags": .array([]), "statuses": .array([])]))
+        XCTAssertTrue(try editor.navigate("show_defaults"))
+        _ = try inputs(editor, "starter_bug", limits: ["brief": 400, "outcome": 400])
+        for kind in ["status", "tag"] {
+            XCTAssertTrue(try editor.navigate(kind == "status" ? "show_statuses" : "show_tags"))
+            XCTAssertTrue(try editor.navigate("add_" + kind))
+            _ = try inputs(editor, "edit_" + kind, limits: ["name": 100])
+        }
+    }
+
+    private func inputs(_ editor: ProjectEditor, _ name: String, limits: [String: Int]) throws -> [String: String] {
+        let view = editor.display
+        let json = try view.snapshot().json
+        let offered = try JSONDecoder().decode(WatchValue.self, from: Data(json.utf8))["drafts"][name]
+        let group = try XCTUnwrap(view.groups.first { $0.draft == name })
+        let values = Dictionary(uniqueKeysWithValues: group.fields.map { ($0.name, $0.value) })
+        for (key, bytes) in limits {
+            XCTAssertEqual(offered[key].integer, Int64(bytes))
+            var trial = values
+            trial[key] = String(repeating: "é", count: bytes / 2)
+            try view.validate(name, values: trial)
+            trial[key, default: ""] += "a"
+            XCTAssertThrowsError(try view.validate(name, values: trial))
+        }
+        return values
+    }
+
     func testCarryForwardRequiresTheSameUnsubmittedValues() throws {
         let taxonomy = WatchValue.object(["tags": .array([]), "statuses": .array([])])
         var editor = try ProjectEditor(project: Self.project, id: "alpine", taxonomy: taxonomy)

@@ -28,7 +28,9 @@ extension ProjectEditor {
 
     private func saveDefaults() throws -> ProjectCommand {
         let fields = defaults.edits(from: .init(project))
-        guard !fields.isEmpty, defaults.enabled.contains(defaults.defaultKind) else { throw ClientError.invalidRequest }
+        guard !fields.isEmpty, defaults.enabled.contains(defaults.defaultKind),
+              defaults.hints.allSatisfy({ $0.brief.utf8.count <= SettingsField.hintLimit &&
+                  $0.outcome.utf8.count <= SettingsField.hintLimit }) else { throw ClientError.invalidRequest }
         return .edit(basis, fields)
     }
 

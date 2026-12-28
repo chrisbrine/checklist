@@ -38,8 +38,13 @@ struct SettingsDraft: Codable {
         if editor.context.brief != context.brief { changed["brief"] = .string(editor.context.brief) }
         let pins = editor.context.decisions.map(\.wire)
         if pins != context.decisions.map(\.wire) { changed["pinned_decisions"] = .array(pins) }
-        if editor.policy.draft.wire != editor.project["policy"] { changed["policy"] = editor.policy.draft.wire }
+        if editor.policy.draft.policy != editor.project["policy"].fields { changed["policy"] = editor.policy.draft.wire }
         return changed
+    }
+
+    func content() throws -> Data? {
+        guard !fields.isEmpty || taxon != nil else { return nil }
+        return try JSONEncoder().encode(self)
     }
 
     private static func baselines(_ project: WatchValue, keys: Dictionary<String, WatchValue>.Keys) throws -> [String: String] {
@@ -61,10 +66,9 @@ struct SettingsDraft: Codable {
         default: submitted = []
         }
         for key in submitted { fields[key] = nil }
-        guard !fields.isEmpty || taxon != nil else { return nil }
         let latest = try Self.baselines(project, keys: fields.keys)
         if latest.allSatisfy({ original[$0.key] == $0.value }) { revision = try project.requiredRevision() }
-        return try JSONEncoder().encode(self)
+        return try content()
     }
 
     func restore(into editor: inout ProjectEditor) throws {
@@ -110,7 +114,10 @@ extension ProjectEditor {
 
 extension TaxonEditor {
     var hasEdits: Bool {
-        guard let selection else { return adding }
+        guard let selection else {
+            let empty = TaxonEditor(kind: kind)
+            return adding && (name != empty.name || color != empty.color || order != empty.order || category != empty.category)
+        }
         return selection.name != name || color != (selection.record.text("color") ?? "teal") ||
             order != String(selection.record["sort_order"].integer ?? 0)
     }
@@ -125,7 +132,7 @@ struct TaxonDraft: Codable {
     let category: String
 
     init?(_ editor: TaxonEditor) {
-        guard editor.adding || editor.selection != nil else { return nil }
+        guard editor.hasEdits else { return nil }
         status = editor.kind == .status
         row = editor.selection?.record
         name = editor.name

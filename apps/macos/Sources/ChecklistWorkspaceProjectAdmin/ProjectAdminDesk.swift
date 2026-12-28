@@ -70,7 +70,13 @@ package final class ProjectAdminDesk: AdminDesk {
 
     package func read() async throws -> AdminSnapshot {
         try await session { channel in
+            // A live refresh can arrive before the first keystroke is saved.
+            // Keep only the section within this visit, never the old row handles.
+            let section = self.editor?.section
             try await self.reload(channel)
+            if let section, self.saved == nil, self.waiting == nil, self.editor?.archived == false {
+                _ = try self.editor?.navigate(section.control.name)
+            }
             return try self.snapshot()
         }
     }
@@ -131,7 +137,7 @@ package final class ProjectAdminDesk: AdminDesk {
     }
 
     func keep(_ edited: ProjectEditor, channel: ProjectSettingsClient) async throws {
-        let data = try JSONEncoder().encode(SettingsDraft(edited))
+        let data = try SettingsDraft(edited).content()
         let previous = saved
         try await channel.verify(edited.basis)
         guard try await client.featureCommand(for: target) == nil else { throw ClientError.stale }

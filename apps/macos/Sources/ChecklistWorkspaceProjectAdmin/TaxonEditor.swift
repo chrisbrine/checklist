@@ -37,7 +37,7 @@ struct TaxonEditor {
 
     private var form: SettingsGroup {
         let noun = kind.rawValue
-        var fields = [SettingsField("name", "Name", name), .select("color", "Color", color, Self.colors),
+        var fields = [SettingsField("name", "Name", name, SettingsField.taxonNameLimit), .select("color", "Color", color, Self.colors),
                       .init("order", "Order", order, 10, kind: "number")]
         if kind == .status && adding { fields.append(.select("category", "Category", category, Self.categories)) }
         var actions = [SettingsControl("save_" + noun, adding ? "Add " + noun : "Save " + noun, "primary"),
@@ -138,7 +138,8 @@ struct TaxonEditor {
 
     private func editCommand(_ basis: ProjectRevision, channel: ProjectSettingsClient) throws -> ProjectCommand {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let index = Int32(order), index >= 0 else { throw ClientError.invalidRequest }
+        guard !clean.isEmpty, name.utf8.count <= SettingsField.taxonNameLimit,
+              let index = Int32(order), index >= 0 else { throw ClientError.invalidRequest }
         var fields: [String: WatchValue] = ["name": .string(clean), "color": .string(color), "sort_order": .integer(Int64(index))]
         if adding && kind == .status { fields["category"] = .string(category) }
         return try selection?.command("edit", fields: fields, over: channel) ?? .create(kind, basis: basis, fields: fields)
