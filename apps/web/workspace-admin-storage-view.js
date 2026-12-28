@@ -53,12 +53,24 @@ function field([name, title, options], group, limit) {
 
 const unitName = unit => unit === "mib" ? "MiB" : "bytes";
 
+function unitConflict(current, draft, apply) {
+  const {unit} = draft.edits;
+  const {threshold, budget} = current;
+  const describe = sizes => sizes.threshold + " / " + sizes.budget + " " + unitName(sizes.unit);
+  const mine = {...draft.sizes, unit};
+  const message = "Threshold / budget changed. Current values are " + describe(current) +
+    ". You chose " + describe(mine) + ".";
+  const choose = (label, key, values) => button(label, () => apply(values), {data: {key}});
+  const different = current.unit !== unit;
+  return el("div", {className: "storage-conflict toolbar", data: {conflict: "unit"}, attrs: {role: "group", "aria-label": message}},
+    el("span", {text: message}),
+    choose("Use current", "current-unit", {threshold, budget, unit: current.unit}),
+    choose("Use my amounts", different ? "restore-unit" : "keep-unit", mine),
+    different && choose("Use current numbers in " + unitName(unit), "keep-unit", {threshold, budget, unit}));
+}
+
 function conflictText([key, title, options], values, draft) {
   const current = values[key];
-  if (key === "unit") {
-    return "The amounts changed. Both are in " + unitName(current) + ". Your choice applies " +
-      unitName(draft.edits.unit) + " to both numbers.";
-  }
   if (draft.units[key]) {
     return title + " is now " + current + " " + unitName(values.unit) + ". You entered " +
       draft.edits[key] + " " + unitName(draft.units[key]) + ".";
@@ -93,7 +105,17 @@ function editor(group, {snapshot, local, change, propose}) {
   function update(input) {
     if (!fields.some(([key]) => key === input.name)) return;
     form.querySelector('[data-conflict="' + input.name + '"]')?.remove();
-    change(group.editor, input.name, input.type === "checkbox" ? String(input.checked) : input.value);
+    change(group.editor, {[input.name]: input.type === "checkbox" ? String(input.checked) : input.value});
+    const unit = form.querySelector('[data-conflict="unit"]');
+    if (unit) unit.replaceWith(unitConflict(group.values, draft, chooseSizes));
+  }
+  function chooseSizes(sizes) {
+    for (const [key, value] of Object.entries(sizes)) {
+      form.elements.namedItem(key).value = value;
+      form.querySelector('[data-conflict="' + key + '"]')?.remove();
+    }
+    change(group.editor, sizes);
+    form.elements.namedItem("unit").focus();
   }
   const form = el("form", {className: "storage-edit", on: {
     submit(event) {
@@ -103,7 +125,9 @@ function editor(group, {snapshot, local, change, propose}) {
     input: event => update(event.target),
   }}, ...fields.map(spec => field(spec, shown, limits[spec[0]])));
   for (const spec of fields) {
-    if (draft?.conflicts.has(spec[0])) form.append(conflict(spec, group.values, draft, form, update));
+    if (!draft?.conflicts.has(spec[0])) continue;
+    form.append(spec[0] === "unit" ? unitConflict(group.values, draft, chooseSizes) :
+      conflict(spec, group.values, draft, form, update));
   }
   if (group.actions.includes(save) && snapshot.proposals.includes(save)) {
     form.append(el("button", {text: labels.get(save), attrs: {type: "submit"}, data: {key: save}}));

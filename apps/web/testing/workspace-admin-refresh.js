@@ -114,3 +114,34 @@ export async function refreshed(page, expected) {
     document.querySelector("input, textarea"));
   assert.equal(await page.locator("input, textarea").first().inputValue(), expected);
 }
+
+export const field = (page, name) => page.locator('[data-key="' + name + '"]');
+export const calls = page => page.evaluate(() => state.calls.map(call => call.control || call.kind));
+
+export async function refresh(page, method) {
+  const count = await page.evaluate(() => state.versions.length);
+  if (method === "button") await field(page, "refresh").click();
+  else await page.evaluate(name => name === "shell" ? window.__checklistPage.refresh() : state.frame(name), method);
+  await page.waitForFunction(n => state.versions.length > n && document.querySelector("main input, main textarea, main select"), count);
+}
+
+export function rounds() {
+  const display = {target: "visit", title: "Round", fields: {}, section: "group",
+    items: [{ref: "items-1-0", title: "Herons", canCarry: true, canRework: true}],
+    groups: [{ref: "items-1-1", title: "Birds"}], epics: [{ref: "epics-1-0", title: "Water"}],
+    tickets: [{ref: "tickets-1-0", title: "Clouds"}]};
+  const limits = {section: 20, mode: 12, items: 16384, group: 40, filter: 24, decision: 24, note: 8192, direction: 8192,
+    successors: 4096, carry: 4096, title: 512, epic: 40, rework: 4096, ticket: 40, item: 40, query: 512};
+  const drafts = {edit_round: limits, preview_group: limits, find_tickets: limits, preview_rework: limits};
+  return {display, drafts, proposals: ["approve_direction", "create_successor", "link_ticket"]};
+}
+
+export function archive(values) {
+  const group = {title: "Rules", editor: "edit_archive", values: {preset: "keep_originals", ...values},
+    rows: [], facts: [], actions: ["save_archive"]};
+  return {display: {title: "Project", scope: "same", groups: [group]},
+    drafts: {edit_archive: {threshold: 19, budget: 19, unit: 5, preset: 40}}, proposals: group.actions};
+}
+
+export const mib = {threshold: "20", budget: "50", unit: "mib"};
+export const bytes = {threshold: "20971520", budget: "52428801", unit: "bytes"};

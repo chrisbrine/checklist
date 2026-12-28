@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {model, open, skip} from "./testing/workspace-admin-refresh.js";
-
-const field = (page, name) => page.locator('[data-key="' + name + '"]');
-const calls = page => page.evaluate(() => state.calls.map(call => call.control || call.kind));
-
-async function refresh(page, method) {
-  const count = await page.evaluate(() => state.versions.length);
-  if (method === "button") await field(page, "refresh").click();
-  else await page.evaluate(name => name === "shell" ? window.__checklistPage.refresh() : state.frame(name), method);
-  await page.waitForFunction(n => state.versions.length > n && document.querySelector("input, textarea"), count);
-}
+import {archive, bytes, calls, field, mib, model, open, refresh, rounds, skip} from "./testing/workspace-admin-refresh.js";
 
 function settings() {
   const identity = model("settings");
@@ -94,17 +84,6 @@ for (const method of ["change", "reset", "shell"]) {
   }
 }
 
-function rounds() {
-  const display = {target: "visit", title: "Round", fields: {}, section: "group",
-    items: [{ref: "items-1-0", title: "Herons", canCarry: true, canRework: true}],
-    groups: [{ref: "items-1-1", title: "Birds"}], epics: [{ref: "epics-1-0", title: "Water"}],
-    tickets: [{ref: "tickets-1-0", title: "Clouds"}]};
-  const limits = {section: 20, mode: 12, items: 16384, group: 40, filter: 24, decision: 24, note: 8192, direction: 8192,
-    successors: 4096, carry: 4096, title: 512, epic: 40, rework: 4096, ticket: 40, item: 40, query: 512};
-  const drafts = {edit_round: limits, preview_group: limits, find_tickets: limits, preview_rework: limits};
-  return {display, drafts, proposals: ["approve_direction", "create_successor", "link_ticket"]};
-}
-
 for (const method of ["change", "reset", "shell", "button"]) {
   test("Round item, decision and note survive " + method, {skip}, async t => {
     const page = await open(t, "rounds", rounds());
@@ -174,15 +153,6 @@ test("Round controls revalidate dependent choices and never reuse retired handle
   assert.deepEqual(await calls(page), ["admin_read", "admin_read", "admin_read"]);
 });
 
-function archive(values) {
-  const group = {title: "Rules", editor: "edit_archive", values: {preset: "keep_originals", ...values},
-    rows: [], facts: [], actions: ["save_archive"]};
-  return {display: {title: "Project", scope: "same", groups: [group]},
-    drafts: {edit_archive: {threshold: 19, budget: 19, unit: 5, preset: 40}}, proposals: group.actions};
-}
-
-const mib = {threshold: "20", budget: "50", unit: "mib"};
-const bytes = {threshold: "20971520", budget: "52428801", unit: "bytes"};
 for (const [key, initial, value, fresh] of [
   ["threshold", mib, "24", bytes], ["budget", bytes, "50", mib], ["unit", mib, "bytes", {...mib, budget: "52"}],
 ]) {

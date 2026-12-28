@@ -47,16 +47,27 @@ function reconcileAmount(draft, key, current, changed) {
   return true;
 }
 
+function reconcileSize(draft, key, current, changed) {
+  if (key !== "unit") return reconcileAmount(draft, key, current, changed);
+  // A unit edit applies to both numbers as displayed when the choice was
+  // made. Seeing the same unit on another pair does not acknowledge it.
+  if (amounts.every(name => current[name] === draft.sizes[name])) return false;
+  if (!draft.conflicts.has(key) && !amounts.some(changed)) return false;
+  draft.conflicts.add(key);
+  return true;
+}
+
 function reconcileFields(draft, current, previous, limits, accepted) {
   const changed = key => current[key] !== accepted?.[key] && current[key] !== previous?.[key];
   for (const [key, value] of Object.entries(draft.edits)) {
     const offered = limits?.[key] && Object.hasOwn(current ?? {}, key);
-    if (offered && reconcileAmount(draft, key, current, changed)) continue;
+    if (offered && reconcileSize(draft, key, current, changed)) continue;
     if (!offered || value === current[key]) {
       delete draft.edits[key];
       delete draft.units[key];
+      if (key === "unit") delete draft.sizes;
       draft.conflicts.delete(key);
-    } else if (changed(key) || (key === "unit" && amounts.some(changed))) {
+    } else if (changed(key)) {
       draft.conflicts.add(key);
     }
   }
@@ -122,8 +133,8 @@ export function mountAdmin(root, port, resume) {
     queued.clear();
     const revision = ++paint;
     const current = () => active && !busy && revision === paint;
-    body.replaceChildren(...storageView({snapshot, local, change: (name, key, value) => {
-      if (current()) change(name, key, value);
+    body.replaceChildren(...storageView({snapshot, local, change: (name, edits) => {
+      if (current()) change(name, edits);
     }, propose: name => {
       if (current() && snapshot.proposals.includes(name)) void request(name);
     }, select: (name, ref) => {
@@ -161,14 +172,16 @@ export function mountAdmin(root, port, resume) {
     } catch { fail(); }
   }
 
-  function change(name, key, value) {
+  function change(name, edits) {
     const draft = local.get(name) ?? {edits: {}, units: {}, conflicts: new Set()};
-    draft.edits[key] = value;
-    if (key === "unit") {
-      for (const amount of amounts) if (amount in draft.edits) draft.units[amount] = value;
+    const current = editorValues(snapshot.display, name);
+    Object.assign(draft.edits, edits);
+    if (edits.unit) draft.sizes = {};
+    for (const key of amounts) {
+      if (draft.sizes) draft.sizes[key] = draft.edits[key] ?? draft.sizes[key] ?? current[key];
+      if (key in edits || (edits.unit && key in draft.edits)) draft.units[key] = draft.edits.unit ?? current.unit;
     }
-    if (amounts.includes(key)) draft.units[key] = draft.edits.unit ?? editorValues(snapshot.display, name).unit;
-    draft.conflicts.delete(key);
+    for (const key of Object.keys(edits)) draft.conflicts.delete(key);
     local.set(name, draft);
     queueDraft(name, draft);
   }
