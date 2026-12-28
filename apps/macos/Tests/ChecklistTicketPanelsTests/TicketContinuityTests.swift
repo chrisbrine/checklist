@@ -143,11 +143,7 @@ final class TicketContinuityTests: XCTestCase {
     }
 
     private func connect(_ fixture: OwnerFixture) async throws {
-        let client = fixture.client
-        _ = try await client.probe()
-        fixture.device.permit()
-        try await client.pair(approvalID: fixture.service.approval, code: fixture.service.code,
-                              confirmedServerID: fixture.service.serverID)
+        let client = try await fixture.pairClient()
         let apply: ChecklistClient.Apply = { [events] _, changes, generation in
             try await MainActor.run {
                 try generation.publish { events.publish(changes, reset: false, client: client) }

@@ -40,12 +40,17 @@ final class OwnerFixture: @unchecked Sendable {
         return replacement
     }
 
-    func withSession(isolation: isolated (any Actor)? = #isolation,
-                     _ test: (InstallationScope) async throws -> Void) async throws {
-        defer { server.close() }
+    func pairClient() async throws -> ChecklistClient {
         _ = try await client.probe()
         device.permit()
         try await client.pair(approvalID: service.approval, code: service.code, confirmedServerID: service.serverID)
+        return client
+    }
+
+    func withSession(isolation: isolated (any Actor)? = #isolation,
+                     _ test: (InstallationScope) async throws -> Void) async throws {
+        defer { server.close() }
+        let client = try await pairClient()
         let stream = try await startStream(client)
         do {
             try await test(client.currentScope())

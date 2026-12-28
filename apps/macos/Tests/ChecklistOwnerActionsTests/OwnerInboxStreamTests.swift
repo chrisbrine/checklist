@@ -126,7 +126,7 @@ final class OwnerInboxStreamTests: XCTestCase {
             return true
         }
         defer { fixture.server.close() }
-        let client = try await pairInboxClient(fixture)
+        let client = try await fixture.pairClient()
         let inbox = OwnerInboxModel()
         inbox.setOpen(true)
         try await inbox.read(using: client)
@@ -203,17 +203,8 @@ final class OwnerInboxStreamTests: XCTestCase {
         }
     }
 
-    private func pairInboxClient(_ fixture: OwnerFixture) async throws -> ChecklistClient {
-        let client = fixture.client
-        _ = try await client.probe()
-        fixture.device.permit()
-        try await client.pair(approvalID: fixture.service.approval, code: fixture.service.code,
-                              confirmedServerID: fixture.service.serverID)
-        return client
-    }
-
     private func startInboxWatch(_ fixture: OwnerFixture) async throws -> (WatchModel, OwnerInboxModel, Task<Void, any Error>) {
-        let client = try await pairInboxClient(fixture)
+        let client = try await fixture.pairClient()
         let watcher = WatchModel()
         let inbox = OwnerInboxModel()
         let connection = ConnectionModel(windowSmoke: true, client: client)
