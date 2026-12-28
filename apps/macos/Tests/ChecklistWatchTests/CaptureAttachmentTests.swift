@@ -46,9 +46,9 @@ final class CaptureAttachmentTests: XCTestCase {
         let ticket = WatchID("p", "ticket")
         let upload = CaptureAttachmentTransfer(file: staged, ticket: ticket, client: fixture.client, staging: staging)
         fixture.device.permit(2)
-        let first = try await upload.send(displayedRevision: 4)
+        let first = try await upload.send(displayedRevision: 6)
         XCTAssertEqual(first, .pending(witness.attachCommand))
-        let second = try await upload.send(displayedRevision: 5)
+        let second = try await upload.send(displayedRevision: 7)
         guard case let .committed(command, row) = second else { return XCTFail("Expected committed attachment") }
         XCTAssertEqual(command, witness.attachCommand)
         XCTAssertEqual(row["id"].string, witness.seriesID)
@@ -113,7 +113,7 @@ private struct CaptureAttachmentFixture: Sendable {
         case ("GET", "/v1/tickets"): reply.json(WatchFixture.page(tasks: []))
         case ("GET", "/v1/projects/p/tickets/ticket"):
             var ticket = WatchFixture.record("ticket", "p", "queued")
-            if seen.values.contains("attach") { ticket["revision"] = 5 }
+            ticket["revision"] = seen.values.contains("attach") ? 7 : 6
             reply.json(["data": ticket])
         case ("POST", "/v1/command-admissions"): admission(reply)
         case ("POST", "/v1/projects/p/uploads"): reserve(request, reply, service)
@@ -155,7 +155,7 @@ private struct CaptureAttachmentFixture: Sendable {
     private func attach(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) {
         guard service.verifiesCommand(request, projectIDInBody: true),
               request.fields["task_id"] as? String == "ticket", request.fields["staged_upload"] as? String == uploadID,
-              request.fields["expected_revision"] as? Int == 4, request.fields["expected_sha256"] as? String == bytes.ownerDigest
+              request.fields["expected_revision"] as? Int == 6, request.fields["expected_sha256"] as? String == bytes.ownerDigest
         else { reply.send(403); return }
         seen.add("attach")
         reply.send(503)

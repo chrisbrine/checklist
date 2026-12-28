@@ -59,11 +59,11 @@ export function sourceLookupButton(ctx) {
 
 function filesToolbar(ctx) {
   if (!ctx.host?.available) return null;
-  const project = ctx.projectId, task = ctx.taskId;
+  const project = ctx.projectId, task = ctx.taskId, revision = ctx.detail?.summary?.revision;
   if (!project || !task) return null;
   const buttons = [
-    ctx.host.can("files_add")
-      ? button("Add…", () => void ctx.host.ask("files_add", {project_id: project, task_id: task}).catch(() => {}),
+    revision && ctx.host.can("files_add")
+      ? button("Add…", () => void ctx.host.ask("files_add", {project_id: project, task_id: task, revision: String(revision)}).catch(() => ctx.onError?.()),
         {className: "files-tool-btn primary", data: {key: "files:add"}}) : null,
     ctx.host.can("file_lookup")
       ? button("Find a file by ID…", () => void ctx.host.ask("file_lookup", {project_id: project, task_id: task}).catch(() => {}),

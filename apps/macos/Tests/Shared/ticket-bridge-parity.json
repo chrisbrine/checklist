@@ -13,7 +13,7 @@
     {"name": "note_ticket", "kind": "note", "input": {"project_id": "p", "task_id": "t1"}, "wire": {"project_id": "p", "task_id": "t1"}},
     {"name": "note_triage", "kind": "note", "input": {"project_id": "p", "triage_id": "g1"}, "wire": {"project_id": "p", "triage_id": "g1"}},
     {"name": "note_correct", "kind": "note_correct", "input": {"project_id": "p", "message_id": "m1"}, "wire": {"project_id": "p", "message_id": "m1"}},
-    {"name": "files_add", "kind": "files_add", "input": {"project_id": "p", "task_id": "t1"}, "wire": {"project_id": "p", "task_id": "t1"}},
+    {"name": "files_add", "kind": "files_add", "input": {"project_id": "p", "task_id": "t1", "revision": "5"}, "wire": {"project_id": "p", "task_id": "t1", "revision": "5"}},
     {"name": "file_manage", "kind": "file_manage", "input": {"project_id": "p", "task_id": "t1", "handle": "$FILE_HANDLE"}, "wire": {"project_id": "p", "task_id": "t1", "handle": "$FILE_HANDLE"}},
     {"name": "file_lookup", "kind": "file_lookup", "input": {"project_id": "p", "task_id": "t1"}, "wire": {"project_id": "p", "task_id": "t1"}},
     {"name": "source_lookup", "kind": "source_lookup", "input": {"project_id": "p", "task_id": "t1"}, "wire": {"project_id": "p", "task_id": "t1"}},

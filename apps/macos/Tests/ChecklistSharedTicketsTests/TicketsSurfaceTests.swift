@@ -184,19 +184,38 @@ final class TicketsSurfaceTests: XCTestCase {
         } catch {}
     }
 
-    private func deliverSingleTicket(on surface: TicketsSurface) throws {
+    private func deliverSingleTicket(on surface: TicketsSurface, revision: String = "7") throws {
         try deliver(
-            #"{"tickets_page":{"project_id":"p","units":[{"ticket":{"id":"t1","project_id":"p","key":"CL-1","revision":"7"}}]}}"#,
+            #"{"tickets_page":{"project_id":"p","units":[{"ticket":{"id":"t1","project_id":"p","key":"CL-1","revision":"\#(revision)"}}]}}"#,
             "/v1/projects/p1_70/tickets", to: surface
         )
     }
 
-    func testFilesAddCarriesHostRevision() async throws {
+    func testFilesAddRefusesStaleControlAfterListRefreshUntilDetailMatches() async throws {
         let (surface, sink, _) = makeSurface()
-        try deliverSingleTicket(on: surface)
-        try await ask("files_add", ["project_id": "p", "task_id": "t1"], on: surface)
-        let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("7"))
-        XCTAssertEqual(sink.intents, [.filesAdd(displayed)])
+        let path = "/v1/projects/p1_70/tickets/t1"
+        let old = ["project_id": "p", "task_id": "t1", "revision": "5"]
+        try deliver(#"{"item":{"summary":{"id":"t1","project_id":"p","key":"CL-1","revision":"5"}}}"#, path, to: surface)
+        try await ask("ticket_selection", old, on: surface)
+        try deliverSingleTicket(on: surface, revision: "6")
+        do {
+            try await ask("files_add", ["project_id": "p", "task_id": "t1"], on: surface)
+            XCTFail("Accepted a missing revision")
+        } catch WatchIssue.denied {}
+        for fields in [old, ["project_id": "p", "task_id": "t1", "revision": "8"]] {
+            do {
+                try await ask("files_add", fields, on: surface)
+                XCTFail("Substituted a list revision")
+            } catch is PageRefusal {}
+        }
+        XCTAssertEqual(sink.intents.count, 1)
+        let current = ["project_id": "p", "task_id": "t1", "revision": "6"]
+        try deliver(#"{"item":{"summary":{"id":"t1","project_id":"p","key":"CL-1","revision":"6"}}}"#, path, to: surface)
+        try await ask("ticket_selection", current, on: surface)
+        try await ask("files_add", current, on: surface)
+        let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("6"))
+        XCTAssertEqual(sink.intents.count, 3)
+        XCTAssertEqual(sink.intents.last, .filesAdd(displayed))
     }
 
     func testBulkFormResolvesRevisionsFromHostAndRefusesForeignOrOverlappingRequests() async throws {
@@ -254,7 +273,7 @@ final class TicketsSurfaceTests: XCTestCase {
         surface.scope(to: [PageProject(id: "p", name: "First", archived: true), projects[1]])
         XCTAssertEqual(sink.intents.last, .deselect)
         for (kind, fields) in [("ticket_selection", selection), ("new_ticket", ["project_id": "p"]),
-                               ("files_add", ["project_id": "p", "task_id": "t1"])] {
+                               ("files_add", selection)] {
             do {
                 try await ask(kind, fields, on: surface)
                 XCTFail("Archived project accepted \(kind)")

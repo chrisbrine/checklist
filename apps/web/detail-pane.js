@@ -30,6 +30,7 @@ export class DetailPane {
   extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
   flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   #quietTimer = null;
+  #selectionPending = false;
 
   constructor(app) {
     this.app = app;
@@ -51,6 +52,7 @@ export class DetailPane {
   #reset() {
     this.abort(); this.textInspector.teardown(); this.notesState.reset(); this.lanes.clear(); this.open = new Set(); this.openSources = new Set(); this.sections = new Map(); this.deps.clear();
     this.data = this.message = this.received = null;
+    this.#selectionPending = false;
     this.extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
     this.flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   }
@@ -86,14 +88,8 @@ export class DetailPane {
     return id === "history" ? paths.history(project, ticket, cursor) : id === "attachments" ? ticketReads.attachmentsMore(project, ticket, cursor) : paths.section(project, ticket, id, cursor);
   }
 
-  #deselect() {
-    if (["ticket", "triage"].includes(this.view?.kind) && this.host.can("deselect")) {
-      void this.host.ask("deselect", {project_id: this.view.project}).catch(() => {});
-    }
-  }
-
   show(view, trigger, {pushHistory = false, preserveHistory = false, defer = false} = {}) {
-    if (!sameRecord(this.view, view)) this.#deselect();
+    if (!sameRecord(this.view, view)) this.host.deselect(this.view);
     if (pushHistory && this.view) this.history.push({view: this.view, trigger: this.trigger});
     else if (!pushHistory && !preserveHistory) this.history.clear();
     this.#reset(); this.view = view; this.trigger = trigger;
@@ -113,7 +109,7 @@ export class DetailPane {
     this.app.main?.render?.("passive");
   }
 
-  clear() { this.#deselect(); this.history.clear(); this.#reset(); this.view = null; ui.detailHeading.textContent = "Details"; ui.detailBody.replaceChildren(note(placeholder, "hint")); }
+  clear() { this.host.deselect(this.view); this.history.clear(); this.#reset(); this.view = null; ui.detailHeading.textContent = "Details"; ui.detailBody.replaceChildren(note(placeholder, "hint")); }
 
   selectSegment(id) {
     if (this.view?.kind === "triage") return groupFor(this).select(id);
@@ -184,9 +180,10 @@ export class DetailPane {
 
   async #loadView(read, view, mode) {
     try {
-      const made = await this.app.run(this.lane, read), nodes = typeof made === "function" ? made() : made;
+      const made = await this.app.run(this.lane, read);
       if (this.view === view) {
-        this.#render(nodes, mode);
+        if (view.kind === "ticket") this.#renderTicket(mode);
+        else this.#render(typeof made === "function" ? made() : made, mode);
         if (mode === "enter" && (groupFor(this) || view.kind === "ticket")) this.app.main?.rememberWindow?.();
       }
       return true;
@@ -197,6 +194,16 @@ export class DetailPane {
   }
 
   #render(nodes, mode) { replace(ui.detailBody, nodes, {passive: mode === "passive", announce}); }
+
+  #renderTicket(mode) {
+    const view = this.view, revision = String(this.data.summary.revision);
+    ui.detailHeading.textContent = stripBidi(this.data.summary.title);
+    this.#render(this.#ticketNodes(), mode);
+    // A host drop must target the detail installed in the pane, even while its next read is pending.
+    if (view !== this.view || !this.#selectionPending) return;
+    this.#selectionPending = false;
+    if (!this.readOnly) this.host.selectTicket(view, revision);
+  }
 
   #scheduleQuietCheck() {
     clearTimeout(this.#quietTimer);
@@ -222,21 +229,21 @@ export class DetailPane {
     const reply = await this.app.reader.json(paths.ticket(project, id), "decodeTicketDetail", {project_id: project, parent_id: id}, signal);
     signal.throwIfAborted();
     this.data = reply.data.item;
-    ui.detailHeading.textContent = stripBidi(this.data.summary.title);
+    this.#selectionPending = !this.readOnly;
     this.deps.updateDetail(this.data);
     if (this.data.summary.trashed) {
-      this.#deselect();
+      this.host.deselect(this.view);
       this.#abortSections();
-      return this.#ticketNodes();
+      return;
     }
-    if (this.readOnly) this.#deselect();
-    else if (this.host.can("ticket_selection")) void this.host.ask("ticket_selection", {project_id: project, task_id: id, revision: String(this.data.summary.revision)}).catch(() => {});
+    if (this.readOnly) this.host.deselect(this.view);
     this.#scheduleQuietCheck();
     const relFailure = await this.#readRelations(signal);
     await loadOptionalTicketReads(this, "ticket", signal);
-    const failure = (await this.#loadActiveSegment(signal, mode)) ?? relFailure, nodes = this.#ticketNodes();
-    if (failure) { this.#render(nodes, mode); if (mode === "passive") throw failure; this.app.onFailed?.(failure); }
-    return nodes;
+    const failure = (await this.#loadActiveSegment(signal, mode)) ?? relFailure;
+    signal.throwIfAborted();
+    if (failure && mode === "passive") { this.#renderTicket(mode); throw failure; }
+    if (failure) this.app.onFailed?.(failure);
   }
 
   get readOnly() {
@@ -278,24 +285,24 @@ export class DetailPane {
   }
 
   toggleSection(id) {
-    if (this.open.has(id)) { this.open.delete(id); this.lanes.get(id)?.abort(); this.sections.delete(id); return this.#render(this.#ticketNodes(), "passive"); }
+    if (this.open.has(id)) { this.open.delete(id); this.lanes.get(id)?.abort(); this.sections.delete(id); return this.#renderTicket("passive"); }
     this.open.add(id); return this.loadSection(id, false);
   }
 
   async loadSection(id, more) {
     const view = this.view, lane = this.lanes.get(id) ?? new Lane();
     this.lanes.set(id, lane); this.sections.set(id, {...(this.sections.get(id) ?? emptyPage()), status: "loading"});
-    this.#render(this.#ticketNodes(), "passive");
+    this.#renderTicket("passive");
     try {
       await this.app.run(lane, signal => this.#readSection(id, more, signal));
       if (id === "relations") { const rel = this.sections.get("relations"); this.deps.updateRelations(rel?.rows ?? [], Boolean(rel?.next)); }
     } catch (error) { if (interrupted(error)) return; const fail = this.#sectionError(id, error); if (fail) this.app.onFailed?.(fail); }
-    if (this.view === view) this.#render(this.#ticketNodes(), "passive");
+    if (this.view === view) this.#renderTicket("passive");
   }
 
   repaint() {
     const kind = this.view?.kind;
-    if (kind === "ticket" && this.data) this.#render(this.#ticketNodes(), "passive");
+    if (kind === "ticket" && this.data) this.#renderTicket("passive");
     const group = groupFor(this);
     if (group) this.#render(group.nodes(), "passive");
     if (kind === "session") this.#render(this.#sessionNodes(), "passive");

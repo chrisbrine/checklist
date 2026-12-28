@@ -390,13 +390,13 @@ Every request carries the view, its number, the `project_id` and only the fields
 
 | Kind | Fields | What the host does | Commands that the native control can sign |
 | --- | --- | --- | --- |
-| `ticket_selection` | `task_id` or `triage_id`, `revision` | Reads the record itself and draws the strip | `message_send`, and Undo of the last change |
+| `ticket_selection` | `task_id` or `triage_id`, `revision` | Reads the record itself and draws the strip. The ticket page publishes the drop target only after replacing the visible detail. | `message_send`, and Undo of the last change |
 | `deselect` | | Clears the strip | |
 | `ticket_change` | `task_id`, `revision`, `what` (status, priority, tags, assignee, epic), `anchor` | Quick panel | `task_transition`, `task_edit`, `group_membership` |
 | `ticket_form` | `task_id`, `revision`, `form` (title, brief, acceptance, links, archive) | The present sheet, at that field. The archive sheet opens [without its preview](#opening-is-not-pressing) | `task_edit`, `task_link`, `attachment_cleanup_preview`, `task_archive` |
-| `new_ticket` | `epic_id` or empty | New Ticket sheet | `task_create`, `epic_create`, `attachment_add` |
+| `new_ticket` | `epic_id` or empty | New Ticket sheet | `task_create`, `epic_create`, `attachment_add`, `attachment_reference_save` |
 | `note`, `note_correct` | `message_id` for the second | Focus in the note field, or the correction sheet | `message_send` |
-| `files_add` | `task_id` | Finder panel, paste, drop, queue | `attachment_add` |
+| `files_add` | `task_id`, `revision` | Finder panel, paste, drop and file queue. The Add button carries the revision it rendered. The host refuses a mismatch before opening the file queue. Drops use the committed ticket selection. The native form rechecks the revision before upload. | `attachment_add` |
 | `file_manage` | `task_id`, the handle of a file or of an earlier file | Description, unlink, restore link, keep original, release hold. The sheet reads the link again and refuses when its revision is not the displayed one | `attachment_update` |
 | `file_lookup`, `source_lookup` | `task_id` | The present forms "Find attachment link" and "Source execution", with an empty field. The ID is typed there. The page gives none | `attachment_update` for the first |
 | `handles` | `task_id` or `message_id` | Returns the handles of the files, earlier files and links in what it delivered for this record | |

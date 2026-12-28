@@ -23,7 +23,7 @@ const ticket = {kind: "ticket", project, id: "task-1", title: "CL-101"};
 test("the production pane opens native panels for the displayed revision and file handle", {skip}, async t => {
   const {pane, calls} = setup(t);
   await pane.show(ticket, "row");
-  assert.deepEqual(calls.map(c => c.kind), ["ticket_selection", "handles"]);
+  assert.deepEqual(calls.map(c => c.kind), ["handles", "ticket_selection"]);
   press("edit-fact:tags");
   assert.equal(calls.at(-1).kind, "ticket_change");
   assert.equal(calls.at(-1).payload.revision, "5");
@@ -35,7 +35,65 @@ test("the production pane opens native panels for the displayed revision and fil
   press("file-manage:att-1");
   assert.deepEqual(calls.at(-1), {kind: "file_manage", payload: {project_id: project, task_id: "task-1", handle}});
   press("files:add");
-  assert.equal(calls.at(-1).kind, "files_add");
+  assert.deepEqual(calls.at(-1), {kind: "files_add", payload: {project_id: project, task_id: ticket.id, revision: "5"}});
+});
+
+test("Files Add keeps the rendered revision when a collapsed Triage member refreshes in the list", {skip}, async t => {
+  let listRevision = "5";
+  const {app, pane, calls} = ticketApp(t, {
+    capabilities: [...capabilities, "view", "place"],
+    reply(kind, payload) {
+      if (kind === "view" && !payload.query) return {
+        project, tab: "tickets", query: JSON.stringify({project}), open: JSON.stringify([ticket]), openTriages: "[]",
+      };
+    },
+    adapt(body, decoder) {
+      if (decoder === "decodeRichTickets") body.data.tickets_page.units.find(u => u.ticket?.id === ticket.id).ticket.revision = listRevision;
+    },
+  });
+  await app.main.load("initial");
+  pane.segmentState.select("ticket", "files");
+  await pane.load("passive");
+  listRevision = "6";
+  await app.main.load("passive");
+  assert.equal(app.main.page.data.tickets_page.units.find(u => u.ticket?.id === ticket.id).ticket.revision, "6");
+  assert.ok(!app.main.orderedTickets.some(row => row.id === ticket.id));
+  assert.equal(pane.data.summary.revision, "5");
+  press("files:add");
+  assert.deepEqual(calls.at(-1), {kind: "files_add", payload: {project_id: project, task_id: ticket.id, revision: "5"}});
+});
+
+test("the native drop target changes only after the refreshed ticket replaces the visible detail", {skip}, async t => {
+  let refresh = false, started, release;
+  const pending = new Promise(resolve => { started = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const painted = [];
+  const priority = () => key("edit-fact:priority")?.textContent;
+  const {pane, calls} = ticketApp(t, {capabilities, reply(kind, payload) {
+    if (kind === "ticket_selection") painted.push([payload.revision, priority()]);
+  }, async adapt(body, decoder) {
+    if (!refresh) return;
+    if (decoder === "decodeTicketDetail") Object.assign(body.data.item.summary, {revision: "6", priority: "low"});
+    if (decoder === "decodeTicketRelations") { started(); await held; }
+  }});
+  pane.segmentState.select("ticket", "files");
+  await pane.show(ticket, "row");
+  assert.match(priority(), /High/);
+  const high = priority();
+  refresh = true;
+  const loading = pane.load("passive");
+  try {
+    await pending;
+    assert.equal(priority(), high);
+    assert.deepEqual(painted, [["5", high]]);
+    press("files:add");
+    assert.equal(calls.at(-1).payload.revision, "5");
+  } finally { release(); }
+  await loading;
+  assert.match(priority(), /Low/);
+  assert.deepEqual(painted, [["5", high], ["6", priority()]]);
+  press("files:add");
+  assert.equal(calls.at(-1).payload.revision, "6");
 });
 
 test("Work uses scoped Wasm reads, folds verification and opens the exact review gate", {skip}, async t => {

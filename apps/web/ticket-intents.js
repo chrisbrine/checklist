@@ -39,7 +39,7 @@ export const ticketIntentKinds = Object.freeze({
   new_ticket: {fields: ["project_id", "epic_id"], required: ["project_id"]},
   note: {fields: ["project_id", "task_id", "triage_id"], oneOf: [["task_id", "triage_id"]], required: ["project_id"]},
   note_correct: {fields: ["project_id", "message_id"], required: ["project_id", "message_id"]},
-  files_add: {fields: ["project_id", "task_id"], required: ["project_id", "task_id"]},
+  files_add: {fields: ["project_id", "task_id", "revision"], required: ["project_id", "task_id", "revision"]},
   file_manage: {fields: ["project_id", "task_id", "handle"], required: ["project_id", "task_id", "handle"]},
   file_lookup: {fields: ["project_id", "task_id"], required: ["project_id", "task_id"]},
   source_lookup: {fields: ["project_id", "task_id"], required: ["project_id", "task_id"]},
@@ -274,6 +274,16 @@ export class TicketHost {
   get hasStrip() { return this.can("ticket_selection"); }
   get place() { return this.can("place") ? readTicketsPlace(this.#port.place) : null; }
   can(capability) { return this.#grants.has(capability); }
+
+  deselect(view) {
+    if (["ticket", "triage"].includes(view?.kind) && this.can("deselect")) {
+      void this.ask("deselect", {project_id: view.project}).catch(() => {});
+    }
+  }
+
+  selectTicket(view, revision) {
+    if (this.hasStrip) void this.ask("ticket_selection", {project_id: view.project, task_id: view.id, revision}).catch(() => {});
+  }
 
   /** Send a closed, validated intent to the desktop host. Rejects if unsupported or malformed. */
   ask(kind, given = {}) {

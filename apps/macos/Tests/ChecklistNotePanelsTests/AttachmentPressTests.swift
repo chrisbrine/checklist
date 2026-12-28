@@ -11,15 +11,22 @@ import XCTest
 
 @MainActor
 final class AttachmentPressTests: XCTestCase {
-    private let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID("5"))
-
     func testStaleTicketRefusesUpload() async throws {
+        try await checkStaleDrop(refreshBeforeDrop: false)
+    }
+
+    func testDropDuringUnpaintedRefreshRefusesUpload() async throws {
+        try await checkStaleDrop(refreshBeforeDrop: true)
+    }
+
+    private func checkStaleDrop(refreshBeforeDrop: Bool) async throws {
         let server = AttachmentServer()
         let fixture = try server.fixture()
         try await fixture.withSession { _ in
-            let view = try await mount(fixture, server)
+            if refreshBeforeDrop { server.revisions.add(6) }
+            let view = try await mount(fixture, server, revision: "5")
             defer { view.close() }
-            server.revisions.add(6)
+            if !refreshBeforeDrop { server.revisions.add(6) }
             try await pressUpload(view)
             try await view.wait("stale selection refused") { view.shows(ownerIssue(WatchIssue.changed)) }
             XCTAssertFalse(fixture.requests("/v1/projects/p/tickets/t1").isEmpty)
@@ -35,7 +42,8 @@ final class AttachmentPressTests: XCTestCase {
         let server = AttachmentServer()
         let fixture = try server.fixture()
         try await fixture.withSession { _ in
-            let view = try await mount(fixture, server)
+            server.revisions.add(6)
+            let view = try await mount(fixture, server, revision: "6")
             defer { view.close() }
             fixture.device.permit(2)
             server.held.hold()
@@ -56,7 +64,7 @@ final class AttachmentPressTests: XCTestCase {
             XCTAssertEqual(fixture.requests(server.putPath).map(\.body), [server.bytes])
             XCTAssertEqual(fixture.requests(server.addPath).count, 1)
             let signed = try XCTUnwrap(fixture.requests(server.addPath).first)
-            XCTAssertEqual(signed.fields["expected_revision"] as? Int, 5)
+            XCTAssertEqual(signed.fields["expected_revision"] as? Int, 6)
             XCTAssertEqual(signed.fields["expected_sha256"] as? String, server.bytes.ownerDigest)
             XCTAssertEqual(signed.fields["task_id"] as? String, "t1")
             XCTAssertEqual(signed.fields["staged_upload"] as? String, server.upload)
@@ -65,7 +73,8 @@ final class AttachmentPressTests: XCTestCase {
         }
     }
 
-    private func mount(_ fixture: OwnerFixture, _ server: AttachmentServer) async throws -> HostedView {
+    private func mount(_ fixture: OwnerFixture, _ server: AttachmentServer, revision: String) async throws -> HostedView {
+        let displayed = DisplayedRevision(project: TicketID("p"), id: TicketID("t1"), revision: TicketID(revision))
         let file = FileManager.default.temporaryDirectory.appending(path: server.name)
         try server.bytes.write(to: file, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: file) }

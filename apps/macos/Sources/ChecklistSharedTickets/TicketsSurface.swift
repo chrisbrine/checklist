@@ -64,7 +64,7 @@ package final class TicketsSurface: PageSurface {
         "new_ticket": .init(["project_id"], optional: ["epic_id"]),
         "note": .init(["project_id"], optional: ["task_id", "triage_id"]),
         "note_correct": .init(["project_id", "message_id"]),
-        "files_add": .init(["project_id", "task_id"]),
+        "files_add": .init(["project_id", "task_id", "revision"]),
         "file_manage": .init(["project_id", "task_id", "handle"]),
         "file_lookup": .init(["project_id", "task_id"]),
         "source_lookup": .init(["project_id", "task_id"]),

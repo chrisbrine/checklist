@@ -100,21 +100,44 @@ final class TicketWindowIntegrationTests: XCTestCase {
         XCTAssertNil(page.kept(of: PageValue(place)))
     }
 
-    func testDropUsesTheMatchingNativeSelectionOnly() throws {
+    private func deliverDetail(_ revision: String, to page: any PageSurface) throws {
+        let path = "/v1/projects/p1_70/tickets/t"
+        let address = try PageAddress(path, route: NativeProjection.route(path, in: page.routes))
+        let summary = ["id": "t", "project_id": "p", "revision": revision]
+        let detail = try wire(["item": ["summary": summary]])
+        try page.delivered(PageValue(detail), for: address)
+    }
+
+    private func publishSelection(_ revision: Int, to page: any PageSurface) async throws {
+        let fields = ["project_id": "p", "task_id": "t", "revision": String(revision)]
+        let action = PageRequest(kind: "ticket_selection", fields: fields, view: UUID(), number: revision)
+        _ = try page.received(action)
+        _ = try await page.perform(action)
+    }
+
+    func testDropUsesTheMatchingNativeSelectionOnly() async throws {
         let watcher = WatchModel()
         watcher.selectProject(WatchID("p", "p"))
         let preference = TicketPagePreferences(window: nil, defaults: try isolatedPreferences()).tickets
         let host = TicketPageHost(client: try offlineClient(), watcher: watcher, preference: preference)
         let urls = [URL(filePath: "/fixture/report.txt")]
-        let selection = TicketSelectionIntent(project: ticket.project, target: .ticket(ticket.id), revision: TicketID("1"))
-        XCTAssertTrue(host.router.receive(.ticketSelection(selection)))
+        let page = try mounted(host)
+        try deliverDetail("5", to: page)
+        try await publishSelection(5, to: page)
+        let selection = TicketSelectionIntent(project: ticket.project, target: .ticket(ticket.id), revision: TicketID("5"))
         XCTAssertEqual(host.router.strip?.selection, selection)
         XCTAssertFalse(host.drop(urls))
         watcher.open(.ticket(WatchID("p", "t")))
+        try deliverDetail("6", to: page)
         XCTAssertTrue(host.drop(urls))
         let displayed = DisplayedRevision(project: ticket.project, id: ticket.id, revision: selection.revision)
         XCTAssertEqual(host.router.activeForm?.intent, .filesAdd(displayed))
         XCTAssertFalse(host.drop(urls))
+        host.router.dismissForm()
+        try await publishSelection(6, to: page)
+        XCTAssertTrue(host.drop(urls))
+        let refreshed = DisplayedRevision(project: ticket.project, id: ticket.id, revision: TicketID("6"))
+        XCTAssertEqual(host.router.activeForm?.intent, .filesAdd(refreshed))
         host.router.dismissForm()
         watcher.close()
         XCTAssertTrue(host.router.receive(.deselect))

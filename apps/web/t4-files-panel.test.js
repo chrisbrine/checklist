@@ -145,16 +145,20 @@ test("browser Files panel hides desktop-only buttons, shows thumbnails/reasons/E
 test("desktop Files panel emits only opaque-handle hand_out / file_manage intents and both ID lookups", () => {
   const {host, intents} = filesHostStub();
   const media = fakeMedia();
+  const detail = {summary: {revision: "5"}};
   const panel = renderFilesPanel({
-    projectId: "proj-demo", taskId: "task-1", host, media, earlierOpen: true,
+    projectId: "proj-demo", taskId: "task-1", host, media, earlierOpen: true, detail,
     attachments: {rows: sampleAttachments, next: null, status: "ready", error: null},
     earlierFiles: sampleEarlier,
     fileHandles: new Map([["att-img", fileHandle], ["att-cleaned", "11111111111111111111111111111111"]]),
     earlierHandles: new Map([["att-old-1", earlierHandle], ["att-old-2", "22222222222222222222222222222222"]]),
   });
 
+  detail.summary.revision = "6";
   trigger(panel.querySelector('[data-key="files:add"]'), "click");
-  assert.deepEqual(intents.at(-1), {kind: "files_add", payload: {project_id: "proj-demo", task_id: "task-1"}});
+  assert.deepEqual(intents.at(-1), {kind: "files_add", payload: {project_id: "proj-demo", task_id: "task-1", revision: "5"}});
+  const unbound = renderFilesPanel({projectId: "proj-demo", taskId: "task-1", host, media});
+  assert.equal(unbound.querySelector('[data-key="files:add"]'), null);
 
   trigger(panel.querySelector('[data-key="files:lookup"]'), "click");
   assert.deepEqual(intents.at(-1), {kind: "file_lookup", payload: {project_id: "proj-demo", task_id: "task-1"}});

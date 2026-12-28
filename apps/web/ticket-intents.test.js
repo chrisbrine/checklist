@@ -35,6 +35,7 @@ test("hostile intent payloads are refused: unknown kinds, extra fields, raw URLs
     ["ticket_change", {project_id: project, task_id: "task-1", revision: "1", what: "status", anchor: {x: 99_999, y: 0}}],
     ["ticket_selection", {project_id: project, task_id: "task-1", triage_id: "triage-1", revision: "1"}],
     ["note", {project_id: project}],
+    ["files_add", {project_id: project, task_id: "task-1"}],
     ["note", {project_id: project, task_id: "t1", triage_id: "g1"}],
     ["review_form", {project_id: project, task_id: "t1", form: "waive", request_id: "r1", finding_id: "f1"}],
     ["native_sheet", {sheet: "project_settings"}],
