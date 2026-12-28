@@ -51,6 +51,7 @@
 .notes { display: grid; gap: .5rem; align-content: start; margin-top: .45rem; font-size: .8667rem; line-height: 1.45; }
 .card.take .notes { margin: 0; gap: .85rem; }
 .notes p { margin: 0; }
+.notes > .in-strip { display: contents; visibility: hidden; }
 .notes > .link, .notes div > .link { justify-self: start; }
 .suggestion { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .5rem; align-items: start; font-size: .8667rem; line-height: 1.45; }
 .suggestion p { margin: 0; }

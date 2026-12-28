@@ -13,6 +13,8 @@ export const views = ["cards", "directions", "list"];
 export class Rounds extends RoundReads {
   #learnLane = new Lane();
   #learning = null;
+  /** The item that a scroll made the current one. Any other current item is a choice, and it stays while it is in view (sight.js). */
+  lookedAt = null;
 
   abort() {
     this.#learning = null;
@@ -117,13 +119,21 @@ export class Rounds extends RoundReads {
 
   /** Makes an item the current one. `land` brings it into view. */
   select(item, {land = false} = {}) {
-    if (!item || (item === this.currentId && !land)) return;
+    if (!item) return;
+    this.lookedAt = null;
+    if (item === this.currentId && !land) return;
     this.settle();
     this.app.state.item = item;
     this.landing = land ? item : null;
     this.app.persistNav();
     this.app.main.render("passive");
     this.propose();
+  }
+
+  /** Makes the item that the owner scrolled to the current one. The page stays where it is. */
+  follow(item) {
+    this.select(item);
+    this.lookedAt = item;
   }
 
   /** Tells the app which item its own strip can show. It is a proposal: the app reads and checks the item itself. While the page still looks for a place, nobody

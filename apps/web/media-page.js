@@ -12,9 +12,10 @@ import {arrangement} from "./media-pieces.js";
 import {originalItem} from "./media-view.js";
 import {compassView, groupedRows, tableView} from "./media-views.js";
 import {Popover} from "./popover.js";
-import {PlaceKeeper} from "./place-keeper.js";
+import {PlaceKeeper, partOf} from "./place-keeper.js";
 import {growGroups, notices, ribbon, roundFacts, roundFilters, roundTitle, roundTools} from "./round-head.js";
 import {roundMenus} from "./round-menus.js";
+import {Sight} from "./sight.js";
 import {Sounds} from "./sounds.js";
 
 /** Shown while the place before a dropped connection is looked for in a long round. */
@@ -35,6 +36,7 @@ export class MediaPage {
     this.keys = new MediaKeys(this);
     this.quick = new Popover({name: "media-summary", label: "Quick details", announce}, () => quickDetails(this));
     this.place = new PlaceKeeper(this.rounds);
+    this.sight = new Sight(this);
     this.width = 0;
   }
 
@@ -43,12 +45,14 @@ export class MediaPage {
     document.addEventListener("keydown", event => this.keys.press(event));
     for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) window.addEventListener(type, () => { this.#entryTop = false; }, {capture: true, passive: true});
     this.place.observe();
+    this.sight.observe();
     window.addEventListener("resize", () => {
       if (!this.isShown) return;
       // Another layout scrolls another part. The current item stays in view then.
       if (this.place.isLost) this.rounds.landing = this.rounds.currentId;
       if (this.width !== ui.main.clientWidth) this.app.main.render("passive");
       this.#measure();
+      this.sight.resized();
       this.#fitEntry();
     });
     if (typeof IntersectionObserver !== "function") return;
@@ -56,6 +60,8 @@ export class MediaPage {
   }
 
   get isShown() { return this.app.main.page?.kind === "rounds"; }
+  /** Details stand in the place of the list, unless there is room for both. */
+  get isCovered() { return !ui.list.getClientRects().length; }
 
   clear() {
     this.#entryTop = false;
@@ -63,6 +69,7 @@ export class MediaPage {
     this.quick.clear();
     this.#quickItem = null;
     this.place.clear();
+    this.sight.clear();
     this.sounds.clear();
     this.#keysHelp?.remove();
   }
@@ -169,6 +176,16 @@ export class MediaPage {
     else place.stay();
     rounds.propose();
     place.tell();
+    this.sight.settled();
+  }
+
+  /** Brings the current take back onto the screen, from another place, from Details, or from a view that does not have it. */
+  show() {
+    const {app, rounds} = this;
+    if (!rounds.header || !rounds.currentId) return;
+    if (this.isCovered) app.detail.close();
+    if (!partOf(rounds.currentId)) void rounds.show("cards");
+    else rounds.select(rounds.currentId, {land: true});
   }
 
   /** After a dropped connection the screen stays where it was, and the choice of groups gets those back that the list alone does not show. */
@@ -183,6 +200,7 @@ export class MediaPage {
     const {place, rounds} = this;
     rounds.landing = null;
     place.release();
+    this.sight.arrived();
     const part = landing === "top" ? null : ui.list.querySelector(`[data-item="${CSS.escape(landing)}"]`);
     this.#entryTop = landing === "top";
     if (part) part.scrollIntoView({block: rounds.view === "cards" ? "start" : "nearest"});
@@ -226,6 +244,7 @@ export class MediaPage {
   look(row, shown, piece) {
     if (desktop().can("closer_look")) {
       const {project_id, round_id, target_id} = row;
+      if (desktop().can("strip") && round_id === this.rounds.roundId) this.rounds.select(row.id);
       return void desktop().request("closer_look", {project_id, round_id, item_id: row.id, target_id, reference_id: piece?.target?.reference_id ?? null}).catch(error => this.#failed(error));
     }
     const ordered = [...shown.main, ...shown.others].filter(one => one.file).map(one => one.file), files = [...ordered, ...row.originals.filter(file => !ordered.includes(file))];

@@ -25,10 +25,11 @@ export class MediaKeys {
   #rests({target, defaultPrevented, repeat, metaKey, ctrlKey, altKey}) {
     const {rounds, isShown} = this.page;
     return !isShown || !rounds.header || !rounds.settings.hasKeys || defaultPrevented || repeat || metaKey || ctrlKey || altKey
-      || Boolean(target.closest?.(typing)) || this.#overlayOpen();
+      || Boolean(target.closest?.(typing)) || this.hasOverlay;
   }
 
-  #overlayOpen() {
+  /** Whether a menu or a dialog stands over the page. */
+  get hasOverlay() {
     const {quick, menus} = this.page;
     return quick.isOpen || menus.rounds.isOpen || menus.options.isOpen || Boolean(document.querySelector("dialog[open]"));
   }
