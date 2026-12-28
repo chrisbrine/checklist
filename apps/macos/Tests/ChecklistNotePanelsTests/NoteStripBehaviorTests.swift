@@ -153,7 +153,7 @@ final class NoteStripBehaviorTests: XCTestCase {
     }
 
     /// Proof 4 (CL-917): Shared and Native build exact matching arguments for every case in `Tests/Shared/note-cases.json`.
-    func testSharedNoteCasesMatchExactSignedArguments() throws {
+    func testSharedNoteCasesMatchExactSignedArguments() async throws {
         let file = URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Shared/note-cases.json")
@@ -167,45 +167,24 @@ final class NoteStripBehaviorTests: XCTestCase {
                                          token: try dest.requiredText("token"), recipients: recipients)
         let cases = try root.requireArray("cases")
         XCTAssertEqual(cases.count, 15)
-        for entry in cases {
-            let name = try entry.requiredText("name")
-            let expected = entry["expected"].fields
-            let input = entry["input"]
-            let actual = try buildCaseFields(subject: try entry.requiredText("subject"), input: input,
-                                             ticketDest: ticketDest, triageDest: triageDest)
-            XCTAssertEqual(actual, expected, "Mismatch in note-cases.json case \(name)")
-        }
-    }
-
-    private func buildCaseFields(
-        subject: String,
-        input: WatchValue,
-        ticketDest: NoteDestination,
-        triageDest: NoteDestination
-    ) throws -> [String: WatchValue] {
-        if subject == "attachment" {
-            return try NoteFormProvider.attachmentUpdateFields(
-                attachmentID: try input.requiredText("attachment_id"),
-                expectedRevision: try input.requiredRevision("expected_revision"),
-                action: try input.requiredText("action"),
-                description: input["description"].string
+        let held = HeldReplies()
+        let fixture = try noteCasesFixture(destination: dest, held: held)
+        try await fixture.withSession { scope in
+            for entry in cases {
+                let subject = try entry.requiredText("subject")
+                let action = try buildCaseAction(subject: subject, input: entry["input"], client: fixture.client,
+                                                 destination: subject == "triage" ? triageDest : ticketDest)
+                XCTAssertEqual(action.intent.method, entry["method"].string)
+                let arguments = try JSONDecoder().decode(WatchValue.self, from: action.intent.arguments)
+                XCTAssertEqual(arguments.fields.filter { $0.key != "project_id" }, entry["expected"].fields,
+                               entry["name"].string ?? "")
+                try await checkHeldAction(action, fixture: fixture, scope: scope, held: held)
+            }
+            let mentions = try NoteCommandBuilder.prepareMentionsAction(
+                destination: ticketDest, body: "Ask @Painter", client: fixture.client
             )
+            try await checkHeldAction(mentions, fixture: fixture, scope: scope, held: held)
         }
-        let attachments = input["attachments"].array.compactMap { row -> NoteAttachmentItem? in
-            guard let id = row["attachment_id"].string, let name = row["name"].string,
-                  let digest = row["digest"].string, let kind = row["kind"].string else { return nil }
-            return NoteAttachmentItem(attachmentID: id, name: name, digest: digest, kind: kind)
-        }
-        let routing = NoteStripRouting(
-            audience: input["audience"].string,
-            exactSessionID: input["exact_session_id"].string,
-            direction: input["direction"].bool ?? false,
-            correctionOf: input["correction_of"].string,
-            retraction: input["retraction"].bool ?? false
-        )
-        let spec = NoteCommandSpec(body: try input.requiredText("body"), routing: routing,
-                                   mentionTarget: input["mention_target"].string, attachments: attachments)
-        return try NoteCommandBuilder.buildFields(destination: subject == "triage" ? triageDest : ticketDest, spec: spec)
     }
 
     private func makeStripFixture(
@@ -254,5 +233,97 @@ final class NoteStripBehaviorTests: XCTestCase {
             }
             return false
         }
+    }
+}
+
+private extension NoteStripBehaviorTests {
+    func noteCasesFixture(destination: WatchValue, held: HeldReplies) throws -> OwnerFixture {
+        let data = try JSONEncoder().encode(destination)
+        return try OwnerFixture { request, reply, service in
+            switch request.path {
+            case "/v1/projects/proj-demo/tickets/task-1/context", "/v1/projects/proj-demo/triages":
+                guard var dest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+                dest["writable"] = true
+                OwnerFixture.respond(reply, data: ["owner_note_destination": dest])
+            case "/v1/queries/attachment_read":
+                OwnerFixture.respond(reply, data: [
+                    "id": "att-1", "project_id": "proj-demo", "task_id": "task-1", "mode": "managed",
+                    "sha256": String(repeating: "a", count: 64), "availability": "available", "unlinked": false,
+                ])
+            case "/v1/commands/message_send", "/v1/commands/attachment_update", "/v1/commands/message_mentions_prepare":
+                held.answer { Self.acceptNoteAction(request, reply, service) }
+            default: return false
+            }
+            return true
+        }
+    }
+
+    nonisolated static func acceptNoteAction(
+        _ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService
+    ) {
+        // The wire carries an object. The signed message covers its canonical JSON string.
+        guard let content = request.fields["content"] as? [String: Any] else {
+            return OwnerFixture.accept(request, using: service, reply, data: ["recorded": true])
+        }
+        var args = request.fields
+        args.removeValue(forKey: "project_id")
+        guard let data = try? JSONSerialization.data(withJSONObject: content, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let id = request.headers["checklist-command-id"] else { return OwnerFixture.refuseOwnerProof(reply) }
+        args["content"] = String(decoding: data, as: UTF8.self)
+        guard service.verifiesCommand(request, projectIDInBody: true, normalizedArguments: args) else {
+            return OwnerFixture.refuseOwnerProof(reply)
+        }
+        reply.json(OwnerFixture.receipt(id, data: ["recorded": true]))
+    }
+
+    func checkHeldAction(
+        _ action: OwnerAction, fixture: OwnerFixture, scope: InstallationScope, held: HeldReplies
+    ) async throws {
+        let path = "/v1/commands/" + action.intent.method
+        let count = fixture.requests(path).count
+        let admissions = fixture.requests("/v1/command-admissions").count
+        fixture.device.permit()
+        let result = try await held.whileHeld({ try await action.send(using: fixture.client, scope: scope) }) {
+            let pending = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(pending.count, 1)
+            let repeated = try await action.send(using: fixture.client, scope: scope)
+            XCTAssertEqual(repeated, .pending(try XCTUnwrap(pending.first)))
+        }
+        guard case .committed(let id, _) = result else { return XCTFail(path) }
+        let sent = try XCTUnwrap(fixture.requests(path).last)
+        XCTAssertEqual(sent.headers["checklist-command-id"], id)
+        XCTAssertEqual(try wire(sent.fields), try JSONDecoder().decode(WatchValue.self, from: action.intent.arguments))
+        XCTAssertEqual(fixture.requests(path).count, count + 1, path)
+        XCTAssertEqual(fixture.requests("/v1/command-admissions").count, admissions + 1, path)
+    }
+
+    func buildCaseAction(
+        subject: String, input: WatchValue, client: ChecklistClient, destination: NoteDestination
+    ) throws -> OwnerAction {
+        if subject == "attachment" {
+            let id = try input.requiredText("attachment_id")
+            let fields = try NoteFormProvider.attachmentUpdateFields(
+                attachmentID: id,
+                expectedRevision: try input.requiredRevision("expected_revision"),
+                action: try input.requiredText("action"),
+                description: input["description"].string
+            )
+            return try OwnerAction("attachment_update", project: "proj-demo", subject: id, fields: fields) {}
+        }
+        let attachments = input["attachments"].array.compactMap { row -> NoteAttachmentItem? in
+            guard let id = row["attachment_id"].string, let name = row["name"].string,
+                  let digest = row["digest"].string, let kind = row["kind"].string else { return nil }
+            return NoteAttachmentItem(attachmentID: id, name: name, digest: digest, kind: kind)
+        }
+        let routing = NoteStripRouting(
+            audience: input["audience"].string,
+            exactSessionID: input["exact_session_id"].string,
+            direction: input["direction"].bool ?? false,
+            correctionOf: input["correction_of"].string,
+            retraction: input["retraction"].bool ?? false
+        )
+        let spec = NoteCommandSpec(body: try input.requiredText("body"), routing: routing,
+                                   mentionTarget: input["mention_target"].string, attachments: attachments)
+        return try NoteCommandBuilder.buildAction(destination: destination, spec: spec, subjectKey: subject, client: client)
     }
 }
