@@ -2,7 +2,7 @@
 //! the route rules that every tool shares, so tool descriptions need not repeat them
 //! (CL-638). The conversation-proof steps appear only on a channel that still needs one.
 
-const INSTRUCTIONS: &str = "Checklist coordinates project-scoped tickets, reviews and notes. Use only discovered tools. Search Work (tickets), Coordination (Triages), Review (independent checks), Admin (settings). For status use task_list with keys and fields. On command_outcome=accepted use operation_wait with operation_id and project_id or checklist call --wait. Omit command_id on new writes. Reuse the same ID and identical input only to recover an unknown outcome. \"Needs agent_rule_changes (else CODE)\" means agent_rule_changes=owner_only refuses with CODE. Cite KEY \"Title\" in reports and notes, pass IDs or keys. See checklist skill and service_info worker_skill for version, availability and recovery.";
+const INSTRUCTIONS: &str = "Checklist coordinates project-scoped tickets, reviews and notes. Use only discovered tools. Search Work (tickets), Coordination (Triages), Review (independent checks), Admin (settings). For status use task_list with keys and fields. Use checklist call --wait only on the initial call. On command_outcome=accepted use operation_wait with operation_id and project_id. Do not resend. Omit command_id on new writes. Reuse the same ID and identical input only to recover an unknown outcome. \"Needs agent_rule_changes (else CODE)\" means agent_rule_changes=owner_only refuses with CODE. Cite KEY \"Title\" in reports and notes, pass IDs or keys. See checklist skill and service_info worker_skill for version, availability and recovery.";
 const PROOF: &str = "Until Checklist links this conversation, it offers only checklist_conversation_proof. Checklist then sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call checklist_conversation_proof at once with that exact value. The value goes back only to Checklist on this machine.";
 
 /// The description of a broker-local tool: its set label from the catalog, then `text`.
@@ -45,9 +45,8 @@ mod tests {
         for rule in [
             "Use only discovered tools",
             "task_list with keys and fields",
-            "command_outcome=accepted",
-            "operation_wait with operation_id and project_id",
-            "checklist call --wait",
+            "Use checklist call --wait only on the initial call.",
+            "On command_outcome=accepted use operation_wait with operation_id and project_id. Do not resend.",
             "same ID and identical input only to recover an unknown outcome",
             "agent_rule_changes=owner_only",
             "Omit command_id on new writes",

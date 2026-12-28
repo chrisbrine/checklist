@@ -223,7 +223,7 @@ async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
     let container = Channel::from_container_stream(socket, ORIGIN, false);
     let container_text = instructions(Some(&container));
     assert!(!container_text.contains("checklist_conversation_proof"));
-    assert_eq!(container_text.len(), 684);
+    assert_eq!(container_text.len(), 726);
     assert!(!instructions(None).contains("checklist_conversation_proof"));
 
     let (shared_sock, _shared_peer) = tokio::net::UnixStream::pair().unwrap();
@@ -235,12 +235,12 @@ async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
     assert!(!shared_codex.challenge_proof);
     let shared_codex_text = instructions(Some(&shared_codex));
     assert!(!shared_codex_text.contains("checklist_conversation_proof"));
-    assert_eq!(shared_codex_text.len(), 684);
+    assert_eq!(shared_codex_text.len(), 726);
 
     shared_codex.challenge_proof = true;
     let challenge_text = instructions(Some(&shared_codex));
     assert!(challenge_text.contains("checklist_conversation_proof"));
-    assert_eq!(challenge_text.len(), 991);
+    assert_eq!(challenge_text.len(), 1033);
 
     shared_codex.challenge_proof = false;
     shared_codex.pending_proof = true;
