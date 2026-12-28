@@ -1,6 +1,6 @@
 use super::*;
 use browser_protocol::{ReadKind, ReadPath, ReadQuery, dto::*};
-use checklist_domain::{browser_selector, identity::Digest};
+use checklist_domain::browser_selector;
 use checklist_store_core::DraftReadiness;
 use checklist_store_media_browser::json_bytes;
 use checklist_store_projects::keys::{KeyKind, resolve_id};

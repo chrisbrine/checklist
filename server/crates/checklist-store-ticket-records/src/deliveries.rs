@@ -37,10 +37,8 @@ struct DeliveryRow {
     role: Option<String>,
     state: String,
     created_at: String,
-    queued_at: Option<String>,
-    acknowledged_at: Option<String>,
-    addressed_at: Option<String>,
-    waived_at: Option<String>,
+    #[sqlx(flatten)]
+    times: DeliveryTimes,
     hook_state: Option<String>,
     hook_route: Option<String>,
     hook_written_at: Option<String>,
@@ -52,6 +50,28 @@ struct DeliveryRow {
     reaction: Option<String>,
     route_receipts: Value,
     transport_receipt: Option<Value>,
+}
+
+#[derive(sqlx::FromRow, Default)]
+struct DeliveryTimes {
+    queued_at: Option<String>,
+    acknowledged_at: Option<String>,
+    addressed_at: Option<String>,
+    waived_at: Option<String>,
+}
+
+impl DeliveryTimes {
+    // The timeline and the delivery record must show the same normalized times.
+    fn normalize(&mut self) {
+        for time in [
+            &mut self.queued_at,
+            &mut self.acknowledged_at,
+            &mut self.addressed_at,
+            &mut self.waived_at,
+        ] {
+            *time = normalize_timestamp(time.as_deref());
+        }
+    }
 }
 
 pub(crate) async fn read(
@@ -83,10 +103,11 @@ pub(crate) async fn read(
     )
 }
 
-fn project_delivery(row: DeliveryRow, can_read_agents: bool) -> Delivery {
+fn project_delivery(mut row: DeliveryRow, can_read_agents: bool) -> Delivery {
     let recipient = can_read_agents
         .then(|| opt_non_empty(row.recipient.as_deref()))
         .flatten();
+    row.times.normalize();
     let state = normalize_delivery_state(&row.state);
     let steps = build_steps(&row, recipient.as_deref());
     Delivery {
@@ -96,10 +117,10 @@ fn project_delivery(row: DeliveryRow, can_read_agents: bool) -> Delivery {
         role: opt_id(row.role.as_deref()),
         state,
         created_at: row.created_at,
-        queued_at: normalize_timestamp(row.queued_at.as_deref()),
-        acknowledged_at: normalize_timestamp(row.acknowledged_at.as_deref()),
-        addressed_at: normalize_timestamp(row.addressed_at.as_deref()),
-        waived_at: normalize_timestamp(row.waived_at.as_deref()),
+        queued_at: row.times.queued_at,
+        acknowledged_at: row.times.acknowledged_at,
+        addressed_at: row.times.addressed_at,
+        waived_at: row.times.waived_at,
         steps,
     }
 }
@@ -121,13 +142,13 @@ fn build_steps(row: &DeliveryRow, recipient: Option<&str>) -> Vec<Reason> {
         .take(MAX_DELIVERY_STEPS)
         .filter_map(|event| map_timeline_step(&event, recipient))
         .collect();
-    if let Some(waived_at) = normalize_timestamp(row.waived_at.as_deref())
+    if let Some(waived_at) = &row.times.waived_at
         && steps.len() < MAX_DELIVERY_STEPS
     {
         steps.push(Reason {
             text: "Delivery waived".to_owned(),
             actor: None,
-            at: Some(waived_at),
+            at: Some(waived_at.clone()),
         });
     }
     steps
@@ -138,8 +159,8 @@ fn build_delivery_timeline_input(row: &DeliveryRow) -> Value {
         "recipient_role": row.role,
         "state": row.state,
         "created_at": row.created_at,
-        "acknowledged_at": normalize_timestamp(row.acknowledged_at.as_deref()),
-        "addressed_at": normalize_timestamp(row.addressed_at.as_deref()),
+        "acknowledged_at": row.times.acknowledged_at,
+        "addressed_at": row.times.addressed_at,
         "hook_state": row.hook_state,
         "hook_route": row.hook_route,
         "hook_written_at": normalize_timestamp(row.hook_written_at.as_deref()),
@@ -199,10 +220,10 @@ mod tests {
             role: Some("implementer".to_owned()),
             state: state.to_owned(),
             created_at: "2026-12-26T16:59:00Z".to_owned(),
-            queued_at: Some("2026-12-26T16:59:00Z".to_owned()),
-            acknowledged_at: None,
-            addressed_at: None,
-            waived_at: None,
+            times: DeliveryTimes {
+                queued_at: Some("2026-12-26T16:59:00Z".to_owned()),
+                ..Default::default()
+            },
             hook_state: None,
             hook_route: None,
             hook_written_at: None,
@@ -218,10 +239,24 @@ mod tests {
     }
 
     #[test]
+    fn delivery_and_timeline_share_times_and_hide_recipients_without_agents_read() {
+        let mut row = sample_row("acknowledged");
+        row.times.acknowledged_at = Some("1798304460".to_owned());
+        row.times.waived_at = Some("1798304580".to_owned());
+        let out = project_delivery(row, false);
+        assert_eq!(out.recipient, None);
+        assert!(out.steps.iter().all(|step| step.actor.is_none()));
+        assert_eq!(out.acknowledged_at.as_deref(), Some("2026-12-26T17:01:00Z"));
+        assert!(out.steps.iter().any(|step| step.at == out.acknowledged_at));
+        assert_eq!(out.waived_at.as_deref(), Some("2026-12-26T17:03:00Z"));
+        assert_eq!(out.steps.last().unwrap().at, out.waived_at);
+    }
+
+    #[test]
     fn non_fenced_delivery_emits_zero_fenced_steps_and_formats_epoch_timestamps() {
         let mut row = sample_row("acknowledged");
-        row.acknowledged_at = Some("2026-12-26T17:00:30Z".to_owned());
-        row.addressed_at = Some("1798304460".to_owned());
+        row.times.acknowledged_at = Some("2026-12-26T17:00:30Z".to_owned());
+        row.times.addressed_at = Some("1798304460".to_owned());
         row.transport_receipt = Some(json!({
             "route": "codex_app_queue",
             "result": "provider_accepted",

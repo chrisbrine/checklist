@@ -4,9 +4,9 @@ use crate::{
     RecordReply, RecordScope,
     paging::{PageCursor, open_offset},
 };
-use checklist_domain::{identity::Digest, protocol::ReadKind};
+use checklist_domain::protocol::ReadKind;
 use checklist_store_activity::{Cursor, CursorKey};
-use checklist_store_core::Error;
+use checklist_store_core::{Error, validator_tag};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -200,20 +200,4 @@ fn compute_tags(
     let key_fp = key.fingerprint()?;
     let bucketed = validator_tag(binding, &selector, state, Some((bucket, &key_fp)))?;
     Ok((plain, bucketed))
-}
-
-fn validator_tag(
-    binding: &Value,
-    selector: &Value,
-    state: &Value,
-    cursor_window: Option<(i64, &Digest)>,
-) -> Result<String, Error> {
-    let hash = Digest::canonical(&(
-        "checklist-browser-read-v2",
-        binding,
-        selector,
-        cursor_window,
-        state,
-    ))?;
-    Ok(format!("\"{hash}\""))
 }

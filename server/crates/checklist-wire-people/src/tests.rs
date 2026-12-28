@@ -213,3 +213,30 @@ fn decodes_received_distinct_deliveries_and_rejects_orphan_task_meta_or_bad_trun
     );
     assert!(decode_agent_received(&unknown, &scope).is_err());
 }
+
+#[test]
+fn received_wire_order_and_unknown_field_rules_are_view_specific() {
+    use checklist_wire_reads::protocol::dto::Received;
+    let common = concat!(
+        r#"{"id":"d","project_id":"p","session_id":"s","task_id":null,"message_id":"m","#,
+        r#""sender":"You","origin":"human_ui","kind":"note","created_at":"now","#,
+        r#""text_preview":"hello","truncated":false,"delivery_state":"queued","acknowledged_at":null"#,
+    );
+    let meta =
+        r#","purpose":"handoff","action_requested":"check","expected_response_state":"open"}"#;
+    let work =
+        format!(r#"{common},"task_key":"A-7","task_title":"Fix","status_category":"active"{meta}"#);
+    let row: crate::ReceivedWork = serde_json::from_str(&work).unwrap();
+    assert_eq!(serde_json::to_string(&row).unwrap(), work);
+    let base: Received = serde_json::from_str(&work).unwrap();
+    assert_eq!(
+        serde_json::to_string(&base).unwrap(),
+        format!("{common}{meta}")
+    );
+    let minimal = format!("{common}}}");
+    let row: crate::ReceivedWork = serde_json::from_str(&minimal).unwrap();
+    assert_eq!(serde_json::to_string(&row).unwrap(), minimal);
+    let extra = format!(r#"{common},"private":true}}"#);
+    assert!(serde_json::from_str::<crate::ReceivedWork>(&extra).is_err());
+    assert!(serde_json::from_str::<Received>(&extra).is_ok());
+}

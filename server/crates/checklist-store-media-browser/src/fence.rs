@@ -1,7 +1,7 @@
 use crate::{MediaReply, MediaScope};
-use checklist_domain::{identity::Digest, protocol::ReadKind};
+use checklist_domain::protocol::ReadKind;
 use checklist_store_activity::{Cursor, CursorKey};
-use checklist_store_core::Error;
+use checklist_store_core::{Error, validator_tag};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -155,22 +155,6 @@ fn selector_value(scope: &MediaScope<'_>) -> Value {
         scope.item,
         scope.query
     ])
-}
-
-fn validator_tag(
-    binding: &Value,
-    selector: &Value,
-    state: &Value,
-    cursor_window: Option<(i64, &Digest)>,
-) -> Result<String, Error> {
-    let hash = Digest::canonical(&(
-        "checklist-browser-read-v2",
-        binding,
-        selector,
-        cursor_window,
-        state,
-    ))?;
-    Ok(format!("\"{hash}\""))
 }
 
 async fn ticket_fingerprint(db: &mut PgConnection, scope: &MediaScope<'_>) -> Result<Value, Error> {

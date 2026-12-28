@@ -1,10 +1,12 @@
 //! PostgreSQL transactions, installation identity and migration ledger.
 
+mod browser_validator;
 mod error;
 mod fence;
 mod installation;
 pub mod postgres;
 
+pub use browser_validator::validator_tag;
 pub use error::{AuthError, Error, SqlState};
 pub use fence::{
     PoolBeginMetrics, begin_exclusive, begin_shared, lock_project_work, lock_record_order,

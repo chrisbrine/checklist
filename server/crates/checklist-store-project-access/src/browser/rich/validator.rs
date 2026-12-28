@@ -1,26 +1,8 @@
 //! Validator-first deterministic strong ETags for browser projections (CL-694 Part 2 / CL-913 / CL-914).
 
 use super::*;
+pub(in crate::browser) use checklist_store_core::validator_tag;
 use checklist_store_workspace_overview::ICON_SQL;
-
-/// Deterministic strong ETag computed solely from `(binding, selector, state, cursor_window)`.
-/// Cursorless projections pass `cursor_window = None`; cursor-bearing projections bind both
-/// the hourly bucket and a one-way `CursorKey` fingerprint.
-pub(in crate::browser) fn validator_tag(
-    binding: &Value,
-    selector: &Value,
-    state: &Value,
-    cursor_window: Option<(i64, &Digest)>,
-) -> Result<String, Error> {
-    let hash = Digest::canonical(&(
-        "checklist-browser-read-v2",
-        binding,
-        selector,
-        cursor_window,
-        state,
-    ))?;
-    Ok(format!("\"{hash}\""))
-}
 
 pub(in crate::browser) fn match_paged_tag<'a>(
     validator: Option<&str>,

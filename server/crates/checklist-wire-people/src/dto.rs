@@ -1,3 +1,4 @@
+pub use checklist_wire_reads::protocol::dto::ReceivedWork;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -62,36 +63,6 @@ pub struct ComputerWork {
     pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<AgentWork>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReceivedWork {
-    pub id: String,
-    pub project_id: String,
-    pub session_id: String,
-    pub task_id: Option<String>,
-    pub message_id: String,
-    pub sender: String,
-    pub origin: String,
-    pub kind: String,
-    pub created_at: String,
-    pub text_preview: String,
-    pub truncated: bool,
-    pub delivery_state: String,
-    pub acknowledged_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status_category: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action_requested: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_response_state: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
