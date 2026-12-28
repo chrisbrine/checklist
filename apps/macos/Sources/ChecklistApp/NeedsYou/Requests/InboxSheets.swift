@@ -31,8 +31,20 @@ package struct InboxMediaReceipts: View {
             }
             if let issue = model.issue { OwnerIssueBanner(issue, retry: model.invalidate) }
             HStack {
-                List(receipts) { entry in
-                    Button(entry.title) { selected = entry }.buttonStyle(.plain)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Spacing.tight) {
+                        ForEach(receipts) { entry in
+                            Button { selected = entry } label: {
+                                Text(entry.title)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(Spacing.control)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .background(selected?.id == entry.id ? Color.accentColor.opacity(0.15) : Color.clear)
+                            .accessibilityAddTraits(selected?.id == entry.id ? .isSelected : [])
+                        }
+                    }
                 }.frame(width: 300)
                 if let selected, allows(selected) {
                     ScrollView {
