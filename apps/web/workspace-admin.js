@@ -29,14 +29,22 @@ function supported(opening, desktop) {
 function session(area, transport, desktop) {
   const lifetime = new AbortController();
   const {signal} = lifetime;
-  let page, bridge, draining, serial = 0;
-  function detach() {
+  const history = {};
+  let page, bridge, draining, edits, serial = 0;
+  function detach(refresh = false) {
     if (bridge) draining = bridge.close();
     bridge = null;
     const previous = page;
     page = null;
-    document.body.replaceChildren();
-    try { previous?.destroy(); } catch { /* Detached controls have no live port. */ }
+    // Revoke the port before collecting input. Never hand a live control or
+    // queued press to the next mount. A second frame can arrive while draining.
+    try {
+      if (!refresh) edits = undefined;
+      else if (previous) edits = previous.suspend?.();
+    } finally {
+      document.body.replaceChildren();
+      try { previous?.destroy(); } catch { /* Detached controls have no live port. */ }
+    }
     return draining;
   }
   function close() {
@@ -59,14 +67,17 @@ function session(area, transport, desktop) {
     async function refresh() {
       const visit = ++serial;
       try {
-        await detach()?.catch(() => {});
+        await detach(true)?.catch(() => {});
         if (signal.aborted || visit !== serial) return;
+        draining = null;
+        if (window.__checklistHost !== desktop) return fail();
         const root = document.createElement("main");
         root.setAttribute("aria-label", title);
         root.dataset.admin = area;
         document.body.replaceChildren(back, reload, root);
-        bridge = adminBridge(area, desktop, fail);
-        page = mountAdmin(root, bridge.port);
+        bridge = adminBridge(area, desktop, fail, history);
+        page = mountAdmin(root, bridge.port, edits);
+        edits = undefined;
         if (typeof page?.destroy !== "function") fail();
       } catch { fail(); }
     }

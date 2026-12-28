@@ -40,10 +40,10 @@ function echoed(previous, values, next) {
     equivalent(previous.drafts, next.drafts) && equivalent({...previous.display, fields}, next.display);
 }
 
-function target({section, typeName, roundName, choices, rows}) {
+function target({scope, section, typeName, roundName, choices, rows}) {
   const selected = Object.fromEntries(Object.entries(choices).map(([name, options]) =>
     [name, options.find(choice => choice.selected)]));
-  return {section, typeName, roundName, selected, row: rows.find(value => value.selected)?.ref};
+  return {scope, section, typeName, roundName, selected, row: rows.find(value => value.selected)?.ref};
 }
 
 function typing(content, name) {
@@ -86,13 +86,14 @@ function resumeFocus(content, remembered, display) {
 
 // One in-flight port call per page, including autosaves. Edits made during
 // a save stay in the editor and are flushed before the next user action.
-export function mountAdmin(root, port) {
+export function mountAdmin(root, port, resume) {
   const desk = el("section", {className: "intake-desk", attrs: {"aria-label": "Media setup and intake"}});
   const status = el("p", {attrs: {role: "status"}});
   const content = el("div");
   desk.append(status, content);
   root.replaceChildren(desk);
-  let active = true, snapshot, busy = false, saving, timer, dirty;
+  let active = true, snapshot, busy = false, saving, timer, dirty, sending;
+  const changed = new Set();
   const available = port?.area === "intake" && ["read", "draft", "propose"].every(key => typeof port[key] === "function");
 
   function paint(next, focus = null) {
@@ -100,6 +101,7 @@ export function mountAdmin(root, port) {
     const prior = snapshot?.display.section;
     snapshot = next;
     dirty = null;
+    changed.clear();
     clearTimeout(timer);
     const current = () => active && content.firstChild === view;
     const view = renderIntake({...next, edit: e => current() && edit(e), enter: e => current() && enter(e),
@@ -115,7 +117,7 @@ export function mountAdmin(root, port) {
 
   function failed() {
     if (!active) return;
-    snapshot = dirty = null;
+    snapshot = dirty = resume = null;
     clearTimeout(timer);
     content.replaceChildren(note("Use Native to continue.", "quiet"));
     status.setAttribute("role", "alert");
@@ -129,6 +131,26 @@ export function mountAdmin(root, port) {
     content.inert = value;
   }
 
+  function suspend() {
+    if (!snapshot) return resume;
+    const name = dirty || sending;
+    if (!name) return;
+    const edits = typing(content, name).filter(edit => changed.has(edit.key));
+    return {name, target: target(snapshot.display), limits: snapshot.drafts[name], edits};
+  }
+
+  function loaded(next) {
+    const saved = resume;
+    resume = undefined;
+    paint(next);
+    if (!saved || !equivalent(saved.limits, next.drafts[saved.name]) ||
+        !equivalent(saved.target, target(next.display))) return;
+    restoreTyping(content, saved.edits);
+    saved.edits.forEach(edit => changed.add(edit.key));
+    dirty = saved.name;
+    status.textContent += " Review your unsaved edits before continuing.";
+  }
+
   async function load() {
     if (!available) return failed();
     if (!active || busy) return;
@@ -137,7 +159,7 @@ export function mountAdmin(root, port) {
     try {
       const next = await port.read();
       working(false);
-      paint(next);
+      if (active) loaded(next);
     } catch { working(false); failed(); }
   }
 
@@ -146,6 +168,7 @@ export function mountAdmin(root, port) {
     if (!name || !snapshot?.drafts[name] || !active || busy) return;
     event.target.setCustomValidity("");
     event.target.removeAttribute("aria-invalid");
+    changed.add(event.target.dataset.key);
     schedule(name);
   }
 
@@ -163,9 +186,12 @@ export function mountAdmin(root, port) {
       return false;
     }
     dirty = null;
+    sending = name;
     const next = await port.draft(snapshot.version, name, values);
+    sending = null;
     if (!active) return false;
     if (echoed(snapshot, values, next)) {
+      if (!dirty) changed.clear();
       snapshot = next;
       status.textContent = next.message;
       status.setAttribute("role", "status");
@@ -177,6 +203,7 @@ export function mountAdmin(root, port) {
 
   function reconcile(next, name) {
     const edits = typing(content, name);
+    const pending = [...changed];
     const same = equivalent(target(snapshot.display), target(next.display)) &&
       equivalent(snapshot.drafts[name], next.drafts[name]);
     const unsaved = dirty || next.status !== "saved";
@@ -184,6 +211,7 @@ export function mountAdmin(root, port) {
     paint(next, focused);
     if (!status.textContent) status.textContent = "The details changed. Check them before continuing.";
     if (same && unsaved) {
+      pending.forEach(key => changed.add(key));
       restoreTyping(content, edits);
       if (next.status === "saved") schedule(name);
       else dirty = name;
@@ -244,10 +272,11 @@ export function mountAdmin(root, port) {
   }
 
   void load();
-  return {destroy() {
+  return {suspend, destroy() {
     active = false;
+    changed.clear();
     clearTimeout(timer);
-    snapshot = dirty = null;
+    snapshot = dirty = resume = sending = null;
     content.replaceChildren();
     status.textContent = "";
     desk.remove();

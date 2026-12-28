@@ -17,7 +17,7 @@ Pairs agree their own display DTO and exact control and field names. Put them in
 
 ### Web
 
-Export synchronous `mountAdmin(root, port)` returning `{destroy()}`. The shell calls it once with a dedicated element and a frozen port. The page owns rendering, focus and loading states. The shell tears it down on close, revocation or failure. Ignore late results on destroy. Use only these methods. Each promise resolves to a fresh snapshot, including after a refusal by the desk. A rejected request never means the action succeeded. Read again before another attempt. Do not retry proposals automatically.
+Export synchronous `mountAdmin(root, port, resume)` returning `{destroy(), suspend()}`. The shell supplies a dedicated element and frozen port for each mount. The page owns rendering, focus and loading states. A page without local edits can omit the optional third argument and `suspend` method. Ignore late results on destroy. Each port promise resolves to a fresh snapshot, including after a refusal by the desk. A rejected request never means the action succeeded. Read again before another attempt. Do not retry proposals automatically.
 
 ```js
 export function mountAdmin(root, port) {
@@ -40,6 +40,12 @@ const result = await port.propose(saved.version, "save_identity");
 A snapshot is `{version, display, drafts, proposals, status, message}`. The version is an opaque, single-use string. Display is the pair's JSON object. Drafts is an object mapping each offered draft name to an object of exact required field names and their UTF-8 byte limits, for example `{edit_identity:{name:200}}`. All draft values are strings. Proposals is an array of offered names. Only propose a name visible in this snapshot. A proposal has **no arguments**. Status is one of `ready`, `saved`, `pending`, `recorded`, `cancelled`, `stale`, `refused`. Message is plain display text, empty by default. Keep Native available through the shell switch. Never persist snapshots or ask for credentials, commands, paths, file bytes or transfer links.
 
 Validate both the field and the encoded object size before saving. Four full-width digits use 12 UTF-8 bytes. When the limit is ten bytes, keep the entry editable and explain the limit. The bridge rejects this locally without consuming the version. A stale or refused reply is a new snapshot. Explain it even if its message is empty, cancel any waiting press and let the owner recover unsent text within the same authorized scope. If a saved edit changes the target, preview, facts or offered controls, render the new snapshot and require a fresh press. A matching title or section alone cannot establish that the owner saw the new target. Discard transient input on loss of scope.
+
+### Live refresh
+
+For a change, reset or manual refresh in one desktop view, the shell closes the old port immediately. Before removing controls it calls `suspend()` synchronously to collect unsent field values, their comparison data and focus, if any. It destroys the old page, lets the outstanding call finish and mounts the same module with this private, in-memory `resume` value. A newer refresh supersedes an older one. Never transfer a callback, live element, timer, pending proposal or press. No recovery data travels through the bridge or browser storage. Close, loss of access and failure clear it.
+
+The page must read the desk again before displaying edits. A second interruption during this read must keep the pending edits. Settings restores changed fields into an equivalent form, accounting for an outstanding draft, and offers a labelled copy for comparison when the same section's facts have changed. Storage relies on the desk's opaque `display.scope` for the same visit and editor, reconciles only edited fields and flags competing values. Intake checks the current selection and draft limits. Round management checks the opaque round target and current offers. A different scope starts clean. Refresh never submits a recovered draft or proposal. The next user edit or explicit press uses the fresh version.
 
 ### Swift
 

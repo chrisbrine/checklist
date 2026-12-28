@@ -39,7 +39,7 @@ function reviewed(snapshot, fresh, values) {
 }
 
 // The host issues one version per read or edit. No proposal is ever retried on failure.
-export function mountAdmin(root, port) {
+export function mountAdmin(root, port, resume) {
   let closed = false, busy = false, edited = false, snapshot, fields, section, message;
   const notice = el("p", {className: "round-notice", attrs: {role: "status", tabindex: -1}});
   const body = el("section", {className: "round-body"});
@@ -52,10 +52,17 @@ export function mountAdmin(root, port) {
   const has = name => Object.hasOwn(snapshot.drafts, name) || snapshot.proposals.includes(name);
   const read = () => run(() => port.read(), "Loading round…");
 
+  function suspend() {
+    if (!snapshot) return resume;
+    if (!snapshot.display.target || !dirty.size) return;
+    return {target: snapshot.display.target, scope: snapshot.display.scope, section,
+      text: Object.fromEntries([...dirty].map(key => [key, fields[key]]))};
+  }
+
   function failed() {
     checks.clear();
     reset();
-    snapshot = fields = section = null;
+    snapshot = fields = section = resume = null;
     notice.textContent = "Round unavailable. Check again or switch to Native.";
     body.replaceChildren(button("Check again", read));
     notice.focus();
@@ -92,8 +99,20 @@ export function mountAdmin(root, port) {
     (next ?? fallback ?? body.querySelector("h1")).focus();
   }
 
+  function resumeEditing(fresh) {
+    const saved = resume;
+    resume = undefined;
+    if (!saved || saved.target !== fresh.display.target || saved.scope !== fresh.display.scope) return;
+    const keys = Object.keys(saved.text);
+    if (!keys.every(key => fresh.drafts.edit_round?.[key])) return;
+    recovery = saved;
+    section = saved.section;
+    for (const key of keys) dirty.add(key);
+  }
+
   function restoreDraft(fresh) {
     const target = fresh.display.target || fresh.display.title;
+    resumeEditing(fresh);
     if (snapshot && dirty.size && problem(fresh.status)) {
       recovery ??= {target: snapshot.display.target || snapshot.display.title, section,
         text: Object.fromEntries([...dirty].map(name => [name, fields[name]]))};
@@ -194,11 +213,11 @@ export function mountAdmin(root, port) {
 
   if (port?.area === "rounds" && typeof port.read === "function") void read();
   else failed();
-  return {destroy() {
+  return {suspend, destroy() {
     closed = true;
     checks.clear();
     reset();
-    snapshot = fields = section = message = null;
+    snapshot = fields = section = message = resume = null;
     body.replaceChildren();
     notice.textContent = "";
     root.replaceChildren();

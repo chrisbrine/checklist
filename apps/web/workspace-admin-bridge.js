@@ -56,11 +56,10 @@ function encode(values, limits) {
 }
 
 /** A fresh port per mount. Closing one synchronously invalidates every retained callback. */
-export function adminBridge(area, desktop, failure) {
+export function adminBridge(area, desktop, failure, history = {}) {
   let current = null, pending = null, closed = false;
   async function send(kind, fields) {
     check(!closed && !pending);
-    const previous = current?.version;
     let nativeOffer = false;
     current = null;
     try {
@@ -69,7 +68,8 @@ export function adminBridge(area, desktop, failure) {
       check(!closed);
       nativeOffer = kind === "admin_propose" && reply?.offered === "native";
       check(!nativeOffer);
-      current = decode(reply, area, previous);
+      current = decode(reply, area, history.version);
+      history.version = current.version;
       return current;
     } catch {
       if (!closed) failure(nativeOffer ? "native" : "failed");

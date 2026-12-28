@@ -67,18 +67,23 @@ function section(group, page) {
   if (detail) node.append(note(detail, "ps-detail"));
   if (fields.length && draft && Object.hasOwn(page.snapshot.drafts, draft)) {
     const change = field => page.change(draft, field, () => readFields(node, page.snapshot.drafts[draft]));
-    node.append(el("div", {className: "ps-fields"}, ...fields.map(field => fieldView(field, draft, change))));
+    node.append(el("div", {className: "ps-fields"}, ...fields.map(field => {
+      const value = page.restored?.get(draft + "." + field.name);
+      if (value === undefined || value === field.value) return fieldView(field, draft, change);
+      change(field.name);
+      return fieldView({...field, value}, draft, change);
+    })));
   }
   const offered = actions.filter(page.offered);
   if (offered.length) node.append(el("div", {className: "ps-actions"}, ...offered.map(a => actionButton(a, page.press))));
   return node;
 }
 
-export function settingsView(snapshot, change, press) {
+export function settingsView(snapshot, change, press, restored) {
   const {title, sections, groups, section: selected} = snapshot.display;
   const offered = action => snapshot.proposals.includes(action.name);
   const links = sections.filter(offered).map(item => actionButton(item, press, item.name === selected));
-  const page = {snapshot, offered, change, press};
+  const page = {snapshot, offered, change, press, restored};
   const body = groups.map(group => section(group, page));
   return el("div", {className: "ps-body"}, heading(1, title),
     links.length > 0 && el("nav", {className: "ps-nav", attrs: {"aria-label": "Project settings"}}, ...links),

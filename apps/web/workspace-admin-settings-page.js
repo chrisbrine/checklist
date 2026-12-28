@@ -1,7 +1,7 @@
 import {button, el, note} from "./dom.js";
 import {settingsView} from "./workspace-admin-settings-form.js";
 
-import {matches, recovery} from "./workspace-admin-settings-drafts.js";
+import {collect, matches, recovery} from "./workspace-admin-settings-drafts.js";
 
 const messages = {
   stale: "Settings changed. Review the latest version before continuing.",
@@ -30,19 +30,55 @@ function stillOffered(snapshot, name) {
 }
 
 /** A rejected call consumes the turn. Only a new read can restore controls. */
-export function mountAdmin(root, port) {
-  let active = true, inFlight = false, queued = null, timer, snapshot;
+export function mountAdmin(root, port, resume) {
+  let active = true, inFlight = false, queued = null, timer, snapshot, sending;
   const edits = new Map();
+  const earlier = new Set();
   const status = el("p", {className: "ps-status", attrs: {role: "status", "aria-atomic": "true"}});
   const previous = el("div", {className: "ps-recovery"});
   const content = el("div", {className: "ps-content"});
   root.replaceChildren(el("div", {className: "project-settings"}, status, previous, content));
 
-  function show() {
-    const focus = focused(content);
-    content.replaceChildren(settingsView(snapshot, change, press));
+  function show(restored, focus = focused(content)) {
+    content.replaceChildren(settingsView(snapshot, change, press, restored));
     restore(content, focus);
     announce();
+  }
+
+  function suspend() {
+    if (!snapshot) return resume;
+    if (!edits.size && !earlier.size) return;
+    return {before: snapshot, entries: collect(content, snapshot, edits), sending, focus: focused(content),
+      earlier: [...earlier]};
+  }
+
+  function keep(entries) {
+    const panel = recovery(entries, () => earlier.delete(entries));
+    if (!panel) return;
+    earlier.add(entries);
+    previous.append(panel);
+  }
+
+  function samePlace(before, next) {
+    return before.scope === next.scope && before.section === next.section && before.target === next.target;
+  }
+
+  function loaded(next) {
+    const saved = resume;
+    resume = undefined;
+    snapshot = next;
+    if (!saved || !samePlace(saved.before.display, next.display)) return show();
+    saved.earlier.forEach(keep);
+    const {before, entries, sending, focus} = saved;
+    if (matches(before, next) || (sending && matches(before, next, sending.name, sending.values))) {
+      show(new Map(entries.map(({key, text}) => [key, text])), focus);
+      // Rebind the new form readers without scheduling an automatic resubmission.
+      clearTimeout(timer);
+      if (edits.size) status.textContent += " Review your unsaved edits before continuing.";
+    } else {
+      show();
+      keep(entries);
+    }
   }
 
   function announce() {
@@ -51,7 +87,8 @@ export function mountAdmin(root, port) {
   }
 
   function unavailable() {
-    snapshot = null;
+    snapshot = resume = null;
+    earlier.clear();
     previous.replaceChildren();
     edits.clear();
     queued = null;
@@ -67,7 +104,7 @@ export function mountAdmin(root, port) {
     try {
       if (port?.area !== "settings") throw Error();
       const next = await port.read();
-      if (active) { snapshot = next; show(); }
+      if (active) loaded(next);
     } catch { if (active) unavailable(); }
     finally { inFlight = false; }
   }
@@ -110,7 +147,9 @@ export function mountAdmin(root, port) {
       if (!values) return false;
       if (!Object.hasOwn(snapshot.drafts, name)) throw Error();
       const before = snapshot;
+      sending = {name, values};
       const next = await port.draft(snapshot.version, name, values);
+      sending = null;
       if (!active) return false;
       snapshot = next;
       if (next.status === "saved") acknowledge(name, sent);
@@ -127,8 +166,7 @@ export function mountAdmin(root, port) {
   }
 
   function redisplay(before) {
-    const panel = recovery(content, before, edits);
-    if (panel) previous.append(panel);
+    keep(collect(content, before, edits));
     edits.clear();
     show();
     if (!status.textContent) status.textContent = "Settings changed. Review them before continuing.";
@@ -156,12 +194,13 @@ export function mountAdmin(root, port) {
   }
 
   void read();
-  return {destroy() {
+  return {suspend, destroy() {
     active = false;
     clearTimeout(timer);
     edits.clear();
+    earlier.clear();
     previous.replaceChildren();
-    queued = snapshot = null;
+    queued = snapshot = resume = sending = null;
     root.replaceChildren();
   }};
 }

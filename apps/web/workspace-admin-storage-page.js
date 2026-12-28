@@ -32,7 +32,7 @@ function reconcile(local, before, next, sent) {
   if (!before?.scope || before.scope !== next.display.scope || before.title !== next.display.title) local.clear();
   for (const [name, draft] of local) {
     const current = editorValues(next.display, name), previous = editorValues(before, name);
-    const accepted = next.status === "saved" && sent?.name === name ? sent.values : null;
+    const accepted = ["ready", "saved"].includes(next.status) && sent?.name === name ? sent.values : null;
     reconcileFields(draft, current, previous, next.drafts[name], accepted);
     if (!Object.keys(draft.edits).length) local.delete(name);
   }
@@ -63,13 +63,13 @@ function restoreFocus(body, focus) {
 }
 
 /** Installation or project Storage. All authority, confirmations and recovery stay in the Mac desk. */
-export function mountAdmin(root, port) {
+export function mountAdmin(root, port, resume) {
   const status = el("p", {className: "status", attrs: {role: "status", "aria-atomic": "true"}});
   const body = el("div", {on: {keydown: event => {
     if (event.repeat && ["Enter", " "].includes(event.key)) event.preventDefault();
   }}});
   root.replaceChildren(el("div", {className: "storage-admin"}, status, body));
-  let active = true, busy = false, snapshot, writing, paint = 0;
+  let active = true, busy = false, snapshot, writing, sending, paint = 0;
   const queued = new Map(), local = new Map();
 
   function lock(value) {
@@ -80,7 +80,7 @@ export function mountAdmin(root, port) {
 
   function fail() {
     if (!active) return;
-    snapshot = null;
+    snapshot = resume = null;
     paint++;
     queued.clear();
     local.clear();
@@ -100,10 +100,10 @@ export function mountAdmin(root, port) {
     status.dataset.state = next.status;
   }
 
-  function render(next, focus, recover = false, sent) {
+  function render(next, focus, before, sent) {
     if (!active) return;
     if (!next?.version || !next.display || !next.drafts || !Array.isArray(next.proposals)) return fail();
-    if (recover) reconcile(local, snapshot.display, next, sent);
+    if (before) reconcile(local, before, next, sent);
     else local.clear();
     snapshot = next;
     queued.clear();
@@ -117,8 +117,24 @@ export function mountAdmin(root, port) {
       if (current()) void request(name, {ref});
     }}));
     lock(false);
-    announce(next, recover);
+    announce(next, Boolean(before));
     restoreFocus(body, focus);
+  }
+
+  function suspend() {
+    if (!snapshot) return resume;
+    if (!local.size || !snapshot.display.scope) return;
+    return {before: snapshot.display, local: structuredClone(local), sending, focus: focusState(body)};
+  }
+
+  function loaded(next) {
+    const saved = resume;
+    resume = undefined;
+    if (!saved || saved.before.scope !== next.display.scope || saved.before.title !== next.display.title) {
+      return render(next);
+    }
+    for (const [name, draft] of saved.local) local.set(name, draft);
+    render(next, saved.focus, saved.before, saved.sending);
   }
 
   async function read() {
@@ -126,7 +142,10 @@ export function mountAdmin(root, port) {
     if (port?.area !== "storage") return fail();
     lock(true);
     status.textContent = "Loading storage…";
-    try { render(await port.read()); } catch { fail(); }
+    try {
+      const next = await port.read();
+      if (active) loaded(next);
+    } catch { fail(); }
   }
 
   function change(name, key, value) {
@@ -162,11 +181,13 @@ export function mountAdmin(root, port) {
         const [name, values] = queued.entries().next().value;
         queued.delete(name);
         status.textContent = "Saving draft…";
-        const saved = await port.draft(snapshot.version, name, values);
-        if (!active) return false;
         const sent = {name, values};
+        sending = sent;
+        const saved = await port.draft(snapshot.version, name, values);
+        sending = null;
+        if (!active) return false;
         if (!unchanged(snapshot, saved, name, values)) {
-          render(saved, focusState(body) ?? {key: name + "-" + Object.keys(values)[0]}, true, sent);
+          render(saved, focusState(body) ?? {key: name + "-" + Object.keys(values)[0]}, snapshot.display, sent);
           return false;
         }
         reconcile(local, snapshot.display, saved, sent);
@@ -185,6 +206,14 @@ export function mountAdmin(root, port) {
     return editor;
   }
 
+  async function send(name, values) {
+    const {version, proposals, drafts, display} = snapshot;
+    if (values ? !drafts[name]?.ref : !proposals.includes(name)) return fail();
+    const result = values ? await port.draft(version, name, values) : await port.propose(version, name);
+    const key = result.display.title === display.title ? name : "storage-title";
+    render(result, {key}, name === "refresh" ? display : null);
+  }
+
   async function request(name, values) {
     lock(true);
     try {
@@ -197,17 +226,14 @@ export function mountAdmin(root, port) {
         return;
       }
       status.textContent = "Working…";
-      const {version, proposals, drafts} = snapshot;
-      if (values ? !drafts[name]?.ref : !proposals.includes(name)) return fail();
-      const result = values ? await port.draft(version, name, values) : await port.propose(version, name);
-      render(result, {key: result.display.title === snapshot.display.title ? name : "storage-title"}, name === "refresh");
+      await send(name, values);
     } catch { fail(); }
   }
 
   void read();
-  return {destroy() {
+  return {suspend, destroy() {
     active = false;
-    snapshot = null;
+    snapshot = resume = sending = null;
     queued.clear();
     local.clear();
     body.replaceChildren();

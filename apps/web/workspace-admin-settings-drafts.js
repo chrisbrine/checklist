@@ -21,10 +21,8 @@ export function matches(before, after, name, values) {
   return stableJSON(display) === stableJSON(after.display);
 }
 
-// Never put an old value into a new target. Offer a local, selectable copy of the
-// unsent text, labelled with its original group, until the user dismisses it.
-export function recovery(content, before, pending) {
-  const notes = [];
+export function collect(content, before, pending) {
+  const entries = [];
   for (const group of before.display.groups) {
     const fields = pending.get(group.draft);
     if (!fields) continue;
@@ -35,14 +33,20 @@ export function recovery(content, before, pending) {
       if (!input) continue;
       const text = input.type === "checkbox" ? String(input.checked) : input.value;
       const label = group.title + " · " + field.label;
-      const value = input.selectedOptions?.[0]?.label ?? text;
-      notes.push(el("label", {className: "ps-field"}, el("span", {text: label}),
-        el("textarea", {text: value, attrs: {readonly: true, rows: 2}})));
+      entries.push({key, text, label, value: input.selectedOptions?.[0]?.label ?? text});
     }
   }
-  if (!notes.length) return null;
+  return entries;
+}
+
+// Never put an old value into a new target. Offer a local, selectable copy of the
+// unsent text, labelled with its original group, until the user dismisses it.
+export function recovery(entries, dismiss) {
+  if (!entries.length) return null;
+  const notes = entries.map(({label, value}) => el("label", {className: "ps-field"}, el("span", {text: label}),
+    el("textarea", {text: value, attrs: {readonly: true, rows: 2}})));
   const panel = el("section", {className: "ps-section"}, heading(2, "Your earlier edits"),
     note("Check these against the current settings before copying them back.", "ps-detail"),
-    ...notes, button("Dismiss earlier edits", () => panel.remove()));
+    ...notes, button("Dismiss earlier edits", () => { dismiss(); panel.remove(); }));
   return panel;
 }
