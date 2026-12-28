@@ -275,7 +275,9 @@ extension WebPageTests {
             XCTAssertEqual(now.words, ["Looks", "Waiting59", "", ""], "Neither the filter nor the item of the owner moves")
             XCTAssertEqual(try XCTUnwrap(now.places["i70"]), place, accuracy: 1.5)
             window.state.mediaProject = nil
-            try await window.wait("the tickets") { window.page == nil }
+            try await window.wait("the tickets") {
+                try await window.holds("document.querySelector('#main-heading')?.textContent.includes('Tickets')")
+            }
             XCTAssertEqual(window.note, "")
             window.state.mediaProject = "p".opaqueID
             let page = try await window.opens("Newer")

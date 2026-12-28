@@ -6,22 +6,37 @@ import XCTest
 
 /// The page of another module in the real web view, with the signed bundle.
 extension WebPageTests {
+    /// A detached document can paint, but live updates start only in a visible window.
     @MainActor
-    private func board(_ service: BoardService) throws -> (DesktopHost, BoardSurface, MediaBrowser) {
+    func liveWindow(_ page: WKWebView) throws -> MovieWindow {
+        let window = MovieWindow(contentRect: page.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        try window.host(page)
+        return window
+    }
+
+    @MainActor
+    func waitForSubscription(_ host: DesktopHost) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.stream.subscribed, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(host.stream.subscribed)
+    }
+
+    @MainActor
+    private func board(_ service: BoardService) throws -> (DesktopHost, BoardSurface, MediaBrowser, MovieWindow) {
         let bundle = try builtPage(), (host, surface) = try PageSurfaceTests.open(service, bundle: bundle)
         host.onFailure = { XCTFail($0.rawValue) }
         let pin = try Data(contentsOf: bundle.root.appendingPathComponent("asset-manifest.json")).sha256
         let page = try XCTUnwrap(host.start(pin: pin) as? MediaBrowser)
         page.frame = CGRect(x: 0, y: 0, width: 1100, height: 740)
-        return (host, surface, page)
+        return (host, surface, page, try liveWindow(page))
     }
 
     private func shows(_ project: String) -> String { "document.querySelector('#list')?.innerText.includes('Question of \(project)') === true" }
 
     @MainActor
     func testPageOfAnotherModuleOpensAndAsksOnlyItsOwnRequests() async throws {
-        let (host, surface, page) = try board(BoardService())
-        defer { host.close() }
+        let (host, surface, page, window) = try board(BoardService())
+        defer { host.close(); window.close() }
         try await wait(shows("a") + " && " + shows("b"), in: page)
         XCTAssertEqual(page.accessibilityLabel(), "Board")
         let port = try await page.callAsyncJavaScript("""
@@ -76,8 +91,8 @@ extension WebPageTests {
     /// The surface can still work for a project when it leaves the window. The page hears nothing about it, and the other goes on.
     @MainActor
     func testARequestOfAProjectThatLeftIsNotAnswered() async throws {
-        let (host, surface, page) = try board(BoardService())
-        defer { surface.reading = {}; host.close() }
+        let (host, surface, page, window) = try board(BoardService())
+        defer { surface.reading = {}; host.close(); window.close() }
         try await wait(shows("a") + " && " + shows("b"), in: page)
         surface.reading = { host.end("a") }
         let told = try await page.callAsyncJavaScript("""
@@ -90,8 +105,8 @@ extension WebPageTests {
 
     @MainActor
     func testTheAppKeepsOnlyTheNoteThatTheSurfaceBuilt() async throws {
-        let (host, _, page) = try board(BoardService())
-        defer { host.close() }
+        let (host, _, page, window) = try board(BoardService())
+        defer { host.close(); window.close() }
         var kept: [String] = []
         host.keep = { kept.append($0) }
         try await wait(shows("a") + " && " + shows("b"), in: page)
@@ -112,8 +127,9 @@ extension WebPageTests {
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         commands.ask(.select, "1")
         let (host, page) = try start(Fixture(), content: content)
-        defer { host.close() }
         host.onOpen = { commands.opened() }
+        let window = try liveWindow(page)
+        defer { host.close(); window.close() }
         commands.page = page
         commands.ask(.select, "2")
         _ = try await projectBounds(page)
@@ -123,8 +139,8 @@ extension WebPageTests {
 
     @MainActor
     func testRevokedProjectLeavesTheOpenPageAndTheOtherStays() async throws {
-        let service = BoardService(), (host, _, page) = try board(service)
-        defer { host.close() }
+        let service = BoardService(), (host, _, page, window) = try board(service)
+        defer { host.close(); window.close() }
         try await wait(shows("a") + " && " + shows("b"), in: page)
         _ = try await page.evaluateJavaScript("window.sameDocument = true")
         await service.show(["b"])

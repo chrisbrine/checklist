@@ -24,6 +24,8 @@ final class IntegrationPaneTests: XCTestCase {
                     })
                 let host = NSHostingView(rootView: sheet)
                 XCTAssertGreaterThan(host.fittingSize.height, 0)
+                host.frame.size = host.fittingSize
+                host.layoutSubtreeIfNeeded()
                 XCTAssertTrue(presented)
             }
         }

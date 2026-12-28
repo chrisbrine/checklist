@@ -105,6 +105,9 @@ final class WebPageTests: XCTestCase {
         let contrast = try await labelContrast(page, rect: rect)
         print("WebKit rendered 'Painted project' at \(rect), brightness range \(contrast)")
         XCTAssertGreaterThan(contrast, 0.3, "The project label has no visible ink")
+        let window = try liveWindow(page)
+        defer { window.close() }
+        try await waitForSubscription(host)
         XCTAssertTrue(host.ready)
         var failure: DesktopFailure?
         host.onFailure = { failure = $0 }
@@ -334,8 +337,10 @@ extension WebPageTests {
     func testTenQuietMinutesRenewTheRealPageDeadline() async throws {
         let fixture = Fixture()
         let (host, page) = try start(fixture)
-        defer { host.close() }
+        let window = try liveWindow(page)
+        defer { host.close(); window.close() }
         _ = try await projectBounds(page)
+        try await waitForSubscription(host)
         _ = try await page.evaluateJavaScript("""
             window.renewals = 0;
             const schedule = window.setTimeout;
