@@ -18,6 +18,11 @@ enum NativeProjection {
         /// The listed path and the names in the query, without any value.
         var shape = ""
 
+        /// Two reads are the same when they ask for the same. How a page listed them does not matter.
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.path, lhs.plainText) == (rhs.path, rhs.plainText) && lhs.arguments == rhs.arguments
+        }
+
         /// The project that the address names, in its path or in its query.
         var project: String? {
             let parts = path.dropFirst(NativeProjection.ownerWeb.count)

@@ -55,6 +55,11 @@ package struct PageRoute: Sendable {
         (self.query, self.required, self.plainText, self.fields) = (query, required, plainText, fields)
     }
 
+    /// These names only directly below one of the parents. An empty parent is the answer itself.
+    package static func names(_ fields: Set<String>, below parents: Set<String>) -> Set<String> {
+        Set(parents.flatMap { parent in fields.map { parent + "." + $0 } })
+    }
+
     func matches(_ path: [String]) -> Bool {
         parts.count == path.count && zip(parts, path).allSatisfy { $0 == "{id}" || $0 == "{project}" || $0 == $1 }
     }

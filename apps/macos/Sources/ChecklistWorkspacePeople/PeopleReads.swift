@@ -50,11 +50,12 @@ package enum PeopleReads {
     ]
 
     /// The names of each kind of row. One that is right for another kind does not pass, and it does not end the page either.
-    private static func names(_ parent: String, _ fields: Set<String>) -> Set<String> { Set(fields.map { parent + "." + $0 }) }
-    private static let sessionParts = names("stated_role", statedFields).union(names("work", workFields))
-    static let rosterFields = names("", pageFields).union(names("rows", computerFields)).union(names("sessions", sessionFields)).union(sessionParts)
-    static let listFields = names("", pageFields).union(names("rows", sessionFields)).union(sessionParts)
-    static let panelFields = names("", pageFields).union(names("rows", receivedFields))
+    private static let page = PageRoute.names(pageFields, below: [""])
+    private static let sessionParts = PageRoute.names(statedFields, below: ["stated_role"]).union(PageRoute.names(workFields, below: ["work"]))
+    static let rosterFields = page.union(PageRoute.names(computerFields, below: ["rows"]))
+        .union(PageRoute.names(sessionFields, below: ["sessions"])).union(sessionParts)
+    static let listFields = page.union(PageRoute.names(sessionFields, below: ["rows"])).union(sessionParts)
+    static let panelFields = page.union(PageRoute.names(receivedFields, below: ["rows"]))
     package static let agentsFields = rosterFields.union(listFields).union(panelFields)
 
     static let activityPageFields: Set<String> = [
@@ -62,7 +63,8 @@ package enum PeopleReads {
         "rows", "total", "has_more", "next_cursor", "previous_cursor",
     ]
     static let eventFields: Set<String> = ["id", "project_id", "kind", "created_at", "data", "task_id"]
-    package static let activityFields = names("", activityPageFields).union(names("rows", eventFields)).union(["data.reason"])
+    package static let activityFields = PageRoute.names(activityPageFields, below: [""])
+        .union(PageRoute.names(eventFields, below: ["rows"])).union(["data.reason"])
 
     package static let agentsCursors: [String: String] = ["next_cursor": "cursor"]
     package static let activityCursors: [String: String] = [

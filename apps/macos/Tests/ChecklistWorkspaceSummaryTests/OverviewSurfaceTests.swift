@@ -368,8 +368,8 @@ extension OverviewSurfaceTests {
             await h.refuse("advance_digest", try handle(visit))
             await h.refuse("clear_digest", try handle(visit))
         }
-        let sent = try await h.deliver(payload(["a"]).replacingOccurrences(of: #""revision":"#, with: #""working_directory":"/private","revision":"#), path: path)
-        XCTAssertFalse(String(describing: sent).contains("working_directory") || String(describing: sent).contains("private"))
+        let sent = try await h.deliver(payload(["a"]).replacing(#""revision":"#, with: #""label":"private","revision":"#).replacing(#""groups":{"#, with: #""groups":{"tasks":{},"#), path: path)
+        for other in ["label", "private", "tasks"] { XCTAssertFalse(String(describing: sent).contains(other), "Right for another answer only: " + other) }
         XCTAssertTrue(h.surface.replyFields.isDisjoint(with: ["key", "working_directory", "agent_rule_changes", "proof_id", "settings"]))
         XCTAssertEqual(saved, now.addingTimeInterval(-86_400))
     }

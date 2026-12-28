@@ -15,7 +15,7 @@ package enum SummaryReads {
         PageRoute("workspace/overview", query: [
             "surface": .words(overviewSurfaces), "project_id": .project,
             "since": .text(40), "limit": .number(1...50), "cursor": .cursor,
-        ], required: ["surface"]),
+        ], required: ["surface"], fields: groupsFields),
         PageRoute("workspace/overview/summary", query: [
             "project_id": .project, "text": .text(4_000), "limit": .number(1...50), "cursor": .cursor,
         ]),
@@ -27,6 +27,20 @@ package enum SummaryReads {
         PageRoute("projects/{project}/policy"),
         PageRoute("projects/{project}/taxonomy"),
     ]
+
+    /// The names of the groups by their place. The decoder of the page refuses a name in the wrong one, and a new group has no check here.
+    static let groupsFields: Set<String> = {
+        let group: Set<String> = ["available", "rows", "total", "has_more", "next_cursor", "previous_cursor"]
+        let row: Set<String> = [
+            "id", "project_id", "ticket_count", "key", "title", "revision", "status_id", "category", "status_name", "readiness",
+            "completed_at", "attempt", "task_id", "verdict", "created_at",
+        ]
+        let attempt: Set<String> = ["phase", "handler", "provider", "state", "last_checkpoint", "waiting_for_resource"]
+        return PageRoute.names(group, below: Set(groupOrder).union([""]))
+            .union(PageRoute.names(["schema_version", "workspace_version", "surface", "groups"], below: [""]))
+            .union(PageRoute.names(Set(groupOrder), below: ["groups"]))
+            .union(PageRoute.names(row, below: ["rows"])).union(PageRoute.names(attempt, below: ["attempt"]))
+    }()
 
     package static let overviewFields: Set<String> = [
         "schema_version", "workspace_version", "surface", "groups", "available",
