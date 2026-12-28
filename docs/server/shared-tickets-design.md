@@ -831,15 +831,15 @@ The Mac's reader already includes archived projects. The browser's grant query e
 
 ### Edge rules
 
-The edge answers an unknown name with its own 404, and no log shows it. Change `apps/web/testing/edge.js` and Fleet's `stacks/checklist/web-active.caddy.tmpl` together, in the [Page commit](#order-in-practice) of T0, and **release the edge first**. `SEG` and `Q(…)` have the [meaning of CL-891](shared-ui-design.md#edge-rules).
+The edge answers an unknown name with its own 404, and no log shows it. It lets a name or a value through only when a page sends it, and each name once (CL-992): the server also knows `state=current`, `state=all` and `kind`, and a page that starts to use them needs the rule first. Change `apps/web/testing/edge.js` and Fleet's `stacks/checklist/web-active.caddy.tmpl` together, in the [Page commit](#order-in-practice) of T0, and **release the edge first**. `SEG` and `Q(…)` have the [meaning of CL-891](shared-ui-design.md#edge-rules).
 
 | Path after `^/v1` | Names in `Q` |
 | --- | --- |
 | `/projects` | `state=archived`, `cursor` |
 | `/projects/P`, `/projects/P/tickets/SEG/attachments` | Add `more=1` |
-| `/projects/P/triages` | Add `state=(current\|past\|all)`, `text=[^&]*` |
+| `/projects/P/triages` | Add `state=past`, `text=[^&]*` |
 | `/projects/P/epics` | Add `epic_id=[^&]*`, `text=[^&]*`, `archived=(true\|false)` |
-| `/projects/P/history` | Add `triage_id=[^&]*`, `kind=(event\|message)` |
+| `/projects/P/history` | Add `triage_id=[^&]*` |
 | `/projects/P/triages/SEG/stays` | `state=(current\|past)`, `limit`, `cursor` |
 | `/projects/P/triages/SEG/batches` | `limit`, `cursor` |
 | `/projects/P/batches/SEG` | `members=[A-Za-z0-9_-]+` |
