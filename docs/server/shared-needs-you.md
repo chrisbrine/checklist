@@ -1,6 +1,6 @@
 # Shared Needs You
 
-The design of the Needs You page that the web, Mac and Windows share, what it reads, how the Mac app answers from it, and how the work is cut into tickets.
+The design of the Needs You page that the web, Mac and Windows share, what it reads, how the Mac app answers from it, and how the work is cut into tickets. The [current Mac contract](ui.md#shared-pages-and-recovery) supersedes the comparison build’s switch and fallback.
 
 | | |
 | --- | --- |
@@ -33,14 +33,14 @@ These facts shape the design. Some are defects of today that the tickets below r
 | 1 | **An alert cannot open its request.** The app asks the inbox for one item by `owner_inbox_id` with the kind `request` or `review`. The server accepts that name only for `approval` and answers 400 to the others. The app then says "This Needs You item is unavailable." The app's test uses a fake server that accepts it | [inbox_query.rs](../../server/crates/checklist-store-owner/src/inbox_query.rs) `view`, `OwnerInboxView.followLink`, `OwnerRestoreTests` | Links open through the request read, never through the inbox |
 | 2 | **An alert of a review forgets its request.** It keeps the ID of the review. The inbox joins a review to its request only while the review is `human_pending` on the current manifest, so an answered review cannot be found again | `DesktopAlertReads.request`, `workspace.sql` | An alert keeps [both IDs](#alerts-badge-and-links) from the start |
 | 3 | **No server record makes a key approval row.** The one exact approval read always answers 404, because "No trusted pending key/grant request producer exists". Enrollment uses the approval commands | `owner_inbox/mod.rs` `workspace` | The native approval sheet stays and keeps its place in the list. The shared page draws no approval |
-| 4 | **The browser shows "No value" for an approval or a check.** The reply leaves out `result`, the explanation, the kind of response, and a custom answer when a text stands beside it | [forms.rs](../../server/crates/checklist-store-project-access/src/browser/rich/requests/forms.rs) `answers_text`, `inbox-view.js` `valueText` | The [read contract](#read-contract) adds them |
+| 4 | **The browser shows "No value" for an approval or a check.** The reply leaves out `result`, the explanation, the kind of response, and a custom answer when a text stands beside it | [forms.rs](../../server/crates/checklist-store-request-browser/src/forms.rs) `answers_text`, `inbox-view.js` `valueText` | The [read contract](#read-contract) adds them |
 | 5 | **A question back also sends what is already filled in.** `clarification` and `cannot_do` carry the answers and files of the draft. The present dialog does not say so | `RequestAction.swift` `addResponse` | The strip lists them before every send |
 | 6 | **A file counts as seen when its address is set.** `OwnerInspectionView` calls `opened` as soon as it assigns the URL, before anything is drawn | `OwnerInspectionView.swift` | Credit needs a [witness](#a-look-that-counts) |
 | 7 | **An owner review names its manifest but not its files.** Only the one attached target of a request can earn inspection credit. The server accepts exactly that file or none | [request_detail.rs](../../server/crates/checklist-store-owner/src/request_detail.rs) `review_target`, `validate_review_answer` | The page lists the submitted files and never says that they were checked |
 | 8 | **Earlier files have two sources, each cut at 50**: earlier forms of the request, and earlier submissions of the review. The app joins them and says nothing about the rest | `retained_inspection.rs` `prior_request`, `prior_review` | Two lists, each paged to its end |
 | 9 | **The browser refuses every command on a protected request**, also Snooze and Cancel. Protected means a target file, a target manifest or a review. The reply says so only through `target`, which is empty when the file was replaced or unlinked, and for a request that is bound only to a review. The page then offers buttons that the server refuses | `browser/owner/scope.rs` `check_request`, `requests.rs` `detail`, `inbox-view.js` `ownerActions` | A field of its own says `protected`. A page that does not know it [gets no such request](#an-old-page-and-a-protected-request) |
 | 10 | **The embedded page belongs to one project.** Scope, event stream and file checks each hold one project ID. Needs You covers all projects | `DesktopProject`, `DesktopStream`, `DisplayedFiles` in `ChecklistSharedWeb` | The host needs a scope of several projects before the page can open |
-| 11 | **The Mac page refuses a reply with an unknown field name** and goes back to Native with "Access to this project changed." | `DesktopProjection.allowed` | New fields never enter a reply that an earlier Media review page reads. See [compatibility](#compatibility) |
+| 11 | **The comparison build refused an unknown reply field** with "Access to this project changed." | `DesktopProjection.allowed` | New fields never enter a reply that an earlier Media review page reads. See [compatibility](#compatibility) |
 | 12 | **The native search reads whole records.** It matches the raw JSON of the questions, with the folder of a check in it, and notes without the visibility rule of the browser history | [request_search.sql](../../server/crates/checklist-store-owner-service/src/owner_inbox/request_search.sql) | The shared page gets a search of its own, over named fields only |
 | 13 | **The draft store can be full.** All drafts and commands of an installation share 512 KiB, 32 drafts and 16 unsettled commands. Drafts are stored as base64, so about 393,000 bytes of text fit. One legal form with 30 answers of 16,000 bytes does not | `OwnerCommandJournal.swift` `save` | [A full store](#when-the-draft-store-is-full) is announced at once, and removes no text |
 | 14 | **Nobody can sign a local file reference.** The server accepts `attachment_reference_save` with a machine proof. No client makes that proof, and the present form offers only an uploaded copy | `workspace_files/proof.rs`, `RequestFileQuestion.answer` | Row 134 is [ticket E](#e--files-that-stay-on-the-mac) |
@@ -65,7 +65,7 @@ Tokens, type, spacing, building blocks and the three layouts come from the [desi
 The text of a request is at most 44rem wide. On the desktop the strip runs under both panes.
 
 ```text
- Needs You    [ Requests 2 | Your tickets 3 ]                          Shared | Native
+ Needs You    [ Requests 2 | Your tickets 3 ]
  [ Search ]   Open  Snoozed 1  Answered  All     All projects ▾
 ┌───────────────────────────────┬──────────────────────────────────────────────────────┐
 │▌Which release date?           │ Painter, in Release checklist ›                      │
@@ -106,7 +106,7 @@ So a title is visible at most twice: once to find it and once to answer it. A te
 - More rows load on scrolling, 50 at a time.
 - **Answered** ends with one quiet line on the desktop when this Mac has them: **Media decisions saved on this Mac…** It opens the present native list. Nothing else about media appears here.
 
-**Your tickets** shows key, title and state of each open ticket that is assigned to the owner. A press opens the ticket: in the page in a browser, on the Mac in the version that its own switch selects.
+**Your tickets** shows key, title and state of each open ticket that is assigned to the owner. A press opens the shared ticket directly.
 
 ### One request
 
@@ -200,7 +200,7 @@ Each answer says what happened, with the words of the form that it answered:
 | Opened from an alert, answered since | The request with its answer | |
 | A read fails | The last good page stays, with "Not up to date" | Try now |
 | Access ends | Texts, files and the strip are cleared at once | |
-| The page fails to start or stops | The app shows Native with the reason and the same request | |
+| The page fails to start or stops | The app keeps the page closed, explains why and offers Retry | |
 
 ## The strip
 
@@ -623,17 +623,17 @@ A form and an answer each reach the server in a command of at most 1 MiB. The nu
 | Files | 50 rows of one kind | The next page. The three kinds never share a list or a limit |
 | Receivers | 50 rows of one answer | The next page |
 
-One answer with its form always fits into the 4 MiB of a page when both came through a command. An imported record can be larger. Then the answer comes with `form: too_large` and its own texts, and the desktop offers **Show in Native**. A present form that does not fit gives `RESULT_TOO_LARGE` as today, and the page offers the same.
+One answer with its form always fits into the 4 MiB of a page when both came through a command. An imported record can be larger. Then the answer comes with `form: too_large` and its own texts. A current form that does not fit returns `RESULT_TOO_LARGE`. Explain the size limit on the page.
 
 Without `more=1` nothing is cut: an old page gets all answers, or `RESULT_TOO_LARGE`, as today.
 
 ### One rule for the count
 
-For the owner audience, the list uses the same rule as `workspace.sql`: no legacy kind is hidden, and a request of an archived project is not open. For a browser reader the present exclusion of installation matters stays. A test puts one request of each kind and state into one store and expects the same number in the native inbox, the page and the Dock source.
+For the owner audience, the list uses the same rule as `workspace.sql`: no legacy kind is hidden, and a request of an archived project is not open. For a browser reader the present exclusion of installation matters stays. A test puts one request of each kind and state into one store and expects the same number in the page and the Dock source.
 
 ### Search
 
-The search of this page is a statement of its own. It does not reuse `request_search.sql`, which reads raw records and stays with the native page.
+The search of this page is a statement of its own. It does not reuse `request_search.sql`, which reads raw records.
 
 | Text | Searched when the reader has |
 | --- | --- |
@@ -719,7 +719,7 @@ Such a change names only the project and the class: no message, file, receiver o
 
 | Case | Result |
 | --- | --- |
-| New page, old server or old edge | `more=1` is refused with 400 or 404. The page then asks once without it, and does so until it is loaded again. It shows what it shows today, and the three new paths are absent: "Earlier answers need a newer server." The desktop offers Native for this page |
+| New page, old server or old edge | `more=1` is refused with 400 or 404. The page then asks once without it, and does so until it is loaded again. It shows what it shows today, and the three new paths are absent: "Earlier answers need a newer server." |
 | Old browser page, new server | It never sends `more=1`. Its reply is the one of today, with the exception below |
 | **Mac app of an earlier release, new server** | Its shared Media review page refuses unknown names. So `purpose`, `task_key`, `requester` and `withheld` are **never written on media rows**, and no other reply that this page reads changes. A test compares the media list byte for byte with the reply before the change |
 
@@ -735,7 +735,7 @@ An old page hides its buttons only when the reply has a `target`, and its decode
 
 Lists, search and counts leave it out, as today. Only one request with `more=1`, and its three paged reads, give it: `status: canceled`, no `actions`, the same rights. Both spellings in the store, `canceled` and `cancelled`, become this one word. Every other closed state stays 404. An old decoder never meets the new word, because without `more=1` the answer is 404 as today.
 
-A request that is canceled while it is open on the page turns into "Canceled" there, and a saved draft stays readable. [Later changes](#live-changes) of its deliveries and files still reach it. The native page reads its own route, which gives every state.
+A request that is canceled while it is open on the page turns into "Canceled" there, and a saved draft stays readable. [Later changes](#live-changes) of its deliveries and files still reach it.
 
 ### Budgets
 
@@ -869,7 +869,7 @@ On a normal Quit the app writes first, or [asks](#when-the-draft-store-is-full).
 
 Each edit has a **source** and a **sequence**. The host fills in both, so the page cannot claim another one.
 
-- The source is the view that sent the message. A field of the strip and a field of the native page are sources of their own. A page that is loaded again is a new source.
+- The source is the view that sent the message. Each field of the strip has its own source. A page that is loaded again is a new source.
 - The sequence rises within its source. For the page it is the number that every request already has and that the host refuses when it does not rise.
 - `seen` is the newest version of this field that the source has heard of. The desk keeps for each version who wrote it.
 
@@ -906,7 +906,7 @@ The limits stay as they are. Reaching one removes no text that is on the screen,
 | Limit | What the owner sees | What the app does |
 | --- | --- | --- |
 | Less than 64 KiB is free | When the request opens: "Little room for drafts on this Mac." with **Show saved drafts…** | Nothing else changes |
-| 512 KiB or 32 drafts | With the first edit that does not fit: "Not saved. The store for drafts on this Mac is full. If Checklist stops, this text is lost." with **Show saved drafts…** and **Copy my text** | Keeps the last saved version on the disk and the new text in the desk, also across a switch, a reload and a dropped connection. It tries again after each change of the store, and the line goes away only with `saved` |
+| 512 KiB or 32 drafts | With the first edit that does not fit: "Not saved. The store for drafts on this Mac is full. If Checklist stops, this text is lost." with **Show saved drafts…** and **Copy my text** | Keeps the last saved version on the disk and the new text in the desk, also across a reload and a dropped connection. It tries again after each change of the store, and the line goes away only with `saved` |
 | The disk refuses a write | The same line, with "The disk refused it." | The same |
 | 16 unsettled commands, or no room for one more | The send button is off: "Check an uncertain answer first." with **Show them** | Checks the room **before** it asks for an admission. Nothing is signed, and the draft stays |
 
@@ -942,7 +942,7 @@ The Dock badge, its preference, the permission and the alerts stay native, and t
 
 On opening, on both pages:
 
-1. The app reads the request by its ID: the native page through its own route, which gives every state, the shared page with `more=1`. So an open, snoozed, answered or [canceled](#a-canceled-request) request opens on both. A canceled one can only be read and changes no count.
+1. Read the request by ID with `more=1`. Open, snoozed, answered and [canceled](#a-canceled-request) requests open on the shared page. A canceled request is read-only and changes no count.
 2. When the alert has a review and the request now belongs to another one, the page shows the request as it is, with "This request changed since the alert."
 3. An answered request shows its answer. It needs no review context, so nothing fails on `human_pending`.
 4. An old alert without a request ID opens Needs You and says "Open the request from the list."
@@ -960,9 +960,9 @@ On opening, on both pages:
 
 A press on the Dock icon itself brings the app forward, as today. It moves nothing, because the owner may be in the middle of something. Only when no window is open does it open one, and then by this table when the badge is not empty.
 
-### Switch and fallback
+### Opening and recovery
 
-Needs You gets its own **Shared | Native** switch, remembered for each window under its own key. **Native is the default.** With every switch on Native the app makes no web view. Both pages show the same request after a switch. Failures return to Native with the reason, as [Media review does](ui.md#shared-media-review).
+Open Needs You directly from navigation, a link or an alert. The Mac checks the project and request before showing them. On page failure, [Retry](ui.md#shared-pages-and-recovery) reopens the page. The app keeps drafts and pending answers.
 
 `⌘F` goes to the search field of the list through the page call `find`. Media review keeps its own Find bar.
 
@@ -982,7 +982,7 @@ All seven rules and the 23 cases of the [test contract](shared-mac-web.md#test-c
 | 4 · 400 ms | Nothing on the strip changed for 400 ms before the press began, and every key and button was released. Opening the strip, a changed button row, a credit for a look, a new height and scrolling each start it again | 399 ms, a held key, an option that changed its text, number or place, a live update. *Fault:* drop the settle check |
 | 4 · 500 ms | Press and use lie within 500 ms, on one control. A second click of a double click never counts, also not on the button that takes the place of **Review…** or on the next request | 501 ms, a double click over each of these moves. *Fault:* reset the click history on a new request |
 | 4 · No borrowed press | No focus on a button by the app. Scripts, posted messages and synthetic events do not press. A menu entry only shows its button | Script events in the page, `performClick`, a click on ⋯ that ends on a button, a script that asks for `look` or `choose_file` without an event. *Fault:* use the button's target and action |
-| 5 · One press, one answer | The desk reserves the request before the first wait. A second window, the native page or a second press joins or is refused | Two windows at once. *Fault:* reserve after the wait |
+| 5 · One press, one answer | The desk reserves the request before the first wait. A second window or a second press joins or is refused | Two windows at once. *Fault:* reserve after the wait |
 | 5 · Lost reply | The same command ID is checked, also after a restart. No update sends by itself | Reply lost after commit. *Fault:* make a new ID on reload |
 | 6 · Text is text | Titles, prompts, options, file names and names of agents are plain text without direction marks. Agent text stands in quotation marks on the strip | An option "Cancel request", a file name with markup, a title with direction marks. *Fault:* draw an option without marks |
 | 6 · Secrets | No token, cursor, proof, session ID, folder or upload address reaches the page, a log or an error | Canaries in every field and refusal. *Fault:* pass a refusal body on |
@@ -992,7 +992,7 @@ All seven rules and the 23 cases of the [test contract](shared-mac-web.md#test-c
 - **Verification info** in the ⋯ menu shows request, revision, form, review, target digest and the full digest of each file.
 - **Rest risk,** as in CL-857: a local program with the Accessibility permission of macOS can press like assistive technology. This gate protects against the page and not against such a program.
 
-**The same arguments on both pages.** Shared and Native use one desk and one `OwnerRequest.action`. The table is the common test set of all tickets, stored once as `apps/macos/Tests/Shared/request-cases.json`. Each case also has the lines of its statement:
+**Answer arguments.** The Mac uses one desk and one `OwnerRequest.action`. The table is the common test set of all tickets, stored once as `apps/macos/Tests/Shared/request-cases.json`. Each case also has the lines of its statement:
 
 | Case | Method | What stands beside the pinned fields |
 | --- | --- | --- |
@@ -1016,7 +1016,7 @@ Lines are counted as the build does, without linked files, at `90dc6a31`. The li
 | `ChecklistTrustedControls`, new | | 458 | 560 | `DecisionButton`, `StripInput`, `StripVisibility`, `StripInk`. New: text size, wrapping labels |
 | `ChecklistNeedsYou`, new | | 1,842 | 4,100 | Moved: the native inbox, request, approval and answer files, 12 in all. New: `RequestDesk`, strip, statement, viewer with its witness. **No WebKit** |
 | `ChecklistSharedNeedsYou`, new | | | 600 | The surface: routes, field and cursor names, displayed requests and files, classes of a change. Made with a reader and a small `NeedsYouDesk` protocol of values |
-| `ChecklistNeedsYouPlace`, new | | 45 | 450 | Moved from the app: the place with the backup card, and its reads. New: joins desk, strip and surface, the switch, the Finder panel |
+| `ChecklistNeedsYouPlace`, new | | 45 | 450 | Moved from the app: the place with the backup card, and its reads. New: joins desk, strip and surface and Finder panel |
 | `ChecklistSharedWeb` | 4,179 | 3,721 | 4,150 | The host, `PageSurface`, several projects, Media review as a surface. **No page of another module** |
 | `ChecklistApp` | 4,999 | 4,970 | 4,990 | Wiring only |
 | `ChecklistOwner` | 5,000 | 3,158 | 3,158 | Media decisions, notes, inspection view |
@@ -1047,6 +1047,8 @@ TrustedControls ◀── NeedsYou ◀──────────────
 - Shared test helpers live in one helper target. They are neither copied nor linked, because both fail the quality check in a new target.
 
 ## The work in five tickets
+
+This plan records the CL-863 comparison build. The switch in the original ticket title has been superseded by [direct navigation](#opening-and-recovery).
 
 CL-863 stays the parent. It keeps its seven acceptance items and becomes the **join**: it brings the results together, runs the function list and the measurements, and adds no function. Nothing here waits for CL-862.
 
@@ -1116,7 +1118,7 @@ CL-744 ─▶ CL-863 A, C, D ─▶ CL-864 T0 ─▶ CL-863 E ─▶ CL-865 F
 - **E has a turn of its own.** It begins when the last commit of T0 (contract, page, Mac) is on `main`, and ends before F starts. E never holds one of the five files together with T0 or F.
 - E works beside T1 to T8 of CL-864. They hold none of the five, and none of them writes a file of E.
 - A's first commit makes the new crate, so it waits for the last commit of CL-744 in these files. The rest of A, B and D do not wait for CL-744.
-- **The price:** F waits for E, and E waits for its own security review. The four tickets A to D can be released before that, behind the switch and with row 134 named as open. CL-863 itself stays open until E has passed.
+- **The price:** F waits for E, and E waits for its own security review. The four tickets A to D can be released before that, with row 134 named as open. CL-863 itself stays open until E has passed.
 
 ### A · Server
 
@@ -1157,7 +1159,7 @@ CL-744 ─▶ CL-863 A, C, D ─▶ CL-864 T0 ─▶ CL-863 E ─▶ CL-865 F
 
 **"Open the shared Needs You page in the Mac app, with several projects, file choice, alerts and its own switch"**
 
-*Does* the [host contract](#mac-host-contract): `PageSurface`, several projects, the closed table of requests, the real press, file handles, Finder panel, switch, fallback, `⌘F`. And all links **up to the request**: alerts with both IDs, the rule for the count, backup and note links, the entry in the Dock menu. For drafts, uploads and the viewer it calls [D's desk](#interfaces). The backup card stays where it is.
+*Does* the [host contract](#mac-host-contract): `PageSurface`, several projects, the closed table of requests, the real press, file handles, Finder panel, recovery, `⌘F`. And all links **up to the request**: alerts with both IDs, the rule for the count, backup and note links, the entry in the Dock menu. For drafts, uploads and the viewer it calls [D's desk](#interfaces). The backup card stays where it is.
 
 *First commit:* `PageSurface`, `PageReader` and the registry with several projects, and Media review as the first surface. The surfaces of CL-864 and CL-865 build on it.
 
@@ -1165,10 +1167,10 @@ CL-744 ─▶ CL-863 A, C, D ─▶ CL-864 T0 ─▶ CL-863 E ─▶ CL-865 F
 1. Alerts of a request and of a review open the exact request, while it is open, snoozed, answered, really canceled and bound to another review, on both pages, against a **real** server and not only a fake one. The canceled one changes no count. An alert of the release before opens the list.
 2. Each row of the rule for the count is exercised from the sidebar, `⌘2` and the Dock menu.
 3. A test surface in a module of its own, which imports only `ChecklistSharedWeb`, registers itself, opens a page and pages through a list with two cursor names. Its reader refuses an unlisted route, a foreign project, an unlisted file and a cursor of the other list.
-4. Media review behaves as before, with its present tests and with the switch of Needs You on and off.
+4. Check Media review before and after visiting Needs You.
 5. A row, file or change of a project outside the scope is refused. Revoking one project clears its data and keeps the others.
 6. Every kind in the table is refused with a foreign project, an old view, an old presentation, an unknown field, a file that was not displayed, or without a real press where one is needed. Each of them that needs a press can also be done with VoiceOver alone.
-7. With both switches on Native, no web view exists. A crash, a damaged file and a failed start each return to Native with the same request.
+7. On a crash, damaged files or a failed start, keep the page closed. Check the explanation and Retry, then verify the request and draft on recovery.
 8. The page and Native are compared in ten paired runs: first content, search, a live change and memory, by the [page gates](shared-mac-web.md#renderer-decision-after-the-follow-up) of CL-857.
 
 ### D · Desk and strip
@@ -1212,7 +1214,7 @@ Row 134. The frozen app of 10A could do it, and the present app cannot. The miss
 
 ### Interfaces
 
-**Between C and D.** Only D's module can give credit for a look, build arguments or send. Names may change, but not this split. `ChecklistNeedsYouPlace` alone sees the desk. The surface sees it through `NeedsYouDesk`, which has the same functions with values of `ChecklistSharedWeb`. The desk comes with D's second commit. Until then C builds the surfaces, the scope, the links and the switch, which do not need it.
+**Between C and D.** Only D's module can give credit for a look, build arguments or send. Names may change, but not this split. `ChecklistNeedsYouPlace` alone sees the desk. The surface sees it through `NeedsYouDesk`, which has the same functions with values of `ChecklistSharedWeb`. The desk comes with D's second commit. Until then C builds the surfaces, the scope, the links and recovery, which do not need it.
 
 ```swift
 @MainActor package final class RequestDesk {
@@ -1252,7 +1254,7 @@ requestState(detail, draft) →
 2. Exercise every row of the function table on a scripted server, on both pages, row 134 included. A reviewer who wrote none of it ticks the rows.
 3. Measure opening, memory and keyboard use beside the native page on the same Mac, one run at a time. Put worse numbers first.
 4. Release in this order: edge, server, web, Mac. Each step works with the older others.
-5. Native stays the default. The comparison and the choice of the default follow the route of CL-862, by an independent agent. The removal of the native page is CL-866 and has its own rule.
+5. Follow the [replacement checks](shared-mac-web.md#replacement-checks) for the shared page.
 
 ## Open points
 

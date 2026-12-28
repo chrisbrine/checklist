@@ -1,6 +1,6 @@
 # Shared interface design
 
-The design of every page that the web, Mac and Windows share, starting with Media review, and the field list that the page reads from the server.
+The design of every page that the web, Mac and Windows share, starting with Media review, and the field list that the page reads from the server. The [current Mac contract](ui.md#shared-pages-and-recovery) supersedes the prototype’s page selector.
 
 | | |
 | --- | --- |
@@ -47,7 +47,7 @@ The three numbers are measured contrast on `bench`, `sheet` and `well`. Text nee
 | `--focus` | Focus ring (needs 3) | `#0a7a84` | 4.58 / 5.08 / 4.19 | `#5fd0d8` | 10.18 / 9.23 / 10.78 |
 | `--danger` | Commands that end or delete a round | `#b3261e` | 5.89 / 6.54 / 5.38 | `#ff8b80` | 8.19 / 7.43 / 8.68 |
 
-The accent is the teal of the Mac app (`checklistAccentText`), so shared and native pages look related while both exist in one window. The web loses its blue.
+Use the Mac app’s teal accent (`checklistAccentText`) for shared pages and native controls.
 
 ### States
 
@@ -219,7 +219,6 @@ Counted from the present Mac code and this design. Scrolling counts as an action
 | Past approved examples | 3 clicks | **1 click** | `E` |
 | Open another waiting round | up to 5 clicks | **2 clicks** | `R`, `Return` |
 | Next round after the last item | 1 click | 1 click | `Return` |
-| Change between shared and native page | | 1 click | |
 
 A round of 20 stills therefore takes 20 clicks and no scrolling. The Mac app needs 20 clicks and about 20 scrolls.
 
@@ -265,7 +264,6 @@ The page is one build. It asks what the host can do and never looks at a platfor
 | Rail, tabs | Page | Host or page | Host or page |
 | Strip | One line of text, no buttons | Native, AppKit | Native, the host's own control |
 | Decisions, notes, unsent text | None | Native desk, signed | Off until its own audit passes |
-| Shared or native page | Absent | One click, by window | Absent until a native page exists |
 | Round commands | Absent. Options shows list and page settings only | Native sheets | Native sheets, when built |
 | Closer look | The page's inspector | Native inspector with verified files | Native inspector |
 | Files | Same-origin media route | Verified handle from the host | Verified handle from the host |
@@ -280,7 +278,7 @@ Required engine functions: container queries, `:has()`, `color-scheme`, the Popo
 
 ### Header
 
-1. **Project tabs.** Media shows the number of *rounds* that wait, not items. The tab is present when a review type is turned on or something waits. On the desktop, Shared and Native sit at the right.
+1. **Project tabs.** Media shows the number of *rounds* that wait, not items. The tab is present when a review type is turned on or something waits.
 2. **The round.** Its title is the button that opens the round list. Below it: state, "2 of 6 decided", linked ticket.
 3. **Views.** Cards, Directions (only for types with character, action and direction fields) and List. Play all or Pause all appears only when something moves.
 4. **Filters.** All, Waiting, Accepted, Changes requested, Needs look, each with its count. Excluded and Out of date join them when they have items. At the right, for rounds with directions: Current list, or one character and action.
@@ -429,7 +427,7 @@ A new take without a picture always keeps its place, so nobody takes the earlier
 
 ## Every function has a place
 
-All 76 rows of CL-857's Media review map: 30 from the 10A report, 40 changes since then, six recorded gaps. "Clicks" counts from the open round. **None is removed.** N means native only.
+All 76 rows of CL-857's Media review map: 30 from the 10A report, 40 changes since then, six recorded gaps. "Clicks" counts from the open round. **None is removed.** N marks native work in the original design. For administration, the [shared editors and trusted Mac controls](shared-workspace-pages.md#rare-media-sheets) supersede the old sheet assignments.
 
 ### From the 10A report
 
@@ -605,7 +603,7 @@ Compact JSON as unpadded base64url, like the ticket filter. Closed struct `Media
 - `limit` and the length of the cursor are part of the sum from the start. **A first page that is accepted can always go on.**
 - The constant `MEDIA_FILTER_BYTES` stands beside `TARGET_BYTES`. Page, gateway and server use the same one. A test builds the five addresses above with the owner prefix and fails when one of them passes the limit. `TARGET_BYTES` itself does not change.
 - **The page checks before it sends.** Ordinary settings with field IDs of 16 characters take about 700 bytes. Only very long field IDs come near the limit. Then the last setting is not taken, and the page says "Too many columns for this list. Remove one first."
-- **Unsent notes.** The byte limit decides how many fit, not a number of notes. For orientation: 191 UUIDs beside ordinary settings, and 93 beside field IDs of 256 plain characters. Quotes, backslashes and control characters in an ID take more room, because JSON escapes them. The host adds them in list order while they fit. When some are left out, the list says "12 more items with unsent notes are not listed here" with **Show in the native page**. Nothing is left out in silence.
+- **Unsent notes.** The byte limit decides how many fit, not a number of notes. For orientation: 191 UUIDs beside ordinary settings, and 93 beside field IDs of 256 plain characters. Quotes, backslashes and control characters in an ID take more room, because JSON escapes them. The host adds them in list order while they fit. If notes do not fit, show how many are missing. Keep the full drafts in the app.
 
 ### Shapes
 
@@ -947,7 +945,7 @@ The complete expressions let 11 good paths pass and refuse 15 bad ones (`edge-ru
 | Tokens, blocks and layouts in `style.css`, split by area | CL-858 | Design tokens, Building blocks, Room |
 | Edge rules, then the seven reads and picture access | CL-860 | Read contract |
 | Cards, ribbon, round list, filters, List, Directions | CL-860 | Media review: the page |
-| Host page, capability list, switch | CL-859 | Web, Mac and Windows |
+| Host page, capability list | CL-859 | Web, Mac and Windows |
 | Native strip with previews, whole notes, every current suggestion and receipts. Close sheet and closed menu without a dead Send | CL-861 | The strip, Options, Keys |
 | Later pages | CL-863 to CL-865 | Tokens, blocks, Details as third pane |
 

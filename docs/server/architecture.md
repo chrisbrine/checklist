@@ -184,9 +184,9 @@ required files are `index.html`, `style.css`, `manifest.webmanifest`, `main.js`,
 `.js`, `.css` or `.wasm`. Keep test scripts under `testing/` or name them `*.test.js`.
 Fleet retains the four fixed inventories for verifying releases built before this format.
 
-On macOS, `ChecklistApp` embeds the shared Media review page through
-`ChecklistSharedWeb`. The [page switch](ui.md#shared-media-review) defaults to
-Native. Opening Shared creates a nonpersistent web view at
+On macOS, `ChecklistApp` opens [shared pages](ui.md#shared-pages-and-recovery)
+through `ChecklistSharedWeb`. Each page loads verified assets from the
+signed app bundle in a nonpersistent web view at
 `checklist-app://localhost`. The [desktop host](shared-mac-web.md#cross-platform-desktop-host-contract-web-mac-windows)
 uses the window’s existing client and its reconciled event stream. Browser
 sessions and owner credentials stay outside the page.

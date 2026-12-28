@@ -1,6 +1,6 @@
 # Shared pages and native services by function
 
-Use this list with the [architecture and stop points](shared-mac-web.md). Check each row by exercising it before replacing its current view. Record both routes, fixtures, outcome and evidence per row. A missing function keeps the old route available. Removing one requires the owner’s own words, date and scope. No removal is approved here.
+Use this list with the [replacement checks](shared-mac-web.md#replacement-checks). Exercise each function on the same fixture in both clients and record results and evidence. Fix gaps before retiring a duplicate screen. Removing a feature still requires the owner’s own words, date and scope.
 
 ## Reading the list
 
@@ -8,7 +8,7 @@ The first 197 rows reproduce the function names from the 6 December 2026 10A app
 
 **Web** describes the browser code at client commit `09febfbf`, by inspection, independent of deployment or live grants. “yes” means the listed workflow is present, “part” means only part of it, often just the read, “no” means missing and “native only” means platform-dependent. The 23 December audit was the starting point. Basic answers still lack partial submission. The project tab now pages waiting items by round and orders stills, without full round selection or saved filters. Inline comparisons now include still pictures. These are source findings, not installed qualification.
 
-**Destination** gives the proposed shared page unless marked native. All Mac reads, journals, drafts, signature checks and file operations use the services in the architecture. Browser rights stay fixed. A sheet marked native for administration remains there until an explicit later move. Overview, Activity, Agents, project settings, storage and rare sheets each need the owner’s decision. The shared take player targets all three platforms. Keep native fallback and trusted inspection through qualification. Preserve the historical limitations in rows 88, 89, 147, 153 and 195. The canceled personal assistant and retired local database have no new route.
+**Destination** gives the shared page and the work that stays in the app. On 27 December 2026 the owner chose to share [all seven workspace areas](shared-workspace-pages.md), including administration. The Mac retains trusted inspection, file access, confirmation, signing, drafts and recovery. Browser rights stay fixed. Preserve the historical limitations in rows 88, 89, 147, 153 and 195. The canceled personal assistant and retired local database have no new route.
 
 ## Workspace, navigation and capture
 
@@ -207,35 +207,35 @@ The first 197 rows reproduce the function names from the 6 December 2026 10A app
 | 10A line and original source | Function | Web | Destination and boundary |
 | --- | --- | --- | --- |
 | 207 · `Media/MediaReviewWorkspace.swift:8` | Project Media workspace, type navigation and retained history | part | Media review · Project tab, Project Settings for retained history |
-| 208 · `Media/MediaReviewWorkspace.swift:29` | Create custom review type and adopt reviewed revision | no | Native Media type sheet for revision-bound setup and retirement |
-| 209 · `Media/MediaReviewWorkspace.swift:55` | Enable native starter type | no | Native Media type sheet for revision-bound setup and retirement |
-| 210 · `Media/MediaReviewWorkspace.swift:47` | Rename, retire and browse retired type rounds | no | Native Media type sheet for revision-bound setup and retirement |
+| 208 · `Media/MediaReviewWorkspace.swift:29` | Create custom review type and adopt reviewed revision | no | Media administration · Review types and revision checks |
+| 209 · `Media/MediaReviewWorkspace.swift:55` | Enable native starter type | no | Media administration · Review types and revision checks |
+| 210 · `Media/MediaReviewWorkspace.swift:47` | Rename, retire and browse retired type rounds | no | Media administration · Review types and revision checks |
 | 211 · `Media/MediaReviewWorkspace.swift:97` | Choose round by state, paging and refresh | part | Media review · Rounds and list options |
-| 212 · `Media/MediaReviewWorkspace.swift:113` | Create Draft round | no | Native Draft sheet for scoped creation and linking |
-| 213 · `Media/MediaReviewWorkspace.swift:189` | Add Draft item and link item or round to scoped searchable ticket | no | Native Draft sheet for scoped creation and linking |
-| 214 · `Media/MediaReviewWorkspace.swift:198` | Intake Finder file selection, per-file filename-to-metadata mapping | no | Native intake sheet for Finder, resumable transfers and confirmation |
-| 215 · `Media/MediaReviewWorkspace.swift:160` | Pasted lines and TSV intake preview | no | Native intake sheet for Finder, resumable transfers and confirmation |
-| 216 · `Media/MediaReviewWorkspace.swift:447` | Resume intake, assign slot/group, skip, freeze/confirm and capture remaining rows | no | Native intake sheet for Finder, resumable transfers and confirmation |
-| 217 · `Media/MediaReviewWorkspace.swift:179` | Preview ready set with manifest and publish Draft round | no | Native publication sheet for exact manifest confirmation |
+| 212 · `Media/MediaReviewWorkspace.swift:113` | Create Draft round | no | Media administration · Draft creation and ticket links |
+| 213 · `Media/MediaReviewWorkspace.swift:189` | Add Draft item and link item or round to scoped searchable ticket | no | Media administration · Draft creation and ticket links |
+| 214 · `Media/MediaReviewWorkspace.swift:198` | Intake Finder file selection, per-file filename-to-metadata mapping | no | Media administration · Intake with native Finder, transfers and confirmation |
+| 215 · `Media/MediaReviewWorkspace.swift:160` | Pasted lines and TSV intake preview | no | Media administration · Intake with native Finder, transfers and confirmation |
+| 216 · `Media/MediaReviewWorkspace.swift:447` | Resume intake, assign slot/group, skip, freeze/confirm and capture remaining rows | no | Media administration · Intake with native Finder, transfers and confirmation |
+| 217 · `Media/MediaReviewWorkspace.swift:179` | Preview ready set with manifest and publish Draft round | no | Media administration · Publication with native manifest confirmation |
 | 218 · `Media/MediaReviewWorkspace.swift:235` | Disposition filters, item list paging, custom columns, sort and two-level grouping | part | Media review · Rounds and list options |
 | 219 · `Media/MediaOwnerComparison.swift:17` | Exact item comparison with current target, reference, candidate selection and notes | part | Media review · Comparison and Closer look, native take renderer and verified file service on Mac |
 | 220 · `Media/MediaOwnerComparison.swift:280` | Inline still image comparison and exact image load | yes | Media review · Comparison and Closer look, native take renderer and verified file service on Mac |
 | 221 · `Media/MediaPlaybackComparison.swift:395` | Bounded video/audio comparison, play/pause/unload and original open | part | Media review · Comparison and Closer look, native take renderer and verified file service on Mac |
-| 222 · `Media/MediaDirectionGrid.swift:255` | Direction grid with per-item action, group reload and synchronized play/pause | no | Media review · Cards and directions, native grid for synchronized group playback |
-| 223 · `Media/MediaSimpleReview.swift:937` | Card quick review with suggestions, play all and Keep/flag shortcuts | part | Media review · Cards, native playback and decision controls pending owner decision |
+| 222 · `Media/MediaDirectionGrid.swift:255` | Direction grid with per-item action, group reload and synchronized play/pause | no | Media review · Cards and directions, synchronized group playback |
+| 223 · `Media/MediaSimpleReview.swift:937` | Card quick review with suggestions, play all and Keep/flag shortcuts | part | Media review · Cards, native playback and decision controls |
 | 224 · `Media/MediaOwnerComparison.swift:46` | Show/hide paged past approved examples and inspect their originals | no | Media review · Approved examples, native verified lease for winning original |
-| 225 · `Media/MediaOwnerComparison.swift:73` | Approve exact project context or round-specific requires-action direction | no | Native context sheet for signed approval, migration and reinspection |
-| 226 · `Media/MediaOwnerComparison.swift:77` | Reconcile changed context, keep pinned/migrate with reason and reinspect target | no | Native context sheet for signed approval, migration and reinspection |
+| 225 · `Media/MediaOwnerComparison.swift:73` | Approve exact project context or round-specific requires-action direction | no | Media administration · Context with native approval and reinspection |
+| 226 · `Media/MediaOwnerComparison.swift:77` | Reconcile changed context, keep pinned/migrate with reason and reinspect target | no | Media administration · Context with native approval and reinspection |
 | 227 · `Media/MediaOwnerComparison.swift:92` | Accept, Needs look, Changes requested, exclude and winner/basis inspection | no | Media review · Item actions, native desk for validated decisions and withdrawal |
 | 228 · `Media/MediaOwnerComparison.swift:28` | Adopt/dismiss suggestions and clear flag/withdraw own decision | part | Media review · Item actions, native desk for validated decisions and withdrawal |
-| 229 · `Media/MediaBulkActions.swift:330` | Bulk filter and select explicit items/group/all matching, preview exact selection | no | Native group decision sheet for exact selection, journal and retry |
-| 230 · `Media/MediaBulkActions.swift:355` | Apply group decisions, resume unsent, retry only failures and show receipts | no | Native group decision sheet for exact selection, journal and retry |
-| 231 · `Media/MediaRoundActions.swift:74` | Close round after readiness gates | no | Native round administration for destructive confirmations, readiness and receipts |
-| 232 · `Media/MediaReviewWorkspace.swift:221` | Cancel reason, archive and retained originals/round history | no | Native round administration for destructive confirmations, readiness and receipts |
-| 233 · `Media/MediaRoundActions.swift:1` | Delete eligible round and read deletion receipt | no | Native round administration for destructive confirmations, readiness and receipts |
-| 234 · `Media/MediaRoundActions.swift:82` | Create successor round with selected items/dispositions | no | Native follow-up sheets for manifest, Epic and delivery checks |
-| 235 · `Media/MediaRoundActions.swift:51` | Preview rework and create/reuse tickets in selected Epic | no | Native follow-up sheets for manifest, Epic and delivery checks |
-| 236 · `Media/MediaReviewWorkspace.swift:295` | Send round result to linked ticket and show receipt | no | Native follow-up sheets for manifest, Epic and delivery checks |
+| 229 · `Media/MediaBulkActions.swift:330` | Bulk filter and select explicit items/group/all matching, preview exact selection | no | Media administration · Group decisions with native journal and retry |
+| 230 · `Media/MediaBulkActions.swift:355` | Apply group decisions, resume unsent, retry only failures and show receipts | no | Media administration · Group decisions with native journal and retry |
+| 231 · `Media/MediaRoundActions.swift:74` | Close round after readiness gates | no | Media administration · Round management with native confirmations and receipts |
+| 232 · `Media/MediaReviewWorkspace.swift:221` | Cancel reason, archive and retained originals/round history | no | Media administration · Round management with native confirmations and receipts |
+| 233 · `Media/MediaRoundActions.swift:1` | Delete eligible round and read deletion receipt | no | Media administration · Round management with native confirmations and receipts |
+| 234 · `Media/MediaRoundActions.swift:82` | Create successor round with selected items/dispositions | no | Media administration · Follow-up with native manifest, Epic and delivery checks |
+| 235 · `Media/MediaRoundActions.swift:51` | Preview rework and create/reuse tickets in selected Epic | no | Media administration · Follow-up with native manifest, Epic and delivery checks |
+| 236 · `Media/MediaReviewWorkspace.swift:295` | Send round result to linked ticket and show receipt | no | Media administration · Follow-up with native manifest, Epic and delivery checks |
 
 ## Changes since the parity audit
 
@@ -338,7 +338,7 @@ The source column names a client commit, sometimes with its later correction. Au
 | 6db7451f / e12dbc94 | Restore options once per visit, temporarily lift a hiding filter and offer its return | no | Media review · List options |
 | 9465f09d | Preserve the owner’s chosen item through layout, paging and refresh | part | Media review · Selection |
 | 6db7451f / 9465f09d | Coalesce relevant invalidations and distinguish ended, failed, reset and stale reads | part | Media review · Refresh |
-| 2a985c01 / 7423365f | Auto-loop muted in-view takes at the stated rate, preserve sharp pixels and unload away from view | part | Media review · Cards with the shared player, native TakeCanvas fallback on Mac |
+| 2a985c01 / 7423365f | Auto-loop muted in-view takes at the stated rate, preserve sharp pixels and unload away from view | part | Media review · Cards with the shared player, verified native inspection on Mac |
 | 2a985c01 / 7423365f | Start earlier and new clips together or show a model sheet, name other references | part | Media review · Comparison, native clock for Mac sync |
 | 2a985c01 / 7423365f | Honor Reduce Motion, pause the page and override playback per card | yes | Media review · Playback controls |
 | 2a985c01 | Fit pictures before hiding decisions, support small windows and enlarged text | part | Media review · Responsive card |
@@ -352,7 +352,7 @@ The source column names a client commit, sometimes with its later correction. Au
 | 1efb00fb | Inspect the unavailable inline original explicitly before deciding | part | Native Closer look for verified file inspection |
 | be6402bb | Share one round desk across cards, Closer look, group actions and every window | no | Native MediaRoundDesk for single ownership and serialized reads |
 | 2cd0dd67 | Refresh other views after settlement and preserve newer typed text and picks | no | Native desk and journal for exact receipt reconciliation |
-| be6402bb | Exclude and name unsettled items and owner drafts in group decisions | no | Native group sheet and desk for one pending state |
+| be6402bb | Exclude and name unsettled items and owner drafts in group decisions | no | Media administration · Group decisions with one native desk |
 | f7462447 | Check receipt or retry the unchanged decision, release a proved never-arrived decision after revision change | no | Native journal for authenticated command status |
 | 5ba8ad8c / 51a00010 | Retire deleted-round pending state on two authoritative missing results, including live updates | no | Native journal for ordered proof and cross-window notice |
 | 5ba8ad8c / 51a00010 | Identify a received decision with expired receipt, retain owner text and avoid a second send | no | Native journal for authenticated expiry |
@@ -374,13 +374,13 @@ The source column names a client commit, sometimes with its later correction. Au
 
 ### Preserved gaps from earlier cards
 
-These shortcuts are recorded in the [Mac media contract](ui.md). They remain parity work even where the present app lacks them. Keep current equivalent actions available and record missing shortcuts in the owner comparison.
+The original comparison recorded these gaps against the [Mac media contract](ui.md). Check the current equivalents below. Use explicit Withdraw and keep publication and decision confirmations separate.
 
 | Source | Function | Web | Destination and boundary |
 | --- | --- | --- | --- |
-| Mac media contract | Keep all recommendations | no | Media review · Native group preview for exact eligible decisions |
-| Mac media contract | Show cards for missing directions | no | Media review · Cards and directions |
-| Mac media contract | Open a details popover | no | Media review · Card details |
-| Mac media contract | Reach ticket controls from a card | no | Media review · Linked ticket actions |
+| Mac media contract | Keep all recommendations | no | Media review · Group preview with native confirmation of eligible decisions |
+| Mac media contract | Show cards for missing directions | yes | Media review · Missing directions have their own cards |
+| Mac media contract | Open a details popover | yes | Media review · Press D or select the title to open Quick details |
+| Mac media contract | Reach ticket controls from a card | yes | Media review · Quick details offers Open ticket and Link ticket… with scoped Mac handoff |
 | Mac media contract | Withdraw by a second press | no | Media review · Native item actions for explicit withdrawal |
 | Mac media contract | Decide in one press in a Draft | no | Media review · Native publish and decision flow, retain separate required confirmations |

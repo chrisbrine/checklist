@@ -5,16 +5,34 @@ evidence and administer projects. Agents manage work through MCP. The server
 owns records, policy, identity and authority. The 6 December 2026 parity
 decision supersedes the narrower 1 December watcher design in the
 [server plan](plan.md). See the [inventory](#current-app-inventory) and
-[shared page plan](shared-mac-web.md) before replacing a view. The 25 December
+[shared page contract](shared-mac-web.md) before replacing a view. The 25 December
 cross-platform direction keeps the installed client responsible for trust,
 drafts and decisions. Retain native playback until cold entry and independent
 inspection pass the [card gates](shared-mac-web.md#measurement-contract).
 
+## Shared pages and recovery
+
+Navigation and direct links open the same [pages as the browser](shared-mac-web.md#one-implementation)
+on first use and after an upgrade. Each window keeps its own navigation.
+On initialization, `PagePreference` discards the old
+`workspace.page.<page>.<window>.shared` choice, including a choice saved after
+a fault. There is no page selector.
+
+The Mac loads only verified page files from the signed app bundle. If files
+are missing or damaged, startup times out, the handshake fails or the web
+process stops, the page stays closed. The app shows **Page unavailable**,
+explains why and offers **Retry**. Retry opens the same page and checks its
+files again. It cannot bypass verification or resend a command.
+
+The app can start and show connection and pairing controls without the page.
+After a disconnect, reconnect to read current records with current access.
+Clear protected content on access loss. The app keeps local files, drafts,
+signing and the action journal under its control across page restarts.
+
 ## Shared Tickets, Epics and Triages
 
-Tickets and Epics each have a **Shared | Native** switch. Native remains
-the default. The [shared pages](shared-tickets-design.md) keep their window’s
-project, search, filters, expanded Triages and open records when switching.
+The [shared pages](shared-tickets-design.md) keep their window’s project,
+search, filters, expanded Triages and open records.
 A ticket opened from an Epic stays on the Epics tab. Back returns to the
 parent record. Close returns to the list. The place note keeps the scroll
 anchor, pane width and selected section. Search text stays out of the place
@@ -33,14 +51,11 @@ local files through the ticket bridge.
 
 ## Shared Media review
 
-The **Shared | Native** switch at the top right of Media review remembers
-the choice for this page in each window. **Native** is the default. With
-all pages set to Native the app creates no web view. Choosing **Shared**
-opens the reviewed page inside the same window and keeps the project,
-selected take and native drafts. The shared page reads whole rounds,
+Media review keeps the project, selected take and native drafts.
+The shared page reads whole rounds,
 including decided items, model sheets and past approved examples. It
 refreshes the review types, round and review context as they change.
-Older services can still show the waiting list. Use Native to decide in that list.
+Older services can still show the waiting list.
 When the connection drops, the window closes the page. After the reconnect the
 page comes back to [the same round, filter, item and scroll position](web-client.md#the-place-after-a-dropped-connection).
 
@@ -88,27 +103,21 @@ cannot send results. When there is nothing left to send, **Next round**
 names the next waiting round. If none is waiting, **Create next round…**
 opens the follow-up form.
 
-Shared has one **Options** menu. It opens the app’s own New round and
-Review types sheets and the actions available in the current round.
+The **Options** menu opens [Media administration](shared-workspace-pages.md#rare-media-sheets),
+including New round, Review types and actions for the current round.
 For example, **Link ticket** can link the round or the selected item.
 **Closer look** opens the native inspector for the exact selected originals.
 Past examples and unmatched comparisons give no inspection credit. The app checks the current record before opening a round form.
-Only the native controls can submit changes. Returning to **Native**
-restores its own Options menu.
+Only the native controls can submit changes.
 
 With the shared page focused, **Find** (⌘F) searches the page, **Back** (⌘[)
 returns from a detail to the list and **Refresh** (⌘R) updates the page.
 Copy, Paste, Close Window and the app’s text size commands still work.
-VoiceOver identifies the page and switch state. The page follows the
+VoiceOver identifies the page. The page follows the
 window’s appearance. Turning on Reduce Motion pauses playback, including
 a take started on its own. **Play** and **Play all takes** still work
-while Reduce Motion is on. **Open in Native** takes the owner to the selected
-take when the shared page cannot display its format.
-
-If the bundled files are missing or changed, the page cannot start in
-time, access changes or the web process stops, the app returns to Native
-and explains why above the page. The [desktop host contract](shared-mac-web.md#cross-platform-desktop-host-contract-web-mac-windows)
-keeps pairing, signing and live updates in the app.
+while Reduce Motion is on. Use **Closer look** to inspect a verified
+original when the page cannot display its format.
 
 ## Package, bundle and transition
 

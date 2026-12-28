@@ -7,7 +7,7 @@ The design, the read contract and the ticket split for the shared pages of ticke
 | Ticket | CL-900 "Design shared Tickets, Epics, and Triages UI, host/read contract, and parallel ticket split (CL-864)", in CL-T170 "Pass 42 · One shared version for web and Mac" |
 | Prepares | CL-864 "Work with tickets, Epics and Triages on shared pages on the Mac: lists, details and the daily changes" |
 | Builds on | [Architecture and security rules](shared-mac-web.md) (CL-857), [design tokens and building blocks](shared-ui-design.md) (CL-891), [host, strip and modules of Needs You](shared-needs-you.md) (CL-899), [function map](shared-mac-web-functions.md), [web client](web-client.md), [Mac contract](ui.md). Where this page and CL-857 differ, CL-857 wins. For the Mac host, CL-899 wins |
-| Status | Design and implementation contract. The nine parts are CL-913 through CL-921. Shared and Native still require the paired measurements and independent qualification below before a default changes |
+| Status | CL-913 through CL-921 describe the original implementation. [One implementation](shared-mac-web.md#one-implementation) supersedes the switches in that plan. Keep the [performance limits](#limits-to-meet). |
 | Gate | No answer of the owner is awaited. On 26 December 2026 the owner gave the comparison of CL-862 "Let the owner compare the shared Media review page with the native one, and get a yes or no for the rest" to an independent agent, and let the work run in parallel. CL-862 says so since its acceptance revision 2, and CL-863 and CL-864 have no prerequisite any more. What remains is an order of files: T0 needs the files of [the tickets of CL-863](#order-in-practice) |
 
 Code facts come from local `main` at `5ca62b89` and, for the points of the first review, at `90dc6a31`, both of 26 December 2026. The host follows CL-899 as revised in `4912a554`.
@@ -180,7 +180,7 @@ Details ▸
 | Files | The linked files, also cleaned and missing ones with their reason. Then, folded, **Earlier files**: the ones whose link was removed. On the desktop **Add…** and **Find a file by ID…** |
 | Work | Submissions, attempts, reviews, conversations, then **All source runs**. On the desktop **Find a source run by ID…** |
 | Details, folded | Kind, dates, reason of the status with its author, revision, IDs. **Copy** on each ID |
-| ⋯ | Edit…, Links…, Archive…, Open project settings, Show in the native page. Removing commands come last, in `--danger` |
+| ⋯ | Edit…, Links…, Archive…, Open project settings. Removing commands come last, in `--danger` |
 
 A Triage and an Epic open in the same pane with the same head. Back goes through the opened records, at most 16, as `WatchNavigation` does.
 
@@ -354,13 +354,12 @@ One build. The page asks for capabilities and never for a platform.
 | Note field | Web form, page memory | Native strip, durable draft | Native, when built |
 | Saved views | This browser | This Mac | This computer |
 | Files | Inspector, Download | Inspector, then a native panel with Quick Look, Open in… and Finder | Inspector, its own preview |
-| Shared or Native | Absent | One switch for Tickets, one for Epics | Absent |
 
 **The browser gets no new right.** [The four permitted commands](web-client.md#milestone-4--basic-owner-writes-through-authelia-and-csrf) stay the only ones. On this page only `message_send` is used, for an ordinary note on a ticket. The note has no audience, mention, file, correction or Triage target in a browser. Below the note field one line says: "Everything else is changed in the Checklist desktop app." No dead button is drawn.
 
-**Two switches.** The Mac shows **Shared | Native** on Tickets (All Tickets and projects) and on Epics, each remembered for the window under its own key. Native is the default. A ticket opened from a page follows that page. With all switches on Native the app creates no web view.
+**Direct navigation.** Tickets and Epics open their shared pages in the current window. A ticket opened from an Epic stays on the Epics tab. [Page recovery](ui.md#shared-pages-and-recovery) stays with the app.
 
-**Nothing is lost in a switch, a drop or a reload.** `WatchModel.query` and `WatchNavigation` stay the one record of filters and of what is open. The page reports a change of either with `view`, the host checks it and stores it there. While the page is shown, the model does not read lists itself. For the scroll position, open Triages and the width of the panes the page uses the [place note](web-client.md#the-place-after-a-dropped-connection) of CL-896, with a `tickets` form of its own and the same 8,000 bytes. The note never holds search text.
+**Keep the current place across reconnects and reloads.** `WatchModel.query` and `WatchNavigation` stay the one record of filters and of what is open. The page reports a change of either with `view`, the host checks it and stores it there. While the page is shown, the model does not read lists itself. For the scroll position, open Triages and the width of the panes the page uses the [place note](web-client.md#the-place-after-a-dropped-connection) of CL-896, with a `tickets` form of its own and the same 8,000 bytes. The note never holds search text.
 
 ## The Mac host
 
@@ -380,7 +379,7 @@ CL-863 turns `DesktopHost` into a host for several pages and several projects. W
 
 - The rules for a foreign project, a revoked one, an old view and a browser link are those of [CL-899](shared-needs-you.md#several-pages-several-projects). A window has one web view at a time, as today.
 - **What this page asked of CL-863 is now in CL-899.** `PageSurface` is `package` and is registered from outside, so the Tickets surface lives in a module of its own and changes nothing in `ChecklistSharedWeb`. A surface gets a `PageReader` and not the `ChecklistClient`: it can ask for a listed read and for the bytes of a listed file, and nothing else. `ChecklistTicketPages` registers the surface.
-- `open_ticket` of Needs You opens the shared ticket when its switch is on Shared. Until now it opens the native one.
+- `open_ticket` from Needs You opens the shared ticket directly.
 - An owner request opens through `openInbox` with project, kind and ID, as CL-899 repairs it. Today such a link fails.
 - The app may ask the page for `refresh`, `move`, `select` and `find`, as on Needs You, and for `back`, `close` and `preview`. None of them changes anything.
 
@@ -408,7 +407,7 @@ Every request carries the view, its number, the `project_id` and only the fields
 | `work_form` | `task_id`, `revision`, `form` (start, checkpoint, submit, decision, release, acknowledge, recover_claim, check_stopped, complete) | The present work sheets | The commands of `WorkReviewCommand` |
 | `review_form` | `task_id`, `form` (prepare, retry, inspect, waive, release), the ID of the request or finding | The present review sheets | `review_request`, `finding_waive`, `work_release` |
 | `handoff_form` | `task_id`, `form` (codex, manual, access) | The present provider sheets | `task_handoff_prepare`, `connection_allow`, `connection_revoke` |
-| `open_request`, `open_project`, `native_sheet`, `native_page` | The ID, or the name of the sheet (project_settings, requirements) | Native navigation | |
+| `open_request`, `open_project`, `native_sheet` | The ID, or the name of the sheet (project_settings, requirements) | Native navigation | |
 | `view` | Empty to read, or `query`, `open` and optional `project_id` to report | Shares filters and the stack of open records with the active window | |
 | `saved_view` | `form` (list, apply, save, update, remove, defaults), `id` or `name` | The app's saved views, with a confirmation to remove | |
 | `place` | At most 8,000 bytes | As today | |
@@ -430,7 +429,7 @@ A request of the page can be forged. So opening has no effect that outlives the 
 | Hand-out panel | Checks that the handle still belongs to the view | Never |
 | Row menu | Nothing | Never. Copy Key writes the key only when it is chosen |
 
-- Today `TicketArchiveSheet` asks for its preview as soon as it appears, through `.task(id: target.revision?.version)`. That start stays for the native page, where a real press opened the sheet. A sheet that was opened by a request of a page gets `entry: .page`, and then nothing starts by itself, also not after a change of the revision.
+- A request from a page opens `TicketArchiveSheet` with `entry: .page`. Preview requires a native press, including after a revision change.
 - **Preview** and every last button of a sheet with `entry: .page` is a `CommitButton`: 400 ms of rest, all keys and buttons released, one fresh press.
 - A pending command from before is shown with **Check receipt**. Opening does not check it.
 - **Proof, one test for all kinds.** A scripted page asks for each kind of the table, waits two seconds, asks again with the same and with an older number, reloads, and asks again. A recording client and a counting signer then show zero admissions, zero signatures, zero new lines in the journal, zero writes to the pasteboard and zero calls to open anything. The test takes the kinds from the list of the code, so a new kind is in it by itself. *Fault that must fail it:* give the archive sheet its old start.
@@ -473,9 +472,9 @@ In a browser nothing changes: an address is text with **Copy**, and a file has *
 | Native drawing | A quick panel is a native view in the same window, above the web view. Its first line is key and title of the ticket. `anchor` is only a wish. The host keeps the panel whole inside the page area and never over another native control |
 | Settle, release, one press | Panels, the strip and the buttons that sign, preview or hand out in every sheet that a page can open take a press only after 400 ms of rest, after every key and button was released, and never as part of a double click. This is the same `StripGuard` as on the other pages, from `ChecklistTrustedControls` |
 | Check again before signing | The present checks stay: the ticket is read again, its revision must be the one shown, and the chosen status, tag, worker, policy or Epic must still be allowed |
-| One journal | One pending command for each form and target, shared by all windows and by the native page. A lost answer shows **Check receipt** and resends the same command. No new ID is made on a reload |
+| One journal | One pending command for each form and target, shared by all windows. A lost answer shows **Check receipt** and resends the same command. No new ID is made on a reload |
 | Browser authority | The independent test with four literal names must stay green |
-| Same arguments | Shared and Native open the same form with the same draft, so they sign the same arguments. The files `note-cases.json`, `edit-cases.json`, `group-cases.json` and `work-cases.json` hold one case for each kind of change, as `request-cases.json` does for answers |
+| Same arguments | Check that the same draft and form produce the same signed arguments as the previous version. The files `note-cases.json`, `edit-cases.json`, `group-cases.json` and `work-cases.json` hold one case for each kind of change, as `request-cases.json` does for answers |
 
 **The note field is native.** The strip shows who will get the note before you send it, and the signature is bound to exactly these receivers. When they change, nothing is sent and the strip shows the new ones. A changed audience, a mention, an owner direction, a correction and a retraction keep their confirmation.
 
@@ -502,7 +501,7 @@ Row 64 adds bulk changes of readiness to the service and the native sheet. The [
 | Part | Work | Ticket |
 | --- | --- | --- |
 | Server | A kind `{"kind":"readiness","to":"ready"}` or `"draft"` for `task_bulk_edit`, with `preview`, one receipt, and `task_bulk_undo`. New file `bulk/readiness.rs`. The catalog names the kind | T1 |
-| App | **Mark Ready** and **Back to Draft** in `TicketBulkForm`, for the Shared and the Native page | T6 |
+| App | **Mark Ready** and **Back to Draft** in `TicketBulkForm` | T6 |
 
 - **The rule of one ticket is the rule of many.** Both call one function: Ready needs a brief (`NOT_READY`), and a replaced ticket is refused. A closed, archived or trashed ticket, and one that already has the wanted readiness, is not eligible. The preview names each with its reason.
 - The status does not change. A Draft with the status Queued becomes Ready and stays Queued. That is why it then counts under "Ready".
@@ -559,7 +558,7 @@ The browser reads through the gateway, the desktop host the same path behind `/v
 | `…/review` | | On a gate: `reviewer`, `rationale`, `report`, `decided_at`, `submission_id`, `is_current`. On a finding: `resolution`, `waived_reason` |
 | `…/attachments` | `more=1` | Only with `more=1`: `revision` of the link, `size`, `description`, `kept`, `cleaned_at`, `is_reference`, `added_at` |
 
-**Why two reads ask with `more=1`.** The Mac's Media review page reads these two replies, and it [refuses a field name that it does not know](shared-needs-you.md#what-the-source-shows). `default_view` and most of the new attachment fields are not in its list. Without the question the old page would fall back to Native with "Access to this project changed." Without `more=1` both replies stay byte for byte as they are.
+**Why two reads ask with `more=1`.** The Mac's Media review page reads these two replies, and it [refuses a field name that it does not know](shared-needs-you.md#what-the-source-shows). `default_view` and most of the new attachment fields are not in its list. The comparison build rejected unexpected fields with "Access to this project changed." Without `more=1` both replies stay byte for byte as they are.
 
 `request_count` follows the rights: without `needs_you_read` it is `null`. A prerequisite in the Trash counts and is not named.
 
@@ -713,7 +712,7 @@ The app reaches two kinds of records that no web read shows. Both ways stay, and
 
 | Case | Result |
 | --- | --- |
-| New page, older server | New fields are absent and new paths answer 404, or 400 while T0 is in and T8 is not. The page leaves those parts out. The desktop offers Native |
+| New page, older server | New fields are absent and new paths answer 404, or 400 while T0 is in and T8 is not. Keep compatible reads and explain which features need a newer server |
 | Older browser page, new server | The decoder drops what it does not know |
 | Mac app of an earlier release, new server | It reads only replies that did not change. A test compares the two replies above and the media replies byte for byte |
 
@@ -739,7 +738,7 @@ The Mac host refuses a path for a project outside its scope, an unlisted query n
 
 - Every read has a fixed number of statements, whatever its rows contain: one for the fence, one for the page and at most two more for the parts of a detail. A test counts them for one row and for 50.
 - The new row fields join `SUMMARY_PROJECTION` in one set. `waits_for` names the first open required prerequisite by key. No query runs for each row.
-- Epic progress counts done tickets in the same statement as the total. Canceled ones do not count as done, and the total is the one of the native page.
+- Epic progress counts done tickets in the same statement as the total. Canceled ones do not count as done, and the total must match the previous version.
 - **No migration is expected.** If the plan gate asks for an index, it becomes its own ticket. Every statement goes through `sql_plans`, and the allow list does not grow.
 
 ### What makes an answer old
@@ -868,7 +867,7 @@ Three pure rules are modules of the page. They draw or read text and decide noth
 - The Mac app draws both today, so its shared page does too, by capability. An HTML block becomes a tree with the closed set of elements and styles of `DetailHTMLDocument.swift` and `DetailHTMLStyles.swift`. Anything outside it shows the fallback. A link is drawn only when the host gave its address a [handle](#leaving-the-app), and a press opens the native panel.
 - Charts are SVG with the numbers one press away as a table. Four inks (`--accent`, `--change`, `--look`, `--ink-2`) with five line patterns keep 20 series apart. Labels stand at the lines, not only in a legend.
 - A text or result file is fetched whole and checked against its listed size and SHA-256, as clips are. Text is shown up to 128 KiB. The gateway sends such files as `application/octet-stream`, so the page decides by name and content, never by type.
-- The Swift cases become shared files, `rich-text.json`, `links.json` and `test-results.json` in `apps/macos/Tests/Shared/`. Swift and the page must both pass them until CL-866 removes the Swift side.
+- The Swift cases become shared files, `rich-text.json`, `links.json` and `test-results.json` in `apps/macos/Tests/Shared/`. Keep equivalent regression coverage when retiring a duplicate view.
 
 ## Every function has a place
 
@@ -947,7 +946,7 @@ Selecting has no purpose in a browser, because nothing can be done with a select
 | 98 | File facts, missing and cleaned states | Inspector, reason in place, Earlier files | Page | Page | T3, T4 |
 | 99 | Markdown and text files, raw and styled | Inspector with Styled and Raw | Page | Page | T3 |
 | 100 | Still thumbnails, Quick Look | Thumbnails in Files, Quick Look in the native panel | H | Inspector | T4 |
-| 101 | Open owner requests, saved answers | Ticket part · Requests, each opens Needs You at that request, shared or native | H | Opens Needs You | T3 |
+| 101 | Open owner requests, saved answers | Ticket part · Requests, each opens Needs You at that request | H | Opens Needs You | T3 |
 | 102 | Triages in the list with counts and groups | The list, with [counts of all members](#counts-of-a-triage) | Page | Page | T1, T2 |
 | 103 | Past, archived and empty Triages | Folded line at the end | Page | Page | T2 |
 | 104 | Triage brief, orchestrator, member intervals, actors | Triage details, History | Page | Page | T6 |
@@ -1041,7 +1040,7 @@ CL-864 asks for every line of the map, so the later rows that touch these pages 
 | `ChecklistTicketIntents`, new | **Values only:** the closed list of requests, the displayed targets, and two small protocols, the sink and the window | None | 250 | T0 |
 | `ChecklistSharedTickets`, new | The Tickets surface: reads, field names, `DisplayedTickets`, handles, change families, saved views as values | `ChecklistSharedWeb`, `ChecklistTicketIntents` | 1,200 | T0 |
 | `ChecklistTicketPanels`, new | Router, frame of sheets and quick panels, interface of the strip | `ChecklistTicketIntents`, `ChecklistTrustedControls`, `ChecklistStyle` | 450 | T0 |
-| `ChecklistTicketPages`, new | Joins surface, router and the four providers, and holds the switch and `TicketWindow` over `WatchModel` | All modules of this table, `ChecklistTransport`, `ChecklistWatchCore` | 250 | T0 |
+| `ChecklistTicketPages`, new | Joins surface, router and the four providers, and holds `TicketWindow` over `WatchModel` | All modules of this table, `ChecklistTransport`, `ChecklistWatchCore` | 250 | T0 |
 | `ChecklistNotePanels`, new | Strip, note field, files, hand-out panel, the two lookups | Panels, intents, controls, style, `ChecklistTransport`, `ChecklistOwner`, `ChecklistWatchCore`, `ChecklistEvidence`, `ChecklistDetailFeatures` | 1,100 | T4 |
 | `ChecklistEditPanels`, new | Quick panels, edit, links, archive, New Ticket | The same base, `ChecklistTicketActions`, `ChecklistGroups`, `ChecklistCapture` | 1,000 | T5 |
 | `ChecklistGroupPanels`, new | Epics, Triages, bulk | The same base, `ChecklistGroups`, `ChecklistListOptions` | 900 | T6 |
@@ -1076,7 +1075,7 @@ A test of imports alone is not enough for this, because Swift can import a modul
 
 *Faults that must fail it:* a function `sign()` added to `ChecklistTicketIntents`, an import of `ChecklistOwner` in the surface, a client handed to the surface by `ChecklistTicketPages`.
 
-`CommitButton` is the button of a sheet that signs, previews or hands out. With `entry: .page` it is a guarded `DecisionButton`. Opened from the native page it is the present button. Each present sheet changes one line for it.
+`CommitButton` is the button of a sheet that signs, previews or hands out. With `entry: .page` it is a guarded `DecisionButton`.
 
 `DetailFeatures`, `Actions`, `Groups`, `ListOptions`, `WorkReview` and `Capture` have between 1,496 and 3,629 lines and keep their forms.
 
@@ -1098,8 +1097,8 @@ The crates that this work touches are nearly full too. Counted by the rule of th
 | --- | --- |
 | First useful content, search result, live change | Median and p95 within native + 250 ms, ten pairs, as [CL-857](shared-mac-web.md#renderer-decision-after-the-follow-up) sets |
 | Scrolling 1,500 tickets with 30 Triages open | p95 frame interval within one display refresh of native. No lost place, selection or input |
-| Memory after scrolling and closing | Native + 200 MiB with all web helpers. With all switches on Native no web process |
-| 100 live changes, a reconnect, a switch to Native and back | Selection, open Triages, place, typed text and unsent note are the same |
+| Memory after scrolling and closing | Native + 200 MiB with all web helpers |
+| 100 live changes, a reconnect, a page reload | Selection, open Triages, place, typed text and unsent note are the same |
 | Every kind of signed change | One test holds the answer back, repeats the press and sees one effect |
 | A press on a panel to the recorded change | No slower than the native sheet on the same scripted server |
 | Contrast, 320 px, 200 percent zoom, 180 percent text, forced colors, Reduce Motion | Checked in Chromium and WebKit, in light and dark |
@@ -1142,6 +1141,8 @@ The sizes below are planning figures from these numbers. They can be wrong by ha
 `checklist-store-ticket-records` stays the one way in for all eleven kinds and passes four of them on. T8 alone owns that dispatch, so `rich.rs` of T1 does not change.
 
 ## The tickets
+
+This is the CL-864 work plan for the original comparison. Its module assignments and switches describe that build.
 
 Nine tickets under CL-864: one that lays the ground, and eight that then run beside each other. T0 fixes every shared file and the whole contract, with recorded example replies. After it, T1 to T8 do not wait for each other.
 
@@ -1211,7 +1212,7 @@ T0 works in folders that belong to others later. It does so before they start, a
 | `crates/checklist-store-ticket-records/` with one arm for each new kind | T8 | Contract | Each arm answers `InvalidInput`, so the path gives 400, as an unknown kind does today. T8 replaces one arm after the other, and every step compiles |
 | `crates/checklist-difftest/tests/browser_ticket_records/`, with its main file and one first case | T8 | Contract | Runs and passes |
 | The new page files, each with its present content or an empty part, linked and listed | T2 to T7, each its own line of the table above | Page | The page looks and works as before |
-| One provider file in each of the four panel modules, with its folder for tests | T4 to T7, one module each | Mac | Returns no form. The router then says "Open this in the native page" |
+| One provider file in each of the four panel modules, with its folder for tests | T4 to T7, one module each | Mac | Returns no form. |
 | `Tests/ChecklistRichTextTests/` with one first case | T3 | Mac | Runs and passes |
 | `T3Ticket.swift` and `T3TicketActions.swift` in `Sources/ChecklistApp/NativeHandoff/` | T7 | Mac | A pure move. The native page calls them as before |
 | `package` on the types that a panel module needs, in `DetailFeatures`, `Actions`, `Groups`, `ListOptions`, `WorkReview`, `NativeHandoff` and `Capture` | T4 to T7, each its own folders | Mac | Only the word `package`. No behavior changes |
@@ -1236,7 +1237,7 @@ T0 works in folders that belong to others later. It does so before they start, a
 
 | | Proof beside the common limits |
 | --- | --- |
-| T0 | Media review and Needs You are unchanged: all their web and Mac tests pass, and their pages are the same picture for picture. With all switches on Native there is no web process. Hostile requests are refused: unknown kind, extra field, foreign ticket, old revision, wrong frame, unknown handle. The [test of opening](#opening-is-not-pressing) counts zero, and the [four checks of the border](#the-border-between-page-and-signature) each fail for their fault. Between two commits of T0, `main` builds and runs with an old page and with an old app. `ChecklistApp` stays under its limit after each commit. If CL-863 A has not done it, the route test in `routes.rs` is repaired: it still expects 20 paths where CL-893 made 27, and its sample does not replace `{i}` |
+| T0 | Media review and Needs You are unchanged: all their web and Mac tests pass, and their pages are the same picture for picture. Hostile requests are refused: unknown kind, extra field, foreign ticket, old revision, wrong frame, unknown handle. The [test of opening](#opening-is-not-pressing) counts zero, and the [four checks of the border](#the-border-between-page-and-signature) each fail for their fault. Between two commits of T0, `main` builds and runs with an old page and with an old app. `ChecklistApp` stays under its limit after each commit. If CL-863 A has not done it, the route test in `routes.rs` is repaired: it still expects 20 paths where CL-893 made 27, and its sample does not replace `{i}` |
 | T1 | Browser and owner web return the same JSON. Without `more=1` the two replies that Media review reads are byte for byte the same. The [counts](#counts-of-a-triage) and every case of [`step`](#the-step-record). [Each family by itself](#what-makes-an-answer-old) makes row, member row and detail new, and no long list loses its cursor. The five tickets of [Ready for several](#ready-for-several-tickets). A second project, a missing right and a revoked grant reach no reply and no 304. A ticket in the Trash answers in the Trash list and with its basic detail, and each of its protected sections, files and notes stays closed, also for a 304. Fixed statement counts, `sql_plans` without a new exception. Archived projects can be read, and cannot be written or streamed |
 | T2 | First pictures of five main states in light and dark, with a UI review before the rest. The 1,500 tickets of CL-695. The [table of heights, touch and focus](#accessibility) in both engines and with VoiceOver. Each filter against the native list with the same answer: the same tickets in the same order. Old saved views appear. The browser stores no search text |
 | T3 | First pictures of a ticket, a Draft, a blocked one, a done one and a canceled one, with a UI review before the rest. Shared cases for text, links and test results in Swift and on the page, with one wrong rule that must fail. `next-step.json` with every unknown input, and the [four request counts](#the-step-record) on one Draft. The open ticket follows its [prerequisites](#what-makes-an-answer-old) when only they are named. Hostile text: markup, scripts, `javascript:` links, an address without a handle, bidirectional marks, entities, 2,001 elements. No digest or ID outside Details, checked by a test over all example replies |
@@ -1263,7 +1264,7 @@ CL-864 itself then checks the whole: every row used by a reviewer who did not bu
 - **Files allow eight workers at once. Build places do not.** T1 and T8 share the one warm server tree, and T4 to T7 the one warm Mac tree. T2 and T3 need neither. So run T1, T2, T3 and T5 first, then T8, T4, T6 and T7. Web tests run while the others build.
 - T2 to T7 work against the example replies of T0 until T1 and T8 are in. The first combined round runs all of them against the real server chain.
 - Release: edge rules, then server, then web, then the Mac app. New pages with an older server show what that server sends.
-- Each ticket can ship alone behind the switch. The switch stays on Native until the evaluation of the whole page says Go.
+- The comparison used switches for staging. Use the [replacement checks](shared-mac-web.md#replacement-checks) for the single implementation.
 
 ### One order for the manifests
 

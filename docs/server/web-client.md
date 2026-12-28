@@ -290,8 +290,7 @@ A desktop app sets `window.__checklistHost` before the page starts: `{version: 1
 
 | Capability | Request of the page |
 | --- | --- |
-| `native_page` | `native_page`. The switch Shared and Native shows. |
-| `round_sheets` | `round_sheet` with the name of the native sheet. Options lists those that the service accepts in the state of the round. A closed round never offers Send. |
+| `round_sheets` | `round_sheet` with the name of the action. Options lists those that the service accepts in the state of the round. A closed round never offers Send. |
 | `closer_look` | `closer_look` with the IDs of the item and, after a press on a picture, of the file. |
 | `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. The page also shows a GIF then, from its own address without a request here. |
 | `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. Its strip shows the advice for a waiting item, so the page leaves the text out of that one card. |
@@ -379,30 +378,27 @@ Migration `070216_browser_session_writes.sql` adds `owner_proofs.proof_kind` wit
 ### Shared web and Mac interface
 
 The [shared page architecture](shared-mac-web.md) and
-[function map](shared-mac-web-functions.md) describe the transition.
+[function map](shared-mac-web-functions.md) describe the common interface.
 Build the single `apps/web/` frontend with `checklist-web-core` for
 `wasm32-unknown-unknown`. Desktop and iPhone browsers load a pinned release
 over HTTPS and use same-origin GET, POST and SSE through the gateway.
 Embedding a page on the Mac does not change browser grants.
 
-**Mac host.** In `ChecklistApp`, the [Shared | Native switch](ui.md#shared-media-review)
-opens a read-only `WKWebView` with native decision controls below it. Native
-is the default. The app stages a reviewed build of the same frontend and
-Wasm in the signed bundle. The manifest digest in
-`apps/macos/Bundle/WebApp.sha256` selects that build independently of the
-browser release. The Mac pin covers [whole rounds](#whole-rounds-cl-860)
-and the waiting list for older services. Missing, unexpected or modified
-files fail verification.
-If the page fails verification, startup or its handshake, loses project
-access or exits, the host explains why and restores Native.
+**Mac host.** Navigation and direct links open the [shared pages](ui.md#shared-pages-and-recovery)
+in `WKWebView`. The Mac loads the frontend and Wasm only from its signed
+bundle. The manifest digest in `apps/macos/Bundle/WebApp.sha256` pins that
+build independently of the browser release. Missing, extra or changed
+files keep the page closed. The app explains the failure and offers **Retry**.
+There is no remote copy or alternate page to open.
 
 Only the main document at `checklist-app://localhost` can use the
 [versioned desktop host](shared-mac-web.md#cross-platform-desktop-host-contract-web-mac-windows).
 The page gets no network access, popups, device credentials, signing
 operation or write methods. The app keeps its pairing, client and durable
-journal. It supplies the current project and bootstrap locally and forwards
-only the selected project’s Media reads, project metadata and ticket
-attachment list to the owner-authenticated `/v1/owner/web/v1/...` projections.
+journal. Each page has a closed set of reads and requests to the host.
+
+**Media review.** The app supplies the project and bootstrap locally.
+It forwards scoped reads to the owner-authenticated `/v1/owner/web/v1/...` projections.
 In addition to the waiting list, the host accepts the seven
 [Media reads](shared-ui-design.md#read-contract-for-cl-860) for types,
 rounds, a round header, items, counts, an item and its approved examples.
@@ -421,7 +417,7 @@ use the displayed round’s example lease. Retained attachments and examples
 require confirmation of release. Native downloads share two transfer slots
 and verify the version, length and SHA-256 before returning whole files,
 single ranges or bounded RGBA frames. File handles expire and close with
-the view or grant. Options requests a named native sheet for the displayed
+the view or grant. Options requests a named action for the displayed
 round and state. Closer look requests native comparison. The host accepts
 no decision, administration command or inspection credit from the page.
 
