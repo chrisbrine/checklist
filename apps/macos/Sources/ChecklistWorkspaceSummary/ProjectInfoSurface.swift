@@ -26,7 +26,7 @@ package final class ProjectInfoSurface: PageSurface {
         self.start = ["project": project.id, "tab": "info"]
     }
 
-    package let capabilities = ["chrome", "native_page", "native_sheet", "open_project", "place"]
+    package let capabilities = ["chrome", "native_sheet", "open_project", "place"]
 
     package let requests: [String: PageRequestRule] = [
         "open_project": .init(["project_id"], press: true),

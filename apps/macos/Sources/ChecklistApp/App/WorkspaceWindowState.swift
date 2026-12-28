@@ -23,7 +23,7 @@ final class WorkspaceWindowState {
         didSet {
             // When the connection closes the workspace, the owner did not leave. The window opens Media review again afterwards.
             if oldValue != nil, mediaProject != oldValue, watcher.available { sharedMedia.leave() }
-            if mediaProject == nil { mediaLink = nil }
+            if mediaProject != oldValue { mediaLink = nil }
         }
     }
     private(set) var mediaLink: MediaReviewLink?
@@ -113,12 +113,18 @@ final class WorkspaceWindowState {
         destination = .needsYou
     }
 
-    /// Media decisions live in the project's Media review, not in Needs You.
-    private func openMediaReview(project: String, take: String) {
+    func openRetainedRound(project: String, round: String) {
+        guard !round.isEmpty, !project.isEmpty, watcher.status == .current,
+              watcher.projects.value?.contains(where: { $0.id.project.opaqueID == project.opaqueID }) == true else { return }
+        openMediaReview(project: project, take: "", round: round)
+    }
+
+    /// Media decisions live in the project's Media review.
+    private func openMediaReview(project: String, take: String, round: String? = nil) {
         if watcher.navigation.current != nil { watcher.close() }
         watcher.selectProject(WatchID(project, project))
         mediaProject = project.opaqueID
-        mediaLink = MediaReviewLink(take: take)
+        mediaLink = MediaReviewLink(take: take, round: round)
         sharedMedia.leave()
         destination = .tickets
     }

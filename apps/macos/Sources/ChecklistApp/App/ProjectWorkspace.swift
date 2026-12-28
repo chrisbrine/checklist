@@ -10,6 +10,7 @@ struct ProjectWorkspace: View {
 
     @State private var verifiedMedia: VerifiedProjectMedia?
     @Environment(\.workspaceRoutes) private var routes
+    @Environment(\.mediaReviewLink) private var mediaLink
     @State private var reader = UUID()
 
     var body: some View {
@@ -17,13 +18,14 @@ struct ProjectWorkspace: View {
             if watcher.selectedProject != nil { tabs }
             if reviewingMedia, let configuration, let scope, let client = watcher.client {
                 media(scope, configuration, client)
+            } else if TicketLinkedDetail.handles(watcher.navigation.current?.destination) {
+                TicketLinkedDetail(model: watcher)
             } else if let ticketPages = routes.state?.ticketPages {
                 SharedTicketsView(watcher: watcher, preferences: ticketPages,
-                                  events: routes.runtime?.connection.desktopEvents, callbacks: ticketCallbacks) {
-                    WatchView(model: watcher, connectionLabel: connectionLabel)
-                }
+                                  events: routes.runtime?.connection.desktopEvents, callbacks: ticketCallbacks)
+                    .modifier(LinkedTicketNotePresenter(model: watcher))
             } else {
-                WatchView(model: watcher, connectionLabel: connectionLabel)
+                ContentUnavailableView("Tickets unavailable", systemImage: "checklist", description: Text(connectionLabel))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -35,17 +37,14 @@ struct ProjectWorkspace: View {
 
     private func media(_ scope: ProjectMediaScope, _ configuration: ProjectMediaConfiguration, _ client: ChecklistClient) -> some View {
         MediaPage(watcher: watcher, configuration: configuration,
-                  host: (client, routes.state?.sharedMedia, routes.runtime?.connection.desktopEvents), openTicket: openTicket) {
-            MediaWorkspace(project: scope.project.project, client: client, configuration: configuration,
-                           sendChunk: { try await $0.send(using: client) }, openTicket: openTicket)
-        }.id(scope)
+                  host: (client, routes.state?.sharedMedia, routes.runtime?.connection.desktopEvents))
+            .id(scope)
     }
 
     private var tabs: some View {
         ProjectWorkspaceTabs(selected: watcher.tab, mediaSelected: reviewingMedia && configuration != nil,
                              allowsMedia: configuration != nil, waiting: configuration?.waiting, chooseTab: chooseTab,
                              chooseMedia: { mediaProject = watcher.selectedProject?.project.opaqueID },
-                             preference: routes.state?.sharedMedia, ticketPages: routes.state?.ticketPages,
                              detailOpen: watcher.navigation.current != nil)
     }
 
@@ -54,6 +53,8 @@ struct ProjectWorkspace: View {
         callbacks.openRequest = { project, id in routes.openInbox(project: project, kind: "request", id: id) }
         callbacks.openProject = { watcher.open(.project($0)) }
         callbacks.openProjectSettings = { id, work in routes.open(work ? .projectWorkSettings(id) : .projectSettings(id)) }
+        callbacks.reconnect = routes.reconnect
+        callbacks.connectionLabel = connectionLabel
         callbacks.openTicket = openTicket
         return callbacks
     }
@@ -72,8 +73,12 @@ struct ProjectWorkspace: View {
 
     private var reviewingMedia: Bool { mediaProject != nil && mediaProject == watcher.selectedProject?.project.opaqueID }
 
+    // A disabled review type can still have rounds reached from the project's history.
+    private var retainedRound: Bool { reviewingMedia && mediaLink?.round != nil }
+
     private var configuration: ProjectMediaConfiguration? {
-        guard let verifiedMedia, verifiedMedia.scope == scope, verifiedMedia.configuration.isEnabled else { return nil }
+        guard let verifiedMedia, verifiedMedia.scope == scope,
+              verifiedMedia.configuration.isEnabled || retainedRound else { return nil }
         return verifiedMedia.configuration
     }
 
@@ -87,7 +92,7 @@ struct ProjectWorkspace: View {
             guard self.read == read else { return }
             verifiedMedia = .init(scope: read.scope, configuration: configuration)
             watcher.needsMedia = configuration.lacksCount
-            if !configuration.isEnabled, reviewingMedia { mediaProject = nil }
+            if reviewingMedia, self.configuration == nil { mediaProject = nil }
         } catch is CancellationError {
             // A change ended this read. That is no failure, so the tab and the round stay until the next read.
             if !Task.isCancelled { watcher.joinMediaChange() }
@@ -124,8 +129,6 @@ struct ProjectWorkspaceTabs: View {
     let chooseTab: (WatchTab) -> Void
     let chooseMedia: () -> Void
 
-    var preference: PagePreference?
-    var ticketPages: TicketPagePreferences?
     var detailOpen = false
 
     var body: some View {
@@ -146,12 +149,6 @@ struct ProjectWorkspaceTabs: View {
                     .disabled(detailOpen)
             }
             Spacer(minLength: 0)
-            if mediaSelected, let preference {
-                PageSwitch(preference: preference)
-                    .disabled(detailOpen)
-            } else if !mediaSelected, let ticketPages {
-                PageSwitch(preference: ticketPages.preference(for: selected), page: ticketPages.pageTitle(for: selected))
-            }
         }
         .padding(.horizontal, Spacing.section)
     }

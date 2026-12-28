@@ -49,6 +49,7 @@ final class WorkspacePagesTests: XCTestCase {
             XCTAssertEqual(surface.title, page.title)
             XCTAssertEqual(surface.projects, [project])
             XCTAssertTrue(surface.capabilities.contains("place"))
+            XCTAssertFalse(surface.capabilities.contains("native_page"))
             XCTAssertFalse(surface === make(ArchiveReader()))
             if case .projectInfo = page {
                 XCTAssertEqual(surface.start, ["tab": "info", "project": project.id])

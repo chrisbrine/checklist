@@ -28,7 +28,7 @@ package final class AgentsSurface: PeopleSurface {
 
     package var capabilities: [String] {
         var list = requests.keys.filter { $0 != "native_sheet" }
-        list.append(contentsOf: ["chrome", "native_page", "place"])
+        list.append(contentsOf: ["chrome", "place"])
         if !advertisedSheets.isEmpty {
             list.append("native_sheet")
             list.append(contentsOf: advertisedSheets.map(\.rawValue))

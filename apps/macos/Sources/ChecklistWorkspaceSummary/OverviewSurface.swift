@@ -19,7 +19,7 @@ package final class OverviewSurface: PageSurface {
         "advance_digest": .init(["visit"], optional: ["project_id"], limits: ["visit": 128]),
         "clear_digest": .init(["visit"], optional: ["project_id"], limits: ["visit": 128], press: true),
     ]
-    package var capabilities: [String] { Set(requests.keys).union(["chrome", "place", "native_page"]).sorted() }
+    package var capabilities: [String] { Set(requests.keys).union(["chrome", "place"]).sorted() }
 
     let desk: any OverviewDesk
     private let defaults: UserDefaults

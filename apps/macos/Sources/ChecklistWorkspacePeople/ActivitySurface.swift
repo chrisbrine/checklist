@@ -36,7 +36,7 @@ package final class ActivitySurface: PeopleSurface {
     private var activeIDs: Set<PageID> { Set(projects.filter { !$0.archived }.map { PageID($0.id) }) }
 
     package var capabilities: [String] {
-        Set(requests.keys).union(["chrome", "native_page", "place"]).sorted()
+        Set(requests.keys).union(["chrome", "place"]).sorted()
     }
 
     package let requests: [String: PageRequestRule] = [

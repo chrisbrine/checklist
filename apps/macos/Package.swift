@@ -25,8 +25,8 @@ let package = Package(
             dependencies: ["ChecklistTrustedControls", "ChecklistFileReferences", "ChecklistOwner",
                            "ChecklistEvidence", "ChecklistStyle", "ChecklistTransport", "ChecklistWatchCore"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "NativeHandoff", "Style", "Transport",
-                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
+            exclude: ["App", "Connection", "Agents", "Tickets", "NativeHandoff", "Style", "Transport",
+                      "Capture", "Overview", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
                       "NeedsYou/MediaCardRules.swift", "NeedsYou/MediaDecisionCard.swift", "NeedsYou/MediaDecisionForm.swift",
                       "NeedsYou/OwnerInspectionView.swift", "NeedsYou/OwnerMediaView.swift",
                       "NeedsYou/OwnerNoteView.swift", "OwnerActions/MediaAction.swift",
@@ -49,17 +49,17 @@ let package = Package(
         .target(name: "ChecklistWorkspaceStorageAdmin", dependencies: adminBase + ["ChecklistPreferences", "ChecklistWatchCore"]),
         .target(name: "ChecklistWorkspaceMediaIntake", dependencies: adminBase + ["ChecklistMedia"]),
         .target(name: "ChecklistWorkspaceMediaLifecycle", dependencies: adminBase + ["ChecklistMedia"]),
-        // Native Project Info, AgentRule confirmation, and settings handoff (ZERO web targets!).
+        // Trusted project rule confirmation and settings handoff.
         .target(
             name: "ChecklistWorkspaceSettings",
-            dependencies: ["ChecklistWatchCore", "ChecklistStyle", "ChecklistEvidence",
+            dependencies: ["ChecklistWatchCore", "ChecklistStyle",
                            "ChecklistProjectSettings", "ChecklistOwner", "ChecklistTransport"]
         ),
         // Shared Agents & Activity surfaces alone (NO WebKit, NO signing/owner/transport modules!).
         .target(name: "ChecklistWorkspacePeople", dependencies: ["ChecklistSharedWeb"]),
         // Shared Overview & Project Info surfaces alone (NO WebKit, NO signing/owner/transport modules!).
         .target(name: "ChecklistWorkspaceSummary", dependencies: ["ChecklistSharedWeb"]),
-        // Per-page Shared|Native switches, registry, and typed desk bridge.
+        // Workspace page registry and typed desk bridge.
         .target(
             name: "ChecklistWorkspacePages",
             dependencies: ["ChecklistSharedWeb", "ChecklistWorkspacePeople", "ChecklistWorkspaceSummary",
@@ -76,9 +76,9 @@ let package = Package(
             name: "ChecklistOwner",
             dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistEvidence"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "NativeHandoff", "Style", "Transport",
-                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
-                      "OwnerActions/RequestAction.swift", "NeedsYou/OwnerApprovalView.swift", "NeedsYou/OwnerRequestView.swift",
+            exclude: ["App", "Connection", "Agents", "Tickets", "NativeHandoff", "Style", "Transport",
+                      "Capture", "Overview", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
+                      "OwnerActions/RequestAction.swift", "NeedsYou/OwnerApprovalView.swift",
                       "NeedsYou/Requests"],
             sources: ["NeedsYou", "OwnerActions"]
         ),
@@ -89,10 +89,10 @@ let package = Package(
             name: "ChecklistNativeHandoff",
             dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistOverview", "ChecklistTrustedControls"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Tickets", "Epics", "Style", "Transport", "NeedsYou", "OwnerActions",
-                      "Evidence", "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage",
+            exclude: ["App", "Connection", "Tickets", "Style", "Transport", "NeedsYou", "OwnerActions",
+                      "Evidence", "Capture", "Overview", "Media", "ProjectSettings", "Settings", "Storage",
                       "Agents/AgentNote.swift", "Agents/AgentNoteView.swift", "Agents/AgentReads.swift",
-                      "Agents/AgentsModel.swift", "Agents/AgentsSection.swift", "Agents/SharedAgentSheet.swift"],
+                      "Agents/SharedAgentSheet.swift"],
             sources: ["NativeHandoff", "Agents/T3Ticket.swift", "Agents/T3TicketActions.swift"]
         ),
         .target(name: "ChecklistGroups", dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistTrustedControls"], path: "Sources/ChecklistApp/Tickets/Groups"),
@@ -104,16 +104,16 @@ let package = Package(
             name: "ChecklistOverview",
             dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner", "ChecklistWatchCore"],
             path: "Sources/ChecklistApp",
-            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "NativeHandoff", "Style", "Transport",
+            exclude: ["App", "Connection", "Agents", "Tickets", "NativeHandoff", "Style", "Transport",
                       "NeedsYou", "OwnerActions", "Evidence", "Capture", "Media", "ProjectSettings", "Settings", "Storage"],
-            sources: ["Overview", "Activity"]
+            sources: ["Overview"]
         ),
         .target(name: "ChecklistProjectSettings", dependencies: ["ChecklistOwner", "ChecklistStyle", "ChecklistTransport"], path: "Sources/ChecklistApp/ProjectSettings"),
         .target(
             name: "ChecklistPreferences",
             dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner", "ChecklistIntegrations"],
             path: "Sources/ChecklistApp",
-            exclude: ["Activity", "Agents", "App", "Capture", "Connection", "Epics", "Evidence", "Media", "NativeHandoff",
+            exclude: ["Agents", "App", "Capture", "Connection", "Evidence", "Media", "NativeHandoff",
                       "NeedsYou", "Overview", "OwnerActions", "ProjectSettings", "Style", "Tickets", "Transport"],
             sources: ["Settings", "Storage"]
         ),
@@ -130,7 +130,7 @@ let package = Package(
                            "ChecklistWorkspaceMediaIntake", "ChecklistWorkspaceMediaLifecycle"],
             path: "Sources/ChecklistApp",
             exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
-                      "Activity", "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions", "Tickets/ListOptions",
+                      "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions", "Tickets/ListOptions",
                       "Tickets/WorkReview", "Tickets/DetailFeatures", "ProjectSettings", "Settings", "Storage", "Media",
                       "Agents/T3Ticket.swift", "Agents/T3TicketActions.swift"]
         ),
@@ -148,7 +148,7 @@ let package = Package(
         .target(name: "ChecklistEditPanels", dependencies: panelBase + ["ChecklistTicketActions", "ChecklistGroups", "ChecklistCapture"]),
         .target(name: "ChecklistGroupPanels", dependencies: panelBase + ["ChecklistGroups", "ChecklistListOptions"]),
         .target(name: "ChecklistWorkPanels", dependencies: panelBase + ["ChecklistWorkReview", "ChecklistNativeHandoff"]),
-        // Joins surface, router, providers and per-page Shared|Native switches.
+        // Joins the ticket pages, router and providers.
         .target(name: "ChecklistTicketPages", dependencies: [
             "ChecklistTicketIntents", "ChecklistSharedTickets", "ChecklistTicketPanels", "ChecklistNotePanels",
             "ChecklistEditPanels", "ChecklistGroupPanels", "ChecklistWorkPanels", "ChecklistTrustedControls",
@@ -185,7 +185,7 @@ let package = Package(
                       "ChecklistOwnerActionsTests/MediaFixture.swift", "ChecklistOwnerActionsTests/MediaInterruptionTests.swift",
                       "ChecklistOwnerActionsTests/MediaLiveNetwork.swift", "ChecklistOwnerActionsTests/MediaPendingBarTests.swift",
                       "ChecklistOwnerActionsTests/MediaPublicationTests.swift", "ChecklistOwnerActionsTests/MediaReviewRouteTests.swift",
-                      "ChecklistOwnerActionsTests/MediaTakeNetwork.swift", "ChecklistOwnerActionsTests/MediaVisitTests.swift",
+                      "ChecklistOwnerActionsTests/MediaTakeNetwork.swift",
                       "ChecklistOwnerActionsTests/MediaWorkspaceRenderTests.swift", "ChecklistOwnerActionsTests/MediaWorkspaceTests.swift",
                       "ChecklistOwnerActionsTests/MockHTTPS.swift", "ChecklistOwnerActionsTests/OpenedOriginalTests.swift",
                       "ChecklistOwnerActionsTests/OwnerActionsTests.swift", "ChecklistOwnerActionsTests/OwnerInboxStreamTests.swift",
@@ -211,7 +211,7 @@ let package = Package(
                       "MediaActionTests.swift", "MediaContextActionTests.swift", "MediaCountTests.swift",
                       "MediaDecisionStepTests.swift", "MediaFixture.swift", "MediaInterruptionTests.swift",
                       "MediaLiveNetwork.swift", "MediaPendingBarTests.swift", "MediaPublicationTests.swift",
-                      "MediaReviewRouteTests.swift", "MediaTakeNetwork.swift", "MediaVisitTests.swift",
+                      "MediaReviewRouteTests.swift", "MediaTakeNetwork.swift",
                       "MediaWorkspaceRenderTests.swift", "MediaWorkspaceTests.swift", "MockHTTPS.swift",
                       "OpenedOriginalTests.swift", "OwnerActionsTests.swift", "OwnerFixture.swift"],
             sources: ["Requests", "OwnerInboxStreamTests.swift"]
