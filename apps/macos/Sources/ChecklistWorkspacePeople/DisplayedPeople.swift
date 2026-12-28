@@ -93,13 +93,14 @@ struct DisplayedPeople {
         return PeopleNoteTarget(project: project, session: session, ticket: ticket, sessionLabel: record.label)
     }
 
-    func computerTarget(action: PeopleComputerAction, project: PageID, machine: PageID) throws -> PeopleComputerTarget {
-        guard machine != Self.unknownMachine,
+    func computerTarget(action: PeopleComputerAction, project: PageID, machine: PageID, session: PageID) throws -> PeopleComputerTarget {
+        let key = ScopedKey(project: project, id: session)
+        guard machine != Self.unknownMachine, (request?.recipient ?? panel?.recipient) == key,
               let computer = computers[.init(project: project, id: machine)],
-              sessions.contains(where: { $0.key.project == project && $0.value.machine == machine })
+              let current = sessions[key], current.isCurrent, current.machine == machine
         else { throw PageRefusal() }
         return PeopleComputerTarget(
-            action: action, project: project, machine: machine, label: computer.label, nameSource: computer.nameSource
+            action: action, project: project, machine: machine, session: session, label: computer.label, nameSource: computer.nameSource
         )
     }
 

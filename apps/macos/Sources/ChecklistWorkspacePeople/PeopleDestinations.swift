@@ -32,6 +32,7 @@ package struct PeopleComputerTarget: Equatable, Sendable {
     package let action: PeopleComputerAction
     package let project: PageID
     package let machine: PageID
+    package let session: PageID
     package let label: String
     package let nameSource: PeopleNameSource
 }

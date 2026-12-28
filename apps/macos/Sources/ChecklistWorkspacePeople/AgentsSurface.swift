@@ -161,10 +161,10 @@ package final class AgentsSurface: PeopleSurface {
                 project: project, session: PageID(session), ticket: fields["task_id"].map(PageID.init)
             ))
         }
-        guard fields["session_id"] == nil, fields["task_id"] == nil,
+        guard let session = fields["session_id"], fields["task_id"] == nil,
               let action = PeopleComputerAction(rawValue: kind.rawValue),
               let machine = fields["machine_id"] else { throw PageRefusal() }
-        return .computer(try displayed.computerTarget(action: action, project: project, machine: PageID(machine)))
+        return .computer(try displayed.computerTarget(action: action, project: project, machine: PageID(machine), session: PageID(session)))
     }
 
     /// Re-resolve after every suspension. Neither a grant change nor a changed row

@@ -12,7 +12,7 @@ package struct AgentComputerAction: Identifiable, Sendable {
     let coverage: AgentCoverage
     let kind: Kind
     private let legacyReads: any LegacyAgentReads
-    /// A shared roster names a particular enrollment, even when several use the same computer.
+    /// Keep the enrollment that the trusted client resolved for the selected session.
     package var expectedIssuer: String?
 
     package init(reads: any LegacyAgentReads, computer: AgentRosterComputer, selection: AgentSelection,

@@ -55,17 +55,13 @@ extension WorkspaceAccess {
             destination: .note(summary.agent.session, ticket, AgentMessageGroup.group(summary.received.rows)))
     }
 
-    /// The workspace's machine ID is the issuer, not the physical host ID used for rename.
+    /// One computer can have several enrollments. Resolve the selected session on the trusted client.
     func computer(_ target: PeopleComputerTarget) async throws -> WorkspaceAgentSheet {
         guard let reads, target.nameSource != .unknown else { throw PageRefusal() }
         let project = target.project.text, row = try row(target.project)
         let generation = row.value["grant_generation"].display
-        let page = try await reads.sessions(machine: target.machine.text, project: project, includeEnded: false,
-                                            cursor: nil, generation: generation)
-        guard let session = page.rows.first(where: { $0.state == "current" }) else { throw PageRefusal() }
-        let summary = try await overview(PageID(session.id), in: target.project)
+        let summary = try await overview(target.session, in: target.project)
         let selection = AgentSelection(project: summary.projects[0], computer: summary.computer, agent: summary.agent)
-        guard selection.computer.label.opaqueID == target.label.opaqueID else { throw PageRefusal() }
         let coverage = AgentCoverage(project: project, generation: generation)
         let control = try await destination(target, selection: selection, coverage: coverage, reads: reads)
         return .init(request: .computer(target), access: self, original: row, destination: control)
@@ -79,9 +75,25 @@ extension WorkspaceAccess {
         }
         var action = AgentComputerAction(reads: reads, computer: selection.computer, selection: selection,
                                        coverage: coverage, kind: target.action == .grant ? .grantFull : .revoke)
-        action.expectedIssuer = target.machine.text
-        _ = try await action.confirm()
+        let issuer = try await action.confirm().identity
+        guard target.matches(selection.computer, issuer: issuer) else { throw PageRefusal() }
+        action.expectedIssuer = issuer
         return .computer(action)
+    }
+}
+
+extension PeopleComputerTarget {
+    /// Match the service's display selector only after resolving the enrollment independently.
+    func matches(_ computer: AgentRosterComputer, issuer: String) -> Bool {
+        let key: String
+        if let host = computer.physicalComputerID {
+            guard computer.label.opaqueID == label.opaqueID else { return false }
+            key = "checklist:people:host:" + host
+        } else {
+            guard computer.id.hasPrefix("legacy:"), action != .rename else { return false }
+            key = "checklist:people:legacy:" + issuer
+        }
+        return machine == PageID(Data(key.utf8).ownerDigest)
     }
 }
 

@@ -32,8 +32,8 @@ package final class WorkspaceRename {
         let issuer = try await AgentComputerAction.issuer(reads: reads, selection: selection, generation: grant.display)
         let fresh = try await access.overview(PageID(selection.sessionID), in: target.project)
         let row = try access.row(target.project)
-        guard issuer.opaqueID == target.machine.text.opaqueID, fresh.computer.physicalComputerID == computer,
-              fresh.computer.label.opaqueID == label.opaqueID, row.value["archived"].bool != true,
+        guard target.matches(fresh.computer, issuer: issuer), fresh.computer.physicalComputerID == computer,
+              row.value["archived"].bool != true,
               row.value["grant_generation"] == grant, try await access.scope(target.project) == scope else { throw PageRefusal() }
     }
 

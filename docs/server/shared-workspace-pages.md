@@ -266,7 +266,7 @@ For `native_sheet`, require a fresh press, an advertised sheet and the exact com
 | Sheet | Fields beside `sheet` | Destination |
 | --- | --- | --- |
 | `send_note` | `project_id`, `session_id`, optional `task_id` | Open the composer for that current session. From a Received ticket group, retain the exact open ticket. Refuse a closed or changed target without silently dropping the ticket. |
-| `grant`, `rename`, `revoke` | `project_id`, `machine_id` | Open the matching computer control only for the verified machine shown in Details. |
+| `grant`, `rename`, `revoke` | `project_id`, `machine_id`, `session_id` | Match the displayed computer selector and current session shown in Details. Resolve that session’s exact enrollment on the trusted client. Rename requires a verified physical host. |
 | `project_settings` | `project_id` | Open the selected project's Settings through the trusted handoff from Info. |
 
 ### Reply fields

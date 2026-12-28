@@ -73,7 +73,7 @@ final class AgentsHandoffTests: XCTestCase {
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-9"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-10"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "forged"],
-            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "machine_id": "machine-1"],
+            ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "machine_id": "machine-1", "session_id": "session-1"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-7"],
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": ""],
             ["sheet": "send_note", "project_id": "proj-alpha"],
@@ -87,7 +87,7 @@ final class AgentsHandoffTests: XCTestCase {
         for sheet in ["grant", "rename", "revoke"] {
             _ = try await PeopleHarness.ask(
                 "native_sheet",
-                ["sheet": sheet, "project_id": "proj-alpha", "machine_id": "machine-1"],
+                ["sheet": sheet, "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"],
                 on: surface, scope: scope
             )
         }
@@ -96,16 +96,45 @@ final class AgentsHandoffTests: XCTestCase {
 
         // Unknown computer, mismatched session computer, forged computer, and task_id on computer control must refuse.
         for fields in [
-            ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "unknown"],
-            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"],
+            ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "unknown", "session_id": "session-u"],
+            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1"],
+            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-u"],
             ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": ""],
             ["sheet": "rename", "project_id": "proj-alpha"],
-            ["sheet": "rename", "project_id": "proj-beta", "machine_id": "machine-1"],
-            ["sheet": "rename", "project_id": "proj-alpha", "machine_id": "forged"],
-            ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "machine-1", "task_id": "task-7"],
+            ["sheet": "rename", "project_id": "proj-beta", "machine_id": "machine-1", "session_id": "session-1"],
+            ["sheet": "rename", "project_id": "proj-alpha", "machine_id": "forged", "session_id": "session-1"],
+            ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1", "task_id": "task-7"],
         ] {
             do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail("\(fields)") } catch {}
         }
+    }
+
+    func testNativeButtonExpiresOnASelectionChangeWithinOneComputer() async throws {
+        let (surface, desk, scope) = try await preparedSurface()
+        let source = ScriptedPeopleSource()
+        let (reads, _) = PeopleHarness.reads(for: surface, source: source)
+        let sibling = #"{"id":"other","project_id":"proj-alpha","machine_id":"machine-1","label":"Other","provider":"codex","lifecycle":"active","role":"worker","observation":"observed"}"#
+        let roster = PeopleHarness.rosterJSON()
+            .replacingOccurrences(of: #""session_count":"1""#, with: #""session_count":"2""#)
+            .replacingOccurrences(of: #"{"id":"session-1""#, with: sibling + #",{"id":"session-1""#)
+        await source.setJSON(roster)
+        _ = try await reads.read("/v1/agents/roster?view=work", validator: "")
+        let path = "/v1/agents/other/received?project_id=\(alphaSel)"
+        let other = try PageAddress(path, route: NativeProjection.route(path, in: surface.routes))
+        let fields = ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"]
+        var switched = false
+        desk.beforeRevalidate = { switched = surface.accepts(other) }
+        do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail() }
+        catch is PageRefusal {}
+        XCTAssertTrue(switched)
+        XCTAssertTrue(desk.openedComputers.isEmpty)
+        desk.beforeRevalidate = {}
+        await source.setJSON(PeopleHarness.receivedJSON(session: "other"))
+        _ = try await reads.read(path, validator: "")
+        var selected = fields
+        selected["session_id"] = "other"
+        _ = try await PeopleHarness.ask("native_sheet", selected, on: surface, scope: scope)
+        XCTAssertEqual(desk.openedComputers.map(\.session), [PageID("other")])
     }
 
     func testNavigationFreshRevalidationMidFlightRevocationAndOffers() async throws {
@@ -145,7 +174,7 @@ final class AgentsHandoffTests: XCTestCase {
         do {
             _ = try await PeopleHarness.ask(
                 "native_sheet",
-                ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "machine-1"],
+                ["sheet": "revoke", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"],
                 on: surface, scope: scope
             )
             XCTFail("Revoked mid-flight")
@@ -187,7 +216,7 @@ final class AgentsHandoffTests: XCTestCase {
         let (surface, scope) = try await load(desk, from: source)
         for fields in [
             ["sheet": "send_note", "project_id": "proj-alpha", "session_id": "session-1", "task_id": "task-8"],
-            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1"],
+            ["sheet": "grant", "project_id": "proj-alpha", "machine_id": "machine-1", "session_id": "session-1"],
         ] {
             do { _ = try await PeopleHarness.ask("native_sheet", fields, on: surface, scope: scope); XCTFail() } catch is PageRefusal {}
         }

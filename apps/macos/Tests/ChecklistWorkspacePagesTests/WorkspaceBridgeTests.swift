@@ -218,18 +218,46 @@ final class WorkspaceBridgeTests: XCTestCase {
             let allowed = await desk.sheets()
             XCTAssertEqual(allowed, ["send_note", "grant", "rename", "revoke"])
             for action in [PeopleComputerAction.grant, .rename, .revoke] {
-                let target = PeopleComputerTarget(action: action, project: selected, machine: PageID("issuer"),
-                                                  label: "Studio", nameSource: .reported)
+                let target = PeopleComputerTarget(action: action, project: selected, machine: studioSelector,
+                                                  session: session, label: "Studio", nameSource: .reported)
                 try await desk.revalidateComputer(target)
                 try desk.openComputerControl(target)
                 XCTAssertThrowsError(try desk.openComputerControl(target))
             }
             XCTAssertEqual(sheets.count, 3)
+            for sheet in [sheets[0], sheets[2]] {
+                guard case .computer(let control) = sheet.destination else { return XCTFail("Expected a computer") }
+                XCTAssertEqual(control.expectedIssuer, "issuer")
+                let verified = try await control.confirm()
+                XCTAssertEqual(verified.identity, "issuer")
+            }
             guard case .rename(let rename) = sheets[1].destination else { return XCTFail("Expected a rename") }
             XCTAssertEqual(try rename.command("New label").identity, "e0168cbc-a427-4c0d-9604-f84fab51de22")
             XCTAssertThrowsError(try rename.command(" "))
             XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
         }
+    }
+}
+
+private let studioSelector = PageID("8487cb53ec57fdcebfe707bcfd27b3b904360d4d981e5702713b776a1d489a7f")
+
+@MainActor
+final class ComputerSelectorTests: XCTestCase {
+    func testSameNameCannotSubstituteAnotherHostOrALegacyEnrollment() throws {
+        let project = PageID("p"), session = PageID("sender")
+        let target = PeopleComputerTarget(action: .grant, project: project, machine: studioSelector, session: session,
+                                          label: "Studio", nameSource: .verified)
+        let changed = try AgentRosterComputer(wire(["computer_id": "e0168cbc-a427-4c0d-9604-f84fab51de23",
+                                                     "name": "Studio", "name_source": "reported"]), project: nil)
+        let derived = try AgentRosterComputer(wire(["computer_id": "legacy:attested", "name": "Studio",
+                                                     "name_source": "derived"]), project: nil)
+        XCTAssertFalse(target.matches(changed, issuer: "issuer"))
+        XCTAssertFalse(target.matches(derived, issuer: "issuer"))
+        let selector = PageID("0a91a506d5c18c20fcee0986cf4b9d227f047ff77ce7e0dda3d2e3b2ef76627f")
+        let legacy = PeopleComputerTarget(action: .revoke, project: project, machine: selector, session: session,
+                                          label: "Studio", nameSource: .verified)
+        XCTAssertTrue(legacy.matches(derived, issuer: "issuer"))
+        XCTAssertFalse(legacy.matches(derived, issuer: "sibling"))
     }
 }
 
@@ -242,14 +270,15 @@ private struct WorkspaceReads: LegacyAgentReads {
     let client: ChecklistClient
     var windowID: UUID? { nil }
     func computers(project: String?, cursor: String?, generation: String?) async throws -> AgentPage<AgentComputer> {
-        let computer = try AgentComputer(wire(["machine_id": "issuer", "label": "Studio"]))
-        return AgentPage(rows: [computer])
+        let computers = try ["sibling", "issuer"].map { try AgentComputer(wire(["machine_id": $0, "label": "Studio"])) }
+        return AgentPage(rows: computers)
     }
 
     func sessions(machine: String, project: String?, includeEnded: Bool, cursor: String?,
                   generation: String?) async throws -> AgentPage<AgentSession> {
-        guard machine == "issuer", project == "p" else { return AgentPage(rows: []) }
-        let session = try AgentSession(wire(["machine_id": "issuer", "label": "Sender", "session_id": "sender",
+        guard ["issuer", "sibling"].contains(machine), project == "p" else { return AgentPage(rows: []) }
+        let id = machine == "issuer" ? "sender" : "other"
+        let session = try AgentSession(wire(["machine_id": machine, "label": "Sender", "session_id": id,
             "state": "current", "observation_state": "observed", "provider": "codex"]), machine: machine)
         return AgentPage(rows: [session])
     }
