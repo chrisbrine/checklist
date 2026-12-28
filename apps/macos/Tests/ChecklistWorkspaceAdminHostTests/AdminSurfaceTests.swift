@@ -160,7 +160,8 @@ final class AdminSurfaceTests: XCTestCase {
         let page = AdminSurface(desk: desk, project: project)
         let first = try await read(page)
         let proposal = request("admin_propose", ["snapshot": first, "control": desk.item.proposal])
-        page.confirm = { _ in false }
+        let consent = Consent()
+        page.consent = consent
         let cancelled = await offered(proposal, on: page)
         XCTAssertEqual(cancelled, ["offered": "native"])
         await refused(page, proposal)
@@ -168,15 +169,16 @@ final class AdminSurfaceTests: XCTestCase {
 
         let next = try await read(page)
         let action = request("admin_propose", ["snapshot": next, "control": desk.item.proposal])
-        page.confirm = { name in XCTAssertEqual(name, desk.item.proposal); return true }
+        consent.answer = { name in XCTAssertEqual(name, desk.item.proposal); return true }
         let result = await offered(action, on: page)
         XCTAssertTrue(result?["payload"]?.contains("recorded") == true)
         await refused(page, action)
         let final = try await read(page)
         let stale = request("admin_propose", ["snapshot": final, "control": desk.item.proposal])
-        page.confirm = { [weak page] _ in page?.changed(); return true }
+        consent.answer = { [weak page] _ in page?.changed(); return true }
         let response = await offered(stale, on: page)
         XCTAssertNil(response)
+        XCTAssertTrue(consent.cancelled)
         XCTAssertEqual(desk.proposals, 1)
     }
 
@@ -185,4 +187,18 @@ final class AdminSurfaceTests: XCTestCase {
             page.offer(request) { continuation.resume(returning: $0) }
         }
     }
+}
+
+@MainActor
+private final class Consent: AdminConsent {
+    var answer: (String) -> Bool = { _ in false }
+    var cancelled = false
+
+    func ask(_ name: String, title: String, target: String) -> Bool {
+        XCTAssertEqual(title, "Project Settings")
+        XCTAssertEqual(target, "Project")
+        return answer(name)
+    }
+
+    func cancel() { cancelled = true }
 }

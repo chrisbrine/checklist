@@ -214,7 +214,7 @@ private struct AdministrationContent: View {
     let host: (ChecklistClient, DesktopEvents)
 
     var body: some View {
-        AdminPage(desk: mount.desk, project: project, host: host, preference: preference)
+        AdminPage(desk: mount.desk, project: project, host: host, preference: preference, consent: { AdministrationConsent() })
             .onAppear { mount.owner.active = true }
             .onDisappear { mount.owner.active = false; mount.desk.end() }
     }

@@ -21,10 +21,21 @@ package final class AdminPreferences {
 }
 
 @MainActor
+package protocol AdminConsent: AnyObject {
+    func ask(_ name: String, title: String, target: String) -> Bool
+    func cancel()
+}
+
+@MainActor
 enum AdminRegistry {
-    static func page(desk: any AdminDesk, project: PageProject) -> PageRegistry {
+    static func page(desk: any AdminDesk, project: PageProject,
+                     consent: @escaping @MainActor () -> (any AdminConsent)? = { nil }) -> PageRegistry {
         let registry = PageRegistry()
-        registry.register(desk.area.rawValue) { _ in AdminSurface(desk: desk, project: project) }
+        registry.register(desk.area.rawValue) { _ in
+            let surface = AdminSurface(desk: desk, project: project)
+            surface.consent = consent()
+            return surface
+        }
         return registry
     }
 }
@@ -42,10 +53,12 @@ package struct AdminPage: View {
     private let project: PageProject
     private let host: (ChecklistClient, DesktopEvents)
     private let preference: PagePreference
+    private let consent: @MainActor () -> (any AdminConsent)?
     @State private var commands = PageCommands()
 
     package init(desk: any AdminDesk, project: PageProject, host: (ChecklistClient, DesktopEvents),
-                 preference: PagePreference) {
+                 preference: PagePreference, consent: @escaping @MainActor () -> (any AdminConsent)? = { nil }) {
+        self.consent = consent
         self.desk = desk
         self.project = project
         self.host = host
@@ -54,7 +67,7 @@ package struct AdminPage: View {
 
     package var body: some View {
         if AdminSurface.canOpen(desk, project: project) {
-            SharedPage(desk.area.rawValue, in: AdminRegistry.page(desk: desk, project: project),
+            SharedPage(desk.area.rawValue, in: AdminRegistry.page(desk: desk, project: project, consent: consent),
                        projects: [project], host: host, window: (preference, commands))
                 .id(Identity(client: ObjectIdentifier(host.0), desk: ObjectIdentifier(desk),
                              project: PageID(project.id), owner: desk.projectID.map(PageID.init), area: desk.area))
