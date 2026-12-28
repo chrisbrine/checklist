@@ -106,3 +106,118 @@ async fn continuation_is_bound_to_request_and_connection_revision() {
     assert_eq!(empty["data"]["suggestions"], json!([]));
     h.teardown().await;
 }
+
+async fn connect_sentry(h: &TestHarness) -> String {
+    let (st, reply) = h
+        .owner_command(
+            "integration_connect",
+            None,
+            &json!({"provider_id":"sentry","setup_method":"vault_reference",
+            "vault_secret_name":"CHECKLIST_SENTRY_TOKEN"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{reply}");
+    assert_eq!(reply["data"]["connection"]["host"], "sentry.io");
+    reply["data"]["connection"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn link_sentry(h: &TestHarness, conn: &str, project: &str) -> (u16, Value) {
+    h.owner_command(
+        "integration_link_create",
+        Some(project),
+        &json!({"connection_id":conn, "external_scope":"acme/checklist"}),
+    )
+    .await
+}
+
+async fn import_sentry(h: &TestHarness, link: &str) -> checklist_store_integrations::IntakeOutcome {
+    let mut input = super::super::mcp_helper::build_seed_intake_input(h, link, "101");
+    input.url = "https://acme.sentry.io/issues/101/".into();
+    input.default_triage_name = "Sentry errors".into();
+    h.service
+        .store
+        .integrations()
+        .import_item_atomic(&input)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn regional_and_neutral_sentry_accounts_share_link_and_import_identity() {
+    use checklist_store_integrations::IntakeOutcome;
+    let h = TestHarness::open().await;
+    let legacy = connect_sentry(&h).await;
+    let (status, reply) = link_sentry(&h, &legacy, "proj-a").await;
+    assert_eq!(status, 200, "{reply}");
+    let link = reply["data"]["link"]["id"].as_str().unwrap();
+    seed_regional_identity(&h, &legacy, link).await;
+    let IntakeOutcome::Created { item, .. } = import_sentry(&h, link).await else {
+        panic!("expected a prior import");
+    };
+    assert_eq!(item.identity.host, "de.sentry.io");
+    let conn = connect_sentry(&h).await;
+    assert_ne!(legacy, conn);
+    verify_sentry_reads(&h, &conn).await;
+    let (status, duplicate) = link_sentry(&h, &conn, "proj-b").await;
+    assert_eq!(status, 409, "{duplicate}");
+    assert_eq!(
+        duplicate["error"]["code"],
+        "INTEGRATION_SCOPE_ALREADY_LINKED"
+    );
+    assert_eq!(
+        duplicate["error"]["details"]["existing_project_name"],
+        "Alpha"
+    );
+    let (status, removed) = h
+        .owner_command(
+            "integration_link_remove",
+            Some("proj-a"),
+            &json!({"link_id":link,"expected_revision":1}),
+        )
+        .await;
+    assert_eq!(status, 200, "{removed}");
+    let (status, relinked) = link_sentry(&h, &conn, "proj-a").await;
+    assert_eq!(status, 200, "{relinked}");
+    assert_eq!(relinked["data"]["link"]["host"], "de.sentry.io");
+    let id = relinked["data"]["link"]["id"].as_str().unwrap();
+    assert!(
+        matches!(import_sentry(&h, id).await, IntakeOutcome::AlreadyImported(prior) if prior.id == item.id)
+    );
+    h.teardown().await;
+}
+
+async fn verify_sentry_reads(h: &TestHarness, conn: &str) {
+    let (status, listed) = get(
+        h,
+        &h.owner_token,
+        conn,
+        "organization=acme&project_id=proj-a",
+    )
+    .await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["data"]["scopes"][0]["linked_project_name"], "Alpha");
+    let path = format!(
+        "/v1/queries/integration_link_preview?connection_id={conn}&project_id=proj-a&external_scope=acme%2Fchecklist"
+    );
+    let (status, preview) = h.http_get(&path, &h.owner_token).await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["data"]["matching_count"], 1);
+    assert_eq!(preview["data"]["already_imported"], 1);
+}
+
+async fn seed_regional_identity(h: &TestHarness, legacy: &str, link: &str) {
+    // Seed the pre-upgrade storage identity in this disposable database.
+    sqlx::query("UPDATE checklist.integration_connections SET host='de.sentry.io' WHERE id=$1")
+        .bind(legacy)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE checklist.integration_links SET host='de.sentry.io' WHERE id=$1")
+        .bind(link)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+}

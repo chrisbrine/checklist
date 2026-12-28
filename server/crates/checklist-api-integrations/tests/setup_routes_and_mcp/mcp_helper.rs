@@ -246,7 +246,11 @@ pub(crate) async fn seed_imported_ticket_and_action(
     (task_id, item.id)
 }
 
-fn build_seed_intake_input(h: &TestHarness, link_id: &str, ext_id: &str) -> AtomicIntakeInput {
+pub(crate) fn build_seed_intake_input(
+    h: &TestHarness,
+    link_id: &str,
+    ext_id: &str,
+) -> AtomicIntakeInput {
     AtomicIntakeInput {
         link_id: link_id.into(),
         store_incarnation: h.service.store.identity().incarnation,

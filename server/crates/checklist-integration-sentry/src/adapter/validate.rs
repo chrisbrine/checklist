@@ -29,24 +29,12 @@ pub(super) async fn validate_credential(
     {
         return Err(SourceError::CredentialExpired {
             expired_at: credential.expires_at,
-            message: "Sentry internal integration token has expired".to_owned(),
+            message: "Sentry access token has expired".to_owned(),
         });
     }
     let scopes = fetch_granted_scopes(source, ctx, credential).await?;
     check_declared_scopes(&scopes)?;
-    let orgs = super::organizations::page(source, ctx, credential, None, 2).await?;
-    if orgs.scopes.is_empty() {
-        return Err(SourceError::PermissionMissing {
-            missing_permissions: vec![PERM_ORG_READ.into()],
-            message: "Sentry token cannot access any organization".into(),
-        });
-    }
-    if scopes.is_empty() {
-        for org in orgs.scopes {
-            probe_regional_project_access(source, ctx, credential, &org.host, &org.canonical_id)
-                .await?;
-        }
-    }
+    verify_access(source, ctx, credential, scopes.is_empty()).await?;
     let granted_scopes = if scopes.is_empty() {
         default_inferred_scopes()
     } else {
@@ -127,6 +115,56 @@ fn check_declared_scopes(scopes: &[String]) -> Result<(), SourceError> {
     })
 }
 
+// Continue past local denials while preserving errors from the control plane.
+// Bound both the control-plane walk and the number of regional probes.
+async fn verify_access(
+    source: &SentryIssueSource,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+    probe_projects: bool,
+) -> Result<(), SourceError> {
+    let mut cursor = None;
+    let mut missing = PERM_ORG_READ;
+    for _ in 0..32 {
+        let page =
+            super::organizations::page(source, ctx, credential, cursor.as_deref(), 2).await?;
+        if !page.scopes.is_empty() {
+            missing = PERM_PROJECT_READ;
+        }
+        if (!probe_projects && !page.scopes.is_empty())
+            || can_read_projects(source, ctx, credential, page.scopes).await?
+        {
+            return Ok(());
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Err(SourceError::PermissionMissing {
+                missing_permissions: vec![missing.into()],
+                message: "Sentry token cannot read any organization projects".into(),
+            });
+        }
+    }
+    Err(super::organizations::invalid_cursor())
+}
+
+async fn can_read_projects(
+    source: &SentryIssueSource,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+    orgs: Vec<checklist_integration_core::ExternalScope>,
+) -> Result<bool, SourceError> {
+    for org in orgs {
+        match probe_regional_project_access(source, ctx, credential, &org.host, &org.canonical_id)
+            .await
+        {
+            Ok(()) => return Ok(true),
+            Err(SourceError::ScopeNotFound { .. }) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 async fn probe_regional_project_access(
     source: &SentryIssueSource,
     ctx: &EdgeRequestContext,
@@ -142,9 +180,7 @@ async fn probe_regional_project_access(
             credential,
             region_host,
             &path,
-            ErrorContext::Credential {
-                required_permission: PERM_PROJECT_READ,
-            },
+            ErrorContext::Scope { scope: org_slug },
         )
         .await?;
     Ok(())

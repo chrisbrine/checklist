@@ -18934,18 +18934,6 @@
       ]
     },
     {
-      "id": "a81741c996bc",
-      "sql": "SELECT lower(l.external_scope), l.project_id::text, p.name FROM checklist.integration_links l JOIN checklist.projects p ON p.id = l.project_id WHERE l.provider_id = $1 AND l.host = $2 AND l.removed_at IS NULL AND lower(l.external_scope) = ANY($3)",
-      "sites": [
-        {
-          "crate": "checklist-api-integrations",
-          "file": "server/crates/checklist-api-integrations/src/queries_scopes.rs",
-          "function": "load_linked",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "a8968547e2f7",
       "sql": "SELECT c.result::jsonb,c.payload_id FROM checklist.commands c WHERE c.project_id=$1 AND c.principal=$2 AND c.command_id=$3::uuid::text AND c.method='work_claim' AND c.state='succeeded' AND c.semantic_committed AND c.receipt_kind='command' AND c.incarnation=$5 AND EXISTS ( SELECT FROM checklist.owner_proofs original JOIN checklist.owner_proofs active_proof ON active_proof.device_id=original.device_id AND active_proof.device_generation=original.device_generation AND active_proof.principal=original.principal AND active_proof.incarnation=original.incarnation AND active_proof.project_id=original.project_id WHERE original.command_id=$3 AND original.action='work_claim' AND original.project_id=c.project_id AND original.principal=c.principal AND original.incarnation=c.incarnation AND original.payload_digest=c.digest AND active_proof.challenge_id=$4 AND active_proof.action='work_claim_recover' )",
       "sites": [
@@ -19997,6 +19985,18 @@
       ]
     },
     {
+      "id": "b36cb9b2a938",
+      "sql": "SELECT lower(l.external_scope), l.project_id::text, p.name FROM checklist.integration_links l JOIN checklist.projects p ON p.id = l.project_id WHERE l.provider_id = $1 AND (l.host = $2 OR l.provider_id = 'sentry') AND l.removed_at IS NULL AND lower(l.external_scope) = ANY($3)",
+      "sites": [
+        {
+          "crate": "checklist-api-integrations",
+          "file": "server/crates/checklist-api-integrations/src/queries_scopes.rs",
+          "function": "load_linked",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "b38211f2af49",
       "sql": "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities) VALUES ($1,$2,1,$3,checklist.capability_intersection($4,$5)) ON CONFLICT (project_id,issuer_id) DO UPDATE SET generation=checklist.project_grants.generation+1, capabilities=checklist.capability_intersection(checklist.project_grants.capabilities,excluded.capabilities) WHERE checklist.project_grants.revoked_at IS NULL AND checklist.project_grants.workspace_id=$3 RETURNING capabilities = '[\"full\"]'::jsonb, generation::bigint, capabilities::jsonb",
       "sites": [
@@ -20737,6 +20737,18 @@
           "file": "server/crates/checklist-store-production-service/src/production/private_operations.rs",
           "function": "terminal_backup_create_ids",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "b99714b67243",
+      "sql": "SELECT host, CASE WHEN removed_at IS NULL THEN project_id::text END FROM checklist.integration_links WHERE provider_id = $1 AND (host = $2 OR provider_id = 'sentry') AND lower(external_scope) = $3 ORDER BY removed_at DESC NULLS FIRST, id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-api-integrations",
+          "file": "server/crates/checklist-api-integrations/src/queries_scopes.rs",
+          "function": "scope_identity",
+          "kind": "query_as"
         }
       ]
     },

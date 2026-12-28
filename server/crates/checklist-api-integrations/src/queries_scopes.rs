@@ -129,6 +129,32 @@ async fn fetch_edge_scopes(
     Ok((conn, page))
 }
 
+/// Sentry Cloud routes by organization, but a link's stored host is part of its
+/// item and command identity. Preserve that key even across removal and relinking.
+/// New scopes use a single neutral key so concurrent creates hit the same unique index.
+pub(crate) async fn scope_identity(
+    db: &mut sqlx::PgConnection,
+    conn: &ConnectionRecord,
+    scope: &str,
+) -> ApiRes<(String, Option<String>)> {
+    let sql = "SELECT host, CASE WHEN removed_at IS NULL THEN project_id::text END
+        FROM checklist.integration_links WHERE provider_id = $1
+        AND (host = $2 OR provider_id = 'sentry') AND lower(external_scope) = $3
+        ORDER BY removed_at DESC NULLS FIRST, id LIMIT 1";
+    let identity = sqlx::query_as(sql)
+        .bind(&conn.provider_id)
+        .bind(&conn.host)
+        .bind(scope.trim().to_ascii_lowercase())
+        .fetch_optional(db)
+        .await
+        .map_err(StoreError::from)?;
+    let default = match conn.provider_id.as_str() {
+        "sentry" => "sentry.io",
+        _ => &conn.host,
+    };
+    Ok(identity.unwrap_or_else(|| (default.to_owned(), None)))
+}
+
 async fn load_linked(
     svc: &Svc,
     conn: &ConnectionRecord,
@@ -144,7 +170,7 @@ async fn load_linked(
         .map(|s| s.canonical_id.to_ascii_lowercase())
         .collect();
     let sql = "SELECT lower(l.external_scope), l.project_id::text, p.name FROM checklist.integration_links l \
-               JOIN checklist.projects p ON p.id = l.project_id WHERE l.provider_id = $1 AND l.host = $2 \
+               JOIN checklist.projects p ON p.id = l.project_id WHERE l.provider_id = $1 AND (l.host = $2 OR l.provider_id = 'sentry') \
                AND l.removed_at IS NULL AND lower(l.external_scope) = ANY($3)";
     let q = sqlx::query_as(sql)
         .bind(&conn.provider_id)

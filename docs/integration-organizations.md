@@ -64,8 +64,18 @@ silently return unfiltered results.
   An unbound app lists eligible, active installations and resolves the
   selected owner before using an installation token. Validation keeps the
   app identity independent of any installation.
-- Sentry validation reports a neutral account. The edge resolves the chosen
-  slug against the current credential and checks its allowlisted regional
-  host. Project continuations must still match that organization and region.
+- Sentry validation reports a neutral account. When Sentry omits token
+  permissions, validation probes for project access until one organization
+  succeeds. A local denial allows the next organization or page to be checked.
+  Authentication failures and explicit missing token permissions still fail.
+  The edge resolves the chosen slug against the current credential and checks
+  its allowlisted regional host. Project continuations must still match that organization and region.
   Explicit Sentry organization and unbound GitHub App installation lookups
   stop after 32 provider pages and fail closed if unresolved.
+
+Sentry Cloud identifies a project by its organization and project slugs.
+A regional address controls API routing. Link annotations, duplicate checks
+and preview use the same project across regional and neutral accounts.
+Existing links retain their stored host as part of the imported item identity,
+including after removal and relinking. New scopes use `sentry.io` as the
+storage key. Code hosts continue to distinguish repositories by server.

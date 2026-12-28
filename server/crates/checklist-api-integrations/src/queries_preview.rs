@@ -23,6 +23,7 @@ use crate::commands::edge_validate::{execute_edge, load_usable_connection_creden
 use crate::commands::validate_scope_and_cap;
 use crate::error::{ApiRes, bad, bad_edge_reply};
 use crate::queries::parse_args;
+use crate::queries_scopes::scope_identity;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,22 +101,17 @@ async fn count_items(
 ) -> ApiRes<(u64, u64)> {
     let (mut matching, mut imported) = (0_u64, 0_u64);
     let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
-    for item in items
+    let (host, _) = scope_identity(&mut tx, conn, sid).await?;
+    let scope = sid.to_ascii_lowercase();
+    let provider = &conn.provider_id;
+    for open in items
         .iter()
         .filter(|i| i.normalized_state == NormalizedExternalState::Open)
     {
         matching += 1;
-        let hit = lookup_latest_external_item(
-            &mut tx,
-            &conn.provider_id,
-            &conn.host,
-            sid,
-            &item.external_id,
-        )
-        .await?;
-        if hit.is_some() {
-            imported += 1;
-        }
+        let id = &open.external_id;
+        let hit = lookup_latest_external_item(&mut tx, provider, &host, &scope, id).await?;
+        imported += u64::from(hit.is_some());
     }
     tx.commit().await.map_err(StoreError::from)?;
     Ok((matching, imported))
