@@ -22,16 +22,50 @@ final class NeedsYouVisitTests: XCTestCase {
         return defaults
     }
 
-    func testNativeIsTheDefaultAndEachWindowKeepsItsOwnSwitch() throws {
-        let defaults = try defaults(), visit = NeedsYouVisit(window: nil, defaults: defaults)
-        XCTAssertFalse(visit.preference.shared)
-        visit.preference.shared = true
-        XCTAssertTrue(NeedsYouVisit(window: nil, defaults: defaults).preference.shared)
-        XCTAssertFalse(NeedsYouVisit(window: UUID(), defaults: defaults).preference.shared)
-        XCTAssertFalse(PagePreference(window: nil, defaults: defaults).shared, "Media review has a switch of its own")
-        visit.preference.fallback(.terminated)
-        XCTAssertFalse(visit.preference.shared)
-        XCTAssertTrue(visit.preference.reason?.contains("stopped responding") == true)
+    func testOldPageChoicesCannotChangeWindowNavigationOrRecovery() throws {
+        let defaults = try defaults(), other = UUID()
+        defaults.set(false, forKey: "workspace.page.needs-you.primary.shared")
+        defaults.set(true, forKey: "workspace.page.needs-you.\(other.uuidString).shared")
+        let first = NeedsYouVisit(window: nil, defaults: defaults)
+        let second = NeedsYouVisit(window: other, defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "workspace.page.needs-you.primary.shared"))
+        XCTAssertNil(defaults.object(forKey: "workspace.page.needs-you.\(other.uuidString).shared"))
+        first.show(ask)
+        let expected = first.takeCall()?.json
+        first.preference.fallback(.terminated)
+        XCTAssertNotNil(first.preference.reason)
+        XCTAssertNil(second.preference.reason)
+        XCTAssertNil(second.takeCall())
+        first.preference.retry()
+        first.retry()
+        XCTAssertNil(first.preference.reason)
+        XCTAssertEqual(first.takeCall()?.json, expected)
+        XCTAssertNil(first.takeCall())
+    }
+
+    func testARevokedProjectCannotReopenFromAnAlertOrASearchOnRetry() throws {
+        let visit = NeedsYouVisit(window: nil, defaults: try defaults())
+        visit.show(ask)
+        visit.keep([PageID("other")])
+        visit.retry()
+        XCTAssertNil(visit.open)
+        XCTAssertNil(visit.takeCall())
+        visit.list(project: "p", query: "café")
+        visit.keep([PageID("other")])
+        visit.retry()
+        XCTAssertNil(visit.takeCall())
+    }
+
+    func testAKeyApprovalStaysInTheAppAndDoesNotOpenARequest() throws {
+        let visit = NeedsYouVisit(window: nil, defaults: try defaults())
+        let approval = try XCTUnwrap(OwnerInboxTarget(project: "p", kind: "approval", id: "key"))
+        visit.followInbox(approval)
+        XCTAssertEqual(visit.approval, approval)
+        XCTAssertNil(visit.takeWish())
+        XCTAssertNil(visit.takeCall())
+        visit.follow(ask)
+        XCTAssertNil(visit.approval)
+        XCTAssertEqual(visit.takeWish(), .link(ask))
     }
 
     /// The sidebar, ⌘2 and the Dock menu all end in `arrive`, and an alert in `follow`.
@@ -48,14 +82,14 @@ final class NeedsYouVisitTests: XCTestCase {
         visit.arrive()
         XCTAssertEqual(visit.takeWish(), .count)
         visit.show(exact)
-        XCTAssertEqual(visit.takeCall()?.call?.json, #"{"project_id":"p","request_id":"request-1"}"#)
+        XCTAssertEqual(visit.takeCall()?.json, #"{"project_id":"p","request_id":"request-1"}"#)
         XCTAssertNil(visit.takeCall())
         visit.lead(to: .tickets)
-        XCTAssertEqual(visit.takeCall()?.call?.json, #"{"segment":"tickets"}"#)
+        XCTAssertEqual(visit.takeCall()?.json, #"{"segment":"tickets"}"#)
         XCTAssertNil(visit.open, "The rule found that request closed")
     }
 
-    func testOverviewListSupersedesAnAlertAndKeepsExactProjectAndSearchAcrossSwitch() throws {
+    func testOverviewListSupersedesAnAlertAndKeepsExactProjectAndSearchDuringRecovery() throws {
         let visit = NeedsYouVisit(window: nil, defaults: try defaults())
         let exact = RequestTarget(project: "p".opaqueID, request: "request-1".opaqueID, review: nil)
         visit.show(exact)
@@ -63,22 +97,15 @@ final class NeedsYouVisitTests: XCTestCase {
         visit.list(project: "p", query: "café")
         XCTAssertNil(visit.open)
         XCTAssertNil(visit.takeWish())
-        let link = try XCTUnwrap(visit.link)
-        XCTAssertEqual(link.query, "café")
-        let entry = try InboxEntry(wire(fixtureEntry("request", "request-1")))
-        XCTAssertTrue(link.includes(entry, visible: ["p".opaqueID]))
-        XCTAssertFalse(link.includes(entry, visible: []))
-        let expected = #"{"opens":false,"project_id":"p","query":"café","segment":"requests"}"#
-        XCTAssertEqual(visit.takeCall()?.call?.json, expected)
-        visit.switched()
-        XCTAssertEqual(visit.takeCall()?.call?.json, expected)
+        visit.retry()
+        XCTAssertEqual(visit.takeCall()?.json, #"{"opens":false,"project_id":"p","query":"café","segment":"requests"}"#)
+        XCTAssertNil(visit.takeCall())
         visit.list(project: "other", query: nil)
-        XCTAssertFalse(try XCTUnwrap(visit.link).includes(entry, visible: ["p".opaqueID, "other".opaqueID]))
+        XCTAssertEqual(visit.takeCall()?.json, #"{"opens":false,"project_id":"other","query":"","segment":"requests"}"#)
         visit.list(project: nil, query: "café")
-        XCTAssertEqual(visit.takeCall()?.call?.json, #"{"opens":false,"query":"café","segment":"requests"}"#)
+        XCTAssertEqual(visit.takeCall()?.json, #"{"opens":false,"query":"café","segment":"requests"}"#)
         visit.show(exact)
-        XCTAssertEqual(visit.link?.query, "")
-        XCTAssertEqual(visit.takeCall()?.call?.json, #"{"project_id":"p","request_id":"request-1"}"#)
+        XCTAssertEqual(visit.takeCall()?.json, #"{"project_id":"p","request_id":"request-1"}"#)
     }
 
     func testDockMenuNamesTheCountOfTheBadge() throws {

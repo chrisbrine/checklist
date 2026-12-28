@@ -5,15 +5,26 @@ import XCTest
 @testable import ChecklistOwner
 @testable import ChecklistTransport
 
-/// CL-824: the media form of Needs You with the lists around it. The form shows no suggestion, so all that stands there is the owner's.
+/// CL-824: exercise the trusted form and its local receipt sheet without a second request list.
 final class MediaNeedsYouTests: MediaPageCase {
-    private struct NeedsYou: View {
+    private struct Decision: View {
         let model: OwnerInboxModel
         let client: ChecklistClient
+        let entry: InboxEntry
+        @State private var showing = true
+        @State private var receipts = false
 
         var body: some View {
-            OwnerInboxView(model: model, client: client, visibleProjects: ["p".opaqueID], openTicket: { _ in }, openProject: { _ in })
-                .task(id: model.refreshID) { try? await model.read(using: client) }
+            VStack {
+                if receipts {
+                    InboxMediaReceipts(model: model, client: client, visible: ["p".opaqueID])
+                } else if showing {
+                    Button("Back") { showing = false }
+                    Button("Receipts") { receipts = true }
+                    ScrollView { OwnerMediaView(entry: entry, client: client, didSend: model.invalidate) }
+                }
+            }
+            .task(id: model.refreshID) { try? await model.read(using: client) }
         }
     }
 
@@ -21,7 +32,7 @@ final class MediaNeedsYouTests: MediaPageCase {
     private let sign = "Sign decision for Item 0", receipt = "Media decision · item-0"
     private let changed = "The target changed. Refresh and inspect the current version."
 
-    /// Opens Needs You and the first waiting take in it. No live event arrives, so the lists know only what the form tells them.
+    /// No live event arrives. Only the callback can cause a read after the owner acts.
     private func open(_ takes: [MediaPageNetwork.Take], _ prepare: (MediaPageNetwork) -> Void = { _ in },
                       _ test: (HostedView, OwnerInboxModel, MediaPageNetwork, OwnerFixture) async throws -> Void) async throws {
         let network = try await MediaPageNetwork(takes)
@@ -29,10 +40,11 @@ final class MediaNeedsYouTests: MediaPageCase {
         try await network.open(windows: 0) { _, fixture in
             fixture.device.permit(8)
             let model = OwnerInboxModel(windowID: UUID())
-            let view = HostedView(NeedsYou(model: model, client: fixture.client), size: CGSize(width: 1_300, height: 1_500))
+            let page = try await OwnerInboxPage.read(fixture.client, status: .open)
+            let entry = try XCTUnwrap(page.entries.first)
+            let view = HostedView(Decision(model: model, client: fixture.client, entry: entry), size: CGSize(width: 1_300, height: 1_500))
             defer { view.close() }
-            try await view.wait("the waiting takes") { model.entries.count == takes.count && model.count == takes.count }
-            try await openRow("Waiting take 0", in: view)
+            try await view.wait("the waiting takes") { page.entries.count == takes.count && model.count == takes.count }
             try await view.wait("the form") { view.isEnabled("Inspect original") }
             try await test(view, model, network, fixture)
         }
@@ -70,15 +82,17 @@ final class MediaNeedsYouTests: MediaPageCase {
         }
     }
 
-    /// The waiting list, the count and the receipts under Answered follow each step of the owner at once.
+    /// The waiting count and saved receipts follow each step of the owner at once.
     func testTheListsFollowADecisionAndItsReceipt() async throws {
-        try await open([alone, alone]) { view, model, _, _ in
+        try await open([alone, alone]) { view, model, _, fixture in
             try await view.press("Inspect original")
             try await view.pick("Approve", from: "Choose…")
             try await view.press(sign)
             try await view.wait("the receipt") { view.shows("Decision recorded") && view.isEnabled("Acknowledge receipt") }
-            try await view.wait("one waiting take") { model.count == 1 && model.entries.map(\.id.id) == ["item-1"] }
-            try await view.press("Answered")
+            try await view.wait("one waiting take") { model.count == 1 }
+            let remaining = try await OwnerInboxPage.read(fixture.client, status: .open)
+            XCTAssertEqual(remaining.entries.map(\.id.id), ["item-1"])
+            try await view.press("Receipts")
             try await openRow(receipt, in: view)
             try await view.wait("the receipt of the earlier visit") { view.shows("Decision recorded") && view.isEnabled("Acknowledge receipt") }
             XCTAssertFalse(view.shows(sign), "A receipt stands alone")
@@ -91,7 +105,7 @@ final class MediaNeedsYouTests: MediaPageCase {
 
     /// The owner signs and goes back to the list before the reply is there.
     func testTheListsHearOfADecisionWhoseFormIsGone() async throws {
-        try await open([alone, alone], { $0.sending.add(0.7) }) { view, model, network, _ in
+        try await open([alone, alone], { $0.sending.add(0.7) }) { view, model, network, fixture in
             try await view.press("Inspect original")
             try await view.pick("Approve", from: "Choose…")
             try await view.press(sign)
@@ -99,7 +113,9 @@ final class MediaNeedsYouTests: MediaPageCase {
             try await view.press("Back")
             try await view.wait("no form") { !view.shows(sign) }
             XCTAssertEqual(model.count, 2)
-            try await view.wait("one waiting take") { model.count == 1 && model.entries.map(\.id.id) == ["item-1"] }
+            try await view.wait("one waiting take") { model.count == 1 }
+            let remaining = try await OwnerInboxPage.read(fixture.client, status: .open)
+            XCTAssertEqual(remaining.entries.map(\.id.id), ["item-1"])
             XCTAssertEqual(network.decisions.values.count, 1)
         }
     }

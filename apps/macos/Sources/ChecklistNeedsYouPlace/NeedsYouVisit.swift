@@ -7,21 +7,19 @@ import ChecklistTransport
 import Foundation
 import Observation
 
-/// What one window remembers about Needs You, on both pages: which page, which request, and what still has to open.
+/// Navigation and pending links belong to the window, including while the page is restarting.
 @MainActor @Observable
 package final class NeedsYouVisit {
     enum Wish: Equatable { case count, link(RequestTarget?) }
 
     package let preference: PagePreference
-    /// The request that the window shows, or showed last.
     package internal(set) var open: RequestTarget?
     package internal(set) var notice: String?
+    var approval: OwnerInboxTarget?
     private var wish: Wish?
-    /// Rises with every wish.
     private(set) var turn = 0
-    /// What the native page follows, and what the shared page still has to hear.
-    private(set) var link: OwnerInboxLink?
-    private(set) var call: OwnerInboxLink?
+    private(set) var activation = 0
+    private var call: NeedsYouCall?
     /// The review of an alert. The request can belong to another one by now.
     private(set) var expected: RequestTarget?
 
@@ -35,30 +33,56 @@ package final class NeedsYouVisit {
     /// An Overview search goes straight to a list. It must never run count arrival or reopen a previous alert.
     package func list(project: String?, query: String?) {
         (open, expected, notice, wish, turn) = (nil, nil, nil, nil, turn + 1)
-        lead(OwnerInboxLink(arrival: .filtered(project: project.opaqueID, query: query ?? "")))
+        approval = nil
+        lead(.filtered(project: project, query: query ?? ""))
     }
 
-    func switched() {
-        if let open { show(open) }
-        else if case .filtered = link?.arrival { call = link }
+    package func followInbox(_ target: OwnerInboxTarget) {
+        guard target.isApproval else { return follow(target.requestTarget) }
+        (wish, call, notice, approval, turn) = (nil, nil, nil, target, turn + 1)
     }
 
     /// An alert, a backup link or a note leads to one request. An alert of an older release can lack it.
     package func follow(_ target: RequestTarget?) { want(.link(target)) }
 
-    private func want(_ next: Wish) { (wish, notice, turn) = (next, nil, turn + 1) }
+    private func want(_ next: Wish) { (wish, call, notice, approval, turn) = (next, nil, nil, nil, turn + 1) }
 
     func takeWish() -> Wish? {
         defer { wish = nil }
         return wish
     }
 
-    func takeCall() -> OwnerInboxLink? {
+    func takeCall() -> NeedsYouCall? {
         defer { call = nil }
         return call
     }
 
-    private func lead(_ next: OwnerInboxLink?) { (link, call) = (next, next) }
+    private func lead(_ next: NeedsYouCall) {
+        call = next
+        activation += 1
+    }
+
+    /// Revoked projects must not leave a request for Retry to reopen.
+    func keep(_ projects: Set<PageID>) {
+        if let open, !projects.contains(open.shared.project) {
+            self.open = nil
+            expected = nil
+        }
+        switch call {
+        case .open(let request), .row(let request):
+            if !projects.contains(request.project) { call = nil }
+        case .filtered(let project?, _):
+            if !projects.contains(PageID(project)) { call = nil }
+        default: break
+        }
+    }
+
+    /// Restore the last request only if a more recent navigation has not superseded it.
+    func retry() {
+        guard wish == nil else { return }
+        if call != nil { activation += 1 }
+        else if let open { lead(.open(open.shared)) }
+    }
 
     /// Nothing: the app could not read what is open. Then the window stays as it is and says so.
     func lead(to arrival: NeedsYouArrival?) {
@@ -66,17 +90,15 @@ package final class NeedsYouVisit {
         if case .request(let request) = arrival { return show(request.target) }
         (open, expected) = (nil, nil)
         switch arrival {
-        case .row(let request): lead(OwnerInboxLink(arrival: .row(request.target)))
-        case .tickets: lead(OwnerInboxLink(arrival: .tickets))
-        default: lead(OwnerInboxLink(arrival: .requests))
+        case .row(let request): lead(.row(request))
+        case .tickets: lead(.tickets)
+        default: lead(.list)
         }
     }
 
-    /// Both pages open the same request, also after a switch and after the shared page failed.
     func show(_ target: RequestTarget) {
         (open, expected) = (target, target.review == nil ? nil : target)
-        lead(OwnerInboxTarget(project: target.project.rawValue, request: target.request.rawValue, review: target.review?.rawValue)
-            .map { OwnerInboxLink(target: $0) })
+        lead(.open(target.shared))
     }
 
     /// The app read the request. It can belong to another review than the alert said.
@@ -90,27 +112,17 @@ package final class NeedsYouVisit {
 
 extension NeedsYouVisit {
     /// Reads what is open now in the list that the window shows, once more when it changed meanwhile. Nothing: it could not be read.
-    func arrival(_ client: ChecklistClient, visible: Set<OpaqueID>?, shared: Bool) async -> NeedsYouArrival? {
+    func arrival(_ client: ChecklistClient, visible: Set<OpaqueID>?) async -> NeedsYouArrival? {
         let sees: (NeedsYouRequest) -> Bool = { visible?.contains($0.target.project) ?? true }
         for _ in 0..<2 {
             do {
                 let before = open.flatMap { sees($0.shared) ? $0 : nil }, isKept = if let before { try await isOpen(before, client) } else { false }
                 return try await NeedsYouArrival.find(kept: isKept ? before?.shared : nil, sees: sees, tickets: { try await currentOwnerTicketCount(using: client) }) {
-                    try await shared ? sharedPart(client, from: $0) : nativePart(client, from: $0)
+                    try await sharedPart(client, from: $0)
                 }
             } catch ClientError.refused(_, "CURSOR_RESET") { continue } catch { return nil }
         }
         return nil
-    }
-
-    /// The native list goes by project. A key approval has no request, and it stays there.
-    private func nativePart(_ client: ChecklistClient, from cursor: String?) async throws -> NeedsYouWaiting {
-        let page = try await OwnerInboxPage.read(client, status: .open, cursor: cursor, namespace: "needs-you-arrival")
-        let rows = page.entries.filter { [.request, .review].contains($0.id.kind) }.map { entry -> NeedsYouWaiting.Row in
-            let id = entry.record["request_id"].string ?? entry.id.id
-            return (request: .init(project: PageID(entry.id.project ?? ""), id: PageID(id)), blocks: entry.blocking)
-        }
-        return NeedsYouWaiting(rows, count: page.actionableCount, next: page.next)
     }
 
     /// The list of the shared page starts with the newest.

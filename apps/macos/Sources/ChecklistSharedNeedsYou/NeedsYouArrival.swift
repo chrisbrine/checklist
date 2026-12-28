@@ -10,7 +10,7 @@ package struct NeedsYouWaiting: Sendable {
     package init(_ rows: [Row], count: Int, next: String?) { (self.rows, self.count, self.next) = (rows, count, next) }
 }
 
-/// Where a count leads. It has no single request, so it has a rule. Both pages follow it, each with its own list.
+/// Where a count leads. It has no single request, so it has a rule.
 package enum NeedsYouArrival: Equatable, Sendable {
     case request(NeedsYouRequest), row(NeedsYouRequest), list, tickets
 

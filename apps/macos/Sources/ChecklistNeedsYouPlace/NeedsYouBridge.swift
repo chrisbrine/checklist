@@ -43,7 +43,12 @@ final class NeedsYouBridge: NeedsYouDesk {
 
     /// A key approval has no record that could make its row, so its list is never offered.
     func sheets() async -> Set<String> {
-        (try? await MediaDecisionHistory.entries(using: client))?.isEmpty == false ? ["media_receipts"] : []
+        guard let receipts = try? await MediaDecisionHistory.entries(using: client) else { return [] }
+        let visible = receipts.contains { entry in
+            guard let project = entry.id.project else { return false }
+            return scope?.contains(PageID(project)) == true
+        }
+        return visible ? ["media_receipts"] : []
     }
 
     /// The strip stands only on the versions that the page shows. Another one is read again there first, and nothing can be edited
@@ -76,6 +81,7 @@ final class NeedsYouBridge: NeedsYouDesk {
 
     func keep(_ projects: Set<PageID>) {
         (scope, offered) = (projects, nil)
+        visit.keep(projects)
         if let wanted, !projects.contains(wanted.project) { self.wanted = nil }
         if let desk, !projects.contains(desk.target.shared.project) { session = nil }
     }

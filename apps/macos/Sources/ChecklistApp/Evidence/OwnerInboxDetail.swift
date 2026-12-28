@@ -2,58 +2,8 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-package struct OwnerInboxDetail<Links: View, Content: View>: View {
-    let entry: InboxEntry
-    let close: () -> Void
-    let links: () -> Links
-    let content: () -> Content
-
-    package init(entry: InboxEntry, close: @escaping () -> Void, @ViewBuilder links: @escaping () -> Links,
-                 @ViewBuilder content: @escaping () -> Content) {
-        (self.entry, self.close, self.links, self.content) = (entry, close, links, content)
-    }
-
-    package var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            Divider()
-            if entry.id.kind == .request || entry.id.kind == .review {
-                content()
-            } else {
-                ScrollView { content().ownerDetailWidth() }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .tint(.checklistAccentText)
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            HStack {
-                Button("Back", systemImage: "chevron.left", action: close)
-                Spacer()
-                Button("Close", systemImage: "xmark", action: close)
-                    .labelStyle(.iconOnly)
-                    .keyboardShortcut(.cancelAction)
-                    .help("Close detail")
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Spacing.control) { metadata }
-                VStack(alignment: .leading, spacing: Spacing.small) { metadata }
-            }
-        }
-        .padding(.horizontal, Spacing.page)
-        .padding(.vertical, Spacing.control)
-        .background(.bar)
-    }
-
-    @ViewBuilder private var metadata: some View {
-        links()
-        if let requester = entry.requester {
-            Text("Requested by \(requester)").fixedSize(horizontal: false, vertical: true)
-        }
-        if entry.blocking { Label("Blocking", systemImage: "exclamationmark.circle") }
-    }
+package extension EnvironmentValues {
+    @Entry var ownerInboxReadNamespace: String? = nil
 }
 
 package extension View {

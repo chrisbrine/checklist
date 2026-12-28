@@ -1,7 +1,5 @@
-import AppKit
-import ChecklistStyle
 import ChecklistTransport
-import SwiftUI
+import Foundation
 
 package enum RequestResponse: String, CaseIterable, Hashable, Sendable {
     case answer, partial, clarification, cannotDo = "cannot_do", snooze, unsnooze, cancel
@@ -78,46 +76,6 @@ package struct OwnerRequestGuidance: Equatable, Sendable {
         }
     }
 
-    package func menuSubtitle(for action: RequestResponse) -> String? {
-        if let reason = blockedReason(for: action) { return reason }
-        switch action {
-        case .partial: return "Saves your reply and keeps this request open until required items are answered."
-        case .clarification: return "Sends your question and keeps this request open in Needs You."
-        case .cannotDo: return "Sends your explanation and keeps this request open in Needs You."
-        default: return nil
-        }
-    }
-
-    package func confirmationMessage(for action: RequestResponse, title: String, formRevision: Int64) -> String {
-        let header = "\(title) · form \(formRevision)"
-        switch action {
-        case .answer where hasNotChecked:
-            return "\(header). Records Not checked with your reason and keeps this request open in Needs You."
-        case .answer: return "\(header). Sends your complete answer and closes this request."
-        case .partial:
-            let tail = missingAnswerParts.isEmpty ? "all required items are answered" : missingAnswerParts.joined(separator: "; ")
-            return "\(header). Saves your reply and keeps this request open in Needs You until: \(tail)."
-        case .clarification: return "\(header). Sends your clarification question and keeps this request open in Needs You."
-        case .cannotDo: return "\(header). Sends your explanation and keeps this request open in Needs You."
-        default: return header
-        }
-    }
-
-    package func stayOpenMessage(after action: RequestResponse?) -> String {
-        let saved: String = switch action {
-        case .partial: "Partial answer saved."
-        case .clarification: "Clarification request saved."
-        case .cannotDo: "Cannot do response saved."
-        case .answer: "Response saved with Not checked."
-        default: "Response saved."
-        }
-        let remaining = missingAnswerParts.joined(separator: "; ")
-        if remaining.isEmpty {
-            return "\(saved) Your sent inputs were cleared. This request stays open in Needs You until you send a final answer or cancel it."
-        }
-        return "\(saved) Your sent inputs were cleared. This request stays open in Needs You until you complete: \(remaining)."
-    }
-
     package static func leavesInbox(status: InboxStatus, response: RequestResponse?, result: OwnerResult) -> Bool {
         guard case .committed(_, let data) = result else { return false }
         let body = data["request"] == .null ? data : data["request"]
@@ -142,120 +100,5 @@ package struct OwnerRequestGuidance: Equatable, Sendable {
             let compact = item.trimmingCharacters(in: .whitespacesAndNewlines)
             return "“\(compact.count > 90 ? String(compact.prefix(87)) + "…" : compact)”"
         }.joined(separator: ", ")
-    }
-}
-
-package struct OwnerRequiredLabel: View {
-    let text: String
-    package init(_ text: String) { self.text = text }
-    package var body: some View {
-        Text(text).checklistFont(.captionStrong).foregroundStyle(StatusPillColors.foreground(category: "blocked"))
-    }
-}
-
-package struct OwnerStayOpenBanner: View {
-    let text: String
-    package init(_ text: String) { self.text = text }
-    package var body: some View {
-        Label(text, systemImage: "info.circle")
-            .checklistFont(.callout).fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading).checklistCard(padding: Spacing.control)
-    }
-}
-
-package struct OwnerUnretainedFileRow: View {
-    let record: WatchValue
-    package init(record: WatchValue) { self.record = record }
-    package var body: some View {
-        LabeledContent(record["name"].string ?? "Recorded file") {
-            Text(["File not retained", record["sha256"].string, record["recorded_at"].string]
-                .compactMap { $0 }.joined(separator: " · ")).textSelection(.enabled)
-        }.checklistFont(.caption)
-    }
-}
-
-package struct OwnerCheckInstructions: View {
-    let command: WatchValue
-    package init(command: WatchValue) { self.command = command }
-    package var body: some View {
-        if let text = command["text"].string { instructions(text) }
-    }
-
-    private func instructions(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            Text("Run this check").checklistFont(.bodyStrong)
-            if let reason = command["reason"].string { Text(reason) }
-            Text(verbatim: text).checklistFont(.codeCallout).textSelection(.enabled)
-            if let directory = command["working_directory"].string { Text("In \(directory)").textSelection(.enabled) }
-            if let expected = command["expected_result"].string { Text("Expected result · \(expected)") }
-            Button("Copy command", systemImage: "document.on.document") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading).checklistCard(padding: Spacing.control)
-    }
-}
-
-package struct OwnerRequestFooter: View {
-    let actions: [RequestResponse]
-    let unavailable: Set<RequestResponse>
-    let guidance: OwnerRequestGuidance?
-    let respond: (RequestResponse) -> Void
-
-    package init(
-        actions: [RequestResponse], unavailable: Set<RequestResponse>,
-        guidance: OwnerRequestGuidance? = nil, respond: @escaping (RequestResponse) -> Void
-    ) {
-        (self.actions, self.unavailable, self.guidance, self.respond) = (actions, unavailable, guidance, respond)
-    }
-
-    package var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            if let hint = primaryHint { OwnerStepHint(text: hint) }
-            ViewThatFits(in: .horizontal) {
-                HStack { alternatives; Spacer(); send }
-                VStack(alignment: .leading, spacing: Spacing.small) { alternatives; send }
-            }
-        }
-        .padding(.horizontal, Spacing.page).padding(.vertical, Spacing.control).background(.bar)
-    }
-
-    private var primary: RequestResponse? {
-        actions.contains(.answer) ? .answer : (actions.contains(.partial) ? .partial : nil)
-    }
-
-    private var primaryHint: String? {
-        guard let primary else { return nil }
-        if let reason = guidance?.blockedReason(for: primary) { return reason }
-        if unavailable.contains(primary) { return "Cannot send this response right now." }
-        return primary == .partial
-            ? "Partial answers save your reply and keep this request open until remaining required items are answered." : nil
-    }
-
-    @ViewBuilder private var send: some View {
-        if let primary {
-            Button(primary.title) { respond(primary) }
-                .buttonStyle(.borderedProminent).tint(.checklistAccent)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(unavailable.contains(primary))
-                .accessibilityHint(guidance?.blockedReason(for: primary) ?? "")
-        }
-    }
-
-    @ViewBuilder private var alternatives: some View {
-        let otherActions = actions.filter { $0 != primary }
-        if !otherActions.isEmpty {
-            Menu("Other response") { ForEach(otherActions, id: \.self) { alternativeButton($0) } }
-        }
-    }
-
-    private func alternativeButton(_ action: RequestResponse) -> some View {
-        let subtitle = guidance?.menuSubtitle(for: action)
-        return Button(role: action == .cancel ? .destructive : nil) { respond(action) } label: {
-            Text(action.title)
-            if let subtitle { Text(subtitle) }
-        }
-        .disabled(unavailable.contains(action))
     }
 }

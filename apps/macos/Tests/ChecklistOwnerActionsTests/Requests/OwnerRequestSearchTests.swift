@@ -21,60 +21,49 @@ final class OwnerRequestSearchTests: XCTestCase {
         }
         try await fixture.withSession { _ in
             let model = OwnerInboxModel(windowID: UUID())
-            model.setOpen(true)
-            model.select(.answered)
-            model.search("  Café notes  ")
             try await model.read(using: fixture.client)
-            XCTAssertEqual(model.entries.map(\.id.id), ["exact-first"])
-            XCTAssertEqual(model.matches, 2)
+            let first = try await OwnerInboxPage.read(fixture.client, status: .answered, text: "Café notes")
+            XCTAssertEqual(first.entries.map(\.id.id), ["exact-first"])
+            XCTAssertEqual(first.total, 2)
+            XCTAssertEqual(first.next, "page-two")
+            let next = try await OwnerInboxPage.read(fixture.client, status: .answered, cursor: first.next, text: "Café notes")
+            XCTAssertEqual(next.entries.map(\.id.id), ["exact-second"])
+            XCTAssertNil(next.next)
             XCTAssertEqual(model.count, 9)
-            XCTAssertEqual(model.next, "page-two")
-            try await model.read(using: fixture.client, more: true)
-            XCTAssertEqual(model.entries.map(\.id.id), ["exact-first", "exact-second"])
-            XCTAssertEqual(model.count, 9)
-            XCTAssertNil(model.next)
-            XCTAssertNil(model.issue)
             XCTAssertEqual(fixture.requests("/v1/workspace").count, 3)
         }
     }
 
-    func testHumanRequestSearchFencesLateResultAndScopeRefusal() async throws {
-        let held = Record<LoopbackHTTPS.Reply>()
+    func testBadgeFencesLateResultAndScopeRefusal() async throws {
+        let held = Record<LoopbackHTTPS.Reply>(), calls = Record<String>()
         let fixture = try OwnerFixture { request, reply, _ in
             guard let query = Self.query(request) else { return false }
-            switch query["text"] {
-            case .none: return Self.count(query, reply)
-            case "old": held.add(reply)
-            case "current": Self.result(reply, id: "exact-current")
-            case "denied": reply.json(403, ["error": ["code": "SCOPE_DENIED"]])
-            default: return false
+            switch calls.add("read") {
+            case 1: held.add(reply)
+            case 2: return Self.count(query, reply)
+            default: reply.json(403, ["error": ["code": "SCOPE_DENIED"]])
             }
             return true
         }
         try await fixture.withSession { _ in
             let model = OwnerInboxModel(windowID: UUID())
-            model.setOpen(true)
-            model.search("old")
             let previous = Task { try await model.read(using: fixture.client) }
             defer { previous.cancel() }
             let oldReply = try await Self.awaitReply(held)
-            model.search("current")
+            model.invalidate()
             try await model.read(using: fixture.client)
             Self.result(oldReply, id: "stale")
             try await previous.value
-            XCTAssertEqual(model.entries.map(\.id.id), ["exact-current"])
+            XCTAssertEqual(model.count, 9)
             XCTAssertNil(model.issue)
-            model.search("denied")
             try await model.read(using: fixture.client)
-            XCTAssertEqual(model.entries, [])
             XCTAssertEqual(model.issue, "Access denied")
-            XCTAssertTrue(model.scopeRefused)
+            XCTAssertFalse(model.allows("p", visible: ["p".opaqueID]))
             XCTAssertNil(model.count)
-            XCTAssertEqual(fixture.requests("/v1/workspace").count, 4)
         }
     }
 
-    func testHumanRequestSearchMissingRouteIsEmptyWithoutRetry() async throws {
+    func testMissingSearchRouteDoesNotChangeTheBadgeOrRetry() async throws {
         let fixture = try OwnerFixture { request, reply, _ in
             guard let query = Self.query(request) else { return false }
             switch query["text"] {
@@ -87,17 +76,15 @@ final class OwnerRequestSearchTests: XCTestCase {
         }
         try await fixture.withSession { _ in
             let model = OwnerInboxModel(windowID: UUID())
-            model.setOpen(true)
+            try await model.read(using: fixture.client)
             for text in ["missing", "unsupported"] {
-                model.search(text)
-                try await model.read(using: fixture.client)
-                XCTAssertEqual(model.entries, [])
-                XCTAssertNil(model.issue)
-                XCTAssertNil(model.next)
+                do {
+                    _ = try await OwnerInboxPage.read(fixture.client, status: .open, text: text)
+                    XCTFail("Expected unavailable search")
+                } catch let error as ClientError { XCTAssertTrue(error.isUnavailableProjection) }
                 XCTAssertEqual(model.count, 9)
-                XCTAssertFalse(model.loading)
             }
-            XCTAssertEqual(fixture.requests("/v1/workspace").count, 4)
+            XCTAssertEqual(fixture.requests("/v1/workspace").count, 3)
         }
     }
 

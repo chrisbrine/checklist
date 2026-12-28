@@ -9,63 +9,13 @@ import XCTest
 @testable import ChecklistSharedWeb
 @testable import ChecklistTransport
 
-/// Where alerts, counts and VoiceOver lead in the window of the app, on the native page and on the shared one.
+/// Where alerts, counts and VoiceOver lead in the window of the app.
 extension WebPageTests {
-    // MARK: - Native
-
-    @MainActor
-    func testTheNativeListGoesToABlockerOnItsSecondPage() async throws {
-        try await needsYou(NeedsYouNetwork(count: 60, blocks: [51])) { window, _ in
-            let visit = window.state.needsYou
-            try await window.wait("the first page") { window.state.inbox.entries.count == 50 }
-            visit.arrive()
-            try await window.wait("the second page") { window.state.inbox.entries.contains { $0.id.id == "request-51" } }
-            XCTAssertEqual(visit.link?.arrival, .row(RequestTarget(project: "p".opaqueID, request: "request-51".opaqueID)))
-            let view = try HostedView(of: window.window)
-            try await view.wait("the row on the screen") { view.views(NSScrollView.self).contains { $0.documentVisibleRect.minY > 1_000 } }
-            XCTAssertNil(visit.open, "Several are open, so none is opened")
-        }
-    }
-
-    /// A link without a request and an empty count both end at the open requests, whatever stood there before.
-    @MainActor
-    func testAnOldAlertAndAnEmptyCountBringTheNativeListBack() async throws {
-        let network = NeedsYouNetwork(["p", "q"])
-        try await needsYou(network) { window, _ in
-            let visit = window.state.needsYou, view = try HostedView(of: window.window)
-            let isList: @MainActor () -> Bool = { view.views(NSTextField.self).contains { $0.isEditable } }
-            visit.follow(alert)
-            try await view.wait("the request") { view.texts.contains { $0.hasPrefix("What did you see?") } }
-            window.state.inbox.search("nothing has this name")
-            visit.follow(nil)
-            try await view.wait("the list") { window.state.inbox.searchText.isEmpty && window.state.inbox.entries.count == 2 && !view.texts.contains { $0.hasPrefix("What did you see?") } }
-            XCTAssertEqual(visit.notice, "Open the request from the list.")
-            XCTAssertNil(visit.open, "A switch to the other page does not bring the request back")
-
-            visit.lead(to: .tickets)
-            try await view.wait("Your tickets") { !isList() }
-            visit.follow(nil)
-            try await view.wait("the list again") { isList() }
-
-            visit.lead(to: .tickets)
-            try await view.wait("Your tickets again") { !isList() }
-            _ = network.open.add([])
-            _ = network.tickets.add(0)
-            visit.arrive()
-            try await view.wait("the empty list") { isList() }
-            XCTAssertEqual(visit.link?.arrival, .requests)
-            XCTAssertNil(visit.notice)
-        }
-    }
-
-    // MARK: - Shared
-
     /// VoiceOver presses a button of the page, and the app sees no event. Without a strip the app shows the button itself.
     @MainActor
     func testVoiceOverGetsANativeButtonBesideAPageWithoutAStrip() async throws {
         var opened: [String] = []
         try await needsYou(NeedsYouNetwork(["p", "q"]), open: { opened.append($0) }) { window, _ in
-            window.state.needsYou.preference.shared = true
             try await window.wait("the shared list") { try await window.holds("document.body.innerText.includes('Question of q')") }
             let view = try HostedView(of: window.window)
             for (kind, fields, button, wanted) in [("open_ticket", ["project_id": "q", "task_id": "t"], "Open the ticket", "ticket t"),
@@ -89,7 +39,6 @@ extension WebPageTests {
     @MainActor
     func testTheSharedListGoesToABlockerOnItsSecondPage() async throws {
         try await needsYou(NeedsYouNetwork(count: 60, blocks: [5])) { window, _ in
-            window.state.needsYou.preference.shared = true
             window.state.needsYou.arrive()
             try await window.wait("the row") { try await window.holds(#"document.activeElement?.dataset.key === 'request:["p","request-5"]'"#) }
             let isOpen = try await window.holds("document.querySelector('[data-request]').dataset.request === 'open'")
@@ -101,7 +50,6 @@ extension WebPageTests {
     func testAnOldAlertBringsTheSharedListBackFromEveryView() async throws {
         try await needsYou(NeedsYouNetwork(["p", "q"])) { window, fixture in
             let visit = window.state.needsYou, form = "document.querySelector(\"[data-key='field:notes:text']\")"
-            visit.preference.shared = true
             visit.follow(alert)
             try await window.wait("the request") { try await window.holds("\(form) && !\(form).readOnly") }
             visit.follow(nil)
@@ -118,6 +66,22 @@ extension WebPageTests {
         }
     }
 
+    @MainActor
+    func testAnEmptyCountReturnsFromYourTicketsToOpenRequests() async throws {
+        let network = NeedsYouNetwork(["p", "q"])
+        try await needsYou(network) { window, _ in
+            let visit = window.state.needsYou
+            visit.lead(to: .tickets)
+            try await window.wait("Your tickets") { try await window.holds("\(pressed).startsWith('Your tickets')") }
+            network.open.add([])
+            network.tickets.add(0)
+            visit.arrive()
+            try await window.wait("open requests") { try await window.holds("\(pressed).startsWith('Requests')") }
+            XCTAssertNil(visit.open)
+            XCTAssertNil(visit.notice)
+        }
+    }
+
     /// The agent sends a new form twice. The owner takes the first one on the strip, and the second one with another alert.
     @MainActor
     func testANewFormComesToPageAndStripTogether() async throws {
@@ -126,7 +90,6 @@ extension WebPageTests {
             let visit = window.state.needsYou, desk = RequestDesk.of(fixture.client, alert), form = "document.querySelector(\"[data-key='field:notes:text']\")"
             func type(_ text: String) async throws { try await window.run("\(form).focus(); document.execCommand('insertText', false, '\(text)')") }
             var written: String? { desk.projection.fields["notes".opaqueID]?.value.string }
-            visit.preference.shared = true
             visit.follow(alert)
             try await window.wait("the request") { try await window.holds("\(form) && !\(form).readOnly") }
             try await type("Night")
@@ -162,7 +125,6 @@ extension WebPageTests {
         let network = NeedsYouNetwork(["p", "q"])
         try await needsYou(network) { window, fixture in
             let visit = window.state.needsYou, view = try HostedView(of: window.window), form = "document.querySelector(\"[data-key='field:notes:text']\")"
-            visit.preference.shared = true
             try await window.wait("the shared list") { try await window.holds("document.body.innerText.includes('Question of q')") }
             network.reads.hold()
             visit.follow(alert)

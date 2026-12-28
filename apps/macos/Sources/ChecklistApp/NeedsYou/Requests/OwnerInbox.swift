@@ -1,8 +1,9 @@
 import ChecklistOwner
 import ChecklistTransport
 
-public struct OwnerInboxTarget: Equatable, Sendable {
+public struct OwnerInboxTarget: Hashable, Sendable {
     let id: InboxEntry.ID
+    package var isApproval: Bool { id.kind == .approval }
     package let requestTarget: RequestTarget?
 
     public init?(project: String, request: String, review: String?) {

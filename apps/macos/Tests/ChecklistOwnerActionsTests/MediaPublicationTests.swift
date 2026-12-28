@@ -113,13 +113,12 @@ extension MediaActionTests {
         let startup = try await resumed.recoverCommand(decisionID)
         XCTAssertEqual(startup?.id, decisionID)
         let inbox = await OwnerInboxModel()
-        await inbox.setOpen(true)
         try await inbox.read(using: resumed)
-        let openRows = await inbox.entries
+        let openRows = try await OwnerInboxPage.read(resumed, status: .open).entries
         let openCount = await inbox.count
         XCTAssertTrue(openRows.isEmpty)
         XCTAssertEqual(openCount, 0)
-        await inbox.select(.answered)
+        await inbox.showReceipts(true)
         try await inbox.read(using: resumed)
         let history = await inbox.mediaHistory
         let recoveryRow = try XCTUnwrap(history.first)
@@ -185,11 +184,10 @@ extension MediaActionTests {
             await resumedConnection.reconcilePending(resumed)
             XCTAssertEqual(fixture.requests(receiptPath).map(\.method), ["GET"])
             let inbox = await OwnerInboxModel()
-            await inbox.setOpen(true)
             try await inbox.read(using: resumed)
-            let openEntries = await inbox.entries
+            let openEntries = try await OwnerInboxPage.read(resumed, status: .open).entries
             XCTAssertTrue(openEntries.isEmpty)
-            await inbox.select(.answered)
+            await inbox.showReceipts(true)
             try await inbox.read(using: resumed)
             let history = await inbox.mediaHistory
             let row = try XCTUnwrap(history.first)

@@ -39,8 +39,6 @@ struct RequestDraft: Codable, Equatable, Sendable {
         return result
     }
 
-    func clearingCommitted() -> Self { Self(pendingFiles: pendingFiles) }
-
     func reconciled(from old: OwnerRequest, to current: OwnerRequest) -> Self {
         let unchangedText = current.questions.filter { question in
             question.type == "text" && old.questions.contains(question)

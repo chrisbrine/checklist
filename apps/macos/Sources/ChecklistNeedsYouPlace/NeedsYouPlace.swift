@@ -18,7 +18,6 @@ package struct NeedsYouPlace: View {
     let openTicket: (WatchID) -> Void
     let openProject: (String) -> Void
     @State private var backupAttentionReader = UUID()
-    @State private var nativeRequest: RequestTarget?
     @State private var showsReceipts = false
 
     package init(watcher: WatchModel, inbox: OwnerInboxModel, host: (ChecklistClient, NeedsYouVisit, DesktopEvents?),
@@ -28,60 +27,49 @@ package struct NeedsYouPlace: View {
         (self.openStorage, self.openTicket, self.openProject) = (openStorage, links.ticket, links.project)
     }
 
-    private var isShared: Bool { visit.preference.shared && events != nil && watcher.projects.value?.isEmpty == false }
-
     package var body: some View {
         VStack(spacing: Spacing.none) {
             StorageBackupAttentionView(client: StorageClient(client, namespace: backupAttentionReader),
                                        refreshID: watcher.storageInvalidationID, open: openStorage)
                 .id(ObjectIdentifier(client))
-            bar
-            if isShared, let events {
+            if let notice = visit.notice {
+                Text(notice).foregroundStyle(.secondary).padding(.horizontal, Spacing.section)
+            }
+            if let events, watcher.projects.value?.isEmpty == false {
                 SharedNeedsYou(projects: projects, host: (client, events), visit: visit, refreshID: inbox.refreshID,
                                links: .init(ticket: openTicket, project: openProject, sheet: { _ in showsReceipts = true }))
                     .id(ObjectIdentifier(client))
-            } else { native }
+                    .task(id: visit.turn) { await follow() }
+            } else {
+                ContentUnavailableView("Needs You is unavailable", systemImage: "tray",
+                                       description: Text("Connect to Checklist and make sure you have access to a project."))
+            }
         }
         .environment(\.evidencePlayback, .init(image: { AnyView(EvidenceFramePreview(url: $0)) },
                                                 comparison: EvidenceFramePreview.comparison))
         .environment(\.requestProjectNames, Dictionary(watcher.projects.value?.map { ($0.id.project.opaqueID, $0.title) } ?? []) { first, _ in first })
-        .task(id: visit.turn) { await follow() }
-        .onChange(of: nativeRequest) { _, target in if let target, !isShared { visit.open = target } }
-        .onChange(of: visit.preference.shared) { visit.switched() }
-        .sheet(isPresented: $showsReceipts, onDismiss: { if isShared { inbox.setOpen(false) } }) {
-            VStack {
-                native
-                Button("Done") { showsReceipts = false }.keyboardShortcut(.cancelAction).padding(Spacing.control)
-            }.frame(width: 900, height: 640)
+        .sheet(isPresented: $showsReceipts) {
+            InboxMediaReceipts(model: inbox, client: client, visible: visibleProjects ?? [])
         }
-    }
-
-    private var bar: some View {
-        HStack {
-            Text(visit.notice ?? visit.preference.reason ?? "").foregroundStyle(.secondary).accessibilityAddTraits(.isStaticText)
-            Spacer(minLength: 0)
-            if events != nil { PageSwitch(preference: visit.preference, page: "Needs You") }
-        }.padding(.horizontal, Spacing.section).padding(.top, Spacing.small)
-    }
-
-    private var native: some View {
-        OwnerInboxView(model: inbox, client: client, visibleProjects: visibleProjects, openTicket: openTicket, openProject: openProject)
-            .environment(\.ownerInboxLink, visit.link)
-            .onPreferenceChange(CurrentOwnerRequest.self) { nativeRequest = $0 }
+        .sheet(isPresented: Binding(get: { visit.approval != nil }, set: { if !$0 { visit.approval = nil } })) {
+            if let approval = visit.approval {
+                InboxApproval(target: approval, model: inbox, client: client, visible: visibleProjects ?? [])
+                    .id(approval)
+            }
+        }
     }
 
     private func follow() async {
         guard let wish = visit.takeWish() else { return }
         switch wish {
         case .count:
-            let arrival = await visit.arrival(client, visible: visibleProjects, shared: isShared)
+            let arrival = await visit.arrival(client, visible: visibleProjects)
             if !Task.isCancelled { visit.lead(to: arrival) }
         case .link(nil):
             visit.lead(to: .list)
             visit.notice = "Open the request from the list."
         case .link(let target?):
-            // An alert can start the app. Before the projects are read only the request itself knows better.
-            if visibleProjects?.contains(target.project) != false { visit.show(target) }
+            if visibleProjects?.contains(target.project) == true { visit.show(target) }
             else { visit.notice = "This request is no longer available." }
         }
     }
@@ -122,24 +110,20 @@ private struct SharedNeedsYou: View {
         .task(id: bridge.ahead) { // The page may still have to read the new version, so one call is not enough.
             while let call = bridge.ahead, !Task.isCancelled { bridge.commands.ask(.select, call); try? await Task.sleep(for: .milliseconds(400)) }
         }
-        .onChange(of: visit.call, initial: true) { if let call = visit.takeCall()?.call { bridge.commands.ask(.select, call.json) } }
+        .onChange(of: visit.preference.reason) { before, after in
+            if before != nil, after == nil {
+                visit.keep(Set(projects.map { PageID($0.id) }))
+                visit.retry()
+            }
+        }
+        .onChange(of: visit.activation, initial: true) {
+            if visit.preference.reason == nil, let call = visit.takeCall() { bridge.commands.ask(.select, call.json) }
+        }
     }
 
     private var pages: PageRegistry {
         let pages = PageRegistry()
         pages.register("needs_you") { [projects, bridge] _ in NeedsYouSurface(projects: projects, desk: bridge) }
         return pages
-    }
-}
-
-extension OwnerInboxLink {
-    var call: NeedsYouCall? {
-        switch arrival {
-        case .requests: .list
-        case .filtered(let project, let query): .filtered(project: project?.rawValue, query: query)
-        case .tickets: .tickets
-        case .row(let target): .row(target.shared)
-        case nil: target?.requestTarget.map { .open($0.shared) }
-        }
     }
 }

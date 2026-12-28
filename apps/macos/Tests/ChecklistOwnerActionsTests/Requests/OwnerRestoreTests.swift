@@ -35,18 +35,18 @@ final class OwnerRestoreTests: XCTestCase {
             guard request.path == "/v1/workspace" else { return false }
             let items = URLComponents(string: "https://localhost/?" + (request.query ?? ""))?.queryItems ?? []
             let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
-            let wanted = fields["owner_inbox_id"] == "chosen" && fields["owner_inbox_kind"] == "request" &&
+            let wanted = fields["owner_inbox_id"] == "chosen" && fields["owner_inbox_kind"] == "approval" &&
                 fields["owner_inbox_project_id"] == "p" && fields["owner_inbox_status"] == "open" &&
                 fields["surface"] == "requests"
-            let row = fixtureEntry("request", wanted ? "chosen" : "different")
+            let row = fixtureEntry("approval", wanted ? "chosen" : "different")
             OwnerFixture.respond(reply, data: ["owner_inbox": ["rows": [row]]])
             return true
         }
         try await fixture.withSession { _ in
-            let target = try XCTUnwrap(OwnerInboxTarget(project: "p", kind: "request", id: "chosen"))
+            let target = try XCTUnwrap(OwnerInboxTarget(project: "p", kind: "approval", id: "chosen"))
             let selected = try await OwnerInboxPage.exact(fixture.client, id: target.id, status: .open, namespace: "test-window")
             XCTAssertEqual(selected.id, target.id)
-            let mismatch = try XCTUnwrap(OwnerInboxTarget(project: "other", kind: "request", id: "chosen"))
+            let mismatch = try XCTUnwrap(OwnerInboxTarget(project: "other", kind: "approval", id: "chosen"))
             do {
                 _ = try await OwnerInboxPage.exact(fixture.client, id: mismatch.id, status: .open)
                 XCTFail("The other project should not select a Needs You row.")
@@ -72,32 +72,6 @@ final class OwnerRestoreTests: XCTestCase {
         }
     }
 
-    func testSavedResponseUsesExactHistoricalFormAndContinuation() throws {
-        var data = requestRow(withReview: false)
-        let old: [String: Any] = ["id": "response-old", "origin": "human_ui", "form_revision": 6,
-                                  "form_identity": "form-6", "continuation_message_id": "message-old"]
-        let latest = ["id": "response-current", "origin": "human_ui", "form_revision": 7, "form_identity": "form-7"]
-            as [String: Any]
-        data["responses"] = [old, latest]
-        data["continuation_message_id"] = "message-current"
-        data["form_history"] = [["form_revision": 6, "form_identity": "form-6", "questions": [
-            ["id": "choice", "prompt": "Original question", "type": "choice",
-             "options": [["id": "one", "label": "Original label"]]],
-        ]]]
-        let entry = try InboxEntry(wire(fixtureEntry("request", "request-1")))
-        let request = try OwnerRequest(entry: entry, request: wire(data), review: .null)
-        let history = OwnerResponseHistory(request: request)
-        let answer = try wire(["question_id": "choice", "option_ids": ["one"]])
-        XCTAssertEqual(history.question(for: answer, in: try wire(old))?.options.first?.title, "Original label")
-        XCTAssertEqual(history.question(for: answer, in: try wire(["form_revision": 6]))?.options.first?.title,
-                       "Original label")
-        XCTAssertEqual(history.deliverySource(for: try wire(old))?.message, "message-old".opaqueID)
-        XCTAssertNil(history.deliverySource(for: try wire(latest)))
-        var forged = old
-        forged["form_identity"] = "form-7"
-        XCTAssertNil(history.deliverySource(for: try wire(forged)))
-    }
-
     func testQuestionWithoutExplicitTypeUsesTextDefault() throws {
         let question = try RequestQuestion(wire(["id": "notes", "prompt": "Read the result"]))
         XCTAssertEqual(question.type, "text")
@@ -116,20 +90,12 @@ final class OwnerRestoreTests: XCTestCase {
         XCTAssertEqual(fields["expected_revision"].integer, 11)
     }
 
-    func testSavedDeliveryDistinguishesQueueAndAcknowledgment() async throws {
-        let fixture = try OwnerFixture { request, reply, _ in
-            guard request.path == "/v1/projects/p/messages/note/deliveries", request.query == "task_id=t" else { return false }
-            OwnerFixture.respond(reply, data: ["message_id": "note", "task_id": "t", "deliveries": [
-                ["id": "d1", "message_id": "note", "project_id": "p", "recipient_session_id": "first", "state": "queued"],
-                ["id": "d2", "message_id": "note", "project_id": "p", "recipient_session_id": "next", "state": "acknowledged"],
-            ]])
-            return true
-        }
-        try await fixture.withSession { _ in
-            let source = OwnerResponseDelivery.Source(ticket: WatchID("p", "t"), message: "note".opaqueID)
-            let labels = try await source.read(using: fixture.client)
-            XCTAssertEqual(labels, ["first · Queued", "next · Acknowledged"])
-        }
+    func testSavedDeliveryDistinguishesQueueAndAcknowledgment() throws {
+        let receipt = try wire(["deliveries": [
+            ["id": "d1", "recipient_session_id": "first", "state": "queued"],
+            ["id": "d2", "recipient_session_id": "next", "state": "acknowledged"],
+        ]])
+        XCTAssertEqual(OwnerDelivery.rows(receipt).map { "\($0.name) · \($0.title)" }, ["first · Queued", "next · Acknowledged"])
     }
 
     func testPartialAnswerPreservesAttachmentNoteWithoutForgingObjectFields() throws {

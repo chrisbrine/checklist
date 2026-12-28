@@ -15,25 +15,6 @@ extension OwnerRequest {
         return state
     }
 
-    func finishCommitted(
-        _ result: OwnerResult, response: RequestResponse?, draft: RequestDraft, using client: ChecklistClient
-    ) async throws -> (outcome: RequestCommitOutcome, draft: RequestDraft) {
-        let resolved = try await consume(result, using: client)
-        let shouldClear = OwnerRequestGuidance.clearsDraft(response: response, result: result, resolved: resolved)
-        var next = draft
-        if shouldClear {
-            next = resolved ? RequestDraft() : draft.clearingCommitted()
-            if !resolved { try await persistDraft(next, using: client) }
-        }
-        let leaves = OwnerRequestGuidance.leavesInbox(status: entry.status, response: response, result: result)
-        return (RequestCommitOutcome(resolved: resolved, clearedDraft: shouldClear, leavesQueue: leaves), next)
-    }
-
-    func persistDraft(_ draft: RequestDraft, using client: ChecklistClient) async throws {
-        if draft.isEmpty { try await client.updateDraft(draftScope) { _ in nil } }
-        else { try await client.saveDraft(JSONEncoder().encode(draft), target: draftScope) }
-    }
-
     private func collectQuestions(draft: RequestDraft, into state: inout OwnerRequestGuidance) {
         for question in questions { collectQuestion(question, draft: draft, into: &state) }
     }

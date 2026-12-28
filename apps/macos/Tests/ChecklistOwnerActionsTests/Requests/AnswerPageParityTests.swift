@@ -47,7 +47,7 @@ final class AnswerPageParityTests: XCTestCase {
         }
     }
 
-    func testEachPageSendsOneVerifiedCommandWithTheSameExactArguments() async throws {
+    func testSharedPageAndTrustedDeskSendOneVerifiedCommandWithTheSameExactArguments() async throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../Shared/request-cases.json")
         let cases = try JSONDecoder().decode(WatchValue.self, from: Data(contentsOf: url))["cases"].array
         let names = ["text", "one choice", "approved", "passed", "file", "clarification", "cannot_do", "snooze", "cancel"]
@@ -145,16 +145,13 @@ final class AnswerPageParityTests: XCTestCase {
             if let note { XCTAssertNotNil(bridge.edit("f", .text(note), from: source, seen: 0)) }
         } else {
             let source = NativeDraftSource()
-            let current = source.displayed(desk.draft, form: desk.request)
-            var edited = current
-            if let text { edited.updateChoiceText(text, for: "q".opaqueID, custom: false, multiple: false) }
-            if let choice { edited.chooseOption(choice.opaqueID, for: "q".opaqueID, multiple: false, selected: false) }
-            edited.fileNotes["f".opaqueID] = note
-            source.update(edited, from: current, on: desk)
+            if let text { XCTAssertTrue(desk.nativeEdit("q", .string(text), from: source.next(), seen: 0).accepted) }
+            if let choice { XCTAssertTrue(desk.nativeEdit("q", .array([.string(choice)]), from: source.next(), seen: 0).accepted) }
+            if let note { XCTAssertTrue(desk.nativeEdit("f", .string(note), from: source.next(), seen: 0).accepted) }
         }
     }
 
-    // Start with an uploaded copy beside the draft. Each page must explicitly take it into the answer.
+    // Start with an uploaded copy beside the draft. Both paths must explicitly take it into the answer.
     private func chooseFile(_ value: WatchValue, _ desk: RequestDesk, _ bridge: NeedsYouBridge?) async throws {
         let file = try AnswerFile(objectID: value.requiredText("object_id"), objectVersion: value.requiredRevision("object_version"),
                                   sha256: value.requiredText("sha256"), name: value.requiredText("name"), size: Int64(value.requiredText("size")))

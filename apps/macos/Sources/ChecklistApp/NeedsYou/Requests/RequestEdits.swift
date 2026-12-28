@@ -94,20 +94,4 @@ final class NativeDraftSource {
         }
         return result
     }
-
-    func update(_ value: RequestDraft, from displayed: RequestDraft, on desk: RequestDesk) {
-        func send(_ key: OpaqueID, _ change: WatchValue) {
-            _ = desk.nativeEdit(key.rawValue, change, from: next(), seen: displayed.history.fields[key]?.version ?? 0)
-        }
-        if displayed.explanation.opaqueID != value.explanation.opaqueID { send(RequestDraft.note, .string(value.explanation)) }
-        for (key, text) in value.fileNotes where displayed.fileNotes[key].opaqueID != text.opaqueID {
-            send(key, .string(text))
-        }
-        for (key, items) in value.selections where displayed.selections[key] != items {
-            send(key, .array(items.map { .string($0.rawValue) }))
-        }
-        for (key, text) in value.text where displayed.text[key].opaqueID != text.opaqueID {
-            send(key, .string(text))
-        }
-    }
 }

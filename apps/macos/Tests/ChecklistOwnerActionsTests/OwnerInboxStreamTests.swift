@@ -50,7 +50,7 @@ final class OwnerInboxStreamTests: XCTestCase {
             Self.replyUnavailable(try XCTUnwrap(heldReads.values.last))
             try await foreground.value
             XCTAssertNotNil(inbox.issue)
-            XCTAssertTrue(inbox.entries.isEmpty)
+            XCTAssertNil(inbox.count)
         } else {
             try await waitUntil { failures.values == [503] }
         }
@@ -60,8 +60,8 @@ final class OwnerInboxStreamTests: XCTestCase {
         let replay = try XCTUnwrap(streams.values.last)
         replay.write(event)
         replay.write(ActivityFrame.ready("request-frontier"))
-        try await waitUntil { watcher.status == .current && inbox.entries.map(\.id.id) == ["replayed-request"] }
-        XCTAssertEqual(inbox.count, 1)
+        try await waitUntil { watcher.status == .current && inbox.count == 1 }
+        XCTAssertNil(inbox.issue)
         await client.close()
     }
 
@@ -87,54 +87,43 @@ final class OwnerInboxStreamTests: XCTestCase {
         state.add("created")
         stream.write(ActivityFrame.change("request-create", cursor: "request-frontier", project: "q",
                                           entity: .init(id: "other-request", kind: "request"), kind: "human_request_created"))
-        try await waitUntil { inbox.entries.map(\.title) == ["Off-project request"] && inbox.count == 1 }
+        try await waitUntil { inbox.count == 1 }
         XCTAssertEqual(fixture.requests("/v1/projects/p/tickets").count, ticketReads)
-        let selected = try XCTUnwrap(inbox.entries.first)
+        XCTAssertTrue(inbox.allows("q", visible: ["q".opaqueID]))
 
         state.add("revoke")
         stream.write(ActivityFrame.change("revoke", cursor: "revoke-frontier", project: "q", entity: .init(kind: "grant"),
                                           kind: "grant_revoked"))
         try await waitUntil { !replacement.values.isEmpty }
         XCTAssertTrue(inbox.loading)
-        XCTAssertTrue(inbox.entries.isEmpty)
         XCTAssertNil(inbox.count)
-        XCTAssertFalse(inbox.allows(selected))
+        XCTAssertFalse(inbox.allows("q", visible: ["q".opaqueID]))
         Self.replyInbox(try XCTUnwrap(replacement.values.first), rows: [])
         try await waitUntil { inbox.count == 0 && !inbox.loading }
 
-        inbox.setOpen(false)
         state.add("hidden")
         stream.write(ActivityFrame.change("hidden-request", cursor: "hidden-frontier", project: "p",
                                           entity: .init(id: "hidden-request", kind: "request"), kind: "human_request_created"))
         try await waitUntil { inbox.count == 1 && !inbox.loading }
-        XCTAssertTrue(inbox.entries.isEmpty)
-        inbox.setOpen(true)
         try await inbox.read(using: client)
-        XCTAssertEqual(inbox.entries.map(\.id.id), ["hidden-request"])
+        XCTAssertEqual(inbox.count, 1)
         XCTAssertEqual(fixture.requests("/v1/events").count, 1)
         await client.close()
     }
 
-    func testContinuationCannotChangeOpenCount() async throws {
+    func testBadgeReadRejectsAnInconsistentOpenCount() async throws {
         let fixture = try OwnerFixture { request, reply, _ in
             guard request.path == "/v1/workspace" else { return false }
-            if request.query?.contains("cursor=") == true {
-                Self.replyInbox(reply, rows: [fixtureEntry("request", "second")], count: 2)
-            } else {
-                Self.replyInbox(reply, rows: [fixtureEntry("request", "first")], count: 3, more: "next")
-            }
+            Self.replyInbox(reply, rows: [fixtureEntry("request", "first")], count: 3)
             return true
         }
-        defer { fixture.server.close() }
-        let client = try await fixture.pairClient()
-        let inbox = OwnerInboxModel()
-        inbox.setOpen(true)
-        try await inbox.read(using: client)
-        XCTAssertEqual(inbox.count, 3)
-        try await inbox.read(using: client, more: true)
-        XCTAssertNil(inbox.count)
-        XCTAssertNotNil(inbox.issue)
-        await client.close()
+        try await fixture.withSession { _ in
+            let inbox = OwnerInboxModel()
+            try await inbox.read(using: fixture.client)
+            XCTAssertNil(inbox.count)
+            XCTAssertNotNil(inbox.issue)
+            XCTAssertEqual(fixture.requests("/v1/workspace").count, 1)
+        }
     }
 
     private func replayFixture(overlap: Bool, streams: Record<LoopbackHTTPS.Reply>, changes: Record<Bool>,
@@ -210,7 +199,6 @@ final class OwnerInboxStreamTests: XCTestCase {
         let connection = ConnectionModel(windowSmoke: true, client: client)
         connection.watcher = watcher
         connection.inbox = inbox
-        inbox.setOpen(true)
         let watch = Task {
             try await client.watch { bootstrap, changes, generation in
                 try await connection.apply(bootstrap, changes: changes, generation: generation, from: client)

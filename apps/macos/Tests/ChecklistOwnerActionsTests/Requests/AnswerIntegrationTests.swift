@@ -29,8 +29,13 @@ final class AnswerIntegrationTests: XCTestCase {
         try await fixture.withSession { _ in
             let entry = try InboxEntry(wire(fixtureEntry("request", "request-1")))
             var steps: [Int] = []
-            let view = OwnerRequestView(entry: entry, client: fixture.client, move: { steps.append($0) }, didSend: { _ in })
-            let host = HostedView(view)
+            var field: String?
+            let desk = RequestDesk.of(fixture.client, RequestTarget(entry))
+            try await desk.open()
+            let session = AnswerSession(desk: desk)
+            session.move = { steps.append($0) }
+            session.showField = { field = $0 }
+            let host = HostedView(AnswerStrip(session: session))
             defer { host.close() }
             try await host.wait("the missing answer") { host.shows("Answer “Choose a time for visit 14”") }
             let title = try XCTUnwrap(host.views(DecisionButton.self).first { $0.key == "title" })
@@ -43,11 +48,8 @@ final class AnswerIntegrationTests: XCTestCase {
                 XCTAssertTrue(gate.handleKey(event))
             }
             XCTAssertEqual(steps, [1, -1])
-            let page = try XCTUnwrap(host.views(NSScrollView.self).max {
-                ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
-            })
             try await host.press("Answer “Choose a time for visit 14”")
-            try await host.wait("scroll to the unanswered field") { page.contentView.bounds.minY > 0 }
+            try await host.wait("the link to the unanswered field") { field == "q14" }
         }
     }
 

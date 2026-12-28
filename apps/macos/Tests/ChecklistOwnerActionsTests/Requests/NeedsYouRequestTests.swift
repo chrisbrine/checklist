@@ -68,8 +68,7 @@ final class NeedsYouRequestTests: XCTestCase, @unchecked Sendable {
         draft.text["notes".opaqueID] = "Looked at build"
         let partialReady = request.guidance(draft: draft, inspected: [])
         XCTAssertNil(partialReady.blockedReason(for: .partial))
-        XCTAssertTrue(try XCTUnwrap(partialReady.menuSubtitle(for: .partial)).contains("keeps this request open"))
-        XCTAssertTrue(partialReady.confirmationMessage(for: .partial, title: request.title, formRevision: 7).contains("Did it pass?"))
+        XCTAssertTrue(partialReady.missingQuestions.contains("Did it pass?"))
         assertGuidanceParity(request, draft: draft, inspected: [], client: fixture.client)
         await fixture.client.close()
     }
@@ -104,87 +103,40 @@ final class NeedsYouRequestTests: XCTestCase, @unchecked Sendable {
         await fixture.client.close()
     }
 
+    @MainActor
     func testCommittedPendingResponsesClearDraftWhileSnoozeKeepsDraft() async throws {
         let fixture = try Self.pendingDraftFixture()
-        try await fixture.withSession { scope in
+        try await fixture.withSession { _ in
             let client = fixture.client
-            let request = try await OwnerRequest.read(client, entry: InboxEntry(wire(fixtureEntry("request", "request-1"))))
-            for response in [RequestResponse.partial, .clarification, .cannotDo] {
-                var draft = RequestDraft(explanation: "Please use plain English")
-                draft.chooseOption("auto".opaqueID, for: "route".opaqueID, multiple: false, selected: false)
-                draft.updateChoiceText("Use the simplest path", for: "route".opaqueID, custom: true, multiple: false)
-                try await request.persistDraft(draft, using: client)
+            let desk = RequestDesk.of(client, .init(project: "p".opaqueID, request: "request-1".opaqueID))
+            let writer = NativeDraftSource()
+            for response in [RequestResponse.partial, .clarification, .cannotDo, .snooze] {
+                try await desk.open()
+                let request = try XCTUnwrap(desk.request)
+                let note = RequestDraft.note
+                let seen = desk.draft.history.fields[note]?.version ?? 0
+                let words = response == .snooze ? "Finish after deploy" : "Please use plain English"
+                XCTAssertTrue(desk.nativeEdit(note.rawValue, .string(words), from: writer.next(), seen: seen).accepted)
+                if response == .partial {
+                    XCTAssertTrue(desk.edit("route", .string("Use the simplest path"), from: writer.next(), seen: 0).accepted)
+                }
+                try await desk.flush()
                 let beforeSend = try await client.draft(for: request.draftScope)
                 XCTAssertNotNil(beforeSend)
                 fixture.device.permit()
-                let result = try await request.action(response, draft: draft, inspected: [], client: client)
-                    .send(using: client, scope: scope, feature: .init(scope: request.draftScope))
-                let (outcome, cleared) = try await request.finishCommitted(result, response: response, draft: draft, using: client)
-                draft = cleared
-                XCTAssertEqual(outcome, RequestCommitOutcome(resolved: false, clearedDraft: true, leavesQueue: false))
-                let afterSend = try await client.draft(for: request.draftScope)
-                XCTAssertTrue(draft.isEmpty && afterSend == nil)
-                let notice = request.guidance(draft: draft, inspected: []).stayOpenMessage(after: response)
-                XCTAssertTrue(notice.contains("Your sent inputs were cleared") && notice.contains("Approve secret store change"))
+                let plan = try desk.plan(response)
+                let outcome = try await desk.send(plan, permit: desk.reserve(plan))
+                let snoozed = response == .snooze
+                XCTAssertEqual(outcome, RequestCommitOutcome(resolved: false, clearedDraft: !snoozed, leavesQueue: snoozed))
+                let retained = try await client.draft(for: request.draftScope)
+                XCTAssertEqual(retained != nil, snoozed)
+                XCTAssertEqual(desk.draft.isEmpty, !snoozed)
+                XCTAssertEqual(desk.draft.explanation, snoozed ? words : "")
             }
-            var snoozeDraft = RequestDraft(explanation: "Finish after deploy")
-            try await request.persistDraft(snoozeDraft, using: client)
-            fixture.device.permit()
-            let snoozed = try await request.action(.snooze, draft: snoozeDraft, inspected: [], client: client)
-                .send(using: client, scope: scope, feature: .init(scope: request.draftScope))
-            let (snoozeOutcome, kept) = try await request.finishCommitted(snoozed, response: .snooze, draft: snoozeDraft, using: client)
-            snoozeDraft = kept
-            let retained = try await client.draft(for: request.draftScope)
-            XCTAssertEqual(snoozeOutcome, RequestCommitOutcome(resolved: false, clearedDraft: false, leavesQueue: true))
-            XCTAssertTrue(snoozeDraft.explanation == "Finish after deploy" && retained != nil)
         }
     }
 
-    @MainActor
-    func testOpenQueueSelectionClearsWhenResolvedRequestLeavesInbox() async throws {
-        let phase = Record<String>()
-        phase.add("open")
-        let fixture = try OwnerFixture { request, reply, _ in
-            guard request.path == "/v1/workspace" else { return false }
-            let current = phase.values.last ?? "open"
-            if current == "error" {
-                reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE", "details": [:]]])
-                return true
-            }
-            let rows: [[String: Any]] = current == "open" ? [fixtureEntry("request", "req-1"), fixtureEntry("request", "req-2")]
-                : [fixtureEntry("request", "req-2")]
-            OwnerFixture.respond(reply, data: ["owner_inbox": [
-                "version": 1, "status": "open", "actionable_count": rows.count,
-                "rows": rows, "has_more": false, "next_cursor": NSNull(),
-            ]])
-            return true
-        }
-        try await fixture.withSession { _ in
-            let inbox = OwnerInboxModel()
-            inbox.setOpen(true)
-            try await inbox.read(using: fixture.client)
-            let first = try XCTUnwrap(inbox.entries.first { $0.id.id == "req-1" })
-            XCTAssertTrue(inbox.keepsSelection(first))
-
-            // While reloading after invalidate, keep current selection until fresh entries land.
-            inbox.invalidate()
-            XCTAssertTrue(inbox.keepsSelection(first))
-
-            // Transient failure does not drop the open detail selection.
-            phase.add("error")
-            try await inbox.read(using: fixture.client)
-            XCTAssertTrue(inbox.keepsSelection(first))
-
-            // Once Open entries reload without req-1 (answered, canceled, or snoozed), clear selection.
-            phase.add("resolved")
-            try await inbox.read(using: fixture.client)
-            XCTAssertFalse(inbox.keepsSelection(first))
-            let second = try XCTUnwrap(inbox.entries.first { $0.id.id == "req-2" })
-            XCTAssertTrue(inbox.keepsSelection(second))
-            // Approvals (pairing handoff code) and Media (receipt acknowledgement) stay open until dismissed.
-            XCTAssertTrue(inbox.keepsSelection(try InboxEntry(wire(fixtureEntry("approval", "app-1")))))
-            XCTAssertTrue(inbox.keepsSelection(try InboxEntry(wire(mediaEntry("media-1")))))
-        }
+    func testCommittedResponseLeavesTheRightQueue() throws {
         XCTAssertTrue(OwnerRequestGuidance.leavesInbox(
             status: .open, response: .answer, result: .committed("c1", try wire(["id": "r", "state": "answered"]))))
         XCTAssertTrue(OwnerRequestGuidance.leavesInbox(

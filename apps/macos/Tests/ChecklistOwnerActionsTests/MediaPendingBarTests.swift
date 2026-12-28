@@ -40,7 +40,7 @@ final class MediaPendingBarTests: XCTestCase {
 
             let resumed = try await fixture.reopen()
             let inbox = OwnerInboxModel(), connection = ConnectionModel(windowSmoke: true, client: resumed)
-            inbox.setOpen(true); inbox.select(.answered); connection.inbox = inbox; connection.streamStatus = .current
+            inbox.showReceipts(true); connection.inbox = inbox; connection.streamStatus = .current
             let bar = hostBar(connection: connection, client: resumed)
             defer { bar.close() }
             await connection.reconcilePending(resumed)
@@ -111,7 +111,7 @@ final class MediaPendingBarTests: XCTestCase {
         let network = BarNetwork(), fixture = try OwnerFixture(route: network.route)
         try await fixture.withSession { _ in
             let inbox = OwnerInboxModel(), connection = ConnectionModel(windowSmoke: true, client: fixture.client)
-            inbox.setOpen(true); inbox.select(.answered); connection.inbox = inbox; connection.streamStatus = .current
+            inbox.showReceipts(true); connection.inbox = inbox; connection.streamStatus = .current
             XCTAssertEqual(connection.pendingCount, 0)
 
             let entry = try InboxEntry(wire(mediaEntry(state: "open", target: "published-target")))

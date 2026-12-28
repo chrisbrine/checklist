@@ -5,19 +5,16 @@ import SwiftUI
 package struct WorkspaceInboxReads: ViewModifier {
     let watcher: WatchModel
     let inbox: OwnerInboxModel
-    let open: Bool
 
-    /// The native list is read only while it is on the screen. The count is read always.
-    package init(watcher: WatchModel, inbox: OwnerInboxModel, visit: NeedsYouVisit?, open: Bool) {
-        (self.watcher, self.inbox, self.open) = (watcher, inbox, open && visit?.preference.shared != true)
+    /// SharedPage owns the list. The Dock and sidebar still need a count in every workspace.
+    package init(watcher: WatchModel, inbox: OwnerInboxModel, visit _: NeedsYouVisit?, open _: Bool) {
+        (self.watcher, self.inbox) = (watcher, inbox)
     }
 
     package func body(content: Content) -> some View {
         content
-            .onChange(of: open, initial: true) { _, open in inbox.setOpen(open) }
             .task(id: watcher.status) {
                 if watcher.status == .current {
-                    inbox.setOpen(open)
                     if inbox.count == nil { inbox.invalidate() }
                 } else {
                     inbox.clear()
@@ -27,6 +24,5 @@ package struct WorkspaceInboxReads: ViewModifier {
                 guard watcher.status == .current, let client = watcher.client else { return }
                 try? await inbox.read(using: client)
             }
-            .onDisappear { inbox.setOpen(false) }
     }
 }

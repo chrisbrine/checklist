@@ -98,13 +98,17 @@ final class AnswerRevisionTests: XCTestCase {
     }
 
     func testUnavailableRefreshKeepsUnsavedTextAndStopsSigning() async throws {
-        try await using(questions) { session, form, fixture in
+        try await using(questions) { session, _, fixture in
             try await self.fill(fixture.client)
             let desk = session.desk
             XCTAssertEqual(desk.edit("q1", .string("keep this"), from: NativeDraftSource().next(), seen: 0).state, .unsaved)
-            let host = HostedView(OwnerRequestView(entry: form.entry, client: fixture.client, didSend: { _ in }))
+            let host = HostedView(AnswerStrip(session: session))
             defer { host.close() }
-            try await Task.sleep(for: .milliseconds(400))
+            do {
+                try await desk.open()
+                XCTFail("Expected an unavailable request")
+            } catch let error as ClientError { XCTAssertTrue(error.isUnavailableProjection) }
+            try await host.wait("the unavailable request") { host.shows("This request is no longer available.") }
             _ = try host.image()
             XCTAssertFalse(fixture.requests("/v1/projects/p/requests/request-1").isEmpty)
             XCTAssertEqual(desk.state, .unsaved)

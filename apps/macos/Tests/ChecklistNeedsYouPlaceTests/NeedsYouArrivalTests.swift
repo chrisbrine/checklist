@@ -8,7 +8,7 @@ import XCTest
 @testable import ChecklistTestFixtures
 @testable import ChecklistTransport
 
-/// Open requests on several pages. The native route goes by project and ID, the shared one starts with the newest.
+/// Open requests on several pages. The shared page starts with the newest.
 private final class LongList: @unchecked Sendable {
     let count: Int
     let blocks: Set<Int>
@@ -25,8 +25,8 @@ private final class LongList: @unchecked Sendable {
     static func id(_ number: Int) -> String { String(format: "request-%03d", number) }
 
     func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
-        if ["/v1/workspace", "/v1/owner/web/v1/workspace"].contains(request.path) {
-            list(request, reply, isShared: request.path != "/v1/workspace")
+        if request.path == "/v1/owner/web/v1/workspace" {
+            list(request, reply)
             return true
         }
         if request.path.hasPrefix("/v1/projects/p/requests/") {
@@ -38,21 +38,16 @@ private final class LongList: @unchecked Sendable {
         return true
     }
 
-    private func list(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, isShared: Bool) {
+    private func list(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) {
         if isBroken { return reply.json(500, ["error": ["code": "INTERNAL"]]) }
         let items = URLComponents(string: "?" + (request.query ?? ""))?.queryItems ?? [], cursor = items.first { $0.name == "cursor" }?.value
         let start = cursor.flatMap { Int($0.dropFirst(6)) } ?? 0
         if start > 0, asked.add("next") <= resets {
             return reply.json(409, ["error": ["code": "CURSOR_RESET", "details": ["reason": "scope_or_window_changed"]]])
         }
-        let order = count == 0 ? [] : isShared ? Array((1...count).reversed()) : Array(1...count)
+        let order = count == 0 ? [] : Array((1...count).reversed())
         let rows = Array(order.dropFirst(start).prefix(50)), next: Any = start + 50 < count ? "after-\(start + 50)" : NSNull()
-        OwnerFixture.respond(reply, data: isShared ? shared(rows, next) : native(rows, next))
-    }
-
-    private func native(_ rows: [Int], _ next: Any) -> [String: Any] {
-        let list = rows.map { fixtureEntry("request", Self.id($0)).merging(["blocking": blocks.contains($0)]) { $1 } }
-        return ["owner_inbox": ["version": 1, "status": "open", "actionable_count": count, "has_more": next is String, "next_cursor": next, "rows": list]]
+        OwnerFixture.respond(reply, data: shared(rows, next))
     }
 
     private func shared(_ rows: [Int], _ next: Any) -> [String: Any] {
@@ -71,11 +66,11 @@ final class NeedsYouArrivalTests: XCTestCase {
         return NeedsYouVisit(window: nil, defaults: defaults)
     }
 
-    private func arrival(_ list: LongList, shared: Bool, visible: Set<OpaqueID>? = nil, open: NeedsYouRequest? = nil) async throws -> NeedsYouArrival? {
+    private func arrival(_ list: LongList, visible: Set<OpaqueID>? = nil, open: NeedsYouRequest? = nil) async throws -> NeedsYouArrival? {
         let fixture = try OwnerFixture { request, reply, _ in list.respond(request, reply) }, visit = try visit()
         visit.open = open?.target
         var found: NeedsYouArrival?
-        try await fixture.withSession { _ in found = await visit.arrival(fixture.client, visible: visible, shared: shared) }
+        try await fixture.withSession { _ in found = await visit.arrival(fixture.client, visible: visible) }
         return found
     }
 
@@ -113,44 +108,39 @@ final class NeedsYouArrivalTests: XCTestCase {
         XCTAssertEqual(reads, 2)
     }
 
-    // MARK: - With the pages of both routes
+    // MARK: - Shared list navigation
 
     /// The sidebar, ⌘2 and the Dock menu all end in this read.
     func testTheFirstBlockerIsFoundOnTheSecondPageOfTheListThatIsShown() async throws {
         let late = LongList(60, blocks: [51]), early = LongList(60, blocks: [10]), both = LongList(60, blocks: [10, 51]), none = LongList(60)
-        for (list, native, shared) in [(late, 51, 51), (early, 10, 10), (both, 10, 51), (none, 1, 60)] {
-            let nativeRow = try await arrival(list, shared: false), sharedRow = try await arrival(list, shared: true)
-            XCTAssertEqual(nativeRow, .row(request(native)))
-            XCTAssertEqual(sharedRow, .row(request(shared)))
+        for (list, expected) in [(late, 51), (early, 10), (both, 51), (none, 60)] {
+            let row = try await arrival(list)
+            XCTAssertEqual(row, .row(request(expected)))
         }
-        let long = try await arrival(LongList(230, blocks: [201]), shared: false)
-        XCTAssertEqual(long, .row(request(201)))
+        let long = try await arrival(LongList(230, blocks: [11]))
+        XCTAssertEqual(long, .row(request(11)))
     }
 
     func testARequestOfThisWindowComesBackOnlyWhileItIsOpenAndInScope() async throws {
-        for shared in [false, true] {
-            for (state, wanted) in [("pending", NeedsYouArrival.request(request(3))), ("answered", .row(request(shared ? 60 : 1))), ("canceled", .row(request(shared ? 60 : 1)))] {
-                let found = try await arrival(LongList(60, state: state), shared: shared, open: request(3))
-                XCTAssertEqual(found, wanted, "\(state), shared \(shared)")
-            }
-            let gone = try await arrival(LongList(60), shared: shared, visible: ["q".opaqueID], open: request(3))
-            XCTAssertEqual(gone, .list, "The window may not read that project any more")
+        for (state, wanted) in [("pending", NeedsYouArrival.request(request(3))), ("answered", .row(request(60))), ("canceled", .row(request(60)))] {
+            let found = try await arrival(LongList(60, state: state), open: request(3))
+            XCTAssertEqual(found, wanted, state)
         }
+        let gone = try await arrival(LongList(60), visible: ["q".opaqueID], open: request(3))
+        XCTAssertEqual(gone, .list, "The window may not read that project any more")
     }
 
     func testAListThatChangesBetweenItsPagesIsReadOnceMore() async throws {
-        let once = try await arrival(LongList(60, blocks: [51], resets: 1), shared: false)
-        XCTAssertEqual(once, .row(request(51)))
-        let always = try await arrival(LongList(60, blocks: [51], resets: 9), shared: false)
+        let once = try await arrival(LongList(60, blocks: [5], resets: 1))
+        XCTAssertEqual(once, .row(request(5)))
+        let always = try await arrival(LongList(60, blocks: [5], resets: 9))
         XCTAssertNil(always)
     }
 
     func testAFailedReadIsNoEmptyInbox() async throws {
-        for shared in [false, true] {
-            let empty = try await arrival(LongList(0), shared: shared), broken = try await arrival(LongList(60, isBroken: true), shared: shared)
-            XCTAssertEqual(empty, .list)
-            XCTAssertNil(broken)
-        }
+        let empty = try await arrival(LongList(0)), broken = try await arrival(LongList(60, isBroken: true))
+        XCTAssertEqual(empty, .list)
+        XCTAssertNil(broken)
         let visit = try visit(), before = request(3).target
         visit.show(before)
         _ = visit.takeCall()
@@ -160,7 +150,6 @@ final class NeedsYouArrivalTests: XCTestCase {
         XCTAssertNil(visit.takeCall())
         visit.lead(to: .list)
         XCTAssertNil(visit.open)
-        XCTAssertEqual(visit.link?.arrival, .requests)
-        XCTAssertEqual(visit.takeCall()?.call?.json, #"{"opens":false,"segment":"requests"}"#)
+        XCTAssertEqual(visit.takeCall()?.json, #"{"opens":false,"segment":"requests"}"#)
     }
 }

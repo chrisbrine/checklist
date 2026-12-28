@@ -27,52 +27,35 @@ extension WebPageTests {
 
     var alert: RequestTarget { RequestTarget(project: "q".opaqueID, request: "request-1".opaqueID) }
 
-    /// With both switches on Native the app has no web view. The shared page comes with the switch and goes with it.
     @MainActor
-    func testNeedsYouMakesAWebViewOnlyWhileItsOwnSwitchIsOn() async throws {
+    func testNeedsYouOpensTheSharedPageAndReadsOnlyABadgeBesideIt() async throws {
         try await needsYou(NeedsYouNetwork(["p", "q"])) { window, fixture in
-            let visit = window.state.needsYou
-            visit.follow(alert)
-            try await window.wait("the native request") { !fixture.requests("/v1/projects/q/requests/request-1").isEmpty }
-            XCTAssertNil(window.page)
-            XCTAssertFalse(fixture.server.requests.contains { $0.path.hasPrefix("/v1/owner/web") }, "Native reads nothing for the shared page")
-            visit.preference.shared = true
-            try await window.wait("the shared list") { try await window.holds("document.body.innerText.includes('Question of p') && document.body.innerText.includes('Question of q')") }
+            try await window.wait("the shared list") {
+                try await window.holds("document.body.innerText.includes('Question of p') && document.body.innerText.includes('Question of q')")
+            }
             XCTAssertEqual(window.page?.accessibilityLabel(), "Needs You")
-            XCTAssertFalse(window.state.sharedMedia.shared)
-            XCTAssertTrue(window.state.inbox.entries.isEmpty, "The native list is not read behind the shared page")
-            XCTAssertEqual(window.state.inbox.count, 2, "The badge still counts")
-            let next = RequestTarget(project: "p".opaqueID, request: "request-1".opaqueID)
-            visit.open = next // As after a press on another row of the page
-            visit.preference.shared = false
-            try await window.wait("the end of the web view") { window.page == nil }
-            XCTAssertEqual(visit.link?.target?.requestTarget, next, "Native opens the request that the shared page had")
-            XCTAssertNil(visit.preference.reason)
+            try await window.wait("the badge") { window.state.inbox.count == 2 }
+            let reads = fixture.requests("/v1/workspace")
+            XCTAssertFalse(reads.isEmpty)
+            XCTAssertTrue(reads.allSatisfy { $0.query?.contains("limit=1") == true })
+            window.state.needsYou.follow(alert)
+            try await window.wait("the trusted form") { !fixture.requests("/v1/projects/q/requests/request-1").isEmpty }
+            XCTAssertNil(window.state.needsYou.preference.reason)
         }
     }
 
-    /// The shared page ends for `reason`, and Native opens the request that was asked for.
     @MainActor
-    private func assertReturn(_ reason: String, pin: String?, _ end: (ReviewWindow) async throws -> Void) async throws {
-        try await needsYou(NeedsYouNetwork(["p", "q"]), pin: pin) { window, fixture in
+    func testDamagedFilesExplainTheFailureAndRetainTheAlertForRetry() async throws {
+        try await needsYou(NeedsYouNetwork(["p", "q"]), pin: "damaged") { window, fixture in
             let visit = window.state.needsYou
-            visit.preference.shared = true
+            try await window.wait("the damaged page") { visit.preference.reason != nil && window.page == nil }
             visit.follow(alert)
-            try await end(window)
-            try await window.wait("Native") { !visit.preference.shared && window.page == nil }
-            XCTAssertTrue(visit.preference.reason?.contains(reason) == true, visit.preference.reason ?? "no reason")
-            try await window.wait("the same request") { visit.link?.target?.requestTarget == alert }
-            try await window.wait("its record") { !fixture.requests("/v1/projects/q/requests/request-1").isEmpty }
-        }
-    }
-
-    @MainActor
-    func testACrashAndADamagedFileReturnToNativeWithTheSameRequest() async throws {
-        try await assertReturn("missing or has changed", pin: "damaged") { _ in }
-        try await assertReturn("stopped responding", pin: nil) { window in
-            try await window.wait("the page") { try await window.holds("document.body.innerText.includes('Question of p')") }
-            let page = try XCTUnwrap(window.page)
-            page.navigationDelegate?.webViewWebContentProcessDidTerminate?(page)
+            try await window.wait("the requested target") { visit.open == alert }
+            XCTAssertEqual(visit.preference.reason, DesktopFailure.assets.rawValue)
+            visit.preference.retry()
+            try await window.wait("the second failure") { visit.preference.reason != nil && window.page == nil }
+            XCTAssertEqual(visit.open, alert)
+            XCTAssertTrue(fixture.requests("/v1/projects/q/requests/request-1").isEmpty)
         }
     }
 
@@ -92,12 +75,11 @@ extension WebPageTests {
         }
     }
 
-    /// The page of CL-923 on the desk of CL-924.
+    /// After a process failure the same request and its saved text return on Retry.
     @MainActor
     func testTheRealPageWritesIntoTheDeskAndTheStripShowsTheRequest() async throws {
         try await needsYou(NeedsYouNetwork(["p", "q"])) { window, fixture in
             let visit = window.state.needsYou, field = "document.querySelector(\"[data-key='field:notes:text']\")"
-            visit.preference.shared = true
             visit.follow(alert)
             try await window.wait("the form") { try await window.holds("\(field) && !\(field).readOnly") }
             let desk = RequestDesk.of(fixture.client, alert)
@@ -111,11 +93,17 @@ extension WebPageTests {
             XCTAssertFalse(desk.projection.conflict, "Keys of one page are one text")
             try await desk.flush()
             try await window.wait("the mark for saved text") { try await window.holds("\(field).value === 'Night' && document.querySelector('.ask-safety').dataset.state === 'saved'") }
-            let presentation = desk.presentation
-            window.state.needsYou.preference.shared = false
-            try await window.wait("Native") { window.page == nil }
-            XCTAssertEqual(desk.projection.fields["notes".opaqueID]?.value.string, "Night", "Both pages have one draft")
-            XCTAssertEqual(presentation, desk.presentation)
+            let page = try XCTUnwrap(window.page)
+            page.navigationDelegate?.webViewWebContentProcessDidTerminate?(page)
+            try await window.wait("the recovery view") { visit.preference.reason != nil && window.page == nil }
+            XCTAssertEqual(visit.preference.reason, DesktopFailure.terminated.rawValue)
+            XCTAssertEqual(visit.open, alert)
+            visit.preference.retry()
+            try await window.wait("the restored draft") {
+                try await window.holds("\(field) && !\(field).readOnly && \(field).value === 'Night'")
+            }
+            XCTAssertEqual(desk.projection.fields["notes".opaqueID]?.value.string, "Night")
+            XCTAssertNil(visit.preference.reason)
         }
     }
 }

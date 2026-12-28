@@ -13,7 +13,7 @@ extension Record where T == LoopbackHTTPS.Reply {
     }
 }
 
-/// Open requests of two projects, for the native page and for the shared one. An agent can change them, and a read can be held.
+/// Open requests of two projects, for the badge, the trusted strip and the shared page. An agent can change them, and a read can be held.
 final class NeedsYouNetwork: @unchecked Sendable {
     /// The projects with an open request. The last value counts.
     let open = Record<[String]>()
