@@ -54,9 +54,24 @@ final class MediaBrowser: WKWebView {
 /// The reviewed host.js module exports useHost. Install the portable adapter before
 /// releasing main.js. Only this outer binding knows about the WebKit message port.
 enum DesktopAdapter {
+    /// Only an actual ticket can name a row. Other records, wildcards and IDs that cannot
+    /// be sent in the comma-separated list require a refresh of the whole projection.
+    static let change = #"""
+        function change(frame) {
+          const {project, classes, kind, id} = frame;
+          const body = {project_id: project, projection: classes[0]};
+          if (classes.length > 1) body.projections = classes;
+          if ((kind === "task" || kind === "ticket") && classes.includes("tickets") &&
+              typeof id === "string" && id && id !== "*" && !/[,\p{Cc}]/u.test(id) &&
+              new TextEncoder().encode(id).length <= 512) body.tickets = [{id}];
+          return body;
+        }
+        """#
+
     static let adapter = """
         (async (port, view) => {
           let number = 0, stream = null, generation = 0;
+          \(change)
           async function request(operation, fields = {}) {
             const id = String(++number);
             const reply = await port({operation, version: "1", view, number: id, ...fields});
@@ -69,8 +84,7 @@ enum DesktopAdapter {
             // The reviewed Wasm SSE decoder accepts only gateway projection fields.
             // Preserve the full reconciled identity for desktop record subscribers.
             if (frame.type === "change") window.dispatchEvent(new CustomEvent("checklistChange", {detail: Object.freeze(frame)}));
-            const change = {project_id: frame.project, projection: frame.classes?.[0], projections: frame.classes};
-            const payload = frame.type === "change" ? "data: " + JSON.stringify(change) + "\\n" : "";
+            const payload = frame.type === "change" ? "data: " + JSON.stringify(change(frame)) + "\\n" : "";
             const text = "event: " + frame.type + "\\nid: " + cursor + "\\n" + payload + "\\n";
             stream.enqueue(new TextEncoder().encode(text));
           }
