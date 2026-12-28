@@ -40,6 +40,9 @@ pub(super) async fn run_redirect_chain(
         if !redirect::is_redirect_status(status) {
             return Ok((resp, host, hops));
         }
+        if req.reject_redirects {
+            return Err(EgressError::InvalidRedirect);
+        }
         let cur = redirect::HostPort { host: &host, port };
         (url, host, port) = advance_redirect(
             client,

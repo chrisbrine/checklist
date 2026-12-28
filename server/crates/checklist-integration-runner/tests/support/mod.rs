@@ -135,10 +135,13 @@ impl TestHarness {
                 id: conn.id.clone(),
                 expected_revision: conn.revision,
                 account_display: None,
-                credential: Some(CredentialStorage::Ciphertext {
-                    ciphertext,
-                    key_version: consumed.credential_key_version,
-                }),
+                credential: Some((
+                    consumed.credential_kind,
+                    CredentialStorage::Ciphertext {
+                        ciphertext,
+                        key_version: consumed.credential_key_version,
+                    },
+                )),
                 granted_scopes: None,
                 missing_permissions: None,
                 permission_summary: None,

@@ -179,7 +179,7 @@ async fn public_adapter_client_rejects_fleet_ca_and_trusts_only_public_ca() {
     let (ok_gt, ok_gh, ok_sn) = run_all_three_validations(&pub_egress).await;
     assert_eq!(ok_gt.expect("unpinned gitea pub ca"), "@pub-bot");
     assert_eq!(ok_gh.expect("github pub ca"), "@octo");
-    assert_eq!(ok_sn.expect("sentry pub ca"), "acme");
+    assert_eq!(ok_sn.expect("sentry pub ca"), "Sentry account");
     assert!(pub_hits.load(Ordering::SeqCst) >= 3);
 }
 

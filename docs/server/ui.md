@@ -874,4 +874,8 @@ containers restart.
 
 ## External issue integrations
 
-In **Settings → Integrations**, the owner can manage accounts, link a project to an external source, set the check interval and run checks. The Mac app stages pasted credentials once and keeps them out of drafts and the command journal. Tickets show a source badge and an **External item** card. The Source filter uses the server’s `sources` facet. See [integration presentation](../external-integrations.md#76-ui-presentation-contract-cl-756--cl-757).
+In **Settings → Integrations**, the owner can manage accounts and existing links, set the check interval and run checks. The Mac app offers OAuth first for GitHub and Sentry. After authorization it fetches the accessible organizations without selecting one. Pasted credentials are staged once and stay out of drafts and the command journal.
+
+To [link a source to a project](../project-integration-selection.md), open **Project Settings → Work → Integrations → Add link…**. Choose the account, organization or personal owner, then the repository or Sentry project. Preview the import and choose **Save link** to confirm.
+
+Tickets show a source badge and an **External item** card. The Source filter uses the server’s `sources` facet. See [integration presentation](../external-integrations.md#76-ui-presentation-contract-cl-756--cl-757).

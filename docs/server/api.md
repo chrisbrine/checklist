@@ -2051,11 +2051,15 @@ For safe replay: omit `command_id` on every fresh write so the broker obtains a 
 
 The [integration routes](../external-integrations.md#72-http-routes) support account setup, project links, check runs and external items. **Setup authority** means the owner, a designated Checklist orchestrator or an agent with an eligible project write grant. The [authorization rules](auth.md#external-integration-principals-and-credentials-cl-751-cl-754) also restrict which accounts that agent may manage.
 
+GitHub and Sentry device authorization uses the owner-signed credential staging route. The edge needs the registered public client ID for the requested provider. The Mac sends `method_kind: "oauth_start"` with `secret_payload: "start"`, then `oauth_poll` with the opaque poll handle as the secret payload. The server accepts no OAuth client configuration, redirect URL or organization from this request. Each call requires fresh owner proof. An agent, machine or web browser cannot start or poll a grant.
+
+While pending, `oauth` contains `status: "pending"`, `poll_handle`, `user_code` and the current minimum `interval` in seconds. Other statuses are `unavailable`, `denied` and `expired`. All these replies have an empty `credential_handle`. Only the trusted Mac displays the user code. The approval site is fixed by provider. The edge alone receives the provider device code and tokens. After approval, the standard five-minute credential handle replaces the progress reply. Use `setup_method: "token"` for connect. The stored kind is `oauth_token`. An edit replaces the kind, expiry and credential together. Reauthorize expired grants. Neither staging nor connection selects a project source.
+
 Browser clients can read integration status and source information on authorized tickets. Browser tokens receive `403 FORBIDDEN` on integration setup, staging, app registration, client queries and commands, checks, resume and webhook routes. The `integration` event family signals changes. Ticket `View` and `task_list` accept `source_provider` and `external_state` filters when `sources` is present. Both `work_submit` and `task_complete` accept an optional `external_note` (1–4,000 UTF-8 bytes).
 
 | Method / surface | HTTP route | Class & access |
 |---|---|---|
-| Credential staging | `POST /v1/integrations/credentials/stage` | Client; owner-signed or trusted broker (`no-store`, non-journaled, 5-min single-use `credential_handle`). |
+| Credential staging | `POST /v1/integrations/credentials/stage` | Client, owner-signed or trusted broker. Device authorization requires the owner. Responses use `no-store` and stay outside the command journal. |
 | App flow start | `POST /v1/integrations/app-flow/start` | Client; owner-only (`HUMAN_CHANNEL_REQUIRED` for non-owners). |
 | Browser status view | `GET /v1/integrations` | Browser (`projects_read`, `limit,cursor`, `schema_version: 1`, `no-store`, scoped strong ETag). |
 | Gitea webhook nudge | `POST /v1/integrations/webhooks/gitea/{link_id}` | Client (HMAC nudge); constant-time `X-Gitea-Signature` HMAC-SHA256 over raw body, discards payload and starts/joins a project check run. |

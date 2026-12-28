@@ -7,16 +7,16 @@ use crate::error::EdgeError as E;
 const INTERNAL: &str = "EDGE_INTERNAL_ERROR";
 const INVALID: &str = "INVALID_INPUT";
 
-pub(crate) struct EdgeErrorMeta {
-    pub(crate) status: u16,
-    pub(crate) wire_code: &'static str,
-    pub(crate) log_reason: &'static str,
-    pub(crate) message: &'static str,
+pub struct EdgeErrorMeta {
+    pub status: u16,
+    pub wire_code: &'static str,
+    pub log_reason: &'static str,
+    pub message: &'static str,
 }
 
 type Raw = (u16, &'static str, &'static str, &'static str);
 
-pub(crate) fn edge_meta(err: &E) -> EdgeErrorMeta {
+pub fn edge_meta(err: &E) -> EdgeErrorMeta {
     let (status, wire_code, log_reason, message) = edge_raw(err);
     EdgeErrorMeta {
         status,

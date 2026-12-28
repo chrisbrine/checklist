@@ -62,6 +62,7 @@ pub struct ApiVersionPin {
 pub enum CredentialKind {
     GithubAppInstallation,
     FineGrainedPat,
+    OauthToken,
     InternalIntegrationToken,
     BotToken,
     VaultReference,

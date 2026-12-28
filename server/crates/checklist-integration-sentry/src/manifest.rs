@@ -41,6 +41,7 @@ pub fn sentry_manifest() -> IntegrationProviderManifest {
         },
         credential_kinds: vec![
             core::CredentialKind::InternalIntegrationToken,
+            core::CredentialKind::OauthToken,
             core::CredentialKind::VaultReference,
         ],
         capabilities: sentry_capabilities(),

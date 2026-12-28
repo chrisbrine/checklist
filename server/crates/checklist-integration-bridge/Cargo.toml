@@ -1,0 +1,16 @@
+[package]
+name = "checklist-integration-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+checklist-integration-core.workspace = true
+serde.workspace = true
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
+uuid = { workspace = true, features = ["serde"] }
+zeroize = "1"
+
+[lints]
+workspace = true

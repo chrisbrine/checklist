@@ -43,7 +43,7 @@ pub struct EditConnectionInput {
     pub id: String,
     pub expected_revision: i64,
     pub account_display: Option<String>,
-    pub credential: Option<CredentialStorage>,
+    pub credential: Option<(CredentialKind, CredentialStorage)>,
     pub granted_scopes: Option<Vec<String>>,
     pub missing_permissions: Option<Vec<String>>,
     pub permission_summary: Option<String>,
@@ -135,16 +135,15 @@ pub async fn edit_connection(
         });
     }
     let prepared = prepare_connection_edit(&current, input)?;
-    let rotate_cred = input.credential.is_some();
     let creds = match &input.credential {
-        Some(cred) => validate_credential(cred)?,
+        Some((_, cred)) => validate_credential(cred)?,
         None => CredentialColumns {
             ciphertext: None,
             key_version: None,
             vault_secret_name: None,
         },
     };
-    let row = apply_connection_edit(db, input, &prepared, rotate_cred, creds)
+    let row = apply_connection_edit(db, input, &prepared, creds)
         .await?
         .ok_or(IntegrationStoreError::RevisionConflict {
             current_revision: current.revision,
@@ -163,20 +162,12 @@ fn prepare_connection_edit<'a>(
         }
         None => current.account_display.as_str(),
     };
-    let granted = serde_json::to_value(
-        input
-            .granted_scopes
-            .as_ref()
-            .unwrap_or(&current.granted_scopes),
-    )
-    .map_err(|_| IntegrationStoreError::invalid("invalid granted_scopes"))?;
-    let missing = serde_json::to_value(
-        input
-            .missing_permissions
-            .as_ref()
-            .unwrap_or(&current.missing_permissions),
-    )
-    .map_err(|_| IntegrationStoreError::invalid("invalid missing_permissions"))?;
+    let encode = |updated: &Option<Vec<String>>, original: &[String]| {
+        serde_json::to_value(updated.as_deref().unwrap_or(original))
+            .map_err(|_| IntegrationStoreError::invalid("invalid connection permissions"))
+    };
+    let granted = encode(&input.granted_scopes, &current.granted_scopes)?;
+    let missing = encode(&input.missing_permissions, &current.missing_permissions)?;
     Ok(PreparedEdit {
         account_display,
         granted,
@@ -194,9 +185,14 @@ async fn apply_connection_edit(
     db: &mut PgConnection,
     input: &EditConnectionInput,
     prepared: &PreparedEdit<'_>,
-    rotate_cred: bool,
     creds: CredentialColumns<'_>,
 ) -> Result<Option<ConnectionRow>, IntegrationStoreError> {
+    let kind = input.credential.as_ref().map(|(kind, _)| *kind);
+    let method = kind.map(|k| match k {
+        CredentialKind::GithubAppInstallation => SetupMethodKind::AppFlow,
+        CredentialKind::VaultReference => SetupMethodKind::VaultReference,
+        _ => SetupMethodKind::Token,
+    });
     Ok(sqlx::query_as::<_, ConnectionRow>(concat!(
         "UPDATE checklist.integration_connections
          SET account_display = $3,
@@ -205,6 +201,7 @@ async fn apply_connection_edit(
              vault_secret_name = CASE WHEN $4 THEN $7 ELSE vault_secret_name END,
              granted_scopes = $8, missing_permissions = $9, permission_summary = $10,
              expires_at = $11, last_checked_at = $12,
+             credential_kind = COALESCE($13, credential_kind), setup_method = COALESCE($14, setup_method),
              revision = revision + 1, updated_at = clock_timestamp()
          WHERE id = $1 AND revision = $2 AND state <> 'revoked'
          RETURNING ",
@@ -213,7 +210,7 @@ async fn apply_connection_edit(
     .bind(&input.id)
     .bind(input.expected_revision)
     .bind(prepared.account_display)
-    .bind(rotate_cred)
+    .bind(kind.is_some())
     .bind(creds.ciphertext)
     .bind(creds.key_version)
     .bind(creds.vault_secret_name)
@@ -222,6 +219,8 @@ async fn apply_connection_edit(
     .bind(prepared.summary)
     .bind(prepared.expires_at)
     .bind(prepared.last_checked_at)
+    .bind(kind.as_ref().map(enum_to_wire).transpose()?)
+    .bind(method.as_ref().map(enum_to_wire).transpose()?)
     .fetch_optional(db)
     .await?)
 }

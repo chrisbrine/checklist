@@ -40,6 +40,8 @@ pub struct EdgeHealthResponse {
 pub enum StageMethodKind {
     Token,
     AppFlowCode,
+    OauthStart,
+    OauthPoll,
 }
 
 macro_rules! redacted_debug {
@@ -72,7 +74,22 @@ pub struct StageCredentialRequest {
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OAuthProgress {
+    Unavailable,
+    Denied,
+    Expired,
+    Pending {
+        poll_handle: String,
+        user_code: String,
+        interval: i64,
+    },
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageCredentialResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OAuthProgress>,
     pub credential_handle: String,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
@@ -95,6 +112,7 @@ pub struct ConsumeHandleRequest {
 
 redacted_debug!(
     StageCredentialRequest => "StageCredentialRequest([REDACTED])",
+    OAuthProgress => "OAuthProgress([REDACTED])",
     StageCredentialResponse => "StageCredentialResponse([REDACTED])",
     ConsumeHandleRequest => "ConsumeHandleRequest([REDACTED])",
 );
@@ -270,8 +288,7 @@ pub struct ProvisionWebhookSecretResponse {
 
 impl Drop for ProvisionWebhookSecretResponse {
     fn drop(&mut self) {
-        let mut owned = std::mem::take(&mut self.webhook_secret).into_bytes();
-        crate::auth::zeroize_bytes(&mut owned);
+        zeroize::Zeroize::zeroize(&mut self.webhook_secret);
     }
 }
 

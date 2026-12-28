@@ -1,6 +1,6 @@
 # External issue integrations (CL-E14)
 
-> **Deployed on Nalgrove.** This is the contract for CL-E14 “External issue integrations”. GitHub, Sentry and Gitea are enabled providers. [Installed verification](#86-qualification-boundary-cl-760) covered live Fleet Gitea. Testing with live GitHub and Sentry accounts is deferred (CL-934).
+> **The original integration service is deployed on Nalgrove.** The new OAuth and project picker flows need matching server and Mac releases. This is the contract for CL-E14 “External issue integrations”. GitHub, Sentry and Gitea are enabled providers. [Installed verification](#86-qualification-boundary-cl-760) covered live Fleet Gitea. Testing with live GitHub and Sentry accounts is deferred (CL-934).
 
 Checklist creates one **Draft** ticket for each eligible new issue or error report from a linked source. It stores the source data with the ticket and checks linked items for later changes. A durable outbox sends updates when a ticket reaches Done after review, is canceled or reopens. Adapters and a shared registry let providers reuse the same storage, checks and client screens.
 
@@ -19,7 +19,7 @@ Recorded word for word from the owner in the T3 thread of **19 December 2026** (
 
 **Agreed design defaults (19 December 2026, proposed in the same thread and not overridden):**
 
-- GitHub App preferred over a fine-grained personal access token.
+- GitHub App preferred over a fine-grained personal access token. For the newer OAuth preference, see [account authorization](#account-authorization).
 - Close/resolve as completed on Done (after review passes); comment only on cancel by default.
 - One plan Triage per provider per project, created or restored lazily on the first imported item.
 - External activity on linked open tickets becomes bounded ticket notes (never mutating ticket brief, acceptance or status).
@@ -75,7 +75,7 @@ Each `IntegrationProviderManifest` entry declares:
 | `host` | `{mode: "fixed" \| "configurable", default_host?: string}` | Fixed (`github.com` / `sentry.io`) or operator-supplied host (Gitea). |
 | `host_allowlist_templates` | Non-empty string array | Exact hosts or validated suffix rules permitted by the edge egress guard for API and attachment downloads. |
 | `api_version_pin` | `{header_name?: string, version_value: string}` | Pinned upstream API version sent on every request. |
-| `credential_kinds` | Non-empty enum array | Supported credential types (`github_app_installation`, `fine_grained_pat`, `internal_integration_token`, `bot_token`, `vault_reference`). |
+| `credential_kinds` | Non-empty enum array | Supported credential types (`oauth_token`, `github_app_installation`, `fine_grained_pat`, `internal_integration_token`, `bot_token`, `vault_reference`). |
 | `capabilities` | Struct of booleans | `intake`, `full_fetch`, `attachments`, `comment`, `close`, `close_not_planned`, `reopen`, `resolve`, `resolve_in_commit`, `resolve_in_next_release`, `unresolve`, `counts`, `visibility`, `webhook_nudge`, `conditional_etag`, `cross_source_refs`. |
 | `setup_methods` | Ordered array (index 0 recommended) | Setup method descriptors (below). |
 | `actions` | Array of `{id, label, help, default_enabled}` | Write-back option descriptors for link configuration UI. |
@@ -89,7 +89,7 @@ Each `setup_methods[]` entry declares:
 | `kind` | `"app_flow"` \| `"token"` \| `"vault_reference"` | Setup flow mechanism. |
 | `label` | UTF-8 string | Short tab/method label (`"GitHub App"`, `"Token"`, `"Vault"`). |
 | `attribution` | One plain-English sentence | States who outbound comments appear as on the external system. |
-| `inputs` | Array of `{id, label, kind: "text" \| "host", required, placeholder, help}` | Pre-step inputs (e.g. optional GitHub organization, Sentry organization, Gitea host) ordered before any URL that interpolates them. |
+| `inputs` | Array of `{id, label, kind: "text" \| "host", required, placeholder, help}` | Pre-step inputs (e.g. Gitea host or vault secret name) ordered before any URL that interpolates them. |
 | `steps` | At most 5 short plain-English sentences | Guided setup instructions shown on screen and via MCP `integration_providers`. |
 | `settings_page` | Optional `{label, url_template}` | `https://` URL template filled from `inputs`. Clients refuse any URL that is not `https` or whose host is not allowlisted for that provider/connection. |
 | `permissions` | Array of `{name, level, reason, required}` | Read-only checklist of required/optional upstream permissions shown to the owner or agent. |
@@ -105,7 +105,7 @@ Each `setup_methods[]` entry declares:
 | `host` | Fixed (`api.github.com`, web `github.com`) | Fixed control plane (`sentry.io`). Resolve the [selected organization](integration-organizations.md) to its verified regional API host for each operation (e.g. `us.sentry.io`, `de.sentry.io`). | Configurable per connection (e.g. Fleet Gitea host over Fleet CA) |
 | `host_allowlist_templates` | `api.github.com`, `github.com`, `objects.githubusercontent.com`, `user-images.githubusercontent.com`, `private-user-images.githubusercontent.com` | `sentry.io`, verified regional `*.sentry.io` API/attachment hosts discovered from org metadata | Exact configured Gitea host only |
 | `api_version_pin` | Header `X-GitHub-Api-Version: 2022-11-28` (verified against live GitHub docs in CL-752) | Sentry API `v0` (verified against live Sentry docs in CL-753) | Gitea REST `/api/v1` (verified against Nalgrove Gitea in CL-754) |
-| `setup_methods` (in order) | 1. `app_flow` ("GitHub App") · 2. `token` ("Token", fine-grained PAT) · 3. `vault_reference` ("Vault") | 1. `token` ("Token", internal integration) · 2. `vault_reference` ("Vault") | 1. `token` ("Token", dedicated `checklist-bot` user) · 2. `vault_reference` ("Vault") |
+| Registered fallback `setup_methods` after Mac OAuth | 1. `app_flow` ("GitHub App") · 2. `token` ("Token", fine-grained PAT) · 3. `vault_reference` ("Vault") | 1. `token` ("Token", internal integration) · 2. `vault_reference` ("Vault") | 1. `token` ("Token", dedicated `checklist-bot` user) · 2. `vault_reference` ("Vault") |
 | Required permissions | `Issues`: read & write; `Metadata`: read (App manifest omits webhooks) | `Issue & Event`: read & write; `Project`: read; `Organization`: read | `read:repository`, `write:issue` |
 | Attribution | App: `"Comments appear as the Checklist app."` Token: `"Comments appear under your own account."` | `"Comments appear under the integration's name."` | `"Comments appear as the user who owns the token. Use a separate bot user."` |
 | Capabilities | `intake`, `full_fetch`, `attachments`, `comment`, `close`, `close_not_planned`, `reopen`, `visibility`, `conditional_etag`, `cross_source_refs` | `intake`, `full_fetch`, `attachments`, `comment`, `resolve`, `resolve_in_commit`, `resolve_in_next_release`, `unresolve`, `counts`, `cross_source_refs` | `intake`, `full_fetch`, `attachments`, `comment`, `close`, `reopen`, `visibility`, `webhook_nudge`, `cross_source_refs` |
@@ -499,6 +499,18 @@ During each check run, for every linked item attached to an **open** Checklist t
 
 Owner decision (19 December 2026): `"Also setting these up etc can be done via the mac app or via ai."` Both surfaces share one provider-neutral server API, strict credential isolation and registry-driven metadata (`CL-751`, `CL-755`, `CL-756`, `CL-757`).
 
+### Account authorization
+
+The owner asked on 27 December 2026 to prefer OAuth and choose sources in each project. In **Settings → Integrations → Accounts**, choose GitHub or Sentry. The first option uses [GitHub device authorization](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow) or [Sentry device authorization](https://docs.sentry.io/api/auth/#device-authorization-flow). Enter the temporary code at the provider's approval page. GitHub App, token and vault methods remain available where supported, including when the server has no OAuth registration. Gitea keeps its token and vault options.
+
+Configure the registered **public client IDs** on the integration edge before starting it. Use `CHECKLIST_GITHUB_OAUTH_CLIENT_ID` for a GitHub OAuth App with device flow enabled and `CHECKLIST_SENTRY_OAUTH_CLIENT_ID` for a Sentry client supporting the device grant. The Mac needs no client secret, callback listener or provider token for OAuth. If a provider does not support this grant for a registration, use a fallback.
+
+- GitHub requests `repo` and `read:org`. This grants access to private repository contents as well as issues. Use a GitHub App installation if narrower repository access is needed.
+- Sentry requests `org:read project:read event:read event:write`. Sentry may limit an authorization to the one organization approved on its site. Checklist lists only what the grant exposes. Authorize another account grant to make another organization available.
+- The edge sends form data to fixed HTTPS endpoints, refuses redirects, and enforces the provider's interval and slowdown responses. It retains at most 64 pending grants in memory, bound to this edge instance, owner and provider. They expire within 30 minutes. Canceling stops the Mac from polling. Restarting the edge invalidates pending grants. After approval it stages and encrypts the access token, records provider expiry and discards refresh material. Reauthorize on expiry.
+- On success the Mac [reads accessible organizations and repository owners](integration-organizations.md). It never picks one, even when only one is available. A discovery failure can be retried without repeating authorization. Finish account setup with **Done**.
+- Open **Project Settings → Work → Integrations → Add link**. Choose the account, organization or personal owner, then the repository or Sentry project. Preview the import and explicitly save the link. A change of account or access clears obsolete choices and previews. Connecting an account alone creates no link or imports.
+
 ### 7.1 Credential isolation and one-use staging channel
 
 Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP tool arguments, chat transcripts, Mac command journals, drafts, `@AppStorage`, HTTP query strings, PostgreSQL plaintext columns, portable exports, browser responses or logs.
@@ -506,7 +518,8 @@ Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP t
 1. **One-use credential staging channel (Mac app & CLI stdin):**
    - Route: `POST /v1/integrations/credentials/stage` (`Cache-Control: no-store`, **excluded from the `commands` journal and command receipts**).
    - Authenticated by owner-signed request (Mac app) or trusted broker machine+agent attestation (CLI stdin).
-   - Request body: `{provider_id, method_kind: "token" | "app_flow_code", secret_payload, host?}`.
+   - Request body: `{provider_id, method_kind: "token" | "app_flow_code" | "oauth_start" | "oauth_poll", secret_payload, host?}`.
+   - For owner-only [OAuth staging](server/api.md#external-issue-integrations-cl-751-cl-754-cl-755) send `start` followed by the opaque poll handle. A progress reply has no usable credential handle. Only a successful grant returns the one-use handle. Neither the browser projection nor MCP receives OAuth state.
    - `checklist-server` forwards `secret_payload` directly to `checklist-integration-edge` over the private internal bridge without writing it to PostgreSQL, caches or logs.
    - `checklist-integration-edge` immediately encrypts the token under `integration_key_file` (or exchanges a GitHub App manifest `code` directly with GitHub so the App's private key is generated and encrypted inside the edge and never reaches the Mac or server) and returns a single-use opaque `credential_handle` valid for **5 minutes**, bound to `(server_id, incarnation, caller_principal, provider_id)`.
    - The caller then submits the ordinary revisioned, journaled `integration_connect` or `integration_connection_edit` command carrying ONLY `credential_handle`. The handle is consumed atomically on commit (or expires unused after 5 minutes).
@@ -527,7 +540,7 @@ Plaintext external tokens and GitHub App private keys MUST NEVER appear in MCP t
 
 | HTTP route | Class | Auth & purpose |
 | --- | --- | --- |
-| `POST /v1/integrations/credentials/stage` | Client | Owner-signed or trusted broker; non-journaled, `no-store`; returns 5-minute single-use `credential_handle`. |
+| `POST /v1/integrations/credentials/stage` | Client | Owner-signed or trusted broker. OAuth requires the owner. Staging stays outside the journal and returns progress or a five-minute single-use handle with `no-store`. |
 | `POST /v1/integrations/app-flow/start` | Client | The owner starts GitHub App registration from the Mac app. Other callers receive `HUMAN_CHANNEL_REQUIRED` on the client route. |
 | `GET /v1/queries/integration_providers` | Client | Owner or enrolled agent; returns `IntegrationProviderManifest[]` (`registry_version: 1`). |
 | `GET /v1/queries/integration_list` | Client | Owner or enrolled agent; returns visible connections and links (scoped to caller's projects; zero secrets). |
@@ -601,7 +614,7 @@ All new MCP tools follow `CL-638` tool-set prefixes (`Work: ` or `Admin: `), omi
 ### 7.6 UI presentation contract (`CL-756` & `CL-757`)
 
 - **Terminology:** On screen, connections are called **Accounts** (avoiding collision with Settings → Connection for the Mac-to-server link); `connection` remains the wire name.
-- **Mac Settings → Integrations:** Fourth tab in Settings (`puzzlepiece.extension`, added to the allowed tab list) with grouped sections: post-restore notice (only when links are paused, with **Resume all links**), **Checks** (interval menu `Off`, `24 hours`, `48 hours (default)`, `72 hours`, `7 days`, `Custom…` 24–720 h; last/next check; **Check all projects now** replaced by a determinate progress row while running), **Accounts** (quiet `"Connected as …"` plain text when healthy; pill `"Needs attention"` or `"Disconnected"` only on problems, with the single fixing action inline), and per-project link sections (switching to a project picker above six projects) with suggestions, preview count before saving `"All open"`, and public-repo warning (`"This repository is public. Anyone can read these comments."`).
+- **Mac Settings → Integrations** includes the post-restore notice, check schedule and progress, account management and existing project links. Use [account authorization](#account-authorization) to connect. Create links in each project's settings. Preview before saving and retain the public repository warning.
 - **Generic category glyphs:** `code_host` (`chevron.left.forwardslash.chevron.right` / `code`), `error_monitor` (`waveform.path.ecg` / `pulse`), `issue_tracker` (`list.bullet.rectangle` / `board`), `other` (`link` / `link`).
 - **Ticket detail card (both clients):** Titled **External item** / **External items** (never "Links"), placed after holder/Epic/Triage and before requests/brief. Displays `"As of <exact local time>"` from `observed_at`, identity, Sentry counts when present, public/unknown visibility warning, planned Done/cancel actions while open, and latest outbox receipt. Shows up to three items collapsed (`Show N more`), always keeping any failed item visible.
 - **Ticket list badge & filter (both clients):** Quiet secondary text in the row metadata line (`‹/› GitHub #123`, or `GitHub #123 +1`, no pill, preserving 46 px web row height; warning glyph only on `update_failed`; hides duplicate `source:<provider>` tag). Source filter works in All Tickets without opening a project and hides itself when the `sources` facet is empty and no source filter is active.

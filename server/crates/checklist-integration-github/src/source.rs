@@ -6,9 +6,10 @@ mod installations;
 use checklist_integration_core::source::ScopeDiscovery;
 use checklist_integration_core::{
     AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage, ChangedItemsRequest,
-    DownloadedAttachment, EdgeRequestContext, ExternalAction, ExternalActionReceipt, ExternalItem,
-    ExternalScope, IntegrationProviderManifest, IssueSource, LinkMappingConfig, MappedDraftFields,
-    ResolvedCredential, ScopePage, SourceError, SourceFuture, ValidatedAccount,
+    CredentialKind, DownloadedAttachment, EdgeRequestContext, ExternalAction,
+    ExternalActionReceipt, ExternalItem, ExternalScope, IntegrationProviderManifest, IssueSource,
+    LinkMappingConfig, MappedDraftFields, ResolvedCredential, ScopePage, SourceError, SourceFuture,
+    ValidatedAccount,
 };
 use reqwest::{Client, Method};
 
@@ -88,7 +89,7 @@ impl GitHubIssueSource {
         ctx: &EdgeRequestContext,
         credential: &ResolvedCredential,
     ) -> Result<ValidatedAccount, SourceError> {
-        if credential.kind == checklist_integration_core::CredentialKind::GithubAppInstallation
+        if credential.kind == CredentialKind::GithubAppInstallation
             && let Some(code) = credential.secret().trim().strip_prefix("manifest_code:")
         {
             let converted = convert_app_manifest_code(self, ctx, code).await?;
@@ -107,13 +108,15 @@ impl GitHubIssueSource {
         if auth.is_app_installation {
             return Ok(build_app_validated_account(auth, ctx));
         }
-        self.validate_pat_account(ctx, &auth).await
+        self.validate_user_account(ctx, &auth, credential.kind)
+            .await
     }
 
-    async fn validate_pat_account(
+    async fn validate_user_account(
         &self,
         ctx: &EdgeRequestContext,
         auth: &ResolvedAuth,
+        kind: CredentialKind,
     ) -> Result<ValidatedAccount, SourceError> {
         let ic = self.intake_ctx(ctx, auth);
         let user_resp = ic
@@ -132,7 +135,7 @@ impl GitHubIssueSource {
         {
             return Err(SourceError::CredentialExpired {
                 expired_at: Some(exp),
-                message: "GitHub personal access token has expired".to_owned(),
+                message: "GitHub access token has expired".to_owned(),
             });
         }
         let user: GhUser = GitHubHttpClient::parse_json(&user_resp.body)?;
@@ -146,14 +149,22 @@ impl GitHubIssueSource {
                 not_found: NotFoundKind::Scope("repositories".to_owned()),
             })
             .await?;
+        let (scopes, summary) = if kind == CredentialKind::OauthToken {
+            // The device exchange verifies at least these scopes before staging.
+            (
+                ["repo", "read:org"],
+                "GitHub OAuth includes read and write access to private repository contents and read access to organization membership.",
+            )
+        } else {
+            (["issues:write", "metadata:read"], "GitHub access verified.")
+        };
         Ok(ValidatedAccount {
             account_display: format!("@{}", user.login),
             host: ctx.host.clone(),
             resolved_api_host: Some(ctx.host.clone()),
-            granted_scopes: vec!["issues:write".to_owned(), "metadata:read".to_owned()],
+            granted_scopes: scopes.into_iter().map(str::to_owned).collect(),
             missing_permissions: Vec::new(),
-            permission_summary:
-                "Fine-grained token verified. Comments appear under your own account.".to_owned(),
+            permission_summary: format!("{summary} Comments appear under your own account."),
             expires_at: header_expiry,
         })
     }

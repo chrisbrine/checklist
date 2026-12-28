@@ -54,6 +54,7 @@ pub fn github_manifest() -> IntegrationProviderManifest {
         credential_kinds: vec![
             CredentialKind::GithubAppInstallation,
             CredentialKind::FineGrainedPat,
+            CredentialKind::OauthToken,
             CredentialKind::VaultReference,
         ],
         capabilities: github_capabilities(),

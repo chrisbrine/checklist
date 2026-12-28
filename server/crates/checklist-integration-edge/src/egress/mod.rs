@@ -46,9 +46,10 @@ pub struct EgressConfig {
 }
 
 /// Outbound HTTP request submitted to `EgressHttpClient`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EgressRequest {
     pub method: Method,
+    pub reject_redirects: bool,
     pub url: String,
     pub headers: HeaderMap,
     pub body: Option<Vec<u8>>,
@@ -58,10 +59,28 @@ pub struct EgressRequest {
     pub correlation_id: String,
 }
 
+// A device grant can appear in a form body, and provider replies can contain tokens.
+impl std::fmt::Debug for EgressRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EgressRequest")
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for EgressResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EgressResponse")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EgressRequest {
     pub fn get(url: impl Into<String>, correlation_id: impl Into<String>) -> Self {
         Self {
             method: Method::GET,
+            reject_redirects: false,
             url: url.into(),
             headers: HeaderMap::new(),
             body: None,
@@ -73,7 +92,7 @@ impl EgressRequest {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EgressResponse {
     pub status: u16,
     pub headers: HeaderMap,

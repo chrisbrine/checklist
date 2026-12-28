@@ -5,6 +5,8 @@ mod attachment;
 mod dispatch;
 mod handlers;
 mod http_io;
+mod oauth;
+mod staging;
 mod webhook;
 
 #[cfg(test)]
@@ -23,9 +25,7 @@ use axum::{
     routing::{get, post},
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
-use checklist_integration_core::{
-    CredentialKind, IntegrationProviderManifest, IntegrationProviderRegistry,
-};
+use checklist_integration_core::IntegrationProviderRegistry;
 use reqwest::Client;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -33,8 +33,7 @@ use uuid::Uuid;
 use crate::auth::BridgeSecret;
 use crate::config::{TlsPaths, read_private_file, read_public_pem_file};
 use crate::credentials::{
-    ConsumeHandleInput, CredentialHandleStore, HandleBinding, IntegrationKeyRing, SecretString,
-    StagedSecretInput,
+    ConsumeHandleInput, CredentialHandleStore, HandleBinding, IntegrationKeyRing,
 };
 use crate::egress::EgressHttpClient;
 use crate::error::{EdgeError, KeyFileError};
@@ -42,8 +41,7 @@ use crate::protocol::{
     ConsumeHandleRequest, ConsumeHandleResponse, EdgeExecuteRequest, EdgeExecuteResponse,
     EdgeHealthResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_HEALTH_LIVE,
     ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
-    ROUTE_WEBHOOK_VERIFY, StageCredentialRequest, StageCredentialResponse, StageMethodKind,
-    encode_ciphertext_b64,
+    ROUTE_WEBHOOK_VERIFY, encode_ciphertext_b64,
 };
 use crate::rate_limit::RateLimitScheduler;
 use crate::vault::VaultSecretResolver;
@@ -79,6 +77,7 @@ pub struct EdgeService {
     pub(crate) vault: Option<Arc<dyn VaultSecretResolver>>,
     pub(crate) app_flow_exchangers: BTreeMap<String, Arc<dyn AppFlowExchanger>>,
     pub(crate) internal_upload_client: Client,
+    oauth: oauth::DeviceFlows,
     ready: AtomicBool,
 }
 
@@ -98,6 +97,7 @@ impl EdgeService {
             vault: p.vault,
             app_flow_exchangers: p.app_flow_exchangers,
             internal_upload_client,
+            oauth: oauth::DeviceFlows::from_env(),
             ready: AtomicBool::new(true),
         })
     }
@@ -147,75 +147,6 @@ impl EdgeService {
         }
     }
 
-    pub async fn stage_credential(
-        &self,
-        req: StageCredentialRequest,
-    ) -> Result<StageCredentialResponse, EdgeError> {
-        let manifest = self.registry.require_enabled(&req.provider_id)?;
-        if req.secret_payload.trim().is_empty() {
-            return Err(EdgeError::BadRequest("secret_payload must not be empty"));
-        }
-        let binding = self.binding(req.caller_principal.clone(), req.provider_id.clone());
-        let (staged, acct, install_url) = self.prepare_staged_secret(manifest, req).await?;
-        let host = staged.host.clone();
-        let now = OffsetDateTime::now_utc();
-        let r = self
-            .handle_store
-            .stage(&self.key_ring, binding, staged, now)?;
-        Ok(StageCredentialResponse {
-            credential_handle: r.handle,
-            expires_at: r.expires_at,
-            host,
-            account_display: acct,
-            install_url,
-        })
-    }
-
-    async fn prepare_staged_secret(
-        &self,
-        manifest: &IntegrationProviderManifest,
-        req: StageCredentialRequest,
-    ) -> Result<(StagedSecretInput, Option<String>, Option<String>), EdgeError> {
-        match req.method_kind {
-            StageMethodKind::Token => {
-                validate_token_stage_kind(manifest, req.credential_kind)?;
-                let host = http_io::resolve_stage_host(manifest, req.host.as_deref())?;
-                let input = StagedSecretInput {
-                    credential_kind: req.credential_kind,
-                    secret: SecretString::new(req.secret_payload),
-                    host,
-                    account_hint: req.account_hint,
-                    expires_at: req.expires_at,
-                };
-                Ok((input, None, None))
-            }
-            StageMethodKind::AppFlowCode => {
-                let ex = self
-                    .app_flow_exchangers
-                    .get(&req.provider_id)
-                    .ok_or(EdgeError::AppFlowUnsupported)?;
-                let ctx = AppFlowExchangeContext {
-                    manifest,
-                    code: req.secret_payload.trim(),
-                    configured_host: req.host.as_deref(),
-                    correlation_id: &req.correlation_id,
-                    egress: &self.egress,
-                    rate_limiter: &self.rate_limiter,
-                };
-                let out = ex.exchange(&ctx).await?;
-                let host = http_io::resolve_stage_host(manifest, Some(&out.host))?;
-                let input = StagedSecretInput {
-                    credential_kind: out.credential_kind,
-                    secret: out.secret,
-                    host,
-                    account_hint: out.account_display.clone().or(req.account_hint),
-                    expires_at: out.expires_at.or(req.expires_at),
-                };
-                Ok((input, out.account_display, out.install_url))
-            }
-        }
-    }
-
     pub fn consume_handle(
         &self,
         req: ConsumeHandleRequest,
@@ -251,18 +182,6 @@ impl EdgeService {
             provider_id,
         }
     }
-}
-
-fn validate_token_stage_kind(
-    manifest: &IntegrationProviderManifest,
-    kind: CredentialKind,
-) -> Result<(), EdgeError> {
-    if kind == CredentialKind::VaultReference || !manifest.credential_kinds.contains(&kind) {
-        return Err(EdgeError::BadRequest(
-            "credential kind is not allowed for token staging",
-        ));
-    }
-    Ok(())
 }
 
 /// Load TLS server certificate and mode-0600 private key into an `axum_server::tls_rustls::RustlsConfig`.
