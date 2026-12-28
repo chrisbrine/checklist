@@ -87,9 +87,9 @@ public struct IntegrationLinkPreview: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct SaveIntegrationSettingsResponse: Codable, Equatable, Hashable, Sendable {
-    public var intervalHours: Int?, settingsRevision: Int64
+    public var intervalHours: Double?, settingsRevision: Int64
     enum CodingKeys: String, CodingKey { case intervalHours = "integration_check_interval_hours", settingsRevision = "settings_revision" }
-    public init(intervalHours: Int?, settingsRevision: Int64) { self.intervalHours = intervalHours; self.settingsRevision = settingsRevision }
+    public init(intervalHours: Double?, settingsRevision: Int64) { self.intervalHours = intervalHours; self.settingsRevision = settingsRevision }
 }
 
 public struct IntegrationCheckStartResponse: Codable, Equatable, Hashable, Sendable {

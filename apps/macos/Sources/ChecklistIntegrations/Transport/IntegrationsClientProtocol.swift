@@ -125,9 +125,16 @@ public struct StartCheckRequest: Encodable, Equatable, Sendable {
 }
 
 public struct SaveIntegrationSettingsRequest: Encodable, Equatable, Sendable {
-    public var intervalHours: Int?, expectedRevision: Int64
+    public var intervalHours: Double?, expectedRevision: Int64
     enum CodingKeys: String, CodingKey { case intervalHours = "integration_check_interval_hours", expectedRevision = "expected_revision" }
-    public init(intervalHours: Int?, expectedRevision: Int64) { self.intervalHours = intervalHours; self.expectedRevision = expectedRevision }
+    public init(intervalHours: Double?, expectedRevision: Int64) { self.intervalHours = intervalHours; self.expectedRevision = expectedRevision }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        // Off explicitly clears the interval.
+        try values.encode(intervalHours, forKey: .intervalHours)
+        try values.encode(expectedRevision, forKey: .expectedRevision)
+    }
 }
 
 public enum CommandRecoveryOutcome: Equatable, Sendable { case pending, committed, absent, rejected(String?) }

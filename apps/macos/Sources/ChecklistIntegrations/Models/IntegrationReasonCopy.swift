@@ -133,7 +133,7 @@ public extension IntegrationCopy {
         switch code {
         case "INTEGRATION_SCOPE_ALREADY_LINKED":
             return details.existingProjectName.map { "Already linked to \($0)." } ?? "This source is already linked to another project."
-        case "INTEGRATION_CHECK_INTERVAL_INVALID": return "Enter 24 to 720 hours."
+        case "INTEGRATION_CHECK_INTERVAL_INVALID": return IntegrationCheckInterval.rangeError
         case "INTEGRATION_LINK_PAUSED_RESTORE": return "Links are paused after a restore. Resume them first."
         case "INTEGRATION_EDGE_UNAVAILABLE": return "The integration service did not answer. Try again shortly."
         case "INTEGRATION_CREDENTIAL_IN_MCP_ARG": return tokenInVaultWarning(tokenMethodLabel: tokenMethodLabel)

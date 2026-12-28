@@ -13,10 +13,10 @@ public enum IntegrationVoiceOver {
 /// Mutations, receipt recovery and sheet factories for `IntegrationsStore`.
 @MainActor
 public extension IntegrationsStore {
-    func updateInterval(hours: Int?) async {
+    func updateInterval(hours: Double?) async {
         intervalError = nil; actionError = nil
-        if let hours, !(Self.minIntervalHours...Self.maxIntervalHours).contains(hours) {
-            intervalError = "Enter 24 to 720 hours."; postAnnouncement("Enter 24 to 720 hours."); return
+        if let hours, !IntegrationCheckInterval.hoursRange.contains(hours) {
+            showIntervalRangeError(); return
         }
         savingInterval = true; defer { savingInterval = false }
         do {
@@ -28,11 +28,15 @@ public extension IntegrationsStore {
     }
 
     func saveCustomInterval() async {
-        let trimmed = customIntervalText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let hours = Int(trimmed), (Self.minIntervalHours...Self.maxIntervalHours).contains(hours) else {
-            intervalError = "Enter 24 to 720 hours."; postAnnouncement("Enter 24 to 720 hours."); return
+        guard let hours = IntegrationCheckInterval.parse(customIntervalText) else {
+            showIntervalRangeError(); return
         }
         await updateInterval(hours: hours)
+    }
+
+    private func showIntervalRangeError() {
+        intervalError = IntegrationCheckInterval.rangeError
+        postAnnouncement(IntegrationCheckInterval.rangeError)
     }
 
     func cancelCustomInterval() { showingCustomInterval = false; customIntervalText = ""; intervalError = nil }

@@ -113,7 +113,7 @@ public struct IntegrationCheckRun: Codable, Equatable, Hashable, Identifiable, S
 }
 
 public struct IntegrationStatusSnapshot: Codable, Equatable, Hashable, Sendable {
-    public var intervalHours: Int? = 48, settingsRevision: Int64 = 1
+    public var intervalHours: Double? = 48, settingsRevision: Int64 = 1
     public var lastRun: IntegrationCheckRun?, nextRunAt: Date?, activeRun: IntegrationCheckRun?
     public var pausedRestoreCount = 0
 
@@ -123,13 +123,13 @@ public struct IntegrationStatusSnapshot: Codable, Equatable, Hashable, Sendable 
         case activeRun = "active_run", pausedRestoreCount = "paused_restore_count"
     }
 
-    public init(intervalHours: Int? = 48, settingsRevision: Int64 = 1, pausedRestoreCount: Int = 0) {
+    public init(intervalHours: Double? = 48, settingsRevision: Int64 = 1, pausedRestoreCount: Int = 0) {
         self.intervalHours = intervalHours; self.settingsRevision = settingsRevision; self.pausedRestoreCount = pausedRestoreCount
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        intervalHours = try c.decodeIfPresent(Int.self, forKey: .intervalHours)
+        intervalHours = try c.decodeIfPresent(Double.self, forKey: .intervalHours)
         settingsRevision = try c.decodeIfPresent(Int64.self, forKey: .settingsRevision) ?? 1
         lastRun = try c.decodeIfPresent(IntegrationCheckRun.self, forKey: .lastRun)
         nextRunAt = try c.decodeIfPresent(Date.self, forKey: .nextRunAt)

@@ -12,7 +12,7 @@ public struct LinkedProjectGroup: Identifiable, Equatable, Sendable {
 @MainActor
 @Observable
 public final class IntegrationsStore {
-    public static let projectPickerThreshold = 6, minIntervalHours = 24, maxIntervalHours = 720
+    public static let projectPickerThreshold = 6
 
     public internal(set) var providers: [IntegrationProviderManifest] = []; public internal(set) var connections: [IntegrationConnection] = []
     public internal(set) var links: [IntegrationLink] = []; public internal(set) var status = IntegrationStatusSnapshot()

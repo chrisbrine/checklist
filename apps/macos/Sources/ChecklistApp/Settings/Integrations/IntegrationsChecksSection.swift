@@ -2,12 +2,12 @@ import ChecklistIntegrations
 import ChecklistStyle
 import SwiftUI
 
-private enum IntervalPreset: Hashable { case off, hours(Int), custom }
+private enum IntervalPreset: Hashable { case off, hours(Double), custom }
 
 /// Checks section of Settings → Integrations (§2.1).
 struct IntegrationsChecksSection: View {
     @Bindable var store: IntegrationsStore
-    private static let presets = [24, 48, 72, 168]
+    private static let presets: [Double] = [24, 48, 72, 168]
 
     var body: some View {
         Section("Checks") {
@@ -28,7 +28,7 @@ struct IntegrationsChecksSection: View {
             Text("Off").tag(IntervalPreset.off); Text("24 hours").tag(IntervalPreset.hours(24))
             Text("48 hours (default)").tag(IntervalPreset.hours(48)); Text("72 hours").tag(IntervalPreset.hours(72))
             Text("7 days").tag(IntervalPreset.hours(168))
-            if let current = store.status.intervalHours, !Self.presets.contains(current) { Text("\(current) hours").tag(IntervalPreset.hours(current)) }
+            if let current = store.status.intervalHours, !Self.presets.contains(current) { Text(IntegrationCheckInterval.label(current)).tag(IntervalPreset.hours(current)) }
             Text("Custom…").tag(IntervalPreset.custom)
         }
         .disabled(store.savingInterval || store.isStale)
@@ -36,7 +36,7 @@ struct IntegrationsChecksSection: View {
 
     private var customIntervalRow: some View {
         HStack(spacing: Spacing.small) {
-            TextField("Hours (24–720)", text: $store.customIntervalText).textFieldStyle(.roundedBorder).frame(width: 120)
+            TextField(IntegrationCheckInterval.rangeHint, text: $store.customIntervalText).textFieldStyle(.roundedBorder).frame(width: 120)
                 .accessibilityLabel("Custom check interval in hours")
             Text("hours").checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText); Spacer()
             Button("Cancel") { store.cancelCustomInterval() }
@@ -100,7 +100,7 @@ struct IntegrationsChecksSection: View {
                 switch selection {
                 case .off: store.showingCustomInterval = false; Task { await store.updateInterval(hours: nil) }
                 case .hours(let hours): store.showingCustomInterval = false; Task { await store.updateInterval(hours: hours) }
-                case .custom: store.customIntervalText = store.status.intervalHours.map(String.init) ?? "48"; store.showingCustomInterval = true
+                case .custom: store.customIntervalText = IntegrationCheckInterval.text(store.status.intervalHours ?? 48); store.showingCustomInterval = true
                 }
             }
         )
