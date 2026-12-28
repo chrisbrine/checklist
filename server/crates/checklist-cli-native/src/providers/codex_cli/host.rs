@@ -6,7 +6,7 @@ use super::{
     observation::Capture,
     proof_refused,
 };
-use checklist_cli_capture::{BoundWorkspace, MachineProof, SourceSigner, stage};
+use checklist_cli_capture::{BoundWorkspace, CaptureSelection, MachineProof, SourceSigner, stage};
 use checklist_client::{
     commands::{
         Attestor, BrokerBinding, Installation, Machine, MachineHost, Server,
@@ -111,9 +111,13 @@ struct BrokerSource {
 
 impl BrokerSource {
     fn verify_staging(&self) -> io::Result<()> {
-        self.launch
-            .verify()
-            .map_err(|_| io::Error::other("LAUNCH_CHANGED"))
+        self.launch.verify().map_err(|_| io::Error::other("LAUNCH_CHANGED"))
+    }
+    fn verify_before(&self, deadline: Instant) -> io::Result<()> {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "SOURCE_CAPTURE_TIMEOUT"));
+        }
+        self.verify_staging()
     }
 }
 
@@ -123,24 +127,15 @@ impl SourceCapture for BrokerSource {
     }
 
     fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(StagedFile, Value)> {
+        self.stage_scoped(&[], paths, deadline)
+    }
+
+    fn stage_scoped(&self, include_paths: &[String], additional_paths: &[String], deadline: Instant) -> io::Result<(StagedFile, Value)> {
         // A timed-out blocking task may still be unwinding a Git scan.
-        let _staging = self
-            .staging
-            .try_lock()
-            .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
-        let (file, capture) = stage(&self.launch.workspace, paths, || {
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "SOURCE_CAPTURE_TIMEOUT",
-                ));
-            }
-            self.verify_staging()
-        })?;
-        Ok((
-            file.into(),
-            serde_json::to_value(capture).map_err(io::Error::other)?,
-        ))
+        let _staging = self.staging.try_lock().map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
+        let sel = CaptureSelection { include_paths, additional_paths };
+        let (file, capture) = stage(&self.launch.workspace, sel, || self.verify_before(deadline))?;
+        Ok((file.into(), serde_json::to_value(capture).map_err(io::Error::other)?))
     }
 
     fn stage_file(

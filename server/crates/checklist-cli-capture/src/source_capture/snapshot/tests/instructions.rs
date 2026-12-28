@@ -1,11 +1,16 @@
 use super::*;
+use std::collections::BTreeSet;
 
 const SCOPE: &str = "src/lib.rs";
 
 fn scoped_refs(workspace: &BoundWorkspace) -> BTreeMap<String, Value> {
+    let extra = [SCOPE.to_owned()];
     let captured = capture(
         workspace,
-        &[SCOPE.to_owned()],
+        CaptureSelection {
+            include_paths: &[],
+            additional_paths: &extra,
+        },
         io::sink(),
         || Ok(()),
         Git::select,

@@ -133,11 +133,92 @@ pub fn validate_submission(reference: &Value, record: &Value) -> Result<(), Read
 #[cfg(test)]
 mod tests {
     use super::*;
+    use checklist_domain::identity::{Origin, encode_secret};
+
+    fn registration_args(capture: Value) -> Value {
+        let sha = "a".repeat(64);
+        json!({
+            "report": {
+                "task_id": "task-1",
+                "attempt_id": "attempt-1",
+                "ticket_revision": 1,
+                "attempt_revision": 1,
+                "workspace_id": "ws-1",
+                "root_fingerprint": sha,
+                "object_id": Uuid::new_v4().to_string(),
+                "object_version": 1,
+                "capture": capture,
+            },
+            "expires_at": "2026-12-28T23:00:00Z",
+            "signature": encode_secret(&[7u8; 64]),
+        })
+    }
+
+    fn base_capture() -> Value {
+        let sha = "b".repeat(64);
+        json!({
+            "bytes": 128,
+            "archive_sha256": sha,
+            "sha256": sha,
+            "base_revision": "c".repeat(40),
+            "index_sha256": sha,
+            "git_path": "/usr/bin/git",
+            "git_version": "git version 2.47.3",
+            "instruction_refs": [],
+        })
+    }
 
     #[test]
     fn signed_revisions_cannot_round_to_a_different_integer() {
         let max_exact = 9_007_199_254_740_991_i64;
         assert_eq!(positive(&json!(max_exact)).unwrap(), max_exact);
         assert!(positive(&json!(max_exact + 1)).is_err());
+    }
+
+    #[test]
+    fn registration_parse_accepts_valid_scoped_relevance_and_rejects_tampered_relevance() {
+        let origin = Origin::parse("https://checklist.example").unwrap();
+        let cmd = Uuid::new_v4().to_string();
+        let admission = format!("v1.{}", encode_secret(&[3u8; 32]));
+
+        // Whole-workspace capture (no relevance) still parses.
+        assert!(
+            PreparedRegistration::parse(&origin, &registration_args(base_capture()), &cmd, Some(&admission))
+                .is_ok()
+        );
+
+        // Valid scoped capture parses.
+        let mut scoped = base_capture();
+        scoped["relevance"] = json!({
+            "mode": "scoped",
+            "include_paths": ["claim"],
+            "captured_file_count": 68,
+            "excluded_unrelated_edits": {
+                "tracked_changed_count": 2,
+                "untracked_count": 3,
+                "total_count": 5,
+                "sample_paths": ["other/a.txt", "other/b.txt"],
+                "sample_truncated": true
+            }
+        });
+        assert!(
+            PreparedRegistration::parse(&origin, &registration_args(scoped.clone()), &cmd, Some(&admission))
+                .is_ok()
+        );
+
+        // Tampered count or wrong mode fails closed.
+        let mut bad_count = scoped.clone();
+        bad_count["relevance"]["excluded_unrelated_edits"]["total_count"] = json!(99);
+        assert!(
+            PreparedRegistration::parse(&origin, &registration_args(bad_count), &cmd, Some(&admission))
+                .is_err()
+        );
+
+        let mut bad_mode = scoped;
+        bad_mode["relevance"]["mode"] = json!("whole");
+        assert!(
+            PreparedRegistration::parse(&origin, &registration_args(bad_mode), &cmd, Some(&admission))
+                .is_err()
+        );
     }
 }

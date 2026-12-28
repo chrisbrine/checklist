@@ -1,4 +1,7 @@
 use super::paths::{Observation, refused, trusted_node};
+use checklist_domain::source_capture::{
+    MAX_GIT_STDERR_BYTES, MAX_GIT_STDOUT_BYTES, SourceLimitDetails, limit_error,
+};
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -9,16 +12,15 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
-    time::{Duration, Instant},
 };
 
 mod sandbox;
+mod wait;
 use sandbox::{Sandbox, bind_to_parent};
+use wait::wait_for_git;
 
 const CANDIDATES: &[&str] = &["/opt/homebrew/bin/git", "/usr/local/bin/git", HOST_GIT];
 const HOST_GIT: &str = "/usr/bin/git";
-const GIT_TIME: Duration = Duration::from_secs(60);
-const MAX_OUTPUT: usize = 24 * 1024 * 1024;
 
 pub(super) struct Git {
     path: PathBuf,
@@ -57,7 +59,15 @@ impl Git {
     }
 
     pub(super) fn run(&self, root: &File, args: &[&str]) -> io::Result<Vec<u8>> {
-        let output = self.execute(root, args)?;
+        let output = self.execute(root, args, false)?;
+        if !output.status.success() || output.warned {
+            return Err(refused("SOURCE_GIT_FAILED"));
+        }
+        Ok(output.stdout)
+    }
+
+    pub(super) fn run_literal(&self, root: &File, args: &[&str]) -> io::Result<Vec<u8>> {
+        let output = self.execute(root, args, true)?;
         if !output.status.success() || output.warned {
             return Err(refused("SOURCE_GIT_FAILED"));
         }
@@ -65,7 +75,11 @@ impl Git {
     }
 
     pub(super) fn head(&self, root: &File) -> io::Result<Option<String>> {
-        let head = self.execute(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+        let head = self.execute(
+            root,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            false,
+        )?;
         if head.status.success() && !head.warned {
             let text = std::str::from_utf8(&head.stdout)
                 .map_err(|_| refused("SOURCE_GIT_FAILED"))?
@@ -101,7 +115,7 @@ impl Git {
             .any(|name| name == reference.as_bytes()))
     }
 
-    fn execute(&self, root: &File, args: &[&str]) -> io::Result<Output> {
+    fn execute(&self, root: &File, args: &[&str], literal_pathspecs: bool) -> io::Result<Output> {
         let (resolved, executable) =
             trusted(&self.path, self.owner).map_err(|_| refused("SOURCE_GIT_UNTRUSTED"))?;
         if resolved != self.path || Observation::from(&executable.metadata()?) != self.observation {
@@ -110,7 +124,7 @@ impl Git {
 
         let sandbox = Sandbox::new(root, &executable)?;
         let child = self
-            .command(root, args, sandbox)
+            .command(root, args, literal_pathspecs, sandbox)
             .spawn()
             .map_err(|error| confinement("launch", error))?;
         let output = collect_output(child, args)?;
@@ -120,7 +134,13 @@ impl Git {
         Ok(output)
     }
 
-    fn command(&self, root: &File, args: &[&str], sandbox: Sandbox) -> Command {
+    fn command(
+        &self,
+        root: &File,
+        args: &[&str],
+        literal_pathspecs: bool,
+        sandbox: Sandbox,
+    ) -> Command {
         let root_fd = root.as_raw_fd();
         // SAFETY: getpid has no preconditions.
         let parent = unsafe { libc::getpid() };
@@ -140,7 +160,13 @@ impl Git {
                 "core.fsmonitor=false",
                 "-c",
                 "core.hooksPath=/dev/null",
-            ])
+                "-c",
+                "core.untrackedCache=false",
+            ]);
+        if literal_pathspecs {
+            command.arg("--literal-pathspecs");
+        }
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -160,12 +186,17 @@ impl Git {
     }
 }
 
-fn collect_output(mut child: Child, _args: &[&str]) -> io::Result<Output> {
+fn collect_output(mut child: Child, args: &[&str]) -> io::Result<Output> {
+    let subcommand = args.first().copied().unwrap_or("git");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     thread::scope(|scope| {
-        let stdout = scope.spawn(|| bounded_read(stdout, MAX_OUTPUT));
-        let stderr = scope.spawn(|| bounded_read(stderr, 64 * 1024));
+        let stdout = scope.spawn(|| {
+            bounded_read(stdout, MAX_GIT_STDOUT_BYTES, "git_stdout_bytes", subcommand)
+        });
+        let stderr = scope.spawn(|| {
+            bounded_read(stderr, MAX_GIT_STDERR_BYTES, "git_stderr_bytes", subcommand)
+        });
         let status = wait_for_git(&mut child);
         let stdout = stdout.join().map_err(|_| refused("SOURCE_GIT_FAILED"))??;
         let stderr = stderr.join().map_err(|_| refused("SOURCE_GIT_FAILED"))??;
@@ -175,8 +206,7 @@ fn collect_output(mut child: Child, _args: &[&str]) -> io::Result<Output> {
             && (!status.success() || !stderr.is_empty())
         {
             eprintln!(
-                "Synthetic Git {} exited {status}: {}",
-                _args[0],
+                "Synthetic Git {subcommand} exited {status}: {}",
                 String::from_utf8_lossy(&stderr)
             );
         }
@@ -186,21 +216,6 @@ fn collect_output(mut child: Child, _args: &[&str]) -> io::Result<Output> {
             warned: !stderr.is_empty(),
         })
     })
-}
-
-fn wait_for_git(child: &mut Child) -> io::Result<ExitStatus> {
-    let deadline = Instant::now() + GIT_TIME;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(refused("SOURCE_GIT_FAILED"));
-            }
-        }
-    }
 }
 
 fn confinement(stage: &str, error: io::Error) -> io::Error {
@@ -216,11 +231,21 @@ struct Output {
     warned: bool,
 }
 
-fn bounded_read(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+pub(super) fn bounded_read(
+    reader: impl Read,
+    limit: usize,
+    dimension: &'static str,
+    command: &str,
+) -> io::Result<Vec<u8>> {
     let mut result = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut result)?;
     if result.len() > limit {
-        return Err(refused("SOURCE_LIMIT_EXCEEDED"));
+        return Err(limit_error(SourceLimitDetails::git_output(
+            dimension,
+            result.len() as u64,
+            limit as u64,
+            command,
+        )));
     }
     Ok(result)
 }

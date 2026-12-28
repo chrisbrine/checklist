@@ -10,7 +10,8 @@ mod source_capture;
 pub use source_capture::BoundWorkspace;
 #[cfg(target_os = "linux")]
 pub use source_capture::{
-    CapturedSource, is_broker_attachment, mark_broker_attachment, probe_host_git, stage, stage_into,
+    CaptureSelection, CapturedSource, is_broker_attachment, mark_broker_attachment,
+    probe_host_git, stage, stage_into,
 };
 
 #[cfg(any(target_os = "linux", test))]

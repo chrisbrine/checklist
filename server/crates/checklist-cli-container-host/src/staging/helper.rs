@@ -9,9 +9,10 @@ use checklist_cli_capture::{
     CapturedSource,
     evidence_ops::{
         LINUX_FILE_LIMIT as FILE_LIMIT_BYTES, LINUX_FRAME_LIMIT as FRAME_LIMIT, OpRequest,
-        arm_linux_alarm, capture_budget as budget, drop_privileges_linux,
-        known_linux_error as known, linux_credential_ids as credential_ids, prepare_linux_child,
-        read_bounded_frame, unnamed_tmpfile as unnamed_output, verify_staged_output,
+        SourceLimitDetails, arm_linux_alarm, capture_budget as budget, drop_privileges_linux,
+        extract_limit_details, known_linux_error as known, limit_error,
+        linux_credential_ids as credential_ids, prepare_linux_child, read_bounded_frame,
+        unnamed_tmpfile as unnamed_output, verify_staged_output,
     },
     evidence_workspace::{run_dir_op, stage_file_from_dir},
 };
@@ -81,6 +82,7 @@ enum Report {
     Received,
     Json(Value),
     Refused(String),
+    RefusedLimit(SourceLimitDetails),
 }
 
 fn reserve_file() -> io::Result<OwnedSemaphorePermit> {
@@ -166,10 +168,9 @@ fn exchange(
 fn read_report(job: &Job, status: ExitStatus, report: &[u8]) -> io::Result<Report> {
     match serde_json::from_slice(report) {
         Ok(Report::Refused(code)) => Err(known(&code)),
+        Ok(Report::RefusedLimit(d)) => Err(d.canonicalize().map(limit_error).unwrap_or_else(access)),
         Ok(report) if status.success() => Ok(report),
-        _ if matches!(job, Job::Source(_)) && status.signal() == Some(libc::SIGABRT) => {
-            Err(refused("SOURCE_CAPTURE_HELPER_ABORTED"))
-        }
+        _ if matches!(job, Job::Source(_)) && status.signal() == Some(libc::SIGABRT) => Err(refused("SOURCE_CAPTURE_HELPER_ABORTED")),
         _ => Err(access()),
     }
 }
@@ -205,7 +206,9 @@ fn spawn(
 
 /// The helper entry point. It always writes one report and returns `Ok` when it could.
 pub fn run() -> io::Result<()> {
-    let report = stage().unwrap_or_else(|error| Report::Refused(code(&error).to_owned()));
+    let report = stage().unwrap_or_else(|e| {
+        extract_limit_details(&e).cloned().map(Report::RefusedLimit).unwrap_or_else(|| Report::Refused(code(&e).to_owned()))
+    });
     serde_json::to_writer(io::stderr().lock(), &report).map_err(io::Error::other)
 }
 

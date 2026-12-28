@@ -220,6 +220,43 @@ impl Observation {
         let mode = self.mode as libc::mode_t;
         mode & libc::S_IFMT
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_racy(
+        &self,
+        pass_start: std::time::SystemTime,
+        verify_now: std::time::SystemTime,
+    ) -> bool {
+        let Some(start) = unix_nanos(pass_start) else {
+            return true;
+        };
+        let Some(now) = unix_nanos(verify_now) else {
+            return true;
+        };
+        if now < start {
+            return true;
+        }
+        // Filesystem coarse timer ticks can share a timestamp with writes right
+        // before capture began; re-hash any entry touched within 1s of start or in the future.
+        let cutoff = start.saturating_sub(1_000_000_000);
+        let mtime = timestamp_nanos(self.mtime);
+        let ctime = timestamp_nanos(self.ctime);
+        mtime >= cutoff || ctime >= cutoff || mtime > now || ctime > now
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unix_nanos(time: std::time::SystemTime) -> Option<i128> {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_nanos() as i128)
+}
+
+#[cfg(target_os = "linux")]
+fn timestamp_nanos((secs, nanos): (i64, i64)) -> i128 {
+    i128::from(secs)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(i128::from(nanos))
 }
 
 impl From<&Metadata> for Observation {

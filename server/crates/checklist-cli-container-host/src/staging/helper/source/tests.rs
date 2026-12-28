@@ -65,6 +65,7 @@ impl Repo {
             user: credential_ids()[0],
             workspace_path: self.path.to_str().unwrap().to_owned(),
             pin,
+            include_paths: Vec::new(),
             additional_paths: Vec::new(),
             budget_ms: 20_000,
         }
@@ -136,7 +137,41 @@ fn missing_additional_file_code_survives_helper_boundary() {
     let reason = "SOURCE_ADDITIONAL_FILE_REQUIRED";
     assert_eq!(code(&super::super::known(reason)), reason);
     assert_eq!(
+        code(&super::super::known("SOURCE_SCOPE_PATH_NOT_FOUND")),
+        "SOURCE_SCOPE_PATH_NOT_FOUND"
+    );
+    assert_eq!(
         code(&super::super::known("unexpected")),
         "FILE_ACCESS_REQUIRED"
     );
+}
+
+#[test]
+fn helper_source_supports_scoped_include_paths_and_validated_limit_reports() {
+    use checklist_cli_capture::evidence_ops::{SourceLimitDetails, extract_limit_details};
+    use std::os::unix::process::ExitStatusExt;
+    if let Some(repo) = Repo::new() {
+        fs::write(repo.path.join("AGENTS.md"), b"rules\n").unwrap();
+        fs::write(repo.path.join("unrelated.txt"), b"outside\n").unwrap();
+        let mut req = repo.request(repo.pin());
+        req.include_paths = vec!["tracked.txt".into()];
+        let mut out = unnamed_output().unwrap();
+        let report = serde_json::to_value(capture(&req, credential_ids(), &mut out).unwrap()).unwrap();
+        assert_eq!(report["relevance"]["mode"], "scoped");
+        assert_eq!(report["relevance"]["excluded_unrelated_edits"]["untracked_count"], 2);
+    }
+    let job = Job::Source(SourceRequest {
+        user: (1000, 1000), workspace_path: "/tmp".into(), pin: (0, 0),
+        include_paths: Vec::new(), additional_paths: Vec::new(), budget_ms: 1000,
+    });
+    let mut details = SourceLimitDetails::archive_bytes(2_000_000_000, 1_073_741_824);
+    details.next_action = "untrusted".into();
+    let frame = serde_json::to_vec(&Report::RefusedLimit(details.clone())).unwrap();
+    let err = super::super::read_report(&job, std::process::ExitStatus::from_raw(0), &frame).err().unwrap();
+    let clean = extract_limit_details(&err).expect("structured details");
+    assert_eq!((err.to_string().as_str(), clean.dimension.as_str(), clean.measured), ("SOURCE_LIMIT_EXCEEDED", "archive_bytes", 2_000_000_000));
+    assert_ne!(clean.next_action, "untrusted");
+    details.dimension = "evil".into();
+    let bad = serde_json::to_vec(&Report::RefusedLimit(details)).unwrap();
+    assert_eq!(super::super::read_report(&job, std::process::ExitStatus::from_raw(0), &bad).err().unwrap().to_string(), "FILE_ACCESS_REQUIRED");
 }

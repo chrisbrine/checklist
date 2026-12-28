@@ -36,6 +36,9 @@ mod linux {
         EVIDENCE_ROOT_NAME, MAX_INSPECT_RANGE_BYTES, parse_evidence_selector, sanitize_segment,
     };
     use checklist_client::commands::mcp::channel::StagedFile;
+    pub use checklist_domain::source_capture::{
+        SourceLimitDetails, extract_limit_details, limit_error,
+    };
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
     use std::{
@@ -47,13 +50,14 @@ mod linux {
 
     pub const LINUX_FRAME_LIMIT: u64 = 64 * 1024;
     pub const LINUX_FILE_LIMIT: u64 = 500 * 1024 * 1024;
-    const CODES: [&str; 18] = [
+    const CODES: [&str; 19] = [
         "FILE_ACCESS_REQUIRED", "FILE_TOO_LARGE", "SOURCE_CHANGED", "SOURCE_PATH_OUTSIDE_SCOPE",
         "SCRATCH_EVIDENCE_REFUSED", "INVALID_INPUT", "SOURCE_CAPTURE_TIMEOUT",
         "SOURCE_CAPTURE_HELPER_ABORTED", "ROOT_MISMATCH", "SOURCE_GIT_CONFIGURATION_OUTSIDE_SCOPE",
         "SOURCE_GIT_CONFINED", "SOURCE_GIT_CONFINEMENT_UNAVAILABLE", "SOURCE_GIT_FAILED",
         "SOURCE_GIT_UNAVAILABLE", "SOURCE_GIT_UNTRUSTED", "SOURCE_LIMIT_EXCEEDED",
         "SOURCE_UNSUPPORTED_ENTRY", "SOURCE_ADDITIONAL_FILE_REQUIRED",
+        "SOURCE_SCOPE_PATH_NOT_FOUND",
     ];
 
     #[derive(Clone, Debug, Deserialize, Serialize)]

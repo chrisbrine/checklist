@@ -33,6 +33,7 @@ use uuid::Uuid;
 mod availability;
 mod git;
 use availability::check_host;
+#[cfg(test)]
 use git::check_owner;
 
 const ATTACHMENT_DIR: &str = "/tmp/checklist-attachments";
@@ -201,16 +202,16 @@ impl SourceCapture for Stager {
     /// Capture the workspace through its host path. The helper does all Git work and
     /// all reads as the provider's user; root checks the workspace identity again after.
     fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(StagedFile, Value)> {
-        let reservation = helper::reserve_source()?;
-        let _staging = self.begin()?;
-        let (request, host) = self.git_request(paths, deadline)?;
-        let (file, capture) = helper::invoke_source(request, reservation)?;
-        self.check_user()?;
-        self.open_workspace()?;
-        check_owner(&host, self.user.0)?;
-        self.check_thread()?;
-        let report = serde_json::to_value(capture).map_err(io::Error::other)?;
-        Ok((file, report))
+        self.run_git_stage(&[], paths, deadline)
+    }
+
+    fn stage_scoped(
+        &self,
+        include_paths: &[String],
+        additional_paths: &[String],
+        deadline: Instant,
+    ) -> io::Result<(StagedFile, Value)> {
+        self.run_git_stage(include_paths, additional_paths, deadline)
     }
 
     fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value> {

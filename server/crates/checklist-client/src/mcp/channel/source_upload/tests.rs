@@ -229,8 +229,21 @@ fn source_limit_is_one_gibibyte() {
         let staged = stage_sparse(size).unwrap_or_else(|_| panic!("{size} bytes refused"));
         assert_eq!(staged.size, size);
     }
-    assert!(matches!(
-        stage_sparse(SOURCE_LIMIT + 1),
-        Err(CaptureFailure::Refused(code)) if code == "SOURCE_LIMIT_EXCEEDED"
-    ));
+    let err = stage_sparse(SOURCE_LIMIT + 1).err().expect("oversize refused");
+    match err {
+        CaptureFailure::RefusedDetailed {
+            code,
+            message,
+            details,
+        } => {
+            assert_eq!(code, "SOURCE_LIMIT_EXCEEDED");
+            assert!(message.contains("archive_bytes"));
+            assert_eq!(details["dimension"], "archive_bytes");
+            assert_eq!(details["unit"], "bytes");
+            assert_eq!(details["measured"], SOURCE_LIMIT + 1);
+            assert_eq!(details["limit"], SOURCE_LIMIT);
+            assert!(details["next_action"].as_str().unwrap().contains("include_paths"));
+        }
+        _ => panic!("expected detailed SOURCE_LIMIT_EXCEEDED refusal"),
+    }
 }

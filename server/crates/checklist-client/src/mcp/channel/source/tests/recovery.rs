@@ -189,16 +189,12 @@ fn additional_file_failure_is_actionable_and_path_free() {
     let error = &structured(&reply)["error"];
     assert_eq!(error["code"], "INVALID_INPUT");
     assert_eq!(error["details"]["field"], "additional_paths");
-    assert!(
-        error["message"]
-            .as_str()
-            .unwrap()
-            .contains("existing individual")
-    );
+    assert!(error["message"].as_str().unwrap().contains("existing individual"));
+    let missing = failure_reply(json!(2), stage_failure(io::Error::other("SOURCE_SCOPE_PATH_NOT_FOUND")));
+    assert_eq!(structured(&missing)["error"]["details"]["field"], "include_paths");
     let tool = source_tool();
     assert!(tool["description"].as_str().unwrap().contains("ticket key"));
-    assert_eq!(
-        tool["inputSchema"]["properties"]["additional_paths"]["maxItems"],
-        50_000
-    );
+    assert_eq!(tool["inputSchema"]["properties"]["additional_paths"]["maxItems"], 50_000);
+    assert_eq!(tool["inputSchema"]["properties"]["include_paths"]["minItems"], 1);
+    assert_eq!(tool["inputSchema"]["properties"]["include_paths"]["maxItems"], 1_000);
 }

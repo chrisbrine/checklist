@@ -13,3 +13,4 @@ pub use checklist_wire_communication::{
 pub use checklist_wire_reads::{browser_selector, json_input, protocol};
 pub mod error_recovery;
 pub mod evidence_wire;
+pub mod source_capture;
