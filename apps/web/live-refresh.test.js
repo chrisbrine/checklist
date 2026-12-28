@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import {setImmediate} from "node:timers/promises";
 import {test} from "node:test";
 import {ProjectionCache} from "./cache.js";
+import {host, useHost} from "./host.js";
+import {TemporaryReadFailure} from "./read.js";
 import {LiveFrontier, Workspace, affects} from "./live.js";
 import {LiveConnection, batchDelay} from "./live-refresh.js";
 import {describe, paths, projectSelector} from "./routes.js";
@@ -180,3 +182,36 @@ test("startup parks without polling when hidden or offline, resumes once and can
   await pending;
   assert.equal(calls, 1);
 });
+
+for (const failure of ["none", "bootstrap", "list"]) {
+  test(`desktop paints before window attachment, hidden retry parks (${failure})`, async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const doc = Object.assign(new EventTarget(), {hidden: true});
+    const old = {document: globalThis.document, window: globalThis.window};
+    const prior = host();
+    useHost({kind: "desktop"});
+    Object.assign(globalThis, {document: doc, window: new EventTarget()});
+    const calls = [];
+    function read(kind) {
+      calls.push(kind);
+      if (kind === failure && calls.indexOf(kind) === calls.length - 1) throw new TemporaryReadFailure();
+    }
+    const workspace = new Workspace({
+      cache: {clear() {}}, abort() {}, status() {}, adopt() {}, detail: {clear() {}}, core: {},
+      main: {async load() { read("list"); return true; }},
+      session: {bootstrap() { read("bootstrap"); return {projects: [], events_covered: false}; }},
+    });
+    t.after(() => { workspace.stop(); useHost(prior); Object.assign(globalThis, old); });
+    const pending = workspace.bootstrap(false);
+    await setImmediate();
+    t.mock.timers.tick(30000);
+    await setImmediate();
+    assert.deepEqual(calls, failure === "bootstrap" ? ["bootstrap"] : ["bootstrap", "list"]);
+    doc.hidden = false;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await pending;
+    const expected = ["bootstrap", "list"];
+    if (failure !== "none") expected.splice(expected.indexOf(failure), 0, failure);
+    assert.deepEqual(calls, expected);
+  });
+}

@@ -1,3 +1,4 @@
+import {host} from "./host.js";
 import {Backoff, readEvents} from "./events.js";
 import {AccessRequired, TemporaryReadFailure} from "./read.js";
 
@@ -17,8 +18,18 @@ export function pause(delay, signal) {
   });
 }
 
+// The desktop host renders its first snapshot before attaching the view to a window.
+// Only the first attempt in each startup phase can run offscreen. Retries always wait.
+export function startupWaiter(signal) {
+  let preload = host().kind === "desktop";
+  return () => {
+    if (!preload) return waitForVisibleNetwork(signal);
+    preload = false;
+  };
+}
+
 // Startup can fail before a LiveConnection exists. Keep one cancellable waiter.
-export function waitForVisibleNetwork(signal) {
+function waitForVisibleNetwork(signal) {
   const doc = globalThis.document, win = globalThis.window;
   const paused = () => doc?.hidden || win?.navigator?.onLine === false;
   if (signal.aborted || !paused()) return Promise.resolve();

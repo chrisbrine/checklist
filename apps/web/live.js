@@ -5,7 +5,7 @@ import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
 import {applyTicketProjects} from "./ticket-window.js";
-import {LiveConnection, batchDelay, pause, waitForVisibleNetwork} from "./live-refresh.js";
+import {LiveConnection, batchDelay, pause, startupWaiter} from "./live-refresh.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
@@ -163,10 +163,10 @@ export class Workspace {
     this.app.status("Loading Checklist…");
     const epoch = this.#epoch;
     const backoff = new Backoff();
-    const signal = this.#pause.signal;
+    const wait = startupWaiter(this.#pause.signal);
     while (true) {
       try {
-        await waitForVisibleNetwork(signal);
+        await wait();
         if (epoch !== this.#epoch) return;
         const {core} = this.app;
         const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, core.decodeBootstrap, core.decodeProjects));
@@ -191,9 +191,10 @@ export class Workspace {
   async #settle(cursor, mode) {
     const epoch = this.#epoch;
     const backoff = new Backoff();
+    const wait = startupWaiter(this.#pause.signal);
     while (true) {
       try {
-        await waitForVisibleNetwork(this.#pause.signal);
+        await wait();
         if (epoch !== this.#epoch) return;
         await this.#visibleCurrent(mode);
         break;

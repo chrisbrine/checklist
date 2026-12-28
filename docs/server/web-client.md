@@ -508,4 +508,4 @@ See [external integrations](../external-integrations.md#75-browser-read-only-con
 
 ## Startup retries
 
-Bootstrap and initial list retries wait for a visible, online tab. Returning to the foreground while connected resumes one pending attempt. Closing the workspace cancels the wait and removes its listeners. Access failures still take effect immediately.
+Browser bootstrap and initial list reads wait for a visible, online tab. The desktop host can load its first snapshot and list before attaching a window. Retries on both hosts wait for visibility and connectivity. Returning to the foreground while connected resumes one pending attempt. Closing the workspace cancels the wait and removes its listeners. Access failures still take effect immediately.
