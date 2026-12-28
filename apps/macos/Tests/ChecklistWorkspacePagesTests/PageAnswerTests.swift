@@ -1,0 +1,136 @@
+import ChecklistTransport
+import os
+import XCTest
+@testable import ChecklistSharedWeb
+
+/// What an answer can do to a page. Only a refusal of the service says that access changed.
+@MainActor
+final class PageAnswerTests: XCTestCase {
+    private let project = PageProject(id: "p", name: "Desk")
+    private let waiting = "/v1/workspace?surface=requests&project_id=p1_70&owner_inbox_kind=media&limit=50"
+    private let round = "/v1/projects/p1_70/media/rounds/r"
+    private var number = 0
+
+    /// The answer of the server of release 111cbf4d for a waiting take of a round with a linked ticket, with artificial values.
+    private func linkedTake(_ more: String = "") -> String {
+        """
+        {"data":{"answered_count":"0","has_more":false,"next_cursor":null,"open_count":"1","project_id":"p","review_count":"1",
+        "review_type_count":"1","rows":[{"blocking":false,"created_at":"2026-12-25T10:00:00+00:00","form_revision":"1","id":"take",
+        "kind":"media","originals":[{"candidate":null,"filename":"take.mp4","reference":null,"reference_id":"file",
+        "sha256":"\(Data("take".utf8).sha256)","size":"9","take":true,"version":"1"}],"project_id":"p","review":{"candidates":1,
+        "frame_rate":60.0,"round_title":"Parley at the Tower","suggestion":{"candidate":1,"disposition":"accepted",
+        "id":"advice","note":"The raised bell tells the win.","source":"agent"}},"revision":"1","round_id":"r","status":"open",
+        "target_id":"target","task_id":"ticket","task_key":"EX-1266"\(more),"title":"At the table"}],"schema_version":1,"snoozed_count":"0"}}
+        """
+    }
+
+    /// Media review without its web view.
+    private func host(_ fetch: @escaping @Sendable (ProjectionQuery) async throws -> (Data, String?)) -> DesktopHost {
+        let source = PageSource(fetch: fetch, load: { _, _ in throw WatchIssue.missing })
+        return DesktopHost(bundle: WebBundle(root: URL(filePath: "/nowhere")), source: source) { [project] _ in MediaSurface(project: project) }
+    }
+
+    private func ask(_ host: DesktopHost, _ operation: String, _ fields: [String: String] = [:]) async -> Wire? {
+        number += 1
+        let body = fields.merging(["operation": operation, "view": host.view.uuidString, "version": "1", "number": String(number)]) { $1 }
+        return await withCheckedContinuation { done in
+            do { try host.receive(body) { reply, _ in done.resume(returning: reply as? Wire) } }
+            catch { done.resume(returning: nil) }
+        }
+    }
+
+    /// A page that stands on the screen and then reads `path`. The answer, and why the page ended.
+    private func read(_ path: String, _ fetch: @escaping @Sendable (ProjectionQuery) throws -> String) async -> (Wire?, DesktopFailure?) {
+        let host = host { (Data(try fetch($0).utf8), nil) }
+        defer { host.close() }
+        var failure: DesktopFailure?
+        host.onFailure = { failure = $0 }
+        _ = await ask(host, "open")
+        _ = await ask(host, "subscribe", ["after": "view_0"])
+        XCTAssertTrue(host.ready && !host.closed)
+        let reply = await ask(host, "read", ["path": path, "validator": ""])
+        XCTAssertEqual(host.closed, failure != nil)
+        return (reply, failure)
+    }
+
+    func testATakeOfARoundWithATicketKeepsThePageOpen() async throws {
+        let answer = linkedTake(#","later_field":{"task_key":["secret"],"project_id":"foreign","next_cursor":"secret"}"#)
+        let (reply, failure) = await read(waiting) { _ in answer }
+        XCTAssertNil(failure, "The page closed: \(failure?.rawValue ?? "")")
+        let text = try XCTUnwrap(reply?["body"] as? String)
+        for hidden in ["task_key", "EX-1266", "later_field", "foreign", "secret"] { XCTAssertFalse(text.contains(hidden), hidden) }
+        let sent = try JSONDecoder().decode(WatchValue.self, from: Data(text.utf8))["data"]
+        var expected = try JSONDecoder().decode(WatchValue.self, from: Data(linkedTake().utf8))["data"].fields
+        var row = try XCTUnwrap(expected["rows"]?.array.first).fields
+        row["task_key"] = nil
+        expected["rows"] = .array([.object(row)])
+        XCTAssertEqual(sent, .object(expected), "Only the name that the page does not list is gone")
+    }
+
+    func testThePageHearsOnlyListedNamesAndTheLogHearsNoValue() throws {
+        let heard = OSAllocatedUnfairLock(initialState: [String]())
+        var projection = DesktopProjection(fields: MediaSurface.fields, cursorNames: MediaSurface.cursorNames) { name in
+            heard.withLock { $0.append(name) }
+        }
+        let query = ProjectionQuery(["v1", "owner", "web", "v1", "workspace"], projectID: "p")
+        _ = try projection.project(Data(linkedTake(#","key":"private"}, {"id":"b","project_id":"p","task_key":"EX-2""#).utf8), query: query,
+                                   owners: ["p".opaqueID], epoch: 0)
+        XCTAssertEqual(heard.withLock { $0.sorted() }, ["key", "task_key", "task_key"], "`key` is listed below a ticket only")
+
+        let noted = OSAllocatedUnfairLock(initialState: Set<String>())
+        XCTAssertEqual(UnlistedField.first("task_key", in: noted), "task_key")
+        XCTAssertNil(UnlistedField.first("task_key", in: noted), "Once in a run")
+        for data in ["4f0c-77", "The raised bell", "Task", "", "ключ", "a\nb", String(repeating: "a", count: 65)] {
+            let text = UnlistedField.first(data, in: noted)
+            XCTAssertTrue(text == nil || text == "(not a field name)", "A key can be data")
+        }
+        for index in 0..<200 { _ = UnlistedField.first("field_\(index)", in: noted) }
+        XCTAssertEqual(noted.withLock { $0.count }, 64)
+    }
+
+    func testOnlyARefusalOfTheServiceSaysThatAccessChanged() async {
+        for refusal in [ClientError.refused(status: 401, code: nil), .refused(status: 403, code: "FORBIDDEN"),
+                        .refused(status: 404, code: "SCOPE_DENIED"), .revoked] {
+            let (reply, failure) = await read(waiting) { _ in throw refusal }
+            XCTAssertEqual(failure, .revoked)
+            XCTAssertNil(reply)
+        }
+        for refusal in [ClientError.offline, .refused(status: 500, code: nil), .refused(status: 404, code: "NOT_FOUND")] {
+            let (_, failure) = await read(waiting) { _ in throw refusal }
+            XCTAssertNil(failure)
+        }
+    }
+
+    func testAnAnswerAboutSomethingElseEndsThePageWithItsOwnReason() async {
+        let foreign = linkedTake().replacingOccurrences(of: #""project_id":"p""#, with: #""project_id":"q""#)
+        let other = #"{"data":{"item":{"summary":{"id":"s","project_id":"p"}}}}"#
+        for (path, answer) in [(waiting, foreign), (round, other)] {
+            let (reply, failure) = await read(path) { _ in answer }
+            XCTAssertEqual(failure, .mismatch)
+            XCTAssertNil(reply)
+        }
+    }
+
+    func testAnAddressThatThePageMayNotAskStaysInTheApp() async {
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let (reply, failure) = await read(round + "/items?filter=e31") { _ in
+            asked.withLock { $0 += 1 }
+            return "{}"
+        }
+        XCTAssertNil(reply)
+        XCTAssertNil(failure)
+        XCTAssertEqual(asked.withLock { $0 }, 0)
+    }
+
+    func testTheWindowSaysWhyItsProjectsEndedThePage() {
+        let many = (0...PageScope.limit).map { PageProject(id: "p\($0)", name: "Project") }
+        for (projects, reason) in [([PageProject](), DesktopFailure.revoked), (many, .scope)] {
+            let host = host { _ in throw WatchIssue.missing }
+            var failure: DesktopFailure?
+            host.onFailure = { failure = $0 }
+            host.follow(projects)
+            XCTAssertEqual(failure, reason)
+            XCTAssertTrue(host.closed && host.scope.projects.isEmpty)
+        }
+    }
+}

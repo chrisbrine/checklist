@@ -408,8 +408,10 @@ unknown or repeated parameters, mixed directions and tickets cursors,
 foreign projects and unlisted routes. Filters and example matches use
 canonical unpadded base64url with decoded limits of 8,192 and 2,048 bytes.
 
-The host filters response fields, scopes cursors and validators to the view
-and supports conditional reads. The app’s existing event stream supplies
+The host filters response fields: a name that the page does not list is left
+out with all below it, and the app’s log notes that name once in a run and
+never its value. So a newer server cannot close a page. The host scopes
+cursors and validators to the view and supports conditional reads. The app’s existing event stream supplies
 reconciled changes for `needs_you` and `media`, plus heartbeats. File
 requests must match displayed metadata. The host checks the exact target
 and original again for decided items and model sheets. Historical winners

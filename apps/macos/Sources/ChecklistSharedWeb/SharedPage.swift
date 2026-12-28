@@ -9,6 +9,9 @@ enum DesktopFailure: String, Error {
     case terminated = "The shared page stopped responding."
     case revoked = "Access to this project changed."
     case scope = "The shared page can’t show this many projects."
+    /// The answer is about another project or record than the page asked for.
+    case mismatch = "Checklist sent an answer that this page can’t use."
+    case projects = "The projects in this window changed."
 }
 
 @MainActor @Observable

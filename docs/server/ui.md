@@ -21,7 +21,10 @@ a fault. There is no page selector.
 The Mac loads only verified page files from the signed app bundle. If files
 are missing or damaged, startup times out, the handshake fails or the web
 process stops, the page stays closed. The app shows **Page unavailable**,
-explains why and offers **Retry**. Retry opens the same page and checks its
+explains why and offers **Retry**. **Access to this project changed** stands
+there only when the service refused the read or the project left the window.
+An answer about another project or record closes the page as an answer that it
+can’t use. Retry opens the same page and checks its
 files again. It cannot bypass verification or resend a command.
 
 A hidden Tickets or Epics window can wait for WebKit to resume before the

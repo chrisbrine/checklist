@@ -92,7 +92,12 @@ actor RoundService {
         case "": return #"{"data":{"item":{"icon":null}}}"#
         default:
             guard path == "workspace" else { throw WatchIssue.missing }
-            return #"{"data":{\#(page),"parent_id":null,"rows":[],"review_count":"1","review_type_count":"1","open_count":"0","snoozed_count":"0","answered_count":"0"}}"#
+            // A server that is newer than the app: the round has a ticket, and the row names it.
+            let take = """
+            {"id":"look-1","project_id":"project-identity","task_id":"ticket","task_key":"EX-1","revision":"1","form_revision":"1","kind":"media",
+            "target_id":"look-1-target","round_id":"looks","title":"look-1","status":"open","blocking":false,"created_at":"2026-12-25T10:00:00Z"}
+            """
+            return #"{"data":{\#(page),"parent_id":null,"rows":[\#(take)],"review_count":"1","review_type_count":"1","open_count":"1","snoozed_count":"0","answered_count":"0"}}"#
         }
     }
 }

@@ -129,7 +129,7 @@ actor DesktopReads {
         guard epoch == scope.epoch, !scope.projects.isEmpty, route.project == nil || project != nil else {
             throw ClientError.refused(status: 404, code: "NOT_FOUND")
         }
-        guard await surface.accepts(address) else { throw WatchIssue.denied }
+        guard await surface.accepts(address) else { throw NativeProjection.invalid }
         let query = try ProjectionQuery(route.path, arguments: projection.resolve(route, epoch: epoch),
                                         projectID: project?.id, scopeGeneration: view)
         let (value, tag) = try await fetch(query, plainText: route.plainText, epoch: epoch)

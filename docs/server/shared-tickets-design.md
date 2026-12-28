@@ -558,7 +558,7 @@ The browser reads through the gateway, the desktop host the same path behind `/v
 | `…/review` | | On a gate: `reviewer`, `rationale`, `report`, `decided_at`, `submission_id`, `is_current`. On a finding: `resolution`, `waived_reason` |
 | `…/attachments` | `more=1` | Only with `more=1`: `revision` of the link, `size`, `description`, `kept`, `cleaned_at`, `is_reference`, `added_at` |
 
-**Why two reads ask with `more=1`.** The Mac's Media review page reads these two replies, and it [refuses a field name that it does not know](shared-needs-you.md#what-the-source-shows). `default_view` and most of the new attachment fields are not in its list. The comparison build rejected unexpected fields with "Access to this project changed." Without `more=1` both replies stay byte for byte as they are.
+**Why two reads ask with `more=1`.** The Mac's Media review page reads these two replies. An app before CL-993 [ended the page at a field name that it did not know](shared-needs-you.md#compatibility), with the words "Access to this project changed." `default_view` and most of the new attachment fields are not in its list. Without `more=1` both replies stay byte for byte as they are.
 
 `request_count` follows the rights: without `needs_you_read` it is `null`. A prerequisite in the Trash counts and is not named.
 
@@ -729,7 +729,7 @@ A route works only when every one of these places knows it. T0 changes all of th
 | `testing/edge.js` and the Fleet template | The [edge rules](#edge-rules) |
 | `routes.js` and `ticket-routes.js` | Address, change class and right on the page |
 | `NativeProjection` and the reads of the Tickets surface | The shapes that the Mac host forwards, for the projects of the window |
-| The field names of the Tickets surface | Every name that may reach the page. An unknown one refuses the reply |
+| The field names of the Tickets surface | Every name that may reach the page. An unknown one is left out |
 | The cursor names of the host | `next_cursor` and `more_members` are masked for one view, as `more_tickets` is today |
 
 The Mac host refuses a path for a project outside its scope, an unlisted query name and a cursor of another list before anything leaves the app. File bytes keep their two routes. A host answers them only for files that it listed in this view, with the exact version and digest.

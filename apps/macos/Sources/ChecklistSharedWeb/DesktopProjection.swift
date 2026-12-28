@@ -13,8 +13,12 @@ struct DesktopProjection {
     private let cursorNames: [String: String]
     private var cursors: [String: Continuation] = [:]
     private var issued: [String] = []
+    private let leftOut: @Sendable (String) -> Void
 
-    init(fields: Set<String>, cursorNames: [String: String]) { (self.fields, self.cursorNames) = (fields, cursorNames) }
+    /// `leftOut` hears the name of a field that the surface does not list, and never its value.
+    init(fields: Set<String>, cursorNames: [String: String], leftOut: @escaping @Sendable (String) -> Void = UnlistedField.note) {
+        (self.fields, self.cursorNames, self.leftOut) = (fields, cursorNames, leftOut)
+    }
 
     static func scope(_ path: [String], _ args: [URLQueryItem], _ name: String, paging: Set<String> = ["cursor"]) throws -> Data {
         let parameters = args.filter { !paging.contains($0.name) }
@@ -34,7 +38,8 @@ struct DesktopProjection {
                 // through the same 409 response as an expired service cursor.
                 throw ClientError.refused(status: 409, code: "CURSOR_RESET")
             }
-            guard try entry.scope == binding(route.path, route.arguments, argument.name) else { throw WatchIssue.denied }
+            // Another list cannot use it. The service never sees such an address.
+            guard try entry.scope == binding(route.path, route.arguments, argument.name) else { throw NativeProjection.invalid }
             return URLQueryItem(name: argument.name, value: entry.cursor)
         }
     }
@@ -59,13 +64,18 @@ struct DesktopProjection {
         return result
     }
 
+    /// Only a listed name reaches the page. Any other is left out with all below it: a newer server may send more, and
+    /// that must not end a page.
     private func checked(_ value: WatchValue, path: [String],
                          _ leaf: (String, WatchValue) throws -> WatchValue) throws -> WatchValue {
         switch value {
         case .object(let members):
             var result: [String: WatchValue] = [:]
             for (name, child) in members {
-                guard fields.contains(name) || fields.contains((path.last ?? "") + "." + name) else { throw WatchIssue.denied }
+                guard fields.contains(name) || fields.contains((path.last ?? "") + "." + name) else {
+                    leftOut(name)
+                    continue
+                }
                 result[name] = try leaf(name, checked(child, path: path + [name], leaf))
             }
             return .object(result)

@@ -73,7 +73,7 @@ enum NativeProjection {
     }
 
     private static let notFound = ClientError.refused(status: 404, code: nil)
-    private static let invalid = ClientError.refused(status: 400, code: "INVALID_INPUT")
+    static let invalid = ClientError.refused(status: 400, code: "INVALID_INPUT")
 
     /// Segments after `/v1/`: selectors stay exactly as sent and object IDs are decoded once.
     private static func decode(_ raw: [String]) throws -> [String] {
