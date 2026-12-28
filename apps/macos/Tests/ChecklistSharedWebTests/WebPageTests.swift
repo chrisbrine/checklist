@@ -127,7 +127,10 @@ final class WebPageTests: XCTestCase {
     func testRenderedImageAndReconciledReconnect() async throws {
         let fixture = Fixture()
         let (host, page) = try start(fixture)
-        defer { host.close() }
+        let window = MovieWindow(contentRect: page.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        try window.host(page)
+        defer { host.close(); window.close() }
+        try await wait("!document.hidden", in: page)
         _ = try await projectBounds(page)
         let source = "/v1/web/projects/p1_70/media/r/i/t/ref?object_version=1&sha256=" + Fixture.pixel.sha256
         let result = try await page.callAsyncJavaScript("""
