@@ -4,7 +4,7 @@ import {renderPastTriages} from "./past-triages.js";
 import {defaultFilters, isUnfilteredTickets, scopedKey} from "./routes.js";
 import {classifyHeldUpdate} from "./row-heights.js";
 import {activeFilterCount} from "./ticket-filter.js";
-import {aliases, arrange, arrangePage, categoryLabels, categoryOrder, defaultRowHeight, displayCategory, findTicketIndex, mergeInPlacePage, summaryText, triageMatchSummary, triageStateCounts, virtualRange, visibleOrder} from "./ticket-groups.js";
+import {aliases, arrange, arrangePage, categoryLabels, categoryOrder, defaultRowHeight, displayCategory, findTicketIndex, mergeInPlacePage, summaryText, ticketKey, triageMatchSummary, triageStateCounts, virtualRange, visibleOrder} from "./ticket-groups.js";
 import {activeAttempt, createTicketRow, hasSecondLine, patchTicketRow, stripBidi} from "./ticket-row.js";
 import {paneApplyFilter, paneOpenNewTicket, paneToggleSelected, routeRowClick} from "./ticket-select.js";
 import {deferHeightChangingRows, patchScrolledGrid, rememberGrid, rememberRows, estimateTriageHeight as calcTriageHeight, reconcilePendingPage, triageRanges, triageShell} from "./ticket-stability.js";
@@ -172,14 +172,13 @@ function emptyState(window, ctx) {
 /** Estimate the rendered vertical height of one Triage item, including expanded member rows. */
 export const estimateTriageHeight = (entry, ctx, rowHeight = defaultRowHeight) => calcTriageHeight(entry, ctx, triageDisclosureKey, hasSecondLine, rowHeight);
 
-/** Patch already-mounted ticket row elements in place so focus and VoiceOver cursor never reset on live updates. */
-export function patchRenderedRows(container, ticketsByKey, ctx) {
+/** Keep keyboard navigation and mounted rows on the same revisions without replacing focused buttons. */
+export function patchRenderedRows(container, ticketsByKey, ctx, ordered = []) {
+  for (let i = 0; i < ordered.length; i += 1) ordered[i] = ticketsByKey.get(ticketKey(ordered[i])) ?? ordered[i];
   let patched = 0;
   for (const li of container?.querySelectorAll?.("li") ?? []) {
-    const key = li.dataset?.ticketKey;
-    if (!key || !ticketsByKey.has(key)) continue;
-    patchTicketRow(li, ticketsByKey.get(key), ctx);
-    patched += 1;
+    const ticket = ticketsByKey.get(li.dataset?.ticketKey);
+    if (ticket) { patchTicketRow(li, ticket, ctx); patched += 1; }
   }
   return patched;
 }
@@ -219,7 +218,7 @@ function applyInPlaceTicketUpdate(pane, nextPage, inPlace, ctx, listEl, clearPen
   const prev = pane.page.data.tickets_page, next = nextPage.data.tickets_page;
   const toolbarStale = JSON.stringify(prev.facets) !== JSON.stringify(next.facets) || JSON.stringify(prev.counts) !== JSON.stringify(next.counts);
   pane.page = nextPage; pane.next = nextPage.next;
-  if (inPlace.size) patchRenderedRows(listEl, inPlace, ctx);
+  if (inPlace.size) patchRenderedRows(listEl, inPlace, ctx, pane.orderedTickets);
   const sumEl = listEl?.querySelector?.('[data-key="tickets:summary"]');
   if (sumEl) sumEl.textContent = summaryText(next, next.units.filter(u => u.kind === "ticket").length);
   if (clearPending && pane.held.hasPending) { pane.held.dropPending(); updateHeldBar(listEl, 0); }
@@ -228,14 +227,15 @@ function applyInPlaceTicketUpdate(pane, nextPage, inPlace, ctx, listEl, clearPen
 }
 
 function holdStructuralUpdate(pane, nextPage, cls, ctx, listEl, announce) {
-  if (cls.inPlace.size) { pane.page = mergeInPlacePage(pane.page, cls.inPlace); patchRenderedRows(listEl, cls.inPlace, ctx); }
+  if (cls.inPlace.size) { pane.page = mergeInPlacePage(pane.page, cls.inPlace); patchRenderedRows(listEl, cls.inPlace, ctx, pane.orderedTickets); }
   if (pane.held.hold(nextPage, cls.waitingCount)) announce(cls.waitingCount === 1 ? "1 change waiting" : `${cls.waitingCount} changes waiting`);
   updateHeldBar(listEl, pane.held.pendingCount, () => pane.flushHeld());
 }
 
 function classifyLivePage(pane, nextPage, listEl, announce) {
   const vp = pane.viewport();
-  const cls = classifyHeldUpdate(pane.page.data.tickets_page.units, nextPage.data.tickets_page.units, {isNarrow: vp.isNarrow, hasSubLine: hasSecondLine});
+  const opts = {isNarrow: vp.isNarrow, hasSubLine: hasSecondLine, group: pane.app.state.filters.group};
+  const cls = classifyHeldUpdate(pane.page.data.tickets_page.units, nextPage.data.tickets_page.units, opts);
   const ctx = cls.inPlace.size ? buildSharedRowContext(pane, pane.page.data, vp, announce).ctx : null;
   if (pane.held.isHeld && cls.inPlace.size) deferHeightChangingRows(listEl, cls, ctx, createTicketRow);
   return {cls, ctx};

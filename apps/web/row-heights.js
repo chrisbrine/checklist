@@ -1,5 +1,5 @@
 /* Measured row heights, ResizeObserver anchor stability and held-list deferral for shared ticket lists (CL-864 T2). */
-import {findTicketIndex, ticketKey} from "./ticket-groups.js";
+import {findTicketIndex, inArchiveGroup, ticketKey} from "./ticket-groups.js";
 
 export const estimateForms = Object.freeze(["wide-1", "wide-2", "narrow-1", "narrow-2", "narrow-3"]);
 const fineDefaults = Object.freeze({"wide-1": 35, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
@@ -238,11 +238,16 @@ function findPinned(items, keepKey, start, end) {
   return idx >= 0 && (idx < start || idx >= end) ? idx : -1;
 }
 
+function sameSection(prev, next, group) {
+  return prev.triage_id === next.triage_id && prev.status_category === next.status_category
+    && inArchiveGroup(prev, group) === inArchiveGroup(next, group);
+}
+
 /**
  * Classify incoming ticket units against current units while the list is held.
  * Safe in-place updates (same position, same height form) apply immediately; structural or height-growing changes wait.
  */
-export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine}) {
+export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine, group}) {
   const prevTriages = prevUnits.filter(u => u.kind === "triage").map(u => u.triage);
   const nextTriages = nextUnits.filter(u => u.kind === "triage").map(u => u.triage);
   let waitingCount = JSON.stringify(prevTriages) === JSON.stringify(nextTriages) ? 0 : 1;
@@ -254,7 +259,7 @@ export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine})
   for (const [key, {t: prev, idx: prevIdx}] of prevByKey) {
     const hit = nextByKey.get(key);
     if (!hit) { waitingCount += 1; continue; }
-    const samePlace = hit.idx === prevIdx && prev.triage_id === hit.t.triage_id && prev.status_category === hit.t.status_category;
+    const samePlace = hit.idx === prevIdx && sameSection(prev, hit.t, group);
     const sameForm = rowFormFor(prev, hasSubLine(prev), isNarrow) === rowFormFor(hit.t, hasSubLine(hit.t), isNarrow);
     if (!samePlace || !sameForm) { waitingCount += 1; continue; }
     if (prev !== hit.t && JSON.stringify(prev) !== JSON.stringify(hit.t)) inPlace.set(key, hit.t);

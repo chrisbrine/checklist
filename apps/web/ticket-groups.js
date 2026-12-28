@@ -63,7 +63,11 @@ export function triageMatchSummary(triage, filtered) {
   return `${matched} of ${total} match`;
 }
 
-const isArchived = ticket => ticket.archived && !ticket.trashed;
+/** Triage members always have status sections, even in flat and Epic lists. */
+export function inArchiveGroup(ticket, group = "status") {
+  if (!ticket.archived || ticket.trashed) return false;
+  return Boolean(ticket.triage_id) || (group !== "epic" && group !== "none");
+}
 
 function statusSection(category) {
   return {key: category, category, label: categoryLabels[category] ?? category, order: categoryOrder(category)};
@@ -96,7 +100,7 @@ function groupByStatus(tickets) {
   const current = new Map(), archived = new Map();
   for (const ticket of tickets) {
     const category = displayCategory(ticket);
-    const groups = isArchived(ticket) ? archived : current;
+    const groups = inArchiveGroup(ticket) ? archived : current;
     let group = groups.get(category);
     if (!group) {
       group = {...statusSection(category), tickets: []};
@@ -175,7 +179,7 @@ export function arrange(window, group, extraMembers = null) {
       continue;
     }
     const meta = sectionOf(ticket, group, window.facets);
-    const sections = meta.category && isArchived(ticket) ? archived : current;
+    const sections = inArchiveGroup(ticket, group) ? archived : current;
     const section = sections.get(meta.key) ?? {...meta, entries: []};
     sections.set(meta.key, section);
     section.entries.push(ticket);
