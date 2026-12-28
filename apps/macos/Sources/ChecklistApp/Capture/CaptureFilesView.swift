@@ -41,7 +41,7 @@ struct CaptureFilesView: View {
         .disabled(!editor.canEdit)
     }
 
-    private var fileRows: some View {
+    @ViewBuilder private var fileRows: some View {
         ForEach(editor.draft.files ?? []) { file in row(file) }
         ForEach(editor.draft.references ?? []) { reference in referenceRow(reference) }
     }
