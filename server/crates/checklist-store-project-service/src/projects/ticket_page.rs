@@ -215,14 +215,32 @@ async fn hydrate_page(
     Ok(data)
 }
 
+fn page_input(args: &Value, state: &ReadState<'_>) -> Result<Input, Fault> {
+    let input: Input = serde_json::from_value(args.clone()).map_err(|_| Error::InvalidInput)?;
+    scope::validate(&input, state)?;
+    Ok(input)
+}
+
+/// A source filter can leave no rows to hydrate. Still validate the requested
+/// projection and report the same detail level as a populated page.
+pub async fn empty_page_is_compact(
+    db: &mut PgConnection,
+    ids: &[&str],
+    args: &Value,
+    state: &ReadState<'_>,
+) -> Result<bool, Fault> {
+    let input = page_input(args, state)?;
+    let (_, compact) = scope::selected_fields(db, ids, &input).await?;
+    Ok(compact)
+}
+
 pub async fn page(
     db: &mut PgConnection,
     project: Option<&str>,
     args: &Value,
     state: &ReadState<'_>,
 ) -> Result<(Value, String), Fault> {
-    let mut input: Input = serde_json::from_value(args.clone()).map_err(|_| Error::InvalidInput)?;
-    scope::validate(&input, state)?;
+    let mut input = page_input(args, state)?;
     let (preloaded_projects, revisions) = load_owner_revisions(db, &input, state).await?;
     let ids = scope::ids(project, input.owner_view(), &revisions, state)?;
     scope::resolve_groups(db, &mut input, &ids).await?;

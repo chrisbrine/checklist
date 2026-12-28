@@ -196,7 +196,7 @@ async fn named_fields(
     if fields.len() > 200 {
         return Err(Error::InvalidInput.into());
     }
-    let known = "id key revision project_id title brief body acceptance acceptance_revision kind readiness effective_readiness status_id status_name status_category status status_reason priority order tag_ids tags planned_assignee assignee assignment_reason epic_id needs_epic starter_fields archived trashed created_at updated_at created_by origin active_attention work_health active_attempt_id active_verification_request_id current_manifest_id completed_at disposition duplicate_of_task_id prerequisites prerequisite_ids required_prerequisite_ids prerequisite_blockers prerequisites_satisfied queue_eligible pickup_eligible canonical_task_id blocked_reason";
+    let known = "id key revision project_id title brief body acceptance acceptance_revision kind readiness effective_readiness status_id status_name status_category status status_reason priority order tag_ids tags planned_assignee assignee assignment_reason epic_id needs_epic starter_fields archived trashed created_at updated_at created_by origin active_attention work_health active_attempt_id active_verification_request_id current_manifest_id completed_at disposition duplicate_of_task_id prerequisites prerequisite_ids required_prerequisite_ids prerequisite_blockers prerequisites_satisfied queue_eligible pickup_eligible canonical_task_id blocked_reason source";
     let mut selected = BTreeSet::from(["id".to_owned(), "key".to_owned(), "revision".to_owned()]);
     let mut valid: BTreeSet<_> = known.split(' ').map(str::to_owned).collect();
     if fields.iter().any(|field| !valid.contains(field)) {

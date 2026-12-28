@@ -27,7 +27,14 @@ pub(super) async fn read_tickets(db: &mut sqlx::PgConnection, project: Option<&s
 async fn read_filtered_tickets(db: &mut sqlx::PgConnection, project: Option<&str>, scope_refs: &[&str], prep: &PreparedTicketArgs, state: &ReadState<'_>) -> Result<(Value, String), ReadError> {
     if prep.owner_view && !state.owner { return Err(Error::Unauthorized.into()); }
     let (binding, out, rows, edges) = run_filtered_page(db, scope_refs, prep, state).await?;
-    let (tasks, compact) = hydrate_filtered_tasks(db, &rows, prep, state).await?;
+    let (tasks, compact) = if rows.is_empty() && !prep.owner_view {
+        let compact =
+            projects::ticket_page::empty_page_is_compact(db, scope_refs, &prep.forwarded, state)
+                .await?;
+        (Vec::new(), compact)
+    } else {
+        hydrate_filtered_tasks(db, &rows, prep, state).await?
+    };
     let (more, next, prev) = edges;
     let mut page = build_filtered_reply(db, project, prep, state, (&out, &rows, tasks, compact, more, next, prev)).await?;
     if !prep.skip_facets { attach_sources_facet(db, scope_refs, prep.owner_view, &mut page).await?; }
@@ -153,9 +160,12 @@ async fn hydrate_project_keys(
     let (mut res, _) = projects::ticket_page::page(db, Some(pid), &sub, state).await?;
     let compact = res["detail_level"] == "compact";
     if prep.want_source { hydrate_page_sources(db, Some(pid), &mut res).await?; }
-    if let Some(arr) = res["tasks"].as_array_mut() {
-        for row in arr.drain(..) {
-            if let Some(id) = row["id"].as_str() { out.insert((pid.to_owned(), id.to_owned()), row); }
+    let Some(tasks) = res["tasks"].as_array_mut() else {
+        return Ok(compact);
+    };
+    for row in tasks.drain(..) {
+        if let Some(id) = row["id"].as_str() {
+            out.insert((pid.to_owned(), id.to_owned()), row);
         }
     }
     Ok(compact)
@@ -182,6 +192,7 @@ async fn build_filtered_reply(db: &mut sqlx::PgConnection, project: Option<&str>
 }
 
 async fn hydrate_page_sources(db: &mut sqlx::PgConnection, project: Option<&str>, page: &mut Value) -> Result<(), Error> {
+    let compact = page["detail_level"] == "compact";
     let tasks = if page.get("tickets_page").is_some() { page["tickets_page"]["tasks"].as_array_mut() } else { page["tasks"].as_array_mut() };
     let Some(tasks) = tasks else { return Ok(()); };
     let keys: Vec<(String, String)> = tasks.iter().filter_map(|r| Some((r["project_id"].as_str().or(project)?.to_owned(), r["id"].as_str()?.to_owned()))).collect();
@@ -191,10 +202,29 @@ async fn hydrate_page_sources(db: &mut sqlx::PgConnection, project: Option<&str>
         if let (Some(pid), Some(id)) = (row["project_id"].as_str().or(project).map(str::to_owned), row["id"].as_str().map(str::to_owned))
             && let Some(src) = sources.remove(&(pid, id))
         {
-            row["source"] = src;
+            row["source"] = project_source(src, compact)?;
         }
     }
     Ok(())
+}
+
+fn project_source(mut source: Value, compact: bool) -> Result<Value, Error> {
+    if compact {
+        let fields = source.as_object_mut().ok_or(Error::Conflict)?;
+        fields.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "provider_name"
+                    | "category"
+                    | "short_ref"
+                    | "external_key"
+                    | "state_label"
+                    | "more_count"
+                    | "update_failed"
+            )
+        });
+    }
+    Ok(source)
 }
 
 async fn attach_sources_facet(db: &mut sqlx::PgConnection, scope_refs: &[&str], owner_view: bool, page: &mut Value) -> Result<(), Error> {

@@ -5,6 +5,9 @@
 use super::seed::{TICKETS, seed};
 use super::*;
 
+#[path = "sources.rs"]
+mod sources;
+
 const SCHEMA: &str = include_str!("../../../../../contracts/compact-list-rows.schema.json");
 const EXAMPLE: &str = include_str!("../../../../../examples/compact-list-rows.json");
 const TICKET_FIELDS: [&str; 10] = [
@@ -96,6 +99,12 @@ async fn ticket_page(case: &Case, args: &Value, previous: Option<&[Value; 3]>) -
     }
     let [compact, full, named]: [Value; 3] = replies.try_into().unwrap();
     assert_eq!(compact["detail_level"], "compact", "{compact}");
+    for page in [&compact, &full, &named] {
+        assert_eq!(
+            page.get("sources"),
+            previous.is_none().then_some(&json!([]))
+        );
+    }
     assert!(full.get("detail_level").is_none() && named.get("detail_level").is_none());
     for field in ["total", "has_more"] {
         assert_eq!(compact[field], full[field], "{field}: {compact}");
@@ -261,6 +270,12 @@ pub(super) fn assert_contract(tool: &str, reply: &Value) {
     validator.validate(&example).unwrap();
     let mut extra = example.clone();
     extra["task_list"]["tasks"][0]["brief"] = json!("a full-row field");
+    assert!(!validator.is_valid(&extra));
+    extra = example.clone();
+    extra["task_list"]["tasks"][0]["source"]["url"] = json!("https://example.invalid/42");
+    assert!(!validator.is_valid(&extra));
+    extra = example.clone();
+    extra["task_list"]["sources"][0]["short_ref"] = json!("#42");
     assert!(!validator.is_valid(&extra));
     extra = example;
     extra["project_list"]["projects"][0]["pinned_decisions"] = json!([]);

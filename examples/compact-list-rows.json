@@ -3,12 +3,15 @@
     "tasks": [
       {"id": "7d1f8f3e-2a51-4b0e-9b67-3a1d1c0e5f10", "key": "EX-12", "revision": 6, "title": "Fix parser timeout",
         "status_name": "Queued", "status_category": "queued", "priority": "high", "effective_readiness": "ready",
-        "pickup_eligible": true, "epic_id": "0c4b7e9a-58f2-4d36-a1e8-6b2f9d3c7a41"},
+        "pickup_eligible": true, "epic_id": "0c4b7e9a-58f2-4d36-a1e8-6b2f9d3c7a41",
+        "source": {"provider_name": "GitHub", "category": "code_host", "short_ref": "#42",
+          "external_key": "example/parser#42", "state_label": "Open", "more_count": 0, "update_failed": false}},
       {"id": "c2a9e7b4-1f36-4d58-8e0a-5b7c3d2f9e61", "key": "EX-13", "revision": 2, "title": "Report parser timings",
         "status_name": "Queued", "status_category": "queued", "priority": "normal", "effective_readiness": "blocked",
         "pickup_eligible": false, "epic_id": "0c4b7e9a-58f2-4d36-a1e8-6b2f9d3c7a41",
         "blockers": [{"task_id": "7d1f8f3e-2a51-4b0e-9b67-3a1d1c0e5f10", "key": "EX-12", "status_name": "Queued"}]}
     ],
+    "sources": [{"id": "github", "name": "GitHub", "count": 1}],
     "total": 9,
     "has_more": true,
     "next_cursor": "opaque-continuation-token",

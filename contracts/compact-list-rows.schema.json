@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Compact list rows",
-  "description": "CL-639: the compact replies of task_list, triage_list and project_list, which MCP returns when detail_level is omitted or compact. Every row value equals the same field of the full row; detail_level full or named fields return full-row fields instead. Paging and counts are the same at every level.",
+  "description": "MCP returns compact rows by default. Compact tickets summarize linked sources and blockers. Full detail and named fields return full-row values. Paging and counts are the same at every level.",
   "type": "object",
   "properties": {
     "task_list": {"$ref": "#/$defs/task_reply"},
@@ -16,6 +16,7 @@
       "type": "object",
       "properties": {
         "tasks": {"type": "array", "items": {"$ref": "#/$defs/ticket"}},
+        "sources": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/source_facet"}},
         "total": {"type": "integer", "minimum": 0},
         "has_more": {"type": "boolean"},
         "next_cursor": {"$ref": "#/$defs/optional_text"},
@@ -38,6 +39,7 @@
         "effective_readiness": {"type": "string"},
         "pickup_eligible": {"type": "boolean"},
         "epic_id": {"$ref": "#/$defs/id"},
+        "source": {"$ref": "#/$defs/compact_source"},
         "blockers": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/blocker"}},
         "blockers_truncated": {"const": true},
         "blocker_count": {"type": "integer", "minimum": 6}
@@ -47,6 +49,30 @@
         "blockers_truncated": ["blockers", "blocker_count"],
         "blocker_count": ["blockers", "blockers_truncated"]
       },
+      "additionalProperties": false
+    },
+    "compact_source": {
+      "type": "object",
+      "properties": {
+        "provider_name": {"type": "string"},
+        "category": {"enum": ["code_host", "error_monitor", "issue_tracker", "other"]},
+        "short_ref": {"type": "string"},
+        "external_key": {"type": "string"},
+        "state_label": {"type": "string"},
+        "more_count": {"type": "integer", "minimum": 0},
+        "update_failed": {"type": "boolean"}
+      },
+      "required": ["provider_name", "category", "short_ref", "external_key", "state_label", "more_count", "update_failed"],
+      "additionalProperties": false
+    },
+    "source_facet": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"},
+        "name": {"type": "string"},
+        "count": {"type": "integer", "minimum": 1}
+      },
+      "required": ["id", "name", "count"],
       "additionalProperties": false
     },
     "blocker": {
