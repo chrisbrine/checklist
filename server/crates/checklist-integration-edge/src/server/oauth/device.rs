@@ -113,6 +113,14 @@ pub(super) fn authorization_host(
 }
 
 impl TokenReply {
+    pub(super) fn from_response(status: u16, raw: &[u8]) -> Result<Self> {
+        let reply: Self = serde_json::from_slice(raw).map_err(|_| INVALID)?;
+        match (status, reply.error.as_deref()) {
+            (200, _) | (400, Some(_)) | (401, Some("invalid_client")) => Ok(reply),
+            _ => Err(INVALID),
+        }
+    }
+
     fn has_scopes(&self, id: &str) -> bool {
         let scopes = self.scope.as_deref().unwrap_or("");
         let has = |s| scopes.split([',', ' ']).any(|granted| granted == s);

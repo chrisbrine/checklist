@@ -200,6 +200,36 @@ extension AccountDeviceAuthorizationTests {
         XCTAssertEqual(model.organizations, .loaded([.init(id: "me", displayName: "Me")]))
     }
 
+    func testSentryPublicApplicationIDLeadsToDeviceApprovalOnlyInSentry() async {
+        let wire = AuthorizationWire(), urls = Record<URL>()
+        let client = wire.client("sentry") { step in
+            switch step {
+            case 1: return Data(#"{"credential_handle":"","oauth":{"status":"unavailable"}}"#.utf8)
+            case 2: return AuthorizationWire.pending()
+            default: return AuthorizationWire.success
+            }
+        }
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.sentryManifest()],
+                                        config: .init(openURL: { urls.add($0) }))
+        model.waitForPoll = { _ in }
+        await model.submitCredential()
+        XCTAssertEqual(DeviceProvider.sentryApplications.absoluteString, "https://sentry.io/settings/account/api/applications/")
+        XCTAssertTrue(model.needsDeviceClientID)
+        let publicID = String(repeating: "09abcdef", count: 8)
+        XCTAssertTrue(SecretShapeDetector.looksLikeSecret(publicID))
+        model.deviceClientID = publicID
+        XCTAssertNil(model.connectBlockedReason)
+        await model.submitCredential()
+        XCTAssertEqual(wire.stages.values.compactMap { $0["secret_payload"] }, ["start", "start:" + publicID, "opaque"])
+        XCTAssertEqual(urls.values.map(\.absoluteString), ["https://sentry.io/oauth/device/"])
+        XCTAssertEqual(wire.commands.values.map(\.method), ["integration_connect"])
+        XCTAssertTrue(model.deviceClientID.isEmpty)
+        model.selectProvider(IntegrationTestFixtures.githubManifest())
+        model.needsDeviceClientID = true
+        model.deviceClientID = publicID
+        XCTAssertNotNil(model.connectBlockedReason)
+    }
+
     func testSentryEditUsesRevisionAndHandleAndReconnectMakesNewAccount() async throws {
         for state in [ConnectionState.active, .revoked] {
             let wire = AuthorizationWire(), urls = Record<URL>()

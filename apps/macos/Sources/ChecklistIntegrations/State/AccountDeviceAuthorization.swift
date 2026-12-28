@@ -10,6 +10,16 @@ enum DeviceProvider: String {
         }
     }
 
+    static let sentryApplications = URL(string: "https://sentry.io/settings/account/api/applications/")!
+
+    func acceptsClientID(_ id: String) -> Bool {
+        // Sentry generates public application IDs as 32 bytes of hex. Keep other fields strict.
+        if self == .sentry, id.utf8.count == 64, id.allSatisfy(\.isHexDigit) { return true }
+        return (8...64).contains(id.utf8.count) && !SecretShapeDetector.looksLikeSecret(id) && id.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".")
+        }
+    }
+
     var permissions: String {
         switch self {
         case .github:
@@ -34,10 +44,7 @@ extension AddAccountViewModel {
     var deviceBlockedReason: String? {
         if deviceTask != nil { return "Waiting for approval…" }
         guard needsDeviceClientID else { return nil }
-        let valid = (8...64).contains(deviceClientID.utf8.count) && deviceClientID.allSatisfy {
-            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".")
-        }
-        return valid && !SecretShapeDetector.looksLikeSecret(deviceClientID) ? nil : "Enter a public OAuth client ID."
+        return deviceProvider?.acceptsClientID(deviceClientID) == true ? nil : "Enter a public OAuth client ID."
     }
 
     @discardableResult
@@ -167,16 +174,16 @@ extension AddAccountViewModel {
         if !needsDeviceClientID {
             return "\(provider) rejected the server’s OAuth registration. Check its client ID and device flow settings."
         }
+        if deviceProvider == .sentry {
+            return "Sentry rejected the app. Copy the Client ID of a Public application. A Confidential application requires a secret and cannot be used here."
+        }
         if case DeviceFailure.invalidClient = error {
             return "\(provider) rejected the client ID. Copy the public Client ID from your existing OAuth app and try again."
         }
-        if deviceProvider == .github {
-            if case DeviceFailure.disabled = error {
-                return "GitHub says device flow is off. Open your OAuth app, select Enable Device Flow, save, then authorize again."
-            }
-            return "GitHub rejected the request. Check the Client ID and Enable Device Flow setting on your existing OAuth app."
+        if case DeviceFailure.disabled = error {
+            return "GitHub says device flow is off. Open your OAuth app, select Enable Device Flow, save, then authorize again."
         }
-        return "\(provider) rejected the request. Check that this client ID supports device authorization."
+        return "GitHub rejected the request. Check the Client ID and Enable Device Flow setting on your existing OAuth app."
     }
 
     private func deviceFailure(_ error: Error) {
@@ -188,7 +195,7 @@ extension AddAccountViewModel {
             message = registrationGuidance(error)
         case DeviceFailure.unavailable:
             needsDeviceClientID = true
-            message = "OAuth setup needs a registered client ID. You can also use the \(tokenMethodLabel) tab."
+            message = "Complete setup with a public Client ID, then choose Authorize."
         case IntegrationsClientError.featureUnavailable,
              IntegrationsClientError.refused(400, _, _, _), IntegrationsClientError.refused(404, _, _, _),
              IntegrationsClientError.refused(422, _, _, _):

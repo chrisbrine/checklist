@@ -49,7 +49,10 @@ struct AddAccountConnectStepView: View {
                 Link("Register a new OAuth app ↗", destination: URL(string: "https://github.com/settings/applications/new")!)
                     .checklistFont(.caption)
             } else {
-                Link("Sentry device authorization guide ↗", destination: URL(string: "https://docs.sentry.io/api/auth/")!)
+                Link("Open Sentry Applications ↗", destination: DeviceProvider.sentryApplications)
+                Text("1. Open an existing Public application, or choose Create New Application.")
+                Text("2. For a new app, select **Public** instead of Confidential, then Create Application.")
+                Text("3. Copy the Client ID below. After you authorize, enter the code on Sentry.")
             }
             TextField("Public OAuth client ID", text: $model.deviceClientID).textFieldStyle(.roundedBorder)
             Text("Use only the client ID for this sign-in. Never paste a secret or token.").checklistFont(.caption)

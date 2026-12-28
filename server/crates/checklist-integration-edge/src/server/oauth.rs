@@ -229,10 +229,7 @@ impl EdgeService {
             ("grant_type", GRANT_TYPE),
         ];
         let (status, raw) = self.oauth_post(manifest, &req, spec.token, &form).await?;
-        let reply: TokenReply = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
-        if status != 200 && !(status == 400 && reply.error.is_some()) {
-            return Err(INVALID);
-        }
+        let reply = TokenReply::from_response(status, &raw)?;
         self.finish_grant(binding, grant, host, reply, OffsetDateTime::now_utc())
     }
 

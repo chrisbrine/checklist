@@ -357,3 +357,32 @@ fn rejected_registration(status: StatusCode, error: &'static str) -> Router {
         (status, Json(body))
     }))
 }
+
+#[tokio::test]
+async fn sentry_confidential_client_refusal_during_poll_does_not_issue_a_handle() {
+    let router = Router::new()
+        .route("/oauth/device/code/", post(start))
+        .route(
+            "/oauth/token/",
+            post(|| async {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error":"invalid_client"})),
+                )
+            }),
+        );
+    let service = offline_service(router).await;
+    let mut req = request(StageMethodKind::OauthStart, "start");
+    req.provider_id = "sentry".into();
+    let pending = service.stage_credential(req.clone()).await.unwrap();
+    let OAuthProgress::Pending { poll_handle, .. } = pending.oauth.unwrap() else {
+        panic!()
+    };
+    allow_poll(&service, &poll_handle);
+    req.method_kind = StageMethodKind::OauthPoll;
+    req.secret_payload = poll_handle;
+    let result = service.stage_credential(req).await.unwrap();
+    assert_eq!(result.oauth, Some(OAuthProgress::InvalidClient));
+    assert!(result.credential_handle.is_empty());
+    assert!(service.oauth.grants.lock().unwrap().is_empty());
+}
