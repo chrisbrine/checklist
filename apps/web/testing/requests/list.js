@@ -7,8 +7,9 @@
  * - every address that stands in a script fits a listed request, and no page adds something to an address by itself,
  * - every place that builds an address ran, each query name was used, and every builder was asked,
  * - no page that the questions do not know calls a builder that takes any word, or sends with options of its own.
- * It looks at positions and numbers, not at the names of variables and inner functions. A form that it cannot see, such as a word in a variable of a page that
- * the questions know, is for the browser tests: their server refuses what the edge refuses. */
+ * It looks at positions and numbers, not at the names of variables and inner functions. So it does not see every form: a word in a variable of a page that the
+ * questions know, a builder under another name, or a kept address with something added. Of the browser tests only those with take-server.js or ticket-server.js
+ * refuse what the edge refuses. Media review has them, and many ticket pages do not. So use the builders in the plain form, `paths.section(…)`. */
 import {Console} from "node:console";
 import {appendFileSync, readFileSync, readdirSync, writeFileSync} from "node:fs";
 import {Session} from "node:inspector";
@@ -178,6 +179,12 @@ async function attempt(name, question) {
   try { return await question(); } catch (error) { problems.push(`The question "${name}" does not fit the app any more: ${error.message}`); return undefined; }
 }
 
+/** An address as the browser sends it, percent-encoded. */
+function encoded(path) {
+  const {pathname, search} = new URL(path, "https://checklist.invalid");
+  return pathname + search;
+}
+
 /** What a question gets to ask with. */
 function tools(app, found) {
   const inner = (name, what, fits) => {
@@ -210,7 +217,7 @@ async function list() {
   checkAddresses(rows, about);
   checkSenders(about);
   for (const name of gone) problems.push(`${name} is not in the app any more, and a question asks for it. Give the question its new name, or take the question out`);
-  return rows.map(({way = "read", ...row}) => ({...ways[way], ...row}));
+  return rows.map(({way = "read", path, ...row}) => ({...ways[way], ...row, path: encoded(path)}));
 }
 
 pretend();
