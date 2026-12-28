@@ -188,6 +188,7 @@ function buildRowParts(ticket, ctx) {
 }
 
 let browserMenuPop = null;
+export function clearBrowserRowMenu() { if (!browserMenuPop) return; browserMenuPop.build = () => []; browserMenuPop.clear(); }
 
 async function copyKeyText(key, announce) {
   try {

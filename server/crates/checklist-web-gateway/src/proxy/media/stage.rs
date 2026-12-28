@@ -40,34 +40,40 @@ impl Spool {
             dir: path.to_owned(),
             _directory: directory,
         };
-        spool
-            .create()
+        create_in(&spool.dir)
             .map_err(|_| crate::Failure("media spool does not support unnamed files"))?;
         Ok(spool)
     }
 
-    #[cfg(target_os = "linux")]
-    fn create(&self) -> io::Result<File> {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(libc::O_TMPFILE | libc::O_EXCL)
-            .open(&self.dir)
+    async fn create_async(&self) -> io::Result<File> {
+        let dir = self.dir.clone();
+        spawn_blocking(move || create_in(&dir))
+            .await
+            .map_err(io::Error::other)?
     }
+}
 
-    #[cfg(not(target_os = "linux"))]
-    fn create(&self) -> io::Result<File> {
-        let path = self.dir.join(format!(".stage-{}", uuid::Uuid::new_v4()));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        std::fs::remove_file(path)?;
-        Ok(file)
-    }
+#[cfg(target_os = "linux")]
+fn create_in(dir: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE | libc::O_EXCL)
+        .open(dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn create_in(dir: &Path) -> io::Result<File> {
+    let path = dir.join(format!(".stage-{}", uuid::Uuid::new_v4()));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    std::fs::remove_file(path)?;
+    Ok(file)
 }
 
 pub(super) struct Verified {
@@ -80,7 +86,13 @@ pub(super) struct Verified {
 enum Data {
     Memory(Vec<u8>),
     Sealed(Bytes),
+    Spool(Option<SpoolWriter>),
     File(Option<ChargedFile>),
+}
+
+struct SpoolWriter {
+    file: ChargedFile,
+    pending: Vec<u8>,
 }
 
 struct ChargedFile {
@@ -98,9 +110,12 @@ pub(super) async fn verify(
     let charge = Arc::new(charge);
     let mut data = match range {
         Some(_) => Data::Memory(Vec::with_capacity(lease.length as usize)),
-        None => Data::File(Some(ChargedFile {
-            file: spool.create().map_err(|_| BAD_GATEWAY)?,
-            _charge: charge.clone(),
+        None => Data::Spool(Some(SpoolWriter {
+            file: ChargedFile {
+                file: spool.create_async().await.map_err(|_| BAD_GATEWAY)?,
+                _charge: charge.clone(),
+            },
+            pending: Vec::with_capacity(CHUNK),
         })),
     };
     let expected = lease.chunk_sha256.as_deref().unwrap_or(&lease.sha256);
@@ -174,11 +189,11 @@ impl Data {
     async fn write(&mut self, bytes: Bytes) -> io::Result<()> {
         match self {
             Self::Memory(buffer) => buffer.extend_from_slice(&bytes),
-            Self::File(file) => {
-                let writer = file.take().ok_or(ErrorKind::Other)?;
-                *file = Some(write_spool(writer, bytes).await?);
+            Self::Spool(slot) => {
+                let writer = slot.take().ok_or(ErrorKind::Other)?;
+                *slot = Some(stage_chunk(writer, bytes).await?);
             }
-            Self::Sealed(_) => return Err(ErrorKind::Other.into()),
+            Self::Sealed(_) | Self::File(_) => return Err(ErrorKind::Other.into()),
         }
         Ok(())
     }
@@ -186,7 +201,7 @@ impl Data {
     async fn seal(self) -> io::Result<Self> {
         match self {
             Self::Memory(buffer) => Ok(Self::Sealed(Bytes::from(buffer))),
-            Self::File(Some(file)) => Ok(Self::File(Some(rewind(file).await?))),
+            Self::Spool(Some(writer)) => Ok(Self::File(Some(finish_spool(writer).await?))),
             _ => Err(ErrorKind::Other.into()),
         }
     }
@@ -207,10 +222,22 @@ impl Verified {
                 bytes
             }
             Data::Sealed(bytes) => bytes.split_to(length),
-            Data::Memory(_) => return Err(ErrorKind::Other.into()),
+            Data::Memory(_) | Data::Spool(_) => return Err(ErrorKind::Other.into()),
         };
         Ok(Some(bytes))
     }
+}
+
+async fn stage_chunk(mut writer: SpoolWriter, bytes: Bytes) -> io::Result<SpoolWriter> {
+    if writer.pending.is_empty() && bytes.len() >= CHUNK {
+        writer.file = write_spool(writer.file, bytes).await?;
+        return Ok(writer);
+    }
+    writer.pending.extend_from_slice(&bytes);
+    if writer.pending.len() >= CHUNK {
+        return flush_spool(writer).await;
+    }
+    Ok(writer)
 }
 
 async fn write_spool(mut writer: ChargedFile, bytes: Bytes) -> io::Result<ChargedFile> {
@@ -218,15 +245,30 @@ async fn write_spool(mut writer: ChargedFile, bytes: Bytes) -> io::Result<Charge
         writer.file.write_all(&bytes)?;
         Ok(writer)
     })
-    .await?
+    .await
+    .map_err(io::Error::other)?
 }
 
-async fn rewind(mut file: ChargedFile) -> io::Result<ChargedFile> {
+async fn flush_spool(mut writer: SpoolWriter) -> io::Result<SpoolWriter> {
     spawn_blocking(move || {
-        file.file.seek(SeekFrom::Start(0))?;
-        Ok(file)
+        writer.file.file.write_all(&writer.pending)?;
+        writer.pending.clear();
+        Ok(writer)
     })
-    .await?
+    .await
+    .map_err(io::Error::other)?
+}
+
+async fn finish_spool(mut writer: SpoolWriter) -> io::Result<ChargedFile> {
+    spawn_blocking(move || {
+        if !writer.pending.is_empty() {
+            writer.file.file.write_all(&writer.pending)?;
+        }
+        writer.file.file.seek(SeekFrom::Start(0))?;
+        Ok(writer.file)
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 async fn read_spool(mut file: ChargedFile, length: usize) -> io::Result<(ChargedFile, Bytes)> {
@@ -235,5 +277,6 @@ async fn read_spool(mut file: ChargedFile, length: usize) -> io::Result<(Charged
         file.file.read_exact(&mut bytes)?;
         Ok((file, Bytes::from(bytes)))
     })
-    .await?
+    .await
+    .map_err(io::Error::other)?
 }

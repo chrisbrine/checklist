@@ -93,7 +93,7 @@ export function wireTicketPane(pane) {
 export function offerHostCommands(pane) {
   if (!pane.host?.available) return;
   const cur = globalThis.window?.__checklistPage;
-  if (cur && !cur.find) pane._mediaPage = cur;
+  if (cur && cur !== pane._offeredPage && !cur.find) pane._mediaPage = cur;
   const media = pane._mediaPage;
   pane.host.offer({
     refresh: () => media?.refresh?.(),
@@ -122,7 +122,7 @@ export function offerHostCommands(pane) {
     },
   });
   const curPage = globalThis.window?.__checklistPage;
-  if (curPage) globalThis.window.__checklistPage = composeHostTextScale(pane, media, curPage);
+  if (curPage) globalThis.window.__checklistPage = pane._offeredPage = composeHostTextScale(pane, media, curPage);
 }
 
 function canSelectTickets(pane) {

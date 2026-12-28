@@ -276,5 +276,7 @@ export class RailController {
     this.#lane.abort();
     this.#archivedRows = []; this.#archivedNext = null; this.#archivedStatus = "idle";
     this.#archivedOpen = false; this.#searchText = "";
+    this.#archivedHost?.replaceChildren();
+    if (this.#searchHost) { this.#searchHost.replaceChildren(); this.#searchHost.hidden = true; }
   }
 }

@@ -1,8 +1,8 @@
 import {affects, cachedAuxRead, cachedRead, invalidateBatchFacets, rowDeltaPayload} from "./cache.js";
 import {Backoff, changeClasses, minimumDelay} from "./events.js";
 import {integrationsPath, normalizeIntegrationsPayload, setIntegrationsAvailability} from "./integrations-model.js";
-import {Lane, failureText, interrupted} from "./loader.js";
-import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
+import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
+import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
 import {applyTicketProjects} from "./ticket-window.js";
 import {LiveConnection, batchDelay, pause, startupWaiter} from "./live-refresh.js";
@@ -60,6 +60,10 @@ function refreshFlagFor(batch, state) {
 
 /** Why the visible lists are not current. A detail settles its own 404, so here a list was refused, and it is read again. */
 const waitText = (error, {main}) => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error, true, main.page ? "shown" : "empty"));
+const maxNonTransientRetries = 3;
+const isTransient = error => error instanceof TemporaryReadFailure || error instanceof TypeError;
+const isTerminal = error => error instanceof CapabilityRefused || settledFailure(error)
+  || (error instanceof ReadRefused && (error.status === 400 || error.status === 422));
 
 /** Wait for every read; reject unless all finished with a current result. */
 async function allCurrent(work) {
@@ -91,11 +95,14 @@ export class Workspace {
   #rest = null;
   #restFrom = null;
   #restPause = new Backoff();
+  #halted = false;
+  #nonTransientFailures = 0;
 
   constructor(app) {
     this.app = app;
     app.onFailed = error => this.#tryAgain(error);
     app.onOlder = () => this.#readRest();
+    app.onAccessLost = message => { this.revoke(message); };
   }
 
   /** A long background read ended early. Its next part comes after a pause, and the pauses grow while the same page stops it. */
@@ -113,13 +120,12 @@ export class Workspace {
 
   /** The page that the owner opened could not be read. It is read again after a pause, as on the first load, until it or the next page is current. */
   #tryAgain(error) {
-    if (!this.app.session.active) return;
+    if (!this.app.session.active || interrupted(error)) return;
+    if (isTerminal(error)) { this.app.status(failureText(error, true, this.app.main.page ? "shown" : "empty"), true); return; }
+    this.#halted = false;
     this.app.status(waitText(error, this.app), true);
     this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
-    this.#retry ??= setTimeout(() => {
-      this.#retry = null;
-      void this.#reconcile();
-    }, this.#backoff.next());
+    this.#retry ??= setTimeout(() => { this.#retry = null; void this.#reconcile(); }, this.#backoff.next());
   }
 
   /** Explicit auth refusal or pagehide: cancel every read, stop reconnecting and clear the page. */
@@ -143,7 +149,7 @@ export class Workspace {
     this.#rest = null;
     this.#retry = null;
     this.#pause = null;
-    this.disconnected = false;
+    this.disconnected = false; this.#halted = false; this.#nonTransientFailures = 0;
     this.#epoch += 1;
     this.#backoff.reset();
     this.frontier.reset(null);
@@ -189,9 +195,8 @@ export class Workspace {
 
   /** Read the visible surfaces until all are current, retrying with backoff; only then install `cursor`. */
   async #settle(cursor, mode) {
-    const epoch = this.#epoch;
-    const backoff = new Backoff();
-    const wait = startupWaiter(this.#pause.signal);
+    const epoch = this.#epoch, backoff = new Backoff(), wait = startupWaiter(this.#pause.signal);
+    let nonTransient = 0;
     while (true) {
       try {
         await wait();
@@ -199,7 +204,11 @@ export class Workspace {
         await this.#visibleCurrent(mode);
         break;
       } catch (error) {
-        if (error instanceof AccessRequired || epoch !== this.#epoch) return;
+        if (interrupted(error) || epoch !== this.#epoch) return;
+        if (isTerminal(error) || (!isTransient(error) && ++nonTransient > maxNonTransientRetries)) {
+          this.app.status(failureText(error, true, this.app.main.page ? "shown" : "empty"), true);
+          return;
+        }
         this.app.status(waitText(error, this.app), true);
         await pause(backoff.next(), this.#pause.signal);
         if (epoch !== this.#epoch) return;
@@ -259,7 +268,7 @@ export class Workspace {
     const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
     const mainHit = hit(listed) || (this.app.main.page?.kind === "rounds" && this.app.rounds.touches(batch));
     const detailHit = this.#detailTouched(batch, detailed, hit), work = [];
-    if (projectsChanged(batch)) work.push(this.#refreshProjects());
+    if (projectsChanged(batch)) { this.app.reader?.clear(); work.push(this.#refreshProjects()); }
     if (updateFlag) work.push(this.app.run(this.integrationsLane, signal => refreshIntegrationsFlag(this.app, signal)));
     if (hit(counted)) work.push(this.app.loadReviews());
     if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));
@@ -269,37 +278,36 @@ export class Workspace {
   }
 
   #schedule() {
-    if (this.#flush !== null || this.#running || this.#retry !== null || !this.frontier.pending) return;
-    this.#flush = setTimeout(() => {
-      this.#flush = null;
-      void this.#reconcile();
-    }, batchDelay);
+    if (this.#flush !== null || this.#running || this.#retry !== null || this.#halted || !this.frontier.pending) return;
+    this.#flush = setTimeout(() => { this.#flush = null; void this.#reconcile(); }, batchDelay);
+  }
+
+  #handleReconcileError(error, batch) {
+    this.frontier.restore(batch);
+    if (error?.name === "AbortError") return;
+    if (isTerminal(error) || (!isTransient(error) && ++this.#nonTransientFailures > maxNonTransientRetries)) {
+      this.#halted = true;
+      this.app.status(failureText(error, true, this.app.main.page ? "shown" : "empty"), true);
+      return;
+    }
+    this.app.status(waitText(error, this.app), true);
+    this.#retry = setTimeout(() => { this.#retry = null; void this.#reconcile(); }, this.#backoff.next());
   }
 
   async #reconcile() {
     if (this.#running || this.#retry !== null || !this.frontier.pending || this.#connection?.suspended) return;
-    const batch = this.frontier.take();
-    const epoch = this.#epoch;
+    const batch = this.frontier.take(), epoch = this.#epoch;
     this.#running = true;
     try {
       await this.#refreshVisible(batch);
       if (epoch !== this.#epoch) return;
-      this.frontier.complete(batch);
-      this.#backoff.reset();
-      if (this.disconnected) {
-        this.disconnected = false;
-        this.app.status("Connected", false);
-      }
+      this.frontier.complete(batch); this.#backoff.reset();
+      this.#halted = false; this.#nonTransientFailures = 0;
+      if (this.disconnected) { this.disconnected = false; this.app.status("Connected", false); }
       this.app.markStale(false);
     } catch (error) {
       if (error instanceof AccessRequired || epoch !== this.#epoch) return;
-      this.frontier.restore(batch);
-      if (error?.name === "AbortError") return;
-      this.app.status(waitText(error, this.app), true);
-      this.#retry = setTimeout(() => {
-        this.#retry = null;
-        void this.#reconcile();
-      }, this.#backoff.next());
+      this.#handleReconcileError(error, batch);
     } finally {
       this.#running = false;
       this.#schedule();
@@ -318,6 +326,7 @@ export class Workspace {
       return false;
     }
     this.frontier.receive(frame, data, text => this.#decodeChange(text));
+    if (this.#halted && this.frontier.pending && projectsChanged(this.frontier.pending)) { this.#halted = false; this.#nonTransientFailures = 0; }
     this.#schedule();
     return true;
   }
@@ -325,6 +334,9 @@ export class Workspace {
   /** Refresh the visible views once and resume replay at the last successfully applied change. */
   recheck() {
     if (!this.app.session.active || (this.#pause && !this.#connection) || this.#connection?.suspended) return;
+    clearTimeout(this.#retry); this.#retry = null;
+    clearTimeout(this.#flush); this.#flush = null;
+    this.#halted = false; this.#nonTransientFailures = 0; this.#backoff.reset();
     this.#connection?.resume();
     this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
     void this.#reconcile();

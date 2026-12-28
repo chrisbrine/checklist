@@ -123,10 +123,11 @@ export class NeedsYouPage {
   clear() {
     if (!this.drawing.isOn) return;
     this.drawing.stop();
-    this.#stopClock();
+    this.#stopClock?.();
     this.#stopClock = null;
     this.keys.stop();
     this.place.stop();
+    this.host.restore?.();
     this.#forget();
     document.getElementById("detail").removeAttribute("role");
     ui.toolbar.replaceChildren();

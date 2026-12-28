@@ -29,7 +29,7 @@ impl Identity {
             Self {
                 volume: Volume::fixture(),
                 key,
-                state: Arc::new(Mutex::new((pairing, Some(access)))),
+                state: Arc::new(RwLock::new((pairing, Some(access)))),
             },
             public,
         )

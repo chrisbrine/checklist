@@ -175,7 +175,7 @@ export function mediaPage(data, app) {
 /** Page-memory thumbnails and icons: one reusable element per stable key and one passive load at a time. */
 export class MediaShelf {
   #nodes = new Map();
-  #waiting = [];
+  #waiting = new Set();
   #active = null;
   #onError;
 
@@ -195,7 +195,7 @@ export class MediaShelf {
     image.addEventListener("load", () => this.#done(image));
     image.addEventListener("error", () => {
       this.#done(image);
-      if (released(image)) return;
+      if (released(image) || !image.getAttribute("src")) return;
       image.replaceWith(fallback());
       this.#onError();
     });
@@ -216,13 +216,26 @@ export class MediaShelf {
 
   #queue(image, src) {
     image.dataset.pending = src;
-    this.#waiting.push(image);
+    this.#waiting.add(image);
     queueMicrotask(() => this.#next());
   }
 
+  #releaseStaleActive() {
+    if (!this.#active || (!released(this.#active) && this.#active.isConnected)) return;
+    const stale = this.#active;
+    this.#active = null;
+    const src = !released(stale) && !stale.complete ? stale.getAttribute("src") : null;
+    if (src) {
+      stale.dataset.pending = src;
+      stale.removeAttribute("src");
+    }
+  }
+
   #next() {
-    while (!this.#active && this.#waiting.length) {
-      const image = this.#waiting.shift();
+    this.#releaseStaleActive();
+    for (const image of this.#waiting) {
+      if (this.#active) return;
+      this.#waiting.delete(image);
       if (released(image) || !image.isConnected || !image.dataset.pending) continue;
       this.#active = image;
       image.setAttribute("src", image.dataset.pending);
@@ -246,12 +259,15 @@ export class MediaShelf {
   #drop(key, slot) {
     releaseMedia(slot);
     this.#nodes.delete(key);
-    for (const image of slot.querySelectorAll("img")) this.#done(image);
+    for (const image of slot.querySelectorAll("img")) {
+      this.#waiting.delete(image);
+      this.#done(image);
+    }
   }
 
   clear() {
     for (const [key, slot] of this.#nodes) this.#drop(key, slot);
-    this.#waiting = [];
+    this.#waiting.clear();
     this.#active = null;
   }
 }

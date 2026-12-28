@@ -128,10 +128,12 @@ export function openRequestInInbox(pane, req) {
   if (!hit) return null;
   if (pane.host?.can?.("open_request")) return pane.host.ask("open_request", {project_id: hit.project, request_id: hit.id}).catch(() => {});
   if (pane.app?.state) pane.app.state.inbox = {status: hit.status, project: hit.project, text: ""};
-  void pane.app?.go?.({surface: "inbox"});
   const view = {kind: "request", project: hit.project, id: hit.id, title: stripBidi(req?.title || "Request"), row: {kind: "request", project_id: hit.project, id: hit.id, ...req}};
   const key = `request:${scopedKey(hit.project, hit.id)}`;
-  return typeof pane.app?.open === "function" ? pane.app.open(view, {dataset: {key}}) : pane.show?.(view, key);
+  const open = () => (typeof pane.app?.open === "function" ? pane.app.open(view, {dataset: {key}}) : pane.show?.(view, key));
+  const going = pane.app?.go?.({surface: "inbox"});
+  if (typeof going?.then === "function") return going.then(() => (pane.app?.state && pane.app.state.surface !== "inbox" ? null : open()));
+  return open();
 }
 
 /** Dispatch a desktop next-step button action matching `Tests/Shared/next-step.json` and `ticket-intents.js`. */

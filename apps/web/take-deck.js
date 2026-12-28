@@ -1,5 +1,5 @@
 import {el} from "./dom.js";
-import {CanvasStage, ClipBytes, isClip} from "./take-canvas.js";
+import {CanvasStage, ClipBytes, clearTakeCanvasSurface, isClip} from "./take-canvas.js";
 import {TakeStage} from "./take-stage.js";
 
 /** A card is in view with a fifth of its height, or when it covers two fifths of the window: a fifth of a very high card can be higher than the window.
@@ -154,5 +154,6 @@ export class TakeDeck {
     this.#waiting = [];
     this.#slots.clear();
     for (const [key, stage] of this.#stages) this.#drop(key, stage);
+    clearTakeCanvasSurface();
   }
 }

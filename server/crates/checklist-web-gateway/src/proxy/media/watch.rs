@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 const FRESH: Duration = Duration::from_secs(5);
 const FRAME: &[u8] = b"ok\n";
+const MAX_CHUNK: usize = FRAME.len() * 64;
 
 pub(super) struct Authority {
     stream: Feed,
@@ -110,7 +111,7 @@ impl Feed {
 }
 
 fn heartbeat(cursor: &mut usize, chunk: &[u8]) -> Result<bool, ()> {
-    if chunk.len() > FRAME.len() * 2 {
+    if chunk.len() > MAX_CHUNK {
         return Err(());
     }
     let mut complete = false;
@@ -122,4 +123,32 @@ fn heartbeat(cursor: &mut usize, chunk: &[u8]) -> Result<bool, ()> {
         complete |= *cursor == 0;
     }
     Ok(complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heartbeat_admits_coalesced_and_split_frames_and_rejects_oversized_or_corrupt() {
+        let mut cursor = 0;
+        assert_eq!(heartbeat(&mut cursor, b"ok\nok\nok\n"), Ok(true));
+        assert_eq!(cursor, 0);
+
+        let full = FRAME.repeat(64);
+        assert_eq!(full.len(), MAX_CHUNK);
+        assert_eq!(heartbeat(&mut cursor, &full), Ok(true));
+        assert_eq!(cursor, 0);
+
+        assert_eq!(heartbeat(&mut cursor, b"o"), Ok(false));
+        assert_eq!(heartbeat(&mut cursor, b"k"), Ok(false));
+        assert_eq!(heartbeat(&mut cursor, b"\nok\no"), Ok(true));
+        assert_eq!(cursor, 1);
+        assert_eq!(heartbeat(&mut cursor, b"k\n"), Ok(true));
+        assert_eq!(cursor, 0);
+
+        let too_big = FRAME.repeat(65);
+        assert_eq!(heartbeat(&mut cursor, &too_big), Err(()));
+        assert_eq!(heartbeat(&mut cursor, b"ok\nno\n"), Err(()));
+    }
 }

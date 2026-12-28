@@ -110,7 +110,7 @@ export class OwnerWrites {
     return this.app.run(this.#lane, async signal => {
       const {method, projectId, args, commandId: id} = intent;
       const response = await host().write({method, projectId, args, commandId: id, csrf: this.app.session.csrfToken, signal});
-      const text = await writeText(response, path);
+      const text = await writeText(response, path, signal);
       try {
         return host().decodeReceipt(this.app.core, text, {project_id: projectId, method, command_id: id});
       } catch {
