@@ -48,8 +48,27 @@ function collectUpdates(events) {
   return {immediate, progress, covered}
 }
 
+// A confirmed mandatory notice also covers optional progress, never the reverse.
+// Derive just the matching two-part key. Other mandatory kinds stay independent.
+function confirmedKeys(delivered) {
+  const confirmed = new Set()
+  for (const key of delivered) {
+    confirmed.add(key)
+    let parts
+    try {
+      parts = JSON.parse(key)
+    } catch {
+      continue // Unrecognized ledger entries cannot cover another delivery.
+    }
+    if (Array.isArray(parts) && parts.length === 3 && parts.every(v => typeof v === 'string')) {
+      confirmed.add(JSON.stringify(parts.slice(0, 2)))
+    }
+  }
+  return confirmed
+}
+
 export function planUpdates(events, delivered = []) {
-  const confirmed = new Set(delivered)
+  const confirmed = confirmedKeys(delivered)
   const {immediate, progress, covered} = collectUpdates(events)
   const notices = []
   for (const item of immediate.values()) {

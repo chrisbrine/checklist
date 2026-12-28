@@ -151,3 +151,26 @@ test('one count lookup per case-insensitive Triage key without folding opaque ID
   const plan = planBurst({scope, counts, changes: ['a', 'A']})
   assert.deepEqual(plan.requests.map(r => r.args.key ?? r.args.triage_id), ['CL-T168', 'CL-T169', 'a', 'A'])
 })
+
+test('mandatory receipt covers later optional-only replay, isolated by event, route and kind', () => {
+  const cli = fileURLToPath(new URL('../../skills/checklist/scripts/plan.mjs', import.meta.url))
+  const command = input => {
+    const result = spawnSync(process.execPath, [cli], {input: JSON.stringify(input), encoding: 'utf8'})
+    assert.equal(result.status, 0)
+    return JSON.parse(result.stdout)
+  }
+  for (const plan of [planBurst, command]) {
+    for (const mandatory of [{...event, required: true}, {...event, kind: 'blocker'}]) {
+      for (const updates of [[event, mandatory], [mandatory, event]]) {
+        const first = plan({scope, updates}).notices.flat()
+        assert.deepEqual(first.map(item => updates[item.index]), [mandatory])
+        const delivered = first.map(item => item.key)
+        assert.deepEqual(plan({scope, updates: [event], delivered}).notices, [])
+        const remaining = [mandatory, event, {...event, kind: 'decision'},
+          {...event, eventId: 'other'}, {...event, recipient: 'other'}]
+        const next = plan({scope, updates: remaining, delivered}).notices.flat()
+        assert.deepEqual(next.map(item => item.index), [2, 3, 4])
+      }
+    }
+  }
+})
