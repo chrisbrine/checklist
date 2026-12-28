@@ -196,14 +196,14 @@ export class SessionPanel {
   /** The computer that can be changed now: the verified one that stands under Details, as long as all that was read agrees on it. */
   #changeable() {
     const {page} = this, now = page.lookUp(this.key), machine = this.agent.machine_id;
-    if (!page.ports.changeComputer || !machine || !now?.isCertain || now.agent.machine_id !== machine || !page.computerOf(now.agent)) return null;
-    return {project: now.agent.project_id, machine};
+    if (!page.ports.changeComputer || !machine || !now?.isCertain || !isCurrent(now.agent) || now.agent.machine_id !== machine || !page.computerOf(now.agent)) return null;
+    return {project: now.agent.project_id, machine, session: now.agent.id};
   }
 
   /** `shown` is the computer that stood beside the button. When it is not the one of this session any more, nothing is asked. */
   #changeComputer(kind, shown) {
     const target = this.agent && this.#changeable();
-    if (target?.project === shown.project && target.machine === shown.machine) return void this.page.ports.changeComputer(kind, target);
+    if (target?.project === shown.project && target.machine === shown.machine && target.session === shown.session) return void this.page.ports.changeComputer(kind, target);
     this.page.app.notify("The computer of this session changed. Look at it again before you change it.");
     this.page.settle();
   }

@@ -186,7 +186,7 @@ test("each way out names its exact target, and what this place cannot do has no 
   await openOne();
   for (const key of ["tickets:alpha", 'work:ticket:["alpha","ticket-HL-1"]', "work:list", "session:send", 'group:["alpha","t1"]:send', 'group:["alpha","t1"]', "session:details", 'computer:revoke:["alpha","mill"]']) await bench.press(key);
   assert.deepEqual(await bench.asked(), [["project", "alpha"], ["ticket", "alpha", "ticket-HL-1"], ["work", "alpha", "one"], ["note", {project: "alpha", session: "one", ticket: null}], ["note", {project: "alpha", session: "one", ticket: "t1"}], ["ticket", "alpha", "t1"],
-    ["computer", "revoke", {project: "alpha", machine: "mill"}]]);
+    ["computer", "revoke", {project: "alpha", machine: "mill", session: "one"}]]);
   assert.equal(await tab.run(() => document.querySelectorAll("a[href]:not(.skip-link)").length), 0, "nothing that was reported is a link");
   await bench.press('session:["alpha","four"]');
   await bench.press("session:details");
@@ -318,7 +318,7 @@ test("each change of a computer names the one that is on the screen now", {skip}
   assert.equal(await bench.live(), "current");
   assert.match((await bench.text(".proofs"))[0], /Computer Brook/);
   for (const text of words) await bench.pressWords(text, "#detail");
-  assert.deepEqual(await bench.asked(), ["grant", "rename", "revoke"].map(kind => ["computer", kind, {project: "alpha", machine: "brook"}]));
+  assert.deepEqual(await bench.asked(), ["grant", "rename", "revoke"].map(kind => ["computer", kind, {project: "alpha", machine: "brook", session: "one"}]));
   // The list knows better already, while the notes are still read.
   Object.assign(session, {machine_id: "mill"});
   given.computers[0].sessions.push(...given.computers.pop().sessions);
@@ -328,7 +328,7 @@ test("each change of a computer names the one that is on the screen now", {skip}
   bench.release("roster");
   await tab.until("the computer", () => document.querySelector(".proofs").innerText.includes("Mill"));
   await bench.pressWords("Revoke computer…", "#detail");
-  assert.deepEqual((await bench.asked()).at(-1), ["computer", "revoke", {project: "alpha", machine: "mill"}]);
+  assert.deepEqual((await bench.asked()).at(-1), ["computer", "revoke", {project: "alpha", machine: "mill", session: "one"}]);
   bench.release("", true);
   await tab.run(() => window.done);
 });

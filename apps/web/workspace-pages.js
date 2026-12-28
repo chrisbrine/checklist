@@ -168,8 +168,8 @@ export class WorkspacePages {
       composer: host.active ? null : agent => agentComposer(app, this.#agents.panel, agent),
       sendNote: host.can("native_sheet") ? ({project, session, ticket}) =>
         host.ask("native_sheet", {sheet: "send_note", project_id: project, session_id: session, task_id: ticket}) : null,
-      changeComputer: host.can("native_sheet") ? (sheet, {project, machine}) =>
-        host.ask("native_sheet", {sheet, project_id: project, machine_id: machine}) : null,
+      changeComputer: host.can("native_sheet") ? (sheet, {project, machine, session}) =>
+        host.ask("native_sheet", {sheet, project_id: project, machine_id: machine, session_id: session}) : null,
       openSettings: host.can("native_sheet") ? project => host.ask("native_sheet", {sheet: "project_settings", project_id: project}) : null,
     };
   }

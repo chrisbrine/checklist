@@ -33,7 +33,7 @@ export class AgentsPage {
   /**
    * `app` runs the reads: `run`, `reader`, `state.projects`, `projectName` and `notify` as in app.js. `ports` are what can be opened from here, and one that is missing has
    * no button: `openProject(project)`, `openTicket(project, id)`, `openTriage(project, id)`, `openWork(project, session)`, `sendNote({project, session, ticket})` for the composer of the desktop app,
-   * `composer(agent)` for the form of a browser or null, and `changeComputer(kind, {project, machine})`. `hasWork` says that the server knows `view=work`.
+   * `composer(agent)` for the form of a browser or null, and `changeComputer(kind, {project, machine, session})`. `hasWork` says that the server knows `view=work`.
    */
   constructor(app, ports = {}, {hasWork = true} = {}) {
     Object.assign(this, {app, ports, hasWork, panel: new SessionPanel(this)});

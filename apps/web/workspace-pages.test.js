@@ -168,7 +168,7 @@ test("desktop Agents sends native sheets the exact project, computer, session an
   assert.deepEqual(calls, [
     ["native_sheet", {sheet: "send_note", project_id: project, session_id: "worker"}],
     ["native_sheet", {sheet: "send_note", project_id: project, session_id: "worker", task_id: "task"}],
-    ...controls.map(sheet => ["native_sheet", {sheet, project_id: project, machine_id: "mac"}]),
+    ...controls.map(sheet => ["native_sheet", {sheet, project_id: project, machine_id: "mac", session_id: "worker"}]),
   ]);
 });
 
