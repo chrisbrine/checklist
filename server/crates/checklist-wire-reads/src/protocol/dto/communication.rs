@@ -1,15 +1,5 @@
 use super::*;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub struct MessageMeta {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action_requested: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_response_state: Option<String>,
-}
-
 #[derive(Deserialize, Serialize)]
 pub struct History {
     pub id: String,
@@ -139,50 +129,42 @@ record!(Agent {
 
 // Keep the common wire order while letting the work view reject unknown fields.
 // Flattening a shared record would change how Serde handles unknown keys.
-macro_rules! received_record {
-    ($(#[serde($policy:ident)])? $name:ident { $($extra:tt)* }) => {
+macro_rules! received_records {
+    (common { $($field:ident: $ty:ty),* $(,)? }
+     work { $($task:ident),* }
+     metadata { $($meta:ident),* }) => {
+        #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+        pub struct MessageMeta {
+            $(#[serde(default, skip_serializing_if = "Option::is_none")]
+            pub $meta: Option<String>,)*
+        }
+
         #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-        $(#[serde($policy)])?
-        pub struct $name {
-            pub id: String,
-            pub project_id: String,
-            pub session_id: String,
-            pub task_id: Option<String>,
-            pub message_id: String,
-            pub sender: String,
-            pub origin: String,
-            pub kind: String,
-            pub created_at: String,
-            pub text_preview: String,
-            pub truncated: bool,
-            pub delivery_state: String,
-            pub acknowledged_at: Option<String>,
-            $($extra)*
+        pub struct Received {
+            $(pub $field: $ty,)*
+            #[serde(flatten)]
+            pub meta: MessageMeta,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct ReceivedWork {
+            $(pub $field: $ty,)*
+            $(#[serde(default, skip_serializing_if = "Option::is_none")]
+            pub $task: Option<String>,)*
+            $(#[serde(default, skip_serializing_if = "Option::is_none")]
+            pub $meta: Option<String>,)*
         }
     };
 }
 
-received_record! {
-    Received {
-        #[serde(flatten)]
-        pub meta: MessageMeta,
+received_records! {
+    common {
+        id: String, project_id: String, session_id: String, task_id: Option<String>,
+        message_id: String, sender: String, origin: String, kind: String,
+        created_at: String, text_preview: String, truncated: bool,
+        delivery_state: String, acknowledged_at: Option<String>,
     }
-}
-
-received_record! {
-    #[serde(deny_unknown_fields)]
-    ReceivedWork {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub task_key: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub task_title: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub status_category: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub purpose: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub action_requested: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub expected_response_state: Option<String>,
-    }
+    work { task_key, task_title, status_category }
+    metadata { purpose, action_requested, expected_response_state }
 }
