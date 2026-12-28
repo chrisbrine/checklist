@@ -88,7 +88,7 @@ extension RoundVisit {
         return .init(kind: .prepare_group, method: "media_bulk_prepare", fields: fields, lines: lines, observation: data)
     }
 
-    private func projectOperation(_ id: String) async throws -> WatchValue {
+    func projectOperation(_ id: String) async throws -> WatchValue {
         guard UUID(uuidString: id) != nil else { throw ClientError.invalidRequest }
         let data = try await api.query("media_bulk_get", ["operation_id": .string(id)])
         try await validate()
@@ -102,23 +102,6 @@ extension RoundVisit {
         return data
     }
 
-    // The shared draft remembers a displayed receipt. The journal owns unresolved work,
-    // including a send that another window dismissed or replaced while it was in flight.
-    func restoreGroups() async throws {
-        let saved = try await savedOperation()
-        let waiting = try await api.client.pendingMediaGroups(project: api.project)
-        try await validate()
-        var recovered: WatchValue?
-        for id in Set(waiting).sorted() where id != saved {
-            let data = try await projectOperation(id)
-            guard data["round_id"] == .string(round) else { continue }
-            try await reconcileReceipts(data.requireArray("chunk_results"), operationID: id)
-            if recovered == nil { recovered = data }
-        }
-        if let saved { try await showOperation(saved, remember: false) }
-        else if let recovered { try presentGroup(recovered) }
-    }
-
     func showOperation(_ id: String, remember: Bool = true) async throws {
         let data = try await lookup(id)
         let chunks = try data.requireArray("chunk_results")
@@ -127,7 +110,7 @@ extension RoundVisit {
         try presentGroup(data)
     }
 
-    private func presentGroup(_ data: WatchValue) throws {
+    func presentGroup(_ data: WatchValue) throws {
         let id = try data.requiredText("id")
         let chunks = try data.requireArray("chunk_results")
         let rows = records?.rows ?? []
@@ -148,7 +131,7 @@ extension RoundVisit {
         form["operation"] = id
     }
 
-    private func reconcileReceipts(_ chunks: [WatchValue], operationID: String) async throws {
+    func reconcileReceipts(_ chunks: [WatchValue], operationID: String) async throws {
         let waiting = try await api.client.pendingCommandIDs(awaitingReceiptOnly: true)
         guard !waiting.isEmpty else { return }
         for chunk in chunks {
@@ -179,7 +162,7 @@ extension RoundVisit {
 
     func resume(_ shown: WatchValue, confirm: @MainActor (String, String) -> Bool) async throws -> AdminSnapshot {
         let id = try shown.requiredText("id")
-        if try await api.client.pendingMediaGroups(project: api.project).contains(id) { return try await read() }
+        if try await pendingGroups()[id] != nil { return try await read() }
         let chunks = try MediaBulkPlan(operation: shown).unsent(in: api.project)
         guard !chunks.isEmpty, try await lookup(id) == shown else { throw WatchIssue.changed }
         guard confirm("Send \(chunks.count) remaining parts?", receipt.joined(separator: "\n")) else {

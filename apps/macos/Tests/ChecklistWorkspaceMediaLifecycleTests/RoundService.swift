@@ -11,6 +11,7 @@ final class RoundService: Sendable {
     }
 
     let options = Record<Scenario>()
+    let additionalRoute = Record<OwnerFixture.Route>()
     let state: String
     let changes = Record<Int>()
     let sends = Record<String>()
@@ -31,6 +32,7 @@ final class RoundService: Sendable {
 
     func fixture(presence: @escaping @Sendable () -> Void = {}) throws -> OwnerFixture {
         try OwnerFixture(onPresence: presence) { [self] request, reply, service in
+            if additionalRoute.values.last?(request, reply, service) == true { return true }
             if let response = read(request) {
                 OwnerFixture.respond(reply, data: response)
                 return true

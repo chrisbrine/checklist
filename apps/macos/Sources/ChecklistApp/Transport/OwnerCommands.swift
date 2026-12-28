@@ -98,10 +98,10 @@ extension ChecklistClient {
         if record.isLinkedMediaDecision { record.decisionReceipt = .awaitingLookup }
         return try await submit(record, scope: scope, firstSend: true, verifyTarget: verifyTarget)
     }
-    package func pendingMediaGroups(project: String) throws -> [String] {
+    package func pendingMediaApplies(project: String) throws -> [(command: String, arguments: Data, inFlight: Bool)] {
         try journal(currentProjectScope(project)).commands.compactMap { entry in
             guard !entry.hasTerminalReceipt, entry.feature == nil, entry.intent.method == "media_bulk_apply", entry.intent.target.projectID.opaqueID == project.opaqueID else { return nil }
-            return try JSONDecoder().decode([String: String].self, from: entry.intent.arguments)["operation_id"]
+            return (entry.admission.command_id, entry.intent.arguments, commandFlights.contains(entry.admission.command_id.opaqueID))
         }
     }
     private func reservedMediaIntent(_ project: String, _ operation: String, _ chunk: String) throws -> OwnerIntent {
