@@ -139,11 +139,12 @@ final class ProjectInfoSurfaceTests: XCTestCase {
         XCTAssertEqual(fresh.classes(of: PageChange(kind: "updated", family: "ticket", project: PageID("alpha"))), [])
     }
 
-    func testProjectedRepliesRequireKnownFieldsAndProjectScope() {
+    func testProjectedRepliesKeepOnlyKnownFieldsAndProjectScope() throws {
         let json = #"{"project_id":"beta"}"#
         XCTAssertThrowsError(try SummaryReadHarness.projectedValue(json, fields: ["project_id"], projects: [alpha]))
         XCTAssertThrowsError(try SummaryReadHarness.projectedValue("{}", fields: [], projects: []))
-        XCTAssertThrowsError(try SummaryReadHarness.projectedValue(#"{"extra":1}"#, fields: [], projects: [alpha]))
+        let known = try SummaryReadHarness.projectedValue(#"{"extra":1,"id":"a"}"#, fields: ["id"], projects: [alpha])
+        XCTAssertEqual(known.names, ["id"])
     }
 
     func testModuleAndTestBoundariesHaveZeroForbiddenImportsOrClientWords() async throws {

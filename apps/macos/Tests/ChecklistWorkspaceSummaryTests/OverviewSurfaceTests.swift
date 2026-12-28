@@ -363,12 +363,13 @@ extension OverviewSurfaceTests {
         try await h.deliver(payload(["a"]), path: path)
         await h.refuse("advance_digest", try handle(visit).merging(["time": "0"]) { $1 })
         for bad in [payload(["a", "a"]), payload(["a"]).replacingOccurrences(of: "alpha", with: "foreign"),
-                    payload(["a"]).replacingOccurrences(of: "revision", with: "working_directory"),
                     payload(["a"]).replacingOccurrences(of: "workspace_version\":1", with: "workspace_version\":2")] {
             do { try await h.deliver(bad, path: path); XCTFail("Accepted malformed refresh") } catch {}
             await h.refuse("advance_digest", try handle(visit))
             await h.refuse("clear_digest", try handle(visit))
         }
+        let sent = try await h.deliver(payload(["a"]).replacingOccurrences(of: #""revision":"#, with: #""working_directory":"/private","revision":"#), path: path)
+        XCTAssertFalse(String(describing: sent).contains("working_directory") || String(describing: sent).contains("private"))
         XCTAssertTrue(h.surface.replyFields.isDisjoint(with: ["key", "working_directory", "agent_rule_changes", "proof_id", "settings"]))
         XCTAssertEqual(saved, now.addingTimeInterval(-86_400))
     }

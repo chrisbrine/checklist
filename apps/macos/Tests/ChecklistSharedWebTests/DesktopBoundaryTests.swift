@@ -44,7 +44,8 @@ final class DesktopBoundaryTests: XCTestCase {
                 (Data(#"{"data":{"rows":[{"project_id":"p","review":{"\#(key)":"\#(secret)"}}]}}"#.utf8), nil)
             }
             let reply = try await service.read(path, validator: "")
-            XCTAssertEqual(reply["body"] as? String, #"{"data":{"rows":[{"project_id":"p","review":{}}]}}"#, "Sent \(key)")
+            let sent = try JSONDecoder().decode(WatchValue.self, from: Data(XCTUnwrap(reply["body"] as? String).utf8))
+            XCTAssertEqual(sent["data"]["rows"], .array([.object(["project_id": .string("p"), "review": .object([:])])]), "Sent \(key)")
         }
     }
 
