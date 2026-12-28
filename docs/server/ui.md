@@ -28,8 +28,10 @@ A hidden Tickets or Epics window can wait for WebKit to resume before the
 page follows live updates. Its 15-second opening timer starts over when the
 window becomes visible. Time asleep does not count. If a visible page still
 times out, the window checks the current connection and selected project
-before reopening the verified page. It tries at most twice per tab and
-window in one minute, after one and three seconds. Further timeouts leave
+before reopening the verified page. If access expires during the delay,
+renewal on the same connection prompts another access check even if the
+sidebar still says Connected. Renewal preserves the limit of two automatic
+reopens per tab and window in one minute, after one and three seconds. Further timeouts leave
 **Retry** available. Access denials and verification failures stay closed.
 
 The app can start and show connection and pairing controls without the page.

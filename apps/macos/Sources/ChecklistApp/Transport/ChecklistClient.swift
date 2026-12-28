@@ -8,6 +8,7 @@ public struct ConnectionProbe: Sendable {
 }
 
 public actor ChecklistClient {
+    package static let accessRenewed = Notification.Name("ChecklistOwnerAccessRenewed")
     public nonisolated let origin: ServerOrigin
     let http: HTTPS
     let storage: any PrivateStorage
@@ -167,7 +168,6 @@ public actor ChecklistClient {
             throw ClientError.pairingRequired
         } catch ClientError.refused(403, _) { savedCoverage = nil; fence(); throw ClientError.revoked }
     }
-
     private func install(_ credentials: OwnerCredentials, issuer: String, generation: String, service: ServiceIdentity, resetCache: Bool = false) throws {
         try ensureOpen()
         let selected = installation(service)
@@ -185,8 +185,8 @@ public actor ChecklistClient {
         if !sameScope { savedCoverage = nil }; if !sameScope || resetCache { resetProjections() }
         nextProactiveRefresh = nil; access = credentials.access
         accessExpiry = .now + .seconds(credentials.seconds)
+        if sameScope { NotificationCenter.default.post(name: Self.accessRenewed, object: self) }
     }
-
     private func sign(_ data: Data, installation: OwnerInstallation) async throws -> String {
         let stamp = authorityStamp
         let signer = try await device.authorizeSigning(in: installation, ownerAction: false)

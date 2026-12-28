@@ -210,15 +210,19 @@ extension TicketPageMountTests {
         return watcher
     }
 
-    func testHiddenReconnectAndVisibleOpenTimeoutRecoverFreshTicketsWithoutRetry() async throws {
-        let reads = Record<String>()
-        let fixture = try OwnerFixture { request, reply, _ in
+    private func ticketFixture(_ reads: Record<String>) throws -> OwnerFixture {
+        try OwnerFixture { request, reply, _ in
             guard request.path == "/v1/owner/web/v1/projects/p1_70/tickets" else { return false }
             reads.add(request.path)
             let row = ["id": "ticket-\(reads.values.count)", "project_id": "p", "revision": "1"]
             OwnerFixture.respond(reply, data: ["tickets_page": ["project_id": "p", "units": [["ticket": row]]]])
             return true
         }
+    }
+
+    func testHiddenReconnectAndVisibleOpenTimeoutRecoverFreshTicketsWithoutRetry() async throws {
+        let reads = Record<String>()
+        let fixture = try ticketFixture(reads)
         try await fixture.withSession { _ in
             let watcher = try self.ticketWatcher(fixture.client)
             let prefs = TicketPagePreferences(window: nil, defaults: try self.freshDefaults())
@@ -251,6 +255,47 @@ extension TicketPageMountTests {
         }
     }
 
+    private func visibleTicketWindow(_ watcher: WatchModel) throws -> (HostedView, TicketPagePreferences) {
+        let prefs = TicketPagePreferences(window: nil, defaults: try freshDefaults())
+        let (window, display) = try ticketWindow(watcher, prefs)
+        display.showPage(true)
+        return (window, prefs)
+    }
+
+    func testExpiredAccessDuringRetryRecoversOnSameClientWithoutStatusChange() async throws {
+        let reads = Record<String>()
+        let fixture = try ticketFixture(reads)
+        try await fixture.withSession { scope in
+            let watcher = try self.ticketWatcher(fixture.client)
+            let (window, prefs) = try self.visibleTicketWindow(watcher)
+            defer { window.close() }
+            let first = try await self.mounted(in: window)
+            let before = try await self.readTicket(on: first, in: window)
+            XCTAssertTrue(before.contains("ticket-1"))
+            try XCTUnwrap(first.navigationDelegate as? DesktopHost).fail(.timeout)
+            try await window.wait("Timed out") { window.isEnabled("Retry") }
+            try await fixture.client.expireThroughTicketRetry()
+            XCTAssertTrue(window.views(WKWebView.self).isEmpty)
+            XCTAssertEqual(prefs.tickets.ticketRetryDelay(at: .now), .seconds(1))
+            XCTAssertEqual(reads.values.count, 1)
+
+            fixture.device.permit()
+            try await fixture.client.restoreOwnerAccess()
+            let renewed = try await fixture.client.currentScope()
+            XCTAssertEqual(renewed, scope)
+            XCTAssertEqual(fixture.service.refreshCount, 1)
+            let next = try await self.mounted(in: window, after: first)
+            XCTAssertTrue(watcher.client === fixture.client)
+            XCTAssertEqual(watcher.status, .current)
+            XCTAssertEqual(watcher.selectedProject, WatchID("p", "p"))
+            let fresh = try await self.readTicket(on: next, in: window)
+            XCTAssertTrue(fresh.contains("ticket-2"))
+            XCTAssertEqual(reads.values.count, 2)
+            try await self.subscribe(next, in: window)
+            XCTAssertNil(prefs.tickets.reason)
+        }
+    }
+
     private func subscribe(_ page: WKWebView, in window: HostedView) async throws {
         let host = try XCTUnwrap(page.navigationDelegate as? DesktopHost)
         host.expect(within: .milliseconds(150))
@@ -267,11 +312,9 @@ extension TicketPageMountTests {
         let fixture = try OwnerFixture { _, _, _ in false }
         try await fixture.withSession { _ in
             let watcher = try self.ticketWatcher(fixture.client)
-            let prefs = TicketPagePreferences(window: nil, defaults: try self.freshDefaults())
-            let (window, display) = try self.ticketWindow(watcher, prefs)
+            let (window, prefs) = try self.visibleTicketWindow(watcher)
             defer { window.close() }
             let first = try await self.mounted(in: window)
-            display.showPage(true)
             try XCTUnwrap(first.navigationDelegate as? DesktopHost).fail(.timeout)
             try await window.wait("Interruption") { prefs.tickets.reason != nil }
             watcher.connectionStatus(.waitingForUnlock)
@@ -302,6 +345,18 @@ extension TicketPageMountTests {
         for reason in [DesktopFailure.revoked, .scope, .handshake, .assets] {
             page.fallback(reason)
             XCTAssertNil(page.ticketRetryDelay(at: .now))
+        }
+    }
+}
+
+private extension ChecklistClient {
+    func expireThroughTicketRetry() async throws {
+        accessExpiry = .now
+        // Wait for the delayed scope check to fence the expired session before renewing.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while access != nil {
+            guard ContinuousClock.now < deadline else { throw ClientError.stale }
+            try await Task.sleep(for: .milliseconds(20))
         }
     }
 }

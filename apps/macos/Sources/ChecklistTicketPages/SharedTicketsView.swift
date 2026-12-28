@@ -97,6 +97,7 @@ private struct SharedTicketsMounted: View {
     let preference: PagePreference
     @State private var host: TicketPageHost
     @State private var windowVisible = false
+    @State private var renewal = UUID()
 
     init(
         watcher: WatchModel,
@@ -140,6 +141,11 @@ private struct SharedTicketsMounted: View {
         .focusedSceneValue(\.sharedPage, host.commands)
         .background { TicketWindowVisibility { windowVisible = $0 } }
         .environment(\.pageWindowVisible, windowVisible)
+        // A renewed watch can remain Connected throughout, with no status or project change.
+        .onReceive(NotificationCenter.default.publisher(for: ChecklistClient.accessRenewed, object: client)
+            .receive(on: RunLoop.main)) { _ in
+            if preference.reason != nil { renewal = UUID() }
+        }
         .task(id: recovery) { await recoverIfNeeded() }
         .onChange(of: host.windowAdapter.state) { _, _ in
             host.windowAdapter.follow(host.commands, projects: projects)
@@ -178,11 +184,12 @@ private struct SharedTicketsMounted: View {
     private struct Recovery: Equatable {
         let project: WatchID?
         let reason: String
+        let renewal: UUID
     }
 
     private var recovery: Recovery? {
         guard windowVisible, let reason = preference.reason else { return nil }
-        return Recovery(project: watcher.selectedProject, reason: reason)
+        return Recovery(project: watcher.selectedProject, reason: reason, renewal: renewal)
     }
 
     private var removingView: Binding<Bool> {
