@@ -4,7 +4,23 @@ import XCTest
 @testable import ChecklistWorkspaceMediaLifecycle
 
 extension RoundService {
+    static let previousTicket = "caf\u{e9}"
+    static let currentTicket = "cafe\u{301}"
+
+    func unicodeLinks(_ data: inout [String: Any]) {
+        data["task_id"] = Self.currentTicket
+        data["task"] = ["id": Self.currentTicket, "key": "ART-2"]
+        data["last_result_sent"] = ["sends": [
+            ["task_id": Self.previousTicket, "task_key": "ART-1", "decision_ids": ["before"]],
+        ]]
+    }
+
     func resultRead(_ path: String) -> [String: Any]? {
+        if let id = path.removingPercentEncoding?.components(separatedBy: "/").last,
+           path.hasPrefix("/v1/projects/p/tickets/"), options.values.contains(.unicodeRoutes) {
+            let key = id.opaqueID == Self.previousTicket.opaqueID ? "ART-1" : "ART-2"
+            return ["id": id, "project_id": "p", "key": key]
+        }
         switch path {
         case "/v1/projects/p/tickets/ticket":
             return ["id": "ticket", "project_id": "p", "key": "ART-1"]
@@ -26,6 +42,30 @@ extension RoundService {
 }
 
 extension MediaLifecycleTests {
+    func testByteDistinctTicketsBothReceiveTheirOwnConfirmationLines() async throws {
+        let service = RoundService()
+        service.options.add(.withdrawal)
+        service.options.add(.unicodeRoutes)
+        let fixture = try service.fixture()
+        try await fixture.withSession { _ in
+            let desk = makeDesk(fixture.client, place: .send_result)
+            _ = try await desk.read()
+            desk.confirm = { _, details in
+                XCTAssertTrue(details.contains("Send to ART-1\nSky 1 · Decision withdrawn"), details)
+                XCTAssertTrue(details.contains("Send to ART-2\nSky 0 · Accepted"), details)
+                return true
+            }
+            fixture.device.permit()
+            _ = try await desk.propose("send_result")
+            let ids = fixture.server.requests.compactMap { request -> OpaqueID? in
+                guard request.path.hasPrefix("/v1/projects/p/tickets/") else { return nil }
+                return request.path.removingPercentEncoding?.components(separatedBy: "/").last?.opaqueID
+            }
+            XCTAssertEqual(Set(ids), [RoundService.previousTicket.opaqueID, RoundService.currentTicket.opaqueID])
+            XCTAssertEqual(service.sends.values, ["media_round_send_result"])
+        }
+    }
+
     func testWithdrawalConfirmsOnlyTheOriginalRecipientAfterUnlinking() async throws {
         for clearAll in [false, true] {
             let service = RoundService()

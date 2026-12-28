@@ -100,7 +100,8 @@ extension RoundVisit {
     func showOperation(_ id: String) async throws {
         let data = try await lookup(id)
         let chunks = try data.requireArray("chunk_results")
-        try await reconcileReceipts(chunks)
+        try await rememberOperation(id)
+        try await reconcileReceipts(chunks, operationID: id)
         let rows = records?.rows ?? []
         let names = Dictionary(uniqueKeysWithValues: rows.map { ($0.id.opaqueID, $0.label) })
         var lines = ["Group \(id)", mediaTitle(try data["action"].requiredText("disposition"))]
@@ -114,21 +115,36 @@ extension RoundVisit {
                 lines.append((names[id.opaqueID] ?? id) + " · " + state)
             }
         }
-        try await rememberOperation(id)
         operation = data
         receipt = lines
         form["operation"] = id
     }
 
-    private func reconcileReceipts(_ chunks: [WatchValue]) async throws {
+    private func reconcileReceipts(_ chunks: [WatchValue], operationID: String) async throws {
         let waiting = try await api.client.pendingCommandIDs(awaitingReceiptOnly: true)
         guard !waiting.isEmpty else { return }
-        for chunk in chunks where chunk["state"].string != "uncommitted" {
+        for chunk in chunks {
             let reserved = try chunk.requiredText("command_id")
             guard let id = waiting.first(where: { $0.opaqueID == reserved.opaqueID }) else { continue }
+            let unsent = chunk["state"].string == "uncommitted"
             try await validate()
-            guard try await api.client.recoverCommand(id)?.terminal == true else { throw ClientError.outcomeUnknown(id) }
+            pending = true
+            let receipt = try await api.client.recoverReservedMediaChunk(
+                project: api.project, operation: operationID, chunk: chunk.requiredText("id"),
+                commandID: id, retiringAbsence: unsent)
             try await validate()
+            // The operation keeps the original reservation even after a proved absence.
+            // If the receipt disagrees with the operation, refresh instead of sending again.
+            if unsent {
+                let remaining = try await api.client.pendingCommandIDs()
+                guard receipt == nil, !remaining.contains(where: { $0.opaqueID == id.opaqueID }) else {
+                    throw ClientError.outcomeUnknown(id)
+                }
+            } else if receipt?.terminal != true {
+                throw ClientError.outcomeUnknown(id)
+            }
+            try await validate()
+            pending = false
         }
     }
 

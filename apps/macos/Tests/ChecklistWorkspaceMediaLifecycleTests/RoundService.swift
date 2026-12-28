@@ -6,7 +6,7 @@ import XCTest
 final class RoundService: Sendable {
     enum Scenario: Sendable {
         case withdrawal, noLinks, wrongProject, relinked, newDigest, closed, afterFirst
-        case missingCharacter, withoutTakes, absence, ambiguous, decided
+        case missingCharacter, withoutTakes, absence, ambiguous, decided, unicodeRoutes, missedApply
     }
 
     let options = Record<Scenario>()
@@ -90,6 +90,8 @@ final class RoundService: Sendable {
     private func response(_ command: String) -> [String: Any] {
         switch command {
         case "media_bulk_prepare": operation
+        case "media_round_send_result" where options.values.contains(.unicodeRoutes):
+            ["sends": ["ART-1", "ART-2"].map { ["task_key": $0, "delivery_state": "queued"] }]
         case "media_round_send_result":
             ["sends": [["task_key": options.values.contains(.withdrawal) ? "ART-2" : "ART-1", "delivery_state": "queued"]]]
         default: ["id": "round"]
@@ -108,6 +110,7 @@ final class RoundService: Sendable {
                 ["task_id": "B", "task_key": "ART-2", "decision_ids": ["before"]],
             ]]
         }
+        if options.values.contains(.unicodeRoutes) { unicodeLinks(&data) }
         if options.values.contains(.noLinks) { data["task_id"] = nil; data["task"] = nil }
         return data
     }
@@ -172,7 +175,7 @@ final class RoundService: Sendable {
     }
 
     private var operation: [String: Any] {
-        let count = posted.values.count
+        let count = max(0, posted.values.count - (options.values.contains(.missedApply) ? 1 : 0))
         let parts: [[String: Any]] = [0, 1].map { index in
             ["id": chunks[index], "command_id": reserved[index], "items": [entry(index)],
              "state": count > index ? (failed.values.contains(index) ? "failed" : "committed") : "uncommitted"]

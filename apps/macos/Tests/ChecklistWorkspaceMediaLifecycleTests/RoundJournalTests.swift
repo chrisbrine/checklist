@@ -4,7 +4,7 @@ import XCTest
 @testable import ChecklistWorkspaceMediaLifecycle
 
 extension MediaLifecycleTests {
-    private func reopened(_ fixture: OwnerFixture, check: @MainActor (ChecklistClient) async throws -> Void) async throws {
+    func reopened(_ fixture: OwnerFixture, check: @MainActor (ChecklistClient) async throws -> Void) async throws {
         let client = try await fixture.reopen()
         let stream = try await fixture.startStream(client)
         do {

@@ -99,12 +99,19 @@ extension ChecklistClient {
         if record.isLinkedMediaDecision { record.decisionReceipt = .awaitingLookup }
         return try await submit(record, scope: scope, firstSend: true, verifyTarget: verifyTarget)
     }
+    private func reservedMediaIntent(_ project: String, _ operation: String, _ chunk: String) throws -> OwnerIntent {
+        OwnerIntent(method: "media_bulk_apply", target: .init(projectID: project, form: "media-bulk:\(operation):\(chunk)"),
+                    arguments: try JSONEncoder().encode(["project_id": project, "operation_id": operation, "chunk_id": chunk]),
+                    bodyFields: .init(commandID: true, projectID: true))
+    }
+    package func recoverReservedMediaChunk(project: String, operation: String, chunk: String, commandID: String, retiringAbsence: Bool) async throws -> CommandReceipt? {
+        try requireOriginalIntent(commandID, matches: reservedMediaIntent(project, operation, chunk))
+        return try await recoverCommand(commandID, retiringAbsence: retiringAbsence)
+    }
     package func sendReservedMediaChunk(project: String, operation: String, chunk: String, commandID: String, verifyTarget: @Sendable () async throws -> Void) async throws -> CommandReceipt {
         guard !project.isEmpty, operation.isWireUUID, chunk.isWireUUID, commandID.isWireUUID else { throw ClientError.invalidRequest }
         guard live, let scope = binding?.scope else { throw ClientError.stale }
-        let intent = OwnerIntent(method: "media_bulk_apply", target: .init(projectID: project, form: "media-bulk:\(operation):\(chunk)"),
-                                 arguments: try JSONEncoder().encode(["project_id": project, "operation_id": operation, "chunk_id": chunk]),
-                                 bodyFields: .init(commandID: true, projectID: true))
+        let intent = try reservedMediaIntent(project, operation, chunk)
         try await verifyCurrentAuthority()
         guard live, binding?.scope == scope else { throw ClientError.stale }
         let saved = try journal(scope)
@@ -127,7 +134,6 @@ extension ChecklistClient {
             try save(value, scope: scope)
         }
     }
-
     private func recoverCommand(_ id: String, retiringSuperseded target: DraftScope?, rejectedCutoverOperation: String?, retiringAbsence: Bool) async throws -> CommandReceipt? {
         try ensureOpen()
         guard id.isWireUUID, let scope = binding?.scope,
@@ -153,7 +159,6 @@ extension ChecklistClient {
         if receipt.terminal { try finish(receipt, scope: scope) }
         return receipt
     }
-
     public func retryOwnerCommand(_ id: String, matching intent: OwnerIntent? = nil, verifyTarget: @Sendable () async throws -> Void) async throws -> CommandReceipt {
         if let intent { try requireOriginalIntent(id, matches: intent) }
         if let receipt = try await recoverCommand(id), receipt.outcome != "unknown" || intent == CutoverBackup.intent { return receipt }
@@ -165,7 +170,6 @@ extension ChecklistClient {
         guard let scope = binding?.scope, let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
               try command.intent.matches(intent) else { throw ClientError.stale }
     }
-
     private func submit(
         _ record: Journal.Command, scope: InstallationScope, firstSend: Bool,
         verifyTarget: @Sendable () async throws -> Void
@@ -180,7 +184,6 @@ extension ChecklistClient {
         let request = try await prepareSubmission(
             record, scope: scope, service: service, stamp: stamp, verifyTarget: verifyTarget
         )
-
         // Presence and target checks can suspend. Reserve the form and persist the
         // exact admission only when the execution request is ready to send.
         var pending = try journal(scope)
@@ -194,7 +197,6 @@ extension ChecklistClient {
                 throw ClientError.stale
             }
         }
-
         let reply: HTTPReply
         do {
             reply = try await http.exchange(request)
@@ -222,7 +224,6 @@ extension ChecklistClient {
         if receipt.terminal { try finish(receipt, scope: scope) }
         return receipt
     }
-
     private func commandDigest(method: String, project: String?, normalized: Data) throws -> String {
         let projectJSON = try project.map { try JSONEncoder().encode($0) } ?? Data("null".utf8)
         var logical = Data("{\"method\":".utf8)
@@ -230,7 +231,6 @@ extension ChecklistClient {
         logical.append(projectJSON); logical.append(Data(",\"args\":".utf8)); logical.append(normalized); logical.append(125)
         return try CanonicalJSON.encode(logical).sha256
     }
-
     private func finish(_ receipt: CommandReceipt, scope: InstallationScope) throws {
         var value = try journal(scope)
         guard let index = value.commands.firstIndex(where: { $0.admission.command_id.opaqueID == receipt.id.opaqueID }),
@@ -243,7 +243,6 @@ extension ChecklistClient {
         if receipt.outcome != "rejected" { invalidateProjections(forCommitted: intent) }
     }
 }
-
 extension ChecklistClient {
     private struct SignedPostSpec {
         let method: String, path: [String], id: String, project: String?, normalized: Data, admission: String?

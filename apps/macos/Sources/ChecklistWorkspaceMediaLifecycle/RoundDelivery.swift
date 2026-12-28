@@ -22,28 +22,29 @@ private struct SentDecision {
 extension RoundVisit {
     func deliveryIntent(_ records: RoundRecords) async throws -> RoundIntent {
         let previous = try await sentDecisions(records.header)
-        var routes: [String: [String]] = [:]
+        var routes: [OpaqueID: [String]] = [:]
         for row in records.rows {
             let old = previous[row.id.opaqueID]
             if let task = try await destination(row, fallback: records.header, previous: old) {
                 let label = row.disposition == "pending" ? "Decision withdrawn" : mediaTitle(row.disposition)
-                routes[task, default: []].append(row.label + " · " + label)
+                routes[task.opaqueID, default: []].append(row.label + " · " + label)
             }
         }
         guard !routes.isEmpty else { throw ClientError.invalidRequest }
         var lines: [String] = []
-        for id in routes.keys.sorted() {
-            let ticket = try await api.client.ownerRead(["v1", "projects", api.project, "tickets", id], project: api.project)
+        let recipients = routes.keys.sorted { $0.rawValue.utf8.lexicographicallyPrecedes($1.rawValue.utf8) }
+        for id in recipients {
+            let ticket = try await api.client.ownerRead(["v1", "projects", api.project, "tickets", id.rawValue], project: api.project)
             try await validate()
             let row = ticket["task"].fields.isEmpty ? ticket : ticket["task"]
-            guard row["id"] == .string(id), row["project_id"] == .string(api.project),
+            guard row["id"].string.opaqueID == id, row["project_id"] == .string(api.project),
                   row["purged"].bool != true else { throw WatchIssue.changed }
             lines.append("Send to " + (try row.requiredText("key")))
             lines += routes[id] ?? []
         }
         return try .init(kind: .send_result, method: "media_round_send_result",
                          fields: MediaRoundFence(header: records.header).revision(),
-                         lines: lines, observation: .array(routes.keys.sorted().map(WatchValue.string)))
+                         lines: lines, observation: .array(recipients.map { .string($0.rawValue) }))
     }
 
     private func destination(_ row: MediaRow, fallback: WatchValue, previous: SentDecision?) async throws -> String? {
