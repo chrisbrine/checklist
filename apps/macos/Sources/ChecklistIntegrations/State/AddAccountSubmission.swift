@@ -44,6 +44,7 @@ public extension AddAccountViewModel {
             if let editingConnection, editingConnection.state != .revoked {
                 await connected(.init(connection: editingConnection))
             } else {
+                organizations = .idle
                 let msg = "Connected. Close this sheet to view the account."
                 outcome = .recoveredSuccess(msg); announce(msg)
             }
