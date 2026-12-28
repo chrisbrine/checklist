@@ -7,6 +7,7 @@ import Foundation
 import XCTest
 @testable import ChecklistOwner
 @testable import ChecklistTestFixtures
+@testable import ChecklistTestViews
 
 /// Workflow, shared-case parity, atomic Triage status-for-all, orchestration instruction,
 /// and 200-ticket resolver proofs for CL-864 T6 (`ChecklistGroupPanels`).
@@ -40,13 +41,16 @@ final class GroupPanelsWorkflowTests: XCTestCase {
         XCTAssertNil(BulkFormRoute.resolve(.init(project: p, change: .status, targets: overLimit)))
     }
 
-    func testSharedGroupCasesMatchExactNativeSignedCommands() throws {
+    private func groupCases() throws -> WatchValue {
         let casesURL = URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Shared/group-cases.json")
         let data = try Data(contentsOf: casesURL)
-        let root = try JSONDecoder().decode(WatchValue.self, from: data)
+        return try JSONDecoder().decode(WatchValue.self, from: data)
+    }
 
+    func testSharedGroupCasesMatchExactNativeSignedCommands() throws {
+        let root = try groupCases()
         for entry in root["group_cases"].array {
             let built = try buildGroupCommand(from: entry)
             XCTAssertEqual(built.method, entry["method"].string, entry["name"].string ?? "")
@@ -283,5 +287,56 @@ final class GroupPanelsWorkflowTests: XCTestCase {
         guard let query = request.query, !query.isEmpty,
               let components = URLComponents(string: "https://example.invalid?\(query)") else { return nil }
         return components.queryItems?.first { $0.name == name }?.value
+    }
+}
+
+extension GroupPanelsWorkflowTests {
+    /// Repeat each prepared native command at the journal boundary, including bulk Apply and Undo.
+    func testRepeatedGroupAndBulkCommandsKeepOneSignedRequest() async throws {
+        let held = HeldReplies()
+        let fixture = try OwnerFixture { request, reply, service in
+            guard request.method == "POST", request.path.hasPrefix("/v1/commands/") else { return false }
+            held.answer {
+                OwnerFixture.accept(request, using: service, reply, data: ["recorded": true])
+            }
+            return true
+        }
+        try await fixture.withSession { scope in
+            let cases = try groupCases()
+            for entry in try cases.requireArray("group_cases") {
+                let command = try buildGroupCommand(from: entry)
+                let action = try OwnerAction(command.method, project: "p", subject: command.target.subject, fields: command.fields) {}
+                try await checkRepeated(action, method: command.method, fixture: fixture, scope: scope, held: held)
+            }
+            let target = try TicketBulkTarget(task: "task-1", key: "CL-1", revision: 5)
+            var changes = try cases.requireArray("bulk_cases").map { try buildBulkChange(from: $0) }
+            changes.append(.undo(UUID().uuidString))
+            for change in changes {
+                let plan = try TicketBulkPlan(project: "p", targets: [target], change: change)
+                let action = try plan.action(preview: false)
+                try await checkRepeated(action, method: change.method, fixture: fixture, scope: scope, held: held)
+            }
+        }
+    }
+
+    private func checkRepeated(
+        _ action: OwnerAction, method: String, fixture: OwnerFixture, scope: InstallationScope, held: HeldReplies
+    ) async throws {
+        let path = "/v1/commands/" + method
+        let admissions = fixture.requests("/v1/command-admissions").count
+        let requests = fixture.requests(path).count
+        fixture.device.permit()
+        let first = try await held.whileHeld({ try await action.send(using: fixture.client, scope: scope) }) {
+            let request = try XCTUnwrap(fixture.requests(path).last)
+            let id = try XCTUnwrap(request.headers["checklist-command-id"])
+            let pending = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(pending, [id], method)
+            let repeated = try await action.send(using: fixture.client, scope: scope)
+            XCTAssertEqual(repeated, .pending(id), method)
+        }
+        guard case .committed(let id, _) = first else { return XCTFail("No receipt for \(method)") }
+        XCTAssertEqual(fixture.requests(path).last?.headers["checklist-command-id"], id)
+        XCTAssertEqual(fixture.requests(path).count, requests + 1, method)
+        XCTAssertEqual(fixture.requests("/v1/command-admissions").count, admissions + 1, method)
     }
 }

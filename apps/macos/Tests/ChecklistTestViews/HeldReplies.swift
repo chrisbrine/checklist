@@ -12,6 +12,33 @@ package final class HeldReplies: @unchecked Sendable {
     package var isAsked: Bool { lock.withLock { !held.isEmpty } }
     package func hold() { lock.withLock { isHolding = true } }
 
+    /// Keep the first action in flight while the test repeats it. Always release the server, including on failure.
+    @MainActor
+    package func whileHeld<Result: Sendable>(
+        _ first: @escaping @MainActor () async throws -> Result,
+        repeatPress: @MainActor () async throws -> Void
+    ) async throws -> Result {
+        hold()
+        let action = Task { try await first() }
+        do {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !isAsked {
+                guard ContinuousClock.now < deadline else { throw Timeout() }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await repeatPress()
+        } catch {
+            action.cancel()
+            goOn()
+            _ = await action.result
+            throw error
+        }
+        goOn()
+        return try await action.value
+    }
+
+    private struct Timeout: Error {}
+
     package func goOn() {
         let replies = lock.withLock { () -> [() -> Void] in
             defer { (isHolding, held) = (false, []) }

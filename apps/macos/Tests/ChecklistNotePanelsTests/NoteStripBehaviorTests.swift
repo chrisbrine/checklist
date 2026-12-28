@@ -4,12 +4,42 @@ import Foundation
 import XCTest
 @testable import ChecklistOwner
 @testable import ChecklistTestFixtures
+@testable import ChecklistTestViews
 @testable import ChecklistTransport
 
 @MainActor
 final class NoteStripBehaviorTests: XCTestCase {
     private let project = TicketID("p")
     private let task = TicketID("t1")
+
+    func testTicketAndTriageIgnoreSendWhileTheSignedReplyIsHeld() async throws {
+        let held = HeldReplies()
+        let signatures = Record<Int>()
+        let fixture = try makeStripFixture(tokenState: Record(), signatures: signatures, dropFirstSend: false, held: held)
+        try await fixture.withSession { _ in
+            let subjects: [NoteSubject] = [.ticket(WatchID("p", "t1")), .triage(WatchID("p", "g1"))]
+            for (offset, subject) in subjects.enumerated() {
+                let strip = NoteStripController(client: fixture.client)
+                await strip.restoreAndLoad(subject: subject)
+                strip.updateBody("Only one delivery")
+                fixture.device.permit()
+                let first = try await held.whileHeld({ await strip.send() }) {
+                    let repeated = await strip.send()
+                    XCTAssertNil(repeated)
+                    let pending = try await fixture.client.pendingCommandIDs()
+                    XCTAssertEqual(pending.count, 1)
+                }
+                let request = try XCTUnwrap(fixture.requests("/v1/commands/message_send").last)
+                let id = try XCTUnwrap(request.headers["checklist-command-id"])
+                guard case .committed(let committed, _) = first else { return XCTFail("Missing receipt") }
+                XCTAssertEqual(committed, id)
+                XCTAssertEqual(signatures.values.count, offset + 1)
+                XCTAssertEqual(fixture.requests("/v1/command-admissions").count, offset + 1)
+                XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, offset + 1)
+                XCTAssertEqual(strip.draft.body, "")
+            }
+        }
+    }
 
     /// Proof 1 (CL-917): A changed receiver stops the send with zero signed commands and updates displayed recipients.
     func testChangedReceiverStopsSendAndUpdatesDisplayedRecipients() async throws {
@@ -181,13 +211,25 @@ final class NoteStripBehaviorTests: XCTestCase {
     private func makeStripFixture(
         tokenState: Record<String>,
         signatures: Record<Int>,
-        dropFirstSend: Bool
+        dropFirstSend: Bool,
+        held: HeldReplies = HeldReplies()
     ) throws -> OwnerFixture {
         let attempts = Record<Int>()
         return try OwnerFixture(onPresence: { signatures.add(1) }) { request, reply, service in
             let currentToken = tokenState.values.last ?? "dest-1"
             let display = currentToken == "dest-1" ? "Painter" : "Robin"
             let sessionID = currentToken == "dest-1" ? "sess-1" : "sess-2"
+            if request.path == "/v1/projects/p/triages" {
+                OwnerFixture.respond(reply, data: [
+                    "triage": ["id": "g1", "project_id": "p", "key": "CL-T1", "name": "Release"],
+                    "owner_note_destination": [
+                        "project_id": "p", "triage_id": "g1", "writable": true, "token": "triage-current",
+                        "recipients": [["session_id": "coordinator", "authorization_generation": "1",
+                                        "display": "Coordinator", "role": "triage_orchestrator"]],
+                    ],
+                ])
+                return true
+            }
             if request.path == "/v1/projects/p/tickets/t1" {
                 OwnerFixture.respond(reply, data: ["task": ["id": "t1", "project_id": "p", "key": "CL-1", "title": "Note test"]])
                 return true
@@ -205,7 +247,9 @@ final class NoteStripBehaviorTests: XCTestCase {
                     reply.json(503, ["error": ["code": "TEMPORARY_UNAVAILABLE"]])
                     return true
                 }
-                OwnerFixture.accept(request, using: service, reply, data: ["id": "msg-new", "delivery_status": "queued"])
+                held.answer {
+                    OwnerFixture.accept(request, using: service, reply, data: ["id": "msg-new", "delivery_status": "queued"])
+                }
                 return true
             }
             return false

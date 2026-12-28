@@ -29,14 +29,61 @@ private struct CaseRunnerContext {
         EditPanelSession(client: fixture.client, displayed: displayed, receipts: receipts)
     }
 
+    /// Exercise the real panel action twice while the first signed command is still in the journal.
+    func pressTwice(_ kind: String, _ press: @escaping @MainActor () async -> Bool) async throws {
+        let admissions = fixture.requests("/v1/command-admissions").count
+        fixture.device.permit()
+        let first = try await server.heldCommands.whileHeld(press) {
+            let pending = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(pending.count, 1, kind)
+            assertFalse(await press(), kind)
+            let stillPending = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(stillPending, pending, kind)
+        }
+        XCTAssertTrue(first, kind)
+        XCTAssertEqual(fixture.requests("/v1/command-admissions").count, admissions + 1, kind)
+        let settled = try await fixture.client.pendingCommandIDs()
+        XCTAssertTrue(settled.isEmpty, kind)
+    }
+
+    /// A hosted press starts a task. Wait for the button to disable and the signed request to settle.
+    private func repeatButton(_ button: String, in hosted: HostedView) async throws {
+        try await hosted.wait(button) { hosted.isEnabled(button) }
+        let admissions = fixture.requests("/v1/command-admissions").count
+        try await server.heldCommands.whileHeld({ try await hosted.press(button) }) {
+            try await hosted.wait("disabled \(button)") { !hosted.isEnabled(button) }
+            let pending = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(pending.count, 1, button)
+            hosted.pressNow(button)
+            let repeated = try await fixture.client.pendingCommandIDs()
+            XCTAssertEqual(repeated, pending, button)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(try await fixture.client.pendingCommandIDs()).isEmpty {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fixture.requests("/v1/command-admissions").count, admissions + 1, button)
+    }
+
+    func runUndo() async throws {
+        let button = try XCTUnwrap(receipts.current?.undoLabel)
+        var refreshes = 0
+        let strip = TicketUndoStripView(store: receipts, client: fixture.client, entry: .native, onRefresh: { refreshes += 1 })
+        let hosted = HostedView(strip, size: CGSize(width: 520, height: 100))
+        defer { hosted.close() }
+        try await repeatButton(button, in: hosted)
+        try await hosted.wait("one confirmed Undo") { refreshes == 1 }
+    }
+
     func runArchivePreview() async throws {
         let before = fixture.requests("/v1/commands/attachment_cleanup_preview").count
-        fixture.device.permit()
+        fixture.device.permit(2)
         let hosted = try hostArchiveSheet()
         defer { hosted.close() }
-        try await hosted.wait("archive preview committed") {
-            fixture.requests("/v1/commands/attachment_cleanup_preview").count == before + 1
-        }
+        // The native sheet opens with an automatic preview. Exercise the explicit refresh next.
+        try await repeatButton("Refresh preview", in: hosted)
+        XCTAssertEqual(fixture.requests("/v1/commands/attachment_cleanup_preview").count, before + 2)
     }
 
     func runArchiveKeep() async throws {
@@ -44,7 +91,7 @@ private struct CaseRunnerContext {
         fixture.device.permit(2)
         let hosted = try hostArchiveSheet()
         defer { hosted.close() }
-        try await hosted.press("Archive and keep files")
+        try await repeatButton("Archive and keep files", in: hosted)
         try await hosted.wait("archive committed and receipt recorded") {
             fixture.requests("/v1/commands/task_archive").count == before + 1
                 && receipts.current?.undoLabel == "Undo archive"
@@ -60,7 +107,7 @@ private struct CaseRunnerContext {
         try await hosted.wait("unarchive reason field") { !hosted.views(NSTextField.self).filter(\.isEditable).isEmpty }
         let field = try XCTUnwrap(hosted.views(NSTextField.self).filter(\.isEditable).first)
         typeIntoField(reason, field: field)
-        try await hosted.press("Unarchive")
+        try await repeatButton("Unarchive", in: hosted)
         try await hosted.wait("unarchive committed") {
             fixture.requests("/v1/commands/task_archive").count == before + 1
         }
@@ -80,7 +127,7 @@ private struct CaseRunnerContext {
         let editable = hosted.views(NSTextField.self).filter(\.isEditable)
         typeIntoField("Capture \(kindTitle) title", field: editable[0])
         for (idx, key) in keys.enumerated() { typeIntoField(values[key] ?? "", field: editable[idx + 1]) }
-        try await hosted.press("Create Draft")
+        try await repeatButton("Create Draft", in: hosted)
         try await hosted.wait("task_create committed") {
             fixture.requests("/v1/commands/task_create").count == before + 1
         }
@@ -149,35 +196,33 @@ final class EditPanelsCasesParityTests: XCTestCase {
             if !ready { ctx.server.configure { $0.readiness = "ready" } }
             let model = StatusQuickPanelModel(session: ctx.session())
             await model.load()
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitReadiness(ready: ready), kind)
+            try await ctx.pressTwice(kind) { await model.commitReadiness(ready: ready) }
         case "status":
             let model = StatusQuickPanelModel(session: ctx.session())
             await model.load()
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitStatus(id: try XCTUnwrap(entry["status_id"] as? String)))
+            let status = try XCTUnwrap(entry["status_id"] as? String)
+            try await ctx.pressTwice(kind) { await model.commitStatus(id: status) }
         case "cancel":
             let model = StatusQuickPanelModel(session: ctx.session())
             await model.load()
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitCancel(reason: try XCTUnwrap(entry["reason"] as? String)))
+            let reason = try XCTUnwrap(entry["reason"] as? String)
+            try await ctx.pressTwice(kind) { await model.commitCancel(reason: reason) }
         case "reopen":
             ctx.server.configure { $0.statusID = "st-canceled"; $0.statusName = "Canceled"; $0.statusCategory = "canceled" }
             let model = StatusQuickPanelModel(session: ctx.session())
             await model.load()
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitReopen(reason: try XCTUnwrap(entry["reason"] as? String)))
+            let reason = try XCTUnwrap(entry["reason"] as? String)
+            try await ctx.pressTwice(kind) { await model.commitReopen(reason: reason) }
         case "priority":
             let model = PriorityQuickPanelModel(session: ctx.session())
             await model.load()
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitPriority(try XCTUnwrap(entry["priority"] as? String)))
+            let priority = try XCTUnwrap(entry["priority"] as? String)
+            try await ctx.pressTwice(kind) { await model.commitPriority(priority) }
         case "tags":
             let model = TagsQuickPanelModel(session: ctx.session())
             await model.load()
             for id in try XCTUnwrap(entry["tag_ids"] as? [String]) { model.setSelected(tagID: id, on: true) }
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitTags())
+            try await ctx.pressTwice(kind) { await model.commitTags() }
         default:
             return false
         }
@@ -189,29 +234,25 @@ final class EditPanelsCasesParityTests: XCTestCase {
         case "assign_me":
             let model = AssigneeQuickPanelModel(session: ctx.session())
             await model.load()
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitDirectAssignMe())
+            try await ctx.pressTwice(kind) { await model.commitDirectAssignMe() }
         case "assign_worker":
             let model = AssigneeQuickPanelModel(session: ctx.session())
             await model.load()
             XCTAssertTrue(model.selectWorker(id: try XCTUnwrap(entry["session_id"] as? String)))
             model.reason = try XCTUnwrap(entry["reason"] as? String)
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitSelection())
+            try await ctx.pressTwice(kind) { await model.commitSelection() }
         case "assign_unassigned":
             ctx.server.configure { $0.plannedAssignee = ["kind": "human"] }
             let model = AssigneeQuickPanelModel(session: ctx.session())
             await model.load()
             model.selectUnassigned()
             model.reason = try XCTUnwrap(entry["reason"] as? String)
-            ctx.fixture.device.permit()
-            assertTrue(await model.commitSelection())
+            try await ctx.pressTwice(kind) { await model.commitSelection() }
         case "epic_move":
             let model = PrimaryEpicQuickPanelModel(session: ctx.session())
             await model.load()
             await model.prepareMove(to: try XCTUnwrap(entry["to_epic_id"] as? String))
-            ctx.fixture.device.permit()
-            assertTrue(await model.confirmMove())
+            try await ctx.pressTwice(kind) { await model.confirmMove() }
         default:
             return false
         }
@@ -228,11 +269,11 @@ final class EditPanelsCasesParityTests: XCTestCase {
             await model.load()
             ctx.fixture.device.permit(2)
             assertTrue(await model.commitStatus(id: "st-blocked"))
-            assertTrue(await ctx.receipts.performUndo(using: ctx.fixture.client))
+            try await ctx.runUndo()
         case "undo_archive":
             try await ctx.runArchiveKeep()
             ctx.fixture.device.permit()
-            assertTrue(await ctx.receipts.performUndo(using: ctx.fixture.client))
+            try await ctx.runUndo()
         case "capture_bug", "capture_playtest":
             let expected = try XCTUnwrap(entry["expected_fields"] as? [String: Any])
             let starters = try XCTUnwrap(expected["starter_fields"] as? [String: String])
