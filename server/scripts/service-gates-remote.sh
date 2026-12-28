@@ -54,6 +54,8 @@ for gate; do
         # These need only PostgreSQL. The browser gates serve TLS, objects and
         # 127.0.0.91:9443 from the test process, in this run's own network namespace.
         browser_owner_writes|browser_reader|browser_reader_m2|browser_reader_m3|large_board|sql_plans) has_db=true ;;
+        browser_media_review|browser_requests|browser_tickets|browser_ticket_records) has_db=true ;;
+        browser_workspace_overview|browser_workspace_people|workspace_routes|pass43_cl888) has_db=true ;;
         client_protocol) has_client=true; has_stdio_fixture=true ;;
         move_export) has_client=true ;;
         server_base) has_server_base=true ;;

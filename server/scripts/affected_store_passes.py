@@ -1,4 +1,4 @@
-"""Difftest targets of the combined passes 39 and 40, for STORE_GATE_SPECS in affected_store.py (CL-885).
+"""Difftest targets of passes 39, 40 and 43, for STORE_GATE_SPECS in affected_store.py (CL-885).
 
 Each row has the crates that the target's own files use. Crates below them follow by their Cargo edges.
 """
@@ -23,4 +23,5 @@ PASS_GATE_SPECS = {
     "pass40_cl839": ("registry", ("checklist-client", "object_operations", "edge"), (*LIVE, "media-service", "native")),
     "pass40_cl845": ("registry", ("object_operations", "object_recovery"), (*LIVE, "agent-service", "media-decisions", "records-service", "retention")),
     "pass40_cl869": ("registry", (), (*LIVE, "production-service", "retention")),
+    "pass43_cl888": ("registry", (), (*LIVE, "production-service", "records-service", "retention")),
 }

@@ -43,6 +43,7 @@ RUNTIME_DELEGATIONS = tuple(
          r"\b(?:read_project_resource|write_project_resource|project_operation|run_project_operation|"
          r"run_bound_operation|project_access|ProjectTransfer)\b|"
          r'/v1/projects/[^"\']*/(?:tickets|epics|triages|taxonomy|policy)|'
+         r"/v1/workspace/(?:activity|overview)\b|"
          r"/v1/commands/(?:project_create|project_edit|project_archive|project_settings_save|"
          r"task_create|task_edit|task_transition|task_archive|task_link|task_bulk_edit|"
          r"epic_create|epic_edit|epic_delete|status_create|tag_create)", True),

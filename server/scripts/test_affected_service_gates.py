@@ -84,6 +84,9 @@ class RegisteredGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         provided = {line.split()[0]: line for line in result.stdout.splitlines()}
         self.assertEqual(validate_gate_inputs(SERVICE_GATES, provided), [])
+        for gate, inputs in SERVICE_GATES.items():
+            if inputs == ("CHECKLIST_TEST_DATABASE_URL",):
+                self.assertIn("has_s3=false", provided[gate], gate)
 
     def test_unlisted_gate_input_fails_provides_validation(self):
         provided = {"activity": "activity has_db=true"}

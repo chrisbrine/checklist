@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from affected_store_passes import PASS_GATE_SPECS
+from affected_web import WEB_GATE_STORE_AREAS
 
 STORE_FACADE = "checklist-store"
 STORE_PREFIX = f"{STORE_FACADE}-"
@@ -22,7 +23,9 @@ STORE_GATE_UMBRELLAS = frozenset({
     "checklist-api-catalog", "checklist-api-registry-core", "checklist-api-commands",
     "checklist-api-commands-work", "checklist-api-reads", "checklist-api-reads-workflow",
     "checklist-api-mcp", "checklist-api", "checklist-api-registry",
-    "checklist-server", "checklist-difftest",
+    # The CLI imports only cli_stdin from integrations. Its store dependencies
+    # do not exercise CLI move, protocol or storage parity through that import.
+    "checklist-api-integrations", "checklist-server", "checklist-difftest",
 })
 FULL_CATALOG_GATES = frozenset({"catalog", "catalog_scoped"})
 
@@ -255,16 +258,6 @@ STORE_GATE_SPECS = {
     # (tests/rule_gate_inventory/source.rs); register_store_gates adds every crate.
     "rule_gate_inventory": (None, ("checklist-domain", "checklist-wire"), ()),
     **PASS_GATE_SPECS,
-}
-WEB_GATE_STORE_AREAS = {
-    "browser_reader": ((), ("activity-service", "project-access", "owner-service")),
-    "browser_reader_m2": ((), ("activity-service", "project-access", "project-service", "tickets",
-                               "agent-service", "owner-service", "operations")),
-    "browser_reader_m3": (("object_operations",), ("activity-service", "media-service", "project-access", "owner-service")),
-    "browser_owner_writes": ((), (
-        "activity-service", "owner-service", "project-access", "agent-service", "media-service",
-        "records-service", "tickets", "communication", "media-decisions", "backup-records",
-    )),
 }
 
 

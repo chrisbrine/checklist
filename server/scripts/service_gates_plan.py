@@ -40,10 +40,16 @@ GATE_ESTIMATES_SECONDS = {
     "authority": 50,
     "backup_capture": 45,
     "backup_records": 85,
+    "browser_media_review": 200,
     "browser_owner_writes": 10,
     "browser_reader": 25,
     "browser_reader_m2": 550,
     "browser_reader_m3": 10,
+    "browser_requests": 80,
+    "browser_ticket_records": 15,
+    "browser_tickets": 10,
+    "browser_workspace_overview": 5,
+    "browser_workspace_people": 10,
     "catalog": 85,
     "catalog_scoped": 135,
     "client_protocol": 125,
@@ -77,6 +83,7 @@ GATE_ESTIMATES_SECONDS = {
     "parity_storage_access": 10,
     "parity_streams": 50,
     "parity_workflow": 45,
+    "pass43_cl888": 20,
     "project_transfer": 10,
     "projects": 105,
     "reference_layout": 800,
@@ -91,6 +98,7 @@ GATE_ESTIMATES_SECONDS = {
     "upload_reconcile": 40,
     "workflow_effort_compare": 50,
     "workload_budgets": 35,
+    "workspace_routes": 5,
 }
 
 

@@ -13,6 +13,34 @@ DEV_FEATURES_FLAG = f"{DEV_FEATURES_PKG}/difftest-fixture"
 WEB_FOLDER = Path(__file__).resolve().parents[2] / WEB_APP_ROOT
 
 
+# These browser and owner-web reads use the server ingress fixture and the
+# gateway contract. TestInputs follows their individual #[path] helpers.
+BROWSER_READ = ("activity-service", "project-access")
+WEB_DECODERS = (WEB_CORE_PACKAGE, "checklist-api-identity")
+BROWSER_GATE_AREAS = {
+    "browser_requests": ((), (*BROWSER_READ, "authority", "identity-service", "owner-service",
+                               "projects", "review", "review-mutations")),
+    "browser_media_review": (("object_operations", "edge"), (*BROWSER_READ, "media-authoring",
+                               "media-decisions", "media-intake", "media-service", "owner-service")),
+    "browser_ticket_records": (("object_operations",), (*BROWSER_READ, "agent-service")),
+    "browser_tickets": ((), (*BROWSER_READ, "agent-service", "project-service", "projects")),
+    "browser_workspace_overview": (WEB_DECODERS, (*BROWSER_READ, "owner-service", "project-service")),
+    "browser_workspace_people": ((WEB_CORE_PACKAGE,), (*BROWSER_READ, "agent-service")),
+    "workspace_routes": (WEB_DECODERS, (*BROWSER_READ, "agent-service")),
+}
+WEB_GATE_STORE_AREAS = {
+    **BROWSER_GATE_AREAS,
+    "browser_reader": ((), ("activity-service", "project-access", "owner-service")),
+    "browser_reader_m2": ((), ("activity-service", "project-access", "project-service", "tickets",
+                               "agent-service", "owner-service", "operations")),
+    "browser_reader_m3": (("object_operations",), ("activity-service", "media-service", "project-access", "owner-service")),
+    "browser_owner_writes": ((), (
+        "activity-service", "owner-service", "project-access", "agent-service", "media-service",
+        "records-service", "tickets", "communication", "media-decisions", "backup-records",
+    )),
+}
+
+
 def web_tests(folder=WEB_FOLDER):
     """Every web test file by its path in the folder. A list by hand forgot some of them (CL-884)."""
     names = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*.test.js"))
@@ -46,6 +74,9 @@ def register_web_gates(assembled_packages, database_url, gate_packages, gate_pat
         gate_paths[gate] = shared_paths
         service_gates[gate] = (database_url,)
     gate_packages["browser_reader_m3"].add(TRANSFER_EDGE_PACKAGE)
+    for gate in BROWSER_GATE_AREAS:
+        gate_packages[gate] = (assembled_packages - {"checklist-client"}) | {WEB_GATEWAY_PACKAGE}
+        service_gates[gate] = (database_url,)
 
 
 def add_web_paths(selection, routes, paths, within):
