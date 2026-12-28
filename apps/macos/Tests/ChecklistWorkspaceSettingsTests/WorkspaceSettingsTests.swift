@@ -58,6 +58,8 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertNil(AgentRule(.object(["policy": .object(["agent_rule_changes": .string("unknown")])])))
         XCTAssertNil(AgentRule(.null))
         XCTAssertTrue(WorkspaceSettingsHandoff.allowsRuleEdit(rule: .ownerOnly, connected: true, hasClient: true))
+        XCTAssertFalse(WorkspaceSettingsHandoff.allowsRuleEdit(rule: .ownerOnly, connected: true, hasClient: true, archived: true))
+        XCTAssertFalse(WorkspaceSettingsHandoff.allowsRuleEdit(rule: .allowed, connected: true, hasClient: true, archived: true))
         XCTAssertFalse(WorkspaceSettingsHandoff.allowsRuleEdit(rule: .allowed, connected: true, hasClient: false))
         XCTAssertFalse(WorkspaceSettingsHandoff.allowsRuleEdit(rule: nil, connected: true, hasClient: true))
         XCTAssertFalse(WorkspaceSettingsHandoff.allowsRuleEdit(rule: .allowed, connected: false, hasClient: true))

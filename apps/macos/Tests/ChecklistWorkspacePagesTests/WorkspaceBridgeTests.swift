@@ -209,6 +209,29 @@ final class WorkspaceBridgeTests: XCTestCase {
         }
     }
 
+    func testArchivedSessionRefusesNotesAndComputerActionsBeforeLookup() async throws {
+        let fixture = try people()
+        try await fixture.withSession { _ in
+            let model = try watcher(fixture.client)
+            model.projects = .loaded([try workspaceRow(archived: true), try workspaceRow(id: "other")])
+            let desk = connected(model, reads: WorkspaceReads(client: fixture.client)) { _ in XCTFail("Unexpected sheet") }
+            do {
+                try await desk.revalidateNote(.init(project: selected, session: session, ticket: nil, sessionLabel: "Sender"))
+                XCTFail("Archived composer")
+            } catch is PageRefusal {}
+            for action in [PeopleComputerAction.grant, .rename, .revoke] {
+                let target = PeopleComputerTarget(action: action, project: selected, machine: studioSelector,
+                                                  session: session, label: "Studio", nameSource: .reported)
+                do {
+                    try await desk.revalidateComputer(target)
+                    XCTFail("Archived computer")
+                } catch is PageRefusal {}
+            }
+            XCTAssertTrue(fixture.requests("/v1/agents/sender/overview").isEmpty)
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
     func testComputerActionsPinIssuerAndRenameUsesPhysicalIDWithoutSending() async throws {
         let fixture = try people()
         try await fixture.withSession { _ in

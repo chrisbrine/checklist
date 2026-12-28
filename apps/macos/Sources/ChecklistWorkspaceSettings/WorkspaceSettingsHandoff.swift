@@ -33,7 +33,7 @@ package enum WorkspaceSettingsHandoff {
         return WorkspaceSettingsTarget(row: row)
     }
 
-    package static func allowsRuleEdit(rule: AgentRule?, connected: Bool, hasClient: Bool) -> Bool {
-        connected && hasClient && rule != nil
+    package static func allowsRuleEdit(rule: AgentRule?, connected: Bool, hasClient: Bool, archived: Bool = false) -> Bool {
+        connected && hasClient && rule != nil && !archived
     }
 }

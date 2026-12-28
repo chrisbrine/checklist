@@ -8,7 +8,7 @@ import Foundation
 package final class ActivitySurface: PeopleSurface {
     package let title = "Activity"
     package private(set) var projects: [PageProject]
-    package let start = ["surface": "activity"]
+    package let start: [String: String]
     package let routes = PeopleReads.activityRoutes
     package let replyFields = PeopleReads.activityFields
     package let cursorNames = PeopleReads.activityCursors
@@ -22,12 +22,18 @@ package final class ActivitySurface: PeopleSurface {
     private(set) var scopeGeneration = 0
     private var ended = false
 
-    package init(projects: [PageProject], desk: any ActivityDesk) {
+    package init(projects: [PageProject], desk: any ActivityDesk, selected: String? = nil) {
         self.projects = projects
         self.desk = desk
+        var opening = ["surface": "activity"]
+        if let selected, projects.contains(where: { PageID($0.id) == PageID(selected) }) {
+            opening["activity_project"] = selected
+        }
+        start = opening
     }
 
     private var projectIDs: Set<PageID> { Set(projects.map { PageID($0.id) }) }
+    private var activeIDs: Set<PageID> { Set(projects.filter { !$0.archived }.map { PageID($0.id) }) }
 
     package var capabilities: [String] {
         Set(requests.keys).union(["chrome", "native_page", "place"]).sorted()
@@ -56,10 +62,11 @@ package final class ActivitySurface: PeopleSurface {
         guard !ended, reads[latest] == address.readID else { throw PageRefusal() }
         reads[latest] = nil
         let rows = try validatedHeader(reply, expectedProject: address.project)
+        let allowed = address.project.map { Set([$0]) } ?? activeIDs
         var stagedTickets = Set<ScopedKey>()
         var seenEvents = Set<ScopedKey>()
         for row in rows {
-            let (eventKey, ticket) = try parseRow(row, expectedProject: address.project)
+            let (eventKey, ticket) = try parseRow(row, allowed: allowed)
             guard seenEvents.insert(eventKey).inserted else { throw PageRefusal() }
             if let ticket { stagedTickets.insert(ticket) }
         }
@@ -86,13 +93,14 @@ package final class ActivitySurface: PeopleSurface {
 
     package func scope(to projects: [PageProject]) {
         guard !ended else { return }
-        let previous = projectIDs
+        let previous = activeIDs
         self.projects = projects
         scopeGeneration += 1
         let allowed = projectIDs
         reads.removeAll()
-        pending = pending.filter { $0.value.covered(previous, by: allowed) }
-        if shown?.covered(previous, by: allowed) == false { shown = nil }
+        let retained = previous.isSubset(of: activeIDs)
+        pending = pending.filter { $0.value.covered(allowed, aggregateRetained: retained) }
+        if shown?.covered(allowed, aggregateRetained: retained) == false { shown = nil }
         desk?.keep(allowed)
     }
 
@@ -143,12 +151,11 @@ package final class ActivitySurface: PeopleSurface {
         guard let text = cursor.text, !text.isEmpty else { throw PageRefusal() }
     }
 
-    private func parseRow(_ row: PageValue, expectedProject: PageID?) throws -> (ScopedKey, ScopedKey?) {
+    private func parseRow(_ row: PageValue, allowed: Set<PageID>) throws -> (ScopedKey, ScopedKey?) {
         guard row.names.isSubset(of: PeopleReads.eventFields), row["data"].names.isSubset(of: ["reason"]),
               let id = row["id"].validID,
               let project = row["project_id"].id,
-              projectIDs.contains(project),
-              expectedProject == nil || expectedProject == project,
+              allowed.contains(project),
               row["kind"].boundedText(PeopleReads.maxKindChars), row["created_at"].validID != nil
         else { throw PageRefusal() }
         try validateReason(row["data"]["reason"])
@@ -234,7 +241,7 @@ private struct ActivitySnapshot {
             && marker["id"].id == firstID && marker.names == ["latest", "project", "id"]
     }
 
-    func covered(_ previous: Set<PageID>, by allowed: Set<PageID>) -> Bool {
-        project.map(allowed.contains) ?? previous.isSubset(of: allowed)
+    func covered(_ allowed: Set<PageID>, aggregateRetained: Bool) -> Bool {
+        project.map(allowed.contains) ?? aggregateRetained
     }
 }

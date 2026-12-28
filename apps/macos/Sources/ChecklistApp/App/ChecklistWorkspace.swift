@@ -167,7 +167,7 @@ struct ChecklistWorkspace: View {
         @ViewBuilder native: @escaping () -> Native
     ) -> some View {
         if let preference {
-            let projects = (watcher.projects.value ?? []).map { PageProject(id: $0.id.project, name: $0.title) }
+            let projects = WorkspacePageRegistry.projects(for: name, rows: watcher.projects.value ?? [])
             let bridge = workspaceBridge()
             WorkspacePagePlace(
                 WorkspacePageSpec(pageName: name, switchTitle: title, preference: preference, hasSearch: hasSearch),
@@ -177,7 +177,8 @@ struct ChecklistWorkspace: View {
                     bridge.offers = offers
                     return switch name {
                     case WorkspacePageRegistry.agentsName: WorkspacePageRegistry.agents(projects: projects, desk: bridge)
-                    case WorkspacePageRegistry.activityName: WorkspacePageRegistry.activity(projects: projects, desk: bridge)
+                    case WorkspacePageRegistry.activityName:
+                        WorkspacePageRegistry.activity(projects: projects, desk: bridge, selected: watcher.selectedProject?.project)
                     default: WorkspacePageRegistry.overview(projects: projects, desk: bridge)
                     }
                 },

@@ -169,8 +169,10 @@ private struct RuleEditor: View {
     @State private var showingConfirmation = false
     @State private var action: Task<Void, Never>?
 
+    private var archived: Bool { project.value["archived"].bool == true }
+
     private var unlocked: Bool {
-        WorkspaceSettingsHandoff.allowsRuleEdit(rule: current, connected: connected, hasClient: true)
+        WorkspaceSettingsHandoff.allowsRuleEdit(rule: current, connected: connected, hasClient: true, archived: archived)
             && !control.busy && control.pending == nil
     }
 
@@ -191,6 +193,7 @@ private struct RuleEditor: View {
             if connected { await control.restore(client: client, project: project.id) }
         }
         .onChange(of: observed) { _, _ in cancelConfirmation() }
+        .onChange(of: archived) { _, _ in stop() }
         .onChange(of: connected) { _, _ in stop() }
         .onDisappear { stop() }
         .confirmationDialog("Change who can edit project rules and settings?", isPresented: $showingConfirmation,
@@ -209,12 +212,13 @@ private struct RuleEditor: View {
             Text("Waiting for the server’s result")
             Button("Check result") { reconcile(retry: false) }
             Button("Retry original") { reconcile(retry: true) }
+                .disabled(archived)
         }
         .disabled(!connected || control.busy)
     }
 
     private func prepare() {
-        guard connected else { return }
+        guard unlocked else { return }
         action = Task { @MainActor in
             await control.beginConfirmation(client: client, project: project.id, observed: observed)
             if !Task.isCancelled { showingConfirmation = control.confirmation != nil }
@@ -222,7 +226,7 @@ private struct RuleEditor: View {
     }
 
     private func confirm(_ change: AgentRuleConfirmation) {
-        guard connected, change.project == project.id, change.observed == observed else { return }
+        guard unlocked, change.project == project.id, change.observed == observed else { return }
         action = Task { @MainActor in
             guard control.confirmation == change else { return }
             await control.confirm(client: client, onCommit: refresh)
@@ -230,7 +234,7 @@ private struct RuleEditor: View {
     }
 
     private func reconcile(retry: Bool) {
-        guard connected else { return }
+        guard connected, !retry || !archived else { return }
         action = Task { @MainActor in
             await control.reconcile(client: client, retryIfAbsent: retry, onCommit: refresh)
         }

@@ -35,14 +35,14 @@ struct WatchDetailView: View {
         let row = model.projects.value?.first { $0.id == id }
         let bridge = WorkspaceDeskBridge.projectInfo(watcher: model, close: model.close,
             settings: { routes.open(.projectSettings(WatchID($0, $0))) }, refresh: model.refresh)
-        return ProjectInfoPlace(project: PageProject(id: id.project, name: row?.title ?? id.project),
-            preference: routes.state?.workspacePages.projectInfo,
-            host: (currentClient, routes.runtime?.connection.desktopEvents), bridge: bridge) {
+        let project = row.map { WorkspacePageRegistry.project($0) } ?? PageProject(id: id.project, name: id.project)
+        return ProjectInfoPlace(project: project, preference: routes.state?.workspacePages.projectInfo,
+            host: (row == nil ? nil : currentClient, routes.runtime?.connection.desktopEvents), bridge: bridge) {
             ProjectInfoView(project: row, id: id, detail: detail,
                             host: (model.client, model.status == .current, model.refresh), projectStorage: {
                 guard let row, let client = currentClient, routes.runtime != nil else { return AnyView(EmptyView()) }
                 return AnyView(ProjectStorageSettingsView(client: StorageClient(client, namespace: ticketStorageReader),
-                    project: .init(id: id.project, name: row.title), open: { routes.open($0) }))
+                    project: .init(id: id.project, name: row.title, archived: project.archived), open: { routes.open($0) }))
             })
         }
     }

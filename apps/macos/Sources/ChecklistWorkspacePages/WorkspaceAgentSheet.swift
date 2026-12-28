@@ -43,6 +43,7 @@ extension WorkspaceAccess {
 
     func composer(_ target: PeopleNoteTarget) async throws -> WorkspaceAgentSheet {
         let row = try row(target.project)
+        guard row.value["archived"].bool != true else { throw PageRefusal() }
         let summary = try await overview(target.session, in: target.project)
         guard summary.agent.session.label.opaqueID == target.sessionLabel.opaqueID else { throw PageRefusal() }
         let ticket = target.ticket.map { WatchID(target.project.text, $0.text) }
@@ -59,6 +60,7 @@ extension WorkspaceAccess {
     func computer(_ target: PeopleComputerTarget) async throws -> WorkspaceAgentSheet {
         guard let reads, target.nameSource != .unknown else { throw PageRefusal() }
         let project = target.project.text, row = try row(target.project)
+        guard row.value["archived"].bool != true else { throw PageRefusal() }
         let generation = row.value["grant_generation"].display
         let summary = try await overview(target.session, in: target.project)
         let selection = AgentSelection(project: summary.projects[0], computer: summary.computer, agent: summary.agent)
