@@ -76,3 +76,32 @@ test('lost or invalid scope refreshes once, denied reads never retry', async () 
   }
   await assert.rejects(overview(() => page([first], 2, 'loop'), scope, 'g'), /Overlapping|Incomplete/)
 })
+
+test('the 200-member cap cannot masquerade as complete paging or a quiet delta', async () => {
+  const rows = Array.from({length: 200}, (_, i) => ({task_id: String(i)}))
+  const capped = (members, next) => {
+    const data = page(members, 200, next)
+    Object.assign(data.page, {members_truncated: true, total_matching: 200})
+    return data
+  }
+  const pages = [capped(rows.slice(0, 100), 'second'), capped(rows.slice(100), null)]
+  const reason = {code: 'MEMBERS_TRUNCATED'}
+  await assert.rejects(overview(() => pages.shift(), scope, 'group'), reason)
+  const base = await overview(() => page(rows), scope, 'group')
+  const quiet = page([], 200)
+  quiet.page.members_truncated = true
+  await assert.rejects(overview(() => quiet, scope, 'group', base), reason)
+  assert.equal(base.members.size, 200)
+})
+
+test('cursor-only truncation keeps complete membership but forces a fresh read', async () => {
+  const data = page([first])
+  data.page.cursor_members_truncated = true
+  const base = await overview(() => data, scope, 'group')
+  assert.equal(base.cursor, null)
+  assert.equal(base.members.size, 1)
+  await overview(args => {
+    assert.equal(args.since_cursor, undefined)
+    return page([first])
+  }, scope, 'group', base)
+})

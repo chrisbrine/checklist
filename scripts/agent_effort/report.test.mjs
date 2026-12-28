@@ -77,3 +77,28 @@ test('Codex counters separate cache reads and reject incoherent usage', () => {
   assert.doesNotMatch(JSON.stringify(p), /private-id/)
   assert.throws(() => report([{...event, usage: {...event.usage, input_tokens: 99}}]))
 })
+
+test('missing ticket usage cannot become zero in completed means or deltas', () => {
+  const second = {ticket: 'two', role: 'worker', model: usage.model}
+  const missing = [usage, {...done, role: 'worker'}, {...second, id: 's2', project: usage.project,
+    kind: 'start', at: 1}, {...done, ...second, id: 'd2'}]
+  const known = [...missing, {...usage, ...second, id: 'u2', uncached: 0, cached: 0, output: 0}]
+  const [p] = report(missing, false).projects
+  assert.deepEqual(p.tickets.map(t => t.uncached), [100, null])
+  for (const group of [p, p.byModelRole[0]]) {
+    assert.equal(group.completed, 2)
+    assert.equal(group.completedTotals.responses, 1)
+    assert.equal(group.completedTotals.missingUsageTickets, 1)
+    for (const name of ['uncached', 'cached', 'output']) {
+      assert.equal(group.all[name], null)
+      assert.equal(group.completedTotals[name], null)
+      assert.equal(group.meanPerCompleted[name], null)
+    }
+  }
+  const [pair] = compare(missing, known, false).comparison
+  assert.equal(pair.delta.uncached, null)
+  assert.equal(pair.after.meanPerCompleted.uncached, 50)
+  assert.equal(pair.after.all.missingUsageTickets, 0)
+  const [onlyDone] = report(missing.filter(row => row.kind !== 'start')).projects
+  assert.equal(onlyDone.byModelRole[0].meanPerCompleted.uncached, null)
+})

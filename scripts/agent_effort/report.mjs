@@ -49,6 +49,17 @@ function unique(rows) {
   return [...records.values()]
 }
 
+function missingUsage(rows) {
+  const assigned = new Set()
+  const observed = new Set()
+  for (const row of rows) {
+    if (!row.ticket) continue
+    assigned.add(row.ticket)
+    if (row.kind === 'usage') observed.add(row.ticket)
+  }
+  return assigned.size - observed.size
+}
+
 function totals(rows) {
   const sums = Object.fromEntries([...actions, ...counters].map(key => [key, 0]))
   let first = Infinity
@@ -68,8 +79,9 @@ function totals(rows) {
       })
     } else if (row.kind !== 'done') sums[row.kind]++
   }
-  if (!responses) for (const name of counters) sums[name] = null
-  return {...sums, responses, elapsedMs: missingTime || !rows.length ? null : last - first}
+  const missingUsageTickets = missingUsage(rows)
+  if (!responses || missingUsageTickets) for (const name of counters) sums[name] = null
+  return {...sums, responses, missingUsageTickets, elapsedMs: missingTime || !rows.length ? null : last - first}
 }
 
 function partition(rows, key) {
@@ -101,9 +113,10 @@ function projectSummary(rows, index) {
   const done = rows.filter(row => row.kind === 'done')
     .sort((a, b) => a.ticket.localeCompare(b.ticket))
   const completed = new Set(done.map(row => row.ticket))
-  const groups = partition(rows.filter(row => row.kind !== 'done'),
-    row => JSON.stringify([row.model, row.role]))
   const tickets = partition(rows, row => row.ticket)
+  // A closure alone is still evidence of a completed ticket without counters.
+  const work = rows.filter(row => row.kind !== 'done' || tickets.get(row.ticket).length === 1)
+  const groups = partition(work, row => JSON.stringify([row.model, row.role]))
   return {
     project: index + 1, ...summarize(rows, completed),
     tickets: done.map((row, i) => ({ordinal: i + 1, ...totals(tickets.get(row.ticket))})),

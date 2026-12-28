@@ -36,19 +36,30 @@ function mergePage(members, page, incremental) {
   for (const row of page.members) members.set(row.task_id, row)
 }
 
+function validatePage(page, received) {
+  if (page.page.members_truncated || page.triage?.members_truncated) {
+    throw Object.assign(new Error('Use scoped task_list for complete membership'), {
+      code: 'MEMBERS_TRUNCATED',
+    })
+  }
+  for (const row of page.members) {
+    if (received.has(row.task_id)) throw Object.assign(new Error('Overlapping pages'), {code: 'CURSOR_RESET'})
+    received.add(row.task_id)
+  }
+}
+
 async function collect(read, args, prior) {
   const members = new Map(prior?.members)
   const seen = new Set()
   const received = new Set()
   let cursor
   let first
+  let cursorTruncated = false
   do {
     const page = await read(cursor ? {...args, cursor} : args)
+    validatePage(page, received)
+    cursorTruncated ||= page.page.cursor_members_truncated
     first ??= page
-    for (const row of page.members) {
-      if (received.has(row.task_id)) throw Object.assign(new Error('Overlapping pages'), {code: 'CURSOR_RESET'})
-      received.add(row.task_id)
-    }
     mergePage(members, page, Boolean(prior))
     if (!page.page.has_more) break
     cursor = page.page.next_cursor
@@ -60,7 +71,7 @@ async function collect(read, args, prior) {
   }
   return {
     members, summary: first.summary, changes: first.changed_since_cursor,
-    cursor: first.page.cursor_members_truncated ? null : first.snapshot_cursor,
+    cursor: cursorTruncated ? null : first.snapshot_cursor,
   }
 }
 
