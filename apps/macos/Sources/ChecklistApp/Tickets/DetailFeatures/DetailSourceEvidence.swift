@@ -3,61 +3,6 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-public struct DetailSourceEvidence: View {
-    let ticket: WatchID
-    let context: WatchValue
-    let client: ChecklistClient?
-    let connected: Bool
-    @State private var showsSource = false
-    @State private var selected = ""
-
-    public init(ticket: WatchID, context: WatchValue, client: ChecklistClient?, connected: Bool) {
-        self.ticket = ticket
-        self.context = context
-        self.client = client
-        self.connected = connected
-    }
-
-    public var body: some View {
-        Group {
-            if executions.isEmpty {
-                Button("Inspect source result by ID…", systemImage: "doc.text.magnifyingglass") { present("") }
-            } else {
-                executionMenu
-            }
-        }
-        .disabled(!connected || client == nil)
-        .sheet(isPresented: $showsSource) {
-            if let client, connected { DetailSourceInspector(ticket: ticket, execution: selected, client: client) }
-        }
-        .onChange(of: connected) { _, live in if !live { showsSource = false } }
-    }
-
-    private var executionMenu: some View {
-        Menu("Inspect source result", systemImage: "doc.text.magnifyingglass") {
-            ForEach(executions, id: \.opaqueID) { id in Button(id) { present(id) } }
-        }
-    }
-
-    private var executions: [String] {
-        let sources = context["source_executions"].array + context["collections"]["source_executions"].array
-        let scoped = sources.filter {
-            $0["project_id"].string.opaqueID == ticket.project.opaqueID &&
-                $0["task_id"].string.opaqueID == ticket.id.opaqueID
-        }
-        var seen = Set<OpaqueID>()
-        return scoped.compactMap { row in
-            guard let id = row["id"].string, !id.isEmpty, seen.insert(id.opaqueID).inserted else { return nil }
-            return id
-        }
-    }
-
-    private func present(_ id: String) {
-        selected = id
-        showsSource = true
-    }
-}
-
 package struct DetailSourceExecution: Sendable {
     package let ticket: WatchID
     package let execution: String

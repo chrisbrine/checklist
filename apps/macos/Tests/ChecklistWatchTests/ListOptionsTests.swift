@@ -189,7 +189,7 @@ import XCTest
         XCTAssertEqual(statusCounts(triage, activeOnly: true), "In progress 3")
     }
 
-    func testVisibleTicketRowsMatchMergedWorkflowOrderInExpandedTriage() throws {
+    func testExpandedTriageMembersMergeInWorkflowOrderBeforeOrdinaryTickets() throws {
         let tasks = [
             WatchFixture.record("queued", "p", "queued"),
             WatchFixture.record("active", "p", "active"),
@@ -201,9 +201,9 @@ import XCTest
         )
         let bytes = try JSONSerialization.data(withJSONObject: envelope)
         let page = try WatchTicketPage(JSONDecoder().decode(WatchValue.self, from: bytes)["data"], project: nil, excluding: [])
-        let model = WatchModel()
-        model.toggle(WatchID("p", "triage"))
-        XCTAssertEqual(visibleTicketRows(page, in: model).map(\.id.id), ["active", "review", "queued", "solo"])
+        let triage = try XCTUnwrap(page.triages.first)
+        let members = statusGroups(page.members(in: triage)).flatMap(\.rows)
+        XCTAssertEqual((members + page.ordinary).map(\.id.id), ["active", "review", "queued", "solo"])
     }
 
     func testUncertainCommitRecoversExactReceiptAndUndoUsesCurrentSummaryRevision() async throws {

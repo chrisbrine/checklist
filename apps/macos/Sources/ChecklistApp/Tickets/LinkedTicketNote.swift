@@ -6,11 +6,11 @@ import SwiftUI
 import ChecklistPreferences
 #endif
 
-struct OwnerNoteLink: Hashable {
+struct OwnerNoteLink: Hashable, Identifiable {
     let ticket: WatchID
     let message: String
     var delivery: DeliveryAlertAddress? = nil
-    private let activation = UUID()
+    let id = UUID()
 }
 
 extension EnvironmentValues {
@@ -91,5 +91,40 @@ struct LinkedTicketNote: View {
         record["project_id"].string.opaqueID == link.ticket.project.opaqueID &&
             record["task_id"].string.opaqueID == link.ticket.id.opaqueID &&
             record["id"].string.opaqueID == link.message.opaqueID
+    }
+}
+
+/// A storage or delivery link names a specific note, which can be many pages back.
+struct LinkedTicketNotePresenter: ViewModifier {
+    let model: WatchModel
+    @Environment(\.ownerNoteLink) private var link
+    @Environment(\.workspaceRoutes) private var routes
+
+    private var current: OwnerNoteLink? {
+        guard let link, model.status == .current, model.client != nil,
+              model.navigation.current?.destination == .ticket(link.ticket),
+              model.navigation.current?.panel == .history,
+              model.projects.value?.contains(where: { $0.id.project.opaqueID == link.ticket.project.opaqueID }) == true
+        else { return nil }
+        return link
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(item: Binding(get: { current }, set: { if $0 == nil { close() } })) { item in
+            if let client = model.client, current == item {
+                VStack(alignment: .trailing, spacing: Spacing.section) {
+                    ScrollView {
+                        LinkedTicketNote(link: item, client: client, didChange: model.refresh)
+                    }
+                    Button("Close", action: close).keyboardShortcut(.cancelAction)
+                }
+                .padding(Spacing.section)
+                .frame(minWidth: 460, idealWidth: 540, minHeight: 300, idealHeight: 520)
+            }
+        }
+    }
+
+    private func close() {
+        if current != nil { routes.state?.noteLink = nil }
     }
 }

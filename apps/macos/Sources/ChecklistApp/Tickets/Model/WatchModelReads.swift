@@ -16,14 +16,16 @@ extension WatchModel {
         run(detail: navigation.current != nil)
     }
 
+    private func isVisibleForDelta(_ id: WatchID) -> Bool {
+        guard !deniedProjects.contains(id.project.opaqueID) else { return false }
+        return query.project.map { $0.opaqueID == id.project.opaqueID } ?? true
+    }
+
     func tryPatchTasks(
         _ ids: [WatchID], reloadDetail: Bool, generation: ReconciliationGeneration, client: ChecklistClient
     ) async throws -> Bool {
-        guard query.supportsDeltaPatch, let page = tickets.value else { return false }
-        let relevant = ids.filter { id in
-            guard !deniedProjects.contains(id.project.opaqueID) else { return false }
-            return query.project.map { $0.opaqueID == id.project.opaqueID } ?? true
-        }
+        guard !suppressListingReads, query.supportsDeltaPatch, let page = tickets.value else { return false }
+        let relevant = ids.filter { isVisibleForDelta($0) }
         if relevant.isEmpty { return true }
         let stamp = selection
         guard let fetched = try await readDeltaTasks(relevant, client: client),
@@ -67,7 +69,7 @@ extension WatchModel {
         guard let client, canLoadWindow(generation: generation) else { return }
         let stamp = selection
         let query = self.query
-        let entry = navigation.current
+        let entry = nativeDetailEntry
         let denied = deniedProjects
         let listingAllowed = canLoadListing(project: query.project, denied: denied)
         let tab = self.tab
@@ -210,7 +212,7 @@ extension WatchModel {
 
 extension WatchModel {
     func beginTicketRefresh(_ listing: Bool) -> UUID? {
-        guard listing, tab == .tickets else { return nil }
+        guard listing, !suppressListingReads, tab == .tickets else { return nil }
         cancelContinuation()
         let id = UUID()
         ticketRefreshes.insert(id)

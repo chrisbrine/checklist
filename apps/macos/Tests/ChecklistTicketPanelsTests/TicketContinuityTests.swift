@@ -23,15 +23,14 @@ final class TicketContinuityTests: XCTestCase {
     private let phases = Record<StreamStatus>()
     private let watcher = WatchModel()
 
-    func testLiveChangesReconnectAndNativeSwitchKeepSelectionPlaceAndPrivateDraft() async throws {
+    func testLiveChangesReconnectAndRemountKeepSelectionPlaceAndPrivateDraft() async throws {
         let fixture = try service()
         let client = fixture.client
         addTeardownBlock { await client.close(); fixture.server.close() }
         try await connect(fixture)
         let preference = try makePreference()
-        preference.shared = true
         watcher.selectProject(WatchID("p", "p"))
-        let host = TicketPageHost(client: client, watcher: watcher, preference: preference)
+        let host = TicketPageHost(client: client, watcher: watcher)
         let page = try mount(host)
         _ = try view(page, [
             "project_id": "p", "query": #"{"project":"p","search":"release 🚢"}"#,
@@ -67,22 +66,17 @@ final class TicketContinuityTests: XCTestCase {
     private func checkRecovery(
         _ client: ChecklistClient, _ preference: PagePreference, _ expected: [String: String], _ place: String
     ) async throws {
-        for switchToNative in [true, false] {
-            let next = TicketPageHost(client: client, watcher: watcher, preference: preference)
+        for _ in 0..<2 {
+            let next = TicketPageHost(client: client, watcher: watcher)
             let restored = try mount(next)
             XCTAssertEqual(try view(restored), expected)
             XCTAssertEqual(preference.place.note(project: "p", client: client), place)
             try await select(restored, revision: "101")
             try await waitUntil { next.notes.strip.destination != nil }
             XCTAssertEqual(next.notes.strip.draft.body, "Still editing")
-            if switchToNative {
-                XCTAssertTrue(next.router.receive(.nativePage))
-                XCTAssertFalse(preference.shared)
-                XCTAssertEqual(watcher.query.text, "release 🚢")
-                XCTAssertEqual(watcher.expandedTriages, [WatchID("p", "g")])
-                XCTAssertEqual(watcher.navigation.current?.destination, .ticket(WatchID("p", "t")))
-                preference.shared = true
-            }
+            XCTAssertEqual(watcher.query.text, "release 🚢")
+            XCTAssertEqual(watcher.expandedTriages, [WatchID("p", "g")])
+            XCTAssertEqual(watcher.navigation.current?.destination, .ticket(WatchID("p", "t")))
             restored.end()
         }
     }

@@ -3,28 +3,27 @@ import XCTest
 @testable import ChecklistTransport
 @testable import ChecklistWatchCore
 
-final class NeedsYouTicketSwitchTests: XCTestCase {
+final class NeedsYouTicketLinkTests: XCTestCase {
     @MainActor
-    func testInboxLinkFollowsTheTicketsSwitchAndRestoresTheLinkedTicket() throws {
+    func testInboxLinkRestoresTicketFromEpicsRegardlessOfOldPagePreference() throws {
         let name = "ticket-link-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let state = WorkspaceWindowState(windowID: nil, preferences: defaults)
         let project = try XCTUnwrap(WatchRow(.object(["id": .string("p"), "project_id": .string("p")])))
-        let watcher = state.watcher
-        watcher.projects = .loaded([project])
-        watcher.selectProject(project.id)
         for shared in [true, false] {
+            defaults.set(shared, forKey: "workspace.page.tickets.primary.shared")
+            let state = WorkspaceWindowState(windowID: nil, preferences: defaults)
+            let watcher = state.watcher
+            XCTAssertTrue(watcher.suppressListingReads)
+            watcher.projects = .loaded([project])
+            watcher.selectProject(project.id)
             watcher.selectTab(.epics)
-            state.ticketPages.epics.shared = !shared
-            state.ticketPages.tickets.shared = shared
             state.openInbox(project: "p", kind: "request", id: "r")
             XCTAssertEqual(state.destination, .needsYou)
             let ticket = WatchID("p", "linked")
             state.openTicket(ticket)
             XCTAssertEqual(state.destination, .tickets)
             XCTAssertEqual(watcher.tab, .tickets)
-            XCTAssertEqual(state.ticketPages.preference(for: watcher.tab).shared, shared)
             XCTAssertEqual(watcher.navigation.current?.destination, .ticket(ticket))
             let adapter = WatchTicketWindow(watcher: watcher, defaults: defaults)
             XCTAssertEqual(adapter.opened.last?.id.rawValue, ticket.id)

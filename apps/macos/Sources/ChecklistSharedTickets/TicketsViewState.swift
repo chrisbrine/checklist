@@ -42,6 +42,8 @@ package struct TicketsViewState: Equatable {
         result["triage"] = query.triage?.rawValue
         result["planned_assignee"] = query.plannedAssignee?.rawValue
         result["actual_assignee"] = query.actualAssignee?.rawValue
+        result["source_provider"] = query.sourceProvider?.rawValue
+        result["external_state"] = query.externalState?.rawValue
         return result
     }
 

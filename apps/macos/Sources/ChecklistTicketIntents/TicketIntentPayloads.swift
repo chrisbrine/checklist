@@ -240,6 +240,8 @@ package struct TicketQuery: Equatable, Sendable {
     package var triage: TicketID?
     package var plannedAssignee: TicketID?
     package var actualAssignee: TicketID?
+    package var sourceProvider: TicketID?
+    package var externalState: TicketID?
     package var surface: TicketSurfaceMode
 
     package init(project: TicketID? = nil, search: String = "", surface: TicketSurfaceMode = .current) {

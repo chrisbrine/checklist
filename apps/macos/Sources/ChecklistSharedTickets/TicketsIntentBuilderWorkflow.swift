@@ -23,7 +23,6 @@ extension TicketsIntentBuilder {
         case "open_request": return try openRequest(request, shown: shown, projects: projects)
         case "open_project": return .openProject(TicketID(try project(request, in: projects).text))
         case "native_sheet": return try nativeSheet(request, in: projects)
-        case "native_page": return try nativePage(request, in: projects)
         case "view": return try viewUpdate(request, projects: projects)
         case "saved_view": return try savedView(request, projects: projects)
         default: throw PageRefusal()
@@ -130,14 +129,6 @@ extension TicketsIntentBuilder {
         ))
     }
 
-    private static func nativePage(_ request: PageRequest, in projects: Set<PageID>) throws -> TicketIntent {
-        let rawProject = request.text("project_id")
-        if !rawProject.isEmpty, !projects.contains(PageID(rawProject)) { throw PageRefusal() }
-        let rawPage = request.text("page")
-        if !rawPage.isEmpty, !["tickets", "epics"].contains(rawPage) { throw PageRefusal() }
-        return .nativePage
-    }
-
     private static func viewUpdate(_ request: PageRequest, projects: Set<PageID>) throws -> TicketIntent {
         let rawProject = request.text("project_id")
         if !rawProject.isEmpty, !projects.contains(PageID(rawProject)) { throw PageRefusal() }
@@ -154,6 +145,7 @@ extension TicketsIntentBuilder {
 
     private static func parseQuery(_ raw: String, projects: Set<PageID>) throws -> TicketQuery {
         guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { throw PageRefusal() }
+        guard TicketsReads.validSourceFilter(obj) else { throw PageRefusal() }
         var result = TicketQuery()
         try applyScopeFields(obj, to: &result, projects: projects)
         applyFilterFields(obj, to: &result)
@@ -179,6 +171,8 @@ extension TicketsIntentBuilder {
         result.triage = nonEmptyID(obj["triage"])
         result.plannedAssignee = nonEmptyID(obj["planned_assignee"])
         result.actualAssignee = nonEmptyID(obj["actual_assignee"])
+        result.sourceProvider = nonEmptyID(obj["source_provider"])
+        result.externalState = nonEmptyID(obj["external_state"])
     }
 
     private static func nonEmptyID(_ raw: Any?) -> TicketID? {

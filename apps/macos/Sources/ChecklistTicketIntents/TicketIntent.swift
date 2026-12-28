@@ -25,7 +25,6 @@ package enum TicketIntentKind: String, CaseIterable, Hashable, Sendable {
     case openRequest = "open_request"
     case openProject = "open_project"
     case nativeSheet = "native_sheet"
-    case nativePage = "native_page"
     case view
     case savedView = "saved_view"
 }
@@ -55,7 +54,6 @@ package enum TicketIntent: Equatable, Sendable {
     case openRequest(project: TicketID, request: TicketID)
     case openProject(TicketID)
     case nativeSheet(project: TicketID, sheet: NativeTicketSheet)
-    case nativePage
     case view(query: TicketQuery, opened: [OpenedRecord])
     case savedView(SavedViewIntent)
 
@@ -110,7 +108,6 @@ package enum TicketIntent: Equatable, Sendable {
         case .openRequest: .openRequest
         case .openProject: .openProject
         case .nativeSheet: .nativeSheet
-        case .nativePage: .nativePage
         case .view: .view
         default: .savedView
         }

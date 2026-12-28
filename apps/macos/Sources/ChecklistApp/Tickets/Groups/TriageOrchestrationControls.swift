@@ -4,43 +4,6 @@ import ChecklistTransport
 import ChecklistTrustedControls
 import SwiftUI
 
-struct TriageOrchestrationControls: View {
-    let group: GroupRecord
-    let gateway: GroupGateway
-    @State private var request: TriageNativeRequest?
-
-    var body: some View {
-        if let orchestration = TriageOrchestration(group) {
-            VStack(alignment: .leading, spacing: Spacing.control) {
-                heading(orchestration)
-                if orchestration.binding != nil, let progress = group.value["orchestration"].text("progress") {
-                    Text(progress).checklistFont(.body).textSelection(.enabled)
-                }
-            }
-            .sheet(item: $request) { request in
-                TriageOrchestrationSheet(request: request, gateway: gateway, title: group.title)
-            }
-        }
-    }
-
-    private func heading(_ orchestration: TriageOrchestration) -> some View {
-        HStack {
-            Label(orchestration.stateLabel, systemImage: "person.crop.circle")
-                .checklistFont(.bodyStrong)
-            if !group.archived { actions(orchestration.actions) }
-        }
-    }
-
-    private func actions(_ actions: [TriageNativeAction]) -> some View {
-        Menu("Orchestration") {
-            ForEach(actions) { action in
-                Button(action.title + "…") { request = try? TriageNativeRequest(group, action: action) }
-            }
-        }
-        .fixedSize()
-    }
-}
-
 package struct TriageOrchestrationSheet: View {
     let request: TriageNativeRequest
     let gateway: GroupGateway

@@ -1,8 +1,10 @@
 import ChecklistEditPanels
 import ChecklistGroupPanels
+import ChecklistListOptions
 import ChecklistNotePanels
 import ChecklistSharedTickets
 import ChecklistSharedWeb
+import ChecklistStyle
 import ChecklistTicketIntents
 import ChecklistTicketPanels
 import ChecklistTransport
@@ -10,10 +12,13 @@ import ChecklistWatchCore
 import ChecklistWorkPanels
 import Foundation
 import Observation
+import SwiftUI
 
 /// Navigation hooks supplied by `ChecklistApp` when hosting shared ticket pages.
 @MainActor
 package struct TicketPageCallbacks {
+    package var reconnect: () -> Void = {}
+    package var connectionLabel = "Waiting for this Mac to unlock."
     package var openRequest: (String, String) -> Void = { _, _ in }
     package var openProject: (WatchID) -> Void = { _ in }
     package var openProjectSettings: (WatchID, Bool) -> Void = { _, _ in }
@@ -36,7 +41,6 @@ package final class TicketPageHost {
     package init(
         client: ChecklistClient,
         watcher: WatchModel,
-        preference: PagePreference,
         callbacks: TicketPageCallbacks = .init(),
         defaults: UserDefaults = .standard
     ) {
@@ -57,10 +61,40 @@ package final class TicketPageHost {
         actions.openNativeSheet = { project, sheet in
             callbacks.openProjectSettings(WatchID(project.rawValue, project.rawValue), sheet == .requirements)
         }
-        actions.showNative = { preference.shared = false }
-        actions.openTicketFromMenu = { project, task in callbacks.openTicket(WatchID(project.rawValue, task.rawValue)) }
+        actions.openTicketFromMenu = { project, task in
+            let id = WatchID(project.rawValue, task.rawValue)
+            guard Self.canOpen(id, watcher: watcher, client: client) else { return }
+            watcher.open(.ticket(id))
+        }
+        actions.rowSheet = { menu, action in
+            Self.rowSheet(menu, action: action, watcher: watcher, client: client, refresh: refresh)
+        }
         actions.savedView = { [weak adapter] intent in adapter?.applySavedView(intent) }
         self.router = TicketIntentRouter(providers: providers, strip: notes, actions: actions)
+    }
+
+    private static func canOpen(_ id: WatchID, watcher: WatchModel, client: ChecklistClient) -> Bool {
+        guard watcher.status == .current, watcher.client === client,
+              watcher.selectedProject.map({ $0.project.opaqueID == id.project.opaqueID }) ?? true,
+              let project = watcher.projects.value?.first(where: { $0.id.project.opaqueID == id.project.opaqueID })
+        else { return false }
+        return project.value["archived"].bool != true
+    }
+
+    private static func rowSheet(
+        _ menu: RowMenuIntent, action: TicketRowMenuAction, watcher: WatchModel, client: ChecklistClient,
+        refresh: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        let id = WatchID(menu.project.rawValue, menu.task.rawValue)
+        guard canOpen(id, watcher: watcher, client: client) else { return nil }
+        switch action {
+        case .preview:
+            return AnyView(TicketRowsPreview(ticket: id, key: TicketPanelText.plain(menu.key.rawValue), model: watcher))
+        case .cleanup:
+            return AnyView(AdministrationView(.ticketCleanup(id.id), client: client, project: id.project,
+                                              sheet: true, changed: refresh))
+        case .open, .copyKey: return nil
+        }
     }
 
     func drop(_ urls: [URL]) -> Bool {

@@ -61,6 +61,9 @@ package struct TriageCurrentMembers: View {
                 Text(details.joined(separator: " · "))
                     .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
             }
+            if let reason = WatchRow(row.ticket.value, project: id.project)?.statusReason {
+                Text(reason).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            }
             if let active = ActiveAttemptText(row.ticket.value) {
                 ActiveAttemptLine(wait: active.wait, progress: active.progress, label: active.accessibilityLabel)
             }

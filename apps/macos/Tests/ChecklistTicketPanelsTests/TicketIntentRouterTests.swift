@@ -73,6 +73,27 @@ final class TicketIntentRouterTests: XCTestCase {
         XCTAssertNil(router.activeRowMenu)
     }
 
+    func testPreviewNeedsSettledNativeChoiceAndBlocksAnotherForm() {
+        var actions = TicketRouterActions()
+        var previews: [RowMenuIntent] = []
+        actions.rowSheet = { menu, action in
+            XCTAssertEqual(action, .preview)
+            previews.append(menu)
+            return AnyView(EmptyView())
+        }
+        let router = TicketIntentRouter(actions: actions, clock: { 100 })
+        XCTAssertTrue(router.receive(.rowMenu(sampleMenu)))
+        XCTAssertFalse(router.chooseRowMenu(.preview, at: 100.399))
+        XCTAssertTrue(previews.isEmpty)
+        XCTAssertTrue(router.chooseRowMenu(.preview, at: 100.400))
+        XCTAssertEqual(previews, [sampleMenu])
+        XCTAssertNil(router.activeRowMenu)
+        XCTAssertTrue(router.isPresentingControl)
+        XCTAssertFalse(router.receive(.rowMenu(sampleMenu)))
+        router.dismissForm()
+        XCTAssertFalse(router.isPresentingControl)
+    }
+
     func testPanelPlacementClampsHostileAnchorInsidePageBounds() {
         let bounds = CGSize(width: 800, height: 600)
         let panel = CGSize(width: 260, height: 220)

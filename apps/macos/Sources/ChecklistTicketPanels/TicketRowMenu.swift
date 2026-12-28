@@ -6,6 +6,8 @@ import SwiftUI
 
 package enum TicketRowMenuAction: Equatable, Sendable {
     case open
+    case preview
+    case cleanup
     case copyKey
 }
 
@@ -29,7 +31,7 @@ package struct TicketRowMenuState: Equatable, Identifiable, Sendable {
     }
 }
 
-/// Native row menu shown for `row_menu`: offers Open and Copy Key, with no default selection and 400 ms settle.
+/// Native row menu shown for `row_menu`: offers ticket actions, with no default selection and 400 ms settle.
 package struct TicketRowMenuView: View {
     private let state: TicketRowMenuState
     private let choose: (TicketRowMenuAction) -> Void
@@ -53,6 +55,10 @@ package struct TicketRowMenuView: View {
                 .accessibilityAddTraits(.isStaticText)
             Divider()
             Button("Open") { choose(.open) }
+                .buttonStyle(.plain)
+            Button("Preview evidence") { choose(.preview) }
+                .buttonStyle(.plain)
+            Button("Archive cleanup…") { choose(.cleanup) }
                 .buttonStyle(.plain)
             Button("Copy Key") { choose(.copyKey) }
                 .buttonStyle(.plain)

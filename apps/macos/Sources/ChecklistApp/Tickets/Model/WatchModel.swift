@@ -42,7 +42,7 @@ package final class WatchModel {
     @ObservationIgnored weak var workspacePeers: WatchWorkspacePeers?
     /// The last media read failed, so the next change of any kind repeats it.
     @ObservationIgnored package var needsMedia = false
-    /// While the shared Tickets or Epics page is shown, the model does not read lists itself.
+    /// Workspace pages read their own lists and records. Native evidence still uses this model.
     @ObservationIgnored package var suppressListingReads = false
     @ObservationIgnored private var mediaChange: Task<Void, Never>?
     @ObservationIgnored private var mediaLimit: ContinuousClock.Instant?
@@ -51,6 +51,12 @@ package final class WatchModel {
     let windowID: UUID?
 
     package init(windowID: UUID? = nil) { self.windowID = windowID }
+
+    var nativeDetailEntry: WatchNavigation.Entry? {
+        let entry = navigation.current
+        if case .evidence = entry?.destination { return entry }
+        return suppressListingReads ? nil : entry
+    }
 
     package var detailPreviousAvailable: Bool { navigation.current?.cursors.isEmpty == false }
     package var project: WatchRow? { projects.value?.first { $0.id == selectedProject } }
@@ -114,7 +120,7 @@ package final class WatchModel {
 
     private func readPrepared(_ events: WatchInvalidations, changes: [ResourceInvalidation], listing: Bool,
                               generation: ReconciliationGeneration, client: ChecklistClient) async throws {
-        let detailAffected = navigation.current.map {
+        let detailAffected = nativeDetailEntry.map {
             events.affectsDetail($0, detailIsLoading: detail.isLoading)
         } ?? false
         guard listing || detailAffected || events.refreshProjects else { return }

@@ -8,8 +8,6 @@ package protocol ManagedNoteAttachmentChoice: Identifiable, Hashable, Sendable w
     init?(_ row: WatchValue, ticket: WatchID)
 }
 
-extension OwnerNoteAttachment: ManagedNoteAttachmentChoice {}
-
 package struct DetailManagedAttachment: ManagedNoteAttachmentChoice {
     package let attachmentID: String
     package let title: String
@@ -34,7 +32,6 @@ package struct DetailManagedAttachment: ManagedNoteAttachmentChoice {
     }
 }
 
-typealias DetailNoteAttachmentPicker = DetailAttachmentPickerSheet<OwnerNoteAttachment>
 package typealias DetailManagedAttachmentPicker = DetailAttachmentPickerSheet<DetailManagedAttachment>
 
 package struct DetailAttachmentPickerSheet<Item: ManagedNoteAttachmentChoice>: View {

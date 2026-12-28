@@ -1,8 +1,7 @@
 import ChecklistOwner
-import ChecklistStyle
 import ChecklistTransport
 import ChecklistWatchCore
-import SwiftUI
+import Foundation
 
 struct WorkSubmissionInspectionQuery: Sendable, Hashable {
     let ticket: WatchID
@@ -69,57 +68,5 @@ struct WorkSubmissionInspectionPage: Sendable {
         if !more { return value == .null }
         guard let cursor = value.string else { return false }
         return !cursor.isEmpty && cursor.opaqueID != previous.opaqueID
-    }
-}
-
-struct WorkSubmissionInspection: View {
-    let query: WorkSubmissionInspectionQuery
-    let inline: [WatchValue]?
-    let legacy: [WatchValue]
-    let historical: Bool
-    let client: ChecklistClient
-    let open: (EvidenceTarget) -> Void
-    @State private var page: WorkSubmissionInspectionPage?
-    @State private var loading = false
-    @State private var issue: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            artifactRows
-            if inline == nil, page?.next != nil {
-                Button("Show more recorded attachments", action: loadMore).disabled(loading)
-            }
-            if let issue { Text(issue).foregroundStyle(.secondary).checklistFont(.caption) }
-            if loading { ProgressView().controlSize(.small) }
-        }
-        .task {
-            if inline == nil { await load() }
-        }
-    }
-
-    private func loadMore() { Task { await load(after: page) } }
-
-    @ViewBuilder private var artifactRows: some View {
-        if let rows = inline ?? page?.rows {
-            WorkArtifactReferences(rows: rows, ticket: query.ticket, kind: .inspection, open: open)
-        } else if !loading && issue == nil {
-            WorkArtifactReferences(rows: legacy, ticket: query.ticket, kind: .submission(historical), open: open)
-        }
-    }
-
-    private func load(after previous: WorkSubmissionInspectionPage? = nil) async {
-        guard !loading else { return }
-        loading = true
-        issue = nil
-        defer { loading = false }
-        do {
-            let loaded = try await query.read(using: client, after: previous)
-            try Task.checkCancellation()
-            page = loaded
-        } catch is CancellationError { return }
-        catch {
-            page = nil
-            issue = workIssue(error)
-        }
     }
 }

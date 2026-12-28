@@ -8,7 +8,7 @@ import Foundation
 import Observation
 
 /// Adapts `WatchModel` and `TicketViewPresets` to `TicketWindow` so filters, opened records,
-/// and saved views remain shared between the Shared and Native pages without duplicating state.
+/// and saved views survive a page reload or reconnect in the same window.
 @MainActor @Observable
 package final class WatchTicketWindow: TicketPageWindow {
     private let watcher: WatchModel
@@ -189,6 +189,8 @@ package final class WatchTicketWindow: TicketPageWindow {
         result.triage = source.triage.map(TicketID.init)
         result.plannedAssignee = source.plannedAssignee.map(TicketID.init)
         result.actualAssignee = source.actualAssignee.map(TicketID.init)
+        result.sourceProvider = source.sourceProvider.map(TicketID.init)
+        result.externalState = source.externalState.map(TicketID.init)
         return result
     }
 
@@ -207,6 +209,8 @@ package final class WatchTicketWindow: TicketPageWindow {
         next.triage = source.triage?.rawValue
         next.plannedAssignee = source.plannedAssignee?.rawValue
         next.actualAssignee = source.actualAssignee?.rawValue
+        next.sourceProvider = source.sourceProvider?.rawValue
+        next.externalState = source.externalState?.rawValue
         return next
     }
 

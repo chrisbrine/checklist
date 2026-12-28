@@ -304,3 +304,31 @@ final class TicketsSurfaceTests: XCTestCase {
         } catch {}
     }
 }
+
+extension TicketsSurfaceTests {
+    func testRetiredPageSwitchIsNeitherAdvertisedNorAccepted() async throws {
+        let (surface, sink, _) = makeSurface()
+        XCTAssertFalse(surface.capabilities.contains("native_page"))
+        XCTAssertNil(surface.requests["native_page"])
+        for fields: [String: String] in [[:], ["project_id": "p", "page": "epics"]] {
+            let request = PageRequest(kind: "native_page", fields: fields, view: view, number: 1)
+            do {
+                _ = try await surface.perform(request)
+                XCTFail("Retired switch was accepted")
+            } catch is PageRefusal {}
+        }
+        XCTAssertTrue(sink.intents.isEmpty)
+    }
+
+    func testListReadsApplyTheSameSourceFilterRulesAsSavedViews() throws {
+        let (surface, _, _) = makeSurface()
+        for (provider, expected) in [("github", true), ("none", false), ("bad/path", false)] {
+            let view = ["surface": "tickets", "source_provider": provider, "external_state": "open"]
+            let encoded = try JSONSerialization.data(withJSONObject: ["view": view]).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            let request = try address("/v1/tickets?filter=\(encoded)", in: surface)
+            XCTAssertEqual(surface.accepts(request), expected)
+        }
+    }
+}

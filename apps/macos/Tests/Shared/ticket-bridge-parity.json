@@ -32,10 +32,10 @@
     {"name": "open_request", "kind": "open_request", "input": {"project_id": "p", "request_id": "req1"}, "wire": {"project_id": "p", "request_id": "req1"}},
     {"name": "open_project", "kind": "open_project", "input": {"project_id": "p"}, "wire": {"project_id": "p"}},
     {"name": "native_sheet", "kind": "native_sheet", "input": {"project_id": "p", "sheet": "project_settings"}, "wire": {"project_id": "p", "sheet": "project_settings"}},
-    {"name": "native_page_scoped", "kind": "native_page", "input": {"project_id": "p", "page": "epics"}, "wire": {"project_id": "p", "page": "epics"}},
-    {"name": "native_page_plain", "kind": "native_page", "input": {}, "wire": {}},
     {"name": "view_single_open_and_project", "kind": "view", "input": {"project_id": "p", "query": {"status": "blocked"}, "open": {"kind": "ticket", "id": "t1"}}, "wire": {"project_id": "p", "query": "{\"status\":\"blocked\"}", "open": "[{\"id\":\"t1\",\"kind\":\"ticket\",\"project\":\"p\"}]"}},
     {"name": "view_array_open_without_project", "kind": "view", "input": {"query": {"surface": "trash"}, "open": [{"kind": "triage", "project": "p", "id": "g1"}]}, "wire": {"query": "{\"surface\":\"trash\"}", "open": "[{\"id\":\"g1\",\"kind\":\"triage\",\"project\":\"p\"}]"}},
+    {"name": "view_source_state", "kind": "view", "input": {"project_id": "p", "query": {"external_state": "update_failed", "source_provider": "github"}}, "wire": {"project_id": "p", "query": "{\"external_state\":\"update_failed\",\"source_provider\":\"github\"}"}},
+    {"name": "view_source_none", "kind": "view", "input": {"project_id": "p", "query": {"source_provider": "none"}}, "wire": {"project_id": "p", "query": "{\"source_provider\":\"none\"}"}},
     {"name": "saved_view_project", "kind": "saved_view", "input": {"project_id": "p", "form": "save", "name": "My view"}, "wire": {"project_id": "p", "form": "save", "name": "My view"}},
     {"name": "saved_view_all_tickets", "kind": "saved_view", "input": {"form": "list"}, "wire": {"form": "list"}}
   ],

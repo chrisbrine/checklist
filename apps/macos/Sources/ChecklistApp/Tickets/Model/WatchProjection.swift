@@ -63,18 +63,10 @@ package struct WatchRow: Identifiable, Equatable, Sendable {
     }
 
     package var title: String { value.text("title", "name", "key") ?? id.id }
+    package var statusReason: String? { value["status_reason"].text("text", "reason") ?? value.text("status_reason") }
     package var category: String { value["status_category"].string ?? "unknown" }
     package var status: String { value.text("status_name", "status", "status_category") ?? "Status unavailable" }
     package var epic: WatchID? { value["epic_id"].string.map { WatchID(id.project, $0) } }
-    package var orchestrator: String {
-        let orchestration = value["orchestration"]
-        let actor = value["orchestrator"]
-        if value["plan"].bool == true { return "Plan" }
-        let name = actor.text("actor_display", "label", "session_id") ??
-            (orchestration["state"].string == "active" ? orchestration.text("actor_display", "session_id") : nil)
-        guard let name else { return "Plan" }
-        return value["orchestration_connection"].string == "recovery_required" ? "\(name) · recovery required" : name
-    }
 }
 
 package enum WatchTicketSurface: String, CaseIterable, Codable, Sendable {

@@ -4,7 +4,6 @@ struct WorkspaceCommands: Commands {
     let runtime: ChecklistRuntime
     @FocusedValue(\.checklistWorkspaceWindow) private var focused
     @FocusedValue(\.sharedPage) private var page
-    @FocusedValue(\.checklistTicketTraversal) private var traversal
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @AppStorage("checklist.textScale") private var scale = 1.0
@@ -30,7 +29,7 @@ struct WorkspaceCommands: Commands {
         CommandMenu("Navigate") {
             WorkspaceDestinationButtons(state: active, ensureWorkspace: ensureWorkspace)
             Divider()
-            TicketNavigationButtons(state: active, page: page, traversal: traversal)
+            TicketNavigationButtons(state: active, page: page)
             Button("Refresh", action: refresh).keyboardShortcut("r")
                 .disabled(page == nil && active.watcher.status == .current && !active.watcher.canRefresh)
         }
@@ -83,7 +82,6 @@ struct WorkspaceDestinationButtons: View {
 struct TicketNavigationButtons: View {
     let state: WorkspaceWindowState
     let page: PageCommands?
-    let traversal: TicketTraversal?
 
     var body: some View {
         if let page {
@@ -92,7 +90,7 @@ struct TicketNavigationButtons: View {
         } else {
             Button("Back", action: state.watcher.back).disabled(state.watcher.navigation.current == nil)
         }
-        let move = state.ticketMove(page: page, native: traversal)
+        let move = state.ticketMove(page: page)
         Button("Previous Ticket") { move?(-1) }.keyboardShortcut(.upArrow, modifiers: [.option, .command])
             .disabled(move == nil)
         Button("Next Ticket") { move?(1) }.keyboardShortcut(.downArrow, modifiers: [.option, .command])
@@ -102,28 +100,16 @@ struct TicketNavigationButtons: View {
 
 extension WorkspaceWindowState {
     func back(on page: PageCommands) {
-        if destination == .tickets && !reviewsMedia { page.ask(.back) }
+        if destination == .tickets && TicketLinkedDetail.handles(watcher.navigation.current?.destination) {
+            watcher.back()
+        } else if destination == .tickets && !reviewsMedia { page.ask(.back) }
         else { page.back() }
     }
 
     /// The mounted page owns the visible order, including filters and expanded Triages.
-    func ticketMove(page: PageCommands?, native: TicketTraversal?) -> (@MainActor (Int) -> Void)? {
-        guard destination == .tickets, watcher.tab == .tickets, !reviewsMedia else { return nil }
-        if let page { return { page.ask(.move, String($0)) } }
-        if let native { return native.canMove ? native.move : nil }
-        guard watcher.tickets.value?.tasks.isEmpty == false else { return nil }
-        return moveNativeTicket
-    }
-
-    private func moveNativeTicket(_ direction: Int) {
-        guard let page = watcher.tickets.value else { return }
-        let rows = visibleTicketRows(page, in: watcher)
-        let current = watcher.navigation.current?.destination
-        let index = rows.firstIndex { current == .ticket($0.id) }
-        let next = index.map { $0 + direction } ?? (direction > 0 ? 0 : rows.count - 1)
-        guard rows.indices.contains(next) else { return }
-        watcher.close()
-        watcher.open(.ticket(rows[next].id))
+    func ticketMove(page: PageCommands?) -> (@MainActor (Int) -> Void)? {
+        guard destination == .tickets, watcher.tab == .tickets, !reviewsMedia, let page,
+              !TicketLinkedDetail.handles(watcher.navigation.current?.destination) else { return nil }
+        return { page.ask(.move, String($0)) }
     }
 }
-

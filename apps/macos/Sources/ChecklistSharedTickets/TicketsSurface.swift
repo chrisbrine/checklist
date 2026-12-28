@@ -80,7 +80,6 @@ package final class TicketsSurface: PageSurface {
         "open_request": .init(["project_id", "request_id"]),
         "open_project": .init(["project_id"]),
         "native_sheet": .init(["project_id", "sheet"]),
-        "native_page": .init([], optional: ["project_id", "page"]),
         "view": .init([], optional: ["project_id", "query", "open"], immediate: true),
         "saved_view": .init(["form"], optional: ["project_id", "id", "name"]),
     ]
@@ -177,7 +176,7 @@ package final class TicketsSurface: PageSurface {
     private func allowsArchived(_ kind: TicketIntentKind) -> Bool {
         switch kind {
         case .deselect, .fileLookup, .sourceLookup, .copyText, .handOut,
-             .openRequest, .openProject, .nativeSheet, .nativePage: true
+             .openRequest, .openProject, .nativeSheet: true
         default: false
         }
     }

@@ -157,6 +157,14 @@ final class TicketsBridgeParityTests: XCTestCase {
             guard case .ticketChange(let change) = sink.intents.last else { return XCTFail("Expected ticketChange for \(name)") }
             XCTAssertEqual(change.anchor, TicketAnchor(x: 11, y: 20, width: 81, height: 30))
         }
+        if name == "view_source_state" {
+            XCTAssertEqual(window.query.sourceProvider, TicketID("github"))
+            XCTAssertEqual(window.query.externalState, TicketID("update_failed"))
+        }
+        if name == "view_source_none" {
+            XCTAssertEqual(window.query.sourceProvider, TicketID("none"))
+            XCTAssertNil(window.query.externalState)
+        }
         if name == "view_single_open_and_project" {
             XCTAssertEqual(window.query.project, TicketID("p"))
             XCTAssertEqual(window.query.status, TicketID("blocked"))

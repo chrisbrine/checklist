@@ -29,7 +29,8 @@ final class EpicCatalogTests: XCTestCase {
         try await waitForWatch { model.epics.value?.first?.id.id == "match" }
         let match = try XCTUnwrap(model.epics.value?.first)
         XCTAssertNil(match.value["brief"].string)
-        XCTAssertEqual(epicCount(match), "73 of 93 tickets done")
+        XCTAssertEqual(match.value["completed_count"].integer, 73)
+        XCTAssertEqual(match.value["ticket_count"].integer, 93)
         XCTAssertFalse(model.epicPreviousAvailable)
         XCTAssertEqual(model.query.text, "")
 

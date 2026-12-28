@@ -81,7 +81,17 @@ package enum TicketsReads {
               object.count == 1,
               let view = object["view"] as? [String: Any],
               let surface = view["surface"] as? String else { return false }
-        return ["tickets", "archived", "trash"].contains(surface)
+        return ["tickets", "archived", "trash"].contains(surface) && validSourceFilter(view)
+    }
+
+    /// Saved views and live list reads use the same provider slug and state contract.
+    static func validSourceFilter(_ fields: [String: Any]) -> Bool {
+        guard let raw = fields["source_provider"] else { return fields["external_state"] == nil }
+        guard let provider = raw as? String, provider.utf8.count <= 64,
+              provider.wholeMatch(of: /[a-z0-9][a-z0-9_-]*/) != nil else { return false }
+        guard let value = fields["external_state"] else { return true }
+        guard provider != "none", let state = value as? String else { return false }
+        return ["open", "closed", "update_failed"].contains(state)
     }
 
     private static func decodeBase64URL(_ text: String) -> Data? {

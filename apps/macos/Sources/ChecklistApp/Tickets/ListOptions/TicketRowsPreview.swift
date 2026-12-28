@@ -5,7 +5,8 @@ import ChecklistWatchCore
 import SwiftUI
 
 package struct TicketRowsPreview: View {
-    private let row: WatchRow
+    private let ticket: WatchID
+    private let key: String
     private let model: WatchModel
     @Environment(\.dismiss) private var dismiss
     @State private var read: WatchLoad<[EvidenceTarget]> = .loading
@@ -14,14 +15,15 @@ package struct TicketRowsPreview: View {
     @State private var loadingMore = false
     @State private var pageIssue: String?
 
-    package init(row: WatchRow, model: WatchModel) {
-        self.row = row
+    package init(ticket: WatchID, key: String, model: WatchModel) {
+        self.ticket = ticket
+        self.key = key
         self.model = model
     }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.section) {
-            Text(visible ? row.title : "Ticket evidence").checklistFont(.pageTitle)
+            Text(visible ? key : "Ticket evidence").checklistFont(.pageTitle)
             if visible { attachmentContent }
             else { Text("Ticket evidence is unavailable.").foregroundStyle(.secondary) }
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -33,7 +35,7 @@ package struct TicketRowsPreview: View {
 
     private var visible: Bool {
         model.status == .current && model.projects.value?.contains {
-            $0.id.project.opaqueID == row.id.project.opaqueID
+            $0.id.project.opaqueID == ticket.project.opaqueID
         } == true
     }
 
@@ -52,6 +54,7 @@ package struct TicketRowsPreview: View {
                 ForEach(targets, id: \.self) { Text($0.name).tag(Optional($0)) }
             }
             if let selected {
+                Button("Inspect evidence") { model.open(.evidence(selected)) }
                 ScrollView { EvidenceView(target: selected, client: model.client, connected: visible).id(selected) }
                     .frame(maxHeight: 410)
             }
@@ -95,7 +98,7 @@ package struct TicketRowsPreview: View {
 
     private func getPage(_ client: ChecklistClient, _ cursor: String?) async throws
         -> (targets: [EvidenceTarget], more: String?) {
-        let id = row.id
+        let id = ticket
         let path = ["v1", "projects", id.project, "tickets", id.id, "attachments"]
         var query: [URLQueryItem] = [.init(name: "limit", value: "25")]
         if let cursor { query.append(.init(name: "cursor", value: cursor)) }

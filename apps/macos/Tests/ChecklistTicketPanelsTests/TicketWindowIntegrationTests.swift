@@ -42,14 +42,11 @@ final class TicketWindowIntegrationTests: XCTestCase {
         return try XCTUnwrap(result)
     }
 
-    func testProjectQueryAndDetailSurviveRefreshSwitchAndReopening() throws {
-        let defaults = try isolatedPreferences()
-        let preference = TicketPagePreferences(window: nil, defaults: defaults).tickets
+    func testProjectQueryAndDetailSurviveRefreshAndReopening() throws {
         let client = try offlineClient()
-        preference.shared = true
         let watcher = WatchModel()
         watcher.selectProject(WatchID("p", "p"))
-        let host = TicketPageHost(client: client, watcher: watcher, preference: preference)
+        let host = TicketPageHost(client: client, watcher: watcher)
         let page = try mounted(host)
         let query = #"{"project":"p","search":"ship 👀","surface":"closed","status":"blocked","tag_ids":["red","blue"],"tag_mode":"all","grouping":"epic","order":"updated_desc","epic":"e","triage":"g","actual_assignee":"worker"}"#
         let stack = #"[{"kind":"triage","project":"p","id":"g"},{"kind":"ticket","project":"p","id":"t"}]"#
@@ -64,10 +61,8 @@ final class TicketWindowIntegrationTests: XCTestCase {
         XCTAssertEqual(try view(page), expected)
         XCTAssertNil(page.start["query"])
         XCTAssertNil(page.start["open"])
-        preference.shared = false
         page.end()
-        preference.shared = true
-        let nextHost = TicketPageHost(client: client, watcher: watcher, preference: preference)
+        let nextHost = TicketPageHost(client: client, watcher: watcher)
         let reopened = try mounted(nextHost)
         XCTAssertEqual(try view(reopened), expected)
         _ = try view(reopened, ["query": query, "open": #"[{"kind":"triage","project":"p","id":"g"}]"#])
@@ -80,8 +75,7 @@ final class TicketWindowIntegrationTests: XCTestCase {
     func testOnlyListedExpandedTriagesReturnToThisWindow() throws {
         let watcher = WatchModel()
         watcher.selectProject(WatchID("p", "p"))
-        let preference = TicketPagePreferences(window: nil, defaults: try isolatedPreferences()).tickets
-        let host = TicketPageHost(client: try offlineClient(), watcher: watcher, preference: preference)
+        let host = TicketPageHost(client: try offlineClient(), watcher: watcher)
         let page = try mounted(host)
         let path = "/v1/projects/p1_70/tickets"
         let address = try PageAddress(path, route: NativeProjection.route(path, in: page.routes))
@@ -118,8 +112,7 @@ final class TicketWindowIntegrationTests: XCTestCase {
     func testDropUsesTheMatchingNativeSelectionOnly() async throws {
         let watcher = WatchModel()
         watcher.selectProject(WatchID("p", "p"))
-        let preference = TicketPagePreferences(window: nil, defaults: try isolatedPreferences()).tickets
-        let host = TicketPageHost(client: try offlineClient(), watcher: watcher, preference: preference)
+        let host = TicketPageHost(client: try offlineClient(), watcher: watcher)
         let urls = [URL(filePath: "/fixture/report.txt")]
         let page = try mounted(host)
         try deliverDetail("5", to: page)
@@ -151,8 +144,7 @@ final class TicketWindowIntegrationTests: XCTestCase {
             "id": .string("p"), "project_id": .string("p"), "name": .string("Old"), "archived": .boolean(true),
         ])))
         watcher.projects = .loaded([archived])
-        let preference = TicketPagePreferences(window: nil, defaults: try isolatedPreferences()).tickets
-        let host = TicketPageHost(client: try offlineClient(), watcher: watcher, preference: preference)
+        let host = TicketPageHost(client: try offlineClient(), watcher: watcher)
         watcher.open(.ticket(WatchID("p", "t")))
         XCTAssertNil(host.windowAdapter.query.project)
         XCTAssertEqual(host.windowAdapter.opened.last, ticket)
@@ -160,7 +152,7 @@ final class TicketWindowIntegrationTests: XCTestCase {
         XCTAssertNil(host.router.activeForm)
     }
 
-    func testNativeEpicSearchAndMemberDoNotReplaceTicketFilters() {
+    func testEpicSearchAndMemberDoNotReplaceTicketFilters() {
         let watcher = WatchModel()
         watcher.selectProject(WatchID("p", "p"))
         watcher.query.text = "ticket search"
@@ -177,19 +169,19 @@ final class TicketWindowIntegrationTests: XCTestCase {
         XCTAssertEqual(adapter.opened, [epic])
     }
 
-    func testPlaceOnlySurvivesExplicitTicketSwitchForSameConnection() throws {
+    func testPlaceIsScopedToWindowClientProjectAndGrant() throws {
         let client = try offlineClient()
         let defaults = try isolatedPreferences()
         let pages = TicketPagePreferences(window: nil, defaults: defaults)
-        let media = PagePreference(window: nil, defaults: defaults)
-        for page in [pages.tickets, pages.epics, media] {
-            page.shared = true
+        let other = try offlineClient()
+        let second = TicketPagePreferences(window: UUID(), defaults: defaults)
+        for page in [pages.tickets, pages.epics] {
             page.place.keep("kept", project: "p", client: client)
-            page.shared = false
-            page.shared = true
-            XCTAssertEqual(page.place.note(project: "p", client: client), page === media ? "" : "kept")
+            XCTAssertEqual(page.place.note(project: "p", client: client), "kept")
             XCTAssertEqual(page.place.note(project: "q", client: client), "")
+            XCTAssertEqual(page.place.note(project: "p", client: other), "")
         }
+        XCTAssertEqual(second.tickets.place.note(project: "p", client: client), "")
         pages.tickets.fallback(.revoked)
         XCTAssertEqual(pages.tickets.place.note(project: "p", client: client), "")
         pages.epics.checkPlaceScope([project, PageProject(id: "q", name: "Revoked")])
@@ -203,8 +195,7 @@ final class TicketWindowIntegrationTests: XCTestCase {
     func testNativeSidebarChangesTravelOnceAndStaleWebStateIsRejected() throws {
         let watcher = WatchModel()
         let client = try offlineClient()
-        let preference = TicketPagePreferences(window: nil, defaults: try isolatedPreferences()).tickets
-        let host = TicketPageHost(client: client, watcher: watcher, preference: preference)
+        let host = TicketPageHost(client: client, watcher: watcher)
         let projects = [project, PageProject(id: "q", name: "Second")]
         let page = try mounted(host)
         page.scope(to: projects)
@@ -230,9 +221,10 @@ final class TicketWindowIntegrationTests: XCTestCase {
             let watcher = WatchModel()
             watcher.client = fixture.client
             watcher.query.text = "release"
+            watcher.query.sourceProvider = "github"
+            watcher.query.externalState = "closed"
             watcher.suppressListingReads = true
-            let preference = TicketPagePreferences(window: nil, defaults: defaults).tickets
-            let host = TicketPageHost(client: fixture.client, watcher: watcher, preference: preference, defaults: defaults)
+            let host = TicketPageHost(client: fixture.client, watcher: watcher, defaults: defaults)
             let page = try mounted(host)
             await page.prepare()
             _ = try await saved(page, ["form": "save", "name": "Release"])
@@ -241,6 +233,8 @@ final class TicketWindowIntegrationTests: XCTestCase {
             _ = try view(page, ["query": #"{"search":"other"}"#])
             let applied = try await saved(page, ["form": "apply", "id": preset.id.rawValue])
             XCTAssertEqual(watcher.query.text, "release")
+            XCTAssertEqual(watcher.query.sourceProvider, "github")
+            XCTAssertEqual(watcher.query.externalState, "closed")
             XCTAssertEqual(applied, try view(page))
             try await remove(preset, from: page, adapter: host.windowAdapter, accept: false)
             XCTAssertEqual(host.windowAdapter.savedViews(for: nil), [preset])
@@ -266,5 +260,88 @@ final class TicketWindowIntegrationTests: XCTestCase {
         } catch is PageRefusal {
             XCTAssertFalse(accept)
         }
+    }
+}
+
+extension TicketWindowIntegrationTests {
+    func testExternalSourceViewRoundTripAndRejectionPreservesFilters() throws {
+        let watcher = WatchModel()
+        let host = TicketPageHost(client: try offlineClient(), watcher: watcher)
+        let page = try mounted(host)
+        for state in ["open", "closed", "update_failed"] {
+            let query = #"{"source_provider":"git-2_hub","external_state":"\#(state)"}"#
+            _ = try view(page, ["query": query])
+            XCTAssertEqual(watcher.query.sourceProvider, "git-2_hub")
+            XCTAssertEqual(watcher.query.externalState, state)
+            let raw = try XCTUnwrap(view(page)["query"])
+            let encoded = try JSONDecoder().decode(WatchValue.self, from: Data(raw.utf8))
+            XCTAssertEqual(encoded["source_provider"].string, "git-2_hub")
+            XCTAssertEqual(encoded["external_state"].string, state)
+        }
+        let last = watcher.query
+        for invalid in [
+            #"{"source_provider":"none","external_state":"closed"}"#,
+            #"{"external_state":"closed"}"#,
+            #"{"source_provider":"github","external_state":"unknown"}"#,
+            #"{"source_provider":"github","external_state":42}"#,
+            #"{"source_provider":{}}"#, #"{"source_provider":"_bad"}"#,
+            #"{"source_provider":"bad/name"}"#, #"{"source_provider":"GITHUB"}"#,
+            #"{"source_provider":"\#(String(repeating: "a", count: 65))"}"#,
+        ] {
+            XCTAssertThrowsError(try view(page, ["query": invalid]))
+            XCTAssertEqual(watcher.query, last)
+        }
+        _ = try view(page, ["query": #"{"source_provider":"none"}"#])
+        XCTAssertEqual(watcher.query.sourceProvider, "none")
+        XCTAssertNil(watcher.query.externalState)
+        _ = try view(page, ["query": "{}"])
+        XCTAssertNil(watcher.query.sourceProvider)
+    }
+
+    func testOpeningFromRowMenuRetainsEpicAndAllTicketsContext() throws {
+        let watcher = WatchModel()
+        let client = try offlineClient()
+        watcher.client = client
+        watcher.status = .current
+        watcher.suppressListingReads = true
+        let host = TicketPageHost(client: client, watcher: watcher)
+        let menu = RowMenuIntent(project: TicketID("p"), task: TicketID("t"), key: TicketID("P-3"),
+                                 anchor: TicketAnchor(x: 10, y: 20, width: 10, height: 10))
+        let row = try XCTUnwrap(WatchRow(.object(["id": .string("p"), "project_id": .string("p")])))
+        watcher.projects = .loaded([row])
+        XCTAssertTrue(host.router.receive(.rowMenu(menu)))
+        XCTAssertTrue(host.router.chooseRowMenu(.open, at: .greatestFiniteMagnitude))
+        XCTAssertNil(watcher.selectedProject)
+        XCTAssertEqual(host.windowAdapter.opened, [ticket])
+        watcher.selectProject(row.id)
+        watcher.selectTab(.epics)
+        watcher.open(.epic(WatchID("p", "parent")))
+        XCTAssertTrue(host.router.receive(.rowMenu(menu)))
+        XCTAssertTrue(host.router.chooseRowMenu(.open, at: .greatestFiniteMagnitude))
+        XCTAssertEqual(watcher.tab, .epics)
+        XCTAssertEqual(host.windowAdapter.opened.last, ticket)
+        watcher.back()
+        XCTAssertEqual(watcher.navigation.current?.destination, .epic(WatchID("p", "parent")))
+    }
+
+    func testCleanupFromAllProjectsChecksTheRowProjectAgainAtClickTime() throws {
+        let watcher = WatchModel()
+        let client = try offlineClient()
+        watcher.client = client
+        watcher.status = .current
+        let host = TicketPageHost(client: client, watcher: watcher)
+        let menu = RowMenuIntent(project: TicketID("p"), task: TicketID("task"), key: TicketID("P-3"),
+                                 anchor: TicketAnchor(x: 10, y: 20, width: 10, height: 10))
+        let row = try XCTUnwrap(WatchRow(.object(["id": .string("p"), "project_id": .string("p")])))
+        watcher.projects = .loaded([row])
+        XCTAssertNil(watcher.selectedProject)
+        XCTAssertTrue(host.router.receive(.rowMenu(menu)))
+        XCTAssertTrue(host.router.chooseRowMenu(.cleanup, at: .greatestFiniteMagnitude))
+        XCTAssertNotNil(host.router.activeForm)
+        host.router.dismissForm()
+        XCTAssertTrue(host.router.receive(.rowMenu(menu)))
+        watcher.projects = .loaded([])
+        XCTAssertFalse(host.router.chooseRowMenu(.cleanup, at: .greatestFiniteMagnitude))
+        XCTAssertNil(host.router.activeForm)
     }
 }

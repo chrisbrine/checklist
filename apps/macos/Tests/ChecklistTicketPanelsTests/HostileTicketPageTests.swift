@@ -268,7 +268,6 @@ final class HostileTicketPageTests: XCTestCase {
             .openRequest: ["project_id": "p", "request_id": "req1"],
             .openProject: ["project_id": "p"],
             .nativeSheet: ["project_id": "p", "sheet": "project_settings"],
-            .nativePage: [:],
             .view: ["query": #"{"project":"p","surface":"current"}"#, "open": "[]"],
             .savedView: ["form": "remove", "project_id": "p", "id": "v1"],
         ]

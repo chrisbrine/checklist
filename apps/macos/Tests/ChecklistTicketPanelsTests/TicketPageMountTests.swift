@@ -1,5 +1,3 @@
-import ChecklistListOptions
-import ChecklistSharedTickets
 import ChecklistTicketIntents
 @testable import ChecklistTicketPages
 import SwiftUI
@@ -12,9 +10,9 @@ import XCTest
 @testable import ChecklistWatchCore
 
 @MainActor
-final class TicketPageSwitchTests: XCTestCase {
+final class TicketPageMountTests: XCTestCase {
     private func freshDefaults() throws -> UserDefaults {
-        let name = "org.checklist.tickets.switch.\(UUID().uuidString)"
+        let name = "org.checklist.tickets.mount.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
         return defaults
@@ -44,40 +42,31 @@ final class TicketPageSwitchTests: XCTestCase {
         }
     }
 
-    func testSwitchesDefaultToNativeAndAreIndependentPerPageAndPerWindow() throws {
+    func testFailureAndRetryAreIndependentPerPageAndWindow() throws {
         let defaults = try freshDefaults()
         let primary = TicketPagePreferences(window: nil, defaults: defaults)
-        let secondWindow = TicketPagePreferences(window: UUID(), defaults: defaults)
-
-        XCTAssertFalse(primary.tickets.shared)
-        XCTAssertFalse(primary.epics.shared)
-        XCTAssertFalse(primary.anyShared)
-
-        primary.tickets.shared = true
-        XCTAssertTrue(TicketPagePreferences(window: nil, defaults: defaults).tickets.shared)
-        XCTAssertFalse(primary.epics.shared, "Tickets switch must not toggle Epics")
-        XCTAssertFalse(secondWindow.tickets.shared, "Window switches must be independent")
-        XCTAssertFalse(PagePreference(window: nil, defaults: defaults, page: "media").shared,
-                       "Media review switch stays independent")
-
+        let second = TicketPagePreferences(window: UUID(), defaults: defaults)
         primary.tickets.fallback(.terminated)
-        XCTAssertFalse(primary.tickets.shared)
-        XCTAssertTrue(primary.tickets.reason?.contains("stopped responding") == true)
+        XCTAssertNotNil(primary.preference(for: .tickets).reason)
+        XCTAssertNil(primary.preference(for: .epics).reason)
+        XCTAssertNil(second.tickets.reason)
+        primary.tickets.retry()
+        XCTAssertNil(primary.tickets.reason)
     }
 
-    func testZeroWebViewCreatedWhenAllSwitchesAreNative() throws {
-        let defaults = try freshDefaults()
-        let prefs = TicketPagePreferences(window: nil, defaults: defaults)
+    func testDisconnectedWindowOffersReconnectWithoutWebView() async throws {
         let watcher = WatchModel()
-        let view = HostedView(
-            SharedTicketsView(watcher: watcher, preferences: prefs, events: DesktopEvents()) {
-                Text("Native tickets view")
-            },
-            size: CGSize(width: 800, height: 600)
-        )
+        watcher.status = .stale
+        let prefs = TicketPagePreferences(window: nil, defaults: try freshDefaults())
+        var reconnects = 0
+        var callbacks = TicketPageCallbacks()
+        callbacks.reconnect = { reconnects += 1 }
+        let view = HostedView(SharedTicketsView(watcher: watcher, preferences: prefs, events: nil, callbacks: callbacks))
         defer { view.close() }
-        XCTAssertTrue(view.views(WKWebView.self).isEmpty, "With all switches on Native no WKWebView may exist")
-        XCTAssertFalse(watcher.suppressListingReads)
+        try await view.wait("Reconnect") { view.isEnabled("Reconnect") }
+        XCTAssertTrue(view.views(WKWebView.self).isEmpty)
+        try await view.press("Reconnect")
+        try await view.wait("reconnect callback") { reconnects == 1 }
     }
 
     func testWatchTicketWindowRoundTripsQueryAndOpenedRecords() {
@@ -124,56 +113,51 @@ final class TicketPageSwitchTests: XCTestCase {
         return WebPackage(root: dir, digest: manifestData.sha256)
     }
 
-    /// F-4 regression: when both Tickets and Epics switches are Shared, switching tabs must mount a fresh
-    /// SharedPage bound to the active tab's `start.tab` and `PagePreference` so `showNative` affects only that tab.
-    func testBothTabsSharedRemountsAndBindsShowNativeToActiveTabPreference() async throws {
-        let defaults = try freshDefaults()
-        let prefs = TicketPagePreferences(window: nil, defaults: defaults)
-        prefs.tickets.shared = true
-        prefs.epics.shared = true
-        let package = try makeMinimalWebPackage()
-
+    /// F-4. A tab change must remount the page with its own start.tab and place.
+    func testFreshAndUpgradedWindowsMountBothTabsDirectly() async throws {
         let fixture = try OwnerFixture { _, _, _ in false }
+        let package = try makeMinimalWebPackage()
         try await fixture.withSession { _ in
-            let watcher = WatchModel()
-            watcher.status = .current
-            watcher.client = fixture.client
-            let projectRow = try wire(["id": "p", "project_id": "p", "name": "Demo"])
-            watcher.projects = .loaded([try XCTUnwrap(WatchRow(projectRow))])
-            watcher.selectedProject = WatchID("p", "p")
-            watcher.tab = .tickets
-
-            let ticketsHost = TicketPageHost(client: fixture.client, watcher: watcher, preference: prefs.preference(for: .tickets), defaults: defaults)
-            let epicsHost = TicketPageHost(client: fixture.client, watcher: watcher, preference: prefs.preference(for: .epics), defaults: defaults)
-            XCTAssertTrue(epicsHost.router.receive(.nativePage))
-            XCTAssertFalse(prefs.epics.shared)
-            XCTAssertTrue(prefs.tickets.shared)
-            prefs.epics.shared = true
-            XCTAssertTrue(ticketsHost.router.receive(.nativePage))
-            XCTAssertFalse(prefs.tickets.shared)
-            XCTAssertTrue(prefs.epics.shared)
-            prefs.tickets.shared = true
-
-            let hosted = HostedView(
-                SharedTicketsView(watcher: watcher, preferences: prefs, events: DesktopEvents()) { Text("Native") }
-                    .environment(\.webPackage, package),
-                size: CGSize(width: 800, height: 600)
-            )
-            defer { hosted.close() }
-            try await Task.sleep(for: .milliseconds(50))
-            hosted.comeBack()
-            let ticketsWebView = try XCTUnwrap(hosted.views(WKWebView.self).first,
-                                               "Expected WKWebView on Tickets tab (reason=\(prefs.tickets.reason ?? "nil"))")
-
-            watcher.tab = .epics
-            for _ in 0..<20 {
-                try await Task.sleep(for: .milliseconds(25))
-                hosted.comeBack()
-                if let current = hosted.views(WKWebView.self).first, current !== ticketsWebView { break }
+            for upgraded in [false, true] {
+                let defaults = try self.freshDefaults()
+                if upgraded {
+                    defaults.set(false, forKey: "workspace.page.tickets.primary.shared")
+                    defaults.set(false, forKey: "workspace.page.epics.primary.shared")
+                }
+                let watcher = WatchModel()
+                watcher.status = .current
+                watcher.client = fixture.client
+                let project = try wire(["id": "p", "project_id": "p", "name": "Demo"])
+                watcher.projects = .loaded([try XCTUnwrap(WatchRow(project))])
+                watcher.selectedProject = WatchID("p", "p")
+                watcher.suppressListingReads = true
+                watcher.open(.ticket(WatchID("p", "linked")))
+                let prefs = TicketPagePreferences(window: nil, defaults: defaults)
+                XCTAssertNil(defaults.object(forKey: "workspace.page.tickets.primary.shared"))
+                XCTAssertNil(defaults.object(forKey: "workspace.page.epics.primary.shared"))
+                let size = upgraded ? CGSize(width: 900, height: 650) : CGSize(width: 1100, height: 740)
+                let hosted = HostedView(
+                    SharedTicketsView(watcher: watcher, preferences: prefs, events: DesktopEvents())
+                        .environment(\.webPackage, package).dynamicTypeSize(.accessibility2),
+                    size: size
+                )
+                defer { hosted.close() }
+                try await self.checkTabs(hosted, watcher: watcher)
+                XCTAssertEqual(hosted.width, size.width)
             }
-            let epicsWebView = try XCTUnwrap(hosted.views(WKWebView.self).first,
-                                             "Expected WKWebView on Epics tab (shared=\(prefs.epics.shared) reason=\(prefs.epics.reason ?? "nil"))")
-            XCTAssertFalse(ticketsWebView === epicsWebView, "Switching between Tickets and Epics must remount SharedTicketsMounted")
         }
+    }
+
+    private func checkTabs(_ hosted: HostedView, watcher: WatchModel) async throws {
+        try await hosted.wait("Tickets page") { hosted.views(WKWebView.self).count == 1 }
+        let tickets = try XCTUnwrap(hosted.views(WKWebView.self).first)
+        XCTAssertEqual(WatchTicketWindow(watcher: watcher).opened.last?.id, TicketID("linked"))
+        watcher.selectTab(.epics)
+        try await hosted.wait("Epics page") {
+            let views = hosted.views(WKWebView.self)
+            return views.count == 1 && views.first !== tickets
+        }
+        XCTAssertEqual(watcher.tab, .epics)
+        XCTAssertNil(watcher.navigation.current)
     }
 }

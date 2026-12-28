@@ -1,26 +1,27 @@
+// Reference behavior for the former Mac list. Keep the regression fixtures out of the app.
 import ChecklistWatchCore
 import Foundation
 
-package struct WatchStatusGroup: Identifiable, Sendable {
-    package let id: String
-    package let title: String
-    package let category: String
-    package let archived: Bool
-    package var rows: [WatchRow]
+struct WatchStatusGroup: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let category: String
+    let archived: Bool
+    var rows: [WatchRow]
 }
 
-package struct WatchStatusCount: Identifiable, Equatable, Sendable {
-    package let id: String
-    package let name: String
-    package let category: String
-    package let count: Int64
+struct WatchStatusCount: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let category: String
+    let count: Int64
 }
 
-package func statusCategoryRank(_ category: String) -> Int {
+func statusCategoryRank(_ category: String) -> Int {
     statusCategoryRanks[canonicalStatusCategory(category)] ?? 99
 }
 
-package func statusCountEntries(_ row: WatchRow, activeOnly: Bool = false) -> [WatchStatusCount] {
+func statusCountEntries(_ row: WatchRow, activeOnly: Bool = false) -> [WatchStatusCount] {
     let entries: [WatchStatusCount] = row.value["member_status_counts"].array.compactMap { entry in
         let normalized = canonicalStatusCategory(entry["category"].string ?? "unknown")
         guard !activeOnly || normalized == "active",
@@ -36,13 +37,13 @@ package func statusCountEntries(_ row: WatchRow, activeOnly: Bool = false) -> [W
     }
 }
 
-package func statusCounts(_ row: WatchRow, activeOnly: Bool = false) -> String {
+func statusCounts(_ row: WatchRow, activeOnly: Bool = false) -> String {
     statusCountEntries(row, activeOnly: activeOnly)
         .map { "\($0.name) \($0.count)" }
         .joined(separator: " · ")
 }
 
-package func statusGroups(
+func statusGroups(
     _ rows: [WatchRow],
     activeOnly: Bool = false,
     mergeSections: Bool = true,

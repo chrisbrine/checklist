@@ -322,7 +322,8 @@ private struct ObservedOfflineShell: View {
     var body: some View {
         HStack {
             WorkspaceSidebar(watcher: watcher, destination: .tickets, inboxCount: 0, connectionLabel: connection.status) { _, _ in }
-            WatchView(model: watcher, connectionLabel: connection.status)
+            SharedTicketsView(watcher: watcher, preferences: TicketPagePreferences(window: nil, defaults: .standard),
+                              events: connection.desktopEvents)
         }
     }
 }

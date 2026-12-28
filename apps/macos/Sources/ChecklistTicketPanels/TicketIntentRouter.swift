@@ -16,8 +16,8 @@ package struct TicketRouterActions {
     package var openRequest: (TicketID, TicketID) -> Void = { _, _ in }
     package var openProject: (TicketID) -> Void = { _ in }
     package var openNativeSheet: (TicketID, NativeTicketSheet) -> Void = { _, _ in }
-    package var showNative: () -> Void = {}
     package var openTicketFromMenu: (TicketID, TicketID) -> Void = { _, _ in }
+    package var rowSheet: (RowMenuIntent, TicketRowMenuAction) -> AnyView? = { _, _ in nil }
     package var copyText: (String) -> Void = { value in
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
@@ -31,7 +31,7 @@ package struct TicketRouterActions {
 /// Enforces single-control mutual exclusion: while a panel, sheet, or row menu is open, new control requests are refused.
 @MainActor @Observable
 package final class TicketIntentRouter: TicketIntentSink {
-    package static let fallbackNotice = "Open this in the native page."
+    package static let fallbackNotice = "This action is unavailable. Refresh the page and try again."
 
     private let providers: [any TicketFormProvider]
     package let strip: (any TicketStripPort)?
@@ -76,6 +76,12 @@ package final class TicketIntentRouter: TicketIntentSink {
         switch action {
         case .open:
             actions.openTicketFromMenu(menu.intent.project, menu.intent.task)
+        case .preview, .cleanup:
+            guard let view = actions.rowSheet(menu.intent, action) else {
+                notice = Self.fallbackNotice
+                return false
+            }
+            activeForm = PresentedTicketForm(intent: .rowMenu(menu.intent), view: view)
         case .copyKey:
             actions.copyText(TicketPanelText.plain(menu.intent.key.rawValue))
         }
@@ -126,9 +132,6 @@ package final class TicketIntentRouter: TicketIntentSink {
         case .nativeSheet(let project, let sheet):
             guard !isPresentingControl else { return false }
             actions.openNativeSheet(project, sheet)
-            return true
-        case .nativePage:
-            actions.showNative()
             return true
         case .view:
             return true

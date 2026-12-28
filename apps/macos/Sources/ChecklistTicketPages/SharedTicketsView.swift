@@ -17,90 +17,77 @@ extension WatchModel {
     }
 }
 
-/// Hosts either the shared Tickets/Epics page or the native `WatchView`.
-/// When the active page's switch is Native, no `SharedPage` or `WKWebView` is mounted.
-package struct SharedTicketsView<Native: View>: View {
+/// The window owns the query and navigation stack even when the connection is interrupted.
+package struct SharedTicketsView: View {
     private let watcher: WatchModel
     private let preferences: TicketPagePreferences
     private let events: DesktopEvents?
     private let callbacks: TicketPageCallbacks
-    private let native: Native
 
     package init(
         watcher: WatchModel,
         preferences: TicketPagePreferences,
         events: DesktopEvents?,
-        callbacks: TicketPageCallbacks = .init(),
-        @ViewBuilder native: () -> Native
+        callbacks: TicketPageCallbacks = .init()
     ) {
         self.watcher = watcher
         self.preferences = preferences
         self.events = events
         self.callbacks = callbacks
-        self.native = native()
-    }
-
-    private var activePreference: PagePreference { preferences.preference(for: watcher.tab) }
-
-    private var isShared: Bool {
-        switch watcher.navigation.current?.destination {
-        case .project, .evidence: return false
-        default:
-            return activePreference.shared && events != nil && watcher.status == .current
-                && watcher.client != nil && !watcher.ticketPageProjects.isEmpty
-        }
     }
 
     package var body: some View {
-        VStack(spacing: Spacing.none) {
-            if watcher.selectedProject == nil && events != nil {
-                allTicketsBar
-                Divider()
-            }
-            if let reason = activePreference.reason {
-                Text(reason)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.section)
-                    .padding(.vertical, Spacing.small)
-                    .accessibilityAddTraits(.isStaticText)
-            }
-            if isShared, let client = watcher.client, let events {
-                SharedTicketsMounted(
-                    watcher: watcher,
-                    client: client,
-                    events: events,
-                    preference: activePreference,
-                    callbacks: callbacks
-                )
-                .id(SharedMountKey(client: ObjectIdentifier(client), tab: activeTabKey))
-            } else {
-                native
-            }
-        }
-        .onChange(of: isShared, initial: true) { wasShared, shared in
-            watcher.suppressListingReads = shared
-            if wasShared, !shared, watcher.status == .current { watcher.refresh() }
-        }
-        .onDisappear {
-            watcher.suppressListingReads = false
+        if watcher.status == .current, let client = watcher.client, let events,
+           !watcher.ticketPageProjects.isEmpty {
+            SharedTicketsMounted(
+                watcher: watcher,
+                client: client,
+                events: events,
+                preference: preferences.preference(for: watcher.tab),
+                callbacks: callbacks
+            )
+            .id(SharedMountKey(client: ObjectIdentifier(client), tab: watcher.tab))
+        } else {
+            unavailable
         }
     }
 
-    private var activeTabKey: String { watcher.tab == .epics ? "epics" : "tickets" }
-
-    private var allTicketsBar: some View {
-        HStack {
-            Spacer(minLength: 0)
-            PageSwitch(preference: preferences.tickets, page: "Tickets")
+    @ViewBuilder private var unavailable: some View {
+        switch watcher.status {
+        case .current:
+            if watcher.projects.isLoading {
+                ProgressView("Loading projects…")
+            } else if watcher.projects.value?.isEmpty == true {
+                ContentUnavailableView("No projects", systemImage: "folder",
+                    description: Text("Create a project or ask for access to one to see tickets."))
+            } else {
+                ContentUnavailableView {
+                    Label("Couldn’t open \(watcher.tab.rawValue)", systemImage: "exclamationmark.circle")
+                } description: {
+                    Text("Check the connection and try loading your projects again.")
+                } actions: {
+                    Button("Retry", action: watcher.refresh)
+                }
+            }
+        case .resynchronizing:
+            ProgressView("Connecting…")
+        default:
+            let locked = watcher.status == .waitingForUnlock
+            ContentUnavailableView {
+                Label(locked ? callbacks.connectionLabel : "Offline. Displayed information may be out of date.",
+                      systemImage: locked ? "lock.fill" : "wifi.slash")
+            } description: {
+                Text("Reconnect to continue working with tickets.")
+            } actions: {
+                Button("Reconnect", action: callbacks.reconnect)
+            }
         }
-        .padding(.horizontal, Spacing.section)
-        .padding(.vertical, Spacing.small)
     }
 }
 
 private struct SharedMountKey: Hashable {
     let client: ObjectIdentifier
-    let tab: String
+    let tab: WatchTab
 }
 
 private struct SharedTicketsMounted: View {
@@ -108,7 +95,6 @@ private struct SharedTicketsMounted: View {
     let client: ChecklistClient
     let events: DesktopEvents
     let preference: PagePreference
-    let callbacks: TicketPageCallbacks
     @State private var host: TicketPageHost
 
     init(
@@ -122,9 +108,8 @@ private struct SharedTicketsMounted: View {
         self.client = client
         self.events = events
         self.preference = preference
-        self.callbacks = callbacks
         _host = State(initialValue: TicketPageHost(
-            client: client, watcher: watcher, preference: preference, callbacks: callbacks
+            client: client, watcher: watcher, callbacks: callbacks
         ))
     }
 
@@ -203,7 +188,7 @@ private struct SharedTicketsMounted: View {
     }
 
     private func rowMenuOverlay(_ menu: TicketRowMenuState, in bounds: CGSize) -> some View {
-        let point = TicketPanelPlacement.clamped(anchor: menu.intent.anchor, panelSize: CGSize(width: 180, height: 120), pageBounds: bounds)
+        let point = TicketPanelPlacement.clamped(anchor: menu.intent.anchor, panelSize: CGSize(width: 200, height: 200), pageBounds: bounds)
         return ZStack(alignment: .topLeading) {
             Color.clear.contentShape(Rectangle()).onTapGesture { host.router.dismissRowMenu() }
             TicketRowMenuView(

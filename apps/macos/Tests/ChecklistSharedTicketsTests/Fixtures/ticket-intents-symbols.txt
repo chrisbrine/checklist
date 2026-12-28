@@ -199,7 +199,6 @@ TicketIntent.groupForm(_:)
 TicketIntent.handOut(_:)
 TicketIntent.handoffForm(_:)
 TicketIntent.kind
-TicketIntent.nativePage
 TicketIntent.nativeSheet(project:sheet:)
 TicketIntent.newTicket(project:epic:)
 TicketIntent.note(project:target:)
@@ -225,7 +224,6 @@ TicketIntentKind.filesAdd
 TicketIntentKind.groupForm
 TicketIntentKind.handOut
 TicketIntentKind.handoffForm
-TicketIntentKind.nativePage
 TicketIntentKind.nativeSheet
 TicketIntentKind.newTicket
 TicketIntentKind.note
@@ -251,12 +249,14 @@ TicketOrderMode.updated
 TicketQuery
 TicketQuery.actualAssignee
 TicketQuery.epic
+TicketQuery.externalState
 TicketQuery.grouping
 TicketQuery.init(project:search:surface:)
 TicketQuery.order
 TicketQuery.plannedAssignee
 TicketQuery.project
 TicketQuery.search
+TicketQuery.sourceProvider
 TicketQuery.status
 TicketQuery.surface
 TicketQuery.tag

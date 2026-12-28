@@ -3,50 +3,6 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-public struct DetailTicketRequests: View {
-    let ticket: WatchID
-    let record: WatchValue
-    let client: ChecklistClient?
-    let connected: Bool
-    let generation: String?
-    @State private var selected: DetailRequestReference?
-
-    public init(ticket: WatchID, record: WatchValue, client: ChecklistClient?, connected: Bool, generation: String? = nil) {
-        self.ticket = ticket
-        self.record = record
-        self.client = client
-        self.connected = connected
-        self.generation = generation
-    }
-
-    public var body: some View {
-        Group {
-            if let ref = DetailRequestReference(activeOn: record, ticket: ticket) {
-                requestButton(ref)
-            }
-            if let client, connected, let revision = record["revision"].integer, revision > 0 {
-                DetailRequestHistory(ticket: ticket, revision: revision, generation: generation, client: client)
-                    .id(DetailRequestHistory.Identity(ticket: ticket, revision: revision, generation: generation,
-                                                      client: ObjectIdentifier(client)))
-            }
-        }
-        .sheet(item: $selected) { reference in
-            if let client, connected { DetailRequestPreview(reference: reference, client: client) }
-        }
-        .onChange(of: connected) { _, live in if !live { selected = nil } }
-        .onChange(of: generation.opaqueID) { _, _ in selected = nil }
-        .onChange(of: ticket) { _, _ in selected = nil }
-        .onChange(of: record["active_verification_request_id"].string.opaqueID) { _, _ in selected = nil }
-    }
-
-    private func requestButton(_ ref: DetailRequestReference) -> some View {
-        section("Owner request") {
-            Button("Open verification request", systemImage: "person.crop.circle.badge.questionmark") { selected = ref }
-                .disabled(!connected || client == nil)
-        }
-    }
-}
-
 struct DetailRequestReference: Identifiable, Sendable {
     let id: OpaqueID
     let ticket: WatchID
