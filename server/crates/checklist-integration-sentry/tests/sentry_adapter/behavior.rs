@@ -16,6 +16,43 @@ use checklist_integration_sentry::{SentryConfig, SentryIssueSource, sentry_manif
 use crate::fixtures::{base_ctx, primary_scope, valid_cred};
 use crate::server::{FakeSentryState, SharedState, spawn_fake_sentry};
 
+#[tokio::test]
+async fn nullable_event_data_and_numeric_attachment_ids_preserve_the_snapshot() {
+    let (source, _, region) = spawn_split_region_adapter("us.sentry.io").await;
+    {
+        let mut state = region.lock().unwrap();
+        let event = state
+            .events
+            .get_mut(&("1001".into(), "latest".into()))
+            .unwrap();
+        event["tags"] = json!([{"key":"optional","value":null},{"key":"attempt","value":2}]);
+        event["contexts"] = json!(null);
+        event["entries"] = json!(null);
+        state.attachments_list.get_mut("evt-rec-1001").unwrap()[0]["id"] = json!(123);
+    }
+    let item = source
+        .fetch_item_full(
+            &base_ctx("us.sentry.io"),
+            &valid_cred(),
+            &primary_scope("us.sentry.io"),
+            "1001",
+        )
+        .await
+        .unwrap();
+    let raw = &item.raw_payloads["latest_event"];
+    assert!(raw["contexts"].is_null());
+    assert_eq!(raw["tags"][1]["value"], 2);
+    assert_eq!(
+        item.raw_payloads["attachments"][0]["attachments"][0]["id"],
+        123
+    );
+    assert!(
+        item.attachments
+            .iter()
+            .any(|a| a.download_url.contains("/123/"))
+    );
+}
+
 pub(crate) async fn spawn_split_region_adapter(
     region_host: &str,
 ) -> (SentryIssueSource, SharedState, SharedState) {

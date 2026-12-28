@@ -3,15 +3,24 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+fn string_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::String(text) if !text.trim().is_empty() => Ok(text),
+        Value::Number(id) if id.is_u64() => Ok(id.to_string()),
+        _ => Err(serde::de::Error::custom("expected Sentry identifier")),
+    }
+}
+
 /// Sentry issue object returned by list and detail endpoints.
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct SentryIssue {
+    #[serde(deserialize_with = "string_id")]
     pub(crate) id: String,
     #[serde(default, rename = "shortId")]
     pub(crate) short_id: String,
     #[serde(default)]
     pub(crate) title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::event::null_default")]
     pub(crate) culprit: String,
     #[serde(default)]
     pub(crate) permalink: Option<String>,
@@ -39,9 +48,9 @@ pub(crate) struct SentryIssue {
     pub(crate) first_release: Option<SentryReleaseRef>,
     #[serde(default, rename = "lastRelease")]
     pub(crate) last_release: Option<SentryReleaseRef>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::event::null_default")]
     pub(crate) tags: Vec<SentryIssueTagSummary>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::event::null_default")]
     pub(crate) activity: Vec<SentryActivity>,
 }
 
@@ -119,7 +128,11 @@ pub(crate) struct SentryAssignee {
 pub(crate) struct SentryIssueTagSummary {
     #[serde(default)]
     pub(crate) key: String,
-    #[serde(default, rename = "topValues")]
+    #[serde(
+        default,
+        rename = "topValues",
+        deserialize_with = "super::event::null_default"
+    )]
     pub(crate) top_values: Vec<SentryTagTopValue>,
 }
 
@@ -152,6 +165,7 @@ pub(crate) struct SentryUserBrief {
 /// Issue comment/note returned by `GET/POST /api/0/organizations/{org}/issues/{id}/comments/`.
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct SentryComment {
+    #[serde(deserialize_with = "string_id")]
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) text: Option<String>,
@@ -183,6 +197,7 @@ pub(crate) struct SentryCommentData {
 /// Event attachment metadata returned by `/events/{event_id}/attachments/`.
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct SentryAttachment {
+    #[serde(deserialize_with = "string_id")]
     pub(crate) id: String,
     pub(crate) name: String,
     #[serde(default)]

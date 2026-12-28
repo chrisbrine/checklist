@@ -46,10 +46,28 @@ pub(super) async fn fetch_item_full(
         project: &project,
         external_id,
     };
-    let issue_resp = fetch_issue_detail(source, ctx, credential, &target).await?;
-    let latest = fetch_optional_event(source, ctx, credential, &target, "latest").await?;
-    let recommended = fetch_optional_event(source, ctx, credential, &target, "recommended").await?;
-    let (comments, comments_raw) = fetch_issue_comments(source, ctx, credential, &target).await?;
+    fetch_details(source, ctx, credential, scope, &target).await
+}
+
+async fn fetch_details(
+    source: &SentryIssueSource,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+    scope: &ExternalScope,
+    target: &IssueTarget<'_>,
+) -> Result<ExternalItem, SourceError> {
+    let issue_resp = fetch_issue_detail(source, ctx, credential, target)
+        .await
+        .inspect_err(|e| audit_failure("sentry_issue", e))?;
+    let latest = fetch_optional_event(source, ctx, credential, target, "latest")
+        .await
+        .inspect_err(|e| audit_failure("sentry_latest", e))?;
+    let recommended = fetch_optional_event(source, ctx, credential, target, "recommended")
+        .await
+        .inspect_err(|e| audit_failure("sentry_recommended", e))?;
+    let (comments, comments_raw) = fetch_issue_comments(source, ctx, credential, target)
+        .await
+        .inspect_err(|e| audit_failure("sentry_comments", e))?;
     let mut raw_payloads = init_raw_payloads(
         issue_resp.raw,
         latest.as_ref().map(|(_, raw)| raw),
@@ -64,15 +82,16 @@ pub(super) async fn fetch_item_full(
         source,
         ctx,
         credential,
-        &target,
+        target,
         &event_ids,
         &mut raw_payloads,
     )
-    .await?;
+    .await
+    .inspect_err(|e| audit_failure("sentry_attachments", e))?;
     Ok(assemble_item(AssembleArgs {
         source,
         scope,
-        target: &target,
+        target,
         observed_at: ctx.observed_at,
         issue: issue_resp.value,
         recommended: recommended.as_ref().map(|(e, _)| e),
@@ -81,6 +100,22 @@ pub(super) async fn fetch_item_full(
         attachments,
         raw_payloads,
     }))
+}
+
+// Keep upstream text, URLs, identifiers and response data outside the audit log.
+fn audit_failure(operation: &'static str, error: &SourceError) {
+    if let SourceError::ProviderUnreachable { status, message } = error {
+        let reason_code = if message.starts_with("unexpected Sentry JSON shape:") {
+            "unexpected_shape"
+        } else if message.starts_with("invalid JSON from Sentry:") {
+            "invalid_json"
+        } else {
+            "provider_unreachable"
+        };
+        tracing::warn!(target: "checklist_integration_edge::audit",
+            route = "execute", operation, provider_id = "sentry", status = *status,
+            reason_code, "edge_event");
+    }
 }
 
 async fn fetch_issue_detail(

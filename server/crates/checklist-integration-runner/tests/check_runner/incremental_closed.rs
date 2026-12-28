@@ -22,6 +22,40 @@ fn source_cfg(scope: &str, items: Vec<FakeItemRecord>) -> FakeSourceConfig {
 }
 
 #[tokio::test]
+async fn stale_open_listing_cannot_import_a_resolved_or_ignored_issue() {
+    use NormalizedExternalState::{Ignored, Open, Resolved};
+    let scope = "acme/stale-open";
+    let now = OffsetDateTime::now_utc() - Duration::hours(1);
+    let items = |offset| {
+        vec![mock_item(
+            scope,
+            "42",
+            Open,
+            now + Duration::minutes(offset),
+        )]
+    };
+    let (fx, src, runtime, _) =
+        TestHarness::start_swappable_runtime(scope, items(0), "tok_inc_ok", "inc-bot").await;
+    for (offset, state) in [(1, Resolved), (2, Ignored)] {
+        src.replace(source_cfg(scope, items(offset)));
+        src.change_before_fetch(state);
+        assert_eq!(fx.run_global_check(&runtime).await, (0, 1, 0));
+        let row = fx
+            .store
+            .lookup_latest_external_item(TEST_PROVIDER, TEST_HOST, scope, "42")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.disposition, ExternalItemDisposition::SkippedClosed);
+        assert!(row.task_id.is_none());
+    }
+    src.replace(source_cfg(scope, items(3)));
+    assert_eq!(fx.run_global_check(&runtime).await, (1, 0, 0));
+    assert_eq!(fx.run_global_check(&runtime).await, (0, 1, 0));
+    fx.teardown().await;
+}
+
+#[tokio::test]
 async fn incremental_check_emits_close_elsewhere_for_linked_item_and_skips_unlinked_closed() {
     let t0 = OffsetDateTime::now_utc() - Duration::hours(1);
     let scope = "acme/inc-closed-repo";

@@ -104,6 +104,27 @@ async fn fetch_and_handoff(
     exec.runner
         .wait_for_write_admission(exec.run_id, exec.project_id, exec.links_total)
         .await?;
+    // An issue may close between the list and detail requests. Keep live
+    // records intact so existing ticket activity can still observe closures.
+    if plan.is_new_candidate && item.normalized_state != NormalizedExternalState::Open {
+        if plan.existing.is_none() {
+            let closed = ExternalItemSummary {
+                normalized_state: item.normalized_state,
+                state_label: item.state_label,
+                updated_at: item.updated_at,
+                ..plan.summary.clone()
+            };
+            record_skipped_summary(
+                exec,
+                target.link,
+                &closed,
+                ExternalItemDisposition::SkippedClosed,
+            )
+            .await?;
+        }
+        tallies.skipped += 1;
+        return Ok(None);
+    }
     let outcome = exec
         .runner
         .processor()

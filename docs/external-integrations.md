@@ -373,7 +373,7 @@ An open issue or unresolved error that matches the link’s filters and [start m
 
 - By default, GitHub and Gitea import open issues. Both exclude pull requests. GitHub skips items with a `pull_request` object. Gitea requests `type=issues` and checks that `pull_request` is null.
 - Sentry imports unresolved issues by default (`is:unresolved`). Empty environment and level filters include all environments and levels.
-- The default filter is `include_closed=false`. Incremental checks request `include_closed=true` to detect closures and resolutions on linked tickets (CL-938). This expands what a check can fetch. A closed or resolved item cannot create a Draft while in that state.
+- The default filter is `include_closed=false`. Incremental checks request `include_closed=true` to detect closures and resolutions on linked tickets (CL-938). The runner checks the full item again before intake (CL-979). If it closed or resolved after listing, Checklist skips the Draft and can import it after it reopens.
 - **No external comment at import:** Importing an item creates zero comments or state changes on GitHub, Sentry or Gitea.
 
 ### 4.2 Mandatory Draft ticket contract

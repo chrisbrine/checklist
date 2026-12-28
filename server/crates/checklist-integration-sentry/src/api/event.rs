@@ -7,6 +7,21 @@ use serde_json::Value;
 
 use crate::api::issue::SentryReleaseRef;
 
+pub(super) fn null_default<'de, T: Deserialize<'de> + Default, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn tag_text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::String(text) => Ok(text),
+        Value::Null => Ok(String::new()),
+        val @ (Value::Bool(_) | Value::Number(_)) => Ok(val.to_string()),
+        _ => Err(serde::de::Error::custom("expected scalar Sentry tag")),
+    }
+}
+
 /// Full Sentry event payload from `/events/latest/` or `/events/recommended/`.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct SentryEvent {
@@ -26,13 +41,13 @@ pub(crate) struct SentryEvent {
     pub(crate) date_created: Option<String>,
     #[serde(default)]
     pub(crate) release: Option<SentryReleaseRef>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub(crate) tags: Vec<SentryEventTag>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub(crate) contexts: BTreeMap<String, Value>,
     #[serde(default)]
     pub(crate) user: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub(crate) entries: Vec<SentryEventEntry>,
 }
 
@@ -92,7 +107,7 @@ impl SentryEvent {
 pub(crate) struct SentryEventTag {
     #[serde(default)]
     pub(crate) key: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "tag_text")]
     pub(crate) value: String,
 }
 

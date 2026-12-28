@@ -19,6 +19,7 @@ pub(crate) struct SwappableSource {
     manifest: IntegrationProviderManifest,
     inner: Mutex<Arc<FakeIssueSource>>,
     observed_include_closed: Mutex<Vec<bool>>,
+    next_fetch_state: Mutex<Option<NormalizedExternalState>>,
 }
 
 impl SwappableSource {
@@ -29,6 +30,7 @@ impl SwappableSource {
             manifest,
             inner: Mutex::new(inner),
             observed_include_closed: Mutex::new(Vec::new()),
+            next_fetch_state: Mutex::new(None),
         })
     }
 
@@ -43,6 +45,17 @@ impl SwappableSource {
 
     pub(crate) fn recorded_include_closed(&self) -> Vec<bool> {
         self.observed_include_closed.lock().expect("lock").clone()
+    }
+
+    pub(crate) fn change_before_fetch(&self, state: NormalizedExternalState) {
+        *self.next_fetch_state.lock().unwrap() = Some(state);
+    }
+
+    fn apply_fetch_state(&self, item: &mut ExternalItem) {
+        if let Some(state) = self.next_fetch_state.lock().unwrap().take() {
+            item.normalized_state = state;
+            item.state_label = state.default_label().to_owned();
+        }
     }
 }
 
@@ -99,9 +112,11 @@ impl IssueSource for SwappableSource {
     ) -> SourceFuture<'a, Result<ExternalItem, SourceError>> {
         let inner = self.current();
         Box::pin(async move {
-            inner
+            let mut item = inner
                 .fetch_item_full(ctx, credential, scope, external_id)
-                .await
+                .await?;
+            self.apply_fetch_state(&mut item);
+            Ok(item)
         })
     }
 
