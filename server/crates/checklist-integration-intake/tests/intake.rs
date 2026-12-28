@@ -6,6 +6,7 @@ mod common;
 mod intake {
     mod atomicity;
     mod builders;
+    mod cl997_regressions;
     mod containers;
     mod draft_intake;
     mod driver;

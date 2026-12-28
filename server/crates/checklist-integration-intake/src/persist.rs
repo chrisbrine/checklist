@@ -3,11 +3,11 @@
 
 mod attachments;
 
-use checklist_store_core::{Lane, Primary, lock_project_work};
+use checklist_store_core::{Lane, Primary};
 use checklist_store_events::{EventDraft, finish_transaction};
 use checklist_store_integrations::{
     ExternalItemDisposition, ExternalItemRecord, IntakeOutcome, get_link, import_item_in_tx,
-    lookup_latest_external_item,
+    lock_intake_order, lookup_latest_external_item,
 };
 use checklist_store_projects::{Actor, new_id};
 use serde_json::{Value, json};
@@ -94,7 +94,7 @@ async fn should_materialize_ticket(
     prepared: &PreparedIntakeItem,
 ) -> Result<bool, IntakeError> {
     let link = get_link(db, &prepared.atomic_input.link_id).await?;
-    lock_project_work(db, &link.project_id).await?;
+    lock_intake_order(db, &link.project_id).await?;
     let latest = lookup_latest_external_item(
         db,
         &link.provider_id,

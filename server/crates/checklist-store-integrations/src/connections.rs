@@ -3,7 +3,12 @@
 mod queries;
 mod row;
 
-pub use queries::{get_connection, list_connections, load_connection_credential};
+pub(crate) use queries::decode_credential_storage;
+pub use queries::{
+    get_connection, get_connections_by_ids, has_eligible_active_link, list_all_connections,
+    list_connections, load_connection_credential,
+};
+pub(crate) use row::conn_columns;
 
 use checklist_integration_core::{CredentialKind, IntegrationReasonCode, SetupMethodKind};
 use checklist_store_projects::new_id;
@@ -15,11 +20,9 @@ use crate::codec::{enum_to_wire, normalize_host, require_non_empty};
 use crate::error::IntegrationStoreError;
 use crate::types::{ConnectionRecord, ConnectionState, CredentialStorage};
 use row::{
-    ConnectionRow, CredentialColumns, conn_columns, decode_row, validate_account_health,
-    validate_create_connection, validate_credential,
+    CredentialColumns, validate_account_health, validate_create_connection, validate_credential,
 };
 
-/// Input for creating a new `integration_connections` record.
 #[derive(Clone, Debug)]
 pub struct CreateConnectionInput {
     pub provider_id: String,
@@ -37,7 +40,6 @@ pub struct CreateConnectionInput {
     pub created_by: String,
 }
 
-/// Input for updating metadata or rotating credentials on an existing connection.
 #[derive(Clone, Debug)]
 pub struct EditConnectionInput {
     pub id: String,
@@ -51,7 +53,6 @@ pub struct EditConnectionInput {
     pub last_checked_at: Option<OffsetDateTime>,
 }
 
-/// Result of revoking a connection and cascading state to links and outbox actions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevokeConnectionOutcome {
     pub connection: ConnectionRecord,
@@ -59,7 +60,6 @@ pub struct RevokeConnectionOutcome {
     pub actions_canceled: u64,
 }
 
-/// Insert a new active or needs-attention integration connection.
 pub async fn create_connection(
     db: &mut PgConnection,
     input: &CreateConnectionInput,
@@ -67,7 +67,6 @@ pub async fn create_connection(
     create_connection_with_id(db, &new_id(), input).await
 }
 
-/// Insert a new integration connection with a caller-supplied primary key ID.
 pub async fn create_connection_with_id(
     db: &mut PgConnection,
     id: &str,
@@ -75,16 +74,15 @@ pub async fn create_connection_with_id(
 ) -> Result<ConnectionRecord, IntegrationStoreError> {
     require_non_empty(id, "connection_id", 128)?;
     let prepared = validate_create_connection(input)?;
-    let row = sqlx::query_as::<_, ConnectionRow>(concat!(
+    Ok(sqlx::query_as::<_, ConnectionRecord>(concat!(
         "INSERT INTO checklist.integration_connections (
              id, provider_id, host, account_display, setup_method, credential_kind,
              credential_ciphertext, credential_key_version, vault_secret_name,
-             granted_scopes, missing_permissions, permission_summary,
-             state, reason_code, expires_at, last_checked_at,
-             revision, created_at, created_by, updated_at, revoked_at
+             granted_scopes, missing_permissions, permission_summary, state, reason_code,
+             expires_at, last_checked_at, revision, created_at, created_by, updated_at, revoked_at
          ) VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-             $13, $14, $15, clock_timestamp(), 1, clock_timestamp(), $16, clock_timestamp(), NULL
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+             clock_timestamp(), 1, clock_timestamp(), $16, clock_timestamp(), NULL
          ) RETURNING ",
         conn_columns!()
     ))
@@ -105,8 +103,7 @@ pub async fn create_connection_with_id(
     .bind(input.expires_at)
     .bind(&input.created_by)
     .fetch_one(db)
-    .await?;
-    decode_row(row)
+    .await?)
 }
 
 struct PreparedEdit<'a> {
@@ -118,7 +115,6 @@ struct PreparedEdit<'a> {
     last_checked_at: Option<OffsetDateTime>,
 }
 
-/// Revision-checked edit of connection metadata and/or credential rotation.
 pub async fn edit_connection(
     db: &mut PgConnection,
     input: &EditConnectionInput,
@@ -126,7 +122,7 @@ pub async fn edit_connection(
     let current = get_connection(db, &input.id).await?;
     if current.state == ConnectionState::Revoked {
         return Err(IntegrationStoreError::conflict(
-            "cannot edit a revoked connection",
+            "cannot edit revoked connection",
         ));
     }
     if current.revision != input.expected_revision {
@@ -143,12 +139,11 @@ pub async fn edit_connection(
             vault_secret_name: None,
         },
     };
-    let row = apply_connection_edit(db, input, &prepared, creds)
+    apply_connection_edit(db, input, &prepared, creds)
         .await?
         .ok_or(IntegrationStoreError::RevisionConflict {
             current_revision: current.revision,
-        })?;
-    decode_row(row)
+        })
 }
 
 fn prepare_connection_edit<'a>(
@@ -186,14 +181,14 @@ async fn apply_connection_edit(
     input: &EditConnectionInput,
     prepared: &PreparedEdit<'_>,
     creds: CredentialColumns<'_>,
-) -> Result<Option<ConnectionRow>, IntegrationStoreError> {
+) -> Result<Option<ConnectionRecord>, IntegrationStoreError> {
     let kind = input.credential.as_ref().map(|(kind, _)| *kind);
     let method = kind.map(|k| match k {
         CredentialKind::GithubAppInstallation => SetupMethodKind::AppFlow,
         CredentialKind::VaultReference => SetupMethodKind::VaultReference,
         _ => SetupMethodKind::Token,
     });
-    Ok(sqlx::query_as::<_, ConnectionRow>(concat!(
+    Ok(sqlx::query_as::<_, ConnectionRecord>(concat!(
         "UPDATE checklist.integration_connections
          SET account_display = $3,
              credential_ciphertext = CASE WHEN $4 THEN $5 ELSE credential_ciphertext END,
@@ -225,7 +220,6 @@ async fn apply_connection_edit(
     .await?)
 }
 
-/// Update account-wide connection health (`active` or `needs_attention` with account-level reason).
 pub async fn set_connection_health(
     db: &mut PgConnection,
     id: &str,
@@ -236,13 +230,11 @@ pub async fn set_connection_health(
     validate_account_health(state, reason_code)?;
     let missing = serde_json::to_value(missing_permissions)
         .map_err(|_| IntegrationStoreError::invalid("invalid missing_permissions"))?;
-    let row = sqlx::query_as::<_, ConnectionRow>(concat!(
+    sqlx::query_as::<_, ConnectionRecord>(concat!(
         "UPDATE checklist.integration_connections
          SET state = $2, reason_code = $3, missing_permissions = $4,
-             last_checked_at = clock_timestamp(),
-             revision = revision + 1, updated_at = clock_timestamp()
-         WHERE id = $1 AND state <> 'revoked'
-         RETURNING ",
+             last_checked_at = clock_timestamp(), revision = revision + 1, updated_at = clock_timestamp()
+         WHERE id = $1 AND state <> 'revoked' RETURNING ",
         conn_columns!()
     ))
     .bind(id)
@@ -251,12 +243,9 @@ pub async fn set_connection_health(
     .bind(missing)
     .fetch_optional(db)
     .await?
-    .ok_or(IntegrationStoreError::NotFound)?;
-    decode_row(row)
+    .ok_or(IntegrationStoreError::NotFound)
 }
 
-/// Revoke a connection: erase ciphertext/vault reference, set active links `no_account`,
-/// and cancel pending outbox rows with `canceled_disconnect` (§2.1 #1–#2, §7.2).
 pub async fn revoke_connection(
     db: &mut PgConnection,
     id: &str,
@@ -268,13 +257,12 @@ pub async fn revoke_connection(
             current_revision: current.revision,
         });
     }
-    let row = sqlx::query_as::<_, ConnectionRow>(concat!(
+    let connection = sqlx::query_as::<_, ConnectionRecord>(concat!(
         "UPDATE checklist.integration_connections
          SET state = 'revoked', credential_ciphertext = NULL, credential_key_version = NULL,
              vault_secret_name = NULL, reason_code = NULL, revoked_at = clock_timestamp(),
              revision = revision + 1, updated_at = clock_timestamp()
-         WHERE id = $1 AND revision = $2 AND state <> 'revoked'
-         RETURNING ",
+         WHERE id = $1 AND revision = $2 AND state <> 'revoked' RETURNING ",
         conn_columns!()
     ))
     .bind(id)
@@ -284,7 +272,6 @@ pub async fn revoke_connection(
     .ok_or(IntegrationStoreError::conflict(
         "connection already revoked or revision changed",
     ))?;
-
     let links_marked_no_account = sqlx::query(
         "UPDATE checklist.integration_links
          SET state = 'no_account', revision = revision + 1, updated_at = clock_timestamp()
@@ -294,20 +281,18 @@ pub async fn revoke_connection(
     .execute(&mut *db)
     .await?
     .rows_affected();
-
     let actions_canceled = sqlx::query(
         "UPDATE checklist.integration_actions
-         SET state = 'canceled_disconnect', completed_at = clock_timestamp(),
-             updated_at = clock_timestamp()
-         WHERE connection_id = $1 AND state = 'pending'",
+         SET state = 'canceled_disconnect', lease_owner = NULL, lease_expires_at = NULL,
+             completed_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE connection_id = $1 AND state IN ('pending', 'leased')",
     )
     .bind(id)
     .execute(&mut *db)
     .await?
     .rows_affected();
-
     Ok(RevokeConnectionOutcome {
-        connection: decode_row(row)?,
+        connection,
         links_marked_no_account,
         actions_canceled,
     })

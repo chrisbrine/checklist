@@ -6,7 +6,7 @@ use checklist_domain::identity::identifier_valid;
 use checklist_store_core::{Error as StoreError, Lane};
 use checklist_store_integrations::{
     CheckRunRecord, CheckRunScopeKind as Sk, CheckRunState as Cs, ConnectionRecord,
-    ConnectionState, IntegrationLinkRecord, LinkState,
+    IntegrationLinkRecord, LinkState,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -93,7 +93,7 @@ async fn load_visible_connections(
     links: &[IntegrationLinkRecord],
 ) -> ApiRes<Vec<Value>> {
     let store = svc.store.integrations();
-    let mut conns = store.list_connections(prov, None, 200).await?;
+    let mut conns = store.list_all_connections(prov, None).await?;
     if !show {
         let refs: BTreeSet<&str> = links.iter().map(|l| l.connection_id.as_str()).collect();
         let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
@@ -242,18 +242,7 @@ pub(crate) async fn compute_next_run_at(
     latest: Option<&CheckRunRecord>,
 ) -> ApiRes<Option<String>> {
     let Some(h) = hours else { return Ok(None) };
-    let store = svc.store.integrations();
-    let links = store.list_active_links().await?;
-    if links.is_empty() {
-        return Ok(None);
-    }
-    let active: BTreeSet<String> = store
-        .list_connections(None, Some(ConnectionState::Active), 200)
-        .await?
-        .into_iter()
-        .map(|c| c.id)
-        .collect();
-    if !links.iter().any(|l| active.contains(&l.connection_id)) {
+    if !svc.store.integrations().has_eligible_active_link().await? {
         return Ok(None);
     }
     let next = match latest {

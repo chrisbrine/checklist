@@ -1,6 +1,7 @@
 use super::{Store, backup_schedule};
 use checklist_api_integrations::registry::shared_provider_registry;
 use checklist_integration_edge::IntegrationEdgeClient as Edge;
+pub(super) use checklist_integration_runner::server_hook::WritebackSupervisor;
 use checklist_integration_runner::server_hook::tick_for_store;
 use checklist_integration_writeback as wb;
 use checklist_store_integrations::IntegrationStore;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 pub(super) async fn maintenance_turn(
     store: &Store,
     schedule: &mut backup_schedule::ScheduleTurns,
+    writeback: &mut WritebackSupervisor,
     notes: HealthNotes,
 ) {
     log_err(
@@ -17,7 +19,7 @@ pub(super) async fn maintenance_turn(
         "verified backup wake refused",
     );
     schedule.run(store).await;
-    integration_turn(store).await;
+    integration_turn(store, writeback).await;
     log_err(
         store.retention_scan_turn().await,
         "ticket retention scan refused",
@@ -33,7 +35,7 @@ pub(super) async fn maintenance_turn(
     );
 }
 
-async fn integration_turn(store: &Store) {
+async fn integration_turn(store: &Store, writeback: &mut WritebackSupervisor) {
     let int: IntegrationStore = store.integrations().clone();
     let reg = shared_provider_registry();
     let Some((edge, reg)) = tick_for_store(store.primary(), int.clone(), reg).await else {
@@ -42,7 +44,7 @@ async fn integration_turn(store: &Store) {
     let (edge, cfg): (Edge, _) = (edge, wb::WritebackWorkerConfig::new("checklist-server"));
     let w =
         wb::WritebackOutboxWorker::new(int, reg, Arc::new(wb::EdgeBridgeExecutor::new(edge)), cfg);
-    tokio::spawn(async move {
+    writeback.try_spawn(async move {
         if let Err(err) = w.drain_once().await {
             tracing::warn!(code = err.code(), "integration write-back drain refused");
         }

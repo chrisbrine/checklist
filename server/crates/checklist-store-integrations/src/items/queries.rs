@@ -9,8 +9,7 @@ use crate::codec::{enum_to_wire, normalize_host};
 use crate::error::IntegrationStoreError;
 use crate::items::LinkExistingTicketInput;
 use crate::items::row::{
-    ExternalItemRow, bind_observation_fields, decode_item_row, encode_observation,
-    encode_optional_counts, item_columns,
+    bind_observation_fields, encode_observation, encode_optional_counts, item_columns,
 };
 use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord};
 
@@ -50,7 +49,7 @@ async fn fetch_external_item_by_identity(
     generation: Option<i32>,
 ) -> Result<Option<ExternalItemRecord>, IntegrationStoreError> {
     let (provider_id, host, external_scope, external_id) = coords;
-    let row = sqlx::query_as::<_, ExternalItemRow>(concat!(
+    Ok(sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "SELECT ",
         item_columns!(),
         " FROM checklist.external_items
@@ -64,8 +63,7 @@ async fn fetch_external_item_by_identity(
     .bind(external_id)
     .bind(generation)
     .fetch_optional(db)
-    .await?;
-    row.map(decode_item_row).transpose()
+    .await?)
 }
 
 /// List external items associated with one ticket (`external_items_project_task_idx`).
@@ -74,7 +72,7 @@ pub async fn list_ticket_external_items(
     project_id: &str,
     task_id: &str,
 ) -> Result<Vec<ExternalItemRecord>, IntegrationStoreError> {
-    let rows = sqlx::query_as::<_, ExternalItemRow>(concat!(
+    Ok(sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "SELECT ",
         item_columns!(),
         " FROM checklist.external_items
@@ -84,8 +82,7 @@ pub async fn list_ticket_external_items(
     .bind(project_id)
     .bind(task_id)
     .fetch_all(db)
-    .await?;
-    rows.into_iter().map(decode_item_row).collect()
+    .await?)
 }
 
 /// Shared insert parameters for `insert_external_item` (used by intake, skipped, and manual link).
@@ -139,10 +136,10 @@ pub(crate) use build_insert_item;
 pub(crate) async fn insert_external_item(
     db: &mut PgConnection,
     params: &InsertExternalItem<'_>,
-) -> Result<Result<ExternalItemRow, sqlx::Error>, IntegrationStoreError> {
+) -> Result<Result<ExternalItemRecord, sqlx::Error>, IntegrationStoreError> {
     let id = new_id();
     let counts = encode_optional_counts(params.counts)?;
-    let res = sqlx::query_as::<_, ExternalItemRow>(concat!(
+    let res = sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "INSERT INTO checklist.external_items (
              id, provider_id, host, external_scope, external_id, regression_generation,
              external_key, short_ref, url, project_id, link_id, task_id,
@@ -183,35 +180,22 @@ pub(crate) async fn insert_external_item(
     Ok(res)
 }
 
-/// Re-attach an existing `unlinked` / `skipped_closed` / `skipped_only_new` row in place.
 pub(crate) async fn reattach_external_item(
     db: &mut PgConnection,
     item_id: &str,
     input: &LinkExistingTicketInput,
-) -> Result<Result<Option<ExternalItemRow>, sqlx::Error>, IntegrationStoreError> {
-    let query = sqlx::query_as::<_, ExternalItemRow>(concat!(
+) -> Result<Result<Option<ExternalItemRecord>, sqlx::Error>, IntegrationStoreError> {
+    let query = sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "UPDATE checklist.external_items
-         SET project_id = $2,
-             link_id = COALESCE($3, link_id),
-             task_id = $4,
-             relation_kind = 'linked',
-             disposition = 'linked',
-             external_key = $5,
-             short_ref = $6,
-             url = $7,
-             normalized_state = $8,
-             state_label = $9,
-             visibility = $10,
-             counts = $11,
+         SET project_id = $2, link_id = COALESCE($3, link_id), task_id = $4,
+             relation_kind = 'linked', disposition = 'linked', external_key = $5,
+             short_ref = $6, url = $7, normalized_state = $8, state_label = $9,
+             visibility = $10, counts = $11,
              last_external_updated_at = COALESCE($12, last_external_updated_at),
-             observed_at = $13,
-             content_sha256 = $14,
-             last_error_code = NULL,
+             observed_at = $13, content_sha256 = $14, last_error_code = NULL,
              updated_at = clock_timestamp()
-         WHERE id = $1
-           AND task_id IS NULL
-           AND disposition IN ('unlinked', 'skipped_closed', 'skipped_only_new')
-         RETURNING ",
+         WHERE id = $1 AND task_id IS NULL
+           AND disposition IN ('unlinked', 'skipped_closed', 'skipped_only_new') RETURNING ",
         item_columns!()
     ))
     .bind(item_id)

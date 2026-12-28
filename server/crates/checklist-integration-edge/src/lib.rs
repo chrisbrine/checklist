@@ -36,8 +36,9 @@ pub use logging::{
     init_subscriber, sanitize_correlation_id, sanitize_provider_id,
 };
 pub use protocol::{
-    ConsumeHandleRequest, ConsumeHandleResponse, EdgeCredentialInput, EdgeErrorBody,
-    EdgeErrorEnvelope, EdgeExecuteRequest, EdgeExecuteResponse, EdgeHealthResponse, EdgeOperation,
+    ATTACHMENT_MEDIA_TYPE_HEADER, ATTACHMENT_SHA256_HEADER, ConsumeHandleRequest,
+    ConsumeHandleResponse, EdgeCredentialInput, EdgeErrorBody, EdgeErrorEnvelope,
+    EdgeExecuteRequest, EdgeExecuteResponse, EdgeHealthResponse, EdgeOperation,
     EdgeOperationResult, ManagedAttachmentTarget, ProvisionWebhookSecretRequest,
     ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
     ROUTE_HEALTH_LIVE, ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,

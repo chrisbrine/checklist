@@ -1,38 +1,68 @@
 //! Wire string encoding/decoding helpers and deterministic UUIDv5 intake IDs.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 
 use crate::error::IntegrationStoreError;
 use crate::types::ExternalItemIdentity;
 
-/// Fixed RFC 4122 namespace UUID for deterministic intake command IDs
-/// (`docs/external-integrations.md` §2.1 #3).
 const INTAKE_COMMAND_NAMESPACE: Uuid = Uuid::from_bytes([
     0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
 ]);
 
-/// Serialize a canonical `checklist-integration-core` snake_case enum to its SQL text token.
+fn col_err(col: &str, err: serde_json::Error) -> sqlx::Error {
+    sqlx::Error::ColumnDecode {
+        index: col.to_owned(),
+        source: Box::new(err),
+    }
+}
+
+pub(crate) fn col_enum<T: for<'de> Deserialize<'de>>(r: &PgRow, c: &str) -> Result<T, sqlx::Error> {
+    serde_json::from_value(Value::String(r.try_get(c)?)).map_err(|e| col_err(c, e))
+}
+
+pub(crate) fn col_opt_enum<T: for<'de> Deserialize<'de>>(
+    r: &PgRow,
+    c: &str,
+) -> Result<Option<T>, sqlx::Error> {
+    r.try_get::<Option<String>, _>(c)?
+        .map(|s| serde_json::from_value(Value::String(s)).map_err(|e| col_err(c, e)))
+        .transpose()
+}
+
+pub(crate) fn col_json<T: for<'de> Deserialize<'de>>(r: &PgRow, c: &str) -> Result<T, sqlx::Error> {
+    serde_json::from_value(r.try_get::<Value, _>(c)?).map_err(|e| col_err(c, e))
+}
+
+pub(crate) fn col_opt_json<T: for<'de> Deserialize<'de>>(
+    r: &PgRow,
+    c: &str,
+) -> Result<Option<T>, sqlx::Error> {
+    r.try_get::<Option<Value>, _>(c)?
+        .map(|v| serde_json::from_value(v).map_err(|e| col_err(c, e)))
+        .transpose()
+}
+
 pub(crate) fn enum_to_wire<T: Serialize>(value: &T) -> Result<String, IntegrationStoreError> {
     match serde_json::to_value(value) {
-        Ok(serde_json::Value::String(text)) => Ok(text),
+        Ok(Value::String(text)) => Ok(text),
         _ => Err(IntegrationStoreError::invalid(
-            "enum value did not encode to string",
+            "enum did not encode to string",
         )),
     }
 }
 
-/// Deserialize a SQL text token into a canonical `checklist-integration-core` enum.
 pub(crate) fn enum_from_wire<T: for<'de> Deserialize<'de>>(
     raw: &str,
     field: &'static str,
 ) -> Result<T, IntegrationStoreError> {
-    serde_json::from_value(serde_json::Value::String(raw.to_owned())).map_err(|_| {
+    serde_json::from_value(Value::String(raw.to_owned())).map_err(|_| {
         IntegrationStoreError::conflict(format!("invalid {field} stored value: {raw}"))
     })
 }
 
-/// Validate a provider slug (`^[a-z0-9][a-z0-9_-]{0,63}$`, §1.2).
 pub(crate) fn validate_provider_id(provider_id: &str) -> Result<(), IntegrationStoreError> {
     let bytes = provider_id.as_bytes();
     let valid_first = bytes
@@ -50,7 +80,6 @@ pub(crate) fn validate_provider_id(provider_id: &str) -> Result<(), IntegrationS
     }
 }
 
-/// Validate a non-empty trimmed field within a byte length bound.
 pub(crate) fn require_non_empty(
     value: &str,
     field: &'static str,
@@ -65,13 +94,10 @@ pub(crate) fn require_non_empty(
     Ok(())
 }
 
-/// Normalize a DNS hostname per RFC 4343 (trimmed ASCII lowercase).
 pub(crate) fn normalize_host(host: &str) -> String {
     host.trim().to_ascii_lowercase()
 }
 
-/// Deterministic RFC 4122 UUIDv5 over the fixed namespace and
-/// `(store_incarnation, provider_id, host, external_scope, external_id, regression_generation)`.
 pub fn deterministic_intake_command_id(
     store_incarnation: Uuid,
     identity: &ExternalItemIdentity,

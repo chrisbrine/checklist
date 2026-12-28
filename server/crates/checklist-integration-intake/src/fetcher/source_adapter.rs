@@ -7,15 +7,16 @@ use std::sync::Arc;
 use checklist_domain::identity::Digest;
 use checklist_integration_core::{
     ATTACHMENT_MAX_BYTES, AttachmentDownloadRequest, BoundedMemorySink, ChangedItemsPage,
-    ChangedItemsRequest, DEFAULT_MAX_RESPONSE_BYTES, DownloadedAttachment, EdgeRequestContext,
-    ExternalAttachmentRef, ExternalItem, IntegrationProviderRegistry, IssueSource, LinkCursorState,
-    LinkFilterConfig, ResolvedCredential, SourceError,
+    ChangedItemsRequest, DEFAULT_MAX_RESPONSE_BYTES, EdgeRequestContext, ExternalAttachmentRef,
+    ExternalItem, IntegrationProviderRegistry, IssueSource, LinkCursorState, LinkFilterConfig,
+    ResolvedCredential, SourceError,
 };
 use checklist_integration_edge::{EdgeCredentialInput, ManagedAttachmentTarget};
 use ring::digest;
 
 use crate::error::IntakeError;
 use crate::fetcher::{EdgeItemFetcher, FetchLinkContext, IntakeFuture};
+use crate::types::DownloadedAttachmentBytes;
 
 type PreparedSourceCall = (Arc<dyn IssueSource>, ResolvedCredential, EdgeRequestContext);
 
@@ -113,8 +114,8 @@ impl EdgeItemFetcher for IssueSourceFetcher {
         ctx: FetchLinkContext<'a>,
         attachment: &'a ExternalAttachmentRef,
         max_bytes: u64,
-        _destination: &'a ManagedAttachmentTarget,
-    ) -> IntakeFuture<'a, Result<DownloadedAttachment, IntakeError>> {
+        destination: &'a ManagedAttachmentTarget,
+    ) -> IntakeFuture<'a, Result<DownloadedAttachmentBytes, IntakeError>> {
         Box::pin(async move {
             let (source, cred, req_ctx) = self.prepare_call(ctx)?;
             let cap = max_bytes.min(ATTACHMENT_MAX_BYTES);
@@ -134,7 +135,12 @@ impl EdgeItemFetcher for IssueSourceFetcher {
                 .to_string();
             downloaded.bytes_written = sink.bytes().len() as u64;
             downloaded.sha256_hex = Some(hex);
-            Ok(downloaded)
+            let bytes = matches!(destination, ManagedAttachmentTarget::BridgeResponse)
+                .then(|| sink.bytes().to_vec());
+            Ok(DownloadedAttachmentBytes {
+                metadata: downloaded,
+                bytes,
+            })
         })
     }
 }

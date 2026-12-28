@@ -24,6 +24,8 @@ pub const ROUTE_WEBHOOK_SECRET_PROVISION: &str =
 pub const ROUTE_WEBHOOK_VERIFY: &str = "/internal/integration-edge/webhook-verify";
 pub const ROUTE_HEALTH_LIVE: &str = "/health/live";
 pub const ROUTE_HEALTH_READY: &str = "/health/ready";
+pub const ATTACHMENT_SHA256_HEADER: &str = "x-checklist-attachment-sha256";
+pub const ATTACHMENT_MEDIA_TYPE_HEADER: &str = "x-checklist-attachment-media-type";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EdgeHealthResponse {
@@ -175,6 +177,9 @@ pub enum ManagedAttachmentTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// Return bounded attachment bytes directly in the authenticated bridge response
+    /// so `checklist-server` persists them into managed object storage.
+    BridgeResponse,
     BoundedDigestOnly,
 }
 

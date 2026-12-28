@@ -1,8 +1,9 @@
 //! Credential resolution and leased `IssueSource` dispatch inside `checklist-integration-edge`.
 
 use checklist_integration_core::{
-    ChangedItemsRequest, CredentialKind, DEFAULT_MAX_RESPONSE_BYTES, EdgeRequestContext,
-    IntegrationProviderManifest, IssueSource, ProviderCapability, ResolvedCredential, SourceError,
+    ChangedItemsRequest, CredentialKind, DEFAULT_MAX_RESPONSE_BYTES, DownloadedAttachment,
+    EdgeRequestContext, IntegrationProviderManifest, IssueSource, ProviderCapability,
+    ResolvedCredential, SourceError,
 };
 use time::OffsetDateTime;
 
@@ -11,7 +12,7 @@ use crate::error::EdgeError;
 use crate::logging::EdgeOperationLabel;
 use crate::protocol::{
     EdgeCredentialInput, EdgeExecuteRequest, EdgeExecuteResponse, EdgeOperation,
-    EdgeOperationResult, decode_ciphertext_b64,
+    EdgeOperationResult, ManagedAttachmentTarget, decode_ciphertext_b64,
 };
 use crate::server::EdgeService;
 use crate::server::attachment::execute_attachment_download;
@@ -30,6 +31,11 @@ pub(crate) const fn operation_label(op: &EdgeOperation) -> EdgeOperationLabel {
     }
 }
 
+pub(crate) enum ExecuteHttpReply {
+    Json(EdgeExecuteResponse),
+    Binary(DownloadedAttachment, Vec<u8>),
+}
+
 pub(crate) struct DispatchCtx<'a> {
     pub(crate) service: &'a EdgeService,
     pub(crate) source: &'a dyn IssueSource,
@@ -42,14 +48,22 @@ pub(crate) async fn execute_operation(
     svc: &EdgeService,
     req: EdgeExecuteRequest,
 ) -> Result<EdgeExecuteResponse, EdgeError> {
+    match execute_for_http(svc, req).await? {
+        ExecuteHttpReply::Json(resp) => Ok(resp),
+        ExecuteHttpReply::Binary(_, _) => Err(EdgeError::BadRequest("use HTTP bridge route")),
+    }
+}
+
+pub(crate) async fn execute_for_http(
+    svc: &EdgeService,
+    req: EdgeExecuteRequest,
+) -> Result<ExecuteHttpReply, EdgeError> {
     let source = svc.registry.operational_source(&req.provider_id)?;
     let manifest = svc.registry.require_enabled(&req.provider_id)?;
     let cred =
         resolve_credential(svc, &req.provider_id, &req.correlation_id, &req.credential).await?;
     if !manifest.host_allowed(&cred.host, Some(&cred.host)) {
-        return Err(EdgeError::BadRequest(
-            "credential host is not allowlisted for provider",
-        ));
+        return Err(EdgeError::BadRequest("credential host not allowlisted"));
     }
     let scope_key = derive_scope_key(&req.operation, req.scope_key.as_deref());
     let req_ctx = EdgeRequestContext {
@@ -66,34 +80,33 @@ pub(crate) async fn execute_operation(
         cred: &cred,
     };
     let (pid, scope_ref) = (&req.provider_id, scope_key.as_deref());
-    let result = svc
+    let reply = svc
         .rate_limiter
         .with_permit(pid, scope_ref, async {
-            let res = dispatch_source_op(&dctx, req.operation).await;
-            record_source_rate_limit(svc, pid, scope_ref, &res);
+            let res = dispatch_for_http(&dctx, req.operation).await;
+            if let Err(EdgeError::Source(SourceError::RateLimited {
+                retry_after_at: Some(until),
+                ..
+            })) = &res
+            {
+                svc.rate_limiter.record_backoff(pid, scope_ref, *until);
+            }
             res
         })
-        .await?;
-    Ok(EdgeExecuteResponse {
-        correlation_id: req.correlation_id,
-        provider_id: req.provider_id,
-        result: result?,
-    })
+        .await??;
+    match reply {
+        DispatchedReply::Result(result) => Ok(ExecuteHttpReply::Json(EdgeExecuteResponse {
+            correlation_id: req.correlation_id,
+            provider_id: req.provider_id,
+            result,
+        })),
+        DispatchedReply::Binary(dl, bytes) => Ok(ExecuteHttpReply::Binary(dl, bytes)),
+    }
 }
 
-fn record_source_rate_limit(
-    svc: &EdgeService,
-    pid: &str,
-    scope: Option<&str>,
-    res: &Result<EdgeOperationResult, EdgeError>,
-) {
-    if let Err(EdgeError::Source(SourceError::RateLimited {
-        retry_after_at: Some(until),
-        ..
-    })) = res
-    {
-        svc.rate_limiter.record_backoff(pid, scope, *until);
-    }
+enum DispatchedReply {
+    Result(EdgeOperationResult),
+    Binary(DownloadedAttachment, Vec<u8>),
 }
 
 async fn resolve_credential(
@@ -147,27 +160,58 @@ async fn resolve_credential(
     }
 }
 
+async fn dispatch_for_http(
+    d: &DispatchCtx<'_>,
+    op: EdgeOperation,
+) -> Result<DispatchedReply, EdgeError> {
+    if let EdgeOperation::DownloadAttachment {
+        scope,
+        attachment,
+        max_bytes,
+        destination,
+        use_egress_stream,
+    } = op
+    {
+        d.service
+            .registry
+            .require_capability(&d.manifest.id, ProviderCapability::Attachments)?;
+        let is_bridge = matches!(destination, ManagedAttachmentTarget::BridgeResponse);
+        let (dl, bytes) = execute_attachment_download(
+            d,
+            (&scope, &attachment),
+            (max_bytes, &destination, use_egress_stream),
+        )
+        .await?;
+        return Ok(if is_bridge {
+            DispatchedReply::Binary(dl, bytes)
+        } else {
+            DispatchedReply::Result(EdgeOperationResult::DownloadAttachment(dl))
+        });
+    }
+    dispatch_source_op(d, op).await.map(DispatchedReply::Result)
+}
+
 async fn dispatch_source_op(
     d: &DispatchCtx<'_>,
     op: EdgeOperation,
 ) -> Result<EdgeOperationResult, EdgeError> {
+    let (reg, s, c, k) = (&d.service.registry, d.source, d.req_ctx, d.cred);
     match op {
         EdgeOperation::ValidateCredential => Ok(EdgeOperationResult::ValidateCredential(
-            d.source.validate_credential(d.req_ctx, d.cred).await?,
+            s.validate_credential(c, k).await?,
         )),
         EdgeOperation::ListScopes {
             query,
             cursor,
             limit,
         } => {
-            let src = d.source;
             let (q, cur) = (query.as_deref(), cursor.as_deref());
-            let page = src.list_scopes(d.req_ctx, d.cred, q, cur, limit).await?;
-            Ok(EdgeOperationResult::ListScopes(page))
+            Ok(EdgeOperationResult::ListScopes(
+                s.list_scopes(c, k, q, cur, limit).await?,
+            ))
         }
         EdgeOperation::DiscoverScopes(request) => {
-            let source = d.source;
-            let mut page = source.discover_scopes(d.req_ctx, d.cred, &request).await?;
+            let mut page = s.discover_scopes(c, k, &request).await?;
             checklist_integration_gitea::git_remote::project_discovery(&request, &mut page);
             Ok(EdgeOperationResult::ListScopes(page))
         }
@@ -177,9 +221,7 @@ async fn dispatch_source_op(
             filters,
             limit,
         } => {
-            d.service
-                .registry
-                .require_capability(&d.manifest.id, ProviderCapability::Intake)?;
+            reg.require_capability(&d.manifest.id, ProviderCapability::Intake)?;
             let req = ChangedItemsRequest {
                 scope: &scope,
                 cursor: &cursor,
@@ -187,7 +229,7 @@ async fn dispatch_source_op(
                 limit,
             };
             Ok(EdgeOperationResult::ListChangedItems(
-                d.source.list_changed_items(d.req_ctx, d.cred, req).await?,
+                s.list_changed_items(c, k, req).await?,
             ))
         }
         other => dispatch_item_or_action(d, other).await,
@@ -198,57 +240,33 @@ async fn dispatch_item_or_action(
     d: &DispatchCtx<'_>,
     op: EdgeOperation,
 ) -> Result<EdgeOperationResult, EdgeError> {
-    let reg = &d.service.registry;
     match op {
         EdgeOperation::FetchItemFull { scope, external_id } => {
-            reg.require_capability(&d.manifest.id, ProviderCapability::FullFetch)?;
+            d.service
+                .registry
+                .require_capability(&d.manifest.id, ProviderCapability::FullFetch)?;
             let item = d
                 .source
                 .fetch_item_full(d.req_ctx, d.cred, &scope, &external_id)
                 .await?;
             Ok(EdgeOperationResult::FetchItemFull(Box::new(item)))
         }
-        op @ EdgeOperation::DownloadAttachment { .. } => dispatch_attachment_op(d, op).await,
         EdgeOperation::ApplyAction {
             scope,
             external_id,
             action,
         } => {
-            reg.require_action_supported(&d.manifest.id, action.kind)?;
-            let receipt = d
-                .source
-                .apply_action(d.req_ctx, d.cred, &scope, &external_id, &action)
-                .await?;
-            Ok(EdgeOperationResult::ApplyAction(receipt))
+            d.service
+                .registry
+                .require_action_supported(&d.manifest.id, action.kind)?;
+            Ok(EdgeOperationResult::ApplyAction(
+                d.source
+                    .apply_action(d.req_ctx, d.cred, &scope, &external_id, &action)
+                    .await?,
+            ))
         }
-        _ => Err(EdgeError::Internal("unexpected operation variant")),
+        _ => Err(EdgeError::Internal("unexpected attachment operation")),
     }
-}
-
-async fn dispatch_attachment_op(
-    d: &DispatchCtx<'_>,
-    op: EdgeOperation,
-) -> Result<EdgeOperationResult, EdgeError> {
-    let EdgeOperation::DownloadAttachment {
-        scope,
-        attachment,
-        max_bytes,
-        destination,
-        use_egress_stream,
-    } = op
-    else {
-        return Err(EdgeError::Internal("unexpected operation variant"));
-    };
-    d.service
-        .registry
-        .require_capability(&d.manifest.id, ProviderCapability::Attachments)?;
-    let dl = execute_attachment_download(
-        d,
-        (&scope, &attachment),
-        (max_bytes, &destination, use_egress_stream),
-    )
-    .await?;
-    Ok(EdgeOperationResult::DownloadAttachment(dl))
 }
 
 fn derive_scope_key(operation: &EdgeOperation, explicit: Option<&str>) -> Option<String> {

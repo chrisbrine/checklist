@@ -2,7 +2,7 @@
 
 mod row;
 
-pub(crate) use row::{LinkRow, decode_link_row, link_columns};
+pub(crate) use row::link_columns;
 pub use row::{
     list_active_links, list_all_non_removed_links, load_link_webhook_secret,
     set_link_webhook_secret,
@@ -22,7 +22,6 @@ use crate::codec::{enum_to_wire, normalize_host};
 use crate::error::IntegrationStoreError;
 use crate::types::{EpicMode, IntegrationLinkRecord, LinkHealthState};
 
-/// Input for creating a new `integration_links` row.
 #[derive(Clone, Debug)]
 pub struct CreateLinkInput {
     pub project_id: String,
@@ -45,7 +44,6 @@ pub struct CreateLinkInput {
     pub webhook_secret_ciphertext: Option<Vec<u8>>,
 }
 
-/// Revision-checked edits permitted on an existing link (§7.2).
 #[derive(Clone, Debug)]
 pub struct EditLinkInput {
     pub id: String,
@@ -60,14 +58,12 @@ pub struct EditLinkInput {
     pub per_run_cap: Option<i32>,
 }
 
-/// Result of soft-removing a link (§2.1 #2).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoveLinkOutcome {
     pub link: IntegrationLinkRecord,
     pub actions_canceled: u64,
 }
 
-/// Create a new link enforcing one-external-scope-to-one-project uniqueness (§2.1 #2).
 pub async fn create_link(
     db: &mut PgConnection,
     input: &CreateLinkInput,
@@ -75,7 +71,6 @@ pub async fn create_link(
     create_link_with_id(db, &new_id(), input).await
 }
 
-/// Create a new link with a caller-supplied primary key ID (used when pre-binding webhook AAD).
 pub async fn create_link_with_id(
     db: &mut PgConnection,
     id: &str,
@@ -86,20 +81,18 @@ pub async fn create_link_with_id(
     let filters = serde_json::to_value(&input.filters)
         .map_err(|_| IntegrationStoreError::invalid("invalid filters"))?;
     let only_new = input.start_mode == StartMode::OnlyNew;
-    let res = sqlx::query_as::<_, LinkRow>(concat!(
+    let res = sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "INSERT INTO checklist.integration_links (
              id, connection_id, provider_id, host, external_scope, scope_display,
              visibility, project_id, epic_mode, epic_id, epic_name_template, triage_id,
-             filters, start_mode, start_mode_locked, initial_cutoff_at,
-             write_back_config, activity_notes_enabled, per_run_cap,
-             webhook_secret_ciphertext, state, health_state, last_error_code,
-             cursor_state, last_run_summary, revision,
-             created_at, created_by, updated_at, removed_at
+             filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config,
+             activity_notes_enabled, per_run_cap, webhook_secret_ciphertext, state, health_state,
+             last_error_code, cursor_state, last_run_summary, revision, created_at, created_by,
+             updated_at, removed_at
          ) VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-             $13, $14, false, CASE WHEN $15 THEN statement_timestamp() END,
-             $16, $17, $18, $19, 'active', 'healthy', NULL,
-             '{}'::jsonb, NULL, 1, statement_timestamp(), $20, statement_timestamp(), NULL
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false,
+             CASE WHEN $15 THEN statement_timestamp() END, $16, $17, $18, $19, 'active', 'healthy',
+             NULL, '{}'::jsonb, NULL, 1, statement_timestamp(), $20, statement_timestamp(), NULL
          ) RETURNING ",
         link_columns!()
     ))
@@ -133,7 +126,7 @@ pub async fn get_link(
     db: &mut PgConnection,
     id: &str,
 ) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
-    let row = sqlx::query_as::<_, LinkRow>(concat!(
+    sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "SELECT ",
         link_columns!(),
         " FROM checklist.integration_links WHERE id = $1"
@@ -141,8 +134,7 @@ pub async fn get_link(
     .bind(id)
     .fetch_optional(db)
     .await?
-    .ok_or(IntegrationStoreError::NotFound)?;
-    decode_link_row(row)
+    .ok_or(IntegrationStoreError::NotFound)
 }
 
 /// List non-removed links for one project (`integration_links_project_idx`).
@@ -150,7 +142,7 @@ pub async fn list_links_for_project(
     db: &mut PgConnection,
     project_id: &str,
 ) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {
-    let rows = sqlx::query_as::<_, LinkRow>(concat!(
+    Ok(sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "SELECT ",
         link_columns!(),
         " FROM checklist.integration_links
@@ -158,8 +150,7 @@ pub async fn list_links_for_project(
     ))
     .bind(project_id)
     .fetch_all(db)
-    .await?;
-    rows.into_iter().map(decode_link_row).collect()
+    .await?)
 }
 
 /// Revision-checked edit of mutable link configuration (§7.2).
@@ -187,7 +178,7 @@ pub async fn edit_link(
         .write_back_config
         .as_ref()
         .unwrap_or(&current.write_back_config);
-    let row = sqlx::query_as::<_, LinkRow>(concat!(
+    sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "UPDATE checklist.integration_links
          SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6,
              start_mode = $7,
@@ -216,22 +207,19 @@ pub async fn edit_link(
     .await?
     .ok_or(IntegrationStoreError::RevisionConflict {
         current_revision: current.revision,
-    })?;
-    decode_link_row(row)
+    })
 }
 
-/// Update per-link health without mutating account-wide connection health (§2.1 #1–#2).
 pub async fn set_link_health(
     db: &mut PgConnection,
     id: &str,
     health_state: LinkHealthState,
     last_error_code: Option<IntegrationReasonCode>,
 ) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
-    let row = sqlx::query_as::<_, LinkRow>(concat!(
+    sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "UPDATE checklist.integration_links
          SET health_state = $2, last_error_code = $3, updated_at = clock_timestamp()
-         WHERE id = $1 AND removed_at IS NULL
-         RETURNING ",
+         WHERE id = $1 AND removed_at IS NULL RETURNING ",
         link_columns!()
     ))
     .bind(id)
@@ -239,11 +227,9 @@ pub async fn set_link_health(
     .bind(last_error_code.map(|r| r.as_str()))
     .fetch_optional(db)
     .await?
-    .ok_or(IntegrationStoreError::NotFound)?;
-    decode_link_row(row)
+    .ok_or(IntegrationStoreError::NotFound)
 }
 
-/// Persist cursor and run summary (masked columns hit the L3 unchanged-shape fast path).
 pub async fn update_link_cursor(
     db: &mut PgConnection,
     id: &str,
@@ -253,14 +239,11 @@ pub async fn update_link_cursor(
 ) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
     let cursor = serde_json::to_value(cursor_state)
         .map_err(|_| IntegrationStoreError::invalid("invalid cursor_state"))?;
-    let row = sqlx::query_as::<_, LinkRow>(concat!(
+    sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "UPDATE checklist.integration_links
-         SET cursor_state = $2,
-             last_run_summary = COALESCE($3, last_run_summary),
-             start_mode_locked = start_mode_locked OR $4,
-             updated_at = clock_timestamp()
-         WHERE id = $1 AND removed_at IS NULL
-         RETURNING ",
+         SET cursor_state = $2, last_run_summary = COALESCE($3, last_run_summary),
+             start_mode_locked = start_mode_locked OR $4, updated_at = clock_timestamp()
+         WHERE id = $1 AND removed_at IS NULL RETURNING ",
         link_columns!()
     ))
     .bind(id)
@@ -269,11 +252,9 @@ pub async fn update_link_cursor(
     .bind(lock_start_mode)
     .fetch_optional(db)
     .await?
-    .ok_or(IntegrationStoreError::NotFound)?;
-    decode_link_row(row)
+    .ok_or(IntegrationStoreError::NotFound)
 }
 
-/// Soft-remove a link: clear webhook secret, cancel pending outbox rows, preserve tickets & external_items.
 pub async fn remove_link(
     db: &mut PgConnection,
     id: &str,
@@ -288,12 +269,11 @@ pub async fn remove_link(
             current_revision: current.revision,
         });
     }
-    let row = sqlx::query_as::<_, LinkRow>(concat!(
+    let link = sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "UPDATE checklist.integration_links
          SET removed_at = clock_timestamp(), webhook_secret_ciphertext = NULL,
              revision = revision + 1, updated_at = clock_timestamp()
-         WHERE id = $1 AND revision = $2 AND removed_at IS NULL
-         RETURNING ",
+         WHERE id = $1 AND revision = $2 AND removed_at IS NULL RETURNING ",
         link_columns!()
     ))
     .bind(id)
@@ -303,20 +283,18 @@ pub async fn remove_link(
     .ok_or(IntegrationStoreError::RevisionConflict {
         current_revision: current.revision,
     })?;
-
     let actions_canceled = sqlx::query(
         "UPDATE checklist.integration_actions
-         SET state = 'canceled_disconnect', completed_at = clock_timestamp(),
-             updated_at = clock_timestamp()
-         WHERE link_id = $1 AND state = 'pending'",
+         SET state = 'canceled_disconnect', lease_owner = NULL, lease_expires_at = NULL,
+             completed_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE link_id = $1 AND state IN ('pending', 'leased')",
     )
     .bind(id)
     .execute(&mut *db)
     .await?
     .rows_affected();
-
     Ok(RemoveLinkOutcome {
-        link: decode_link_row(row)?,
+        link,
         actions_canceled,
     })
 }
