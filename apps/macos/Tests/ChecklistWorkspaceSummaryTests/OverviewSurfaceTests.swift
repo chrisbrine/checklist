@@ -251,16 +251,27 @@ extension OverviewSurfaceTests {
         XCTAssertEqual(desk.openedInbox.count, 2)
     }
 
-    func testProjectPreviewUsesSharedTopFiveAfterSorting() async throws {
+    func testProjectPreviewUsesServerNameOrderAndExactCounts() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let projects = ["Zulu", "Echo", "Bay", "Cape", "Delta", "Acre"].enumerated().map { PageProject(id: String($0.offset), name: $0.element) }
         let h = await window(projects), visit = try await h.ask("begin_digest")
-        let rows = projects.map { #"{"id":"\#($0.id)","project_id":"\#($0.id)","ticket_count":"7"}"# }.joined(separator: ",")
-        let json = #"{"schema_version":1,"workspace_version":1,"surface":"overview","groups":{"project_counts":{"rows":[\#(rows)],"total":"6","has_more":false}}}"#
-        try await h.deliver(json, path: overview + since(visit))
+        let ranked = ["5", "2", "3", "4", "1", "0"] // Acre through Zulu, independent of bootstrap order.
+        let path = try overview + since(visit)
+        try await h.deliver(projectPage(ranked.map { ($0, "7") }), path: path)
         for project in projects.dropFirst() { try await h.ask("open_project", ["project_id": project.id]) }
         await h.refuse("open_project", ["project_id": "0"])
         XCTAssertEqual(desk.openedProjects, projects.dropFirst().map { PageID($0.id) })
+
+        var rows = ranked.prefix(4).map { ($0, "9007199254740994") }
+        rows += [("1", "9007199254740992"), ("0", "9007199254740993")]
+        try await h.deliver(projectPage(rows), path: path)
+        try await h.ask("open_project", ["project_id": "0"])
+        await h.refuse("open_project", ["project_id": "1"])
+        for invalid in [("0", "01"), ("5", "0"), ("foreign", "0")] {
+            rows[5] = invalid
+            do { try await h.deliver(projectPage(rows), path: path); XCTFail("Accepted invalid sixth row") } catch {}
+            await h.refuse("open_project", ["project_id": "5"])
+        }
     }
 
     func testSummarySearchRequestAndTicketDestinationsAreCurrentAndRevalidated() async throws {
@@ -361,4 +372,48 @@ extension OverviewSurfaceTests {
         XCTAssertTrue(h.surface.replyFields.isDisjoint(with: ["key", "working_directory", "agent_rule_changes", "proof_id", "settings"]))
         XCTAssertEqual(saved, now.addingTimeInterval(-86_400))
     }
+
+    private func projectPage(_ rows: [(String, String)], focused: Bool = false) -> String {
+        let visible = rows.prefix(focused ? 50 : 20)
+        let items = visible.map { id, count in
+            #"{"id":"\#(id)","project_id":"\#(id)","ticket_count":"\#(count)"}"#
+        }.joined(separator: ",")
+        let more = rows.count > visible.count
+        let next = more ? #""more""# : "null"
+        let fields = #""rows":[\#(items)],"total":"\#(rows.count)","has_more":\#(more),"next_cursor":\#(next)"#
+        if focused {
+            return #"{"schema_version":1,"workspace_version":1,"surface":"project_counts",\#(fields)}"#
+        }
+        return #"{"schema_version":1,"workspace_version":1,"surface":"overview","groups":{"project_counts":{\#(fields)}}}"#
+    }
+
+    func testProjectPreviewAuthorizesTheServerTieWinnerUntilShowAllOrRefresh() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for fifth in ["Folder 5", "Folder 05", "Earlier cached name"] {
+            let projects = (1...21).map { index in
+                let name = index == 5 ? fifth : "Folder \(index == 6 ? 5 : index)"
+                return PageProject(id: String(format: "p%02d", index), name: name)
+            }
+            let h = await window(projects), visit = try await h.ask("begin_digest")
+            let path = try overview + since(visit)
+            var ranked = projects.map { ($0.id, $0.id == "p01" ? "1" : "0") }
+            ranked.swapAt(4, 5)
+            try await h.deliver(projectPage(ranked), path: path)
+            for (id, _) in ranked.prefix(5) { try await h.ask("open_project", ["project_id": id]) }
+            await h.refuse("open_project", ["project_id": "p05"])
+            XCTAssertEqual(Array(desk.openedProjects.suffix(5)), ranked.prefix(5).map { PageID($0.0) })
+            try await h.deliver(projectPage(ranked, focused: true), path: "/v1/workspace/overview?surface=project_counts&limit=50")
+            try await h.ask("open_project", ["project_id": "p06"])
+            try await h.ask("open_project", ["project_id": "p05"])
+            h.surface.changed()
+            await h.refuse("open_project", ["project_id": "p06"])
+            ranked.swapAt(4, 5)
+            try await h.deliver(projectPage(ranked), path: path)
+            try await h.ask("open_project", ["project_id": "p05"])
+            await h.refuse("open_project", ["project_id": "p06"])
+            h.surface.scope(to: projects.filter { $0.id != "p05" })
+            await h.refuse("open_project", ["project_id": "p05"])
+        }
+    }
+
 }

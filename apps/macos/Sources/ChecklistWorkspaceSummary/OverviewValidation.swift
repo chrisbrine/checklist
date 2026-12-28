@@ -1,5 +1,4 @@
 import ChecklistSharedWeb
-import Foundation
 
 struct OverviewDeliveredBatch {
     enum DigestEvent { case initial(DigestPageInput, working: Set<SummaryScopedKey>), focused(DigestPageInput, cursor: String?) }
@@ -15,7 +14,7 @@ enum OverviewValidation {
     private struct ValidatedGroup {
         var keys: [SummaryScopedKey] = []
         var tickets: [SummaryScopedKey] = []
-        var counts: [PageID: UInt64] = [:]
+        var counts: [(project: PageID, count: UInt64)] = []
         let total: UInt64
         let nextCursor: String?
 
@@ -25,22 +24,18 @@ enum OverviewValidation {
             keys.append(key)
             if name == "project_counts" {
                 guard key.id == key.project, let count = SummaryReads.parseDecimal(row["ticket_count"].text) else { throw PageRefusal() }
-                counts[key.project] = count
+                counts.append((key.project, count))
             } else if name == "recent_reviews" {
                 guard let task = row["task_id"].id else { throw PageRefusal() }
                 tickets.append(.init(project: key.project, id: task))
             } else { tickets.append(key) }
         }
 
-        // Match topProjects in workspace-overview-model.js. Stable ties retain bootstrap order.
-        func topProjects(_ projects: [PageProject]) -> Set<PageID> {
-            let ranked = projects.compactMap { project in
-                counts[PageID(project.id)].map { (project, $0) }
-            }.sorted { left, right in
-                if left.1 != right.1 { return left.1 > right.1 }
-                return left.0.name.compare(right.0.name, options: .numeric, locale: Locale(identifier: "en")) == .orderedAscending
-            }
-            return Set(ranked.prefix(5).map { PageID($0.0.id) })
+        // Match the web preview. Only the server knows the name and storage tie breaks.
+        var topProjects: Set<PageID> {
+            let unordered = zip(counts, counts.dropFirst()).contains { $0.count < $1.count }
+            let ranked = unordered ? counts.sorted { $0.count > $1.count } : counts
+            return Set(ranked.prefix(5).map(\.project))
         }
     }
 
@@ -51,7 +46,7 @@ enum OverviewValidation {
         let scoped = address.project.map { Set([$0]) } ?? allowed
         guard scoped.isSubset(of: allowed) else { throw PageRefusal() }
         return surface == "overview"
-            ? try validateCombined(reply, allowed: scoped, projects: projects)
+            ? try validateCombined(reply, allowed: scoped)
             : try validateFocused(reply, surface: surface, address: address, allowed: scoped)
     }
 
@@ -75,7 +70,7 @@ enum OverviewValidation {
         return OverviewDeliveredBatch(requests: [.init(project: project, kind: kind, id: expectedID)])
     }
 
-    private static func validateCombined(_ reply: PageValue, allowed: Set<PageID>, projects: [PageProject]) throws -> OverviewDeliveredBatch {
+    private static func validateCombined(_ reply: PageValue, allowed: Set<PageID>) throws -> OverviewDeliveredBatch {
         let groups = reply["groups"]
         guard groups.names.isSubset(of: SummaryReads.groupOrder) else { throw PageRefusal() }
         var parsed: [String: ValidatedGroup] = [:]
@@ -88,7 +83,7 @@ enum OverviewValidation {
         }
         let working = workingPreviewKeys(from: parsed)
         var batch = OverviewDeliveredBatch(tickets: working)
-        if let counts = parsed["project_counts"] { batch.projects = counts.topProjects(projects) }
+        if let counts = parsed["project_counts"] { batch.projects = counts.topProjects }
         if let done = parsed["completed_since"] { batch.digest = .initial(done.digest, working: working) }
         // The page renders three unique completions, then three remaining results.
         for name in ["completed_since", "recent_reviews"] {

@@ -85,14 +85,15 @@ function workingRows(groups) {
   return preview;
 }
 
-function topProjects(rows, projects) {
-  const byName = new Intl.Collator("en", {numeric: true});
-  return [...rows].sort((a, b) => {
-    const difference = BigInt(b.ticket_count) - BigInt(a.ticket_count);
-    if (difference) return difference > 0n ? 1 : -1;
-    const left = projects.get(a.project_id), right = projects.get(b.project_id);
-    return byName.compare(left.name, right.name) || left.order - right.order;
-  }).slice(0, 5);
+function byCount(a, b) {
+  if (a.ticket_count === b.ticket_count) return 0;
+  return BigInt(a.ticket_count) > BigInt(b.ticket_count) ? -1 : 1;
+}
+
+function topProjects(rows) {
+  // Only the service knows the name and storage tie breaks. A stable count sort preserves them.
+  const unordered = rows.some((row, i) => i > 0 && byCount(rows[i - 1], row) > 0);
+  return (unordered ? [...rows].sort(byCount) : rows).slice(0, 5);
 }
 
 export function clipped(page, visible) {
@@ -111,7 +112,7 @@ export function overviewRows(data, projects) {
   const seen = new Set(working.map(ticketKey));
   const completed = unique(groups.completed_since?.rows ?? [], seen, 3);
   const results = unique(groups.recent_reviews?.rows ?? [], seen, 3);
-  return {groups, working, completed, results, projects: topProjects(groups.project_counts?.rows ?? [], projects)};
+  return {groups, working, completed, results, projects: topProjects(groups.project_counts?.rows ?? [])};
 }
 
 /** The request state stays open while snoozed. Use only exact counts for this query and scope. */

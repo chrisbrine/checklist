@@ -44,7 +44,8 @@ test("two visible projects with 7 and 0, four requests and one search hit are in
 test("17-row cap with active work, priority for completions, repeated verdicts and hidden groups without cursors", () => {
   const scope = new Map(["Zulu", "Echo", "Bay", "Cape", "Delta", "Acre"].map((name, order) => [String(order), {name, order}]));
   const groups = empty();
-  groups.project_counts = page([...scope.keys()].map(id => projectRow(id, "7")));
+  // The service ranks by name before applying the page limit. Bootstrap is in a different order.
+  groups.project_counts = page(["5", "2", "3", "4", "1", "0"].map(id => projectRow(id, "7")));
   groups.needs_recovery = page(rows(1, 4));
   groups.needs_quiet = page(rows(1, 5));
   groups.needs_active = page([ticket(1), ticket(1, "b")]);
@@ -70,7 +71,7 @@ test("17-row cap with active work, priority for completions, repeated verdicts a
   assert.equal(groups.recent_reviews.rows.length, 6);
 });
 
-test("rank by exact decimal count, then project name, without reordering server pages", () => {
+test("rank by exact decimal count without mutating the server page", () => {
   const groups = empty(), server = [projectRow("a", "9007199254740992"), projectRow("b", "9007199254740993")];
   groups.project_counts = page(server);
   assert.deepEqual(overviewRows(data(groups), projects).projects, [server[1], server[0]]);

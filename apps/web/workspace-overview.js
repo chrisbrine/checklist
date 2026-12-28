@@ -72,7 +72,7 @@ export function workspaceOverview(root, options) {
     announce("");
     content.replaceChildren();
     forgetDisplay();
-    if (available) projects = new Map(available.map(({id, name}, order) => [id, {name, order}]));
+    if (available) projects = new Map(available.map(({id, name}) => [id, {name}]));
     if (id && !projects.has(id)) return dispose();
     project = id;
     allowed = project ? new Map([[project, projects.get(project)]]) : projects;
