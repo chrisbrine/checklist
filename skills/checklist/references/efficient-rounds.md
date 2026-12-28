@@ -15,6 +15,10 @@ Use the current host and granted Checklist tools. [Select only needed schemas](t
 - Skip optional commentary that T3 already delivers to that recipient. T3 can still produce its own completion messages. A completion notification does not replace a required [waiter notice](coordinate-waiters.md). Deliver blockers, decisions, urgent failures and required handoffs immediately.
 - Use stable event identities across retries. A planned send is pending. On reconnect, reconcile unknown outcomes with the original command before retrying. Keep delivery, acknowledgment and evidence references separately. Late events remain history and cannot overwrite a newer revision.
 
+## Status only
+
+For known tickets use one project-scoped [key lookup](context-reuse-examples.md) before opening details. Never claim or clear a blocker from a status alone.
+
 ## After a notice
 
 Use the host completion result once. Avoid a parallel status check or another thread read for the same answer. Do not poll active delegates. Act on urgent information first.

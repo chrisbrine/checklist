@@ -453,6 +453,8 @@ The installer and the MCP shim's `service_info` `worker_skill` report use the sa
 
 Audit date: 23 December 2026 (Nalgrove container runtime: `codex-cli 0.179.0`, Claude Code `2.1.353`, Antigravity/Gemini `agy 1.6.1`, `checklist-cli 0.1.0`, MCP protocol `2026-07-28`; full sanitized matrix in `/evidence/checklist/2026-12-23-nalgrove-cl-723-tool-visibility.md`).
 
+The December 23 measurements below describe that release. CL-973 shortens the shared Checklist instructions from 1,226 to 684 ASCII bytes. The optional proof challenge adds the same 307 bytes including its separator. Tool names, input schemas, role grants, refusal markers and operation recovery are unchanged. Hosts that repeat the text save 542 characters per displayed declaration after the updated shim is installed and the session reconnects. Deferred declarations do not count as displayed input.
+
 ### Layer attribution
 
 | Observed symptom or limitation | Owning layer | Checklist fix or fallback (CL-723) | Remaining provider-owned behavior |

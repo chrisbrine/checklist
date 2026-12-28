@@ -1,6 +1,6 @@
 # Scoped read and context-reuse examples
 
-Part of [context reuse and scoped reads](context-reuse.md). All examples are read-only MCP calls using discovered schemas (omit `command_id` and ignored `expected_revision`). Replace `<proj>`, `EX-12`, `EX-T4`, and version/cursor placeholders with values returned in the current conversation.
+Part of [context reuse and scoped reads](context-reuse.md). Use discovered reads with current IDs and cursors.
 
 ## 1. Lightweight startup and named task reads
 
@@ -41,6 +41,14 @@ Reuse the same sealed versions on a same-session resume while prior blocks remai
 Unchanged blocks move into `project.unchanged`; owner directions, pending approvals/requests, review findings, and relevant evidence stay visible. Omit `context_versions` after compaction, permission changes, or whenever prior text is unavailable.
 
 ## 3. Selected list fields and unarchived Triages
+
+For status alone batch up to 200 exact keys in one project (`task_list`):
+
+```json
+{"project_id":"<proj>","keys":["EX-12","EX-14"],"fields":["status_name"],"limit":2}
+```
+
+Match by key through all pages. Missing rows stay unknown. Check archive scope. Read fresh `task_context` before acting.
 
 Request only needed row fields for a Triage's tickets; `id`, `key`, and `revision` are always included (`task_list`):
 

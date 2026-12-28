@@ -31,3 +31,9 @@ Keep cross-ticket/shared work once with no ticket and use a separate project ali
 ## Live verification
 
 Use only authorized tools. Compare a cold scoped summary for each ticket against the same order with valid project versions. Compare a paged Triage snapshot with one unchanged incremental refresh. Count returned characters separately from model usage. For tool discovery measure only selected declarations, verify every parameter and restriction survives and count identical server guidance once. The host still controls its own injected text and completion messages.
+
+## Status checks for known tickets
+
+Use one scoped `task_list` with the exact keys and `fields: ["status_name"]` for up to 200 distinct keys in one archive state. The optional `ticketStatuses(read, project_id, keys, archived)` helper in the skill's `scripts/reads.mjs` takes a callback returning a single result body. It preserves the requested order and repeated keys, checks identifiers and revisions, and follows cursors. An incomplete result is an error. Verify the project and archive state before a fresh lookup. Read `task_context` for a claim or any decision that depends on current directions, blockers or evidence.
+
+For a matched check, compare seven one-key calls with one seven-key call, using identical fields, permissions and ticket revisions. Alternate order over three pairs. In a 28 December 2026 Code Mode sample, median elapsed time fell from 1,314 ms to 170 ms. Serialized result bodies fell from 1,316 to 758 characters in total. All seven IDs, keys, revisions and statuses matched in requested order. Timing depends on the host and workload. This measures reads only, with no claim about provider billing.

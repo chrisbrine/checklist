@@ -45,7 +45,7 @@ fn measure_lazy_with_tool_index(target_count: usize) -> DiscoveryEffort {
 }
 
 fn check_instruction_and_source_hygiene() {
-    for (proof, expected_len) in [(false, 1226), (true, 1533)] {
+    for (proof, expected_len) in [(false, 684), (true, 991)] {
         let text = session_instructions(proof);
         assert_eq!(text.len(), expected_len, "proof={proof}");
         assert_eq!(text.contains("checklist_conversation_proof"), proof);

@@ -91,3 +91,56 @@ export async function overview(read, scope, triage_id, prior) {
   }
   return {key: saved, ...await collect(read, args, null)}
 }
+
+// A status lookup is never claim authority. read returns a task_list body or throws.
+// Keep one exact, project-scoped selector across pages and refuse ambiguous rows.
+export async function ticketStatuses(read, project_id, keys, archived = false) {
+  const ordered = statusKeys(project_id, keys, archived)
+  const unique = new Set(ordered)
+  if (!unique.size) return []
+  if (unique.size > 200) throw new RangeError('Select at most 200 distinct keys per lookup')
+  const args = {project_id, archived, keys: [...unique], fields: ['status_name'], limit: unique.size}
+  const rows = new Map()
+  const seen = new Set()
+  const ids = new Set()
+  let cursor
+  do {
+    const page = await read(cursor ? {...args, cursor} : args)
+    validateStatuses(page, unique, rows, ids)
+    if (!page.has_more) break
+    cursor = page.next_cursor
+    if (!nonblank(cursor) || seen.has(cursor) || !page.tasks.length) throw new Error('Incomplete ticket page')
+    seen.add(cursor)
+  } while (cursor)
+  if (rows.size !== unique.size) throw new Error('Incomplete status lookup. Verify scope and archive state')
+  return ordered.map(key => rows.get(key))
+}
+
+function nonblank(value) {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function validateStatuses(page, selected, rows, ids) {
+  if (typeof page.has_more !== 'boolean' || page.total !== selected.size || !Array.isArray(page.tasks)) {
+    throw new Error('Incomplete status lookup. Verify scope and archive state')
+  }
+  for (const row of page.tasks) {
+    const key = row.key?.toUpperCase()
+    if (!selected.has(key) || rows.has(key) || !nonblank(row.id) || ids.has(row.id) ||
+        !Number.isSafeInteger(row.revision) || !nonblank(row.status_name)) {
+      throw new Error('Unexpected or ambiguous ticket status')
+    }
+    rows.set(key, row)
+    ids.add(row.id)
+  }
+}
+
+function statusKeys(project_id, keys, archived) {
+  if (!nonblank(project_id) || !Array.isArray(keys) || typeof archived !== 'boolean') {
+    throw new TypeError('Supply one project, ticket keys and a single archive state')
+  }
+  return keys.map(key => {
+    if (!nonblank(key)) throw new TypeError('Missing ticket key')
+    return key.trim().toUpperCase()
+  })
+}

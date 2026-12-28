@@ -33,7 +33,7 @@ async fn container_codex_and_ordinary_channels_suppress_obsolete_proof_instructi
         let channel = Channel::from_container_stream(sock, ORIGIN, shared_codex);
         let reply = init_reply(Some(&channel), false);
         let text = reply["result"]["instructions"].as_str().unwrap();
-        assert_eq!(text.len(), 1226, "shared_codex={shared_codex}");
+        assert_eq!(text.len(), 684, "shared_codex={shared_codex}");
         assert!(!text.contains("checklist_conversation_proof"));
         assert_eq!(
             reply["result"]["capabilities"]["tools"],

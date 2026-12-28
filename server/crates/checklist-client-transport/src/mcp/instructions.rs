@@ -2,7 +2,7 @@
 //! the route rules that every tool shares, so tool descriptions need not repeat them
 //! (CL-638). The conversation-proof steps appear only on a channel that still needs one.
 
-const INSTRUCTIONS: &str = "Checklist coordinates project-scoped tickets, reviews and notes between agents. Use only discovered tools. Each tool description starts with its set: Work (routine ticket work, notes, attachments and operations), Coordination (Triages, batches, assignment, completion and handoffs), Review (independent reviews and findings) or Admin (project settings, rules, storage, backups, imports and media). Most turns need only Work tools; search by set name for the others. When a command returns command_outcome=accepted with an operation_id, call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line). Omit command_id on new writes; reuse the original ID with identical input only to recover an unknown outcome. A description that ends \"Needs agent_rule_changes (else CODE)\" marks a command that the service refuses with CODE while the owner limits the project to app-only changes (agent_rule_changes=owner_only). Cite tickets and groups as KEY \"Title\" in notes and reports, and pass IDs or keys in arguments. For workflow rules load the installed checklist skill; service_info worker_skill reports its version, per-host availability and one recovery command with absolute paths.";
+const INSTRUCTIONS: &str = "Checklist coordinates project-scoped tickets, reviews and notes. Use only discovered tools. Search Work (tickets), Coordination (Triages), Review (independent checks), Admin (settings). For status use task_list with keys and fields. On command_outcome=accepted use operation_wait with operation_id and project_id or checklist call --wait. Omit command_id on new writes. Reuse the same ID and identical input only to recover an unknown outcome. \"Needs agent_rule_changes (else CODE)\" means agent_rule_changes=owner_only refuses with CODE. Cite KEY \"Title\" in reports and notes, pass IDs or keys. See checklist skill and service_info worker_skill for version, availability and recovery.";
 const PROOF: &str = "Until Checklist links this conversation, it offers only checklist_conversation_proof. Checklist then sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call checklist_conversation_proof at once with that exact value. The value goes back only to Checklist on this machine.";
 
 /// The description of a broker-local tool: its set label from the catalog, then `text`.
@@ -43,7 +43,13 @@ mod tests {
             assert!(INSTRUCTIONS.contains(&label), "{label}");
         }
         for rule in [
-            "operation_wait",
+            "Use only discovered tools",
+            "task_list with keys and fields",
+            "command_outcome=accepted",
+            "operation_wait with operation_id and project_id",
+            "checklist call --wait",
+            "same ID and identical input only to recover an unknown outcome",
+            "agent_rule_changes=owner_only",
             "Omit command_id on new writes",
             "KEY \"Title\"",
             "service_info worker_skill",
