@@ -181,9 +181,9 @@ export function workspaceOverview(root, options) {
   }
 
   async function clear() {
-    if (!ctx.canClear || document.hidden || !page.isConnected) return;
+    if (!ctx.canClear || !result || document.hidden || !page.isConnected) return;
     ctx.canClear = false;
-    const before = visit;
+    const before = visit, displayed = result;
     try {
       const next = await visit.clear();
       if (disposed || visit !== before) return;
@@ -194,7 +194,7 @@ export function workspaceOverview(root, options) {
       cursor = result = null;
       await load("heading:digest");
     } catch {
-      if (before === visit) { render(); announce("The digest couldn’t be cleared. Try again."); }
+      if (before === visit && displayed === result) { render(); announce("The digest couldn’t be cleared. Try again."); }
     }
   }
 

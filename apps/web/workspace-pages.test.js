@@ -215,7 +215,7 @@ function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advanc
   const pages = new WorkspacePages({state, reader, session: {}}, {host});
   const load = mode => pages.load({clear() {}}, {kind: "overview"}, mode);
   t.after(() => pages.clear());
-  return {calls, reads, paths, pages, load};
+  return {calls, reads, paths, pages, load, reader};
 }
 
 test("summary and completed work wait for one desktop visit and only completed work sends its cutoff", async t => {
@@ -242,6 +242,7 @@ test("a cancelled accessible Clear keeps the current visit, and confirmation use
   clear.reject(new Error("Cancelled"));
   await first;
   assert.match(ui.list.textContent, /Done 0/);
+  assert.match(ui.list.textContent, /couldn’t be cleared/);
   clear = Promise.withResolvers();
   const accepted = click("clear");
   assert.equal(f.reads.length, 1);
@@ -250,6 +251,29 @@ test("a cancelled accessible Clear keeps the current visit, and confirmation use
   assert.equal(f.reads.at(-1).since, cleared.since);
   assert.equal(f.calls.filter(([kind]) => kind === "begin_digest").length, 1);
 });
+
+for (const timing of ["during", "after"]) {
+  test(`a Clear cancelled ${timing} the Back reload leaves that view and its announcement alone`, async t => {
+    const clear = Promise.withResolvers(), reload = Promise.withResolvers();
+    const f = overviewFixture(t, kind => kind === "clear_digest" ? clear.promise : initial, 4);
+    await f.load("enter");
+    click("completed_since");
+    await tick();
+    const pending = click("clear");
+    const read = f.reader.json;
+    f.reader.json = async (...args) => { await reload.promise; return read(...args); };
+    const back = click("back");
+    assert.match(ui.list.textContent, /Loading/);
+    if (timing === "after") { reload.resolve(); await back; }
+    const before = ui.list.textContent;
+    clear.reject(new Error("Cancelled"));
+    await pending;
+    assert.equal(ui.list.textContent, before);
+    if (timing === "during") { reload.resolve(); await back; }
+    assert.match(ui.list.textContent, /Show all 4/);
+    assert.equal(f.reads.at(-1).since, initial.since);
+  });
+}
 
 test("desktop uses the host cutoff, keeps it through refresh and reopens at the saved visit", async t => {
   let saved = initial;
