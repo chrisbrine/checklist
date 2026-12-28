@@ -40,14 +40,22 @@ pub(crate) fn open_attachment(
     length: u64,
     budget_ms: u64,
 ) -> io::Result<(tokio::net::UnixStream, String)> {
-    let reservation = super::FILE_STAGES.clone().try_acquire_owned().map_err(io::Error::other)?;
+    let reservation = super::FILE_STAGES
+        .clone()
+        .try_acquire_owned()
+        .map_err(io::Error::other)?;
     let id = Uuid::new_v4();
+    let request = Request {
+        user,
+        budget_ms,
+        length,
+        id,
+    };
     let (host, helper) = UnixStream::pair()?;
     host.set_nonblocking(true)?;
     let host = tokio::net::UnixStream::from_std(host)?;
     let mut input = unnamed_output()?;
-    serde_json::to_writer(&mut input, &Job::Receive(Request { user, budget_ms, length, id }))
-        .map_err(io::Error::other)?;
+    serde_json::to_writer(&mut input, &Job::Receive(request)).map_err(io::Error::other)?;
     input.rewind()?;
     let socket = File::from(OwnedFd::from(helper));
     let child = spawn(Some(base), input, &socket, unnamed_output()?, false)?;
@@ -69,16 +77,22 @@ fn open_private_subdir(base: &OwnedFd, user: (u32, u32)) -> io::Result<OwnedFd> 
     // SAFETY: `base` is an open directory FD and `subdir` is a NUL-terminated single name.
     if unsafe { libc::mkdirat(base.as_raw_fd(), subdir.as_ptr(), 0o700) } != 0 {
         let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::AlreadyExists { return Err(err); }
+        if err.kind() != io::ErrorKind::AlreadyExists {
+            return Err(err);
+        }
     }
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `base` is an open directory FD and `subdir` is a valid C string.
     let fd = unsafe { libc::openat(base.as_raw_fd(), subdir.as_ptr(), flags) };
-    if fd < 0 { return Err(io::Error::last_os_error()); }
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
     // SAFETY: `openat` returned a fresh owned descriptor.
     let dir = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
     let meta = dir.metadata()?;
-    if !meta.file_type().is_dir() || (meta.uid(), meta.gid()) != user { return Err(access()); }
+    if !meta.file_type().is_dir() || (meta.uid(), meta.gid()) != user {
+        return Err(access());
+    }
     dir.set_permissions(Permissions::from_mode(0o700))?;
     Ok(dir.into())
 }
@@ -86,13 +100,17 @@ fn open_private_subdir(base: &OwnedFd, user: (u32, u32)) -> io::Result<OwnedFd> 
 fn receive(base: &OwnedFd, request: &Request, socket: &mut impl Read) -> io::Result<()> {
     let dir = open_private_subdir(base, request.user)?;
     let mut file = OpenOptions::new()
-        .write(true).mode(0o600).custom_flags(libc::O_TMPFILE | libc::O_CLOEXEC)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE | libc::O_CLOEXEC)
         .open(descriptor_path(&dir))?;
     file.set_permissions(Permissions::from_mode(0o600))?;
     let bytes = io::copy(&mut socket.take(request.length), &mut file)?;
     let mut commit = [0];
     socket.read_exact(&mut commit)?;
-    if bytes != request.length || commit != [1] { return Err(access()); }
+    if bytes != request.length || commit != [1] {
+        return Err(access());
+    }
     file.sync_data()?;
     if let Err(err) = mark_broker_attachment(&file, request.id)
         && err.raw_os_error() != Some(libc::EOPNOTSUPP)
@@ -130,18 +148,40 @@ mod tests {
 
     #[test]
     fn receive_publishes_private_file_and_refuses_symlinks() {
-        let Some(fixture) = Fixture::new() else { return };
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
         let base: OwnedFd = File::open(&fixture.workspace).unwrap().into();
         let meta = fs::metadata(&fixture.workspace).unwrap();
-        let req = Request { user: (meta.uid(), meta.gid()), budget_ms: 1000, length: 4, id: Uuid::new_v4() };
-        let (dir, path) = (fixture.workspace.join(SUBDIR), fixture.workspace.join(SUBDIR).join(name(req.id)));
+        let req = Request {
+            user: (meta.uid(), meta.gid()),
+            budget_ms: 1000,
+            length: 4,
+            id: Uuid::new_v4(),
+        };
+        let (dir, path) = (
+            fixture.workspace.join(SUBDIR),
+            fixture.workspace.join(SUBDIR).join(name(req.id)),
+        );
         assert!(receive(&base, &req, &mut b"data".as_slice()).is_err() && !path.exists());
         receive(&base, &req, &mut b"data\x01".as_slice()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"data");
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(checklist_cli_capture::is_broker_attachment(&File::open(&dir).unwrap(), &name(req.id)).unwrap());
-        assert!(receive(&base, &req, &mut b"evil\x01".as_slice()).is_err() && fs::read(&path).unwrap() == b"data");
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            checklist_cli_capture::is_broker_attachment(&File::open(&dir).unwrap(), &name(req.id))
+                .unwrap()
+        );
+        assert!(
+            receive(&base, &req, &mut b"evil\x01".as_slice()).is_err()
+                && fs::read(&path).unwrap() == b"data"
+        );
         let link_fixture = Fixture::new().unwrap();
         let target = link_fixture.workspace.join("elsewhere");
         fs::create_dir(&target).unwrap();

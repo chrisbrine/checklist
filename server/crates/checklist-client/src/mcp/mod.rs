@@ -10,6 +10,7 @@ mod write;
 
 use crate::commands::{Admission, Digest, Error, REQUEST_TIME, Session, known_outcome};
 use channel::LiveBinding;
+use checklist_client_session::open_command::{leaves_command_open, no_replay_settles};
 pub(crate) use checklist_client_transport::call_metadata::CallMetadata;
 pub use checklist_client_transport::call_metadata::host_thread;
 pub use checklist_client_transport::frames::{
@@ -23,12 +24,11 @@ pub use checklist_client_transport::reply_write::write_replies;
 use checklist_client_transport::{
     command::COMMAND_ADMISSION,
     file_scopes,
-    source::failure::{failure_reply, invalid_field},
     mcp::intent::{COMMAND_ID, ToolIntent, existing_id, intent_digest, place_id},
+    source::failure::{failure_reply, invalid_field},
     transfer_commit::{self, finalize_replay_reply, finalize_write_reply},
 };
 use checklist_domain::error_recovery::decorate_client_reply;
-use checklist_client_session::open_command::{leaves_command_open, no_replay_settles};
 use http::post;
 pub use request_limits::{
     MAX_MCP_REQUEST_BYTES, MCP_JSON_NODE_BYTES, MESSAGE_MCP_REQUEST_BYTES,
@@ -49,7 +49,13 @@ fn finish_exchange(id: Value, method: &str, outcome: Result<Value, Error>) -> Va
         Ok(reply) if method == "tools/call" => decorate_client_reply(reply, None),
         Ok(reply) => reply,
         Err(Error::Unknown(command)) => unknown_outcome(id, command),
-        Err(UNRESOLVED) => failure_reply(id, invalid_field("command_id", "the ID of one of the 32 unresolved commands, to recover it before a new command")),
+        Err(UNRESOLVED) => failure_reply(
+            id,
+            invalid_field(
+                "command_id",
+                "the ID of one of the 32 unresolved commands, to recover it before a new command",
+            ),
+        ),
         Err(error) if method == "tools/call" => tool_error(
             id,
             match error {

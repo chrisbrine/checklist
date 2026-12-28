@@ -1,12 +1,9 @@
 //! Tool discovery, list change marks and read-only filtering for a broker channel.
 
-use super::{ConversationTarget, Enrolled, Host, Tools};
+use super::{Enrolled, Enrollments, Host, Tools};
 use checklist_client::{
     broker_catalog,
-    commands::mcp::{
-        channel::BrokerReply,
-        listing::{self, Listing},
-    },
+    commands::mcp::{channel::BrokerReply, listing, source_tool},
 };
 use serde_json::Value;
 use std::{
@@ -25,14 +22,9 @@ use uuid::Uuid;
 
 const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
 
-type Enrollments<S> = BTreeMap<ConversationTarget, Enrolled<S>>;
-
-/// What a channel's client knows of its tools. The channel lists the same tools to
-/// every conversation, so it lists and marks in the channel's scope. A `tools/list`
-/// names no conversation: on a channel that carries one conversation it is also that
-/// conversation's list, and on a pooled channel it is a joining conversation's (Codex
-/// lists once per conversation), so each enrolled conversation keeps the channel's list
-/// of its enrollment (CL-568).
+/// A `tools/list` names no conversation. Announce changes for the channel and
+/// retain its list at each conversation's enrollment, including on pooled Codex
+/// channels where joining conversations list only once (CL-568).
 pub(super) struct Announced(listing::Announced);
 
 impl Announced {
@@ -42,9 +34,7 @@ impl Announced {
         Self(listing::Announced::from_declared(snapshot, reconnected))
     }
 
-    /// Serialize the enrolled conversations' tools (or the host's stored catalog before
-    /// the first enrollment) straight from borrowed definitions into one JSON-line frame.
-    /// The channel remembers what it listed.
+    /// Record the current list and encode one JSON-line frame from borrowed definitions.
     pub(super) fn list_frame<H: Host>(
         &mut self,
         host: &H,
@@ -62,8 +52,7 @@ impl Announced {
         broker_catalog::encode_list_frame(id, &tools)
     }
 
-    /// The shim dropped the reply to `id`, a list or a marked call among them, so the
-    /// client may lack the tools that it gave: mark the next reply that it receives.
+    /// The shim dropped a reply that may have announced tools. Mark the next reply.
     pub(super) fn reply_dropped<H: Host>(&mut self, host: &H, id: &Value) {
         self.0.reply_dropped(id);
         host.remember_declared(self.0.declared_snapshot());
@@ -82,10 +71,7 @@ impl Announced {
         conversation: Uuid,
         enrolled: &Enrollments<H::Session>,
     ) {
-        if !enrolled
-            .keys()
-            .any(|target| target.conversation == conversation)
-        {
+        if !enrolled.keys().any(|key| key.conversation == conversation) {
             self.0.forget(conversation);
             host.remember_declared(self.0.declared_snapshot());
         }
@@ -96,9 +82,7 @@ impl Announced {
         self.0.has_pending()
     }
 
-    /// Mark the reply of a call that `changed` the enrollments when `tools/list` would
-    /// now give other tools than the channel last listed or announced, by growth, by
-    /// shrink or by a changed definition.
+    /// Mark changes to tool names or definitions since the last list or announcement.
     pub(super) fn mark_change<H: Host>(
         &mut self,
         host: &H,
@@ -133,7 +117,7 @@ impl Announced {
     }
 }
 
-fn current<H: Host>(host: &H, enrolled: &Enrollments<H::Session>) -> Listing {
+fn current<H: Host>(host: &H, enrolled: &Enrollments<H::Session>) -> listing::Listing {
     let stored = stored(host, enrolled);
     listing::listing(&listed(host, enrolled, &stored))
 }
@@ -142,13 +126,12 @@ fn current<H: Host>(host: &H, enrolled: &Enrollments<H::Session>) -> Listing {
 /// while discovery is not current. Restores `work_source_capture` when an earlier
 /// non-capture enrollment seeded a worker catalog without it (CL-903).
 fn stored<H: Host>(host: &H, enrolled: &Enrollments<H::Session>) -> Tools {
-    if !enrolled.is_empty() || !host.discovery_current() { return Tools::default(); }
+    if !enrolled.is_empty() || !host.discovery_current() {
+        return Tools::default();
+    }
     let mut tools = host.stored_catalog();
-    let has = |n: &str| tools.shared.iter().any(|t| t["name"].as_str() == Some(n));
-    if host.git_capture_available() && !has("work_source_capture")
-        && has("work_submit") && has("attachment_add") && has("task_get")
-    {
-        tools.host.push(checklist_client::commands::mcp::source_tool());
+    if host.git_capture_available() && crate::catalog::needs_capture(&tools.shared) {
+        tools.host.push(source_tool());
     }
     tools
 }
@@ -166,11 +149,8 @@ fn listed<'a, H: Host>(
     let catalogs = newest_first(enrolled)
         .into_iter()
         .chain([stored.shared.as_ref(), stored.host.as_slice()]);
-    broker_catalog::filter_listed_tools(
-        listing::current(catalogs),
-        host.git_capture_available(),
-        host.read_only(),
-    )
+    let current = listing::current(catalogs);
+    broker_catalog::filter_listed_tools(current, host.git_capture_available(), host.read_only())
 }
 
 /// Each shared catalog once, however many enrolled conversations hold it, and the

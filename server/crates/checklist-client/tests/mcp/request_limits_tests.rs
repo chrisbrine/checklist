@@ -1,9 +1,10 @@
-use super::*;
-use crate::commands::{
+use checklist_client::commands::{
     Digest, Server, Session,
-    mcp::{Mcp, intent_digest},
+    mcp::{Mcp, decode_mcp_request},
 };
-use crate::transport::Trust;
+use checklist_client::transport::Trust;
+use checklist_client_transport::mcp::intent::intent_digest;
+use serde_json::Value;
 
 type NumberCase = (
     String,

@@ -203,7 +203,10 @@ fn validate_optional_bindings(req: &ProofRequest) -> Result<(), ProofError> {
     Ok(())
 }
 
-pub(crate) fn validate_reference_file(file: &ReferenceFile, kind: EntryKind) -> Result<(), ProofError> {
+pub(crate) fn validate_reference_file(
+    file: &ReferenceFile,
+    kind: EntryKind,
+) -> Result<(), ProofError> {
     if file.local_ref.is_nil() || file.kind != kind || !(0..=MAX_SAFE_INT).contains(&file.size) {
         return Err(ProofError::InvalidRequest("invalid reference file"));
     }
@@ -214,7 +217,8 @@ pub(crate) fn extract_nonce(admission: &str) -> Result<&str, ProofError> {
     let nonce = admission
         .strip_prefix("v1.")
         .ok_or(ProofError::InvalidRequest("invalid admission prefix"))?;
-    decode_secret::<32>(nonce).map_err(|_| ProofError::InvalidRequest("invalid admission nonce"))?;
+    decode_secret::<32>(nonce)
+        .map_err(|_| ProofError::InvalidRequest("invalid admission nonce"))?;
     Ok(nonce)
 }
 

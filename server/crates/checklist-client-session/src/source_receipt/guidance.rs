@@ -1,9 +1,9 @@
 //! `command_status` recovery guidance builders for source-capture operations.
 
-use super::super::source::{CaptureFailure, failure_reply};
 use super::{read::read_result, reconcile::OperationRead, setup_result};
-use crate::commands::canonical_id;
+use checklist_client_transport::command::canonical_id;
 use checklist_client_transport::mcp::unknown_outcome_for;
+use checklist_client_transport::source::failure::{CaptureFailure, failure_reply};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -20,10 +20,7 @@ pub(super) fn uncertain_reconcile_reply(op: OperationRead) -> Value {
     json!({"jsonrpc": "2.0", "id": op.id, "result": read_result(op.cmd, r, op.wait)})
 }
 
-pub(in crate::commands::mcp::channel) fn operation_not_found_failure(
-    cmd: Option<Uuid>,
-    proj: Option<&str>,
-) -> CaptureFailure {
+pub fn operation_not_found_failure(cmd: Option<Uuid>, proj: Option<&str>) -> CaptureFailure {
     let base = json!({"lookup_tool": "command_status", "next_step": OP_NF});
     CaptureFailure::RefusedDetailed {
         code: "OPERATION_NOT_FOUND".into(),
@@ -32,10 +29,7 @@ pub(in crate::commands::mcp::channel) fn operation_not_found_failure(
     }
 }
 
-pub(in crate::commands::mcp::channel) fn source_failure_reply(
-    id: Value,
-    err: CaptureFailure,
-) -> Value {
+pub fn source_failure_reply(id: Value, err: CaptureFailure) -> Value {
     let mut reply = failure_reply(id, err);
     let data = &mut reply["result"]["structuredContent"];
     if data["error"]["code"] != "OPERATION_NOT_FOUND" {
@@ -51,7 +45,7 @@ pub(in crate::commands::mcp::channel) fn source_failure_reply(
     reply
 }
 
-pub(super) fn deferred_unavailable_result(cmd: Uuid, proj: Option<&str>) -> Value {
+pub fn deferred_unavailable_result(cmd: Uuid, proj: Option<&str>) -> Value {
     let spec = ("RECEIPT_UNAVAILABLE", "accepted", "command_id", true);
     let recovery = recovery_obj(spec, WAIT_UNC, cmd_action(Some(cmd), proj));
     let rec = reconciliation_obj(Some(cmd), proj, WAIT_UNC);
@@ -62,7 +56,7 @@ pub(super) fn deferred_unavailable_result(cmd: Uuid, proj: Option<&str>) -> Valu
     }))
 }
 
-pub(super) fn decorate_uncertain_wait(result: &mut Value, cmd: Uuid, proj: Option<&str>) {
+pub fn decorate_uncertain_wait(result: &mut Value, cmd: Uuid, proj: Option<&str>) {
     let data = &mut result["structuredContent"];
     if data["command_outcome"] != "unknown" {
         return;

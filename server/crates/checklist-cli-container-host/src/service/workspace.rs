@@ -117,9 +117,8 @@ pub(super) fn select(
 ) -> Result<Option<Workspace>, Refusal> {
     let parent = Process::new(proc, admission.parent.0);
     if admission.provider != ProviderKind::Codex || !parent.codex_shared_parent()? {
-        return matching(&parent, issuer)?
-            .map(Some)
-            .ok_or(Refusal::NoWorkspace);
+        let workspace = matching(&parent, issuer)?.ok_or(Refusal::NoWorkspace)?;
+        return Ok(Some(workspace));
     }
     if !issuer.codex_shared_app_server {
         return Err(Refusal::CodexSharedModeDisabled);
@@ -152,9 +151,7 @@ pub(super) fn matching(process: &Process, issuer: &Issuer) -> Result<Option<Work
     Err(Refusal::NoWorkspace)
 }
 
-/// CL-606: the checkout routes that the provider configurations of one container give
-/// this cwd, when they select different approved workspaces. Every route keeps working.
-/// A directory and the checkout routes that select different approved workspaces (CL-606).
+/// One cwd with different approved workspace routes. All remain usable (CL-606).
 pub(crate) type RouteConflict = (String, Vec<ConflictRoute>);
 
 pub(super) fn route_conflict(process: &Process, issuers: &[&Issuer]) -> Option<RouteConflict> {
@@ -172,12 +169,18 @@ pub(super) fn route_conflict(process: &Process, issuers: &[&Issuer]) -> Option<R
             } else {
                 "linked"
             };
-            Some(ConflictRoute { issuer: issuer.name.clone(), kind: kind.into(), workspace: ws.path })
+            Some(ConflictRoute {
+                issuer: issuer.name.clone(),
+                kind: kind.into(),
+                workspace: ws.path,
+            })
         })
         .collect();
     let dir = process.cwd().ok()?;
-    (!routes.windows(2).all(|pair| pair[0].workspace == pair[1].workspace))
-        .then_some((dir, routes))
+    let conflict = routes
+        .windows(2)
+        .any(|pair| pair[0].workspace != pair[1].workspace);
+    conflict.then_some((dir, routes))
 }
 
 pub(super) struct Cwd {
@@ -313,12 +316,9 @@ fn excluded_workspaces(workspace: &Workspace, issuer: &Issuer) -> Vec<String> {
 }
 
 fn child_path<'a>(root: &str, path: &'a str) -> Option<&'a str> {
-    if root == "/" {
-        return path.strip_prefix('/').filter(|rest| !rest.is_empty());
-    }
-    path.strip_prefix(root)?
-        .strip_prefix('/')
-        .filter(|rest| !rest.is_empty())
+    let prefix = if root == "/" { "" } else { root };
+    let child = path.strip_prefix(prefix)?.strip_prefix('/')?;
+    (!child.is_empty()).then_some(child)
 }
 
 pub(super) fn dir_identity(root: &Path, path: &str) -> Option<Identity> {

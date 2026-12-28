@@ -29,7 +29,3 @@ pub(super) fn check_asset_forward_size(
     fits.then_some(())
         .ok_or_else(|| invalid_field("arguments", limit))
 }
-
-#[cfg(test)]
-#[path = "request_limits_tests.rs"]
-mod tests;

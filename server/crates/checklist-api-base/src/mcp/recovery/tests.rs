@@ -181,7 +181,10 @@ fn cursor_reset_strips_stale_cursor_and_keeps_safe_filters() {
         },
     );
     let rec = &reply["structuredContent"]["recovery"];
-    assert_eq!(rec["affected"], json!({"field": "cursor", "resource": "cursor"}));
+    assert_eq!(
+        rec["affected"],
+        json!({"field": "cursor", "resource": "cursor"})
+    );
     assert_eq!(rec["next_action"]["tool"], "task_list");
     assert_eq!(rec["next_action"]["arguments"], expected);
     assert!(!rec.to_string().contains("stale-opaque-cursor-secret"));

@@ -254,7 +254,10 @@ fn the_source_helper_runs_in_an_empty_network_namespace() {
         let mut command = Command::new("/bin/bash");
         command.args(["-c", &script]).process_group(0);
         // SAFETY: the same pre-exec step as the helper's spawn.
-        unsafe { command.pre_exec(move || prepare_linux_child(None, WORKSPACE_FD, isolate, memory::limit)) };
+        unsafe {
+            command
+                .pre_exec(move || prepare_linux_child(None, WORKSPACE_FD, isolate, memory::limit))
+        };
         String::from_utf8(command.output().unwrap().stdout).unwrap()
     };
     let outside = probe(false);

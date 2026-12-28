@@ -8,6 +8,10 @@ use super::{
 };
 use checklist_client::commands::mcp::channel::broker_deadline;
 
+fn cancelled(id: Value) -> Value {
+    rpc_error(id, REQUEST_CANCELLED, "Checklist request cancelled.")
+}
+
 pub(super) fn request_deadline(request: &Value, id: &Value) -> Result<Instant, Value> {
     if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
         return Err(rpc_error(id.clone(), -32600, "Invalid Request"));
@@ -37,11 +41,7 @@ pub(super) async fn recheck_channel<H: Host>(
             return Ok(ControlFlow::Break(Some((reply, Disposition::Closing))));
         }
         BeforeDispatch::Closed => return Ok(ControlFlow::Break(None)),
-        BeforeDispatch::Cancelled => rpc_error(
-            id.clone(),
-            REQUEST_CANCELLED,
-            "Checklist request cancelled.",
-        ),
+        BeforeDispatch::Cancelled => cancelled(id.clone()),
         BeforeDispatch::Expired => deadline_expired(id.clone()),
     };
     Ok(ControlFlow::Break(Some((reply, Disposition::Continue))))
@@ -50,20 +50,15 @@ pub(super) async fn recheck_channel<H: Host>(
 pub(super) async fn enroll_conversation<H: Host>(
     host: &mut H,
     io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    (enrolled, announced): (
-        &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-        &mut Announced,
-    ),
+    (enrolled, announced): (&mut Enrollments<H::Session>, &mut Announced),
     conversation: &ConversationTarget,
     (id, deadline): (&Value, Instant),
 ) -> io::Result<ControlFlow<Option<BrokerReply>>> {
     let held = enrolled.len();
     if let Some(status) = evict_for_capacity(host, enrolled, announced, deadline) {
         let reason = format!("channel_capacity: {} enrolled ({status})", enrolled.len());
-        return Ok(ControlFlow::Break(Some((
-            enrollment_refusal(id.clone(), reason),
-            Disposition::Continue,
-        ))));
+        let reply = enrollment_refusal(id.clone(), reason);
+        return Ok(ControlFlow::Break(Some((reply, Disposition::Continue))));
     }
     let outcome = host.enroll(conversation, io, (id, deadline)).await?;
     if let ControlFlow::Break(reply) =
@@ -74,9 +69,8 @@ pub(super) async fn enroll_conversation<H: Host>(
         if reply.is_some() && (evicted || announced.has_pending()) {
             host.prepare_discovery().await;
         }
-        return Ok(ControlFlow::Break(
-            announced.mark_change(host, enrolled, reply, evicted),
-        ));
+        let reply = announced.mark_change(host, enrolled, reply, evicted);
+        return Ok(ControlFlow::Break(reply));
     }
     announced.enrolled(host, conversation.conversation);
     Ok(ControlFlow::Continue(()))
@@ -85,7 +79,7 @@ pub(super) async fn enroll_conversation<H: Host>(
 pub(super) async fn execute_enrolled<H: Host>(
     host: &mut H,
     io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
+    enrolled: &mut Enrollments<H::Session>,
     conversation: &ConversationTarget,
     request: Value,
     deadline: Instant,
@@ -102,10 +96,7 @@ pub(super) async fn execute_enrolled<H: Host>(
     let reply = host
         .exchange(&mut entry.session, io, request, deadline)
         .await?;
-    if reply
-        .as_ref()
-        .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked)
-    {
+    if matches!(reply, Some((_, Disposition::Revoked))) {
         host.revoke(&mut entry.session);
         enrolled.remove(conversation);
     }
@@ -114,30 +105,26 @@ pub(super) async fn execute_enrolled<H: Host>(
 
 pub(super) async fn finalize_call<H: Host>(
     host: &H,
-    (enrolled, announced): (
-        &BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-        &mut Announced,
-    ),
+    (enrolled, announced): (&Enrollments<H::Session>, &mut Announced),
     conversation: Uuid,
     (enrolling, service_info): (bool, bool),
     mut reply: Option<BrokerReply>,
 ) -> Option<BrokerReply> {
-    let revoked = reply
-        .as_ref()
-        .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked);
+    let revoked = matches!(reply, Some((_, Disposition::Revoked)));
     if revoked {
         announced.forget_if_absent(host, conversation, enrolled);
     }
     if reply.is_some() && (service_info || enrolling || revoked || announced.has_pending()) {
         host.prepare_discovery().await;
     }
-    announced.guide(host, enrolled, reply.as_mut(), service_info.then_some(conversation));
+    let target = service_info.then_some(conversation);
+    announced.guide(host, enrolled, reply.as_mut(), target);
     announced.mark_change(host, enrolled, reply, enrolling || revoked)
 }
 
 fn evict_for_capacity<H: Host>(
     host: &H,
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
+    enrolled: &mut Enrollments<H::Session>,
     announced: &mut Announced,
     deadline: Instant,
 ) -> Option<String> {
@@ -154,7 +141,7 @@ fn evict_for_capacity<H: Host>(
 
 pub(super) fn capacity_failure<H: Host>(
     host: &H,
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
+    enrolled: &mut Enrollments<H::Session>,
     deadline: Instant,
 ) -> Option<String> {
     if enrolled.len() < CONVERSATION_LIMIT {
@@ -183,7 +170,7 @@ fn read_only_refusal(read_only: bool, id: &Value, request: &Value, tools: &Tools
 }
 
 fn retain_enrollment<S>(
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<S>>,
+    enrolled: &mut Enrollments<S>,
     conversation: ConversationTarget,
     outcome: Enrollment<S>,
     id: &Value,
@@ -192,23 +179,17 @@ fn retain_enrollment<S>(
         BeforeDispatch::Finished(Ok((session, tools))) => {
             let discovered = enrolled.values().map(|entry| entry.discovered + 1).max();
             let discovered = discovered.unwrap_or_default();
-            enrolled.insert(
-                conversation,
-                Enrolled {
-                    session,
-                    tools,
-                    discovered,
-                },
-            );
+            let entry = Enrolled {
+                session,
+                tools,
+                discovered,
+            };
+            enrolled.insert(conversation, entry);
             return ControlFlow::Continue(());
         }
         BeforeDispatch::Finished(Err(reason)) => enrollment_refusal(id.clone(), reason),
         BeforeDispatch::Closed => return ControlFlow::Break(None),
-        BeforeDispatch::Cancelled => rpc_error(
-            id.clone(),
-            REQUEST_CANCELLED,
-            "Checklist request cancelled.",
-        ),
+        BeforeDispatch::Cancelled => cancelled(id.clone()),
         BeforeDispatch::Expired => deadline_expired(id.clone()),
     };
     ControlFlow::Break(Some((reply, Disposition::Continue)))

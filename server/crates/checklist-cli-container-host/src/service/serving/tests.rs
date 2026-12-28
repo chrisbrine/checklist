@@ -33,7 +33,10 @@ fn shared_selector_ignores_session_turn_and_argument_ids() {
         "arguments":{"threadId":id},
         "_meta":{"sessionId":id,"turnId":id}
     }});
-    assert_eq!(proof::required_thread(&request), Err(Refusal::CodexThreadRequired));
+    assert_eq!(
+        proof::required_thread(&request),
+        Err(Refusal::CodexThreadRequired)
+    );
     request["params"]["_meta"]["threadId"] = json!(id);
     assert_eq!(proof::required_thread(&request).unwrap().to_string(), id);
 }
@@ -214,7 +217,8 @@ fn fake_channel(
         proc,
         entry,
         dynamic: Default::default(),
-        conflict: None, reconnected: false,
+        conflict: None,
+        reconnected: false,
     })
 }
 
@@ -247,9 +251,9 @@ fn catalog(tool: &str) -> Vec<Value> {
     ]
 }
 
-fn remember_everywhere(store: &MachineStore, paths: &[&str]) {
+fn remember_everywhere(store: &MachineStore, paths: &[&str], tools: &[Value]) {
     for path in paths {
-        store.catalogs.remember(path, catalog("tool"));
+        store.catalogs.remember(path, tools.to_vec());
     }
 }
 
@@ -263,7 +267,10 @@ async fn a_bindable_folder_lists_its_catalog_and_work_source_capture_before_any_
     let serving = fixture.channel(FOLDER, false, false);
     assert!(!serving.1.repo_bound && !serving.0.is_dynamic());
     serving.2.catalogs.remember(FOLDER, catalog("folder_tool"));
-    serving.2.catalogs.remember(APPROVED, catalog("approved_tool"));
+    serving
+        .2
+        .catalogs
+        .remember(APPROVED, catalog("approved_tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     for name in [
         "folder_tool",
@@ -281,7 +288,10 @@ async fn a_bindable_folder_lists_its_catalog_and_work_source_capture_before_any_
 async fn a_bindable_folder_without_its_own_catalog_lists_the_approved_workspace_catalog() {
     let fixture = Fixture::new();
     let serving = fixture.channel(FOLDER, false, false);
-    serving.2.catalogs.remember(APPROVED, catalog("approved_tool"));
+    serving
+        .2
+        .catalogs
+        .remember(APPROVED, catalog("approved_tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     assert!(lists(&tools, "approved_tool") && lists(&tools, "work_source_capture"));
 }
@@ -305,7 +315,11 @@ async fn read_only_channels_and_other_folders_list_no_work_source_capture() {
     ];
     for (label, cwd, read_only, sibling) in cases {
         let serving = fixture.channel(cwd, read_only, sibling);
-        remember_everywhere(&serving.2, &[APPROVED, FOLDER, SIBLING, cwd]);
+        remember_everywhere(
+            &serving.2,
+            &[APPROVED, FOLDER, SIBLING, cwd],
+            &catalog("tool"),
+        );
         let tools = fixture.initial_tools(&serving, || true).await;
         assert!(lists(&tools, "tool"), "{label}");
         assert!(!lists(&tools, "work_source_capture"), "{label}");
@@ -326,10 +340,28 @@ async fn a_bindable_folder_whose_cwd_moved_after_admission_lists_no_work_source_
     assert!(!lists(&tools, "work_source_capture"));
 }
 
+fn assert_catalog_mode(label: &str, read_only: bool, git_allowed: bool) {
+    use checklist_cli_container_relay::CatalogMode;
+    let expected = if !read_only && git_allowed {
+        CatalogMode::Full
+    } else {
+        CatalogMode::PreserveCapture
+    };
+    assert_eq!(
+        super::enrollment::catalog_mode(read_only, git_allowed),
+        expected,
+        "{label}"
+    );
+}
+
+fn host_capture_probe(available: bool) -> fn() -> bool {
+    if available { || true } else { || false }
+}
+
 #[tokio::test]
 async fn stored_catalog_recovers_work_source_capture_for_capture_capable_channels_only() {
     let fixture = Fixture::new();
-    let worker_without_capture = vec![
+    let worker_without_capture = [
         json!({"name":"work_submit","annotations":{"readOnlyHint":false}}),
         json!({"name":"attachment_add","annotations":{"readOnlyHint":false}}),
         json!({"name":"task_get","annotations":{"readOnlyHint":true}}),
@@ -337,24 +369,35 @@ async fn stored_catalog_recovers_work_source_capture_for_capture_capable_channel
     for (label, cwd, read_only, sibling, host_can, expected) in [
         ("approved writable", APPROVED, false, false, true, true),
         ("bindable writable", FOLDER, false, false, true, true),
-        ("approved without host git", APPROVED, false, false, false, false),
+        ("no host git", APPROVED, false, false, false, false),
         ("read-only approved", APPROVED, true, false, true, false),
         ("read-only bindable", FOLDER, true, false, true, false),
-        ("linked outside workspaces", LINKED, false, false, true, false),
-        ("scratch outside workspaces", SCRATCH, false, false, true, false),
+        ("linked outside", LINKED, false, false, true, false),
+        ("scratch outside", SCRATCH, false, false, true, false),
         ("sibling-approved folder", SIBLING, false, true, true, false),
     ] {
         let serving = fixture.channel(cwd, read_only, sibling);
-        let want_mode = if !read_only && serving.1.git_capture_allowed() { checklist_cli_container_relay::CatalogMode::Full } else { checklist_cli_container_relay::CatalogMode::PreserveCapture };
-        assert_eq!(super::enrollment::catalog_mode(read_only, serving.1.git_capture_allowed()), want_mode, "{label}");
-        serving.2.catalogs.remember(APPROVED, worker_without_capture.clone());
-        serving.2.catalogs.remember(FOLDER, worker_without_capture.clone());
-        let tools = fixture.initial_tools(&serving, if host_can { || true } else { || false }).await;
+        assert_catalog_mode(label, read_only, serving.1.git_capture_allowed());
+        remember_everywhere(&serving.2, &[APPROVED, FOLDER], &worker_without_capture);
+        let tools = fixture
+            .initial_tools(&serving, host_capture_probe(host_can))
+            .await;
         assert_eq!(lists(&tools, "work_source_capture"), expected, "{label}");
     }
+}
+
+#[tokio::test]
+async fn restricted_stored_catalog_does_not_gain_work_source_capture() {
+    let fixture = Fixture::new();
     let restricted = fixture.channel(APPROVED, false, false);
-    restricted.2.catalogs.remember(APPROVED, vec![json!({"name":"task_get","annotations":{"readOnlyHint":true}})]);
-    assert!(!lists(&fixture.initial_tools(&restricted, || true).await, "work_source_capture"));
+    restricted.2.catalogs.remember(
+        APPROVED,
+        vec![json!({"name":"task_get","annotations":{"readOnlyHint":true}})],
+    );
+    assert!(!lists(
+        &fixture.initial_tools(&restricted, || true).await,
+        "work_source_capture"
+    ));
 }
 
 mod ended_tests;

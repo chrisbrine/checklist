@@ -227,7 +227,9 @@ async fn build_template(ep: &PgConnectOptions) -> String {
         .unwrap();
     let opts = PgPoolOptions::new().max_connections(1);
     let pool = opts.connect_with(ep.clone().database(&tpl)).await.unwrap();
-    Store::migrate(&pool, checklist_store_migrations::migrator()).await.expect("identity migrations");
+    Store::migrate(&pool, checklist_store_migrations::migrator())
+        .await
+        .expect("identity migrations");
     pool.close().await;
     let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = $1";
     for _ in 0..200 {
@@ -368,11 +370,8 @@ pub async fn pair(
     p: &ApprovedEnrollment,
     k: &Key,
 ) -> Credentials {
-    let mut e = s
-        .pair_challenge(a, pair_start(p, k))
-        .await
-        .unwrap()
-        .envelope;
+    let start = pair_start(p, k);
+    let mut e = s.pair_challenge(a, start).await.unwrap().envelope;
     e.command_id = Uuid::new_v4();
     s.finish_pair(a, pair_finish(p, k, &e)).await.unwrap()
 }
@@ -409,11 +408,8 @@ pub async fn sign_command_as(
     let adm = service.mint(tok, Audience::Owner).await.unwrap();
     let digest = command_digest(method, project, args);
     let cid = adm.command_id.as_uuid();
-    let env = service
-        .owner_challenge(tok, method, project, cid, digest)
-        .await
-        .unwrap()
-        .envelope;
+    let challenge = service.owner_challenge(tok, method, project, cid, digest);
+    let env = challenge.await.unwrap().envelope;
     let headers = OwnerHeaders {
         device_id: owner.issuer_id.clone(),
         challenge_id: env.challenge_id,

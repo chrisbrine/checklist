@@ -54,10 +54,8 @@ pub(crate) struct Stager {
 }
 
 impl Stager {
-    /// `provider` is the admitted provider PID and its pinned `stat`; `container` is its
-    /// live container's name; `workspace` is its approved workspace root (a path inside
-    /// the container) and the device and inode that admission matched. Each stage opens that path again and refuses another directory.
-    /// `user` is the host-approved UID and GID from configuration.
+    /// Pin the provider PID and stat, configured UID/GID, and approved workspace
+    /// path and device/inode inside the live container. Each stage reopens that path.
     pub(crate) fn new(
         proc: PathBuf,
         provider: (i32, Stat),
@@ -125,16 +123,9 @@ impl Stager {
         self.process().map(|_| ())
     }
 
-    /// The workspace directory inside the provider's root. The start time is the same
-    /// before and after the open, so the root was the admitted provider's root. A
-    /// directory with another device or inode than the admitted one is `ROOT_MISMATCH`
-    /// (as for the native workspace binding).
+    /// Refuse replacement of the directory pinned during admission.
     fn open_workspace(&self) -> io::Result<OwnedFd> {
-        let process = self.process()?;
-        let workspace = contained::open_dir(&process.root(), &self.workspace)
-            .map_err(|_| refused("FILE_ACCESS_REQUIRED"))?;
-        self.process()?;
-        let workspace = File::from(workspace);
+        let workspace = File::from(self.open_dir(&self.workspace)?);
         let seen = workspace.metadata()?;
         if (seen.dev(), seen.ino()) != self.identity {
             return Err(refused("ROOT_MISMATCH"));
@@ -142,12 +133,19 @@ impl Stager {
         Ok(workspace.into())
     }
 
-    fn open_tmp(&self) -> io::Result<OwnedFd> {
+    /// Check the provider start time on both sides of the open to exclude PID reuse.
+    fn open_dir(&self, path: &str) -> io::Result<OwnedFd> {
         let process = self.process()?;
-        let dir = contained::open_dir(&process.root(), "/tmp")
+        let dir = contained::open_dir(&process.root(), path)
             .map_err(|_| refused("FILE_ACCESS_REQUIRED"))?;
         self.process()?;
         Ok(dir)
+    }
+
+    fn recheck<T>(&self, result: T) -> io::Result<T> {
+        self.check_user()?;
+        self.check_thread()?;
+        Ok(result)
     }
 
     /// One stage at a time on this channel, for the same live provider user.
@@ -156,9 +154,7 @@ impl Stager {
             .staging
             .try_lock()
             .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
-        self.check_user()?;
-        self.check_thread()?;
-        Ok(staging)
+        self.recheck(staging)
     }
 }
 
@@ -185,7 +181,7 @@ impl SourceCapture for Stager {
     ) -> io::Result<(tokio::net::UnixStream, String)> {
         let _staging = self.begin()?;
         let _workspace = self.open_workspace()?;
-        let tmp = self.open_tmp()?;
+        let tmp = self.open_dir("/tmp")?;
         let (stream, name) = helper::open_attachment(&tmp, self.user, length, budget_ms(deadline))?;
         Ok((stream, format!("{ATTACHMENT_DIR}/{name}")))
     }
@@ -195,10 +191,9 @@ impl SourceCapture for Stager {
     }
 
     fn verify_capture(&self) -> io::Result<()> {
-        let channel = self
-            .channel
-            .upgrade()
-            .ok_or_else(|| refused("FILE_ACCESS_REQUIRED"))?;
+        let Some(channel) = self.channel.upgrade() else {
+            return Err(refused("FILE_ACCESS_REQUIRED"));
+        };
         channel.recheck().map_err(|error| refused(error.code()))?;
         self.check_thread()
     }
@@ -214,17 +209,14 @@ impl SourceCapture for Stager {
         self.open_workspace()?;
         check_owner(&host, self.user.0)?;
         self.check_thread()?;
-        Ok((
-            file,
-            serde_json::to_value(capture).map_err(io::Error::other)?,
-        ))
+        let report = serde_json::to_value(capture).map_err(io::Error::other)?;
+        Ok((file, report))
     }
 
     fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value> {
         self.check_thread()?;
-        self.store
-            .source_signer()?
-            .registration(project, command, proof, report)
+        let signer = self.store.source_signer()?;
+        signer.registration(project, command, proof, report)
     }
 
     fn prove_file_scopes(
@@ -280,18 +272,22 @@ impl SourceCapture for Stager {
             budget_ms: budget_ms(deadline),
         };
         let staged = helper::invoke(&request, &workspace)?;
-        self.check_user()?;
-        self.check_thread()?;
-        Ok(staged)
+        self.recheck(staged)
     }
 
     fn evidence_workspace_info(&self, task_id: &str, attempt_id: Option<&str>) -> Option<Value> {
-        Some(evidence_workspace_reply(task_id, attempt_id, "/tmp", &self.workspace, |t, a| {
-            let _g = self.begin()?;
-            let tmp = self.open_tmp()?;
-            let req = helper::OpRequest { user: self.user, budget_ms: 10_000, op: linux_evidence_init_op(t, a) };
-            helper::invoke_op(&req, &tmp).map(|_| ())
-        }))
+        Some(evidence_workspace_reply(
+            task_id,
+            attempt_id,
+            "/tmp",
+            &self.workspace,
+            |t, a| {
+                let _g = self.begin()?;
+                let tmp = self.open_dir("/tmp")?;
+                let op = linux_evidence_init_op(t, a);
+                helper::invoke_op(&tmp, self.user, op, 10_000).map(|_| ())
+            },
+        ))
     }
 
     fn stage_evidence_file(
@@ -304,22 +300,18 @@ impl SourceCapture for Stager {
         let cap = limit.min(helper::FILE_LIMIT);
         let staged = linux_stage_evidence_file(attempt, path, cap, |op| {
             let _staging = self.begin()?;
-            let tmp = self.open_tmp()?;
-            helper::invoke_op(&helper::OpRequest { user: self.user, budget_ms: budget_ms(deadline), op }, &tmp)
+            let tmp = self.open_dir("/tmp")?;
+            helper::invoke_op(&tmp, self.user, op, budget_ms(deadline))
         })?;
-        self.check_user()?;
-        self.check_thread()?;
-        Ok(staged)
+        self.recheck(staged)
     }
 
     fn hash_workspace_file(&self, path: &str, deadline: Instant) -> io::Result<Value> {
         let _staging = self.begin()?;
         let workspace = self.open_workspace()?;
         let op = linux_hash_op(selector(&self.workspace, path)?);
-        let (_, val) = helper::invoke_op(&helper::OpRequest { user: self.user, budget_ms: budget_ms(deadline), op }, &workspace)?;
-        self.check_user()?;
-        self.check_thread()?;
-        Ok(val)
+        let (_, val) = helper::invoke_op(&workspace, self.user, op, budget_ms(deadline))?;
+        self.recheck(val)
     }
 
     fn inspect_workspace_file(
@@ -329,12 +321,12 @@ impl SourceCapture for Stager {
     ) -> io::Result<(Option<StagedFile>, Value)> {
         let _staging = self.begin()?;
         let workspace = self.open_workspace()?;
-        let res = linux_inspect_workspace_file(request, |rel| selector(&self.workspace, rel), |op| {
-            helper::invoke_op(&helper::OpRequest { user: self.user, budget_ms: budget_ms(deadline), op }, &workspace)
-        })?;
-        self.check_user()?;
-        self.check_thread()?;
-        Ok(res)
+        let res = linux_inspect_workspace_file(
+            request,
+            |rel| selector(&self.workspace, rel),
+            |op| helper::invoke_op(&workspace, self.user, op, budget_ms(deadline)),
+        )?;
+        self.recheck(res)
     }
 }
 

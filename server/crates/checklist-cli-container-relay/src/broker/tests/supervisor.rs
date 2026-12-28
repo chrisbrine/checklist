@@ -18,14 +18,20 @@ type FrontIo = (
 pub(super) fn assert_not_sent(reply: &Value, code: &str, next_step: &str) {
     let message = reply["result"]["content"][0]["text"].as_str().unwrap();
     let start = format!("{code}: Checklist did not send this call");
-    assert!(message.starts_with(&start) && message.ends_with(next_step), "{message}");
+    assert!(
+        message.starts_with(&start) && message.ends_with(next_step),
+        "{message}"
+    );
     let data = &reply["result"]["structuredContent"];
     assert_eq!(data["error"]["code"], code);
     assert_eq!(data["write_outcome"], "rejected_before_execution");
     let recovery = &data["recovery"];
     assert_eq!(recovery["affected"]["resource"], "channel");
     let advice = recovery["retry"]["advice"].as_str().unwrap();
-    assert!(advice.contains("Follow the next step in the message"), "{advice}");
+    assert!(
+        advice.contains("Follow the next step in the message"),
+        "{advice}"
+    );
 }
 
 async fn assert_first_call_enters(io: &mut FrontIo, gate: &TestGate) {
@@ -200,7 +206,10 @@ async fn an_overdue_unverified_recheck_closes_before_dispatch() {
     assert_recheck_closed_before_dispatch(&mut host, "HOST_UNAVAILABLE").await;
     gate.release();
     gate.wait_finished().await;
-    assert_eq!(supervisor.is_verified_nonblocking(), Err(Refusal::Unavailable));
+    assert_eq!(
+        supervisor.is_verified_nonblocking(),
+        Err(Refusal::Unavailable)
+    );
 }
 
 /// CL-710 acceptance 2b: an overdue background recheck on a verified channel closes
@@ -217,10 +226,17 @@ async fn an_overdue_verified_recheck_closes_and_ignores_late_success() {
             .await
             .unwrap();
         assert!(closed.to_string().contains("HOST_UNAVAILABLE"), "{closed}");
-        assert!(send_and_read(&mut io, &request(3, "tools/call", Some(A))).await.is_none());
+        assert!(
+            send_and_read(&mut io, &request(3, "tools/call", Some(A)))
+                .await
+                .is_none()
+        );
         gate.release();
         gate.wait_finished().await;
-        assert_eq!(observed.is_verified_nonblocking(), Err(Refusal::Unavailable));
+        assert_eq!(
+            observed.is_verified_nonblocking(),
+            Err(Refusal::Unavailable)
+        );
     })
     .await;
 }
@@ -286,7 +302,11 @@ async fn long_call_past_recheck_bound_refreshes_discovery_without_false_stale_gu
     };
     let mut service_info = request(2, "tools/call", Some(A));
     service_info["params"]["name"] = json!("service_info");
-    let replies = drive(&mut host, vec![request(1, "tools/list", None), service_info]).await;
+    let replies = drive(
+        &mut host,
+        vec![request(1, "tools/list", None), service_info],
+    )
+    .await;
     assert!(
         replies[1]["result"]["structuredContent"]
             .get("tool_catalog")

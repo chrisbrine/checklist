@@ -404,7 +404,8 @@ mod tests {
         assert_eq!(bad_id["tool"], "task_list");
         assert_eq!(bad_id["arguments"], json!({"project_id": "proj-1"}));
 
-        let with_task = json!({"project_id": "proj-1", "attachment_id": "att-missing", "task_id": "CL-562"});
+        let with_task =
+            json!({"project_id": "proj-1", "attachment_id": "att-missing", "task_id": "CL-562"});
         let hint = CallHint {
             tool: "attachment_read",
             read_only: false,

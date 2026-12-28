@@ -3,6 +3,7 @@ mod conversation_proof;
 mod delivery_hints;
 #[cfg(test)]
 mod machine_host;
+mod pairing;
 mod project_setup;
 mod rotation;
 
@@ -13,7 +14,7 @@ use super::{
     read_success, with_json,
 };
 pub use checklist_domain::identity::{Attestor, BrokerBinding, Installation};
-use checklist_domain::identity::{Audience, Envelope, decode_secret, encode_secret};
+use checklist_domain::identity::{Audience, Envelope, encode_secret};
 use reqwest::{Method, RequestBuilder, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,56 +75,6 @@ mod enrollment;
 pub use enrollment::Enrollment;
 
 impl Machine {
-    /// Pair with a code supplied on the trusted supervisor's private channel.
-    /// `before_finish` records the exact finish command before a request could consume
-    /// the one-use code.
-    /// Failures before this fence cannot have activated the machine.
-    pub async fn pair_fenced(
-        server: Server,
-        installation: Installation,
-        key: Attestor,
-        approval_id: &str,
-        code: &str,
-        before_finish: impl FnOnce(Uuid) -> Result<(), Error>,
-    ) -> Result<Self, Error> {
-        let approval = super::canonical_id(approval_id)?;
-        decode_secret::<32>(code).map_err(|_| Error::Invalid("invalid machine pairing code"))?;
-        let payload = json!({"approval_id":approval, "code":code, "public_key":key.public_key()});
-        let start = server.request(Method::POST, &["v1", "auth", "machines", "pair", "challenge"]);
-        let challenge: Challenge = read_success(with_json(start, &payload)?).await?;
-        check_challenge(&server, installation, &challenge, "machine_pair", "POST /v1/auth/machines/pair")?;
-        if challenge.approval_id != Some(approval) {
-            return Err(Error::Protocol("machine pairing approval mismatch"));
-        }
-        let challenge_id = challenge.envelope.challenge_id;
-        let (issuer, generation) = (challenge.envelope.issuer_id.clone(), challenge.envelope.issuer_generation.clone());
-        let (command_id, signature) = key.sign(challenge.envelope)?;
-        let mut payload = payload;
-        payload["challenge_id"] = json!(challenge_id);
-        payload["command_id"] = json!(command_id);
-        payload["signature"] = json!(signature);
-        let finish = with_json(server.request(Method::POST, &["v1", "auth", "machines", "pair"]), &payload)?;
-        before_finish(command_id)?;
-        let credentials: Credentials = read_success(finish).await?;
-        credentials.validate(Audience::Machine, Some((&issuer, &generation)))?;
-        Ok(Self { server, installation, key, credentials: Some(credentials), host: None })
-    }
-
-    /// Resume credentials restored by a trusted supervisor for the same installation.
-    pub fn resume(
-        server: Server,
-        credential_origin: &str,
-        installation: Installation,
-        key: Attestor,
-        credentials: Value,
-    ) -> Result<Self, Error> {
-        server.check_origin(credential_origin)?;
-        let credentials: Credentials = serde_json::from_value(credentials)
-            .map_err(|_| Error::Invalid("invalid machine enrollment"))?;
-        credentials.validate(Audience::Machine, None)?;
-        Ok(Self { server, installation, key, credentials: Some(credentials), host: None })
-    }
-
     /// Set display metadata supplied by the trusted machine supervisor.
     pub fn set_host(&mut self, host: Option<&MachineHost>) -> Result<(), Error> {
         self.host = host.map(host_header).transpose()?;
@@ -217,9 +168,20 @@ impl Machine {
         expected: Option<(&str, &str)>,
     ) -> Result<Enrollment, Error> {
         credentials.validate(Audience::Agent, expected)?;
-        let session = self.server.session(self.origin(), &credentials.access_token)?;
-        let tokens = (credentials.issuer_id, credentials.issuer_generation, credentials.refresh_token);
-        Ok(Enrollment::new(session, credentials.expires_in, tokens, binding.clone()))
+        let session = self
+            .server
+            .session(self.origin(), &credentials.access_token)?;
+        let tokens = (
+            credentials.issuer_id,
+            credentials.issuer_generation,
+            credentials.refresh_token,
+        );
+        Ok(Enrollment::new(
+            session,
+            credentials.expires_in,
+            tokens,
+            binding.clone(),
+        ))
     }
 
     pub(crate) async fn refresh_session(

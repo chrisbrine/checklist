@@ -1,20 +1,17 @@
-//! The helper process: the root host starts it, and it reads as the provider's user.
-//!
-//! Descriptors: 0 is the unnamed request file, 1 is the unnamed output file,
-//! 2 is the unnamed report file, and 3 (file jobs only) is the workspace directory inside the
-//! container root. The helper drops to the requested user before it touches descriptor 3
-//! or a workspace path.
+//! The host supplies request, output and report files on descriptors 0, 1 and 2.
+//! The helper drops to the provider user before accessing the container directory
+//! on descriptor 3 (file jobs only) or any workspace path.
 
 use super::{SUBCOMMAND, credentials_match, dropped_cleanly, refused, selector};
-pub(crate) use checklist_cli_capture::evidence_ops::{FileStageRequest as Request, OpRequest};
+pub(crate) use checklist_cli_capture::evidence_ops::FileStageRequest as Request;
 pub(super) use checklist_cli_capture::evidence_ops::linux_error_code as code;
 use checklist_cli_capture::{
     CapturedSource,
     evidence_ops::{
-        LINUX_FILE_LIMIT as FILE_LIMIT_BYTES, LINUX_FRAME_LIMIT as FRAME_LIMIT, arm_linux_alarm,
-        capture_budget as budget, drop_privileges_linux, known_linux_error as known,
-        linux_credential_ids as credential_ids, prepare_linux_child, read_bounded_frame,
-        unnamed_tmpfile as unnamed_output, verify_staged_output,
+        LINUX_FILE_LIMIT as FILE_LIMIT_BYTES, LINUX_FRAME_LIMIT as FRAME_LIMIT, OpRequest,
+        arm_linux_alarm, capture_budget as budget, drop_privileges_linux,
+        known_linux_error as known, linux_credential_ids as credential_ids, prepare_linux_child,
+        read_bounded_frame, unnamed_tmpfile as unnamed_output, verify_staged_output,
     },
     evidence_workspace::{run_dir_op, stage_file_from_dir},
 };
@@ -86,14 +83,18 @@ enum Report {
     Refused(String),
 }
 
+fn reserve_file() -> io::Result<OwnedSemaphorePermit> {
+    Arc::clone(&FILE_STAGES)
+        .try_acquire_owned()
+        .map_err(|_| refused("SOURCE_CAPTURE_IN_PROGRESS"))
+}
+
 /// Run the helper for `request` with the open `workspace` directory.
 pub(crate) fn invoke(
     request: &Request,
     workspace: &OwnedFd,
 ) -> io::Result<(StagedFile, u64, String)> {
-    let reservation = Arc::clone(&FILE_STAGES)
-        .try_acquire_owned()
-        .map_err(|_| refused("SOURCE_CAPTURE_IN_PROGRESS"))?;
+    let reservation = reserve_file()?;
     let (report, mut output) = exchange(&Job::File(request.clone()), Some(workspace), reservation)?;
     let Report::Staged { size, sha256 } = report else {
         return Err(access());
@@ -102,11 +103,18 @@ pub(crate) fn invoke(
     Ok((output, size, sha256))
 }
 
-pub(crate) fn invoke_op(request: &OpRequest, dir: &OwnedFd) -> io::Result<(StagedFile, Value)> {
-    let reservation = Arc::clone(&FILE_STAGES)
-        .try_acquire_owned()
-        .map_err(|_| refused("SOURCE_CAPTURE_IN_PROGRESS"))?;
-    let (report, mut output) = exchange(&Job::Op(request.clone()), Some(dir), reservation)?;
+pub(crate) fn invoke_op(
+    dir: &OwnedFd,
+    user: (u32, u32),
+    op: Value,
+    budget_ms: u64,
+) -> io::Result<(StagedFile, Value)> {
+    let request = OpRequest {
+        user,
+        op,
+        budget_ms,
+    };
+    let (report, mut output) = exchange(&Job::Op(request), Some(dir), reserve_file()?)?;
     let Report::Json(value) = report else {
         return Err(access());
     };
@@ -138,10 +146,8 @@ fn exchange(
         report_file.try_clone()?,
         matches!(job, Job::Source(_)),
     )?;
-    let status = match wait::finish(
-        &mut child,
-        Duration::from_millis(budget_ms + WAIT_MARGIN_MS),
-    ) {
+    let timeout = Duration::from_millis(budget_ms + WAIT_MARGIN_MS);
+    let status = match wait::finish(&mut child, timeout) {
         Ok(status) => status,
         Err(error) => {
             drop(output);
@@ -191,7 +197,9 @@ fn spawn(
         .stdout(output.try_clone()?)
         .stderr(Stdio::from(report));
     // SAFETY: the forked child uses only system calls on its own state.
-    unsafe { command.pre_exec(move || prepare_linux_child(raw, WORKSPACE_FD, isolate, memory::limit)) };
+    unsafe {
+        command.pre_exec(move || prepare_linux_child(raw, WORKSPACE_FD, isolate, memory::limit))
+    };
     command.spawn()
 }
 
@@ -215,24 +223,17 @@ fn stage() -> io::Result<Report> {
             let (size, sha256) = capture(&request, credential_ids(), &workspace, &mut destination)?;
             Ok(Report::Staged { size, sha256 })
         }
-        Job::Source(request) => Ok(Report::Captured(Box::new(source::capture(
-            &request,
-            credential_ids(),
-            &mut destination,
-        )?))),
+        Job::Source(request) => {
+            let capture = source::capture(&request, credential_ids(), &mut destination)?;
+            Ok(Report::Captured(Box::new(capture)))
+        }
         Job::Receive(request) => receive::run(&request, destination),
         Job::Op(request) => {
-            credentials_match(request.user, credential_ids())?;
+            credentials_match(user, credential_ids())?;
             // SAFETY: descriptor 3 is the root-opened directory supplied exclusively to this helper.
             let dir = unsafe { File::from_raw_fd(WORKSPACE_FD) };
-            let live = budget(request.budget_ms.min(SOURCE_BUDGET_MS));
-            Ok(Report::Json(run_dir_op(
-                &dir,
-                request.user,
-                &request.op,
-                &mut destination,
-                live,
-            )?))
+            let live = budget(budget_ms);
+            run_dir_op(&dir, user, &request.op, &mut destination, live).map(Report::Json)
         }
     }
 }

@@ -2,12 +2,14 @@
 //! explicit command admission, query projections and scoped event streams (CL-686 split
 //! from `checklist-client`).
 
+pub mod attachment_receipt;
 pub mod broker_catalog;
 pub mod events;
 pub mod integration_stdin;
 pub mod open_command;
 mod projection;
 pub mod shim_protocol;
+pub mod source_receipt;
 
 pub use integration_stdin::{
     ParsedIntegrationStdin, StagedIntegrationStdin, channel_verification_error,

@@ -1,26 +1,24 @@
 //! Server-receipt reconciliation for evicted or reconnected source-capture operations.
 
-use super::super::source::receipt_failure;
-use super::{LiveBinding, Session, guidance, read, setup_result};
-use crate::commands::{Error, canonical_id};
+use super::{guidance, read, setup_result};
+use checklist_client_transport::{Error, command::canonical_id, source::failure::receipt_failure};
 use checklist_domain::identity::identifier_valid;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use std::io;
 use uuid::Uuid;
 
-pub(in crate::commands::mcp::channel) struct OperationRead {
+pub struct OperationRead {
     pub(super) id: Value,
     pub(super) wait: bool,
     pub(super) cmd: Uuid,
     pub(super) proj: Option<String>,
 }
 
-pub(in crate::commands::mcp::channel) fn is_wait(req: &Value) -> bool {
+pub fn is_wait(req: &Value) -> bool {
     req["method"] == "tools/call" && req["params"]["name"] == "operation_wait"
 }
 
-pub(super) fn parse_operation_call(params: &Value) -> Option<(bool, Uuid)> {
+pub fn parse_operation_call(params: &Value) -> Option<(bool, Uuid)> {
     let wait = match params["name"].as_str()? {
         "operation_get" => false,
         "operation_wait" => true,
@@ -30,9 +28,7 @@ pub(super) fn parse_operation_call(params: &Value) -> Option<(bool, Uuid)> {
     Some((wait, id))
 }
 
-pub(in crate::commands::mcp::channel) fn parse_operation_read(
-    req: &Value,
-) -> Option<OperationRead> {
+pub fn parse_operation_read(req: &Value) -> Option<OperationRead> {
     (req["method"] == "tools/call").then_some(())?;
     let (wait, cmd) = parse_operation_call(&req["params"])?;
     let proj = req["params"]["arguments"]["project_id"]
@@ -50,16 +46,15 @@ pub(in crate::commands::mcp::channel) fn parse_operation_read(
 
 /// Reconcile a server `NOT_FOUND` / `OPERATION_NOT_FOUND` on `operation_get` or `operation_wait`
 /// against `/v1/commands/{id}` for source captures evicted from local memory or reconnected.
-pub(in crate::commands::mcp::channel) async fn reconcile_missing(
-    session: &Session,
+pub async fn reconcile_missing(
     op: OperationRead,
     reply: Value,
-    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    fetch: impl AsyncFnOnce(Uuid, Option<&str>) -> Result<Value, Error>,
 ) -> Value {
     let Some(op_nf) = missing_op_not_found(&reply) else {
         return reply;
     };
-    let rec = read::fetch_command_receipt(session, op.cmd, op.proj.as_deref(), true, check).await;
+    let rec = fetch(op.cmd, op.proj.as_deref()).await;
     finish_reconciliation(op, op_nf, reply, rec)
 }
 

@@ -1,9 +1,9 @@
 use super::renewal::MIN_RENEW_AGE;
 use super::*;
-use tokio::sync::watch;
 use crate::{hint::Wake, registry::Provider};
 use std::{cell::RefCell, collections::VecDeque};
 use tokio::runtime::Builder;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 type Frames = VecDeque<Result<HintFrame, Error>>;

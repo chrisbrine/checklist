@@ -1,9 +1,5 @@
-//! Stored machine state of one issuer: `<dir>/machine.json` (mode 0600 in a 0700 directory).
-//!
-//! The issuer provisioning writes the record: origin, installation, optional CA, the
-//! machine attestor key, the machine credential and one binding template for each
-//! approved workspace. The host is the only user of the credential. It rotates the
-//! machine access itself and writes each rotation back before it uses the result.
+//! Provisioned issuer state in `<dir>/machine.json` (0600 in a 0700 directory).
+//! Only the host uses the credential and writes rotations back to this record.
 
 use crate::config::MAX_WORKSPACES;
 use checklist_cli_capture::{MachineProof, SourceSigner};
@@ -192,31 +188,44 @@ impl MachineStore {
     }
 
     /// A machine with the current credential. Rotate first when the last rotation is old.
-    pub(crate) async fn machine(&self) -> io::Result<Machine> { Ok(self.load_machine(Duration::ZERO).await?.0) }
+    pub(crate) async fn machine(&self) -> io::Result<Machine> {
+        Ok(self.load_machine(Duration::ZERO).await?.machine)
+    }
 
     /// A machine for the hint stream with its renewal window and rotation watch.
     pub(crate) async fn hint_machine(&self) -> io::Result<HintMachine> {
-        let (machine, renew_after, rotated) = self.load_machine(HINT_RENEW_LEAD).await?;
-        Ok(HintMachine { machine, renew_after, rotated })
+        self.load_machine(HINT_RENEW_LEAD).await
     }
 
-    async fn load_machine(
-        &self, hint_lead: Duration,
-    ) -> io::Result<(Machine, Duration, tokio::sync::watch::Receiver<u64>)> {
+    async fn load_machine(&self, hint_lead: Duration) -> io::Result<HintMachine> {
         let mut rotation = self.rotation.lock().await;
-        let window = |c: &Value| hint_renewal_window(c["expires_in"].as_u64(), ROTATE_AFTER, hint_lead, HINT_ROTATE_MARGIN);
+        let window = |credentials: &Value| {
+            let ttl = credentials["expires_in"].as_u64();
+            hint_renewal_window(ttl, ROTATE_AFTER, hint_lead, HINT_ROTATE_MARGIN)
+        };
+        let loaded = |machine, renew_after| HintMachine {
+            machine,
+            renew_after,
+            rotated: self.rotating.subscribe(),
+        };
         let (renew_at, rotate_at) = window(&rotation.credentials);
-        if let Some(at) = rotation.at && at.elapsed() < rotate_at {
+        if let Some(at) = rotation.at
+            && at.elapsed() < rotate_at
+        {
             self.write_back(&mut rotation);
             let machine = self.resume(rotation.credentials.clone())?;
-            return Ok((machine, renew_at.saturating_sub(at.elapsed()), self.rotating.subscribe()));
+            return Ok(loaded(machine, renew_at.saturating_sub(at.elapsed())));
         }
         self.rotating.send_modify(|n| *n = n.wrapping_add(1));
         let mut machine = self.resume(rotation.credentials.clone())?;
         machine.refresh().await.map_err(io::Error::other)?;
-        *rotation = Rotation { credentials: machine.machine_enrollment().map_err(io::Error::other)?, at: Some(Instant::now()), saved: false };
+        *rotation = Rotation {
+            credentials: machine.machine_enrollment().map_err(io::Error::other)?,
+            at: Some(Instant::now()),
+            saved: false,
+        };
         self.write_back(&mut rotation);
-        Ok((machine, window(&rotation.credentials).0, self.rotating.subscribe()))
+        Ok(loaded(machine, window(&rotation.credentials).0))
     }
 
     /// Write a rotated credential that the file does not hold yet. A failed write keeps
@@ -240,11 +249,8 @@ impl MachineStore {
         subagent: Option<&str>,
         parent_session: Option<&str>,
     ) -> Option<BrokerBinding> {
-        let template = self
-            .record
-            .workspaces
-            .iter()
-            .find(|entry| entry.path == workspace)?;
+        let workspaces = &self.record.workspaces;
+        let template = workspaces.iter().find(|entry| entry.path == workspace)?;
         let mut binding = template.binding.clone();
         if subagent.is_some() != parent_session.is_some()
             || binding.binding_scope != scope
@@ -265,16 +271,11 @@ impl MachineStore {
             .ca_pem
             .as_deref()
             .map_or(Trust::Platform, |pem| Trust::PemRoots(pem.as_bytes()));
-        let server = Server::new(&record.origin, trust).map_err(io::Error::other)?;
+        let origin = &record.origin;
+        let server = Server::new(origin, trust).map_err(io::Error::other)?;
         let key = Attestor::from_pkcs8(&record.attestor_pkcs8).map_err(io::Error::other)?;
-        let mut machine = Machine::resume(
-            server,
-            &record.origin,
-            record.installation,
-            key,
-            credentials,
-        )
-        .map_err(io::Error::other)?;
+        let mut machine = Machine::resume(server, origin, record.installation, key, credentials)
+            .map_err(io::Error::other)?;
         machine
             .set_host(record.host.as_ref())
             .map_err(io::Error::other)?;

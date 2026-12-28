@@ -85,6 +85,10 @@ impl Fixture {
         fixture
     }
 
+    fn parent_in_workspace_a(&self) {
+        point(&self.dir.join("40/cwd"), &self.dir.join("workspaces/a"));
+    }
+
     fn process(&mut self, pid: i32, ppid: i32, cwd: &str) {
         let process = self.dir.join(pid.to_string());
         symlink("/", process.join("root")).unwrap();
@@ -179,10 +183,7 @@ fn launch_mode_defaults_to_refusal_and_matches_only_one_root() {
 #[test]
 fn parent_in_root_a_cannot_take_the_direct_route_for_shim_in_root_b() {
     let mut fixture = Fixture::new();
-    point(
-        &fixture.dir.join("40/cwd"),
-        &fixture.dir.join("workspaces/a"),
-    );
+    fixture.parent_in_workspace_a();
     for command in [
         b"codex\0app-server\0".as_slice(),
         b"codex\0--model\0exec\0app-server\0",
@@ -209,10 +210,7 @@ fn parent_in_root_a_cannot_take_the_direct_route_for_shim_in_root_b() {
 #[test]
 fn a_truncated_command_cannot_take_the_direct_route() {
     let fixture = Fixture::new();
-    point(
-        &fixture.dir.join("40/cwd"),
-        &fixture.dir.join("workspaces/a"),
-    );
+    fixture.parent_in_workspace_a();
     let command = format!("codex\0--model\0{}\0app-server\0", "x".repeat(4_096));
     fs::write(fixture.dir.join("40/cmdline"), command).unwrap();
     assert_eq!(fixture.route(42).err(), Some(Refusal::Unavailable));
@@ -225,10 +223,7 @@ fn outside_shim_uses_fallback_and_direct_commands_keep_the_provider_cwd() {
     assert!(!fixture.route(41).unwrap().unwrap().repo_bound);
     fs::write(fixture.dir.join("40/cmdline"), b"codex\0exec\0").unwrap();
     assert!(!fixture.route(41).unwrap().unwrap().repo_bound);
-    point(
-        &fixture.dir.join("40/cwd"),
-        &fixture.dir.join("workspaces/a"),
-    );
+    fixture.parent_in_workspace_a();
     fixture.issuer.codex_shared_app_server = false;
     for command in [
         b"codex\0exec\0".as_slice(),
@@ -253,10 +248,7 @@ fn claude_uses_the_provider_cwd_without_codex_classification() {
     fixture.issuer.provider = ProviderKind::Claude;
     fixture.issuer.codex_shared_app_server = false;
     assert!(!fixture.route(41).unwrap().unwrap().repo_bound);
-    point(
-        &fixture.dir.join("40/cwd"),
-        &fixture.dir.join("workspaces/a"),
-    );
+    fixture.parent_in_workspace_a();
     fs::remove_file(fixture.dir.join("40/cmdline")).unwrap();
     let workspace = fixture.route(42).unwrap().unwrap();
     assert_eq!(workspace.path, fixture.issuer.workspaces[0]);
@@ -371,41 +363,27 @@ fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() 
     fs::create_dir_all(&subdir).unwrap();
     point(&fixture.dir.join("41/cwd"), &subdir);
     let shim = Process::new(&fixture.dir, 41);
-    let matched =
-        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
-            .unwrap()
-            .unwrap();
+    let matching = |issuer: &Issuer| Cwd::read(&shim).unwrap().subdir(issuer).unwrap();
+    let matched = matching(&fixture.issuer).unwrap();
     assert_eq!(matched.path, fixture.issuer.workspaces[0]);
     // Symlinked leaf subdirectory inside the workspace is refused by RESOLVE_NO_SYMLINKS.
     let link_sub = fixture.dir.join("workspaces/a/linked-sub");
     symlink(&subdir, &link_sub).unwrap();
     point(&fixture.dir.join("41/cwd"), &link_sub);
-    assert!(
-        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
-            .unwrap()
-            .is_none()
-    );
+    assert!(matching(&fixture.issuer).is_none());
     // Deleted directory path text (simulated) cannot pass open_at + identity match.
     let deleted = fixture.dir.join("workspaces/a/tools/gone (deleted)");
     point(&fixture.dir.join("41/cwd"), &deleted);
     assert!(Cwd::read(&shim).is_err());
     // Outside directory is rejected.
     point(&fixture.dir.join("41/cwd"), &fixture.dir.join("codex"));
-    assert!(
-        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
-            .unwrap()
-            .is_none()
-    );
+    assert!(matching(&fixture.issuer).is_none());
     // Symlinked workspace root is rejected.
     let alias = fixture.dir.join("workspaces/alias");
     symlink(fixture.dir.join("workspaces/a"), &alias).unwrap();
     fixture.issuer.workspaces = vec![alias.to_str().unwrap().to_owned()];
     point(&fixture.dir.join("41/cwd"), &subdir);
-    assert!(
-        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
-            .unwrap()
-            .is_none()
-    );
+    assert!(matching(&fixture.issuer).is_none());
 }
 
 fn point(link: &Path, path: &Path) {

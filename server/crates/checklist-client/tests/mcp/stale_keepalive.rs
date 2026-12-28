@@ -2,13 +2,15 @@
 //! calls. The second call, a write, still succeeds without an agent-visible
 //! error, and its replay reuses the same admission and applies exactly once.
 
-use super::*;
-use crate::commands::Server;
+use checklist_client::commands::{Server, Session, mcp::Mcp};
+use checklist_client_transport::{command::COMMAND_ADMISSION, mcp::intent::COMMAND_ID};
 use reqwest::header::HeaderValue;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use uuid::Uuid;
 
 /// One request as the fixture saw it.
 #[derive(Clone, Debug, PartialEq)]

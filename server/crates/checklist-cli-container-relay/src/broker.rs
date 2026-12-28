@@ -133,6 +133,8 @@ pub trait Host {
     fn revoke(&mut self, _session: &mut Self::Session) {}
 }
 
+type Enrollments<S> = BTreeMap<ConversationTarget, Enrolled<S>>;
+
 struct Enrolled<S> {
     session: S,
     tools: Tools,
@@ -175,10 +177,7 @@ async fn serve_request<H: Host>(
     host: &mut H,
     io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
     list_writer: &mut (impl AsyncWrite + Unpin),
-    (enrolled, announced): (
-        &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-        &mut Announced,
-    ),
+    (enrolled, announced): (&mut Enrollments<H::Session>, &mut Announced),
     request: Value,
 ) -> io::Result<ControlFlow<()>> {
     if request == cancel_request(&request["cancel_request_id"]) {
@@ -205,10 +204,7 @@ async fn serve_tools_list<H: Host>(
     host: &H,
     io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
     writer: &mut (impl AsyncWrite + Unpin),
-    (enrolled, announced): (
-        &BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-        &mut Announced,
-    ),
+    (enrolled, announced): (&Enrollments<H::Session>, &mut Announced),
     request: &Value,
 ) -> io::Result<()> {
     if let Err(reply) = request_deadline(request, &request["id"]) {
@@ -224,10 +220,7 @@ async fn serve_tools_list<H: Host>(
 async fn call<H: Host>(
     host: &mut H,
     io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    (enrolled, announced): (
-        &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-        &mut Announced,
-    ),
+    (enrolled, announced): (&mut Enrollments<H::Session>, &mut Announced),
     request: Value,
 ) -> io::Result<Option<BrokerReply>> {
     let id = request["id"].clone();
