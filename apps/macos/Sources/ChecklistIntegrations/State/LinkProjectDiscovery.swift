@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 extension LinkProjectViewModel {
-    var canChangeSource: Bool { !isEditing && !saving && uncertainSaveCommandID == nil }
+    package var canChangeSource: Bool { !isEditing && !saving && uncertainSaveCommandID == nil }
 
     func clearOrganizations() {
         organizationsToken &+= 1
@@ -54,8 +54,7 @@ extension LinkProjectViewModel {
             try accept(page, for: request)
         } catch {
             guard !Task.isCancelled, organizationsToken == token else { return }
-            if (error as? IntegrationsClientError)?.isAccessRefused == true { clearOrganizations() }
-            organizationsError = IntegrationCopy.clientErrorMessage(error)
+            discoveryFailed(error, listingOrganizations: true)
         }
     }
 
@@ -87,7 +86,20 @@ extension LinkProjectViewModel {
             nextScopeCursor = nextPage(page.nextCursor, after: request.cursor)
         } catch {
             guard scopesCurrent(token) else { return }
-            if (error as? IntegrationsClientError)?.isAccessRefused == true { clearScopes() }
+            discoveryFailed(error, listingOrganizations: false)
+        }
+    }
+
+    private func discoveryFailed(_ error: Error, listingOrganizations: Bool) {
+        let refusal = error as? IntegrationsClientError
+        if refusal?.refusalCode == "INTEGRATION_CREDENTIAL_VALIDATION_FAILED" {
+            clearOrganizations()
+            organizationsError = "This account could not access the service. Check its permissions in Settings → Integrations."
+        } else if listingOrganizations {
+            if refusal?.isAccessRefused == true { clearOrganizations() }
+            organizationsError = IntegrationCopy.clientErrorMessage(error)
+        } else {
+            if refusal?.isAccessRefused == true { clearScopes() }
             scopesError = IntegrationCopy.clientErrorMessage(error)
         }
     }

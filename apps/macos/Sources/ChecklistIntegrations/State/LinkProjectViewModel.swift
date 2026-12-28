@@ -27,7 +27,8 @@ public struct LinkProjectConfig: Sendable {
 @Observable
 public final class LinkProjectViewModel: Identifiable {
     public static let maxSuggestions = 5
-    public let providers: [IntegrationProviderManifest], connections: [IntegrationConnection]
+    public let providers: [IntegrationProviderManifest]
+    public private(set) var connections: [IntegrationConnection]
     public let projects: [IntegrationProjectSummary], existingLinks: [IntegrationLink]
     public private(set) var editingLink: IntegrationLink?
 
@@ -103,6 +104,18 @@ public final class LinkProjectViewModel: Identifiable {
 
     public var organizationLabel: String {
         selectedProvider?.category == .codeHost ? "Organization or owner" : "Organization"
+    }
+
+    package func refreshAccounts(_ active: [IntegrationConnection]) {
+        guard canChangeSource else { return }
+        let previous = selectedConnection
+        connections = active
+        guard let previous else { return }
+        let current = selectedConnection
+        if current?.revision != previous.revision || current?.providerID != previous.providerID ||
+            current?.accountDisplay != previous.accountDisplay || current?.host != previous.host {
+            selectConnection(nil)
+        }
     }
 
     public func selectConnection(_ connectionID: String?) {
@@ -211,6 +224,7 @@ public final class LinkProjectViewModel: Identifiable {
 
     private var previewBlockedReason: String? {
         guard !isEditing else { return nil }
+        if loadingOrganizations || loadingScopes { return "Checking account access…" }
         let plural = selectedProvider?.itemNoun.plural ?? "items"
         switch previewState {
         case .loaded: return nil

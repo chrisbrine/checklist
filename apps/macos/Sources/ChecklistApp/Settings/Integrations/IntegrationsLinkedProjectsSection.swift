@@ -13,13 +13,7 @@ struct IntegrationsLinkedProjectsSection: View {
 
     var body: some View {
         sections
-            .sheet(item: $editor, content: editSheet)
-            .onChange(of: store.activeConnections) { _, accounts in
-                guard let editor, !editor.isEditing, !editor.saving, editor.uncertainSaveCommandID == nil,
-                      let selected = editor.selectedConnection else { return }
-                let current = accounts.first { $0.id == selected.id }
-                if current?.revision != selected.revision { self.editor = nil }
-            }
+            .sheet(item: $editor) { ProjectLinkEditor(store: store, model: $0) }
             .confirmationDialog(removeTitle, isPresented: removalPresented, titleVisibility: .visible) {
                 Button("Cancel", role: .cancel) { removal = nil }
                 if let link = removal {
@@ -33,15 +27,6 @@ struct IntegrationsLinkedProjectsSection: View {
     }
 
     private func remove(_ link: IntegrationLink) { Task { await store.removeLink(link) } }
-
-    private func editSheet(_ model: LinkProjectViewModel) -> some View {
-        LinkProjectSheet(model: model) { saved in
-            if let started = model.startedCheckRun {
-                store.recordStartedProjectCheck(projectID: started.projectID, runID: started.runID)
-            }
-            Task { await store.refresh(eventProjectID: saved.projectID) }
-        }
-    }
 
     @ViewBuilder private var sections: some View {
         if let project {
@@ -112,6 +97,23 @@ struct IntegrationsLinkedProjectsSection: View {
 
     private func startCheck(_ projectID: String) {
         Task { await store.startProjectCheck(projectID: projectID) }
+    }
+}
+
+struct ProjectLinkEditor: View {
+    let store: IntegrationsStore, model: LinkProjectViewModel
+
+    var body: some View {
+        LinkProjectSheet(model: model) { saved in
+            if let started = model.startedCheckRun {
+                store.recordStartedProjectCheck(projectID: started.projectID, runID: started.runID)
+            }
+            Task { await store.refresh(eventProjectID: saved.projectID) }
+        }
+        // Preserve the original account during a save or receipt check, then apply the latest snapshot.
+        .onChange(of: model.canChangeSource ? store.activeConnections : nil, initial: true) { _, accounts in
+            if let accounts { model.refreshAccounts(accounts) }
+        }
     }
 }
 
