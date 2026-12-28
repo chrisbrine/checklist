@@ -1,4 +1,5 @@
 import ChecklistMedia
+import ChecklistOverview
 import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
@@ -56,6 +57,7 @@ struct WorkspaceRoot: View {
         VStack(spacing: Spacing.none) {
             WorkspaceAdmissionBar(watcher: state.watcher)
             WorkspacePendingBar(connection: runtime.connection, check: runtime.checkPendingChanges)
+            RevocationStatusBar(watcher: state.watcher)
             ChecklistWorkspace(watcher: state.watcher, inbox: state.inbox, globalInboxCount: runtime.windows.primary.inbox.count,
                                agents: state.agents,
                                connectionLabel: runtime.connection.status, destination: $state.destination,

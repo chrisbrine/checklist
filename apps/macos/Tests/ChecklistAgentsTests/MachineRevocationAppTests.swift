@@ -80,23 +80,11 @@ final class MachineRevocationAppTests: XCTestCase {
         }
     }
 
-    private func interrupt(_ scenario: RevocationScenario, using fixture: OwnerFixture) async throws
-        -> (AgentComputerAction, AgentComputerAction.Confirmed, String) {
-        let target = try scenario.target(client: fixture.client)
-        let confirmed = try await target.confirm()
-        fixture.device.permit()
-        guard case .pending(let id) = try await target.send(confirmed) else {
-            XCTFail("Expected lost reply")
-            throw ClientError.invalidResponse
-        }
-        return (target, confirmed, id)
-    }
-
     func testInterruptedRevocationSurvivesRestartAndReconnectUntilVerified() async throws {
         let scenario = RevocationScenario(moveDuringSigning: false, loseReply: true)
         let fixture = try OwnerFixture(route: scenario.respond)
         try await fixture.withSession { _ in
-            let (target, confirmed, id) = try await interrupt(scenario, using: fixture)
+            let (target, confirmed, id) = try await scenario.interrupt(using: fixture)
             let second = try await target.send(confirmed)
             XCTAssertEqual(second, .pending(id))
             let client = try await fixture.reopen()
@@ -136,7 +124,7 @@ final class MachineRevocationAppTests: XCTestCase {
         let fixture = try OwnerFixture(route: scenario.respond)
         try await fixture.withSession { scope in
             let client = fixture.client
-            let (target, confirmed, id) = try await interrupt(scenario, using: fixture)
+            let (target, confirmed, id) = try await scenario.interrupt(using: fixture)
             let foreign = InstallationScope(origin: scope.origin, serverID: scope.serverID, incarnation: scope.incarnation,
                 authorityEpoch: scope.authorityEpoch, issuer: "another-owner", issuerGeneration: scope.issuerGeneration)
             let otherOwner = AgentComputerAction.Confirmed(scope: foreign, identity: confirmed.identity)
@@ -207,7 +195,11 @@ final class MachineRevocationAppTests: XCTestCase {
     }
 }
 
-private final class RevocationScenario: Sendable {
+final class RevocationScenario: Sendable {
+    enum Roster { case retained, unknown, absent }
+    let roster: Roster
+    let receiptIssuer = Record<String>()
+    let refused = Record<String>()
     static let issuer = "fixture-machine-one"
     static let path = "/v1/auth/issuers/\(issuer)/revoke"
     static let computer = ["computer_id": "physical-fixture", "name": "Design Mac", "platform": "macos", "name_source": "reported"]
@@ -217,10 +209,23 @@ private final class RevocationScenario: Sendable {
     private let loseReply: Bool
     let effects = Record<String>()
 
-    init(moveDuringSigning: Bool, routeStatus: Int? = nil, loseReply: Bool = false) {
+    init(moveDuringSigning: Bool, routeStatus: Int? = nil, loseReply: Bool = false, roster: Roster = .retained) {
+        self.roster = roster
         self.loseReply = loseReply
         self.moveDuringSigning = moveDuringSigning
         self.routeStatus = routeStatus
+    }
+
+    func interrupt(using fixture: OwnerFixture) async throws
+        -> (AgentComputerAction, AgentComputerAction.Confirmed, String) {
+        let target = try self.target(client: fixture.client)
+        let confirmed = try await target.confirm()
+        fixture.device.permit()
+        guard case .pending(let id) = try await target.send(confirmed) else {
+            XCTFail("Expected lost reply")
+            throw ClientError.invalidResponse
+        }
+        return (target, confirmed, id)
     }
 
     func activateChange() { if moveDuringSigning { _ = moved.add(true) } }
@@ -237,11 +242,7 @@ private final class RevocationScenario: Sendable {
     func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
         switch request.path {
         case "/v1/agents/selected/overview":
-            var data = rosterAgent("selected")
-            data["computer"] = Self.computer
-            data["projects"] = [["id": agentArgs(request)["project_id"] ?? "p", "name": "Project"]]
-            data["received"] = ["items": [], "next": NSNull()]
-            OwnerFixture.respond(reply, data: data)
+            overview(request, reply: reply)
         case "/v1/agents": legacy(request, reply: reply)
         case Self.path:
             guard let id = request.headers["checklist-command-id"], request.body == Data("{}".utf8),
@@ -252,7 +253,8 @@ private final class RevocationScenario: Sendable {
             respondToWrite(id, reply: reply)
         case let path where path.hasPrefix("/v1/commands/") && request.method == "GET":
             if let id = effects.values.first, path == "/v1/commands/" + id {
-                reply.json(OwnerFixture.receipt(id, data: ["issuer_id": Self.issuer]))
+                let data = ["issuer_id": receiptIssuer.values.last ?? Self.issuer]
+                reply.json(OwnerFixture.receipt(id, data: data, code: refused.values.last))
             } else {
                 reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
             }
@@ -272,7 +274,31 @@ private final class RevocationScenario: Sendable {
         else { reply.json(OwnerFixture.receipt(id, data: ["issuer_id": Self.issuer])) }
     }
 
+    private var currentRoster: Roster { effects.values.isEmpty ? .retained : roster }
+
+    private func overview(_ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply) {
+        if currentRoster == .absent {
+            reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
+            return
+        }
+        var data = rosterAgent("selected")
+        data["computer"] = currentRoster == .unknown
+            ? ["computer_id": "unknown", "name": "Host identity unavailable", "name_source": "derived"] : Self.computer
+        data["projects"] = [["id": agentArgs(request)["project_id"] ?? "p", "name": "Project"]]
+        data["received"] = ["items": [], "next": NSNull()]
+        OwnerFixture.respond(reply, data: data)
+    }
+
     private func legacy(_ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply) {
+        if currentRoster != .retained {
+            let unknown = currentRoster == .unknown
+            if let machine = agentArgs(request)["machine_id"] {
+                agentPage(reply, unknown && machine == "unknown" ? [agentSession("selected", machine: nil)] : [])
+            } else {
+                agentPage(reply, unknown ? [["machine_id": "unknown", "label": "Computer unknown"]] : [])
+            }
+            return
+        }
         let other = "fixture-other"
         if let machine = agentArgs(request)["machine_id"] {
             let selected = moved.values.isEmpty ? Self.issuer : other

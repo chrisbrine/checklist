@@ -38,25 +38,26 @@ package struct AgentComputerAction: Identifiable, Sendable {
     package func send(_ confirmed: Confirmed) async throws -> OwnerResult {
         let command = try command(identity: confirmed.identity)
         let intent = try command.intent()
-        let feature = try journalTarget(intent)
+        let feature = try journalFeature(intent)
+        defer { notifyRevocationChange() }
         do {
-            let receipt = try await client.sendOwnerCommand(intent, feature: CommandFeature(scope: feature)) {
+            let receipt = try await client.sendOwnerCommand(intent, feature: feature) {
                 try await verify(confirmed)
             }
-            let result = try await OwnerResult.observe(receipt, feature: feature, using: client)
-            return try await verified(result, command: command, feature: feature)
+            let result = try await OwnerResult.observe(receipt, feature: feature.scope, using: client)
+            return try await verified(result, command: command, feature: feature.scope)
         } catch ClientError.outcomeUnknown(let id) {
             return .pending(id)
         }
     }
 
-    // The signed revoke is global. Bind only its local journal link to the original selection.
-    private func journalTarget(_ intent: OwnerIntent) throws -> DraftScope {
-        guard kind == .revoke else { return intent.target }
-        let selectionKey = [selection.projectID, coverage.grant(selection.projectID), selection.sessionID,
-                            computer.id, computer.physicalComputerID, computer.legacyIssuer, computer.label]
-        let digest = try JSONEncoder().encode(selectionKey).ownerDigest
-        return .init(projectID: nil, form: intent.target.form + ":" + digest)
+    private func journalFeature(_ intent: OwnerIntent) throws -> CommandFeature {
+        guard kind == .revoke else { return .init(scope: intent.target) }
+        return try RevocationTarget(self).feature(intent)
+    }
+
+    private func notifyRevocationChange() {
+        if kind == .revoke { NotificationCenter.default.post(name: RevocationStatus.changed, object: client) }
     }
 
     private func verify(_ confirmed: Confirmed) async throws {
@@ -67,9 +68,11 @@ package struct AgentComputerAction: Identifiable, Sendable {
     func pending(_ confirmed: Confirmed) async throws -> String? {
         guard try await client.currentProjectScope(selection.projectID) == confirmed.scope else { throw ClientError.stale }
         let intent = try command(identity: confirmed.identity).intent()
-        guard let entry = try await client.featureCommand(for: journalTarget(intent)) else { return nil }
+        let feature = try journalFeature(intent)
+        guard let entry = try await client.featureCommand(for: feature.scope) else { return nil }
         if kind == .revoke {
-            guard entry.content == nil, entry.arguments == intent.arguments else { throw ClientError.stale }
+            guard entry.content == nil || entry.content == feature.content,
+                  entry.arguments == intent.arguments else { throw ClientError.stale }
             try await verify(confirmed)
         }
         return entry.id
@@ -78,7 +81,8 @@ package struct AgentComputerAction: Identifiable, Sendable {
     func recover(_ pending: String, confirmed: Confirmed) async throws -> OwnerResult {
         guard let original = try await self.pending(confirmed), original.opaqueID == pending.opaqueID else { throw ClientError.stale }
         let command = try command(identity: confirmed.identity)
-        let feature = try journalTarget(command.intent())
+        let feature = try journalFeature(command.intent()).scope
+        defer { notifyRevocationChange() }
         let result = try await OwnerResult.recoverFeature(original, target: feature, using: client)
         return try await verified(result, command: command, feature: feature)
     }
