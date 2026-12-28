@@ -126,7 +126,7 @@ final class AgentsSurfaceTests: XCTestCase {
         _ = try await reads.read("/v1/agents/session-1/received?project_id=\(alphaSel)&limit=50", validator: "")
 
         // Place note keeps verified session/anchor and strips search/draft/message/foreign data.
-        let rawPlace = try await PeopleHarness.placeValue(
+        let rawPlace = try PeopleHarness.value(
             #"{"project":"proj-alpha","isQuiet":true,"search":"secret","draft":"private","session":{"project":"proj-alpha","id":"session-1"},"anchors":[{"item":"session:[\"proj-alpha\",\"session-1\"]","top":20},{"item":"session:[\"proj-alpha\",\"forged\"]","top":10}]}"#
         )
         let kept = try XCTUnwrap(surface.kept(of: rawPlace))
@@ -140,9 +140,8 @@ final class AgentsSurfaceTests: XCTestCase {
         _ = scope.end("proj-alpha")
         surface.scope(to: [PeopleHarness.beta])
         XCTAssertEqual(desk.kept, [PageID("proj-beta")])
-        var seq = 0
-        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope, seq: &seq); XCTFail("Revoked alpha ticket") } catch {}
-        _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-beta", "task_id": "task-7"], on: surface, scope: scope, seq: &seq)
+        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope); XCTFail("Revoked alpha ticket") } catch {}
+        _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-beta", "task_id": "task-7"], on: surface, scope: scope)
         XCTAssertEqual(desk.openedTickets.map { $0.0.text + "/" + $0.1.text }, ["proj-beta/task-7"])
 
         // SSE classes and end() cleanup.
@@ -154,6 +153,6 @@ final class AgentsSurfaceTests: XCTestCase {
         surface.end()
         XCTAssertTrue(desk.kept.isEmpty)
         XCTAssertNil(surface.kept(of: rawPlace))
-        do { _ = try await PeopleHarness.ask("open_project", ["project_id": "proj-beta"], on: surface, scope: scope, seq: &seq); XCTFail("Open after end") } catch {}
+        do { _ = try await PeopleHarness.ask("open_project", ["project_id": "proj-beta"], on: surface, scope: scope); XCTFail("Open after end") } catch {}
     }
 }

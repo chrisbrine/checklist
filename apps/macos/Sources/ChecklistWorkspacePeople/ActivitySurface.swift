@@ -14,7 +14,11 @@ package final class ActivitySurface: PeopleSurface {
     package let cursorNames = PeopleReads.activityCursors
 
     private var desk: (any ActivityDesk)?
-    private var seenTickets = Set<ScopedKey>()
+    // A passive head read can finish while an older page stays visible. Only
+    // the page's display notification can promote either pending snapshot.
+    private var pending: [Bool: ActivitySnapshot] = [:]
+    private var reads: [Bool: UUID] = [:]
+    private var shown: ActivitySnapshot?
     private(set) var scopeGeneration = 0
     private var ended = false
 
@@ -43,11 +47,14 @@ package final class ActivitySurface: PeopleSurface {
         guard !ended, address.path == ["workspace", "activity"] else { return false }
         if let project = address.project, !projectIDs.contains(project) { return false }
         if let text = address.query["text"], !PeopleReads.validSearchText(text) { return false }
+        reads[address.query["cursor"] == nil] = address.readID
         return true
     }
 
     package func delivered(_ reply: PageValue, for address: PageAddress) throws {
-        guard !ended, address.path == ["workspace", "activity"] else { throw PageRefusal() }
+        let latest = address.query["cursor"] == nil
+        guard !ended, reads[latest] == address.readID else { throw PageRefusal() }
+        reads[latest] = nil
         let rows = try validatedHeader(reply, expectedProject: address.project)
         var stagedTickets = Set<ScopedKey>()
         var seenEvents = Set<ScopedKey>()
@@ -56,7 +63,7 @@ package final class ActivitySurface: PeopleSurface {
             guard seenEvents.insert(eventKey).inserted else { throw PageRefusal() }
             if let ticket { stagedTickets.insert(ticket) }
         }
-        seenTickets = stagedTickets
+        pending[latest] = ActivitySnapshot(project: address.project, first: rows.first, tickets: stagedTickets)
     }
 
     package func lists(_ file: PageFile) -> Bool { false }
@@ -67,15 +74,25 @@ package final class ActivitySurface: PeopleSurface {
 
     package func kept(of place: PageValue) -> String? {
         guard !ended else { return nil }
+        let marker = place["activity"]
+        if let latest = marker["latest"].flag {
+            guard let snapshot = pending[latest], snapshot.matches(place, marker) else { return nil }
+            shown = snapshot
+            pending[latest] = nil
+            if latest { pending[false] = nil }
+        }
         return ActivityPlaceNote.kept(of: place, in: projectIDs)
     }
 
     package func scope(to projects: [PageProject]) {
         guard !ended else { return }
+        let previous = projectIDs
         self.projects = projects
         scopeGeneration += 1
         let allowed = projectIDs
-        seenTickets = seenTickets.filter { allowed.contains($0.project) }
+        reads.removeAll()
+        pending = pending.filter { $0.value.covered(previous, by: allowed) }
+        if shown?.covered(previous, by: allowed) == false { shown = nil }
         desk?.keep(allowed)
     }
 
@@ -87,7 +104,9 @@ package final class ActivitySurface: PeopleSurface {
     package func end() {
         ended = true
         scopeGeneration += 1
-        seenTickets.removeAll()
+        reads.removeAll()
+        pending.removeAll()
+        shown = nil
         desk?.keep([])
         desk = nil
     }
@@ -158,7 +177,7 @@ package final class ActivitySurface: PeopleSurface {
             return .project(project)
         case "open_ticket":
             let task = PageID(request.text("task_id"))
-            guard seenTickets.contains(.init(project: project, id: task)) else { throw PageRefusal() }
+            guard shown?.tickets.contains(.init(project: project, id: task)) == true else { throw PageRefusal() }
             return .ticket(project, task)
         default:
             throw PageRefusal()
@@ -178,7 +197,7 @@ package final class ActivitySurface: PeopleSurface {
             try await desk.revalidateTicket(task, in: project)
             try Task.checkCancellation()
             guard !ended, scopeGeneration == generation, projectIDs.contains(project),
-                  seenTickets.contains(.init(project: project, id: task))
+                  shown?.tickets.contains(.init(project: project, id: task)) == true
             else { throw PageRefusal() }
             desk.openTicket(task, in: project)
         }
@@ -195,4 +214,27 @@ package final class ActivitySurface: PeopleSurface {
 private enum ActivityAction {
     case project(PageID)
     case ticket(PageID, PageID)
+}
+
+private struct ActivitySnapshot {
+    let project: PageID?
+    let firstProject: PageID
+    let firstID: PageID
+    let tickets: Set<ScopedKey>
+
+    init(project: PageID?, first: PageValue?, tickets: Set<ScopedKey>) {
+        self.project = project
+        firstProject = first?["project_id"].id ?? PageID("")
+        firstID = first?["id"].id ?? PageID("")
+        self.tickets = tickets
+    }
+
+    func matches(_ place: PageValue, _ marker: PageValue) -> Bool {
+        place["project"].id == (project ?? PageID("")) && marker["project"].id == firstProject
+            && marker["id"].id == firstID && marker.names == ["latest", "project", "id"]
+    }
+
+    func covered(_ previous: Set<PageID>, by allowed: Set<PageID>) -> Bool {
+        project.map(allowed.contains) ?? previous.isSubset(of: allowed)
+    }
 }

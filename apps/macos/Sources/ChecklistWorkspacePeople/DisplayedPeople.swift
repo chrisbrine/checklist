@@ -1,4 +1,5 @@
 import ChecklistSharedWeb
+import Foundation
 
 struct ScopedKey: Hashable, Sendable {
     let project: PageID
@@ -8,12 +9,14 @@ struct ScopedKey: Hashable, Sendable {
 struct ComputerRecord {
     let label: String
     let nameSource: PeopleNameSource
+    let partial: Bool
 }
 
 struct SessionRecord {
     let label: String
     let machine: PageID?
     let isCurrent: Bool
+    var fromList = false
     var tickets = Set<PageID>()
     var triages = Set<PageID>()
 }
@@ -21,6 +24,7 @@ struct SessionRecord {
 /// Only one Received panel exists. Scope every delivery and reply to its exact recipient.
 struct ReceivedPanel {
     let recipient: ScopedKey
+    var next: String?
     var messages = Set<PageID>()
     var tickets: [PageID: Bool] = [:]
 }
@@ -38,6 +42,21 @@ struct DisplayedPeople {
     var computers: [ScopedKey: ComputerRecord] = [:]
     var sessions: [ScopedKey: SessionRecord] = [:]
     var panel: ReceivedPanel?
+    private var request: (recipient: ScopedKey, id: UUID)?
+    private var rosterKeys = Set<ScopedKey>()
+
+    mutating func beginReceived(_ address: PageAddress, for key: ScopedKey) -> Bool {
+        guard sessions[key] != nil else { return false }
+        if let message = address.query["message_id"] {
+            return hasMessage(PageID(message), session: key.id, project: key.project)
+        }
+        if let cursor = address.query["cursor"] {
+            guard panel?.recipient == key, panel?.next == cursor else { return false }
+        }
+        if panel?.recipient != key { panel = nil }
+        request = (key, address.readID)
+        return true
+    }
 
     func hasMessage(_ message: PageID, session: PageID, project: PageID) -> Bool {
         panel?.recipient == ScopedKey(project: project, id: session) && panel?.messages.contains(message) == true
@@ -85,34 +104,65 @@ struct DisplayedPeople {
     }
 
     mutating func keep(_ projects: Set<PageID>) {
+        request = nil
+        rosterKeys = rosterKeys.filter { projects.contains($0.project) }
         computers = computers.filter { projects.contains($0.key.project) }
         sessions = sessions.filter { projects.contains($0.key.project) }
         if let panel, !projects.contains(panel.recipient.project) { self.panel = nil }
     }
 
-    mutating func install(_ staged: DisplayedPeople, for address: PageAddress) {
+    mutating func install(_ staged: DisplayedPeople, for address: PageAddress, more: Bool) throws {
         let first = address.query["cursor"] == nil
         if let next = staged.panel {
+            guard request?.id == address.readID, request?.recipient == next.recipient,
+                  sessions[next.recipient] != nil else { throw PageRefusal() }
+            request = nil
             installPanel(next, first: first)
             return
         }
-        if first && address.path == ["agents", "roster"] {
-            computers = [:]
-            sessions = [:]
-        } else if first, let project = address.project, let machine = address.query["machine_id"] {
-            let includeEnded = address.query["include_ended"] == "true"
-            sessions = sessions.filter { key, record in
-                key.project != project || (record.machine ?? Self.unknownMachine) != PageID(machine)
-                    || (!includeEnded && !record.isCurrent)
-            }
+        if address.path == ["agents", "roster"] {
+            installRoster(staged, first: first, more: more)
+        } else {
+            replaceList(for: address)
         }
-        computers.merge(staged.computers) { _, newest in newest }
-        sessions.merge(staged.sessions) { _, newest in newest }
+        sessions.merge(staged.sessions) { previous, newest in
+            // A session in both lists may fall below the next preview's cutoff.
+            var row = newest
+            if previous.machine == row.machine && previous.fromList { row.fromList = true }
+            return row
+        }
         if let panel, sessions[panel.recipient] == nil { self.panel = nil }
+        if let request, sessions[request.recipient] == nil { self.request = nil }
+    }
+
+    /// A clipped roster is not a census of the expanded session list. Only a
+    /// complete preview, a refreshed list, or removal of the machine retires it.
+    private mutating func installRoster(_ staged: DisplayedPeople, first: Bool, more: Bool) {
+        if first { rosterKeys.removeAll() }
+        rosterKeys.formUnion(staged.computers.keys)
+        computers.merge(staged.computers) { _, newest in newest }
+        if !more { computers = computers.filter { rosterKeys.contains($0.key) } }
+        sessions = sessions.filter { key, row in
+            let machine = ScopedKey(project: key.project, id: row.machine ?? Self.unknownMachine)
+            guard let preview = staged.computers[machine] else { return computers[machine] != nil }
+            return row.fromList && (preview.partial || !row.isCurrent || staged.sessions[key] != nil)
+        }
+    }
+
+    private mutating func replaceList(for address: PageAddress) {
+        guard address.query["cursor"] == nil else { return }
+        let ended = address.query["include_ended"] == "true"
+        let machine = address.query["machine_id"].map(PageID.init)
+        sessions = sessions.filter { key, record in
+            if let project = address.project, key.project != project { return true }
+            if let machine, (record.machine ?? Self.unknownMachine) != machine { return true }
+            return !ended && !record.isCurrent
+        }
     }
 
     private mutating func installPanel(_ next: ReceivedPanel, first: Bool) {
         if !first, panel?.recipient == next.recipient {
+            panel?.next = next.next
             panel?.messages.formUnion(next.messages)
             panel?.tickets.merge(next.tickets) { previous, current in previous && current }
         } else {

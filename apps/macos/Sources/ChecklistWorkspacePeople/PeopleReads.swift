@@ -97,79 +97,32 @@ package enum PeopleReads {
         "previous_cursor": "cursor",
     ]
 
-    private static let agentsFamilies: [String: [String]] = [
-        "project": ["agents", "projects"],
-        "project_settings": ["agents", "projects"],
-        "machine": ["agents"],
-        "session": ["agents"],
-        "agent": ["agents"],
-        "grant": ["agents"],
-        "orchestrator": ["agents"],
-        "task": ["agents", "tickets", "triages", "received"],
-        "ticket": ["agents", "tickets", "triages", "received"],
-        "status": ["agents", "tickets", "triages", "received"],
-        "claim": ["agents", "tickets", "triages"],
-        "attempt": ["agents", "tickets", "triages"],
-        "review": ["agents", "tickets", "triages"],
-        "review_request": ["agents", "tickets", "triages"],
-        "finding": ["agents", "tickets", "triages"],
-        "triage": ["agents", "tickets", "triages"],
-        "group": ["agents", "tickets", "triages"],
-        "batch": ["agents", "tickets", "triages"],
-        "message": ["agents", "received"],
-        "delivery": ["agents", "received"],
-        "conversation": ["agents", "received"],
-        "backup": [], "backup_generation": [], "browser_reader": [], "direction": [],
-        "epic": [], "integration": [], "policy": [], "relation": [], "restore": [],
-        "tag": [], "taxonomy": [], "workspace": [],
-    ]
-
-    private static let activityFamilies: [String: [String]] = [
-        "project": ["projects", "history"],
-        "project_settings": ["projects", "history"],
-        "task": ["history", "tickets", "received"],
-        "ticket": ["history", "tickets", "received"],
-        "attempt": ["history", "tickets"],
-        "claim": ["history", "tickets"],
-        "review": ["history", "tickets"],
-        "review_request": ["history", "tickets"],
-        "finding": ["history", "tickets"],
-        "manifest": ["history", "tickets"],
-        "attachment": ["history", "tickets"],
-        "object": ["history", "tickets"],
-        "relation": ["history", "tickets"],
-        "import_receipt": ["history", "tickets"],
-        "request": ["history", "tickets"],
-        "human_request": ["history", "tickets"],
-        "triage": ["history", "tickets"],
-        "group": ["history", "tickets"],
-        "batch": ["history", "tickets"],
-        "epic": ["history", "tickets"],
-        "status": ["history", "tickets"],
-        "tag": ["history", "tickets"],
-        "taxonomy": ["history", "tickets"],
-        "policy": ["history", "tickets"],
-        "retention": ["history", "tickets", "received"],
-        "visibility": ["history", "tickets", "received"],
-        "message": ["history", "received"],
-        "delivery": ["history", "received"],
-        "conversation": ["history", "received"],
-        "session": ["history", "received"],
-        "machine": ["history"],
-        "agent": ["history"],
-        "orchestrator": ["history"],
-        "backup": [], "backup_generation": [], "browser_reader": [], "direction": [],
-        "restore": [], "workspace": [],
-    ]
-
     package static func agentsClasses(family: String?, kind: String) -> [String] {
         if family?.hasPrefix("media_") == true { return [] }
-        return agentsFamilies[family ?? kind] ?? ["agents", "tickets", "triages", "received"]
+        switch family ?? kind {
+        case "project", "project_settings": return ["agents", "projects"]
+        case "machine", "session", "agent", "grant", "orchestrator": return ["agents"]
+        case "claim", "attempt", "review", "review_request", "finding", "triage", "group", "batch":
+            return ["agents", "tickets", "triages"]
+        case "message", "delivery", "conversation": return ["agents", "received"]
+        case "backup", "backup_generation", "browser_reader", "direction", "epic", "integration",
+             "policy", "relation", "restore", "tag", "taxonomy", "workspace": return []
+        default: return ["agents", "tickets", "triages", "received"]
+        }
     }
 
     package static func activityClasses(family: String?, kind: String) -> [String] {
         if family?.hasPrefix("media_") == true { return [] }
-        return activityFamilies[family ?? kind] ?? ["history", "tickets", "received"]
+        switch family ?? kind {
+        case "project", "project_settings": return ["projects", "history"]
+        case "attempt", "claim", "review", "review_request", "finding", "manifest", "attachment", "object",
+             "relation", "import_receipt", "request", "human_request", "triage", "group", "batch",
+             "epic", "status", "tag", "taxonomy", "policy": return ["history", "tickets"]
+        case "message", "delivery", "conversation", "session": return ["history", "received"]
+        case "machine", "agent", "orchestrator": return ["history"]
+        case "backup", "backup_generation", "browser_reader", "direction", "restore", "workspace": return []
+        default: return ["history", "tickets", "received"]
+        }
     }
 
     static func isAbsent(_ value: PageValue) -> Bool {

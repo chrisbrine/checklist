@@ -83,6 +83,38 @@ final class ActivitySurfaceTests: XCTestCase {
         XCTAssertEqual(sentAfter, sentBefore)
     }
 
+    private func marker(_ id: String, latest: Bool = true) throws -> PageValue {
+        try PeopleHarness.value(#"{"project":"","isExact":false,"activity":{"project":"proj-alpha","id":"\#(id)","latest":\#(latest)}}"#)
+    }
+
+    func testPassiveHeadOnlyBecomesEligibleWhenShown() async throws {
+        let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
+        let surface = ActivitySurface(projects: PeopleHarness.projects, desk: desk)
+        let (reads, scope) = PeopleHarness.reads(for: surface, source: source)
+        let path = "/v1/workspace/activity?limit=50"
+        func open(_ id: String) async throws {
+            _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": id], on: surface, scope: scope)
+        }
+        await source.setJSON(PeopleHarness.activityJSON(next: "older"))
+        let first = try await reads.read(path, validator: "")
+        let cursor = try XCTUnwrap(PeopleHarness.bodyObject(first)["next_cursor"] as? String)
+        XCTAssertNotNil(surface.kept(of: try marker("evt-1")))
+        await source.setJSON(PeopleHarness.activityJSON(taskID: "old").replacingOccurrences(of: "evt-1", with: "evt-2"))
+        _ = try await reads.read(path + "&cursor=\(cursor)", validator: "")
+        XCTAssertEqual(surface.kept(of: try marker("evt-2", latest: false)), #"{"isExact":false,"project":""}"#)
+        await source.setJSON(PeopleHarness.activityJSON(taskID: "new").replacingOccurrences(of: "evt-1", with: "evt-3"))
+        _ = try await reads.read(path, validator: "")
+        XCTAssertNil(surface.kept(of: try marker("forged")))
+        try await open("old")
+        do { try await open("new"); XCTFail() } catch is PageRefusal {}
+        XCTAssertNotNil(surface.kept(of: try marker("evt-3")))
+        try await open("new")
+        do { try await open("old"); XCTFail() } catch is PageRefusal {}
+        surface.scope(to: [PeopleHarness.alpha])
+        do { try await open("new"); XCTFail() } catch is PageRefusal {}
+        XCTAssertEqual(desk.openedTickets.map(\.1), [PageID("old"), PageID("new")])
+    }
+
     func testHandoffsRevalidationRevocationClassesAndPlaceSanitization() async throws {
         let desk = SpyPeopleDesk(), source = ScriptedPeopleSource()
         let surface = ActivitySurface(projects: PeopleHarness.projects, desk: desk)
@@ -92,13 +124,14 @@ final class ActivitySurfaceTests: XCTestCase {
 
         await source.setJSON(PeopleHarness.activityJSON(rowProject: "proj-alpha", taskID: nil))
         _ = try await reads.read("/v1/workspace/activity?limit=50", validator: "")
-        var seq = 0
-        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope, seq: &seq); XCTFail("Row lacked task_id") } catch {}
+        XCTAssertNotNil(surface.kept(of: try marker("evt-1")))
+        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope); XCTFail("Row lacked task_id") } catch {}
 
         await source.setJSON(PeopleHarness.activityJSON(rowProject: "proj-alpha", taskID: "task-7"))
         _ = try await reads.read("/v1/workspace/activity?limit=50", validator: "")
-        _ = try await PeopleHarness.ask("open_project", ["project_id": "proj-alpha"], on: surface, scope: scope, seq: &seq)
-        _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope, seq: &seq)
+        XCTAssertNotNil(surface.kept(of: try marker("evt-1")))
+        _ = try await PeopleHarness.ask("open_project", ["project_id": "proj-alpha"], on: surface, scope: scope)
+        _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope)
         XCTAssertEqual(desk.openedProjects, [PageID("proj-alpha")])
         XCTAssertEqual(desk.openedTickets.count, 1)
 
@@ -108,14 +141,14 @@ final class ActivitySurfaceTests: XCTestCase {
             ("open_triage", ["project_id": "proj-alpha", "triage_id": "t1"]),
             ("open_ticket", ["project_id": "proj-beta", "task_id": "task-7"]),
         ] {
-            do { _ = try await PeopleHarness.ask(kind, fields, on: surface, scope: scope, seq: &seq); XCTFail(kind) } catch {}
+            do { _ = try await PeopleHarness.ask(kind, fields, on: surface, scope: scope); XCTFail(kind) } catch {}
         }
         desk.failRevalidation = true
-        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope, seq: &seq); XCTFail("Revalidation failed") } catch {}
+        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope); XCTFail("Revalidation failed") } catch {}
         desk.failRevalidation = false
 
         // Place note strips search, typed input, cursor, and reason.
-        let rawPlace = try await PeopleHarness.placeValue(
+        let rawPlace = try PeopleHarness.value(
             #"{"project":"proj-alpha","isExact":true,"search":"secret","typed":"secret","text":"secret","cursor":"c1","reason":"r1"}"#
         )
         let kept = try XCTUnwrap(surface.kept(of: rawPlace))
@@ -123,7 +156,7 @@ final class ActivitySurfaceTests: XCTestCase {
 
         // Mid-flight revocation during revalidation aborts handoff.
         desk.beforeRevalidate = { surface.scope(to: [PeopleHarness.beta]) }
-        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope, seq: &seq); XCTFail("Revoked mid-flight") } catch {}
+        do { _ = try await PeopleHarness.ask("open_ticket", ["project_id": "proj-alpha", "task_id": "task-7"], on: surface, scope: scope); XCTFail("Revoked mid-flight") } catch {}
         XCTAssertEqual(desk.openedTickets.count, 1)
         XCTAssertEqual(desk.kept, [PageID("proj-beta")])
 

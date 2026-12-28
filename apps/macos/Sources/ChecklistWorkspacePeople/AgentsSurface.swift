@@ -60,18 +60,14 @@ package final class AgentsSurface: PeopleSurface {
     package func accepts(_ address: PageAddress) -> Bool {
         guard !ended else { return false }
         if let project = address.project, !projectIDs.contains(project) { return false }
-        if address.path.count == 3, address.path[0] == "agents", address.path[2] == "received" {
-            guard let project = address.project else { return false }
-            guard displayed.hasSession(PageID(address.path[1]), in: project) else { return false }
-            if let messageID = address.query["message_id"] {
-                return displayed.hasMessage(PageID(messageID), session: PageID(address.path[1]), project: project)
-            }
+        if address.path.count == 3, let project = address.project {
+            return displayed.beginReceived(address, for: .init(project: project, id: PageID(address.path[1])))
         }
         return true
     }
 
     package func delivered(_ reply: PageValue, for address: PageAddress) throws {
-        guard accepts(address) else { throw PageRefusal() }
+        guard !ended else { throw PageRefusal() }
         try displayed.record(reply, for: address, projects: projectIDs)
     }
 

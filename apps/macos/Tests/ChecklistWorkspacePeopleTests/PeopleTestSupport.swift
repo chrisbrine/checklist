@@ -28,9 +28,6 @@ final class SpyPeopleDesk: PeopleDesk, ActivityDesk {
     func openWork(session: PageID, in project: PageID) { openedWork.append((project, session)) }
     func openComposer(_ target: PeopleNoteTarget) { openedComposers.append(target) }
     func openComputerControl(_ target: PeopleComputerTarget) { openedComputers.append(target) }
-    func openSheet(_ sheet: String, project: PageID?, machine: PageID?, session: PageID?) {
-        _ = (sheet, project, machine, session)
-    }
     func offer(_ title: String, action: @escaping @MainActor () -> Void) { offers.append((title, action)) }
 
     private func checkFresh() async throws {
@@ -70,29 +67,6 @@ actor ScriptedPeopleSource {
     }
 }
 
-@MainActor
-final class StubPlaceSurface: PageSurface {
-    let title = "Stub"
-    let projects: [PageProject]
-    let start: [String: String] = [:]
-    let capabilities: [String] = []
-    let routes = [PageRoute("stub")]
-    let replyFields: Set<String> = [
-        "project", "isQuiet", "isExact", "session", "id", "anchors", "item", "top",
-        "search", "text", "typed", "draft", "message", "body", "cursor", "reason", "extra",
-    ]
-    let cursorNames: [String: String] = [:]
-    let requests: [String: PageRequestRule] = [:]
-
-    init(projects: [PageProject]) { self.projects = projects }
-    func delivered(_ reply: PageValue, for address: PageAddress) throws {}
-    func lists(_ file: PageFile) -> Bool { false }
-    func classes(of change: PageChange) -> [String] { [] }
-    func perform(_ request: PageRequest) async throws -> [String: String] { [:] }
-    func scope(to projects: [PageProject]) {}
-    func end() {}
-}
-
 enum PeopleHarness {
     static let alpha = PageProject(id: "proj-alpha", name: "Alpha")
     static let beta = PageProject(id: "proj-beta", name: "Beta")
@@ -125,30 +99,24 @@ enum PeopleHarness {
         _ kind: String,
         _ fields: [String: String],
         on surface: any PageSurface,
-        scope: PageScope,
-        seq: inout Int
+        scope: PageScope
     ) async throws -> [String: String] {
-        seq += 1
         let view = UUID()
         let body = fields.merging([
             "view": view.uuidString,
             "version": "1",
-            "number": "\(seq)",
+            "number": "1",
             "operation": kind,
         ]) { $1 }
-        _ = try DesktopRequest(body, view: view.uuidString, after: seq - 1, rules: surface.requests)
-        let request = PageRequest(kind: kind, fields: fields, view: view, number: seq)
+        _ = try DesktopRequest(body, view: view.uuidString, after: 0, rules: surface.requests)
+        let request = PageRequest(kind: kind, fields: fields, view: view, number: 1)
         guard scope.allows(request) else { throw PageRefusal() }
         return try await surface.perform(request)
     }
 
-    @MainActor
-    static func placeValue(_ json: String, projects: [PageProject] = projects) async throws -> PageValue {
-        let stub = StubPlaceSurface(projects: projects)
-        let source = ScriptedPeopleSource()
-        await source.setJSON(json)
-        let (reads, _) = reads(for: stub, projects: projects, source: source)
-        return try await reads.value(PageAddress("/v1/stub"))
+    static func value(_ json: String) throws -> PageValue {
+        func decode<T: Decodable>() throws -> T { try JSONDecoder().decode(T.self, from: Data(json.utf8)) }
+        return PageValue(try decode())
     }
 
     @MainActor

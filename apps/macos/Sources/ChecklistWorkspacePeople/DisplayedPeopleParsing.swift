@@ -18,7 +18,7 @@ extension DisplayedPeople {
         } else {
             throw PageRefusal()
         }
-        install(staged, for: address)
+        try install(staged, for: address, more: reply["has_more"].flag == true)
     }
 
     private func validatePlainText(
@@ -65,7 +65,7 @@ extension DisplayedPeople {
         let sessions = row["sessions"].rows
         guard UInt64(sessions.count) <= count else { throw PageRefusal() }
         let key = ScopedKey(project: project, id: id)
-        staged.computers[key] = ComputerRecord(label: label, nameSource: source)
+        staged.computers[key] = ComputerRecord(label: label, nameSource: source, partial: UInt64(sessions.count) < count)
         try stageEmbeddedSessions(sessions, computer: key, projects: projects, into: &staged)
         return key
     }
@@ -108,6 +108,7 @@ extension DisplayedPeople {
                 into: &staged
             )
             guard seen.insert(key).inserted else { throw PageRefusal() }
+            staged.sessions[key]?.fromList = true
         }
     }
 
@@ -213,6 +214,7 @@ extension DisplayedPeople {
             panel.messages.insert(message)
             try stageReceivedTicket(row, into: &panel)
         }
+        panel.next = reply["next_cursor"].text
         staged.panel = panel
     }
 
