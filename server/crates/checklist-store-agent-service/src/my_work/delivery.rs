@@ -2,9 +2,7 @@
 //! deduplication for `my_work` deliveries (CL-721).
 
 use super::cursor::DeliveryWatermark;
-use checklist_domain::communication::{
-    expected_response::session_owes_reply, message_semantics::MessagePurpose,
-};
+use checklist_domain::communication::{expected_response::session_owes_reply, message_semantics::MessagePurpose};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
@@ -19,6 +17,8 @@ pub(super) struct DeliveryRow {
     pub(super) requires_action: bool,
     pub(super) addressed: bool,
     pub(super) recipient_role: Option<String>,
+    #[sqlx(skip)]
+    pub(super) reply_role: Option<&'static str>,
     pub(super) delivery_state: String,
     pub(super) acknowledged: bool,
     pub(super) purpose: Option<String>,
@@ -123,7 +123,7 @@ fn merge_by_role(
             continue;
         }
         let unread = from_q && r.delivery_state == "queued" && !r.acknowledged;
-        let role = canonical_role(r.recipient_role.as_deref()).to_owned();
+        let role = canonical_role(r.reply_role.or(r.recipient_role.as_deref())).to_owned();
         let key = (r.project_id.clone(), r.message_id.clone(), role);
         if let Some(e) = map.get_mut(&key) {
             merge_dup(e, r, unread);
@@ -178,7 +178,7 @@ fn exact_role_matches(groups: &[DeduplicatedDelivery], sid: &str) -> BTreeSet<(S
                 .and_then(|e| e["recipients"].as_array());
             list.is_some_and(|l| {
                 l.iter()
-                    .any(|e| e["session_id"] == sid && role_match(e, role))
+                    .any(|e| e["session_id"] == sid && e["state"] == "pending" && role_match(e, role))
             })
         })
         .map(|g| (g.primary.project_id.clone(), g.primary.message_id.clone()))
@@ -194,36 +194,13 @@ fn role_match(e: &Value, role: Option<&str>) -> bool {
         || canonical_role(er) == canonical_role(role)
 }
 
-fn reply_open(exp: &Value, sid: &str) -> bool {
-    matches!(
-        exp["state"].as_str(),
-        Some("pending" | "partially_answered")
-    ) && exp["sender_session_id"] != sid
-}
-
 fn owes_reply(exp: &Value, sid: &str, role: Option<&str>, has_exact: bool) -> bool {
-    if !reply_open(exp, sid) {
+    if !session_owes_reply(exp, sid, &[]) {
         return false;
     }
-    let norm = canonical_role(role);
-    let roles: Vec<&str> = (!norm.is_empty()).then_some(norm).into_iter().collect();
-    let Some(list) = exp["recipients"].as_array() else {
-        return session_owes_reply(exp, sid, &roles);
-    };
-    let mine = |e: &Value| e["session_id"] == sid;
-    if !list.iter().any(mine) {
-        return session_owes_reply(exp, sid, &roles);
-    }
-    let hit = |e: &Value| mine(e) && role_match(e, role);
-    if list.iter().any(hit) {
-        return list.iter().any(|e| hit(e) && e["state"] == "pending");
-    }
-    let any_pend = list.iter().any(|e| mine(e) && e["state"] == "pending");
-    if has_exact && any_pend {
-        return false;
-    }
-    // An answered entry for another duty must not hide a transferred one.
-    session_owes_reply(exp, sid, &roles)
+    !has_exact || exp["recipients"].as_array().is_some_and(|list| {
+        list.iter().any(|e| e["session_id"] == sid && e["state"] == "pending" && role_match(e, role))
+    })
 }
 
 fn is_owner_dir(m: &DeliveryRow, unread: bool) -> bool {
@@ -254,7 +231,7 @@ fn classify_group(
     let owes = m
         .expected_response
         .as_ref()
-        .is_some_and(|e| owes_reply(e, sid, role, exact));
+        .is_some_and(|e| m.reply_role.is_some() || owes_reply(e, sid, role, exact));
     let owner_dir = is_owner_dir(m, g.has_unread);
     g.expects_reply = owes;
     g.active_owner_dir = owner_dir;
@@ -293,13 +270,13 @@ mod takeover_tests {
     use super::*;
 
     #[test]
-    fn separate_delivery_roles_keep_the_remaining_duty_visible() {
+    fn historical_delivery_roles_alone_cannot_transfer_a_duty() {
         let exp = serde_json::json!({
             "state":"partially_answered", "responsible_role":"all_recipients",
             "recipients":[{"session_id":"s","role":"triage_orchestrator","state":"answered"},
                           {"session_id":"old","role":"handler","state":"pending"}]
         });
         assert!(!owes_reply(&exp, "s", Some("triage_orchestrator"), true));
-        assert!(owes_reply(&exp, "s", Some("handler"), true));
+        assert!(!owes_reply(&exp, "s", Some("handler"), true));
     }
 }

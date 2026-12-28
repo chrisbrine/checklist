@@ -89,7 +89,10 @@ pub(super) async fn read_exact(
         .iter()
         .map(|row| decorate_delivery(row, &first.message["subject"], (incarnation, now, scope, req.key)))
         .collect();
-    let (item, _) = build_inbox_item(&first.project_id, &first.message_id, parsed_msg, deliveries, scope.caller.id.as_str());
+    let roles = ReplyRoles::load(db, scope.caller.id.as_str(), scope.caller.generation,
+        std::iter::once((first.project_id.as_str(),first.message_id.as_str(),&parsed_msg["expected_response"])),
+    ).await?;
+    let (item, _) = build_inbox_item(&first.project_id, &first.message_id, parsed_msg, deliveries, scope.caller.id.as_str(), roles.get(&first.project_id, &first.message_id));
     let text = serde_json::to_string(&exact_envelope(item, native_recovery, carry_deferred)).map_err(|_| Error::Conflict)?;
     budget.charge(&text)?;
     RawValue::from_string(text).map_err(|_| Error::Conflict.into())

@@ -93,9 +93,10 @@ pub fn build_inbox_item(
     message: Value,
     deliveries: Vec<Value>,
     caller_session: &str,
+    current_role: Option<&str>,
 ) -> (Value, Vec<String>) {
-    let reasons = classify_action_reasons(&message, &deliveries, caller_session);
-    let next_actions = build_next_actions(&message, &deliveries, &reasons);
+    let reasons = classify_action_reasons(&message, &deliveries, caller_session, current_role);
+    let next_actions = build_next_actions(&message, &deliveries, &reasons, current_role);
     let item = json!({
         "project_id": project_id,
         "message_id": message_id,
@@ -166,6 +167,7 @@ fn classify_action_reasons(
     message: &Value,
     deliveries: &[Value],
     caller_session: &str,
+    current_role: Option<&str>,
 ) -> Vec<String> {
     let mut reasons = BTreeSet::new();
     let has_unread = deliveries
@@ -183,13 +185,9 @@ fn classify_action_reasons(
     if message["protected_notice"] == "human_request_answer" && has_unread {
         reasons.insert("human_answer".to_owned());
     }
-    let caller_roles: Vec<&str> = deliveries
-        .iter()
-        .filter_map(|d| d["recipient_role"].as_str())
-        .collect();
     if message
         .get("expected_response")
-        .is_some_and(|exp| session_owes_reply(exp, caller_session, &caller_roles))
+        .is_some_and(|exp| session_owes_reply(exp, caller_session, current_role.as_slice()))
     {
         reasons.insert("expects_reply".to_owned());
     }
@@ -205,7 +203,9 @@ fn classify_action_reasons(
 }
 
 /// Suggest next actions (`message_ack`, linked `message_send`) for a deduplicated inbox item.
-fn build_next_actions(message: &Value, deliveries: &[Value], reasons: &[String]) -> Vec<Value> {
+fn build_next_actions(
+    message: &Value, deliveries: &[Value], reasons: &[String], current_role: Option<&str>,
+) -> Vec<Value> {
     let mut actions = Vec::new();
     let project_id = message["project_id"].as_str().unwrap_or_default();
     if let Some(unread) = deliveries
@@ -229,11 +229,16 @@ fn build_next_actions(message: &Value, deliveries: &[Value], reasons: &[String])
         } else if let Some(triage) = message["triage_id"].as_str() {
             args["triage_id"] = json!(triage);
         }
+        let reason = match current_role {
+            Some("handler") => "Reply as the current ticket holder. Acknowledgment alone does not answer the question.",
+            Some("triage_orchestrator") => "Reply as the current Triage orchestrator. Acknowledgment alone does not answer the question.",
+            _ => "Send a linked reply (acknowledgment alone does not satisfy expects_reply).",
+        };
         actions.push(json!({
             "tool": "message_send",
             "kind": "command",
             "arguments": args,
-            "reason": "Send a linked reply (acknowledgment alone does not satisfy expects_reply).",
+            "reason": reason,
         }));
     }
     actions
@@ -301,4 +306,4 @@ pub fn pending_counts(items: &[(&[Value], &[String])], hit_bound: bool, bound_li
 }
 
 mod pickup;
-pub use pickup::pickup_line;
+pub use pickup::{attach_pending_notes, pending_notes_unavailable, pickup_line};

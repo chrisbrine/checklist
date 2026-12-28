@@ -52,7 +52,7 @@ pub(super) async fn read_actionable(
     let (incarnation, now, binding) = cursor_binding(db, scope, &input, &filters).await?;
     let after = open_after_order(input.query, &binding, now, input.key)?;
     let (rows, skipped, hit_bound, last_scanned) = fetch_rows(db, scope, input.query, &filters, after).await?;
-    let grouped = group_messages(rows, scope, (incarnation, now, input.key))?;
+    let grouped = group_messages(db, rows, scope, (incarnation, now, input.key)).await?;
     let actionable_only = filters.view == InboxView::Actionable;
     let filtered: Vec<_> = grouped.into_iter().filter(|(_, r, _)| matches_filters(r, input.query.action_types.as_deref(), actionable_only)).collect();
     let count_refs: Vec<(&[Value], &[String])> = filtered.iter().map(|(it, r, _)| (it["deliveries"].as_array().map_or(&[][..], Vec::as_slice), r.as_slice())).collect();
@@ -171,8 +171,8 @@ async fn run_query(
     })
 }
 
-fn group_messages(
-    rows: Vec<ActionRow>, scope: &Scope<'_>, (incarnation, now, key): (Uuid, i64, &[u8]),
+async fn group_messages(
+    db: &mut PgConnection, rows: Vec<ActionRow>, scope: &Scope<'_>, (incarnation, now, key): (Uuid, i64, &[u8]),
 ) -> Result<Vec<(Value, Vec<String>, i64)>, ReadError> {
     let mut order_keys = Vec::new();
     let mut by_msg: BTreeMap<(String, String), (Value, Vec<Value>, i64)> = BTreeMap::new();
@@ -193,11 +193,14 @@ fn group_messages(
             by_msg.insert(pair, (parsed, vec![del], row.storage_order));
         }
     }
+    let roles = ReplyRoles::load(db, scope.caller.id.as_str(), scope.caller.generation,
+        by_msg.iter().map(|((p,m),(msg,_,_))| (p.as_str(),m.as_str(),&msg["expected_response"])),
+    ).await?;
     Ok(order_keys
         .into_iter()
         .filter_map(|pair| {
             let (msg, dels, ord) = by_msg.remove(&pair)?;
-            let (item, reasons) = build_inbox_item(&pair.0, &pair.1, msg, dels, scope.caller.id.as_str());
+            let (item, reasons) = build_inbox_item(&pair.0, &pair.1, msg, dels, scope.caller.id.as_str(), roles.get(&pair.0, &pair.1));
             Some((item, reasons, ord))
         })
         .collect())

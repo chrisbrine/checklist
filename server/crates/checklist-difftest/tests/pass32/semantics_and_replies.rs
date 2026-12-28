@@ -5,6 +5,9 @@ use crate::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::json;
 
+#[path = "merged_roles.rs"]
+mod merged_roles;
+
 const PURPOSES: &[&str] = &[
     "status_update",
     "question",

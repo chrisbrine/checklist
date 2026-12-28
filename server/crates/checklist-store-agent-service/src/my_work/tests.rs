@@ -41,6 +41,7 @@ fn row(id: &str, secs: i64, origin: &str, kind: &str, requires_action: bool) -> 
         requires_action,
         addressed: false,
         recipient_role: Some("handler".into()),
+        reply_role: None,
         delivery_state: "queued".into(),
         acknowledged: false,
         purpose: None,

@@ -133,6 +133,8 @@ pub struct Route {
     pub targets: BTreeMap<String, Target>,
     pub stale: Option<Value>,
     pub pickup: bool,
+    /// Kept even when a handler delivery already covers this session.
+    pub orchestrator_session: Option<String>,
 }
 
 impl Route {
@@ -162,6 +164,8 @@ struct Orchestrator {
 
 mod capabilities;
 mod handlers;
+mod reply_roles;
+pub use reply_roles::ReplyRoles;
 mod preview_format;
 pub use capabilities::{RecipientCapability, session_capabilities};
 pub use handlers::{handlers, transfer_orchestrator};

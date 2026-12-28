@@ -26,7 +26,7 @@ pub use reads::{
     pending_notes_unavailable, received, received_body, request_get,
 };
 pub use requests::{ApprovalContext, InspectedAttachment, prepare_agent_request_view};
-pub use routing::{PICKUP_ROLES, ReplyGrant, check_delivery_recipient};
+pub use routing::{PICKUP_ROLES, ReplyGrant, ReplyRoles, check_delivery_recipient};
 
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;

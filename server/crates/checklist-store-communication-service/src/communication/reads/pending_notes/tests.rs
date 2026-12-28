@@ -89,10 +89,10 @@ fn each_item_carries_the_sealed_pointer_once_and_a_compact_route() {
     };
     let key = [7_u8; 32];
     let mut item = json!({"project_id":"p","delivery_id":"d","message_id":"m",
-        "_expected_response":{"kind":"reply"},"_recipient_role":"implementer"});
-    attach_pointer(&mut item, &caller, Some((Uuid::nil(), 1_000, &key)));
+        "_expected_response":{"kind":"reply"}});
+    attach_pointer(&mut item, &caller, Some((Uuid::nil(), 1_000, &key)), &ReplyRoles::default());
     let token = item["notification_ref"].as_str().expect("sealed pointer");
-    assert!(item.get("_expected_response").is_none() && item.get("_recipient_role").is_none());
+    assert!(item.get("_expected_response").is_none());
     assert_eq!(
         item["read_route"],
         json!({"tool":"session_inbox","kind":"read",
@@ -101,7 +101,7 @@ fn each_item_carries_the_sealed_pointer_once_and_a_compact_route() {
     assert_eq!(item.to_string().matches(token).count(), 1);
 
     let mut unsealed = json!({"project_id":"p","delivery_id":"d","message_id":"m"});
-    attach_pointer(&mut unsealed, &caller, None);
+    attach_pointer(&mut unsealed, &caller, None, &ReplyRoles::default());
     assert!(unsealed.get("notification_ref").is_none());
     assert_eq!(unsealed["read_route"], item["read_route"]);
 }
@@ -117,10 +117,10 @@ fn project_bound_and_system_only_are_not_confirmed_unread() {
     };
     assert!(
         Observation::for_projects(16)
-            .finish(&caller, None)
+            .finish(&caller, None, &ReplyRoles::default())
             .is_none()
     );
-    let partial = Observation::for_projects(17).finish(&caller, None).unwrap();
+    let partial = Observation::for_projects(17).finish(&caller, None, &ReplyRoles::default()).unwrap();
     assert_eq!(partial["observation_state"], "incomplete");
     assert_eq!(partial["coverage_complete"], false);
     assert!(partial["items"].as_array().unwrap().is_empty());
@@ -129,7 +129,7 @@ fn project_bound_and_system_only_are_not_confirmed_unread() {
         ..Observation::default()
     };
     assert_eq!(
-        system.finish(&caller, None).unwrap()["observation_state"],
+        system.finish(&caller, None, &ReplyRoles::default()).unwrap()["observation_state"],
         "system_only"
     );
 }

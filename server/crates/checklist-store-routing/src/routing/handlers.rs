@@ -150,6 +150,7 @@ fn add_orchestrator(
     session: LiveSession,
     presentation: Option<(Option<&str>, Audience)>,
 ) {
+    route.orchestrator_session = Some(o.session_id.clone());
     if route.targets.contains_key(&o.session_id) {
         return;
     }

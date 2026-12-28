@@ -36,6 +36,8 @@ const MSG_CAPS: &[&str] = &[
     "work_claim",
     "work_checkpoint",
     "work_release",
+    "work_delegate",
+    "work_child_accept",
     "work_handoff_offer",
     "work_handoff_accept",
     "work_handoff",

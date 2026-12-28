@@ -165,33 +165,33 @@ async fn enrich_wake_context(
         .as_ref()
         .and_then(|w| w["delivery_id"].as_str())
         .map(str::to_owned);
-    type WakeMetaRow = (
-        Option<String>,
-        Option<String>,
-        Option<serde_json::Value>,
-        Option<String>,
-    );
-    let meta: Option<WakeMetaRow> =
-        sqlx::query_as(
-            "SELECT m.details->>'purpose', m.details->>'action_requested',
-                    m.details->'expected_response', d.recipient_role
+    type WakeMetaRow = (Option<String>, Option<String>, Option<serde_json::Value>);
+    let meta: Option<WakeMetaRow> = sqlx::query_as(
+        "SELECT m.details->>'purpose', m.details->>'action_requested',
+                    m.details->'expected_response'
              FROM checklist.messages m
-             LEFT JOIN checklist.deliveries d
-               ON d.project_id=m.project_id AND d.id=$3
              WHERE m.project_id=$1 AND m.id=$2",
+    )
+    .bind(&row.project)
+    .bind(&row.message_id)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some((purpose, action_requested, expected_response)) = meta {
+        let roles = checklist_store_routing::routing::ReplyRoles::load(
+            db,
+            &row.recipient_session_id,
+            row.generation,
+            expected_response
+                .iter()
+                .map(|exp| (row.project.as_str(), row.message_id.as_str(), exp)),
         )
-        .bind(&row.project)
-        .bind(&row.message_id)
-        .bind(ctx.delivery_id.as_deref())
-        .fetch_optional(db)
         .await?;
-    if let Some((purpose, action_requested, expected_response, recipient_role)) = meta {
-        let roles: Vec<&str> = recipient_role.as_deref().into_iter().collect();
+        let role = roles.get(&row.project, &row.message_id);
         ctx.purpose = purpose;
         ctx.action_requested = action_requested;
         ctx.expects_reply = expected_response
             .as_ref()
-            .is_some_and(|exp| session_owes_reply(exp, &row.recipient_session_id, &roles));
+            .is_some_and(|exp| session_owes_reply(exp, &row.recipient_session_id, role.as_slice()));
     }
     *ctx = ctx.sanitized();
     Ok(())

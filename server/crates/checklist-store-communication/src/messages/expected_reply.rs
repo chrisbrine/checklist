@@ -255,7 +255,7 @@ pub(super) async fn update_original(
     let now = now_rfc3339();
     let actor_session = work.actor.session.as_deref().unwrap_or("human");
     let actor_role = match work.actor.session.as_deref() {
-        Some(session) => resolve_actor_role(db, work.project, original, session).await?,
+        Some(session) => resolve_actor_role(db, work.project, original, session, &expected).await?,
         None => None,
     };
     let event_kind = apply_response_transition(

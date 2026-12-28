@@ -6,7 +6,7 @@ use super::{
 };
 use checklist_domain::communication::{
     expected_response::session_owes_reply,
-    inbox_projection::{pickup_line, read_route},
+    inbox_projection::read_route,
 };
 use checklist_store_core::AuthError;
 use std::sync::OnceLock;
@@ -33,7 +33,7 @@ const ROWS: &str = "SELECT d.created_at,
       'human_request_id',m.details->'human_request_id','human_response_id',m.details->'human_response_id',
       'task_id',m.task_id,'task_key',t.key,'task_title',t.title,'kind',m.kind,
       'purpose',m.details->'purpose','action_requested',m.details->'action_requested',
-      '_expected_response',m.details->'expected_response','_recipient_role',d.recipient_role,
+      '_expected_response',m.details->'expected_response',
       'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END,
       'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist'
                             ELSE COALESCE(s.details->>'label','Worker') END)) ||
@@ -106,6 +106,7 @@ pub async fn pending_notes(
         let rows = scan(db, caller, project, (direct, designation)).await?;
         seen.add(rows);
     }
+    let roles = seen.current_roles(db, caller).await?;
     let seal = if let Some(key) = selection.cursor_key {
         let (incarnation, now): (Uuid, i64) = sqlx::query_as(
             "SELECT incarnation, EXTRACT(EPOCH FROM statement_timestamp())::bigint
@@ -117,7 +118,7 @@ pub async fn pending_notes(
     } else {
         None
     };
-    Ok(seen.finish(caller, seal))
+    Ok(seen.finish(caller, seal, &roles))
 }
 
 async fn scan(
@@ -140,6 +141,14 @@ async fn scan(
 }
 
 impl Observation {
+    async fn current_roles(&mut self, db: &mut PgConnection, caller: &Subject) -> Result<ReplyRoles, ReadError> {
+        self.notes.sort_by_key(|note| std::cmp::Reverse(note.0));
+        let visible = self.notes.iter().take(MAX_ITEMS).filter_map(|(_,v)| {
+            Some((v["project_id"].as_str()?, v["message_id"].as_str()?, v.get("_expected_response")?))
+        });
+        ReplyRoles::load(db, caller.id.as_str(), caller.generation, visible).await.map_err(Into::into)
+    }
+
     fn for_projects(count: usize) -> Self {
         Self {
             past_bound: count > MAX_PROJECTS,
@@ -160,15 +169,14 @@ impl Observation {
         self.past_bound |= notes.next().is_some();
     }
 
-    fn finish(mut self, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>) -> Option<Value> {
-        self.notes.sort_by_key(|note| std::cmp::Reverse(note.0));
+    fn finish(self, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>, roles: &ReplyRoles) -> Option<Value> {
         let has_more = self.past_bound || self.notes.len() > MAX_ITEMS;
         let items: Vec<Value> = self
             .notes
             .into_iter()
             .take(MAX_ITEMS)
             .map(|(_, mut item)| {
-                attach_pointer(&mut item, caller, seal);
+                attach_pointer(&mut item, caller, seal, roles);
                 item
             })
             .collect();
@@ -193,21 +201,17 @@ impl Observation {
     }
 }
 
-fn attach_pointer(item: &mut Value, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>) {
+fn attach_pointer(item: &mut Value, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>, roles: &ReplyRoles) {
     let id = caller.id.as_str();
-    if let Some(obj) = item.as_object_mut() {
-        let exp = obj.remove("_expected_response");
-        let role = obj.remove("_recipient_role");
-        let roles = role.as_ref().and_then(Value::as_str);
-        if exp.is_some_and(|e| session_owes_reply(&e, id, roles.as_slice())) {
-            obj.insert("expects_reply".into(), json!(true));
-        }
-    }
+    let exp = item.as_object_mut().and_then(|obj| obj.remove("_expected_response"));
     let [Some(p), Some(d), Some(m)] = ["project_id", "delivery_id", "message_id"]
         .map(|key| item[key].as_str().map(str::to_owned))
     else {
         return;
     };
+    if exp.is_some_and(|e| session_owes_reply(&e, id, roles.get(&p, &m).as_slice())) {
+        item["expects_reply"] = json!(true);
+    }
     // CL-735: the route names the delivery; the sealed pointer appears once, on the item.
     item["read_route"] = read_route(&p, &d, None);
     let g = caller.generation;
@@ -219,31 +223,10 @@ fn attach_pointer(item: &mut Value, caller: &Subject, seal: Option<(Uuid, i64, &
     }
 }
 
-/// A lookup error keeps the successful command and reports only this.
-pub fn pending_notes_unavailable() -> Value {
-    json!({"schema_version":1,"status":"unavailable","channel":"authenticated_tool_result"})
-}
+pub use checklist_domain::communication::inbox_projection::{attach_pending_notes, pending_notes_unavailable};
 
-/// Adds the observation to a successful MCP tool result: under `data` for a
-/// command receipt, else at the top of the read result. The text copy is
-/// rendered again and one bounded, service-written pickup line follows it.
-pub fn attach_pending_notes(result: &mut Value, notes: Value) {
-    let line = pickup_line(&notes);
-    let Some(content) = result.get_mut("structuredContent") else {
-        return;
-    };
-    let target = if content["data"].is_object() {
-        &mut content["data"]
-    } else {
-        content
-    };
-    if !target.is_object() || target.get("_checklist").is_some_and(|v| !v.is_object()) {
-        return;
-    }
-    target["_checklist"]["pending_notes"] = notes;
-    let text = result["structuredContent"].to_string();
-    result["content"] = json!([{"type":"text","text":text},{"type":"text","text":line}]);
-}
+#[cfg(test)]
+use checklist_domain::communication::inbox_projection::pickup_line;
 
 #[cfg(test)]
 mod tests;

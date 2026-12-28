@@ -51,6 +51,7 @@ pub(super) async fn resolve_actor_role(
     project: &str,
     original: &Original,
     caller_session: &str,
+    expected: &Value,
 ) -> Result<Option<String>, Fault> {
     if original.task.is_none() && original.triage.is_none() {
         return Ok(None);
@@ -59,12 +60,29 @@ pub(super) async fn resolve_actor_role(
         db,
         project,
         original.task.as_deref(),
-        original.triage.as_deref().filter(|_| original.task.is_none()),
+        original
+            .triage
+            .as_deref()
+            .filter(|_| original.task.is_none()),
         Audience::All,
         None,
     )
     .await?;
-    Ok(current.targets.get(caller_session).map(|t| t.role.to_owned()))
+    let primary = current.targets.get(caller_session).map(|t| t.role);
+    let owes = |role| {
+        checklist_domain::communication::expected_response::session_owes_reply(
+            expected,
+            caller_session,
+            &[role],
+        )
+    };
+    if current.orchestrator_session.as_deref() == Some(caller_session)
+        && !primary.is_some_and(owes)
+        && owes("triage_orchestrator")
+    {
+        return Ok(Some("triage_orchestrator".to_owned()));
+    }
+    Ok(primary.map(str::to_owned))
 }
 
 async fn holds_responsible_role(
@@ -77,10 +95,10 @@ async fn holds_responsible_role(
     let Some(role) = expected["responsible_role"].as_str() else {
         return Ok(false);
     };
-    let Some(actor_role) = resolve_actor_role(db, project, original, caller_session).await? else {
+    let Some(actor_role) =
+        resolve_actor_role(db, project, original, caller_session, expected).await?
+    else {
         return Ok(false);
     };
-    Ok(matches!(role, "all_recipients" | "recipient")
-        || role == actor_role
-        || (role == "handler" && actor_role == "registered_child"))
+    Ok(matches!(role, "all_recipients" | "recipient") || role == actor_role)
 }

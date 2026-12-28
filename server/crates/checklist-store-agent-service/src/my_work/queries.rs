@@ -232,10 +232,26 @@ pub(super) async fn load_deliveries_scan(
         .bind(id)
         .bind(pid)
         .bind(DELIVERY_SCAN_LIMIT + 1)
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
     let scan_truncated = rows.len() as i64 > DELIVERY_SCAN_LIMIT;
     rows.truncate(DELIVERY_SCAN_LIMIT as usize);
+    let roles = checklist_store_communication_service::communication::ReplyRoles::load(
+        db,
+        sid,
+        generation,
+        rows.iter().filter_map(|r| {
+            Some((
+                r.project_id.as_str(),
+                r.message_id.as_str(),
+                r.expected_response.as_ref()?,
+            ))
+        }),
+    )
+    .await?;
+    for row in &mut rows {
+        row.reply_role = roles.get(&row.project_id, &row.message_id);
+    }
     let (scanned_count, last_watermark) = (rows.len(), rows.last().map(DeliveryRow::watermark));
     Ok(ScannedDeliveries {
         rows,

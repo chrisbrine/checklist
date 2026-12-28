@@ -43,7 +43,7 @@ pub(super) fn attn_item(
     if v["title"].is_null() {
         v["title"] = json!(title);
     }
-    v["responsible_role"] = json!(d.primary.recipient_role.as_deref().unwrap_or(role));
+    v["responsible_role"] = json!(d.primary.reply_role.or(d.primary.recipient_role.as_deref()).unwrap_or(role));
     v["reason"] = json!(match (is_dir, d.has_unread) {
         (true, true) => "Unread owner direction requires review and acknowledgment.",
         (true, false) => "Acknowledged owner direction is not yet addressed.",

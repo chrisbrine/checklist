@@ -88,6 +88,12 @@ pub fn apply_response_transition(
         record_answer_entry(expected, (actor_session, reply_id, kind, now));
         return "message_expected_response_answered";
     }
+    if expected["answers"]
+        .as_array()
+        .is_some_and(|entries| entries.iter().any(|a| a["message_id"] == reply_id))
+    {
+        return "message_expected_response_answered";
+    }
     if action == Some("withdraw") {
         expected["state"] = json!(ExpectedResponseState::Withdrawn.wire());
         expected["withdrawn_by_message_id"] = json!(reply_id);
@@ -124,6 +130,7 @@ fn update_recipient_entries(
     sender_resolves: bool,
 ) {
     let responsible_role = expected["responsible_role"].as_str().map(str::to_owned);
+    let sender = expected["sender_session_id"].as_str().map(str::to_owned);
     let Some(list) = expected["recipients"].as_array_mut() else {
         return;
     };
@@ -131,22 +138,23 @@ fn update_recipient_entries(
     for entry in list.iter_mut() {
         let is_caller = entry["session_id"] == actor_session;
         let still_open = entry["state"] == "pending";
-        if (is_caller || sender_resolves) && still_open {
-            entry["state"] = json!(target_state);
-            entry["answered_by_message_id"] = json!(reply_id);
-            entry["answered_by_session_id"] = json!(actor_session);
-            entry["resolved_at"] = json!(now);
-            matched = true;
+        if !still_open || (!is_caller && !sender_resolves) {
+            continue;
+        }
+        entry["state"] = json!(target_state);
+        entry["answered_by_message_id"] = json!(reply_id);
+        entry["answered_by_session_id"] = json!(actor_session);
+        entry["resolved_at"] = json!(now);
+        matched = true;
+        if !sender_resolves {
+            break;
         }
     }
     if !matched && !sender_resolves && (actor_role.is_some() || list.is_empty()) {
-        if responsible_role.is_none() && !list.is_empty() {
-            return;
-        }
         record_handoff_answer(
             list,
             actor_role,
-            responsible_role.as_deref(),
+            (responsible_role.as_deref(), sender.as_deref()),
             (actor_session, reply_id, target_state, now),
         );
     }
@@ -155,22 +163,18 @@ fn update_recipient_entries(
 fn record_handoff_answer(
     list: &mut Vec<Value>,
     actor_role: Option<&str>,
-    responsible_role: Option<&str>,
+    (responsible_role, sender): (Option<&str>, Option<&str>),
     (actor_session, reply_id, target_state, now): (&str, &str, &str, &str),
 ) {
-    let normalized_actor = actor_role.map(|r| {
-        if r == "registered_child" {
-            "handler"
-        } else {
-            r
-        }
-    });
-    let role = normalized_actor
+    let role = actor_role
         .or_else(|| responsible_role.filter(|r| *r != "all_recipients"))
         .unwrap_or("handler");
+    if !role_matches(responsible_role, &[role]) {
+        return;
+    }
     if let Some(slot) = list
         .iter_mut()
-        .find(|e| role_slot_pending(e, role, &[role]))
+        .find(|e| role_slot_pending(e, role, &[role], sender))
     {
         slot["state"] = json!(target_state);
         slot["answered_by_message_id"] = json!(reply_id);
@@ -273,25 +277,34 @@ pub fn session_owes_reply(expected: &Value, caller_session: &str, caller_roles: 
     if list.is_empty() {
         return true;
     }
-    list.iter()
-        .any(|entry| role_slot_pending(entry, role, caller_roles))
+    list.iter().any(|entry| {
+        role_slot_pending(
+            entry,
+            role,
+            caller_roles,
+            expected["sender_session_id"].as_str(),
+        )
+    })
 }
 
-fn role_slot_pending(entry: &Value, role: &str, caller_roles: &[&str]) -> bool {
-    if entry["state"] != "pending" {
+fn role_slot_pending(
+    entry: &Value,
+    role: &str,
+    caller_roles: &[&str],
+    sender: Option<&str>,
+) -> bool {
+    // A sender cannot owe itself an answer, including in historical records.
+    if entry["state"] != "pending" || sender.is_some_and(|id| entry["session_id"] == id) {
         return false;
     }
     if role == "recipient" && entry["role"].is_null() {
         return true;
     }
-    caller_roles.iter().any(|cr| {
-        let norm = if *cr == "registered_child" {
-            "handler"
-        } else {
-            *cr
-        };
-        entry["role"] == norm || (norm == "handler" && entry["role"] == "registered_child")
-    })
+    // Children have independent slots. Only a verified holder or orchestrator
+    // can inherit another session's role, never another child's obligation.
+    caller_roles
+        .iter()
+        .any(|r| matches!(*r, "handler" | "triage_orchestrator") && entry["role"] == *r)
 }
 
 fn role_matches(responsible_role: Option<&str>, caller_roles: &[&str]) -> bool {
@@ -301,10 +314,11 @@ fn role_matches(responsible_role: Option<&str>, caller_roles: &[&str]) -> bool {
     if matches!(role, "all_recipients" | "recipient") {
         return !caller_roles.is_empty();
     }
-    caller_roles
-        .iter()
-        .any(|r| *r == role || (role == "handler" && *r == "registered_child"))
+    caller_roles.contains(&role)
 }
+
+#[cfg(test)]
+mod child_tests;
 
 #[cfg(test)]
 mod tests {
