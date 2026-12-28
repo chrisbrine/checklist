@@ -39,7 +39,7 @@ test("a session that moved is followed when the list of its old computer is trie
   await retried(ridge, 0);
   assert.deepEqual(await details(), {computer: "Ridge", head: "Moved one", targets: ["ridge", "ridge", "ridge"], isGone: false});
   for (const words of changes) await bench.pressWords(words, "#detail");
-  assert.deepEqual(await bench.asked(), ["grant", "rename", "revoke"].map(kind => ["computer", kind, {project: "alpha", machine: "ridge"}]));
+  assert.deepEqual(await bench.asked(), ["grant", "rename", "revoke"].map(kind => ["computer", kind, {project: "alpha", machine: "ridge", session: "one"}]));
 });
 
 test("a session that moved is followed when the list of its new computer is tried again first", {skip}, async () => {
@@ -278,7 +278,7 @@ test("a button that was kept from one project does nothing for a computer of ano
   await tab.run(() => { for (const node of window.firstButtons) node.click(); });
   assert.deepEqual(await bench.asked(), []);
   for (const words of changes) await bench.pressWords(words, "#detail");
-  assert.deepEqual(await bench.asked(), ["grant", "rename", "revoke"].map(kind => ["computer", kind, {project: "beta", machine: "mill"}]));
+  assert.deepEqual(await bench.asked(), ["grant", "rename", "revoke"].map(kind => ["computer", kind, {project: "beta", machine: "mill", session: "one"}]));
 });
 
 test("without the work view a new number of sessions is a doubt until the list of that computer comes", {skip}, async () => {
