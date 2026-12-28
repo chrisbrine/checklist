@@ -43,25 +43,19 @@ final class WorkJournalTests: XCTestCase {
     private func checkRepeat(
         _ action: OwnerAction, entry: WatchValue, fixture: OwnerFixture, scope: InstallationScope, held: HeldReplies
     ) async throws {
-        let path = "/v1/commands/" + action.intent.method
-        let count = fixture.requests(path).count
-        let admissions = fixture.requests("/v1/command-admissions").count
-        fixture.device.permit()
-        let result = try await held.whileHeld({ try await action.send(using: fixture.client, scope: scope) }) {
-            let request = try XCTUnwrap(fixture.requests(path).last)
-            let id = try XCTUnwrap(request.headers["checklist-command-id"])
-            for field in entry["required_fields"].array.compactMap(\.string) {
-                XCTAssertNotNil(request.fields[field], "\(path) missing \(field)")
+        try await fixture.checkSingleCommand(action) { path in
+            try await held.whileHeld({ try await action.send(using: fixture.client, scope: scope) }) {
+                let request = try XCTUnwrap(fixture.requests(path).last)
+                let id = try XCTUnwrap(request.headers["checklist-command-id"])
+                for field in entry["required_fields"].array.compactMap(\.string) {
+                    XCTAssertNotNil(request.fields[field], "\(path) missing \(field)")
+                }
+                let repeated = try await action.send(using: fixture.client, scope: scope)
+                XCTAssertEqual(repeated, .pending(id), path)
+                let outstanding = try await fixture.client.pendingCommandIDs()
+                XCTAssertEqual(outstanding, [id], path)
             }
-            let repeated = try await action.send(using: fixture.client, scope: scope)
-            XCTAssertEqual(repeated, .pending(id), path)
-            let outstanding = try await fixture.client.pendingCommandIDs()
-            XCTAssertEqual(outstanding, [id], path)
         }
-        guard case .committed(let id, _) = result else { return XCTFail(path) }
-        XCTAssertEqual(fixture.requests(path).last?.headers["checklist-command-id"], id)
-        XCTAssertEqual(fixture.requests(path).count, count + 1, path)
-        XCTAssertEqual(fixture.requests("/v1/command-admissions").count, admissions + 1, path)
     }
 
     private typealias Command = (WorkReviewCommand, WorkReviewSnapshot)

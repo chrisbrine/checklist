@@ -120,10 +120,11 @@ package enum SummaryReads {
 
     package static func parseISOInstant(_ value: String) -> Date? {
         let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        func parse(_ options: ISO8601DateFormatter.Options) -> Date? {
+            formatter.formatOptions = options
+            return formatter.date(from: value)
+        }
+        return parse([.withInternetDateTime, .withFractionalSeconds]) ?? parse(.withInternetDateTime)
     }
 
     package static func parseDecimal(_ text: String?) -> UInt64? {

@@ -130,13 +130,20 @@ final class ProjectInfoSurfaceTests: XCTestCase {
             do { _ = try await fh.ask(kind, fields); XCTFail("Allowed \(kind) \(fields)") } catch {}
         }
 
-        let rawPlace = try await SummaryReadHarness.placeValue(
+        let rawPlace = try SummaryReadHarness.projectedValue(
             #"{"project":"alpha","details_open":true,"policy":"mutated","search":"secret"}"#,
             fields: ["project", "details_open", "policy", "search"], projects: [alpha]
         )
         XCTAssertEqual(fresh.kept(of: rawPlace), #"{"details_open":true,"project":"alpha"}"#)
         XCTAssertEqual(fresh.classes(of: PageChange(kind: "updated", family: "policy", project: PageID("alpha"))), ["policy"])
         XCTAssertEqual(fresh.classes(of: PageChange(kind: "updated", family: "ticket", project: PageID("alpha"))), [])
+    }
+
+    func testProjectedRepliesRequireKnownFieldsAndProjectScope() {
+        let json = #"{"project_id":"beta"}"#
+        XCTAssertThrowsError(try SummaryReadHarness.projectedValue(json, fields: ["project_id"], projects: [alpha]))
+        XCTAssertThrowsError(try SummaryReadHarness.projectedValue("{}", fields: [], projects: []))
+        XCTAssertThrowsError(try SummaryReadHarness.projectedValue(#"{"extra":1}"#, fields: [], projects: [alpha]))
     }
 
     func testModuleAndTestBoundariesHaveZeroForbiddenImportsOrClientWords() async throws {

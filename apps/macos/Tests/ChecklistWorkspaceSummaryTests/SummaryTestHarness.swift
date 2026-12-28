@@ -48,26 +48,6 @@ private actor ScriptedBodySource {
 }
 
 @MainActor
-private final class PlaceStubSurface: PageSurface {
-    let title = "Place"
-    let projects: [PageProject]
-    let start: [String: String] = [:]
-    let capabilities: [String] = []
-    let routes = [PageRoute("place")]
-    let replyFields: Set<String>
-    let cursorNames: [String: String] = [:]
-    let requests: [String: PageRequestRule] = [:]
-
-    init(projects: [PageProject], fields: Set<String>) { (self.projects, self.replyFields) = (projects, fields) }
-    func delivered(_ reply: PageValue, for address: PageAddress) throws {}
-    func lists(_ file: PageFile) -> Bool { false }
-    func classes(of change: PageChange) -> [String] { [] }
-    func perform(_ request: PageRequest) async throws -> [String: String] { [:] }
-    func scope(to projects: [PageProject]) {}
-    func end() {}
-}
-
-@MainActor
 final class SummaryReadHarness {
     let view = UUID()
     private let fetcher = ScriptedBodySource()
@@ -109,10 +89,14 @@ final class SummaryReadHarness {
         return PageRequest(kind: kind, fields: fields, view: view, number: seq)
     }
 
-    static func placeValue(_ json: String, fields: Set<String>, projects: [PageProject]) async throws -> PageValue {
-        let stub = SummaryReadHarness(surface: PlaceStubSurface(projects: projects, fields: fields))
-        await stub.fetcher.enqueue(#"{"data":\#(json)}"#)
-        return try await stub.reads.value(PageAddress("/v1/place"))
+    /// Check fixture fields and project IDs through the same projection as a desktop read.
+    static func projectedValue(_ json: String, fields: Set<String>, projects: [PageProject]) throws -> PageValue {
+        let scope = PageScope(projects)
+        guard !scope.projects.isEmpty else { throw PageRefusal() }
+        let route = try NativeProjection.route("/v1/place", in: [PageRoute("place")])
+        var projection = DesktopProjection(fields: fields, cursorNames: [:])
+        let data = Data(#"{"data":\#(json)}"#.utf8)
+        return try PageValue(projection.project(data, query: .init(route.path), owners: scope.ids, epoch: scope.epoch))
     }
 
     static func iconFile(project: PageProject, object: String, version: String, digest: String) throws -> PageFile {

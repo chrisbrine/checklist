@@ -73,6 +73,41 @@ final class OwnerFixture: @unchecked Sendable {
 
     func requests(_ path: String) -> [LoopbackHTTPS.Request] { server.requests.filter { $0.path == path } }
 
+    struct CommandCounts: Equatable {
+        let admissions: Int
+        let commands: Int
+        let journal: Int
+    }
+
+    func commandCounts() async throws -> CommandCounts {
+        let admissions = requests("/v1/command-admissions").count
+        let commands = server.requests.filter { $0.path.hasPrefix("/v1/commands/") }.count
+        let journal = try await client.pendingCommandIDs().count
+        return CommandCounts(admissions: admissions, commands: commands, journal: journal)
+    }
+
+    /// A repeated press while the reply is held must still produce just one admission and one signed request.
+    @MainActor
+    @discardableResult
+    func checkSingleCommand(
+        _ action: OwnerAction, perform: @MainActor (String) async throws -> OwnerResult
+    ) async throws -> LoopbackHTTPS.Request {
+        let path = "/v1/commands/" + action.intent.method
+        let count = requests(path).count
+        let admissions = requests("/v1/command-admissions").count
+        device.permit()
+        let result = try await perform(path)
+        guard case .committed(let id, _) = result else {
+            XCTFail("Expected a committed receipt for \(path)")
+            throw ClientError.invalidResponse
+        }
+        let sent = try XCTUnwrap(requests(path).last)
+        XCTAssertEqual(sent.headers["checklist-command-id"], id, path)
+        XCTAssertEqual(requests(path).count, count + 1, path)
+        XCTAssertEqual(requests("/v1/command-admissions").count, admissions + 1, path)
+        return sent
+    }
+
     static func respond(_ reply: LoopbackHTTPS.Reply, data: [String: Any]) {
         reply.json(["data": data], headers: ["Cache-Control": "no-store"])
     }

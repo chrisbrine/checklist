@@ -22,9 +22,7 @@ final class GroupPanelsZeroSignatureTests: XCTestCase {
         let pasteboardBefore = NSPasteboard.general.changeCount
 
         try await fixture.withSession { _ in
-            let admissionsBefore = fixture.requests("/v1/command-admissions").count
-            let commandsBefore = commandRequests(in: fixture)
-            let journalBefore = try await fixture.client.pendingCommandIDs().count
+            let before = try await fixture.commandCounts()
 
             let provider = GroupFormProvider(client: fixture.client)
             XCTAssertEqual(provider.forms, [.groupForm, .bulkForm])
@@ -35,11 +33,9 @@ final class GroupPanelsZeroSignatureTests: XCTestCase {
                 try await hostIntent(intent, provider: provider)
             }
 
-            XCTAssertEqual(fixture.requests("/v1/command-admissions").count - admissionsBefore, 0, "Zero admissions on open/reload")
-            XCTAssertEqual(commandRequests(in: fixture) - commandsBefore, 0, "Zero signed commands on open/reload")
+            let after = try await fixture.commandCounts()
+            XCTAssertEqual(after, before, "Opening or reloading group forms must leave command counts unchanged")
             XCTAssertEqual(signatures.values.count, 0, "Zero owner signatures on open/reload")
-            let journalAfter = try await fixture.client.pendingCommandIDs().count
-            XCTAssertEqual(journalAfter - journalBefore, 0, "Zero journal entries")
             XCTAssertEqual(NSPasteboard.general.changeCount, pasteboardBefore, "Zero pasteboard writes on open/reload")
         }
     }
@@ -72,19 +68,7 @@ final class GroupPanelsZeroSignatureTests: XCTestCase {
     }
 
     func testChecklistGroupPanelsImportsZeroWebKitOrSharedWebModules() throws {
-        let root = URL(filePath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let dir = root.appending(path: "Sources/ChecklistGroupPanels")
-        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "swift" }
-        XCTAssertFalse(files.isEmpty)
-        let forbidden = ["import WebKit", "import ChecklistSharedWeb", "import ChecklistSharedTickets", "@testable", "@_exported"]
-        for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for token in forbidden {
-                XCTAssertFalse(text.contains(token), "\(file.lastPathComponent) must never contain \(token)")
-            }
-        }
+        try assertNativePanelImports("ChecklistGroupPanels")
     }
 
     private func hostIntent(_ intent: TicketIntent, provider: GroupFormProvider) async throws {
@@ -92,10 +76,6 @@ final class GroupPanelsZeroSignatureTests: XCTestCase {
         let hosted = HostedView(view, size: CGSize(width: 580, height: 480))
         try await Task.sleep(for: .milliseconds(80))
         hosted.close()
-    }
-
-    private func commandRequests(in fixture: OwnerFixture) -> Int {
-        fixture.server.requests.filter { $0.path.hasPrefix("/v1/commands/") }.count
     }
 
     private func allSupportedIntents() -> [TicketIntent] {

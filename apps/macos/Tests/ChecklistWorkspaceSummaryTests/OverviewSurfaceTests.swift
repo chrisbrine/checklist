@@ -171,7 +171,7 @@ final class OverviewSurfaceTests: XCTestCase {
         XCTAssertEqual(saved, now.addingTimeInterval(-86_400))
         let back = try await h.ask("begin_digest")
         XCTAssertEqual(try since(back), try since(all))
-        let stale = try await SummaryReadHarness.placeValue(payload(["a"]), fields: h.surface.replyFields, projects: [alpha])
+        let stale = try SummaryReadHarness.projectedValue(payload(["a"]), fields: h.surface.replyFields, projects: [alpha])
         XCTAssertTrue(h.surface.accepts(PageAddress(originalPath, route: route)))
         XCTAssertThrowsError(try h.surface.delivered(stale, for: old))
         await h.refuse("advance_digest", try handle(back))
@@ -227,7 +227,7 @@ extension OverviewSurfaceTests {
         let h = await window(), path = "/v1/workspace/overview/summary?limit=25"
         let route = try NativeProjection.route(path, in: h.surface.routes)
         let json = #"{"schema_version":1,"tickets_page":{"tickets_available":false,"requests_available":true,"overview_request_count":"0","overview_requests":[]}}"#
-        let reply = try await SummaryReadHarness.placeValue(json, fields: h.surface.replyFields, projects: [alpha])
+        let reply = try SummaryReadHarness.projectedValue(json, fields: h.surface.replyFields, projects: [alpha])
         var visit = try await h.ask("begin_digest")
         for summaryFirst in [true, false] {
             let old = PageAddress(path, route: route), current = PageAddress(path, route: route)
@@ -329,8 +329,8 @@ extension OverviewSurfaceTests {
         await h.refuse("native_sheet", ["sheet": "project_settings", "project_id": "alpha"])
         h.surface.offer(h.makeRequest("open_ticket", ticket))
         XCTAssertEqual(desk.offered.last?.0, "Open ticket")
-        let place = try await SummaryReadHarness.placeValue(#"{"group":"needs_active","query":"private"}"#,
-                                                          fields: ["group", "query"], projects: [alpha])
+        let place = try SummaryReadHarness.projectedValue(#"{"group":"needs_active","query":"private"}"#,
+                                                         fields: ["group", "query"], projects: [alpha])
         XCTAssertEqual(h.surface.kept(of: place), #"{"group":"needs_active","project":""}"#)
         desk.beforeValidate = { [weak surface = h.surface] in surface?.end() }
         await h.refuse("open_ticket", ticket)

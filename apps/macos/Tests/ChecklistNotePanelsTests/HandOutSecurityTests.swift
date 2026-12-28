@@ -152,19 +152,7 @@ final class HandOutSecurityTests: XCTestCase {
 
     /// Border invariant: `ChecklistNotePanels` MUST NEVER import WebKit, ChecklistSharedWeb, or ChecklistSharedTickets.
     func testChecklistNotePanelsHasZeroWebKitOrSharedWebImports() throws {
-        let root = URL(filePath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Sources/ChecklistNotePanels")
-        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "swift" }
-        XCTAssertFalse(files.isEmpty)
-        let forbidden = ["import WebKit", "import ChecklistSharedWeb", "import ChecklistSharedTickets", "@testable", "@_exported"]
-        for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for token in forbidden {
-                XCTAssertFalse(text.contains(token), "\(file.lastPathComponent) must not contain \(token)")
-            }
-        }
+        try assertNativePanelImports("ChecklistNotePanels")
     }
 
     private func makeFileHandOutIntent(digest: String) -> HandOutIntent {

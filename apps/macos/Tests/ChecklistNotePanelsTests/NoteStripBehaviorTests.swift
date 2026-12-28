@@ -279,22 +279,15 @@ private extension NoteStripBehaviorTests {
     func checkHeldAction(
         _ action: OwnerAction, fixture: OwnerFixture, scope: InstallationScope, held: HeldReplies
     ) async throws {
-        let path = "/v1/commands/" + action.intent.method
-        let count = fixture.requests(path).count
-        let admissions = fixture.requests("/v1/command-admissions").count
-        fixture.device.permit()
-        let result = try await held.whileHeld({ try await action.send(using: fixture.client, scope: scope) }) {
-            let pending = try await fixture.client.pendingCommandIDs()
-            XCTAssertEqual(pending.count, 1)
-            let repeated = try await action.send(using: fixture.client, scope: scope)
-            XCTAssertEqual(repeated, .pending(try XCTUnwrap(pending.first)))
+        let sent = try await fixture.checkSingleCommand(action) { _ in
+            try await held.whileHeld({ try await action.send(using: fixture.client, scope: scope) }) {
+                let pending = try await fixture.client.pendingCommandIDs()
+                XCTAssertEqual(pending.count, 1)
+                let repeated = try await action.send(using: fixture.client, scope: scope)
+                XCTAssertEqual(repeated, .pending(try XCTUnwrap(pending.first)))
+            }
         }
-        guard case .committed(let id, _) = result else { return XCTFail(path) }
-        let sent = try XCTUnwrap(fixture.requests(path).last)
-        XCTAssertEqual(sent.headers["checklist-command-id"], id)
         XCTAssertEqual(try wire(sent.fields), try JSONDecoder().decode(WatchValue.self, from: action.intent.arguments))
-        XCTAssertEqual(fixture.requests(path).count, count + 1, path)
-        XCTAssertEqual(fixture.requests("/v1/command-admissions").count, admissions + 1, path)
     }
 
     func buildCaseAction(

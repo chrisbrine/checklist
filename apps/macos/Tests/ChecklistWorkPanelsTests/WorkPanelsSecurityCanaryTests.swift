@@ -70,9 +70,7 @@ final class WorkPanelsSecurityCanaryTests: XCTestCase {
 
         try await fixture.withSession { _ in
             fixture.device.permit()
-            let baseAdmissions = fixture.requests("/v1/command-admissions").count
-            let baseCommands = fixture.server.requests.filter { $0.path.hasPrefix("/v1/commands/") }.count
-            let baseJournal = try await fixture.client.pendingCommandIDs().count
+            let before = try await fixture.commandCounts()
 
             let provider = WorkFormProvider(client: fixture.client)
             let router = TicketIntentRouter(providers: [provider])
@@ -91,13 +89,9 @@ final class WorkPanelsSecurityCanaryTests: XCTestCase {
                 router.dismissForm()
             }
 
-            let admissions = fixture.requests("/v1/command-admissions").count - baseAdmissions
-            let commands = fixture.server.requests.filter { $0.path.hasPrefix("/v1/commands/") }.count - baseCommands
-            let journal = try await fixture.client.pendingCommandIDs().count - baseJournal
-            XCTAssertEqual(admissions, 0, "Opening T7 sheets must admit zero commands")
-            XCTAssertEqual(commands, 0, "Opening T7 sheets must send zero signed commands")
+            let after = try await fixture.commandCounts()
+            XCTAssertEqual(after, before, "Opening T7 sheets must leave command counts unchanged")
             XCTAssertEqual(signatures.values.count, 0, "Opening T7 sheets must obtain zero signatures")
-            XCTAssertEqual(journal, 0, "Opening T7 sheets must create zero journal entries")
             XCTAssertEqual(NSPasteboard.general.changeCount, pasteboardBefore, "Opening T7 sheets must not write pasteboard")
         }
     }
