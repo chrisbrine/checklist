@@ -9,7 +9,7 @@ final class PageBorderTests: XCTestCase {
     private let exported: Set<String> = [
         "PageSurface", "PageReader", "PageRefusal", "PageRequestRule", "PageRequest", "PageChange", "PageRegistry", "PageID", "PageProject",
         "PageValue", "PageAddress", "PageFile", "PageFileHandle", "PageRule", "PageRoute", "PagePreference", "PageCommands",
-        "WebBundle", "*SharedPage", "*DesktopEvents", "*MediaPage",
+        "WebBundle", "*SharedPage", "*DesktopEvents", "*MediaPage", "*MediaTakeCommands",
     ]
 
     private var root: URL { URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent() }
@@ -57,7 +57,8 @@ final class PageBorderTests: XCTestCase {
     }
 
     func testAPageHasNoClientAndNoCommand() throws {
-        let forbidden: Set<String> = ["ChecklistClient", "OwnerAction", "OwnerCommandJournal", "submit", "sign", "WKWebView", "URLSession",
+        // FocusedValue can infer MediaTakeCommands without spelling the type.
+        let forbidden: Set<String> = ["ChecklistClient", "OwnerAction", "OwnerCommandJournal", "mediaTake", "submit", "sign", "WKWebView", "URLSession",
                                       "NSPasteboard", "NSWorkspace"]
         for folder in surfaces {
             for (name, text) in try sources(folder) {
