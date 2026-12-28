@@ -119,9 +119,13 @@ final class IntegrationsClientAdapterTests: XCTestCase {
                 await IntegrationsWorkspaceRemotesLoader.loadRemotes(client: fixture.client, projectID: pid, namespace: namespace, searchRoots: [searchRoot])
             }
             let vm = LinkProjectViewModel(client: api, config: config)
+            await vm.loadOrganizations()
+            XCTAssertNil(vm.selectedOrganizationID)
+            vm.selectOrganization("unrelated-org")
             await vm.loadScopes()
             let decoded = try XCTUnwrap(capturedQuery.values.first).removingPercentEncoding ?? ""
             XCTAssertTrue(decoded.contains("project_id=p-alpha"))
+            XCTAssertTrue(decoded.contains("organization=unrelated-org"))
             XCTAssertTrue(decoded.contains("git_remotes=origin=https://github.com/unrelated-org/completely-different-repo.git"))
             XCTAssertFalse(decoded.contains("?x=1") || decoded.contains("#section") || decoded.contains("decoy"))
             XCTAssertEqual(vm.visibleSuggestions.map(\.scopeCanonicalID), ["unrelated-org/completely-different-repo"])
@@ -147,6 +151,11 @@ final class IntegrationsClientAdapterTests: XCTestCase {
             }
             if request.path == "/v1/queries/integration_scopes_list" {
                 let rawQuery = request.query ?? ""
+                if rawQuery.contains("organizations_only=true") {
+                    reply.json(200, ["data": ["connection_id": "c-1", "provider_id": "github", "has_more": false,
+                                              "organizations": [["id": "unrelated-org", "display_name": "Unrelated"]]]])
+                    return true
+                }
                 capturedQuery.add(rawQuery)
                 let decodedQuery = rawQuery.removingPercentEncoding ?? rawQuery
                 let hasExpectedRemote = decodedQuery.contains("git_remotes=origin=https://github.com/unrelated-org/completely-different-repo.git")

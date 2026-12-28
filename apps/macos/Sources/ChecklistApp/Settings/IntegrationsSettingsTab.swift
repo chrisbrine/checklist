@@ -15,10 +15,13 @@ struct IntegrationsSettingsTab: View {
         self.projects = projects
         self.refreshID = refreshID
         self.namespace = namespace
-        let initial = Self.mapProjects(projects)
+        _store = State(initialValue: Self.makeStore(client: client, projects: Self.mapProjects(projects), namespace: namespace))
+    }
+
+    static func makeStore(client: ChecklistClient, projects: [IntegrationProjectSummary], namespace: UUID) -> IntegrationsStore {
         let created = IntegrationsStore(
             client: IntegrationsClientAdapter.makeClient(client: client, namespace: namespace),
-            projects: initial,
+            projects: projects,
             loadProjectEpics: { projectID in
                 await IntegrationsProjectEpicLoader.loadEpics(client: client, projectID: projectID, namespace: namespace)
             }
@@ -26,7 +29,7 @@ struct IntegrationsSettingsTab: View {
         created.loadProjectGitRemotes = { projectID in
             await IntegrationsWorkspaceRemotesLoader.loadRemotes(client: client, projectID: projectID, namespace: namespace)
         }
-        _store = State(initialValue: created)
+        return created
     }
 
     var body: some View {

@@ -1,4 +1,5 @@
 import AppKit
+import ChecklistIntegrations
 import ChecklistStyle
 import SwiftUI
 
@@ -6,13 +7,60 @@ import SwiftUI
 /// Switches to a project picker automatically when more than six projects have links.
 struct IntegrationsLinkedProjectsSection: View {
     @Bindable var store: IntegrationsStore
-    let onAddLink: (String) -> Void
-    let onEditLink: (IntegrationLink) -> Void
-    let onRemoveLink: (IntegrationLink) -> Void
+    var project: IntegrationProjectSummary?
+    @State private var editor: LinkProjectViewModel?
+    @State private var removal: IntegrationLink?
 
     var body: some View {
-        if store.usesProjectPicker { projectPickerSection }
-        ForEach(store.displayedProjectGroups) { group in projectSection(group) }
+        sections
+            .sheet(item: $editor) { ProjectLinkEditor(store: store, model: $0) }
+            .confirmationDialog(removeTitle, isPresented: removalPresented, titleVisibility: .visible) {
+                Button("Cancel", role: .cancel) { removal = nil }
+                if let link = removal {
+                    Button("Remove link", role: .destructive) { remove(link) }
+                }
+            } message: {
+                if let link = removal {
+                    Text(IntegrationCopy.removeLinkMessage(itemPlural: store.provider(for: link.providerID)?.itemNoun.plural ?? "issues"))
+                }
+            }
+    }
+
+    private func remove(_ link: IntegrationLink) { Task { await store.removeLink(link) } }
+
+    @ViewBuilder private var sections: some View {
+        if let project {
+            VStack(alignment: .leading, spacing: Spacing.control) {
+                if let group = store.linkedProjectGroups.first(where: { $0.id == project.id }) {
+                    projectHeader(group)
+                    projectRows(group)
+                } else {
+                    Text("No sources linked to this project.").foregroundStyle(.secondary)
+                }
+                addLink(project)
+            }
+        } else {
+            if store.usesProjectPicker { projectPickerSection }
+            ForEach(store.displayedProjectGroups) { group in projectSection(group) }
+        }
+    }
+
+    @ViewBuilder private func addLink(_ project: IntegrationProjectSummary) -> some View {
+        if project.archived {
+            Text("Unarchive this project to add a link.")
+        } else if store.activeConnections.isEmpty {
+            Text("Connect an account in Settings → Integrations, then return here.")
+        } else {
+            Button("Add link…") { editor = store.makeLinkProjectViewModel(preselectedProjectID: project.id) }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.isStale || !store.hasSuccessfulOverview || store.loading)
+                .accessibilityIdentifier("integrations.project.addLink.\(project.id)")
+        }
+    }
+
+    private var removeTitle: String { removal.map { "Remove the link to \($0.scopeDisplay)?" } ?? "Remove link?" }
+    private var removalPresented: Binding<Bool> {
+        Binding(get: { removal != nil }, set: { if !$0 { removal = nil } })
     }
 
     private var projectPickerSection: some View {
@@ -30,8 +78,8 @@ struct IntegrationsLinkedProjectsSection: View {
     private func projectRows(_ group: LinkedProjectGroup) -> some View {
         ForEach(group.links) { link in
             LinkedScopeRowView(
-                link: link, store: store, onEdit: { onEditLink(link) },
-                onRemove: { onRemoveLink(link) }, onCheckProject: { startCheck(group.project.id) }
+                link: link, store: store, onEdit: { editor = store.makeLinkProjectViewModel(editing: link) },
+                onRemove: { removal = link }, onCheckProject: { startCheck(group.project.id) }
             )
         }
     }
@@ -44,14 +92,28 @@ struct IntegrationsLinkedProjectsSection: View {
             Text(group.project.name); Spacer()
             Button(covered ? "Being checked" : "Check now") { startCheck(group.project.id) }
                 .disabled(disabled).accessibilityIdentifier("integrations.project.check.\(group.project.id)")
-            Button("Add link…") { onAddLink(group.project.id) }
-                .disabled(store.activeConnections.isEmpty || store.isStale)
-                .accessibilityIdentifier("integrations.project.addLink.\(group.project.id)")
         }
     }
 
     private func startCheck(_ projectID: String) {
         Task { await store.startProjectCheck(projectID: projectID) }
+    }
+}
+
+struct ProjectLinkEditor: View {
+    let store: IntegrationsStore, model: LinkProjectViewModel
+
+    var body: some View {
+        LinkProjectSheet(model: model) { saved in
+            if let started = model.startedCheckRun {
+                store.recordStartedProjectCheck(projectID: started.projectID, runID: started.runID)
+            }
+            Task { await store.refresh(eventProjectID: saved.projectID) }
+        }
+        // Preserve the original account during a save or receipt check, then apply the latest snapshot.
+        .onChange(of: model.canChangeSource ? store.activeConnections : nil, initial: true) { _, accounts in
+            if let accounts { model.refreshAccounts(accounts) }
+        }
     }
 }
 

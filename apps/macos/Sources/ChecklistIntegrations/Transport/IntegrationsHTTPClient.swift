@@ -88,11 +88,26 @@ public struct IntegrationsHTTPClient: IntegrationsClientProtocol {
         return try decode(IntegrationStatusSnapshot.self, from: data)
     }
 
-    public func fetchScopes(_ request: ScopesListRequest) async throws -> IntegrationScopesPage {
+    public func fetchOrganizations(_ request: ScopesListRequest) async throws -> IntegrationOrganizationsPage {
+        var items = scopeParameters(request)
+        items.append(.init(name: "organizations_only", value: "true"))
+        let data = try await bridge.read(.init(path: ["v1", "queries", "integration_scopes_list"], queryItems: items, projectID: request.projectID))
+        let page = try decode(IntegrationOrganizationsPage.self, from: data)
+        guard page.connectionID == request.connectionID else { throw IntegrationsClientError.invalidResponse }
+        return page
+    }
+
+    private func scopeParameters(_ request: ScopesListRequest) -> [URLQueryItem] {
         var items = [URLQueryItem(name: "connection_id", value: request.connectionID), URLQueryItem(name: "limit", value: String(max(1, request.limit)))]
         if let projectID = request.projectID, !projectID.isEmpty { items.append(.init(name: "project_id", value: projectID)) }
         if let query = request.query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items.append(.init(name: "query", value: query)) }
         if let cursor = request.cursor, !cursor.isEmpty { items.append(.init(name: "cursor", value: cursor)) }
+        return items
+    }
+
+    public func fetchScopes(_ request: ScopesListRequest) async throws -> IntegrationScopesPage {
+        var items = scopeParameters(request)
+        if let owner = request.organization { items.append(.init(name: "organization", value: owner)) }
         for remote in request.gitRemotes where !remote.isEmpty { items.append(.init(name: "git_remotes", value: remote)) }
         let data = try await bridge.read(.init(path: ["v1", "queries", "integration_scopes_list"], queryItems: items, projectID: request.projectID))
         return try decode(IntegrationScopesPage.self, from: data)

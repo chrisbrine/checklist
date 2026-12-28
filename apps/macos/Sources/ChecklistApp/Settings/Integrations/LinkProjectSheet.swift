@@ -1,3 +1,4 @@
+import ChecklistIntegrations
 import ChecklistStyle
 import SwiftUI
 
@@ -15,15 +16,32 @@ public struct LinkProjectSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             Text(model.isEditing ? "Edit link" : "Link external source").checklistFont(.title).accessibilityAddTraits(.isHeader)
-            Form {
-                suggestionsSection; targetSection; epicAndImportSection; LinkProjectOptionsView(model: model)
-            }
-            .formStyle(.grouped)
+            linkForm
             saveFeedbackBanner; footer
         }
         .padding(Spacing.section).frame(width: 600, height: 640)
         .accessibilityIdentifier("integrations.linkProjectSheet")
-        .task { model.loadEpicsForSelectedProject(); await model.loadScopes() }.onDisappear { model.cancelPendingWork() }
+        .interactiveDismissDisabled(model.saving)
+        .task { model.loadEpicsForSelectedProject() }
+        .task(id: model.selectedConnectionID) { await model.loadOrganizations() }
+        .task(id: model.selectedOrganizationID) { await model.loadScopes() }
+        .onDisappear { model.cancelPendingWork() }
+    }
+
+    private var linkForm: some View {
+        Form {
+            targetSection
+            if model.selectedOrganizationID != nil {
+                suggestionsSection
+                Section(scopeNounTitle) { scopePickerContent }
+            }
+            if model.selectedScope != nil {
+                epicAndImportSection
+                LinkProjectOptionsView(model: model)
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(model.saving || model.uncertainSaveCommandID != nil)
     }
 
     @ViewBuilder private var saveFeedbackBanner: some View {
@@ -65,33 +83,58 @@ public struct LinkProjectSheet: View {
     }
 
     private var targetSection: some View {
-        Section("Source and project") {
-            if model.isEditing {
-                LabeledContent("Account", value: model.selectedConnection?.accountDisplay ?? "Account")
-                LabeledContent("Project", value: model.selectedProject?.name ?? "Project")
-                LabeledContent(scopeNounTitle, value: model.selectedScope?.displayName ?? "")
+        Section("Source") {
+            LabeledContent("Checklist project", value: model.selectedProject?.name ?? "Project")
+            if model.showsAccountPicker {
+                accountPicker
+                if model.selectedConnection != nil { organizationPicker }
             } else {
-                if model.showsAccountPicker { accountPicker }
-                projectPicker; scopePickerContent
+                LabeledContent("Account", value: model.selectedConnection?.accountDisplay ?? "Account")
+                LabeledContent(scopeNounTitle, value: model.selectedScope?.displayName ?? "")
             }
         }
     }
 
     private var accountPicker: some View {
-        Picker("Account", selection: connectionBinding) {
+        Picker("Account", selection: Binding(get: { model.selectedConnectionID }, set: model.selectConnection)) {
+            Text("Choose an account").tag(Optional<String>.none)
             ForEach(model.connections) { conn in
                 let name = model.providers.first(where: { $0.id == conn.providerID })?.displayName ?? conn.providerID
-                Text("\(name) · \(conn.accountDisplay)").tag(Optional(conn.id))
+                let host = conn.host.isEmpty ? "" : " · \(conn.host)"
+                Text("\(name) · \(conn.accountDisplay)\(host)").tag(Optional(conn.id))
             }
+        }
+        .accessibilityIdentifier("integrations.link.accountPicker")
+    }
+
+    @ViewBuilder private var organizationPicker: some View {
+        if !model.organizations.isEmpty {
+            Picker(model.organizationLabel, selection: Binding(get: { model.selectedOrganizationID }, set: model.selectOrganization)) {
+                Text("Choose an \(model.organizationLabel.lowercased())").tag(Optional<String>.none)
+                ForEach(model.organizations) { item in
+                    let name = item.displayName
+                    Text(name.isEmpty || name == item.id ? item.id : "\(name) · \(item.id)").tag(Optional(item.id))
+                }
+            }
+            .accessibilityIdentifier("integrations.link.organizationPicker")
+        }
+        if model.loadingOrganizations {
+            ProgressView("Loading organizations…").controlSize(.small)
+        } else if let error = model.organizationsError {
+            OwnerIssueBanner(error) { loadOrganizations() }
+        } else if model.nextOrganizationCursor != nil {
+            Button(model.selectedProvider?.category == .codeHost ? "Load more organizations and owners…" : "Load more organizations…") {
+                loadOrganizations()
+            }
+        } else if model.organizations.isEmpty {
+            Text("This account has no accessible \(model.organizationLabel.lowercased()). Check access in Settings → Integrations.")
+                .foregroundStyle(.secondary)
+            Button("Refresh access") { loadOrganizations() }
         }
     }
 
-    private var projectPicker: some View {
-        Picker("Project", selection: projectBinding) {
-            Text("Choose a project").tag(Optional<String>.none)
-            ForEach(model.projects) { project in Text(project.name).tag(Optional(project.id)) }
-        }
-        .accessibilityIdentifier("integrations.link.projectPicker")
+    private func loadOrganizations() {
+        Task { await model.loadOrganizations(append: model.nextOrganizationCursor != nil) }
     }
 
     private var scopePickerContent: some View {
@@ -99,6 +142,7 @@ public struct LinkProjectSheet: View {
             scopeSearchRow
             if let error = model.scopesError { OwnerIssueBanner(error) { triggerScopeSearch() } }
             scopeList
+            if model.nextScopeCursor != nil { Button("Load more…", action: loadMoreScopes).disabled(model.loadingScopes) }
         }
     }
 
@@ -117,16 +161,20 @@ public struct LinkProjectSheet: View {
     @ViewBuilder private var scopeList: some View {
         if model.loadingScopes && model.scopes.isEmpty {
             HStack(spacing: Spacing.small) { ProgressView().controlSize(.small); Text("Loading…").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText) }
+        } else if model.scopes.isEmpty && (model.scopesError != nil || model.nextScopeCursor != nil) {
+            EmptyView()
         } else if model.scopes.isEmpty {
             Text("No matching \(model.selectedProvider?.scopeNoun.plural ?? "sources").").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
         } else { scopeResultsList }
     }
 
     private var scopeResultsList: some View {
-        VStack(alignment: .leading, spacing: Spacing.tight) {
-            ForEach(model.scopes) { scopeOptionRow($0) }
-            if model.nextScopeCursor != nil { Button("Load more…", action: loadMoreScopes).disabled(model.loadingScopes) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Spacing.compact) {
+                ForEach(model.scopes) { scopeOptionRow($0) }
+            }
         }
+        .frame(height: CGFloat(min(6, model.scopes.count)) * 26)
     }
 
     private func scopeOptionRow(_ scope: IntegrationScopeEntry) -> some View {
@@ -143,6 +191,8 @@ public struct LinkProjectSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(scope.isAlreadyLinked)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("integrations.link.scope." + scope.canonicalID)
     }
 
     private var epicAndImportSection: some View {
@@ -178,8 +228,11 @@ public struct LinkProjectSheet: View {
 
     private var footer: some View {
         VStack(alignment: .trailing, spacing: Spacing.small) {
+            if let scope = model.selectedScope, let project = model.selectedProject, !model.isEditing {
+                Text("\(scope.canonicalID) → \(project.name)").checklistFont(.bodyStrong).textSelection(.enabled)
+            }
             OwnerStepHint(text: model.saveBlockedReason)
-            HStack(spacing: Spacing.small) { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); saveButton }
+            HStack(spacing: Spacing.small) { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.saving); saveButton }
         }
     }
 
@@ -187,19 +240,19 @@ public struct LinkProjectSheet: View {
         let btn = Button("Save link", action: triggerSave).buttonStyle(.borderedProminent).tint(.checklistAccent)
             .disabled(model.saveBlockedReason != nil).accessibilityHint(model.saveBlockedReason ?? "")
             .accessibilityIdentifier("integrations.link.save")
-        if searchFocused { btn } else { btn.keyboardShortcut(.defaultAction) }
+        if model.isEditing && !searchFocused { btn.keyboardShortcut(.defaultAction) } else { btn }
     }
 
-    private var scopeNounTitle: String { model.selectedProvider?.scopeNoun.singular.capitalized ?? "Source" }
+    private var scopeNounTitle: String {
+        guard let provider = model.selectedProvider else { return "Source" }
+        if provider.category == .errorMonitor { return "\(provider.displayName) \(provider.scopeNoun.singular)" }
+        return provider.scopeNoun.singular.capitalized
+    }
     private func triggerScopeSearch() { Task { await model.loadScopes() } }
     private func loadMoreScopes() { Task { await model.loadScopes(append: true) } }
     private func triggerSave() { Task { if let saved = await model.save() { onSaved(saved); dismiss() } } }
     private func triggerReceiptCheck() { Task { if await model.checkSaveReceipt() { dismiss() } } }
 
-    private var connectionBinding: Binding<String?> {
-        Binding(get: { model.selectedConnectionID }, set: { value in if let value { model.selectConnection(value); Task { await model.loadScopes() } } })
-    }
-    private var projectBinding: Binding<String?> { Binding(get: { model.selectedProjectID }, set: { model.selectProject($0) }) }
     private var epicSelectionBinding: Binding<String?> {
         Binding(get: { model.epicMode == .existing ? model.selectedEpicID : nil }, set: { value in
             model.epicMode = value == nil ? .createOnFirstItem : .existing; model.selectedEpicID = value

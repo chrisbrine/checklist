@@ -1,17 +1,21 @@
 import AppKit
+import ChecklistIntegrations
 import ChecklistStyle
 import SwiftUI
 
 struct AccountRowCallbacks {
     let onAdd: () -> Void; let onEdit: (IntegrationConnection, SetupMethodKind?) -> Void
     let onDetails: (IntegrationConnection) -> Void; let onDisconnect: (IntegrationConnection) -> Void
-    let onLinkProject: (IntegrationConnection) -> Void
 }
 
 /// Accounts section of Settings → Integrations (§2.2, §B #10, §C #14-#15, §D #22).
 struct IntegrationsAccountsSection: View {
     let store: IntegrationsStore; let actions: AccountRowCallbacks
-    var body: some View { Section { sectionContent } header: { sectionHeader } }
+    var body: some View {
+        Section { sectionContent } header: { sectionHeader } footer: {
+            Text("To link a source, open Project Settings → Work → Integrations.")
+        }
+    }
     @ViewBuilder private var sectionContent: some View {
         if let err = store.sectionErrors[.providers] { OwnerIssueBanner(err) { Task { await store.refresh() } } }
         if let err = store.sectionErrors[.overview] { OwnerIssueBanner(err) { Task { await store.refresh() } } }
@@ -42,7 +46,9 @@ private struct AccountRowView: View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             titleRow
             Text(subtitleText).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText).fixedSize(horizontal: false, vertical: true)
-            if account.state == .active, linkCount == 0 { noLinksRow }
+            if account.state == .active, linkCount == 0 {
+                Text("No projects linked yet.").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            }
         }
     }
     private var titleRow: some View {
@@ -51,12 +57,6 @@ private struct AccountRowView: View {
             Text(titleText).checklistFont(.bodyStrong)
             if account.state == .needsAttention { StatusPill(name: "Needs attention", category: "blocked") }
             else if account.state == .revoked { StatusPill(name: "Disconnected", category: "draft") }
-        }
-    }
-    private var noLinksRow: some View {
-        HStack(spacing: Spacing.small) {
-            Text("No projects linked yet.").checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
-            Button("Link a project…") { actions.onLinkProject(account) }.buttonStyle(.link).disabled(store.isStale)
         }
     }
     private var trailingControls: some View {
@@ -77,7 +77,6 @@ private struct AccountRowView: View {
             Button("Details") { actions.onDetails(account) }
             Button("Copy details", action: copySupportDetails)
         } else {
-            if account.state == .active { Button("Link a project…") { actions.onLinkProject(account) }.disabled(store.isStale) }
             Button("Check access") { Task { await store.validateConnection(account) } }.disabled(store.isStale || isValidating)
             methodEditButton
             Button("Details") { actions.onDetails(account) }

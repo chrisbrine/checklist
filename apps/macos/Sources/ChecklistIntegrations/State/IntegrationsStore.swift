@@ -17,6 +17,8 @@ public final class IntegrationsStore {
     public internal(set) var providers: [IntegrationProviderManifest] = []; public internal(set) var connections: [IntegrationConnection] = []
     public internal(set) var links: [IntegrationLink] = []; public internal(set) var status = IntegrationStatusSnapshot()
     public var projects: [IntegrationProjectSummary]
+    /// Project settings keep all link identities for duplicate detection but only load details for this project.
+    package var detailProjectID: String?
 
     public internal(set) var loading = false; public internal(set) var hasLoaded = false; public internal(set) var hasSuccessfulOverview = false
     public internal(set) var isStale = false; public internal(set) var accessRefused = false; public internal(set) var featureUnavailable = false
@@ -143,6 +145,7 @@ public final class IntegrationsStore {
             .union(extraProjectIDs)
         guard !projectIDs.isEmpty else { return }
         for pid in projectIDs.sorted() {
+            if let detailProjectID, pid != detailProjectID { continue }
             guard let snap = try? await client.fetchStatus(projectID: pid), !Task.isCancelled else { continue }
             if let run = snap.activeRun, run.scopeKind == .project, run.state.isActive {
                 activeProjectRuns[pid] = run
@@ -160,6 +163,7 @@ public final class IntegrationsStore {
             return hasLocal || loadedEpicProjectIDs.contains(link.projectID) ? nil : link.projectID
         })
         for projectID in needed.sorted() {
+            if let detailProjectID, projectID != detailProjectID { continue }
             let epics = await loader(projectID)
             guard !Task.isCancelled else { return }
             loadedEpicProjectIDs.insert(projectID)
