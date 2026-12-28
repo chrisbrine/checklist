@@ -186,3 +186,22 @@ async fn stored_delivery_states_on_all_three_reads() {
         assert_eq!(p.data(RECEIVERS).await["rows"][0]["state"], expected);
     }
 }
+
+#[tokio::test]
+async fn the_mac_app_knows_every_name_of_needs_you() {
+    let m = MeasuredFixture::with_connections(5).await;
+    seed(&m, 2).await;
+    // A ticket of the owner and a file of an earlier form, so that every example has a row.
+    sqlx::raw_sql(
+        "UPDATE checklist.tickets SET assigned_owner=true WHERE id='ticket-cache-1';
+         UPDATE checklist.human_requests SET details=details||jsonb_build_object('form_history',jsonb_build_array(
+             jsonb_build_object('form_revision',1,'form_identity',repeat('1',64),'target_attachment_id','image',
+                 'target_sha256',repeat('ab',32),'questions','[]'::jsonb))) WHERE id='r'",
+    )
+    .execute(&m.f.pool)
+    .await
+    .unwrap();
+    let (http, _run) = Http::start(&m.f).await;
+    let p = browser_selector::encode(PROJECT).unwrap();
+    shared_pages::read_examples("browser_requests", &http, &m.f.owner.access_token, &p).await;
+}

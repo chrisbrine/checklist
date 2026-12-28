@@ -1,6 +1,7 @@
+pub(crate) use super::checked_reads::{read as get_browser, read_native as get_owner_web};
 use super::fixtures::{Fixture, PROJECT, sign_command};
 use super::m2_seed;
-use super::net::{Http, Running, body};
+use super::net::{Http, Running};
 use super::reader::{self, Reader};
 use super::seed;
 use axum::http::{StatusCode, header};
@@ -36,19 +37,6 @@ pub(crate) async fn start_env(f: Fixture) -> TestEnv {
         _running,
         sel,
     }
-}
-
-pub(crate) async fn get_browser(http: &Http, reader: &Reader, path: &str) -> Value {
-    body(http.browser_request(&http.gateway, Method::GET, path, reader)).await
-}
-
-pub(crate) async fn get_owner_web(http: &Http, f: &Fixture, path: &str) -> Value {
-    body(
-        http.native
-            .get(format!("{}/v1/owner/web{path}", http.url))
-            .bearer_auth(&f.owner.access_token),
-    )
-    .await
 }
 
 pub(crate) async fn assert_parity(http: &Http, f: &Fixture, reader: &Reader, path: &str) -> Value {
@@ -90,7 +78,10 @@ pub(crate) async fn get_with_etag(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let raw = res.bytes().await.unwrap();
-    let parsed = (!raw.is_empty()).then(|| serde_json::from_slice(&raw).unwrap());
+    let parsed: Option<Value> = (!raw.is_empty()).then(|| serde_json::from_slice(&raw).unwrap());
+    if let Some(reply) = &parsed {
+        super::checked_reads::check(path, reply);
+    }
     (status, out_etag, parsed)
 }
 

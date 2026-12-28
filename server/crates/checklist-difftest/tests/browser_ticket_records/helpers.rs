@@ -6,7 +6,7 @@ use crate::{
     net::{Http, Running},
     reader::{self, Reader},
     reads::enroll_single,
-    seed_records,
+    seed_records, shared_pages,
 };
 use axum::http::{StatusCode, header};
 use checklist_domain::browser_selector;
@@ -72,6 +72,7 @@ pub(crate) async fn get_json_browser(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    shared_pages::check(path, &body);
     assert_eq!(body["data"]["schema_version"], 1, "{path}");
     assert_no_private(path, &body);
     (body, etag)
@@ -81,6 +82,7 @@ pub(crate) async fn get_json_owner(http: &Http, f: &Fixture, path: &str) -> Valu
     let resp = get_owner_web(http, f, path).await;
     assert_eq!(resp.status(), StatusCode::OK, "owner web GET {path}");
     let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    shared_pages::check(path, &body);
     assert_eq!(body["data"]["schema_version"], 1, "owner {path}");
     assert_no_private(path, &body);
     body

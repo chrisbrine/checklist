@@ -259,6 +259,8 @@ class AffectedStoreTests(unittest.TestCase):
             f"{shared}/change-families.json": {"browser_tickets"},
             f"{shared}/next-step.json": {"browser_tickets"},
             f"{shared}/live-classes.json": {"browser_requests"},
+            # Every suite whose answers a shared page of the Mac app reads (CL-993).
+            f"{shared}/page-names.json": SHARED_GATES - {"pass43_cl888", "workspace_routes"},
         }
         for path, expected in cases.items():
             for mode in ("build", "test", "check"):

@@ -78,13 +78,14 @@ final class PageAnswerTests: XCTestCase {
         XCTAssertEqual(heard.withLock { $0.sorted() }, ["key", "task_key", "task_key"], "`key` is listed below a ticket only")
 
         let noted = OSAllocatedUnfairLock(initialState: Set<String>())
-        XCTAssertEqual(UnlistedField.first("task_key", in: noted), "task_key")
-        XCTAssertNil(UnlistedField.first("task_key", in: noted), "Once in a run")
-        for data in ["4f0c-77", "The raised bell", "Task", "", "ключ", "a\nb", String(repeating: "a", count: 65)] {
-            let text = UnlistedField.first(data, in: noted)
-            XCTAssertTrue(text == nil || text == "(not a field name)", "A key can be data")
+        XCTAssertTrue(PageLog.isFirst("task_key", in: noted))
+        XCTAssertFalse(PageLog.isFirst("task_key", in: noted), "Once in a run")
+        for name in ["task_key", "sha256", "host_allowlist_templates"] { XCTAssertEqual(PageLog.field(name), name) }
+        for data in ["4f0c-77", "The raised bell", "Task", "", "ключ", "a\nb", String(repeating: "a", count: 41),
+                     "a" + Data("take".utf8).sha256.dropFirst(), "da39a3ee5e6b4b0d3255bfef95601890afd80709", "d41d8cd98f00b204e9800998ecf8427e"] {
+            XCTAssertEqual(PageLog.field(data), "(not a field name)", "A key can be data")
         }
-        for index in 0..<200 { _ = UnlistedField.first("field_\(index)", in: noted) }
+        for index in 0..<200 { _ = PageLog.isFirst("field_\(index)", in: noted) }
         XCTAssertEqual(noted.withLock { $0.count }, 64)
     }
 
@@ -120,6 +121,24 @@ final class PageAnswerTests: XCTestCase {
         XCTAssertNil(reply)
         XCTAssertNil(failure)
         XCTAssertEqual(asked.withLock { $0 }, 0)
+    }
+
+    func testTheLogNamesARefusedReadWithoutAnyValue() throws {
+        let path = waiting + "&cursor=" + String(repeating: "a", count: 64)
+        let route = try NativeProjection.route(path, in: MediaSurface.routes)
+        XCTAssertEqual(route.shape, "workspace cursor limit owner_inbox_kind project_id surface")
+        let item = try NativeProjection.route(round + "/items/private-id", in: MediaSurface.routes)
+        XCTAssertEqual(item.shape, "projects/{project}/media/rounds/{id}/items/{id}")
+    }
+
+    func testAProjectWhoseAccessEndedTakesNoPlaceInTheWindow() {
+        let many = (0..<PageScope.limit).map { PageProject(id: "p\($0)", name: "Project") }
+        let scope = PageScope(many), more = many + [PageProject(id: "new", name: "Project")]
+        XCTAssertTrue(scope.overflows(more))
+        XCTAssertTrue(scope.end("p0"))
+        XCTAssertFalse(scope.overflows(more), "One of the 2,049 is not shown any more")
+        XCTAssertTrue(scope.replace(with: more))
+        XCTAssertEqual(scope.projects.count, PageScope.limit)
     }
 
     func testTheWindowSaysWhyItsProjectsEndedThePage() {

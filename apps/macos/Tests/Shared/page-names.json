@@ -1,0 +1,127 @@
+{
+ "about": "What each shared page of the Mac app reads and shows. PageNamesTests keeps it equal to the app. The browser suites of the server compare every real answer with it and read each example.",
+ "pages": {
+  "media": {
+   "fields": ["accepted", "advice", "advice_count", "advised_candidates", "answered_count", "archived", "author", "availability", "blocking", "brief", "cancel_reason", "candidate", "candidates", "changes_requested", "choices", "context_changed", "counts", "created_at", "current", "decided_at", "decision", "direction_count", "directions", "display_name", "disposition", "enabled", "excluded", "field_id", "fields", "filename", "follow_up", "form_revision", "frame_rate", "frame_rate_field_id", "group_path", "has_more", "hint", "icon", "id", "item", "item_count", "item_id", "kind", "label", "layout", "loops", "marks", "media_type", "metadata", "missing", "more_directions", "more_tickets", "name", "needs_look", "next_cursor", "note", "object_id", "open_count", "order", "originals", "parent_id", "pending", "pinned_decisions", "place", "predecessor_round_id", "preview", "preview_available", "primary_slot_id", "project_id", "published", "ready", "reason", "reference", "reference_id", "reference_slot_ids", "result", "review", "review_count", "review_in_draft", "review_type_count", "revision", "round_id", "round_title", "rows", "rubric", "schema_version", "selector", "sent_at", "sha256", "shown", "size", "slots", "snoozed_count", "source", "source_name", "stale", "state", "status", "status_name", "suggestion", "summary", "take", "target_id", "task", "task.key", "task_id", "text", "texts", "ticket_count", "tickets", "tickets.key", "title", "total", "truncated", "type_id", "type_retired", "type_title", "unsent", "value", "version", "waiting_count", "without_ticket"],
+   "unused": {
+    "task_key": "The page takes the ticket from the round and the item.",
+    "purpose": "Only a request has it.",
+    "requester": "Only a request has it.",
+    "withheld": "Only a request has it."
+   },
+   "reads": [
+    {"path": "projects/{project}", "query": [], "suite": "browser_tickets", "example": "projects/{project}"},
+    {"path": "projects/{project}/tickets/{id}/attachments", "query": [], "suite": "browser_tickets", "example": "projects/{project}/tickets/ticket-one/attachments"},
+    {"path": "workspace", "query": ["cursor", "limit", "owner_inbox_kind", "project_id", "surface"], "suite": "browser_media_review", "example": "workspace?surface=requests&project_id={project}&owner_inbox_kind=media&limit=50", "surface": ["requests"]},
+    {"path": "projects/{project}/media/types", "query": ["cursor", "limit"], "suite": "browser_media_review", "example": "projects/{project}/media/types?limit=50"},
+    {"path": "projects/{project}/media/rounds", "query": ["cursor", "limit", "state", "type_id"], "suite": "browser_media_review", "example": "projects/{project}/media/rounds?state=live&limit=50"},
+    {"path": "projects/{project}/media/rounds/{id}", "query": ["directions"], "suite": "browser_media_review", "example": "projects/{project}/media/rounds/r-1"},
+    {"path": "projects/{project}/media/rounds/{id}", "query": ["tickets"], "suite": "browser_media_review", "example": "projects/{project}/media/rounds/r-1"},
+    {"path": "projects/{project}/media/rounds/{id}/items", "query": ["cursor", "filter", "limit"], "suite": "browser_media_review", "example": "projects/{project}/media/rounds/r-1/items?limit=50"},
+    {"path": "projects/{project}/media/rounds/{id}/counts", "query": ["filter", "item_id"], "suite": "browser_media_review", "example": "projects/{project}/media/rounds/r-1/counts?item_id=i-1"},
+    {"path": "projects/{project}/media/rounds/{id}/items/{id}", "query": [], "suite": "browser_media_review", "example": "projects/{project}/media/rounds/r-1/items/i-1"},
+    {"path": "projects/{project}/media/rounds/{id}/items/{id}/examples", "query": ["cursor", "limit", "match"], "suite": "browser_media_review", "example": "projects/{project}/media/rounds/r-1/items/i-1/examples?match=WyJhLGIiXQ&limit=4"}
+   ]
+  },
+  "needs_you": {
+   "fields": ["action", "actions", "active_progress", "active_progress_truncated", "actual_assignee", "allow_custom", "answer_id", "answer_total", "answered_count", "answers", "archived", "attachment_id", "blocking", "categories", "category", "choice_ids", "color", "command", "complete", "count", "counts", "created_at", "custom_text", "description", "display_name", "earlier_request", "earlier_review", "epic_id", "epics", "expected", "explains_file", "explanation", "facets", "field_id", "fields", "file_totals", "files", "form", "form_identity", "form_revision", "forms", "has_folder", "has_more", "id", "item", "kept", "kind", "label", "manifest_id", "matched", "media_type", "multiple", "name", "next_cursor", "open_count", "options", "order", "origin", "parent_id", "place", "planned_assignee", "priority", "project_id", "protected", "purpose", "readiness", "reason", "recipient_total", "recipients", "recorded_at", "request_id", "requester", "required", "result", "review_count", "review_type_count", "revision", "round_id", "rows", "schema_version", "scoped", "sha256", "size", "snoozed_count", "state", "status", "status_category", "status_id", "status_name", "statuses", "submitted", "summary", "tags", "target", "target_id", "task_id", "task_key", "task_title", "text", "ticket", "ticket.key", "tickets_page", "title", "triage_id", "triages", "units", "updated_at", "values", "version", "waiting_for_resource", "withheld"],
+   "unused": {
+    "originals": "Only a media take has it.",
+    "review": "Only a media take has it.",
+    "source": "Your tickets shows the key, the title and the state.",
+    "trashed": "Your tickets shows the key, the title and the state.",
+    "status_reason": "Your tickets shows the key, the title and the state.",
+    "waits_for": "Your tickets shows the key, the title and the state.",
+    "waits_count": "Your tickets shows the key, the title and the state.",
+    "waits_ids": "Your tickets shows the key, the title and the state.",
+    "waits_more": "Your tickets shows the key, the title and the state.",
+    "request_count": "Your tickets shows the key, the title and the state.",
+    "file_count": "Your tickets shows the key, the title and the state.",
+    "entered_at": "Your tickets shows the key, the title and the state.",
+    "planned_kind": "Your tickets shows the key, the title and the state.",
+    "quiet_after": "Your tickets shows the key, the title and the state.",
+    "triage": "Your tickets is a flat list.",
+    "sources": "Your tickets has no filter.",
+    "retired": "Your tickets has no filter.",
+    "sort_order": "Your tickets has no filter."
+   },
+   "reads": [
+    {"path": "workspace", "query": ["cursor", "limit", "owner_inbox_status", "project_id", "surface", "text"], "suite": "browser_requests", "example": "workspace?surface=requests&project_id={project}&limit=50", "surface": ["requests"]},
+    {"path": "tickets", "query": ["cursor", "facets", "filter", "limit"], "suite": "browser_requests", "example": "tickets?filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&facets=none&limit=50"},
+    {"path": "projects/{project}/requests/{id}", "query": ["more"], "suite": "browser_requests", "example": "projects/{project}/requests/r?more=1"},
+    {"path": "projects/{project}/requests/{id}/answers", "query": ["cursor", "limit"], "suite": "browser_requests", "example": "projects/{project}/requests/r/answers?limit=50"},
+    {"path": "projects/{project}/requests/{id}/files", "query": ["cursor", "kind", "limit"], "suite": "browser_requests", "example": "projects/{project}/requests/r/files?kind=earlier_request&limit=50"},
+    {"path": "projects/{project}/requests/{id}/recipients", "query": ["answer", "cursor", "limit"], "suite": "browser_requests", "example": "projects/{project}/requests/r/recipients?answer=a1&limit=50"}
+   ]
+  },
+  "tickets": {
+   "fields": ["acceptance", "acceptance_revision", "acknowledged_at", "action_requested", "active_progress", "active_progress_truncated", "actor", "actual_assignee", "added_at", "addressed_at", "after", "allowed_providers", "archived", "as_of", "at", "attachment_id", "author", "availability", "before", "blocking", "brief", "build", "can_complete", "can_pick_up", "can_restore", "canonical", "canonical.key", "categories", "category", "check_count", "check_open", "checkpoint", "checks", "cleaned_at", "closed_as", "color", "comments", "completed_count", "connection", "content_json", "content_verified", "conversations", "count", "counts", "created_at", "current", "decided_at", "decision", "default_host", "default_view", "delivery_state", "description", "detail", "dispatch", "display_name", "disposition", "earlier_keys", "ended_at", "entered_at", "epic_id", "epics", "event", "events", "evidence", "exit_reason", "exited_at", "expected_response_state", "external_key", "external_refs", "facets", "facts", "failed", "file_count", "files", "finished_at", "first_request_id", "form_revision", "gate", "gates", "group_by", "has_brief", "has_more", "has_playtest", "holder", "host", "host_allowlist_templates", "icon", "id", "is_current", "is_own", "is_owner", "is_reference", "item", "item.key", "item_noun", "join_reason", "joined_at", "kept", "kind", "known", "label", "last_checkpoint_at", "last_receipt", "last_seen_at", "last_sign_at", "latest_activity_summary", "life", "lifecycle", "limit", "machine_id", "manifest_id", "matched", "matched_counts", "measures", "media_type", "member_count", "members", "message_id", "mode", "more_count", "more_members", "more_revisions", "name", "next_cursor", "normalized_state", "object_id", "observation", "observed_at", "occurred_at", "on_cancel_text", "on_done_text", "open", "orchestration", "orchestrator", "order", "order_by", "origin", "other", "other.key", "outcome", "owner_can_start", "owner_requests", "parent", "parent_attempt_id", "parent_gate", "parent_id", "passed", "pending_rules", "phase", "pinned_decisions", "planned", "planned_assignee", "planned_kind", "platform", "playtest", "plural", "policy_revision", "preferred_provider", "preview", "preview_available", "priority", "progress", "project_id", "provider", "provider_id", "provider_name", "providers", "purpose", "queued_at", "quiet_after", "quiet_since", "rationale", "reactions", "readiness", "reason", "reason_code", "recipient", "reject_bar", "related", "related.key", "relation", "release_hold", "reply_state", "report", "request_count", "request_id", "requester", "required", "required_evidence", "requirements", "resolution", "result", "retired", "review_batch_policy", "reviewer", "revision", "revision_state", "revisions", "rich", "role", "roles", "round_id", "routing_preset", "rows", "rows.key", "rules", "satisfied", "scenario", "schema_version", "scope_noun", "scoped", "selector", "severity", "sha256", "short_ref", "singular", "size", "sort_order", "source", "source_id", "sources", "started_at", "state", "state_label", "status", "status_category", "status_counts", "status_id", "status_name", "status_reason", "status_state", "statuses", "step", "steps", "submission_id", "submitted_at", "summary", "summary.key", "tags", "target_id", "target_key", "task_id", "task_key", "text", "text_preview", "ticket", "ticket.key", "ticket_count", "tickets_page", "title", "trashed", "triage", "triage.key", "triage_id", "triages", "truncated", "unit", "units", "unlinked_at", "update_failed", "updated_at", "url", "users", "value", "verdict", "verdict_id", "version", "visibility", "wait", "wait_due_at", "waiting", "waiting_for_resource", "waits_count", "waits_for", "waits_for.key", "waits_ids", "waits_more", "waived_at", "waived_reason", "warnings", "withheld"],
+   "unused": {
+    "projects": "Archived projects are not in the scope of the page. The sidebar of the app lists them."
+   },
+   "reads": [
+    {"path": "tickets", "query": ["cursor", "facets", "filter", "ids", "limit", "text"], "suite": "browser_tickets", "example": "tickets?limit=50"},
+    {"path": "projects/{project}/tickets", "query": ["cursor", "facets", "filter", "ids", "limit", "text"], "suite": "browser_tickets", "example": "projects/{project}/tickets?limit=50"},
+    {"path": "projects", "query": ["cursor", "state"], "suite": "browser_tickets", "example": "projects?state=archived"},
+    {"path": "projects/{project}", "query": ["more"], "suite": "browser_tickets", "example": "projects/{project}?more=1"},
+    {"path": "projects/{project}/policy", "query": [], "suite": "browser_tickets", "example": "projects/{project}/policy"},
+    {"path": "projects/{project}/taxonomy", "query": [], "suite": "browser_tickets", "example": "projects/{project}/taxonomy"},
+    {"path": "projects/{project}/triages", "query": ["cursor", "limit", "state", "text", "triage_id"], "suite": "browser_tickets", "example": "projects/{project}/triages?limit=50"},
+    {"path": "projects/{project}/triages/{id}/stays", "query": ["cursor", "limit", "state"], "suite": "browser_ticket_records", "example": "projects/{project}/triages/triage/stays?limit=50"},
+    {"path": "projects/{project}/triages/{id}/batches", "query": ["cursor", "limit"], "suite": "browser_ticket_records", "example": "projects/{project}/triages/triage/batches?limit=50"},
+    {"path": "projects/{project}/batches/{id}", "query": ["members"], "suite": "browser_ticket_records", "example": "projects/{project}/batches/batch-1"},
+    {"path": "projects/{project}/epics", "query": ["archived", "cursor", "epic_id", "limit", "text"], "suite": "browser_tickets", "example": "projects/{project}/epics?limit=50"},
+    {"path": "projects/{project}/history", "query": ["cursor", "kind", "limit", "task_id", "triage_id"], "suite": "browser_tickets", "example": "projects/{project}/history?task_id=ticket-one&limit=50"},
+    {"path": "projects/{project}/tickets/{id}", "query": [], "suite": "browser_tickets", "example": "projects/{project}/tickets/ticket-one"},
+    {"path": "projects/{project}/tickets/{id}/relations", "query": ["cursor", "limit"], "suite": "browser_tickets", "example": "projects/{project}/tickets/ticket-one/relations?limit=50"},
+    {"path": "projects/{project}/tickets/{id}/attempts", "query": ["cursor", "limit"], "suite": "browser_tickets", "example": "projects/{project}/tickets/ticket-one/attempts?limit=50"},
+    {"path": "projects/{project}/tickets/{id}/review", "query": ["cursor", "limit"], "suite": "browser_tickets", "example": "projects/{project}/tickets/ticket-one/review?limit=50"},
+    {"path": "projects/{project}/tickets/{id}/attachments", "query": ["cursor", "limit", "more"], "suite": "browser_tickets", "example": "projects/{project}/tickets/ticket-one/attachments?more=1&limit=50"},
+    {"path": "projects/{project}/tickets/{id}/requests", "query": ["cursor", "limit"], "suite": "browser_ticket_records", "example": "projects/{project}/tickets/ticket-one/requests?limit=50"},
+    {"path": "projects/{project}/tickets/{id}/health", "query": [], "suite": "browser_ticket_records", "example": "projects/{project}/tickets/ticket-one/health"},
+    {"path": "projects/{project}/tickets/{id}/earlier-files", "query": ["cursor", "limit"], "suite": "browser_ticket_records", "example": "projects/{project}/tickets/ticket-one/earlier-files?limit=50"},
+    {"path": "projects/{project}/tickets/{id}/sources", "query": ["cursor", "limit"], "suite": "browser_ticket_records", "example": "projects/{project}/tickets/ticket-one/sources?limit=50"},
+    {"path": "projects/{project}/tickets/{id}/submissions", "query": ["cursor", "limit"], "suite": "browser_ticket_records", "example": "projects/{project}/tickets/ticket-one/submissions?limit=50"},
+    {"path": "projects/{project}/tickets/{id}/submissions/{id}", "query": [], "suite": "browser_ticket_records", "example": "projects/{project}/tickets/ticket-one/submissions/manifest"},
+    {"path": "projects/{project}/messages/{id}", "query": [], "suite": "browser_ticket_records", "example": "projects/{project}/messages/owner-note"},
+    {"path": "projects/{project}/messages/{id}/deliveries", "query": ["cursor", "limit"], "suite": "browser_ticket_records", "example": "projects/{project}/messages/owner-note/deliveries?limit=50"},
+    {"path": "agents", "query": ["cursor", "include_ended", "limit", "machine_id", "project_id"], "suite": "browser_workspace_people", "example": "agents?project_id={project}&limit=50"}
+   ]
+  },
+  "agents": {
+   "fields": [".has_more", ".next_cursor", ".parent_id", ".project_id", ".rows", ".schema_version", "rows.acknowledged_at", "rows.action_requested", "rows.activity", "rows.created_at", "rows.delivery_state", "rows.environment", "rows.expected_response_state", "rows.id", "rows.kind", "rows.label", "rows.last_contact", "rows.lifecycle", "rows.machine_id", "rows.message_id", "rows.name_source", "rows.observation", "rows.origin", "rows.platform", "rows.project_id", "rows.provider", "rows.purpose", "rows.role", "rows.sender", "rows.session_count", "rows.session_id", "rows.sessions", "rows.stated_role", "rows.status_category", "rows.task_id", "rows.task_key", "rows.task_title", "rows.text_preview", "rows.truncated", "rows.work", "sessions.activity", "sessions.environment", "sessions.id", "sessions.label", "sessions.last_contact", "sessions.lifecycle", "sessions.machine_id", "sessions.observation", "sessions.platform", "sessions.project_id", "sessions.provider", "sessions.role", "sessions.stated_role", "sessions.work", "stated_role.note", "stated_role.role", "stated_role.stated_at", "work.id", "work.key", "work.kind", "work.project_id", "work.role", "work.since", "work.state", "work.title"],
+   "unused": {},
+   "reads": [
+    {"path": "agents/roster", "query": ["cursor", "include_quiet", "limit", "project_id", "view"], "suite": "browser_workspace_people", "example": "agents/roster?view=work&limit=50", "fields": [".has_more", ".next_cursor", ".parent_id", ".project_id", ".rows", ".schema_version", "rows.id", "rows.label", "rows.name_source", "rows.platform", "rows.project_id", "rows.session_count", "rows.sessions", "sessions.activity", "sessions.environment", "sessions.id", "sessions.label", "sessions.last_contact", "sessions.lifecycle", "sessions.machine_id", "sessions.observation", "sessions.platform", "sessions.project_id", "sessions.provider", "sessions.role", "sessions.stated_role", "sessions.work", "stated_role.note", "stated_role.role", "stated_role.stated_at", "work.id", "work.key", "work.kind", "work.project_id", "work.role", "work.since", "work.state", "work.title"]},
+    {"path": "agents", "query": ["cursor", "include_ended", "limit", "machine_id", "project_id", "view"], "suite": "browser_workspace_people", "example": "agents?project_id={project}&view=work&limit=50", "fields": [".has_more", ".next_cursor", ".parent_id", ".project_id", ".rows", ".schema_version", "rows.activity", "rows.environment", "rows.id", "rows.label", "rows.last_contact", "rows.lifecycle", "rows.machine_id", "rows.observation", "rows.platform", "rows.project_id", "rows.provider", "rows.role", "rows.stated_role", "rows.work", "stated_role.note", "stated_role.role", "stated_role.stated_at", "work.id", "work.key", "work.kind", "work.project_id", "work.role", "work.since", "work.state", "work.title"]},
+    {"path": "agents/{id}/received", "query": ["cursor", "limit", "project_id"], "suite": "browser_workspace_people", "example": "agents/sess-working/received?project_id={project}&limit=50", "fields": [".has_more", ".next_cursor", ".parent_id", ".project_id", ".rows", ".schema_version", "rows.acknowledged_at", "rows.action_requested", "rows.created_at", "rows.delivery_state", "rows.expected_response_state", "rows.id", "rows.kind", "rows.message_id", "rows.origin", "rows.project_id", "rows.purpose", "rows.sender", "rows.session_id", "rows.status_category", "rows.task_id", "rows.task_key", "rows.task_title", "rows.text_preview", "rows.truncated"]},
+    {"path": "agents/{id}/received", "query": ["message_id", "project_id"], "suite": "browser_workspace_people", "example": "agents/sess-working/received?project_id={project}&message_id=msg-long", "text": true}
+   ]
+  },
+  "activity": {
+   "fields": [".has_more", ".next_cursor", ".previous_cursor", ".project_id", ".rows", ".schema_version", ".surface", ".total", ".workspace_version", "data.reason", "rows.created_at", "rows.data", "rows.id", "rows.kind", "rows.project_id", "rows.task_id"],
+   "unused": {},
+   "reads": [
+    {"path": "workspace/activity", "query": ["cursor", "limit", "project_id", "text"], "suite": "browser_workspace_people", "example": "workspace/activity?limit=50"}
+   ]
+  },
+  "overview": {
+   "fields": ["action", "actions", "active_progress", "active_progress_truncated", "actual_assignee", "allow_custom", "answer_total", "answers", "archived", "attachment_id", "attempt", "attempt.handler", "attempt.last_checkpoint", "attempt.phase", "attempt.provider", "available", "blocking", "category", "choice_ids", "color", "command", "complete", "completed_at", "completed_since", "created_at", "custom_text", "description", "display_name", "earlier_request", "earlier_review", "epic_id", "expected", "explains_file", "explanation", "field_id", "fields", "file_totals", "files", "form", "form_identity", "form_revision", "forms", "groups", "has_folder", "has_more", "id", "item", "kept", "kind", "label", "manifest_id", "matched_count", "media_type", "multiple", "name", "needs_active", "needs_pickup", "needs_quiet", "needs_recovery", "needs_review", "next_cursor", "options", "order", "origin", "originals", "originals.candidate", "originals.filename", "originals.reference", "originals.reference_id", "originals.take", "overview_actionable_count", "overview_request_count", "overview_requests", "overview_snoozed_count", "place", "planned_assignee", "previous_cursor", "priority", "project_counts", "project_id", "project_name", "protected", "purpose", "readiness", "reason", "recent_reviews", "recipient_total", "recipients", "recorded_at", "requester", "requests_available", "required", "result", "review", "review.candidates", "review.frame_rate", "review.round_title", "review.suggestion", "revision", "round_id", "rows", "rows.key", "schema_version", "sha256", "size", "source", "source.external_key", "source.more_count", "source.normalized_state", "source.observed_at", "source.provider_id", "source.provider_name", "source.short_ref", "source.state_label", "source.update_failed", "source.url", "source.visibility", "state", "status", "status_category", "status_id", "status_name", "submitted", "suggestion.author", "suggestion.candidate", "suggestion.disposition", "suggestion.note", "suggestion.source", "summary", "surface", "tags", "target", "target_id", "task_id", "task_key", "task_title", "tasks", "tasks.entered_at", "tasks.file_count", "tasks.key", "tasks.planned_kind", "tasks.quiet_after", "tasks.request_count", "tasks.status_reason", "tasks.trashed", "tasks.waits_count", "tasks.waits_for", "tasks.waits_ids", "tasks.waits_more", "text", "ticket_count", "tickets_available", "tickets_page", "title", "total", "triage_id", "updated_at", "values", "verdict", "version", "waiting_for_resource", "waits_for.key", "withheld", "workspace_version"],
+   "unused": {},
+   "reads": [
+    {"path": "workspace/overview", "query": ["cursor", "limit", "project_id", "since", "surface"], "suite": "browser_workspace_overview", "example": "workspace/overview?surface=overview", "surface": ["completed_since", "needs_active", "needs_pickup", "needs_quiet", "needs_recovery", "needs_review", "overview", "project_counts", "recent_reviews"]},
+    {"path": "workspace/overview/summary", "query": ["cursor", "limit", "project_id", "text"], "suite": "browser_workspace_overview", "example": "workspace/overview/summary?limit=50"},
+    {"path": "projects/{project}/requests/{id}", "query": [], "suite": "browser_requests", "example": "projects/{project}/requests/r"}
+   ]
+  },
+  "project_info": {
+   "fields": ["allowed_providers", "archived", "brief", "category", "cleanup", "color", "default_view", "default_view.group_by", "default_view.order_by", "icon", "id", "item", "key_prefix", "name", "object_id", "origin", "overrides", "pinned_decisions", "preferred_provider", "project_id", "providers", "required_gates", "retired", "review_batch_policy", "revision", "role", "roles", "routing_preset", "rules", "schema_version", "selector", "sha256", "sort_order", "statuses", "symbol", "tags", "text", "version", "workspace_label"],
+   "unused": {},
+   "reads": [
+    {"path": "projects/{project}", "query": ["view"], "suite": "browser_workspace_overview", "example": "projects/{project}?view=info"},
+    {"path": "projects/{project}/policy", "query": [], "suite": "browser_workspace_overview", "example": "projects/{project}/policy"},
+    {"path": "projects/{project}/taxonomy", "query": [], "suite": "browser_workspace_overview", "example": "projects/{project}/taxonomy"}
+   ]
+  }
+ }
+}

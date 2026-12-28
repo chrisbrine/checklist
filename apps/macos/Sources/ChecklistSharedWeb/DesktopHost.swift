@@ -290,7 +290,7 @@ extension DesktopHost {
         let before = scope.ids
         guard !closed, scope.replace(with: projects) else { return }
         cancelOffer()
-        guard projects.count <= PageScope.limit else { return fail(.scope) }
+        guard !scope.overflows(projects) else { return fail(.scope) }
         guard scope.ids == before, let first = scope.projects.first else { return adopt(lost: !before.isSubset(of: scope.ids)) }
         // Only names changed. The page reads them again and keeps everything else.
         surface.scope(to: scope.projects)

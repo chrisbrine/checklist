@@ -4,10 +4,23 @@ use crate::helpers::{
 };
 use crate::net::Http;
 use crate::reader::Reader;
-use crate::seed::{PROJ_ALPHA, PROJ_ARCHIVED, seed_project_info_fixture};
+use crate::seed::{
+    PROJ_ALPHA, PROJ_ARCHIVED, seed_overview_eligibility_fixture, seed_project_info_fixture,
+};
+use crate::shared_pages;
 use checklist_domain::identity::BrowserCapability::*;
 use reqwest::StatusCode;
 use serde_json::json;
+
+/// One store with open work, a request and a project with every setting, so that each example has a row.
+pub(crate) async fn run_page_names() {
+    let fixture = Fixture::new().await;
+    seed_overview_eligibility_fixture(&fixture).await;
+    seed_project_info_fixture(&fixture).await;
+    let (http, _run) = Http::start(&fixture).await;
+    let owner = &fixture.owner.access_token;
+    shared_pages::read_examples("browser_workspace_overview", &http, owner, &p1(PROJ_ALPHA)).await;
+}
 
 pub(crate) async fn run() {
     let fixture = Fixture::new().await;

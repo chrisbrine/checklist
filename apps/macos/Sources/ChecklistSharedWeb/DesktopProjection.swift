@@ -16,7 +16,7 @@ struct DesktopProjection {
     private let leftOut: @Sendable (String) -> Void
 
     /// `leftOut` hears the name of a field that the surface does not list, and never its value.
-    init(fields: Set<String>, cursorNames: [String: String], leftOut: @escaping @Sendable (String) -> Void = UnlistedField.note) {
+    init(fields: Set<String>, cursorNames: [String: String], leftOut: @escaping @Sendable (String) -> Void = PageLog.leftOut) {
         (self.fields, self.cursorNames, self.leftOut) = (fields, cursorNames, leftOut)
     }
 
@@ -39,17 +39,21 @@ struct DesktopProjection {
                 throw ClientError.refused(status: 409, code: "CURSOR_RESET")
             }
             // Another list cannot use it. The service never sees such an address.
-            guard try entry.scope == binding(route.path, route.arguments, argument.name) else { throw NativeProjection.invalid }
+            guard try entry.scope == binding(route.path, route.arguments, argument.name) else {
+                PageLog.refused(route)
+                throw NativeProjection.invalid
+            }
             return URLQueryItem(name: argument.name, value: entry.cursor)
         }
     }
 
-    /// `owners`: the projects whose rows this reply may hold.
-    mutating func project(_ data: Data, query: ProjectionQuery, owners: Set<OpaqueID>, epoch: Int) throws -> WatchValue {
+    /// `owners`: the projects whose rows this reply may hold. `fields`: the names of this answer alone.
+    mutating func project(_ data: Data, query: ProjectionQuery, owners: Set<OpaqueID>, epoch: Int,
+                          fields: Set<String>? = nil) throws -> WatchValue {
         let value = try JSONDecoder().decode(WatchValue.self, from: data)["data"]
         guard case .object = value else { throw WatchIssue.changed }
         var masks: [String: Continuation] = [:]
-        let result = try checked(value, path: []) { name, child in
+        let result = try checked(value, path: [], fields ?? self.fields) { name, child in
             guard name != "project_id" || child == .null || owners.contains(child.string.opaqueID ?? .init("")) else {
                 // A project that just began is not in the scope yet. The page reads again with the next scope.
                 throw query.projectID == nil ? WatchIssue.changed : .denied
@@ -66,7 +70,7 @@ struct DesktopProjection {
 
     /// Only a listed name reaches the page. Any other is left out with all below it: a newer server may send more, and
     /// that must not end a page.
-    private func checked(_ value: WatchValue, path: [String],
+    private func checked(_ value: WatchValue, path: [String], _ fields: Set<String>,
                          _ leaf: (String, WatchValue) throws -> WatchValue) throws -> WatchValue {
         switch value {
         case .object(let members):
@@ -76,10 +80,10 @@ struct DesktopProjection {
                     leftOut(name)
                     continue
                 }
-                result[name] = try leaf(name, checked(child, path: path + [name], leaf))
+                result[name] = try leaf(name, checked(child, path: path + [name], fields, leaf))
             }
             return .object(result)
-        case .array(let list): return try .array(list.map { try checked($0, path: path, leaf) })
+        case .array(let list): return try .array(list.map { try checked($0, path: path, fields, leaf) })
         default: return value
         }
     }

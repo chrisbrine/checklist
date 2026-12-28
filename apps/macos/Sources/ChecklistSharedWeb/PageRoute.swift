@@ -41,14 +41,18 @@ package enum PageRule: Sendable {
 /// One read that a page may ask for. What an address may contain is decided by the host and stays the same.
 package struct PageRoute: Sendable {
     private let parts: [String]
-    private let query: [String: PageRule]
-    private let required: Set<String>
+    let query: [String: PageRule]
+    let required: Set<String>
     let plainText: Bool
+    /// The names of this answer, when its rows are of another kind than those of the other answers. Nothing: the names of the page.
+    let fields: Set<String>?
+    var path: String { parts.joined(separator: "/") }
 
     /// - `path`: the segments after `/v1`, such as `projects/{project}/requests/{id}/answers`.
-    package init(_ path: String, query: [String: PageRule] = [:], required: Set<String> = [], plainText: Bool = false) {
+    package init(_ path: String, query: [String: PageRule] = [:], required: Set<String> = [], plainText: Bool = false,
+                 fields: Set<String>? = nil) {
         parts = path.split(separator: "/").map(String.init)
-        (self.query, self.required, self.plainText) = (query, required, plainText)
+        (self.query, self.required, self.plainText, self.fields) = (query, required, plainText, fields)
     }
 
     func matches(_ path: [String]) -> Bool {

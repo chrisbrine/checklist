@@ -15,6 +15,8 @@ pub mod net;
 pub mod reader;
 #[path = "review/setup.rs"]
 mod setup;
+#[path = "browser_support/shared_pages.rs"]
+mod shared_pages;
 
 use fixtures as identity_fixture;
 

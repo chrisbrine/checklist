@@ -409,9 +409,19 @@ foreign projects and unlisted routes. Filters and example matches use
 canonical unpadded base64url with decoded limits of 8,192 and 2,048 bytes.
 
 The host filters response fields: a name that the page does not list is left
-out with all below it, and the app’s log notes that name once in a run and
-never its value. So a newer server cannot close a page. The host scopes
-cursors and validators to the view and supports conditional reads. The app’s existing event stream supplies
+out with all below it, so a newer server cannot close a page. Agents and
+Activity list the names of each kind of row. The app’s log notes an unlisted
+name once in a run and never its value, unless the page names it as unused.
+It also notes a read that the page may not ask, without its IDs. The host
+scopes cursors and validators to the view and supports conditional reads.
+
+[`page-names.json`](../../apps/macos/Tests/Shared/page-names.json) holds what
+each shared page reads, shows and leaves out on purpose. `PageNamesTests`
+keeps it equal to the app. The six browser suites of the server compare every
+answer with it and read each address once
+([`page_names.rs`](../../server/crates/checklist-difftest/tests/browser_support/page_names.rs)).
+A new field or a new read therefore fails a test on either side until
+somebody shows it or leaves it out on purpose. The app’s existing event stream supplies
 reconciled changes for `needs_you` and `media`, plus heartbeats. File
 requests must match displayed metadata. The host checks the exact target
 and original again for decided items and model sheets. Historical winners

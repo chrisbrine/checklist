@@ -55,6 +55,8 @@ final class AgentsSurfaceTests: AgentCase {
         let unlisted = [
             #"{"schema_version":1,"project_id":null,"parent_id":null,"rows":[{"project_id":"proj-alpha","id":"m2","label":"Bad","session_count":"0","working_directory":"/secret"}],"has_more":false,"next_cursor":null}"#,
             #"{"schema_version":1,"project_id":null,"parent_id":null,"rows":[{"project_id":"proj-alpha","id":"m2","label":"Bad","session_count":"0","key":"leak"}],"has_more":false,"next_cursor":null}"#,
+            // Right for a session, a note and a page, and not for a computer.
+            #"{"schema_version":1,"project_id":null,"parent_id":null,"rows":[{"project_id":"proj-alpha","id":"m2","label":"Good","session_count":"0","lifecycle":"active","sender":"private","rows":[]}],"has_more":false,"next_cursor":null}"#,
         ]
         for more in unlisted {
             await source.setJSON(more)

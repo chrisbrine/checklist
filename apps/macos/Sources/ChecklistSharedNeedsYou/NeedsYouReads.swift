@@ -45,6 +45,13 @@ enum NeedsYouReads {
         "updated_at", "order",
     ]
 
+    /// A media take shares the record of a request. Your tickets shows the key, the title and the state, and has no filter.
+    static let unused: Set<String> = [
+        "originals", "review",
+        "source", "trashed", "status_reason", "waits_for", "waits_count", "waits_ids", "waits_more", "request_count", "file_count",
+        "entered_at", "planned_kind", "quiet_after", "triage", "sources", "retired", "sort_order",
+    ]
+
     private static let ticket = ["tickets", "needs_you"], note = ["history", "needs_you"], names = ["tickets", "taxonomy"]
     private static let families: [String: [String]] = [
         "request": ["needs_you"], "human_request": ["needs_you"], "task": ticket, "ticket": ticket, "attachment": ticket,

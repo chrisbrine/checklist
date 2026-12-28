@@ -721,8 +721,8 @@ Such a change names only the project and the class: no message, file, receiver o
 | --- | --- |
 | New page, old server or old edge | `more=1` is refused with 400 or 404. The page then asks once without it, and does so until it is loaded again. It shows what it shows today, and the three new paths are absent: "Earlier answers need a newer server." |
 | Old browser page, new server | It never sends `more=1`. Its reply is the one of today, with the exception below |
-| **Mac app of a release before CL-993, new server** | Its shared pages end at an unknown name. `purpose`, `requester` and `withheld` are not written on media rows. `task_key` was meant to stay out too, but the server writes it on the waiting takes of a round with a linked ticket, and Media review of release `111cbf4d` closed for such a round (CL-993) |
-| **Mac app since CL-993, new server** | It [leaves out a name that its page does not list](web-client.md#shared-web-and-mac-interface) and shows the rest |
+| **Mac app of a release before CL-993, new server** | Its shared pages end at an unknown name. `purpose`, `requester` and `withheld` are not written on media rows. The server writes `task_key` on the waiting takes of a round with a linked ticket, so Media review of release `111cbf4d` closed for such a round. Needs You closed for a ticket of the owner, whose record had seven names that the page did not list (CL-993) |
+| **Mac app since CL-993, new server** | It [leaves out a name that its page does not list](web-client.md#shared-web-and-mac-interface) and shows the rest. `task_key` on a media row stays out on purpose: the page takes the ticket from the round and the item |
 
 #### An old page and a protected request
 

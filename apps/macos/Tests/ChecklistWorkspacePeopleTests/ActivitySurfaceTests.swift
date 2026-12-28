@@ -43,11 +43,13 @@ final class ActivitySurfaceTests: XCTestCase {
             await source.setJSON(bad)
             do { _ = try await reads.read("/v1/workspace/activity?limit=50", validator: ""); XCTFail("Accepted bad activity") } catch {}
         }
-        // A name that the page does not list stays in the app, and the rest arrives.
-        await source.setJSON(PeopleHarness.activityJSON().replacingOccurrences(of: #""id":"evt-1""#, with: #""id":"evt-1","unlisted":{"path":"/private"}"#))
+        // A name that is not one of this kind of row stays in the app, also when the page or its data has it. The rest arrives.
+        await source.setJSON(PeopleHarness.activityJSON().replacingOccurrences(of: #""id":"evt-1""#, with: #""id":"evt-1","unlisted":{"path":"/private"},"surface":"private","reason":"private""#)
+            .replacingOccurrences(of: #""data":{"#, with: #""data":{"kind":"private","#))
         let reply = try await reads.read("/v1/workspace/activity?limit=50", validator: "")
         let body = try XCTUnwrap(reply["body"] as? String)
         XCTAssertTrue(body.contains("evt-1"))
+        XCTAssertTrue(body.contains("Passed review"))
         XCTAssertFalse(body.contains("unlisted") || body.contains("private"))
     }
 

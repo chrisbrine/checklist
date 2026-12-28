@@ -14,6 +14,9 @@ enum NativeProjection {
         let path: [String]
         let arguments: [URLQueryItem]
         let plainText: Bool
+        var fields: Set<String>?
+        /// The listed path and the names in the query, without any value.
+        var shape = ""
 
         /// The project that the address names, in its path or in its query.
         var project: String? {
@@ -48,7 +51,8 @@ enum NativeProjection {
         guard !listed.isEmpty else { throw notFound }
         let arguments = try query(rawQuery)
         guard let route = listed.first(where: { $0.permits(arguments) }) else { throw invalid }
-        return Route(path: ownerWeb + segments, arguments: arguments.map(\.item), plainText: route.plainText)
+        let shape = ([route.path] + arguments.map(\.item.name).sorted()).joined(separator: " ")
+        return Route(path: ownerWeb + segments, arguments: arguments.map(\.item), plainText: route.plainText, fields: route.fields, shape: shape)
     }
 
     private static func validateAddress(_ rawPath: String, _ rawQuery: String?) throws {

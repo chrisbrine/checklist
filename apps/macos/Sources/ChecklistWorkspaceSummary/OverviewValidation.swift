@@ -72,7 +72,6 @@ enum OverviewValidation {
 
     private static func validateCombined(_ reply: PageValue, allowed: Set<PageID>) throws -> OverviewDeliveredBatch {
         let groups = reply["groups"]
-        guard groups.names.isSubset(of: SummaryReads.groupOrder) else { throw PageRefusal() }
         var parsed: [String: ValidatedGroup] = [:]
         for name in SummaryReads.groupOrder {
             let group = groups[name]

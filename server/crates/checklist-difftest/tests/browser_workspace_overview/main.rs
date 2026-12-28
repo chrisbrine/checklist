@@ -8,6 +8,8 @@ pub mod fixtures;
 pub mod net;
 #[path = "../browser_reader/reader.rs"]
 pub mod reader;
+#[path = "../browser_support/shared_pages.rs"]
+mod shared_pages;
 
 use fixtures::Fixture;
 use reader::{LOGIN, ORIGIN, Reader};
@@ -48,6 +50,11 @@ async fn summary_search_paging_no_hidden_text_and_slice_isolation() {
 #[tokio::test]
 async fn project_info_view_mutual_exclusivity_audience_filtering_and_etags() {
     test_project_info::run().await;
+}
+
+#[tokio::test]
+async fn the_mac_app_knows_every_name_of_its_overview_and_project_info() {
+    test_project_info::run_page_names().await;
 }
 
 #[tokio::test]

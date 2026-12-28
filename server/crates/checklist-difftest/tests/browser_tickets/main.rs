@@ -7,6 +7,8 @@ pub use browser_support::{fixtures, net, reader, seed};
 pub mod m2_seed;
 
 mod archived_and_bulk;
+#[path = "../browser_support/checked_reads.rs"]
+mod checked_reads;
 mod freshness;
 mod helpers;
 mod step;
@@ -28,6 +30,22 @@ async fn moved_ticket_browser_reads_preserve_parity_and_visible_note_filtering()
     assert_moved_routes_parity(&env.http, &env.f, &env.reader, &env.sel).await;
     assert_visible_note_rule(&env.http, &env.reader, &env.sel).await;
     assert_history_query_guards(&env.http, &env.f, &env.reader, &env.sel).await;
+
+    // The archived list has a row only with an archived project.
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+        .bind(fixtures::OTHER_PROJECT)
+        .execute(&env.f.pool)
+        .await
+        .unwrap();
+    for (address, _) in checked_reads::examples("browser_tickets", &env.sel) {
+        let reply = helpers::get_owner_web(&env.http, &env.f, &address).await;
+        let text = reply.to_string();
+        let is_empty = ["rows", "projects", "units"].map(|list| format!("\"{list}\":[]"));
+        assert!(
+            !is_empty.iter().any(|list| text.contains(list)),
+            "{address} is empty"
+        );
+    }
 }
 
 async fn assert_moved_routes_parity(http: &Http, f: &Fixture, reader: &reader::Reader, sel: &str) {

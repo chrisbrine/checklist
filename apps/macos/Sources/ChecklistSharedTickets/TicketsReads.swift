@@ -158,6 +158,9 @@ package enum TicketsReads {
         "unit", "before", "after", "limit", "scenario", "build", "platform", "machine_id",
     ]
 
+    /// Archived projects are not in the scope of the page. The sidebar of the app lists them.
+    package static let unused: Set<String> = ["projects"]
+
     private static let allClasses = ["projects", "tickets", "triages", "epics", "policy", "taxonomy", "history", "agents"]
     private static let ticketOnly = ["tickets"]
     private static let taskClasses = ["tickets", "triages", "epics", "history"]
