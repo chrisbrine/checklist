@@ -40,8 +40,21 @@ struct Project {
     selector: String,
     name: String,
     tickets_readable: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "archive_flag"
+    )]
+    archived: Option<bool>,
     #[serde(default)]
     writable_actions: Vec<BrowserAction>,
+}
+
+// Earlier project lists omit this flag. A supplied value must be a boolean.
+fn archive_flag<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -173,6 +186,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn optional_archive_state_survives_bootstrap_and_project_refresh() {
+        use serde_json::{Value, json};
+        let mut reply = json!({
+            "data":{"projects":[{"id":"p","selector":"p1_70","name":"Demo","tickets_readable":true}]},
+            "events_covered":true,"event_cursor":"view_1"
+        });
+        for decode in [projects, bootstrap] {
+            let mut check = reply.clone();
+            let first: Value = serde_json::from_str(&decode(&check.to_string()).unwrap()).unwrap();
+            assert!(first["projects"][0].get("archived").is_none());
+            for flag in [true, false] {
+                check["data"]["projects"][0]["archived"] = json!(flag);
+                let page: Value =
+                    serde_json::from_str(&decode(&check.to_string()).unwrap()).unwrap();
+                assert_eq!(page["projects"][0]["archived"], flag);
+                assert_eq!(page["projects"][0]["writable_actions"], json!([]));
+            }
+        }
+        for invalid in [Value::Null, json!("false"), json!(1)] {
+            reply["data"]["projects"][0]["archived"] = invalid;
+            assert!(projects(&reply.to_string()).is_err());
+            assert!(bootstrap(&reply.to_string()).is_err());
+        }
     }
 
     #[test]
