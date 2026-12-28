@@ -24,9 +24,9 @@ public struct AddAccountWizardSheet: View {
     @ViewBuilder private var sheetContent: some View {
         switch model.outcome {
         case .connected(let account, let count):
-            connectedView(summary: connectedSummary(account: account, scopeCount: count), canLink: true)
+            connectedView(summary: connectedSummary(account: account, scopeCount: count))
         case .recoveredSuccess(let message):
-            connectedView(summary: message, canLink: false)
+            connectedView(summary: message)
         default:
             if model.step == .chooseProvider { chooseProviderView }
             else if let provider = model.selectedProvider {
@@ -62,25 +62,17 @@ public struct AddAccountWizardSheet: View {
         .buttonStyle(.plain).focused($focusedProviderID, equals: provider.id).accessibilityIdentifier("integrations.provider.\(provider.id)")
     }
 
-    private func connectedView(summary: String, canLink: Bool) -> some View {
+    private func connectedView(summary: String) -> some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             Label("Connected", systemImage: "checkmark.circle.fill")
                 .checklistFont(.title).foregroundStyle(StatusPillColors.foreground(category: "done"))
             Text(summary).checklistFont(.body).fixedSize(horizontal: false, vertical: true)
-            connectedActions(canLink: canLink)
-        }
-    }
-
-    private func connectedActions(canLink: Bool) -> some View {
-        HStack {
-            Spacer()
-            if canLink {
-                Button("Done") { finish(openLink: false) }.accessibilityIdentifier("integrations.addAccount.done")
-                Button("Link a project…") { finish(openLink: true) }
-                    .buttonStyle(.borderedProminent).tint(.checklistAccent).keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("integrations.addAccount.linkProject")
-            } else {
-                Button("Done") { finish(openLink: false) }
+            Text("To link a source, open Project Settings → Work → Integrations.")
+                .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Done", action: finish)
                     .buttonStyle(.borderedProminent).tint(.checklistAccent).keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("integrations.addAccount.done")
             }
@@ -100,5 +92,5 @@ public struct AddAccountWizardSheet: View {
         model.handleDismissOrLock(); dismiss()
     }
 
-    private func finish(openLink: Bool) { model.handleDismissOrLock(); onFinished(openLink); dismiss() }
+    private func finish() { model.handleDismissOrLock(); onFinished(false); dismiss() }
 }
