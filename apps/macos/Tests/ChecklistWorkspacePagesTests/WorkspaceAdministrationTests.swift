@@ -54,6 +54,42 @@ final class WorkspaceAdministrationTests: XCTestCase {
         XCTAssertTrue(WorkspaceAdministration.preference(for: .intake, in: first) === first.intake)
     }
 
+    func testStorageWithNoProjectsRequiresALoadedCatalogAndRebindsOnFirstAndLastProject() async throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        try await fixture.withSession { _ in
+            let model = WatchModel()
+            model.client = fixture.client
+            model.status = .current
+            let request = AdministrationRequest(place: .storage, client: ObjectIdentifier(fixture.client),
+                                                project: nil, sheet: false, changed: {})
+            model.projects = .failed(.stale)
+            XCTAssertNil(AdministrationScope(watcher: model, request: request))
+            model.projects = .loaded([])
+            let empty = try XCTUnwrap(AdministrationScope(watcher: model, request: request))
+            XCTAssertNil(empty.anchor)
+            XCTAssertTrue(empty.catalog.isEmpty)
+            let owner = AdministrationOwner(watcher: model, scope: empty, request: request, open: { _ in XCTFail() })
+            let desk = owner.makeDesk(.storage, client: fixture.client)
+            XCTAssertTrue(desk.authorized)
+            XCTAssertNil(desk.projectID)
+            let bound = AdministrationRequest(place: .storage, client: request.client, project: "p", sheet: false, changed: {})
+            XCTAssertNil(AdministrationScope(watcher: model, request: bound))
+            model.projects = .loaded([try workspaceRow()])
+            XCTAssertFalse(desk.authorized)
+            owner.active = false
+            let scope = try XCTUnwrap(AdministrationScope(watcher: model, request: bound))
+            let project = AdministrationOwner(watcher: model, scope: scope, request: bound, open: { _ in XCTFail() })
+            let projectDesk = project.makeDesk(.storage, client: fixture.client)
+            XCTAssertTrue(projectDesk.authorized)
+            model.selectedProject = WatchID("p", "p")
+            model.projects = .loaded([])
+            XCTAssertFalse(projectDesk.authorized)
+            XCTAssertNil(try XCTUnwrap(AdministrationScope(watcher: model, request: request)).anchor)
+            model.client = nil
+            XCTAssertNil(AdministrationScope(watcher: model, request: request))
+        }
+    }
+
     func testInstallationStorageRemainsUnscopedAndTheDeskExpiresOnCatalogAndGrantChanges() async throws {
         let fixture = try OwnerFixture { _, _, _ in false }
         try await fixture.withSession { _ in
@@ -66,7 +102,7 @@ final class WorkspaceAdministrationTests: XCTestCase {
             XCTAssertNil(AdministrationScope(watcher: model, request: request))
             model.projects = .loaded([try workspaceRow(), try workspaceRow(id: "q", archived: true)])
             let scope = try XCTUnwrap(AdministrationScope(watcher: model, request: request))
-            XCTAssertEqual(scope.anchor.id, "p".opaqueID)
+            XCTAssertEqual(scope.anchor?.id, "p".opaqueID)
             XCTAssertEqual(scope.catalog.count, 2)
             let owner = AdministrationOwner(watcher: model, scope: scope, request: request, open: { _ in XCTFail() })
             let desk = owner.makeDesk(.storage, client: fixture.client)

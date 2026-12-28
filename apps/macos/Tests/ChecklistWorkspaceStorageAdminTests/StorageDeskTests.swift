@@ -8,6 +8,23 @@ import XCTest
 
 @MainActor
 final class StorageDeskTests: XCTestCase {
+    func testEmptyInstallationShowsHealthBackupAndRetentionWithoutProjectControls() async throws {
+        let service = StorageService()
+        let fixture = try OwnerFixture(route: service.route)
+        try await fixture.withSession { _ in
+            let desk = StorageAdminDesk(client: fixture.client, projects: [], authorized: { true }, open: { _ in XCTFail() })
+            defer { desk.end() }
+            let snapshot = try await desk.read()
+            for expected in ["Storage health", "create_backup", "edit_retention", "No projects available."] {
+                XCTAssertTrue(snapshot.json.contains(expected), expected)
+            }
+            for unavailable in ["show_projects", "check_catalog", "select_project", "edit_cleanup"] {
+                XCTAssertFalse(snapshot.json.contains(unavailable), unavailable)
+            }
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
     func testTicketLinkOpensExactJobsAndRefusesAnotherProjectsTicket() async throws {
         let project = Record<String>()
         let fixture = try OwnerFixture { request, reply, _ in

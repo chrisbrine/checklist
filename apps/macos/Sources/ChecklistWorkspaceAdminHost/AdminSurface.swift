@@ -8,7 +8,8 @@ final class AdminSurface: PageSurface {
     let desk: any AdminDesk
     private let area: AdminArea
     private let binding: PageID?
-    private let anchor: PageID
+    private let anchor: PageID?
+    let installationOnly: Bool
     private(set) var projects: [PageProject]
     private var current: (version: String, snapshot: AdminSnapshot)?
     private var epoch = 0
@@ -16,16 +17,20 @@ final class AdminSurface: PageSurface {
     private var ended = false
     var consent: (any AdminConsent)?
 
-    init(desk: any AdminDesk, project: PageProject) {
+    init(desk: any AdminDesk, project: PageProject?) {
         self.desk = desk
         area = desk.area
         binding = desk.projectID.map(PageID.init)
-        anchor = PageID(project.id)
-        projects = Self.canOpen(desk, project: project) ? [project] : []
+        anchor = project.map { PageID($0.id) }
+        let allowed = Self.canOpen(desk, project: project)
+        installationOnly = project == nil && allowed
+        projects = allowed ? [project].compactMap { $0 } : []
     }
 
-    static func canOpen(_ desk: any AdminDesk, project: PageProject) -> Bool {
-        guard !project.id.isEmpty, desk.authorized else { return false }
+    static func canOpen(_ desk: any AdminDesk, project: PageProject?) -> Bool {
+        guard desk.authorized else { return false }
+        guard let project else { return desk.area == .storage && desk.projectID == nil }
+        guard !project.id.isEmpty else { return false }
         guard let owner = desk.projectID else { return desk.area == .storage }
         return PageID(owner) == PageID(project.id)
     }
@@ -88,7 +93,7 @@ final class AdminSurface: PageSurface {
     }
 
     private func checkAccess() throws {
-        guard !ended, !projects.isEmpty, desk.area == area,
+        guard !ended, installationOnly || !projects.isEmpty, desk.area == area,
               desk.projectID.map(PageID.init) == binding, desk.authorized else {
             end()
             throw PageRefusal()

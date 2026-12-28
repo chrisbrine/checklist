@@ -112,6 +112,13 @@ Only the native controls can submit changes.
 
 With the shared page focused, **Find** (⌘F) searches the page, **Back** (⌘[)
 returns from a detail to the list and **Refresh** (⌘R) updates the page.
+On Activity, Find focuses **Search events and reasons**. On Agents, Project Info,
+Media and administration pages it opens the Mac Find bar.
+In Media, **Keep Selected** (⇧⌘K) and **Flag Selected** (⇧⌘F) focus the
+corresponding native choice for the selected take or open **Closer look**.
+Neither shortcut sends a decision. A separate press confirms the choice.
+With an empty project list, **Settings → Storage** still shows installation
+health, backups and retention. Project controls require a current project grant.
 Copy, Paste, Close Window and the app’s text size commands still work.
 VoiceOver identifies the page. The page follows the
 window’s appearance. Turning on Reduce Motion pauses playback, including

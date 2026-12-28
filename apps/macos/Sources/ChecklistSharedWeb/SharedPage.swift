@@ -102,6 +102,20 @@ extension FocusedValues {
     @Entry package var sharedPage: PageCommands?
 }
 
+private struct PageFindBar: View {
+    @Bindable var commands: PageCommands
+    @FocusState private var findFocus: Bool
+
+    var body: some View {
+        HStack {
+            TextField("Find on page", text: $commands.query)
+                .focused($findFocus).onSubmit(commands.next).onAppear { findFocus = true }
+            Button("Next", action: commands.next)
+            Button("Done") { commands.finding = false }.keyboardShortcut(.cancelAction)
+        }.padding(6)
+    }
+}
+
 /// The shared page that this app carries, with the digest that the app was built with.
 struct WebPackage {
     let root: URL
@@ -136,8 +150,11 @@ package struct SharedPage: View {
 
     package var body: some View {
         PageRecovery(preference: preference) {
-            MountedPage(name: name, registry: registry, projects: projects, client: client,
-                        events: events, preference: preference, commands: commands)
+            VStack(spacing: 0) {
+                if commands.finding { PageFindBar(commands: commands) }
+                MountedPage(name: name, registry: registry, projects: projects, client: client,
+                            events: events, preference: preference, commands: commands)
+            }
         }
     }
 }

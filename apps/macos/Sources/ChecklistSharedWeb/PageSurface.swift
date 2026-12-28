@@ -9,6 +9,8 @@ package protocol PageSurface: AnyObject, Sendable {
     var title: String { get }
     /// At most `PageScope.limit` projects. The host reads this once and then keeps the scope itself.
     var projects: [PageProject] { get }
+    /// A trusted installation desk with no project routes or grants.
+    var installationOnly: Bool { get }
     /// The host writes these into the address. A link inside the page never chooses the scope.
     var start: [String: String] { get }
     var capabilities: [String] { get }
@@ -47,6 +49,7 @@ package protocol PageSurface: AnyObject, Sendable {
 }
 
 package extension PageSurface {
+    var installationOnly: Bool { false }
     func prepare() async {}
     func accepts(_ address: PageAddress) -> Bool { true }
     func received(_ request: PageRequest) throws -> [String: String]? { nil }

@@ -144,11 +144,13 @@ struct ClickHistory {
     package func reset() { input.reset(held: held) }
     func register(_ button: DecisionButton) { controls.add(button) }
 
-    package func focus(_ key: String) {
-        guard let target = controls.allObjects.first(where: { $0.window != nil && $0.key == key && $0.isEnabled }) else { return }
+    @discardableResult
+    package func focus(_ key: String) -> Bool {
+        guard let target = controls.allObjects.first(where: { $0.window != nil && $0.key == key && $0.isEnabled }) else { return false }
         if scrolls { target.scrollToVisible(target.bounds) }
-        target.window?.makeFirstResponder(target)
+        let focused = target.window?.makeFirstResponder(target) == true
         reset()
+        return focused
     }
 
     package func neutral() { focus("title") }

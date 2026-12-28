@@ -54,6 +54,29 @@ import XCTest
 
     private enum Focus { case click, tab, shortcut, more }
 
+    func testDesktopKeepAndFlagOnlyFocusTheCurrentTakeEvenWithSingleKeysOff() async throws {
+        try await withStrip(praise) { view, card, fixture, network in
+            let menu = MediaTakeCommands(card: card)
+            let session = try XCTUnwrap(card.session)
+            session.shortcuts = false
+            let window = try XCTUnwrap(card.gate.surface?.window)
+            for (choice, key) in [(MediaTakeCommands.Choice.keep, "keep"), (.flag, "needs_look")] {
+                card.gate.neutral()
+                XCTAssertTrue(menu.available(choice))
+                menu.focus(choice)
+                XCTAssertTrue(window.firstResponder === (try XCTUnwrap(button(key, view))))
+                XCTAssertTrue(session.card === card)
+                XCTAssertNil(card.state.decision.result)
+            }
+            session.clear()
+            XCTAssertFalse(menu.available(.keep))
+            menu.focus(.flag)
+            XCTAssertFalse(card.inspecting)
+            XCTAssertTrue(network.decisions.values.isEmpty)
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
     @discardableResult private func read(_ way: Focus, _ view: HostedView, _ card: StripCard) async throws -> NSTextView {
         let field = try XCTUnwrap(view.views(NSTextField.self).first(where: \.isEditable))
         let window = try XCTUnwrap(field.window)

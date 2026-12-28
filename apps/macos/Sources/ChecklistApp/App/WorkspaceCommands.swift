@@ -4,6 +4,7 @@ struct WorkspaceCommands: Commands {
     let runtime: ChecklistRuntime
     @FocusedValue(\.checklistWorkspaceWindow) private var focused
     @FocusedValue(\.sharedPage) private var page
+    @FocusedValue(\.mediaTake) private var take
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @AppStorage("checklist.textScale") private var scale = 1.0
@@ -30,6 +31,12 @@ struct WorkspaceCommands: Commands {
             WorkspaceDestinationButtons(state: active, ensureWorkspace: ensureWorkspace)
             Divider()
             TicketNavigationButtons(state: active, page: page)
+            if let take {
+                Button("Keep Selected…") { take.focus(.keep) }
+                    .keyboardShortcut("k", modifiers: [.command, .shift]).disabled(!take.available(.keep))
+                Button("Flag Selected…") { take.focus(.flag) }
+                    .keyboardShortcut("f", modifiers: [.command, .shift]).disabled(!take.available(.flag))
+            }
             Button("Refresh", action: refresh).keyboardShortcut("r")
                 .disabled(page == nil && active.watcher.status == .current && !active.watcher.canRefresh)
         }

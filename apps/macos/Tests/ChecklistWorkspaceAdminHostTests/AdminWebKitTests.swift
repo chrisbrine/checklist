@@ -32,11 +32,11 @@ final class AdminWebKitTests: XCTestCase {
         return root
     }
 
-    private func fixture(at root: URL, source: URL) throws -> String {
+    private func fixture(at root: URL, source: URL, area: String) throws -> String {
         let manifest = "asset-manifest.json"
         let data = try Data(contentsOf: source.appendingPathComponent(manifest))
         let document = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let replacements = ["workspace-admin-settings-page.js": Self.entry, "workspace-admin-settings-style.css": "main { display:block }"]
+        let replacements = ["workspace-admin-\(area)-page.js": Self.entry]
         let files = try XCTUnwrap(document["files"] as? [[String: Any]])
         var entries = [[String: Any]]()
         for entry in files {
@@ -68,12 +68,12 @@ final class AdminWebKitTests: XCTestCase {
 
     private func makeHost(_ root: URL, _ desk: FixtureDesk) throws -> DesktopHost {
         let source = PageSource(fetch: { _ in throw PageRefusal() }, load: { _, _ in throw PageRefusal() })
-        let project = PageProject(id: "p", name: "Fixture")
+        let project = desk.projectID.map { PageProject(id: $0, name: "Fixture") }
         let registry = AdminRegistry.page(desk: desk, project: project)
-        return DesktopHost(bundle: WebBundle(root: root), source: source, make: try XCTUnwrap(registry.page("settings")))
+        return DesktopHost(bundle: WebBundle(root: root), source: source, make: try XCTUnwrap(registry.page(desk.area.rawValue)))
     }
 
-    func testRealDesktopAdapterReadsSavesAndReconcilesThenRevokes() async throws {
+    private func stagedHost(_ desk: FixtureDesk) throws -> (DesktopHost, String) {
         let source = try built()
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("admin-page-" + UUID().uuidString)
@@ -83,9 +83,29 @@ final class AdminWebKitTests: XCTestCase {
             let trash = manager.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
             try manager.moveItem(at: root, to: trash.appendingPathComponent(root.lastPathComponent))
         }
-        let pin = try fixture(at: root, source: source)
+        let pin = try fixture(at: root, source: source, area: desk.area.rawValue)
+        return (try makeHost(root, desk), pin)
+    }
+
+    func testInstallationOnlyHostStartsWithNoProjectAndCannotAcquireOne() async throws {
+        let desk = try FixtureDesk(AdminCase.load()[1])
+        desk.projectID = nil
+        let (host, pin) = try stagedHost(desk)
+        defer { host.close() }
+        let page = try XCTUnwrap(host.start(pin: pin))
+        page.frame = CGRect(x: 0, y: 0, width: 720, height: 550)
+        try await waitFor("document.body?.innerText.includes('ready Initial')", on: page)
+        XCTAssertTrue(host.ready)
+        XCTAssertTrue(host.scope.ids.isEmpty)
+        host.follow([PageProject(id: "p", name: "First")])
+        XCTAssertTrue(host.closed)
+        XCTAssertTrue(host.scope.ids.isEmpty)
+        XCTAssertEqual(desk.ends, 1)
+    }
+
+    func testRealDesktopAdapterReadsSavesAndReconcilesThenRevokes() async throws {
         let desk = try FixtureDesk(AdminCase.load()[0])
-        let host = try makeHost(root, desk)
+        let (host, pin) = try stagedHost(desk)
         defer { host.close() }
         var failure: DesktopFailure?
         host.onFailure = { failure = $0 }

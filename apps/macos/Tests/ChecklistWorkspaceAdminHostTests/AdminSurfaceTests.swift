@@ -72,6 +72,25 @@ final class AdminSurfaceTests: XCTestCase {
         }
     }
 
+    func testAnEmptyCatalogAllowsOnlyAuthorizedInstallationStorage() async throws {
+        for item in try AdminCase.load() {
+            let desk = try FixtureDesk(item)
+            XCTAssertFalse(AdminSurface.canOpen(desk, project: nil))
+            desk.projectID = nil
+            XCTAssertEqual(AdminSurface.canOpen(desk, project: nil), desk.area == .storage)
+            guard desk.area == .storage else { continue }
+            let page = AdminSurface(desk: desk, project: nil)
+            XCTAssertTrue(page.installationOnly)
+            XCTAssertTrue(page.projects.isEmpty)
+            XCTAssertTrue(page.routes.isEmpty)
+            _ = try await read(page)
+            desk.beforeReply = { [weak desk] in desk?.authorized = false }
+            await refused(page, request("admin_read", area: "storage"))
+            XCTAssertEqual(desk.ends, 1)
+            XCTAssertFalse(AdminSurface.canOpen(desk, project: nil))
+        }
+    }
+
     func testDeskAndWindowScopeMustMatchAtEntryAndAfterAwait() async throws {
         let desk = try FixtureDesk(AdminCase.load()[0])
         desk.projectID = nil

@@ -28,7 +28,7 @@ package protocol AdminConsent: AnyObject {
 
 @MainActor
 enum AdminRegistry {
-    static func page(desk: any AdminDesk, project: PageProject,
+    static func page(desk: any AdminDesk, project: PageProject?,
                      consent: @escaping @MainActor () -> (any AdminConsent)? = { nil }) -> PageRegistry {
         let registry = PageRegistry()
         registry.register(desk.area.rawValue) { _ in
@@ -44,19 +44,19 @@ package struct AdminPage: View {
     private struct Identity: Hashable {
         let client: ObjectIdentifier
         let desk: ObjectIdentifier
-        let project: PageID
+        let project: PageID?
         let owner: PageID?
         let area: AdminArea
     }
 
     private let desk: any AdminDesk
-    private let project: PageProject
+    private let project: PageProject?
     private let host: (ChecklistClient, DesktopEvents)
     private let preference: PagePreference
     private let consent: @MainActor () -> (any AdminConsent)?
     @State private var commands = PageCommands()
 
-    package init(desk: any AdminDesk, project: PageProject, host: (ChecklistClient, DesktopEvents),
+    package init(desk: any AdminDesk, project: PageProject?, host: (ChecklistClient, DesktopEvents),
                  preference: PagePreference, consent: @escaping @MainActor () -> (any AdminConsent)? = { nil }) {
         self.consent = consent
         self.desk = desk
@@ -68,9 +68,9 @@ package struct AdminPage: View {
     package var body: some View {
         if AdminSurface.canOpen(desk, project: project) {
             SharedPage(desk.area.rawValue, in: AdminRegistry.page(desk: desk, project: project, consent: consent),
-                       projects: [project], host: host, window: (preference, commands))
+                       projects: [project].compactMap { $0 }, host: host, window: (preference, commands))
                 .id(Identity(client: ObjectIdentifier(host.0), desk: ObjectIdentifier(desk),
-                             project: PageID(project.id), owner: desk.projectID.map(PageID.init), area: desk.area))
+                             project: project.map { PageID($0.id) }, owner: desk.projectID.map(PageID.init), area: desk.area))
                 .focusedValue(\.sharedPage, commands)
         } else {
             ContentUnavailableView("Access changed", systemImage: "lock",

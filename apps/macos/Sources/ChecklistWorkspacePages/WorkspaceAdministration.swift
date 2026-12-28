@@ -54,8 +54,8 @@ enum AdministrationPlan: Equatable {
     }
 }
 
-/// The project anchoring installation Storage is only the host's visible project.
-/// StorageAdminDesk gets nil for installation scope, never the anchor.
+/// Installation Storage can open even when the loaded catalog has no project to display.
+/// Its desk never inherits the visible project's authority.
 struct AdministrationScope: Hashable {
     struct Project: Hashable {
         let id: OpaqueID
@@ -76,14 +76,14 @@ struct AdministrationScope: Hashable {
     let client: ObjectIdentifier
     let window: ObjectIdentifier
     let place: AdministrationPlace
-    let anchor: Project
+    let anchor: Project?
     let project: OpaqueID?
     let catalog: [Project]
     let selection: WatchID?
 
     @MainActor private static func projects(_ watcher: WatchModel, client: ObjectIdentifier) -> [Project]? {
         guard watcher.client.map(ObjectIdentifier.init) == client, watcher.status == .current,
-              let rows = watcher.projects.value, !rows.isEmpty else { return nil }
+              let rows = watcher.projects.value else { return nil }
         let entries = rows.map(Project.init)
         guard Set(entries.map(\.id)).count == entries.count else { return nil }
         return entries
@@ -100,11 +100,14 @@ struct AdministrationScope: Hashable {
         guard let plan = AdministrationPlan(request.place), let entries = Self.projects(watcher, client: request.client) else { return nil }
         let target = request.project.opaqueID
         let selected = watcher.selectedProject
-        let id = target ?? selected?.project.opaqueID ?? entries[0].id
-        guard let anchor = entries.first(where: { $0.id == id }),
-              plan.permits(archived: anchor.archived, project: request.project) else { return nil }
-        guard Self.permitsSelection(request, selected: selected, id: id) else { return nil }
-        self.anchor = anchor
+        if request.place == .storage, target == nil, !request.sheet {
+            anchor = entries.first { $0.id == selected?.project.opaqueID } ?? entries.first
+        } else {
+            guard let target, let row = entries.first(where: { $0.id == target }),
+                  plan.permits(archived: row.archived, project: request.project),
+                  Self.permitsSelection(request, selected: selected, id: target) else { return nil }
+            anchor = row
+        }
         self.client = request.client
         window = ObjectIdentifier(watcher)
         place = request.place
@@ -128,11 +131,11 @@ package enum WorkspaceAdministration {
             let owner = AdministrationOwner(watcher: watcher, scope: scope, request: request, open: open)
             let desk = owner.makeDesk(plan, client: client)
             (desk as? IntakeDesk)?.openRetainedRound = { round in
-                guard owner.authorized() else { return }
-                openRound(scope.anchor.id.rawValue, round)
+                guard owner.authorized(), let project = scope.project else { return }
+                openRound(project.rawValue, round)
             }
             let preference = preference(for: desk.area, in: preferences)
-            let project = PageProject(id: scope.anchor.id.rawValue, name: scope.anchor.name)
+            let project = scope.anchor.map { PageProject(id: $0.id.rawValue, name: $0.name) }
             return AnyView(AdministrationContent(mount: .init(owner, desk), project: project, preference: preference,
                 host: (client, events)).id(scope))
         }
@@ -175,7 +178,9 @@ final class AdministrationOwner {
     }
 
     func makeDesk(_ plan: AdministrationPlan, client: ChecklistClient) -> any AdminDesk {
-        let project = scope.anchor.id.rawValue
+        guard let project = scope.project?.rawValue else {
+            return StorageAdminDesk(client: client, projects: scope.catalog.map(\.storage), authorized: authorized, open: open)
+        }
         switch plan {
         case .settings:
             return ProjectAdminDesk(client: client, projectID: project, authorized: authorized, refresh: changed,
@@ -187,7 +192,7 @@ final class AdministrationOwner {
                 desk.cleanupChanged = changed
                 return desk
             }
-            return StorageAdminDesk(client: client, projects: scope.catalog.map(\.storage), projectID: scope.project?.rawValue,
+            return StorageAdminDesk(client: client, projects: scope.catalog.map(\.storage), projectID: project,
                                     authorized: authorized, open: open)
         case .intake(let target):
             return IntakeDesk(client: client, project: project, authorized: authorized, changed: changed, destination: target)
@@ -207,7 +212,7 @@ private struct AdministrationContent: View {
     }
 
     @State var mount: Mount
-    let project: PageProject
+    let project: PageProject?
     let preference: PagePreference
     let host: (ChecklistClient, DesktopEvents)
 

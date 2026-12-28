@@ -68,7 +68,8 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     }
 
     func start(pin: String, timeout: Duration = .seconds(15), content: WKUserContentController = .init()) -> WKWebView? {
-        guard !scope.projects.isEmpty else { fail(.scope); return nil }
+        guard !scope.projects.isEmpty || (surface.installationOnly && surface.projects.isEmpty && surface.routes.isEmpty)
+        else { fail(.scope); return nil }
         guard scheme.bundle.verified(against: pin) else { fail(.assets); return nil }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -284,6 +285,10 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
 extension DesktopHost {
     /// The window shows other projects now. One that ended here cannot come back with an older list.
     func follow(_ projects: [PageProject]) {
+        if surface.installationOnly {
+            if !projects.isEmpty { fail(.revoked) }
+            return
+        }
         let before = scope.ids
         guard !closed, scope.replace(with: projects) else { return }
         cancelOffer()

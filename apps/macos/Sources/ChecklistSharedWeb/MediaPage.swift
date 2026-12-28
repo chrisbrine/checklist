@@ -4,6 +4,39 @@ import ChecklistTransport
 import ChecklistWatchCore
 import SwiftUI
 
+extension FocusedValues {
+    @Entry package var mediaTake: MediaTakeCommands?
+}
+
+/// A menu can direct attention to the selected take. Only a fresh press on a native control can decide it.
+@MainActor
+package struct MediaTakeCommands {
+    package enum Choice: String { case keep = "accepted", flag = "needs_look" }
+    weak var card: StripCard?
+
+    private var current: StripCard? {
+        guard let card, card.session?.card === card, !card.state.isBusy, !card.state.isReading,
+              card.state.outdated == nil, !card.state.decision.isUnknown, !card.inspecting else { return nil }
+        return card
+    }
+
+    package func available(_ choice: Choice) -> Bool {
+        guard let review = current?.review, !review.recorded,
+              !review.hasContextAttention, review.dispositions.contains(choice.rawValue) else { return false }
+        return review.state == "open" ||
+            (review.state == "draft" && review.round["type_revision"]["schema"]["layout"]["review_in_draft"].bool == true)
+    }
+
+    package func focus(_ choice: Choice) {
+        guard available(choice), let card else { return }
+        let key = card.keep?.disposition == choice.rawValue ? "keep" : choice.rawValue
+        if !card.gate.focus(key) {
+            card.invalidate()
+            card.inspecting = true
+        }
+    }
+}
+
 package struct MediaPage: View {
     let watcher: WatchModel
     let client: ChecklistClient
@@ -18,7 +51,6 @@ package struct MediaPage: View {
     @State private var strip = StripSession()
     @State private var commands = PageCommands()
     @State private var sheet: MediaSheet?
-    @FocusState private var findFocus: Bool
 
     package init(watcher: WatchModel, configuration: ProjectMediaConfiguration,
                  host: (ChecklistClient, PagePreference?, DesktopEvents?)) {
@@ -66,15 +98,6 @@ package struct MediaPage: View {
 
     private func dismissSheet() { sheet = nil }
 
-    private var findBar: some View {
-        HStack {
-            TextField("Find on page", text: $commands.query)
-                .focused($findFocus).onSubmit(commands.next).onAppear { findFocus = true }
-            Button("Next", action: commands.next)
-            Button("Done") { commands.finding = false }.keyboardShortcut(.cancelAction)
-        }.padding(6)
-    }
-
     private func registry(_ row: WatchRow) -> PageRegistry {
         let pages = PageRegistry(), project = PageProject(id: row.id.project, name: row.title)
         pages.register("media") { _ in
@@ -101,12 +124,12 @@ package struct MediaPage: View {
 
     private func sharedView(_ row: WatchRow, preference: PagePreference, events: DesktopEvents) -> some View {
         VStack(spacing: 0) {
-            if commands.finding { findBar }
             SharedPage("media", in: registry(row), projects: [.init(id: row.id.project, name: row.title)],
                        host: (client, events), window: (preference, commands))
             DecisionStrip(session: strip).fixedSize(horizontal: false, vertical: true)
         }
         .focusedSceneValue(\.sharedPage, commands)
+        .focusedSceneValue(\.mediaTake, strip.card.map { MediaTakeCommands(card: $0) })
         .alert("Open this ticket?", isPresented: Binding(get: { ticketOffer != nil }, set: { if !$0 { ticketOffer = nil } })) {
             Button("Open") { ticketOffer?() }
             Button("Cancel", role: .cancel) {}

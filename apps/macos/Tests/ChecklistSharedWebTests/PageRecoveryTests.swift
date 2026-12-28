@@ -35,6 +35,35 @@ final class PageRecoveryTests: XCTestCase {
 
 extension WebPageTests {
     @MainActor
+    func testFindOpensOnTheMountedPageAndDismissesWithoutReplacingIt() async throws {
+        let fixture = try OwnerFixture(route: { _, _, _ in false })
+        defer { fixture.server.close() }
+        let commands = PageCommands(), registry = PageRegistry()
+        let projects = PageSurfaceTests.projects
+        BoardSurface.register(in: registry, projects: projects) { _ in }
+        let preference = PagePreference(window: UUID(), defaults: .standard, page: "board")
+        let page = SharedPage("board", in: registry, projects: projects,
+                              host: (fixture.client, DesktopEvents()), window: (preference, commands))
+        let root = try builtPage().root
+        let package = WebPackage(root: root, digest: try Data(contentsOf: root.appendingPathComponent("asset-manifest.json")).sha256)
+        let view = HostedView(page.environment(\.webPackage, package))
+        defer { view.close() }
+        try await view.wait("Mounted") { commands.page != nil }
+        let original = try XCTUnwrap(commands.page)
+        commands.find()
+        try await view.wait("Find bar") { view.isEnabled("Next") && view.isEnabled("Done") }
+        XCTAssertTrue(commands.page === original)
+        try await view.press("Done")
+        try await view.wait("Dismissed") { !commands.finding && !view.isEnabled("Next") }
+        XCTAssertTrue(commands.page === original)
+        let search = PageCommands(hasSearch: true)
+        search.find()
+        XCTAssertFalse(search.finding)
+        XCTAssertEqual(search.waiting.map(\.call), [.find])
+        await fixture.client.close()
+    }
+
+    @MainActor
     func testDamagedPackageClosesBeforeReadingAndRetryChecksItAgain() async throws {
         let suite = "broken-web-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

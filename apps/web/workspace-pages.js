@@ -259,6 +259,10 @@ export class WorkspacePages {
 
   find() {
     if (this.#active === "overview" && this.#overview) { this.#overview.find(); return true; }
+    if (this.#active === "activity" && this.#activity) {
+      ui.toolbar.querySelector('[type="search"]')?.focus();
+      return true;
+    }
     return false;
   }
 

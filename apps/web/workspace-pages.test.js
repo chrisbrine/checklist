@@ -183,7 +183,16 @@ test("desktop Agents sends native sheets the exact project, computer, session an
   ]);
 });
 
-test("the desktop Activity display identifies only the first visible event and never the search or event text", async t => {
+async function desktopCommands(t, pages, closeDetail) {
+  const {offerHostCommands} = await import("./ticket-select.js");
+  const {TicketHost} = await import("./ticket-intents.js");
+  const before = window.__checklistPage;
+  t.after(() => { window.__checklistPage = before; });
+  const host = new TicketHost({__checklistHost: {version: 1, capabilities: ["open_project"], request() {}}});
+  offerHostCommands({app: {pages}, host, closeDetail});
+}
+
+test("desktop Activity focuses search after refresh and keeps event text out of its saved place", async t => {
   const calls = [], host = workspaceHost({__checklistHost: {
     version: 1, capabilities: ["place"],
     request(kind, args) { calls.push([kind, JSON.parse(args.place)]); },
@@ -195,8 +204,18 @@ test("the desktop Activity display identifies only the first visible event and n
     projectName: id => id, notify() {}, run: (lane, read) => lane.run(read),
   }, {host});
   t.after(() => pages.clear());
-  await pages.load({clear() {}}, {kind: "activity"}, "enter");
-  assert.deepEqual(calls, [["place", {project: "", isExact: false, activity: {latest: true, project, id: "first"}}]]);
+  await desktopCommands(t, pages);
+  for (const mode of ["enter", "refresh"]) {
+    await pages.load({clear() {}}, {kind: "activity"}, mode);
+    ui.list.focus();
+    window.__checklistPage.find();
+    assert.equal(document.activeElement.dataset.key, "activity:search");
+    assert.ok(ui.toolbar.contains(document.activeElement));
+  }
+  const place = ["place", {project: "", isExact: false, activity: {latest: true, project, id: "first"}}];
+  assert.deepEqual(calls, [place, place]);
+  pages.clear();
+  assert.equal(pages.find(), false);
 });
 
 function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advance_digest", "clear_digest"]) {
@@ -230,14 +249,9 @@ function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advanc
 }
 
 test("desktop Find and Back reach Overview before ticket controls", async t => {
-  const {offerHostCommands} = await import("./ticket-select.js");
-  const {TicketHost} = await import("./ticket-intents.js");
-  const before = window.__checklistPage;
-  t.after(() => { window.__checklistPage = before; });
-  const host = new TicketHost({__checklistHost: {version: 1, capabilities: ["open_project"], request() {}}});
   const f = overviewFixture(t, () => initial, 4);
   let closed = 0;
-  offerHostCommands({app: {pages: f.pages}, host, closeDetail() { closed++; }});
+  await desktopCommands(t, f.pages, () => { closed++; });
   await f.load("enter");
   window.__checklistPage.find();
   assert.equal(document.activeElement.getAttribute("aria-label"), "Search Overview");
