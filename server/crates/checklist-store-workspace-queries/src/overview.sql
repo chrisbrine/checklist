@@ -96,10 +96,6 @@ WITH RECURSIVE selection AS MATERIALIZED (
     WHERE r.project_id::text=ANY($1::text[]) AND NOT t.purged
         AND EXISTS (SELECT FROM selection WHERE surface='recent_reviews')
 ), candidates(surface,project_id,id,occurred,data) AS (
-    SELECT 'project_counts',project.id,project.id,NULL::timestamptz,jsonb_build_object(
-        'id',project.id,'project_id',project.id,'ticket_count',project.ticket_count)
-    FROM project_counts project
-    UNION ALL
     SELECT h.surface,h.project_id,h.id,h.updated_at,h.data FROM health h
     WHERE EXISTS (SELECT FROM selection s WHERE s.surface=h.surface)
     UNION ALL
@@ -123,8 +119,15 @@ WITH RECURSIVE selection AS MATERIALIZED (
         'task_key',left(r.key,128),'verdict',r.verdict,'actor',r.actor,'created_at',r.created_at)
     FROM reviews r WHERE r.project_rank<=3
 ), ranked AS (
-    SELECT c.*,row_number() OVER(PARTITION BY surface ORDER BY occurred DESC NULLS LAST,project_id DESC,id DESC) AS ordinal
+    SELECT c.surface,c.id,c.data,
+        row_number() OVER(PARTITION BY surface ORDER BY occurred DESC NULLS LAST,project_id DESC,id DESC) AS ordinal
     FROM candidates c
+    UNION ALL
+    -- Match the shared project_counts.sql order before computing the cursor basis and page.
+    SELECT 'project_counts',c.id,jsonb_build_object('id',c.id,'project_id',c.id,'ticket_count',c.ticket_count),
+        row_number() OVER(ORDER BY c.ticket_count DESC,p.name COLLATE checklist.ticket_label_order,
+            p.storage_order,p.id COLLATE "C")
+    FROM project_counts c JOIN checklist.projects p ON p.id=c.id
 )
 SELECT s.surface,s.page_limit AS limit,count(r.id) AS total,
     encode(checklist.owner_inbox_digest(sha256(convert_to(r.data::text,'UTF8')) ORDER BY r.ordinal),'hex') AS basis,

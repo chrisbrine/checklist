@@ -17,6 +17,7 @@ mod seed;
 mod test_grants_and_scale;
 mod test_overview_parity;
 mod test_project_info;
+mod test_project_rank;
 mod test_summary_search;
 
 #[tokio::test]

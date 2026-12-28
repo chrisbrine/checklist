@@ -21,10 +21,11 @@ struct OverviewProjectCards: View {
         }
     }
 
-    private var visibleProjects: [WatchRow] {
+    var visibleProjects: [WatchRow] {
         guard let counts else { return projects }
-        let ids = Set(counts.rows.map(\.id))
-        return projects.filter { ids.contains($0.id) }
+        // The server ranks the page. Only the current roster supplies cards and open targets.
+        let permitted = Dictionary(projects.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return counts.rows.compactMap { permitted[$0.id] }
     }
 
     private var cardGrid: some View {
