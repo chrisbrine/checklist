@@ -64,7 +64,8 @@ public final class LinkProjectViewModel: Identifiable {
     @ObservationIgnored private var epicLoadTask: Task<Void, Never>?
 
     public init(client: any IntegrationsClientProtocol, config: LinkProjectConfig, editing: IntegrationLink? = nil) {
-        self.client = client; self.providers = config.providers; self.connections = config.connections.filter { $0.state == .active || $0.id == editing?.connectionID }
+        self.client = client; self.providers = config.providers
+        self.connections = Self.discoverableAccounts(config.connections, providers: config.providers, editing: editing)
         self.projects = config.projects; self.existingLinks = config.existingLinks
         self.editingLink = editing; self.loadProjectEpics = config.loadProjectEpics
         self.loadProjectGitRemotes = config.loadProjectGitRemotes; self.announce = config.announce
@@ -106,10 +107,17 @@ public final class LinkProjectViewModel: Identifiable {
         selectedProvider?.category == .codeHost ? "Organization or owner" : "Organization"
     }
 
+    private static func discoverableAccounts(
+        _ accounts: [IntegrationConnection], providers: [IntegrationProviderManifest], editing: IntegrationLink? = nil
+    ) -> [IntegrationConnection] {
+        let available = Set(providers.filter(\.supportsDiscovery).map(\.id))
+        return accounts.filter { $0.id == editing?.connectionID || ($0.state == .active && available.contains($0.providerID)) }
+    }
+
     package func refreshAccounts(_ active: [IntegrationConnection]) {
         guard canChangeSource else { return }
         let previous = selectedConnection
-        connections = active
+        connections = Self.discoverableAccounts(active, providers: providers)
         guard let previous else { return }
         let current = selectedConnection
         if current?.revision != previous.revision || current?.providerID != previous.providerID ||

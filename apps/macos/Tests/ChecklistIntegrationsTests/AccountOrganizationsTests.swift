@@ -62,7 +62,9 @@ final class AccountOrganizationsTests: XCTestCase {
             return .init(connectionID: request.connectionID, providerID: "github",
                          organizations: [.init(id: "old", displayName: "Old")], hasMore: true, nextCursor: "old")
         }
-        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+        let github = IntegrationTestFixtures.githubManifest()
+        let model = AddAccountViewModel(client: client, providers: [github, IntegrationTestFixtures.sentryManifest()])
+        model.selectProvider(github)
         model.selectMethod(index: 1)
         model.ephemeralToken = "fixture"
         let submission = Task { await model.submitCredential() }

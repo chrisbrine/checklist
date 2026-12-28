@@ -91,18 +91,13 @@ public final class AddAccountViewModel {
         providers: [IntegrationProviderManifest],
         config: AddAccountConfig = .init()
     ) {
-        self.client = client; self.providers = providers; self.editingConnection = config.editing
+        self.client = client; self.providers = providers.filter(\.enabled); self.editingConnection = config.editing
         self.openURL = config.openURL; self.receiverFactory = config.receiverFactory; self.announce = config.announce
         configureInitialState(editing: config.editing, preferredMethod: config.preferredMethod)
     }
 
     public var currentMethod: SetupMethodSpec? {
-        guard let provider = selectedProvider, provider.setupMethods.indices.contains(selectedMethodIndex) else { return nil }
-        var method = provider.setupMethods[selectedMethodIndex]
-        if deviceProvider != nil {
-            method.inputs.removeAll { $0.id == "org" || $0.id == "organization" }
-        }
-        return method
+        selectedProvider?.accountMethod(at: selectedMethodIndex)
     }
 
     public var showsMethodPicker: Bool { (selectedProvider?.setupMethods.count ?? 0) > (deviceProvider == nil ? 1 : 0) }
@@ -159,6 +154,8 @@ public final class AddAccountViewModel {
     }
 
     public func selectProvider(_ provider: IntegrationProviderManifest) {
+        guard let provider = providers.first(where: { $0.id == provider.id }),
+              editingConnection == nil || editingConnection?.providerID == provider.id else { return }
         resetSetup()
         selectedProvider = provider; selectedMethodIndex = deviceProvider == nil ? 0 : Self.deviceMethodIndex
         inputValues = [:]; vaultSecretName = ""; vaultWarning = nil

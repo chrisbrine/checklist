@@ -22,7 +22,7 @@ extension AddAccountViewModel {
 
     var canReadOrganizations: Bool {
         guard case .connected(let account, _) = outcome else { return false }
-        return deviceProvider != nil && account.state == .active
+        return selectedProvider?.supportsDiscovery == true && account.state == .active
     }
 
     func loadAccountOrganizations() async {

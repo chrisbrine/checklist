@@ -15,7 +15,7 @@ struct AccountSourceList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            Text(account.providerID == "github" ? "Accessible repositories" : "Accessible Sentry projects")
+            Text(model.selectedProvider?.sourceHeading ?? "Accessible sources")
                 .checklistFont(.bodyStrong)
             if !rows.isEmpty { sourceRows }
             if loading {

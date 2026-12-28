@@ -209,11 +209,13 @@ extension AccountDeviceAuthorizationTests {
             default: return AuthorizationWire.success
             }
         }
-        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.sentryManifest()],
+        let sentry = IntegrationTestFixtures.sentryManifest()
+        let model = AddAccountViewModel(client: client, providers: [sentry, IntegrationTestFixtures.githubManifest()],
                                         config: .init(openURL: { urls.add($0) }))
+        model.selectProvider(sentry)
         model.waitForPoll = { _ in }
         await model.submitCredential()
-        XCTAssertEqual(DeviceProvider.sentryApplications.absoluteString, "https://sentry.io/settings/account/api/applications/")
+        XCTAssertEqual(model.deviceProvider?.applications.url.absoluteString, "https://sentry.io/settings/account/api/applications/")
         XCTAssertTrue(model.needsDeviceClientID)
         let publicID = String(repeating: "09abcdef", count: 8)
         XCTAssertTrue(SecretShapeDetector.looksLikeSecret(publicID))

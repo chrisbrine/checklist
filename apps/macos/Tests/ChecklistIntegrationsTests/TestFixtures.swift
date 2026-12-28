@@ -39,6 +39,7 @@ enum IntegrationTestFixtures {
         var vault = SetupMethodSpec(kind: .vaultReference, label: "Vault", attribution: "Comments appear as the secret owner.")
         vault.steps = ["Store token in Fleet secrets.", "Enter only the secret name."]
 
+        m.credentialKinds = ["github_app_installation", "fine_grained_pat", "oauth_token", "vault_reference"]
         m.setupMethods = [app, token, vault]
         m.actions = [
             ProviderActionSpec(id: "close_on_done", label: "Close issue on Done", help: "Closes with a comment.", defaultEnabled: true),
@@ -72,6 +73,7 @@ enum IntegrationTestFixtures {
         var vault = SetupMethodSpec(kind: .vaultReference, label: "Vault", attribution: "Comments appear under the integration's name.")
         vault.steps = ["Enter the Fleet secret name."]
 
+        m.credentialKinds = ["internal_integration_token", "oauth_token", "vault_reference"]
         m.setupMethods = [token, vault]
         m.actions = [
             ProviderActionSpec(id: "resolve_on_done", label: "Resolve error on Done", help: "Resolves error.", defaultEnabled: true),
@@ -96,6 +98,7 @@ enum IntegrationTestFixtures {
             label: "Open Gitea token settings",
             urlTemplate: "https://{host}/user/settings/applications"
         )
+        m.credentialKinds = ["bot_token"]
         m.setupMethods = [token]
         return m
     }
@@ -123,6 +126,7 @@ enum IntegrationTestFixtures {
         var vault = SetupMethodSpec(kind: .vaultReference, label: "Vault", attribution: "Comments appear as Example Bot.")
         vault.steps = ["Enter the secret name."]
         m.setupMethods = [token, vault]
+        m.credentialKinds = ["bot_token", "vault_reference"]
         m.actions = [
             ProviderActionSpec(id: "close_on_done", label: "Close report on Done", help: "Closes report.", defaultEnabled: true),
         ]

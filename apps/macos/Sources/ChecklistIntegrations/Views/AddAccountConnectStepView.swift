@@ -23,7 +23,7 @@ struct AddAccountConnectStepView: View {
         }
     }
 
-    private func deviceAuthorization(_ service: DeviceProvider) -> some View {
+    private func deviceAuthorization(_ service: DeviceAuthorization) -> some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             Text(service.permissions).checklistFont(.callout).fixedSize(horizontal: false, vertical: true)
             if model.needsDeviceClientID && model.deviceTask == nil && !model.inputsDisabled {
@@ -40,19 +40,14 @@ struct AddAccountConnectStepView: View {
         }
     }
 
-    private func clientRegistration(_ service: DeviceProvider) -> some View {
+    private func clientRegistration(_ service: DeviceAuthorization) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            if service == .github {
-                Link("Open your GitHub OAuth apps ↗", destination: URL(string: "https://github.com/settings/developers")!)
-                Text("Open the app, check Enable Device Flow and save. Copy its Client ID below.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Link("Register a new OAuth app ↗", destination: URL(string: "https://github.com/settings/applications/new")!)
-                    .checklistFont(.caption)
-            } else {
-                Link("Open Sentry Applications ↗", destination: DeviceProvider.sentryApplications)
-                Text("1. Open an existing Public application, or choose Create New Application.")
-                Text("2. For a new app, select **Public** instead of Confidential, then Create Application.")
-                Text("3. Copy the Client ID below. After you authorize, enter the code on Sentry.")
+            Link(service.applications.title, destination: service.applications.url)
+            ForEach(service.instructions, id: \.self) { instruction in
+                Text(LocalizedStringKey(instruction)).fixedSize(horizontal: false, vertical: true)
+            }
+            if let registration = service.registration {
+                Link(registration.title, destination: registration.url).checklistFont(.caption)
             }
             TextField("Public OAuth client ID", text: $model.deviceClientID).textFieldStyle(.roundedBorder)
             Text("Use only the client ID for this sign-in. Never paste a secret or token.").checklistFont(.caption)

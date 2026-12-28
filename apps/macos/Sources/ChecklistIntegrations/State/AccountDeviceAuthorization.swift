@@ -1,35 +1,5 @@
 import Foundation
 
-enum DeviceProvider: String {
-    case github, sentry
-
-    var verificationURL: URL {
-        switch self {
-        case .github: URL(string: "https://github.com/login/device")!
-        case .sentry: URL(string: "https://sentry.io/oauth/device/")!
-        }
-    }
-
-    static let sentryApplications = URL(string: "https://sentry.io/settings/account/api/applications/")!
-
-    func acceptsClientID(_ id: String) -> Bool {
-        // Sentry generates public application IDs as 32 bytes of hex. Keep other fields strict.
-        if self == .sentry, id.utf8.count == 64, id.allSatisfy(\.isHexDigit) { return true }
-        return (8...64).contains(id.utf8.count) && !SecretShapeDetector.looksLikeSecret(id) && id.allSatisfy {
-            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".")
-        }
-    }
-
-    var permissions: String {
-        switch self {
-        case .github:
-            "GitHub’s repo and read:org permissions let Checklist read organization membership and read and write private repository contents."
-        case .sentry:
-            "Sentry may limit each authorization to one organization. Approve access on Sentry’s site."
-        }
-    }
-}
-
 private enum DeviceFailure: Error {
     case unavailable, denied, expired, invalidReply, disabled, invalidClient, registrationRejected
 }
@@ -38,7 +8,7 @@ private enum DeviceFailure: Error {
 extension AddAccountViewModel {
     // The local option precedes the manifest methods. Their indexes and wire values stay unchanged.
     static let deviceMethodIndex = -1
-    var deviceProvider: DeviceProvider? { selectedProvider.flatMap { DeviceProvider(rawValue: $0.id) } }
+    var deviceProvider: DeviceAuthorization? { selectedProvider?.deviceAuthorization }
     var usesDeviceAuthorization: Bool { deviceProvider != nil && selectedMethodIndex == Self.deviceMethodIndex }
 
     var deviceBlockedReason: String? {
@@ -71,12 +41,12 @@ extension AddAccountViewModel {
         deviceCode = nil
     }
 
-    private func authorize(_ provider: IntegrationProviderManifest, service: DeviceProvider, request: Int) async {
+    private func authorize(_ provider: IntegrationProviderManifest, service: DeviceAuthorization, request: Int) async {
         defer {
             if generation == request { clearDeviceCode(); deviceTask = nil }
         }
         do {
-            let handle = try await approvedHandle(service)
+            let handle = try await approvedHandle(service, providerID: provider.id)
             guard isCurrent(request) else { return }
             clearDeviceCode()
             // Device approval has ended. Screen lock can cancel a grant, never the signed write.
@@ -92,11 +62,11 @@ extension AddAccountViewModel {
         }
     }
 
-    private func approvedHandle(_ service: DeviceProvider) async throws -> String {
+    private func approvedHandle(_ service: DeviceAuthorization, providerID: String) async throws -> String {
         let suppliedID = needsDeviceClientID ? deviceClientID : ""
         let start = suppliedID.isEmpty ? "start" : "start:" + suppliedID
         deviceClientID = ""
-        var request = CredentialStageRequest(providerID: service.rawValue, methodKind: .oauthStart,
+        var request = CredentialStageRequest(providerID: providerID, methodKind: .oauthStart,
                                              secretPayload: start, host: effectiveHost)
         var deadline = Date.distantFuture
         while true {
@@ -171,19 +141,12 @@ extension AddAccountViewModel {
 
     private func registrationGuidance(_ error: Error) -> String {
         let provider = selectedProvider?.displayName ?? "The provider"
-        if !needsDeviceClientID {
+        guard needsDeviceClientID, let service = deviceProvider else {
             return "\(provider) rejected the server’s OAuth registration. Check its client ID and device flow settings."
         }
-        if deviceProvider == .sentry {
-            return "Sentry rejected the app. Copy the Client ID of a Public application. A Confidential application requires a secret and cannot be used here."
-        }
-        if case DeviceFailure.invalidClient = error {
-            return "\(provider) rejected the client ID. Copy the public Client ID from your existing OAuth app and try again."
-        }
-        if case DeviceFailure.disabled = error {
-            return "GitHub says device flow is off. Open your OAuth app, select Enable Device Flow, save, then authorize again."
-        }
-        return "GitHub rejected the request. Check the Client ID and Enable Device Flow setting on your existing OAuth app."
+        if case DeviceFailure.invalidClient = error, let guidance = service.invalidClient { return guidance }
+        if case DeviceFailure.disabled = error, let guidance = service.flowDisabled { return guidance }
+        return service.registrationRejected
     }
 
     private func deviceFailure(_ error: Error) {

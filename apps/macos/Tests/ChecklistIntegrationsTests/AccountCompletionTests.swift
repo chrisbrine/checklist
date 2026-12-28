@@ -69,7 +69,13 @@ final class AccountCompletionTests: XCTestCase {
     }
 
     func testConnectedInventoryPagesWithoutGlobalSelection() async throws {
-        for provider in [IntegrationTestFixtures.githubManifest(), IntegrationTestFixtures.sentryManifest()] {
+        let providers = [
+            (IntegrationTestFixtures.githubManifest(), "Accessible repositories"),
+            (IntegrationTestFixtures.sentryManifest(), "Accessible Sentry projects"),
+            (IntegrationTestFixtures.giteaManifest(), "Accessible repositories"),
+            (IntegrationTestFixtures.syntheticFourthProviderManifest(), "Accessible boards")
+        ]
+        for (provider, heading) in providers {
             let client = FakeIntegrationsClient(), reads = Record<ScopesListRequest>()
             client.scopesHandler = { request in
                 reads.add(request)
@@ -84,11 +90,13 @@ final class AccountCompletionTests: XCTestCase {
             }
             let model = AddAccountViewModel(client: client, providers: [provider])
             let account = IntegrationConnection(id: "acct", providerID: provider.id, accountDisplay: "Studio")
-            model.outcome = .connected(connection: account, scopeCount: nil)
-            model.organizations = .loaded([])
+            client.offerOwners("one", provider: provider.id)
+            await model.connected(.init(connection: account))
             let (window, host) = show(AddAccountWizardSheet(model: model) { _ in XCTFail("Unexpected completion") })
             defer { publishElements(false); window.close() }
             try await wait { labels(in: host).contains("one/source") }
+            XCTAssertTrue(labels(in: host).contains(heading))
+            XCTAssertTrue(labels(in: host).contains(provider.organizationHeading))
             let more = try XCTUnwrap(button("Load more", in: host))
             _ = (more as AnyObject).accessibilityPerformPress()
             try await wait { labels(in: host).contains("two/source") }

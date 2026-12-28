@@ -135,7 +135,7 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
     }
 
     public func updateManifestPage(actionURL: URL, manifestJSON: String) throws {
-        guard actionURL.absoluteString == "https://github.com/settings/apps/new",
+        guard actionURL.absoluteString == ProviderSetup.github.appRegistration?.absoluteString,
               let manifest = try? JSONSerialization.jsonObject(with: Data(manifestJSON.utf8)) as? [String: Any],
               let value = manifest["url"] as? String, let homepage = URL(string: value),
               homepage.scheme == "https", homepage.host?.isEmpty == false, homepage.user == nil, homepage.password == nil

@@ -4,7 +4,7 @@ import Foundation
 @MainActor
 public extension AddAccountViewModel {
     func startAppFlow() async {
-        guard let provider = selectedProvider else { return }
+        guard let provider = selectedProvider, let registration = provider.appRegistration else { return }
         cancelAppFlow()
         let request = generation
         outcome = .idle; appFlowInstallStatus = nil
@@ -19,10 +19,7 @@ public extension AddAccountViewModel {
             guard isCurrent(request) else { receiver.cancel(); return }
             guard let manifestURL = HostAllowlistValidator.validatedHTTPSURL(
                 start.manifestURL, allowlistTemplates: provider.hostAllowlistTemplates, configuredHost: effectiveHost
-            ) else {
-                receiver.cancel()
-                let msg = "The GitHub registration page or app homepage is invalid. Restart setup."; appFlowPhase = .failed(msg); announce(msg); return
-            }
+            ), manifestURL.absoluteString == registration.absoluteString else { throw LoopbackOAuthError.invalidManifestURL }
             try receiver.updateManifestPage(actionURL: manifestURL, manifestJSON: start.manifestJSON)
             appFlowPhase = .waiting(launchURL: session.launchURL); openURL(session.launchURL)
             let callback = try await receiver.waitForCallback()
@@ -120,7 +117,7 @@ public extension AddAccountViewModel {
         case .canceled: "Setup canceled. If \(providerName) already created the app, you can delete it there."
         case .timedOut: "\(providerName) did not answer in time. Start again."
         case .stateMismatch: "This reply did not match your request, so Checklist ignored it. Start again."
-        case .invalidManifestURL: "The GitHub registration page or app homepage is invalid. Restart setup."
+        case .invalidManifestURL: "The \(providerName) registration page or app homepage is invalid. Restart setup."
         case .listenerFailed, .alreadyCompleted: "Could not start browser setup. Start again."
         }
     }

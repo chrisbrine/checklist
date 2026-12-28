@@ -156,7 +156,9 @@ final class AccountLockTests: XCTestCase {
     }
 
     private func wizard(_ client: any IntegrationsClientProtocol) -> AddAccountViewModel {
-        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()])
+        let github = IntegrationTestFixtures.githubManifest()
+        let model = AddAccountViewModel(client: client, providers: [github, IntegrationTestFixtures.sentryManifest()])
+        model.selectProvider(github)
         model.waitForPoll = { _ in }
         return model
     }

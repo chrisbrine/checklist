@@ -88,7 +88,7 @@ public struct AddAccountWizardSheet: View {
             if rows.isEmpty {
                 Text("No accessible organizations found.")
             } else {
-                Text(model.deviceProvider == .github ? "Organizations and personal accounts" : "Organizations")
+                Text(model.selectedProvider?.organizationHeading ?? "Organizations")
                     .checklistFont(.bodyStrong)
                 organizationList(rows)
             }
