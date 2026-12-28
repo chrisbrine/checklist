@@ -4,7 +4,7 @@ import {ticketApp, projects, project, skip} from "./testing/ticket-app.js";
 const {ui} = await import("./layout.js");
 const {scopedKey} = await import("./routes.js");
 const {TicketHost, writeTicketsPlace} = await import("./ticket-intents.js");
-const {offerHostCommands} = await import("./ticket-select.js");
+const {offerHostCommands, wireTicketPane} = await import("./ticket-select.js");
 const {buildViewPopoverArgs} = await import("./ticket-views.js");
 const {applyTicketProjects, decodeTicketWindow, openedRecords, selectTicketWindow} = await import("./ticket-window.js");
 
@@ -24,7 +24,7 @@ function press(node, key) {
 function setup(t, initial) {
   const place = writeTicketsPlace({project, tab: "tickets", open: triage, openTriages: [triage]});
   return ticketApp(t, {place,
-    capabilities: ["place", "view", "saved_view", "ticket_selection", "deselect", "group_form", "bulk_form", "native_sheet", "new_ticket"],
+    capabilities: ["place", "view", "saved_view", "ticket_selection", "deselect", "group_form", "bulk_form", "native_sheet", "new_ticket", "open_project"],
     reply(kind, payload) {
       if (kind === "view" && !payload.query) return initial;
       if (kind === "saved_view") return snapshot([], "tickets", {search: payload.form});
@@ -46,6 +46,84 @@ test("native window rejects stale projects, restores scoped facets and excludes 
   assert.equal(decodeTicketWindow({...saved, query: '{"project":"elsewhere"}'}, projects), null);
 });
 
+for (const tab of ["tickets", "epics"]) {
+  test("desktop " + tab + " opens Project Info for its current project", {skip}, async t => {
+    const {app, calls} = setup(t, snapshot([], tab));
+    await app.main.load("initial");
+    press(tab === "tickets" ? ui.toolbar : ui.list, "toolbar:project-info");
+    assert.deepEqual(calls.at(-1), {kind: "open_project", payload: {project_id: project}});
+  });
+}
+
+test("window filters accept valid source states only for a specific provider", () => {
+  for (const [provider, state, expected, external] of [
+    ["gitea", "closed", "gitea", "closed"], ["example_tracker", "open", "example_tracker", "open"],
+    ["none", "open", "none", ""], ["github", "unknown", "github", ""], ["BAD!", "closed", "", ""],
+    ["a".repeat(65), "open", "", ""], [undefined, "update_failed", "", ""],
+  ]) {
+    const saved = snapshot([], "tickets", {source_provider: provider, external_state: state});
+    const {filters} = decodeTicketWindow(saved, projects);
+    assert.deepEqual([filters.source_provider, filters.external_state], [expected, external]);
+  }
+});
+
+for (const supported of [false, true]) {
+  test("a restored desktop source filter waits for support, sources facet " + supported, {skip}, async t => {
+    const filters = {source_provider: "github", external_state: "update_failed"};
+    const initial = snapshot([], "tickets", filters);
+    const {app, calls, reads} = ticketApp(t, {
+      capabilities: ["view"], reply: kind => kind === "view" ? initial : null,
+      adapt(body, decoder) {
+        if (decoder !== "decodeRichTickets") return;
+        const {facets} = body.data.tickets_page;
+        if (supported) facets.sources = [{id: "github", name: "GitHub", count: 1}];
+        else delete facets.sources;
+      },
+    });
+    assert.equal(await app.main.load("initial"), true);
+    const views = reads.map(path => new URL(path, "https://example.test").searchParams.get("filter"))
+      .filter(Boolean).map(value => JSON.parse(Buffer.from(value, "base64url").toString()).view);
+    assert.deepEqual(views.map(view => [view.source_provider, view.external_state]),
+      supported ? [[undefined, undefined], ["github", "update_failed"]] : [[undefined, undefined]]);
+    app.main.rememberWindow();
+    const query = () => JSON.parse(calls.findLast(call => call.kind === "view").payload.query);
+    assert.deepEqual([query().source_provider, query().external_state],
+      supported ? ["github", "update_failed"] : [undefined, undefined]);
+    await selectTicketWindow(app.main, snapshot([], "tickets", {source_provider: "none"}));
+    app.main.rememberWindow();
+    assert.deepEqual([query().source_provider, query().external_state], [supported ? "none" : undefined, undefined]);
+  });
+}
+
+test("Space opens Files for the focused Triage member and Escape restores that row", {skip}, async t => {
+  const {app} = setup(t, {...snapshot([]), openTriages: JSON.stringify([triage])});
+  await app.main.load("initial");
+  const key = "ticket:" + scopedKey(project, ticket.id);
+  const row = button(ui.list, key);
+  assert.ok(row);
+  const before = window.addEventListener;
+  t.after(() => { window.addEventListener = before; document.activeElement = null; });
+  let keydown;
+  window.addEventListener = (kind, listener) => { if (kind === "keydown") keydown = listener; };
+  wireTicketPane(app.main);
+  const select = t.mock.method(app, "select");
+  row.focus();
+  let prevented = 0;
+  keydown({key: " ", target: row, preventDefault() { prevented++; }});
+  assert.equal(prevented, 1);
+  assert.equal(select.mock.callCount(), 1);
+  await select.mock.calls[0].result;
+  assert.equal(button(ui.detailBody, "segment:ticket:files").getAttribute("aria-selected"), "true");
+  app.detail.handleKeydown({key: "Escape", preventDefault() { prevented++; }});
+  assert.equal(prevented, 2);
+  assert.equal(app.detail.view, null);
+  assert.ok(document.activeElement === button(ui.list, key));
+  const menu = button(ui.list, key).closest(".row-cell").querySelector(".row-more");
+  await app.select(app.main.orderedTickets.find(row => row.id === ticket.id), menu);
+  await window.__checklistPage.back();
+  assert.ok(document.activeElement === button(ui.list, key));
+});
+
 test("desktop restores the originating Epic tab, nested ticket and Back without duplicate reads", {skip}, async t => {
   const {app, calls, reads} = setup(t, snapshot([epic, ticket], "epics", {search: "private words", surface: "closed"}));
   assert.equal(await app.main.load("initial"), true);
@@ -63,6 +141,7 @@ test("desktop restores the originating Epic tab, nested ticket and Back without 
   assert.ok(calls.some(call => call.kind === "deselect"));
   assert.deepEqual(JSON.parse(calls.findLast(call => call.kind === "view").payload.open), [epic]);
   window.__checklistPage.close();
+  assert.ok(document.activeElement === button(ui.list, "epic:" + scopedKey(project, epic.id)));
   assert.deepEqual(JSON.parse(calls.findLast(call => call.kind === "view").payload.open), []);
   assert.equal(calls.filter(call => call.kind === "place").some(call => JSON.stringify(call).includes("private words")), false);
 });
@@ -174,6 +253,7 @@ test("desktop Back keeps the Triage parent while Close dismisses the stack", {sk
   assert.deepEqual(openedRecords(app.detail), [triage]);
   window.__checklistPage.close();
   assert.deepEqual(openedRecords(app.detail), []);
+  assert.ok(document.activeElement === button(ui.list, "triage-open:" + scopedKey(project, triage.id)));
 });
 
 test("the Mac project catalog applies archive and restore to an open ticket with the same ID and name", {skip}, async t => {

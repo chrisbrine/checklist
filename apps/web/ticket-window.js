@@ -1,3 +1,4 @@
+import {restoreSourceFilters, sourceFilters} from "./navigation.js";
 import {defaultFilters, isIdentifier, scopedKey} from "./routes.js";
 
 const recordKinds = new Set(["ticket", "triage", "batch", "epic"]);
@@ -13,7 +14,7 @@ function restoreQuery(project, query) {
   const status = ["done", "canceled", "archived"].includes(query.surface) ? query.surface : text(query.status) || "all";
   const tags = Array.isArray(query.tag_ids) ? query.tag_ids : [query.tag];
   return {
-    ...defaultFilters(), text: text(query.search), status, group: text(query.grouping) || "status",
+    ...defaultFilters(), ...sourceFilters(query), text: text(query.search), status, group: text(query.grouping) || "status",
     order: text(query.order) || "manual", archived: ["archived", "closed", "done", "canceled"].includes(query.surface),
     surface: query.surface === "trash" ? "trash" : "tickets",
     tag_ids: tags.map(scoped).filter(Boolean), tag_mode: text(query.tag_mode) || "any",
@@ -54,7 +55,7 @@ export async function readTicketWindow(app, signal) {
 
 function recordView({kind, project, id}) {
   return {view: {kind, project, id, title: kind[0].toUpperCase() + kind.slice(1), row: {project_id: project, id}},
-    trigger: kind + ":" + scopedKey(project, id)};
+    trigger: (kind === "triage" ? "triage-open" : kind) + ":" + scopedKey(project, id)};
 }
 
 function restoreRecords(app, snapshot, initial) {
@@ -78,11 +79,17 @@ function restoreRecords(app, snapshot, initial) {
   return detail.show(current.view, current.trigger, {preserveHistory: true, defer: initial});
 }
 
+// Apply the same first-read compatibility rule to direct window opens and saved views as to bookmarks.
+function windowFilters(state, snapshot) {
+  const {filters} = snapshot;
+  return {...filters, ...restoreSourceFilters(state, filters)};
+}
+
 export function adoptTicketWindow(app, snapshot) {
   if (!snapshot) return;
   const {surface, project, tab, filters} = snapshot;
   const moved = app.state.project !== project || app.state.surface !== surface;
-  Object.assign(app.state, {surface, project, tab, filters});
+  Object.assign(app.state, {surface, project, tab, filters: windowFilters(app.state, snapshot)});
   if (moved) app.adopt(app.state.projects, true);
   restoreRecords(app, snapshot, true);
 }
@@ -97,7 +104,7 @@ export async function selectTicketWindow(pane, reply) {
   pane.windowTriages = snapshot.triages !== null;
   if (tab === "epics") pane.epicFilters = {project, text: filters.text, archived: filters.archived};
   try {
-    await app.go({surface, project, tab, filters});
+    await app.go({surface, project, tab, filters: windowFilters(app.state, snapshot)});
     if (pane.windowTurn !== turn || app.state.project !== project || app.state.tab !== tab) return;
     await restoreRecords(app, snapshot, false);
     if (pane.windowTurn === turn) pane.render("passive");

@@ -6,7 +6,6 @@
 import {AgentsPage} from "./agents-view.js";
 import {loadInfo} from "./info-page.js";
 import {setPager, setStatus, ui} from "./layout.js";
-import {desktop} from "./media-host.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
 import {ActivityPage} from "./workspace-activity.js";
 import {agentComposer, openInbox, openTicket} from "./workspace-browser.js";
@@ -25,7 +24,6 @@ const hostOps = {
   begin_digest: ["project_id"],
   advance_digest: ["project_id", "visit"],
   clear_digest: ["project_id", "visit"],
-  native_page: ["page"],
   place: ["place"],
 };
 
@@ -45,23 +43,6 @@ export function workspaceHost(scope = globalThis.window) {
     try { return Promise.resolve(active.request(kind, fields)); } catch (error) { return Promise.reject(error); }
   };
   return {active: Boolean(active), can, ask, place: can("place") && typeof port.place === "string" ? port.place : null};
-}
-
-/** Whether the current UI state selects a workspace-owned page surface (or Media for version switch). */
-export function pageSwitchTarget(state) {
-  if (state.surface === "project" && state.tab === "media") return "media";
-  if (state.surface === "project" && state.tab === "info") return "project_info";
-  if (["overview", "activity", "agents"].includes(state.surface)) return state.surface;
-  return null;
-}
-
-/** True when a desktop host advertises Native/Shared switching for the active page. */
-export function canShowVersions(state, scope = globalThis.window) {
-  const target = pageSwitchTarget(state);
-  if (!target) return false;
-  if (target === "media") return desktop(scope).can("native_page");
-  const host = workspaceHost(scope);
-  return host.can("native_page") && host.can("open_project");
 }
 
 function overviewDecoder(surface) {
@@ -279,13 +260,6 @@ export class WorkspacePages {
   find() {
     if (this.#active === "overview" && this.#overview) { this.#overview.find(); return true; }
     return false;
-  }
-
-  openNative() {
-    const target = pageSwitchTarget(this.#app.state);
-    if (!target || target === "media" || !this.#host.can("native_page")) return false;
-    void this.#host.ask("native_page", {page: target}).catch(() => {});
-    return true;
   }
 
   #teardownActive() {

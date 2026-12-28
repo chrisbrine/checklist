@@ -161,7 +161,6 @@ function overflowMenu(summary, ctx) {
     ? [
       renderTicketEditActions(summary, {host: ctx.host, onIntent: () => ctx.onToggleMenu?.(false), onError: ctx.onError}),
       ctx.host.can("native_sheet") ? button("Open project settings", ask("native_sheet", {project_id: summary.project_id, sheet: "project_settings"}), {data: {key: "menu:settings"}}) : null,
-      ctx.host.can("native_page") ? button("Show in the native page", ask("native_page", {project_id: summary.project_id, page: "tickets"}), {data: {key: "menu:native"}}) : null,
     ].filter(Boolean)
     : [button("Copy key", () => { ctx.onToggleMenu?.(false); ctx.onCopyKey?.(stripBidi(summary.key)); }, {data: {key: "menu:copy-key"}})];
   return el("div", {className: "detail-overflow-menu", attrs: {role: "menu", "aria-label": "Ticket actions"}}, ...items);

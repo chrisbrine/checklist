@@ -3,10 +3,8 @@ import {glyph} from "./glyphs.js";
 import {integrationGlyph} from "./integrations-model.js";
 import {host} from "./host.js";
 import {interrupted} from "./loader.js";
-import {desktop} from "./media-host.js";
 import {desktopOverview} from "./read.js";
 import {navToHash, parseNavHash, paths} from "./routes.js";
-import {canShowVersions} from "./workspace-pages.js";
 
 const navStorageKey = "checklist.nav.v1";
 
@@ -15,7 +13,6 @@ const byId = id => document.getElementById(id);
 export const ui = {
   shell: byId("shell"),
   main: byId("main"),
-  versions: byId("versions"),
   rail: byId("rail"),
   workspaceNav: byId("workspace-nav"),
   projects: byId("projects"),
@@ -34,7 +31,6 @@ export const ui = {
   navToggle: byId("nav-toggle"),
   announcer: byId("announcer"),
   refresh: byId("refresh"),
-  native: byId("native-page"),
   mode: byId("mode"),
 };
 
@@ -162,7 +158,6 @@ export function renderTabs(state, go) {
   const isInfo = isProject && state.tab === "info";
   ui.shell.dataset.surface = isMedia ? "media" : isInfo ? "info" : state.surface;
   ui.tabs.hidden = !isProject;
-  showVersions(state);
   const label = reviews?.count ? `Media review (${reviews.count})` : "Media review";
   const words = text => (text.startsWith("Media review") ? [el("span", {text: "Media"}), el("span", {className: "wide", text: " review"}), el("span", {className: "visually-hidden", text: text.slice(12)})] : [el("span", {text})]);
   const tabs = !isProject ? [] : [["tickets", "Tickets"], ["epics", "Epics"], ...(isMedia || reviews?.isShown ? [["media", label]] : []), ["info", "Info"]];
@@ -172,15 +167,6 @@ export function renderTabs(state, go) {
     data: tab === "media" && reviews?.count ? {key: `tab:${tab}`, count: reviews.count} : {key: `tab:${tab}`},
     on: {click: () => go({surface: "project", project: state.project, tab})},
   }, ...words(label))), {passive: true, announce});
-}
-
-/** In the desktop app a page can also be the app's own one. The switch is there only when the app offers it. */
-function showVersions(state) {
-  if (!ui.versions) return;
-  const host = desktop();
-  const isTicketsOrEpics = state.surface === "all" || (state.surface === "project" && (state.tab === "tickets" || state.tab === "epics"));
-  const canSwitch = canShowVersions(state) || (isTicketsOrEpics && host.can("native_page") && host.can("ticket_selection"));
-  ui.versions.hidden = !canSwitch;
 }
 
 function pagerSummary(state) {

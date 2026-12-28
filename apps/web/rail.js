@@ -9,6 +9,14 @@ import {ticketReads} from "./ticket-routes.js";
 
 const railWidthKey = "checklist.rail.width.v1", railHiddenKey = "checklist.rail.hidden.v1";
 const minRailPx = 160, maxRailPx = 360, defaultRailPx = 208, minDetailPx = 390, maxDetailPx = 660, defaultDetailPx = 480;
+/** The desktop tab bar leaves Project Info to the hosted Tickets and Epics toolbars. */
+export function projectInfoButton(host, projectId) {
+  if (!projectId || !host?.can?.("open_project")) return null;
+  return button("Project Info", () => void host.ask("open_project", {project_id: projectId}).catch(() => {}), {
+    className: "quiet-button", data: {key: "toolbar:project-info"},
+  });
+}
+
 export const projectSearchThreshold = 12;
 const byId = id => document.getElementById(id);
 

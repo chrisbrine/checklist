@@ -5,7 +5,7 @@ import {installDom} from "./testing/fake-dom.js";
 import {cacheable, describe, paths, projectSelector, scopedKey} from "./routes.js";
 
 installDom();
-const {WorkspacePages, canShowVersions, overviewScope, pageSwitchTarget, workspaceHost} = await import("./workspace-pages.js");
+const {WorkspacePages, overviewScope, workspaceHost} = await import("./workspace-pages.js");
 const {ui} = await import("./layout.js");
 
 const project = "project-alpha";
@@ -65,29 +65,10 @@ test("workspaceHost admits only advertised closed operations and strips unknown 
 
   await assert.rejects(() => host.ask("native_sheet", {sheet: "send_note"}), /does not offer/);
   await assert.rejects(() => host.ask("unknown_op", {}), /does not offer/);
-});
-
-test("pageSwitchTarget and canShowVersions cover Media and all four CL-865 workspace pages", () => {
-  assert.equal(pageSwitchTarget({surface: "overview"}), "overview");
-  assert.equal(pageSwitchTarget({surface: "activity"}), "activity");
-  assert.equal(pageSwitchTarget({surface: "agents"}), "agents");
-  assert.equal(pageSwitchTarget({surface: "project", tab: "info"}), "project_info");
-  assert.equal(pageSwitchTarget({surface: "project", tab: "media"}), "media");
-  assert.equal(pageSwitchTarget({surface: "all"}), null);
-
-  const mediaHost = {__checklistHost: {version: 1, capabilities: ["native_page"], request: async () => ({})}};
-  const ticketsHost = {__checklistHost: {version: 1, capabilities: ["native_page", "ticket_selection"], request: async () => ({})}};
-  const workspaceHostWin = {__checklistHost: {version: 1, capabilities: ["native_page", "open_project"], request: async () => ({})}};
-  assert.equal(canShowVersions({surface: "project", tab: "media"}, mediaHost), true);
-  assert.equal(canShowVersions({surface: "project", tab: "info"}, mediaHost), false);
-  assert.equal(canShowVersions({surface: "overview"}, mediaHost), false);
-  assert.equal(canShowVersions({surface: "project", tab: "info"}, ticketsHost), false);
-  assert.equal(canShowVersions({surface: "overview"}, workspaceHostWin), true);
-  assert.equal(canShowVersions({surface: "activity"}, workspaceHostWin), true);
-  assert.equal(canShowVersions({surface: "agents"}, workspaceHostWin), true);
-  assert.equal(canShowVersions({surface: "project", tab: "info"}, workspaceHostWin), true);
-  assert.equal(canShowVersions({surface: "all"}, workspaceHostWin), false);
-  assert.equal(canShowVersions({surface: "overview"}, {}), false);
+  for (const page of ["overview", "activity", "agents", "project_info", "media"]) {
+    await assert.rejects(host.ask("native_page", {page}), /does not offer/);
+  }
+  assert.equal(calls.length, 2, "an old host cannot re-enable a retired operation");
 });
 
 test("routes describe and keep new workspace snapshot paths non-cacheable", () => {
@@ -247,6 +228,30 @@ function overviewFixture(t, respond, rows = 1, digest = ["begin_digest", "advanc
   t.after(() => pages.clear());
   return {calls, reads, paths, pages, load, reader};
 }
+
+test("desktop Find and Back reach Overview before ticket controls", async t => {
+  const {offerHostCommands} = await import("./ticket-select.js");
+  const {TicketHost} = await import("./ticket-intents.js");
+  const before = window.__checklistPage;
+  t.after(() => { window.__checklistPage = before; });
+  const host = new TicketHost({__checklistHost: {version: 1, capabilities: ["open_project"], request() {}}});
+  const f = overviewFixture(t, () => initial, 4);
+  let closed = 0;
+  offerHostCommands({app: {pages: f.pages}, host, closeDetail() { closed++; }});
+  await f.load("enter");
+  window.__checklistPage.find();
+  assert.equal(document.activeElement.getAttribute("aria-label"), "Search Overview");
+  click("completed_since");
+  await tick();
+  assert.ok(control("back"));
+  window.__checklistPage.back();
+  await tick();
+  assert.match(ui.list.textContent, /Show all 4/);
+  assert.equal(closed, 0);
+  f.pages.clear();
+  window.__checklistPage.back();
+  assert.equal(closed, 1);
+});
 
 test("summary and completed work wait for one desktop visit and only completed work sends its cutoff", async t => {
   const held = Promise.withResolvers();

@@ -78,7 +78,7 @@ export class Lane {
 
 export const interrupted = error => error?.name === "AbortError" || error instanceof AccessRequired;
 export const settledFailure = error => error instanceof Unavailable;
-const refusedList = "The server refused this list, so this page cannot show what waits. Try Refresh, or look in the Mac app.";
+const refusedList = "The server refused this list, so this page cannot show what waits. Try Refresh.";
 const plans = {shown: "Showing earlier data; retrying.", empty: "Retrying…"};
 
 export function failureText(error, isList = false, plan = null) {

@@ -134,6 +134,8 @@ test("responsive layouts (320px, 375px, 700px, 1100px, 200% zoom, 180% text) pas
     {width: 320, height: 640, scale: 1, minHit: 44, mobile: true, checkPop: true},
     {width: 640, height: 400, scale: 1, minHit: 24, mobile: false},
     {width: 1440, height: 900, scale: 1.8, minHit: 44, mobile: false},
+    {width: 900, height: 650, scale: 1.8, minHit: 44, mobile: false},
+    {width: 1100, height: 740, scale: 1.8, minHit: 44, mobile: false},
   ];
   for (const scheme of ["light", "dark"]) {
     await tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: scheme}]});
@@ -153,6 +155,16 @@ test("responsive layouts (320px, 375px, 700px, 1100px, 200% zoom, 180% text) pas
       assert.deepEqual(res.small, [], `${scheme} ${room.width}x${room.height} target < ${room.minHit}px`);
     }
   }
+  await tab.send("Emulation.setDeviceMetricsOverride", {width: 1100, height: 740, deviceScaleFactor: 1, mobile: false});
+  const left = await tab.run(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--text-scale", "1");
+    root.dataset.chrome = "host";
+    const edge = document.querySelector("#main").getBoundingClientRect().left;
+    delete root.dataset.chrome;
+    return edge;
+  });
+  assert.equal(left, 0, "hosted Tickets leaves no empty project sidebar");
   await tab.send("Emulation.setTouchEmulationEnabled", {enabled: false});
   await tab.run(() => { document.documentElement.style.setProperty("--text-scale", "1"); });
   assert.deepEqual(tab.problems, []);

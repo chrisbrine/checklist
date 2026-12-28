@@ -45,7 +45,7 @@ function handleTicketEscape(pane, event) {
   }
   if (pane.textInspector.open) { consumeKey(event); pane.textInspector.close(); return; }
   if (pane.app?.inspector?.open) { consumeKey(event); pane.app.inspector.close(); return; }
-  if (globalThis.document?.querySelector?.("dialog[open]")) return;
+  if (globalThis.document?.querySelector?.("dialog[open], .pop:popover-open")) return;
   const main = pane.app?.main;
   if (main?.filterPop?.isOpen || main?.viewPop?.isOpen || main?.selection?.active) return;
   consumeKey(event);

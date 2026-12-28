@@ -246,7 +246,7 @@ export class App {
     if (view.kind === "request" && this.main.needsYou) {
       return this.main.needsYou.openRow({...view.row, id: view.id, project_id: view.project}, true);
     }
-    const opening = this.detail.show(view, trigger.dataset.key);
+    const opening = this.detail.show(view, trigger.dataset.key ?? trigger.dataset.rowMenu);
     this.main.render();
     return quiet(opening);
   }

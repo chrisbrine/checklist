@@ -213,10 +213,10 @@
   .shell:is([data-surface="all"], [data-surface="project"])[data-view="detail"] {
     grid-template: "rail bar bar" auto "rail main detail" minmax(0, 1fr) / var(--rail-width) minmax(0, 1fr) var(--detail-width);
   }
-  .shell[data-rail-hidden="true"]:is([data-surface="all"], [data-surface="project"])[data-view="list"] {
+  :is(:root[data-chrome="host"] .shell, .shell[data-rail-hidden="true"]):is([data-surface="all"], [data-surface="project"])[data-view="list"] {
     grid-template: "bar" auto "main" minmax(0, 1fr) / minmax(0, 1fr);
   }
-  .shell[data-rail-hidden="true"]:is([data-surface="all"], [data-surface="project"])[data-view="detail"] {
+  :is(:root[data-chrome="host"] .shell, .shell[data-rail-hidden="true"]):is([data-surface="all"], [data-surface="project"])[data-view="detail"] {
     grid-template: "bar bar" auto "main detail" minmax(0, 1fr) / minmax(0, 1fr) var(--detail-width);
   }
   .shell[data-rail-hidden="true"] .rail { display: none; }

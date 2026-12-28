@@ -133,6 +133,21 @@ test("no SHA-256 digest, manifest ID or raw ID leaks outside folded Details acro
   assert.match(desktopNodes.map(n => n.textContent).join("\n"), /a{64}/);
 });
 
+test("the ticket menu keeps editing and project settings even when an old host advertises page switching", () => {
+  const calls = [], host = new TicketHost({__checklistHost: {
+    version: 1, capabilities: ["ticket_form", "native_sheet", "native_page"],
+    async request(kind, args) { calls.push([kind, args]); },
+  }});
+  const detail = readReply("ticket-detail.json").item;
+  const nodes = renderTicketDetail(detail, {host, menuOpen: true});
+  const menu = nodes.find(node => node.getAttribute("role") === "menu");
+  const buttons = menu.querySelectorAll("button");
+  assert.deepEqual(buttons.map(button => button.dataset.key),
+    ["edit-form:title", "edit-form:links", "edit-form:archive", "menu:settings"]);
+  buttons.at(-1).listeners.get("click")[0]();
+  assert.deepEqual(calls, [["native_sheet", {project_id: detail.summary.project_id, sheet: "project_settings"}]]);
+});
+
 function makeCorePane({detailsById = {}, relationsById = {}, failRelations = null} = {}) {
   const failed = [];
   const app = {

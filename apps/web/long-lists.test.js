@@ -77,6 +77,27 @@ for (const kind of ["tickets", "epics"]) {
   });
 }
 
+test("a visible ticket tail continues from the held refresh after Show or focus release", {skip}, async t => {
+  const live = await scrolled(t, "tickets", {count: 20, loaded: 1});
+  const {app, workspace, list} = live;
+  const pane = app.main;
+  for (const show of [true, false]) {
+    const before = shown(pane);
+    pane.held.setReason("focus", true);
+    list.change(ids => [ids.length + 1, ...ids]);
+    workspace.recheck();
+    await settled(live);
+    assert.equal(pane.held.hasPending, true);
+    assert.equal(await app.loadMore(), false);
+    assert.deepEqual(shown(pane), before);
+    if (show) pane.flushHeld();
+    pane.held.setReason("focus", false);
+    await waitFor(() => shown(pane).length === before.length + perPage);
+    assert.deepEqual(shown(pane), list.ids.slice(0, before.length + perPage));
+    assert.equal(pane.wantsMore, false);
+  }
+});
+
 test("a change while the owner scrolls for more keeps the place too", {skip}, async t => {
   const {app, list} = await scrolled(t, "epics");
   list.change(ids => ids.filter(id => id !== 2));

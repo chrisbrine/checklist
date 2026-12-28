@@ -3,6 +3,7 @@
 import {button, el, note} from "./dom.js";
 import {glyph, ticketStates} from "./glyphs.js";
 import {Lane, failureText, interrupted} from "./loader.js";
+import {sourceFilters} from "./navigation.js";
 import {ReadRefused} from "./read.js";
 import {scopedKey, scopedParts} from "./routes.js";
 import {activeScrollBox} from "./row-heights.js";
@@ -287,6 +288,9 @@ function desktopQuery(projectId, filters = {}) {
     ["planned_assignee", filters.planned_assignee], ["actual_assignee", filters.actual_assignee || filters.assignee],
   ];
   for (const [k, v] of pairs) if (v) query[k] = v;
+  const {source_provider, external_state} = sourceFilters(filters);
+  if (source_provider) query.source_provider = source_provider;
+  if (external_state) query.external_state = external_state;
   return query;
 }
 

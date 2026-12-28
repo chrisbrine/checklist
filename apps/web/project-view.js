@@ -1,4 +1,5 @@
 import {badge, button, el, facts, note, paragraphs, released, releaseMedia} from "./dom.js";
+import {host} from "./host.js";
 import {requestKey} from "./needs-you-reads.js";
 import {nextCursor} from "./loader.js";
 import {downloadLink, isStill, projectIcon, takePieces, typeFromName, unavailableText} from "./media-view.js";
@@ -154,12 +155,17 @@ function waitingText(data) {
   return count ? `${some(count, "review")} · ${some(Number(data.open_count), "item")}` : "";
 }
 
+/** Older servers expose only the waiting list. There is no separate desktop page to switch to. */
+export function waitingReviewNotice(browserText, style) {
+  return note(host().kind === "web" ? browserText : "Read-only. Decisions need a server that supports full Media review.", style);
+}
+
 /** The Media review page of a project: every item that waits for an owner decision, with its pictures side by side. */
 export function mediaPage(data, app) {
   const ctx = app.listContext(), {rows} = data, moves = rows.some(row => row.originals?.some(file => typeFromName(file.filename)?.startsWith("video/")));
   return {
     toolbar: moves ? takesToolbar(app.deck) : null,
-    nodes: rows.length ? [note("To decide, open Media review in the Checklist Mac app.", "hint"), ...rounds(rows).map(items => el("section", {className: "round"},
+    nodes: rows.length ? [waitingReviewNotice("To decide, open Media review in the Checklist Mac app.", "hint"), ...rounds(rows).map(items => el("section", {className: "round"},
       el("h3", {text: items[0].review?.round_title || "Review"}), el("ul", {className: "takes"}, ...items.map(row => takeCard(row, app, ctx)))))]
       : [note("No review waits for your decision.")],
     next: nextCursor("media", data), status: waitingText(data),

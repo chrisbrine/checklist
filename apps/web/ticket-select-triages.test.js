@@ -180,7 +180,13 @@ test("keyboard navigation steps through visible order, respects Escape stack and
   log.length = 0;
   handleTicketKeydown(makeEv("f"), {...baseCtx, singleKeyShortcuts: false});
   handleTicketKeydown(makeEv("f", {tagName: "INPUT"}), baseCtx);
+  handleTicketKeydown(makeEv("/"), {...baseCtx, singleKeyShortcuts: false});
+  handleTicketKeydown({...makeEv(" "), defaultPrevented: true}, baseCtx);
+  handleTicketKeydown({...makeEv("s"), isComposing: true}, baseCtx);
   assert.deepEqual(log, []);
+
+  handleTicketKeydown(makeEv(" "), {...baseCtx, selection: {active: true}});
+  assert.deepEqual(log, ["pd: ", "sel:t-1"]);
 
   // Escape priority: popover -> Select -> details -> search.
   const escLog = [];
@@ -235,6 +241,18 @@ test("PastTriagesController fetches only when opened, asks for project in All Ti
   app.reader.json = async () => { throw new ReadRefused(404, "NOT_FOUND"); };
   await oldCtrl.toggle(app);
   assert.equal(oldCtrl.status, "unsupported");
+});
+
+test("a late preview cannot change a reopened copy of the same ticket to Files", async () => {
+  const ticket = makeTicket(1), pending = Promise.withResolvers();
+  const detail = {view: null, data: null, selectSegment: assert.fail};
+  const open = () => ({kind: "ticket", project, id: ticket.id});
+  const pane = {app: {detail, select() { detail.view = open(); return pending.promise; }}};
+  const preview = panePreviewTicket(pane, ticket);
+  detail.view = open();
+  detail.data = {summary: ticket};
+  pending.resolve();
+  await preview;
 });
 
 test("rework regressions: roving tabindex, multi-step arrow nav, safe Space preview, composed host commands and Select toolbar", async () => {

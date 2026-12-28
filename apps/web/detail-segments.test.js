@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
 
 installDom();
 const {DetailSegmentRegistry, DetailSegmentState, renderDetailSegments, ticketDetailSegments, ticketSegmentCounts, triageDetailSegments} = await import("./detail-segments.js");
 const {glyph, ticketStateMark, ticketStates} = await import("./glyphs.js");
-const {renderTabs, ui} = await import("./layout.js");
+const {renderRail, renderTabs, ui} = await import("./layout.js");
 const {Workspace} = await import("./live.js");
 const {projectSelector} = await import("./routes.js");
 
@@ -118,28 +119,35 @@ test("live.js consults detail.touches(batch) so prerequisite changes refresh an 
   assert.equal(withoutHook, 1, "initial load only when detail.touches(batch) returns false");
 });
 
-test("Shared | Native switch stays hidden in browser, shows on Media for Media host, and shows on Tickets/Epics for Tickets host", t => {
+test("the browser and desktop navigate directly even when an old host offers a page switch", t => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /id="(?:versions|native-page)"|aria-label="Page version"/);
   const before = window.__checklistHost;
   t.after(() => { window.__checklistHost = before; });
-  const makeState = (surface, tab) => ({surface, project: "p", tab, reviews: new Map([["p", {isShown: true, count: 1}]])});
-
-  window.__checklistHost = undefined;
-  renderTabs(makeState("project", "tickets"), () => {});
-  assert.equal(ui.versions.hidden, true);
-
-  window.__checklistHost = {version: 1, capabilities: ["native_page"], request: async () => {}};
-  renderTabs(makeState("project", "media"), () => {});
-  assert.equal(ui.versions.hidden, false);
-  renderTabs(makeState("project", "tickets"), () => {});
-  assert.equal(ui.versions.hidden, true);
-
-  window.__checklistHost = {version: 1, capabilities: ["native_page", "ticket_selection"], request: async () => {}};
-  renderTabs(makeState("project", "tickets"), () => {});
-  assert.equal(ui.versions.hidden, false);
-  renderTabs(makeState("project", "epics"), () => {});
-  assert.equal(ui.versions.hidden, false);
-  renderTabs(makeState("all", "tickets"), () => {});
-  assert.equal(ui.versions.hidden, false);
-  renderTabs(makeState("project", "info"), () => {});
-  assert.equal(ui.versions.hidden, true);
+  const calls = [], visits = [], go = next => visits.push(next);
+  const state = {projects: [{id: "p", name: "Alpha"}], project: "p", reviews: new Map([["p", {isShown: true, count: 1}]])};
+  const tabs = ["tickets", "epics", "media", "info"];
+  for (const capabilities of [null, ["ticket_selection", "open_project"], ["native_page"], ["ticket_selection", "open_project", "native_page"]]) {
+    window.__checklistHost = capabilities && {version: 1, capabilities, request: async kind => calls.push(kind)};
+    for (const tab of tabs) {
+      renderTabs({...state, surface: "project", tab}, go);
+      assert.equal(ui.tabs.hidden, false);
+      assert.deepEqual(ui.tabs.querySelectorAll("button").map(node => node.dataset.key), tabs.map(id => "tab:" + id));
+      const current = ui.tabs.querySelector("[aria-current]");
+      assert.equal(current.dataset.key, "tab:" + tab);
+      current.listeners.get("click")[0]();
+      assert.deepEqual(visits.pop(), {surface: "project", project: "p", tab});
+    }
+    for (const surface of ["overview", "activity", "agents", "all", "inbox"]) {
+      renderTabs({...state, surface}, go);
+      renderRail({...state, surface}, go);
+      assert.equal(ui.tabs.hidden, true);
+      assert.equal(ui.tabs.childNodes.length, 0);
+      const current = ui.workspaceNav.querySelector("[aria-current]");
+      assert.equal(current.dataset.key, "nav:" + surface);
+      current.listeners.get("click")[0]();
+      assert.deepEqual(visits.pop(), {surface});
+    }
+  }
+  assert.deepEqual(calls, []);
 });

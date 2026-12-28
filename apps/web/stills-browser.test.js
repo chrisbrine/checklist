@@ -133,7 +133,7 @@ test("a list that is refused while another page is still on the screen never lea
   Object.assign(state, {held: null, isListRefused: true});
   answers.forEach(answer => answer());
   await tab.until("the words above the tabs", () => document.querySelector("#status").textContent === "The server refused this list. Trying again…");
-  assert.match((await page.texts("#list"))[0], /^The server refused this list, so this page cannot show what waits\./);
+  assert.equal((await page.texts("#list"))[0], "The server refused this list, so this page cannot show what waits. Try Refresh.");
   assert.deepEqual([await page.texts("#main-heading"), await page.texts("#tabs button")], [["Project one · Media review"], ["Tickets", "Epics", "Media review", "Info"]]);
   state.isListRefused = false;
   await drawn(3);

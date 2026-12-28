@@ -104,11 +104,22 @@ export function offerHostCommands(pane) {
       }
       return pane.page?.kind === "tickets" ? paneSelectById(pane, String(value)) : media?.select?.(value);
     },
-    find: () => (pane.page?.kind === "epics" ? byId("list")?.querySelector?.('[data-key="epics:search"]')
-      : byId("toolbar")?.querySelector?.('[data-key="filter:text"]'))?.focus?.(),
-    back: () => pane.app.detail?.canBack ? pane.app.detail.back() : pane.closeDetail(),
+    find: () => {
+      if (pane.app.pages?.find()) return;
+      const search = pane.page?.kind === "epics" ? byId("list")?.querySelector?.('[data-key="epics:search"]')
+        : byId("toolbar")?.querySelector?.('[data-key="filter:text"]');
+      search?.focus();
+    },
+    back: () => {
+      if (pane.app.pages?.closeDetail()) return;
+      return pane.app.detail?.canBack ? pane.app.detail.back() : pane.closeDetail();
+    },
     close: () => pane.closeDetail(),
-    preview: () => { const k = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? pane.activeRowKey; const t = k && pane.findOrderedTicket(k); if (t) panePreviewTicket(pane, t); },
+    preview: () => {
+      const key = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? pane.activeRowKey;
+      const ticket = key && pane.findOrderedTicket(key);
+      if (ticket) return pane.selection?.active ? paneToggleSelected(pane, ticket) : panePreviewTicket(pane, ticket);
+    },
   });
   const curPage = globalThis.window?.__checklistPage;
   if (curPage) globalThis.window.__checklistPage = composeHostTextScale(pane, media, curPage);
@@ -120,7 +131,7 @@ function canSelectTickets(pane) {
 }
 
 function dispatchPaneKeydown(pane, event) {
-  if (pane.page?.kind !== "tickets") return;
+  if (pane.page?.kind !== "tickets" || document.querySelector?.("dialog[open], .pop:popover-open")) return;
   const list = byId("list"), shell = byId("shell");
   const key = document.activeElement?.closest?.("[data-key]")?.dataset?.key ?? null;
   handleTicketKeydown(event, {
@@ -172,8 +183,9 @@ export function panePreviewTicket(pane, ticket) {
   }
   const opening = pane.app.select(ticket, node);
   if (typeof detail?.selectSegment === "function") {
-    Promise.resolve(opening).then(() => {
-      if (displaying(pane.app.detail, ticket)) pane.app.detail.selectSegment("files");
+    const view = detail.view;
+    return Promise.resolve(opening).then(() => {
+      if (pane.app.detail.view === view && displaying(pane.app.detail, ticket)) pane.app.detail.selectSegment("files");
     });
   }
 }

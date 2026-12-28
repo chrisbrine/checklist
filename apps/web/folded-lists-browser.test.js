@@ -58,6 +58,16 @@ async function change() {
   assert.ok(state.asked - asked <= Math.ceil(state.units.length / 50) + 1, `${state.asked - asked} pages asked`);
 }
 
+test("a visible tail loads through several folded pages without scrolling or pressing Load more", {skip}, async () => {
+  state.units = units({triages: 2, members: 160, loose: 1});
+  await page.open([], sizes.desktop);
+  await page.press("#tabs button", "Tickets");
+  await tab.until("all folded pages", () => document.querySelector("#list .summary")?.textContent === "161 tickets");
+  assert.equal((await seen()).triages, 2);
+  assert.equal(await tab.run(() => document.querySelector("#load-more").hidden), true);
+  assert.match((await page.texts("#list .row.ticket"))[0], /Ticket 9000/);
+});
+
 for (const [name, counts] of Object.entries(lists)) {
   for (const [kind, size] of Object.entries(sizes)) {
     test(`${name} on a ${kind}: the loaded pages, the Triages and the place stay, folded and unfolded`, {skip}, async () => {

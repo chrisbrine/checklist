@@ -50,9 +50,7 @@ export function extractNav(state) {
   if (state.surface === "all" || state.surface === "project") {
     const status = allow(validStatuses, state.filters.status, "all");
     const pending = state.pendingSourceFilter;
-    const sourceProvider = allowSourceProvider(pending?.source_provider || state.filters.source_provider);
-    const rawExtState = pending?.source_provider ? pending.external_state : state.filters.external_state;
-    const externalState = sourceProvider && sourceProvider !== "none" ? allow(validExternalStates, rawExtState, "") : "";
+    const {source_provider: sourceProvider, external_state: externalState} = sourceFilters(pending ?? state.filters);
     setNonDefault(nav, [
       ["group", state.filters.group, "status"], ["order", state.filters.order, "manual"], ["status", status, "all"],
       ["source_provider", sourceProvider, ""], ["external_state", externalState, ""],
@@ -103,12 +101,17 @@ export function parseNavHash(hash) {
   };
 }
 
-function restoreSourceFilters(state, saved) {
+export function sourceFilters(saved) {
   const provider = allowSourceProvider(saved.source_provider);
-  const extState = provider && provider !== "none" ? allow(validExternalStates, saved.external_state, "") : "";
+  const external = provider && provider !== "none" ? allow(validExternalStates, saved.external_state, "") : "";
+  return {source_provider: provider, external_state: external};
+}
+
+export function restoreSourceFilters(state, saved) {
+  const filters = sourceFilters(saved);
   const applyNow = state.sourcesFacetSupported === true;
-  state.pendingSourceFilter = provider && !applyNow ? {source_provider: provider, external_state: extState} : null;
-  return {source_provider: applyNow ? provider : "", external_state: applyNow ? extState : ""};
+  state.pendingSourceFilter = filters.source_provider && !applyNow ? filters : null;
+  return applyNow ? filters : {source_provider: "", external_state: ""};
 }
 
 export function applySavedNav(state, saved, projects) {

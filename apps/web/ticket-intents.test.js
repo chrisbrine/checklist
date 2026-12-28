@@ -68,7 +68,7 @@ test("TicketHost enforces capabilities, offers read-only navigation hooks and ex
     document: {documentElement: {dataset: {}, style: {setProperty() {}}}},
     dispatchEvent() {},
     __checklistHost: {
-      version: 1, modifier: "Ctrl", capabilities: ["ticket_selection", "row_menu", "place"],
+      version: 1, modifier: "Ctrl", capabilities: ["ticket_selection", "row_menu", "place", "native_page"],
       place: writeTicketsPlace({project, openTriages: [{project, id: "triage-1"}], segment: "files", scrollTop: 120}),
       request: async (kind, payload) => { calls.push([kind, payload]); return {ok: true}; },
     },
@@ -77,6 +77,10 @@ test("TicketHost enforces capabilities, offers read-only navigation hooks and ex
   assert.deepEqual([host.available, host.hasStrip, host.modifier], [true, true, "Ctrl "]);
   assert.deepEqual(host.place.openTriages, [{id: "triage-1", project}]);
   await assert.rejects(host.ask("ticket_form", {project_id: project, task_id: "task-1", revision: "1", form: "title"}));
+  for (const payload of [{}, {project_id: project, page: "tickets"}, {project_id: project, page: "epics"}]) {
+    await assert.rejects(host.ask("native_page", payload), /Unknown ticket intent/);
+  }
+  assert.deepEqual(calls, []);
   const menu = rowMenuAction(host, {projectId: project, taskId: "task-1", anchor: {x: 4, y: 8}});
   assert.equal(menu.mode, "host");
   await menu.ask();

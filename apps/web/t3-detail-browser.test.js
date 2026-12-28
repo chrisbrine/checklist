@@ -191,7 +191,7 @@ async function verifyStateRoom(state, scheme, [width, height, scale], shotsDir, 
 test("all 5 ticket states pass light/dark >= 4.5:1 contrast, zero overflow at 320px/180%/200%, and hide hashes outside Details", {skip}, async t => {
   const {tab} = session, shotsDir = process.env.CHECKLIST_T3_SHOTS_DIR;
   if (shotsDir) fs.mkdirSync(shotsDir, {recursive: true});
-  const rooms = [[1280, 900, 1], [320, 640, 1], [320, 640, 1.8], [640, 450, 1]], mins = {light: Infinity, dark: Infinity};
+  const rooms = [[1280, 900, 1], [320, 640, 1], [320, 640, 1.8], [640, 450, 1], [900, 650, 1.8], [1100, 740, 1.8]], mins = {light: Infinity, dark: Infinity};
   for (const state of ["active", "draft", "blocked", "done", "canceled"]) {
     for (const scheme of ["light", "dark"]) {
       await tab.send("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: scheme}]});
@@ -199,7 +199,7 @@ test("all 5 ticket states pass light/dark >= 4.5:1 contrast, zero overflow at 32
     }
   }
   assert.deepEqual(tab.problems, []);
-  t.diagnostic(`Chromium 5 states x 4 rooms x light/dark OK; min contrast ${mins.light.toFixed(2)} light, ${mins.dark.toFixed(2)} dark`);
+  t.diagnostic(`Chromium 5 states x ${rooms.length} rooms x light/dark OK; min contrast ${mins.light.toFixed(2)} light, ${mins.dark.toFixed(2)} dark`);
 });
 
 test("20-series chart zero overlap, hostile XSS/bidi, interactive disclosures and real DOMParser pass in Chromium", {skip}, async t => {

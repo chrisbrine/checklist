@@ -27,7 +27,6 @@ const enums = {
   handoffForm: new Set(["codex", "manual", "access"]),
   sheet: new Set(["project_settings", "requirements"]),
   savedViewForm: new Set(["list", "apply", "save", "update", "remove", "defaults"]),
-  nativePage: new Set(["tickets", "epics"]),
 };
 
 /** Closed table of every intent kind the Tickets/Epics surface may send to the desktop host. */
@@ -55,7 +54,6 @@ export const ticketIntentKinds = Object.freeze({
   open_request: {fields: ["project_id", "request_id"], required: ["project_id", "request_id"]},
   open_project: {fields: ["project_id"], required: ["project_id"]},
   native_sheet: {fields: ["project_id", "sheet"], required: ["project_id", "sheet"], enums: {sheet: enums.sheet}},
-  native_page: {fields: ["project_id", "page"], enums: {page: enums.nativePage}},
   view: {fields: ["project_id", "query", "open"]},
   saved_view: {fields: ["project_id", "form", "id", "name"], required: ["form"], enums: {form: enums.savedViewForm}},
   place: {fields: ["place"], required: ["place"]},

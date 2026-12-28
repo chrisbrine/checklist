@@ -1,5 +1,6 @@
 /* Shared Epics tab list with whole-catalog progress matching native, search generation guard and archived toggle (CL-864 T6: rows 111-113). */
 import {badge, button, el, note} from "./dom.js";
+import {projectInfoButton} from "./rail.js";
 import {scopedKey} from "./routes.js";
 import {ticketReads} from "./ticket-routes.js";
 
@@ -250,7 +251,7 @@ function renderToolbar(state, ctx) {
     : null;
   return el("div", {className: "group-toolbar", attrs: {role: "search", "aria-label": "Filter Epics"}},
     el("div", {className: "group-search-box"}, input, clearBtn),
-    archivedBtn, newBtn);
+    archivedBtn, projectInfoButton(ctx.host, state.project), newBtn);
 }
 
 function renderEpicRow(epic, ctx) {

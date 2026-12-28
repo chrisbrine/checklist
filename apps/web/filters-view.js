@@ -2,13 +2,13 @@ import {button, el, note} from "./dom.js";
 import {glyph, ticketStates} from "./glyphs.js";
 import {activeSourceLabel, matchesSourceFilters, sourceFilterControls} from "./integrations-filter.js";
 import {PastTriagesController} from "./past-triages.js";
-import {RailController, renderArchivedBanner} from "./rail.js";
+import {RailController, projectInfoButton, renderArchivedBanner} from "./rail.js";
 import {clampText, defaultFilters, scopedKey, scopedParts} from "./routes.js";
 import {HeldListController, RowHeightStore} from "./row-heights.js";
 import {FilterPopoverController, WorkerCatalog, activeFilterCount, renderActiveChips, selectedTagIds} from "./ticket-filter.js";
 import {aliases, categoryLabels, categoryOrder} from "./ticket-groups.js";
 import {TicketHost} from "./ticket-intents.js";
-import {TicketSelection, paneApplyFilter, paneFlushHeld, paneOpenNewTicket, paneToggleSelectMode, renderSelectionBar} from "./ticket-select.js";
+import {TicketSelection, paneApplyFilter, paneOpenNewTicket, paneToggleSelectMode, renderSelectionBar} from "./ticket-select.js";
 import {openNewTriage} from "./triage-detail.js";
 import {reportDesktopView, SavedViewsStore, ViewPopoverController, buildViewPopoverArgs, loadListPrefs, restoreTicketsPlace, saveTicketsPlace} from "./ticket-views.js";
 
@@ -136,7 +136,7 @@ function createTicketButtons(options, filters) {
   const newBtn = canCreate && options.host?.can("new_ticket") ? button("New ticket…", () => options.onNewTicket?.(), {
     className: "primary", data: {key: "toolbar:new-ticket"},
   }) : null;
-  return [triageBtn, newBtn];
+  return [projectInfoButton(options.host, options.projectId), triageBtn, newBtn];
 }
 
 function sharedTicketToolbar(filters, facets, onFilter, projectName, options) {
@@ -183,7 +183,6 @@ export function initTicketControllers(pane) {
   });
   pane.viewsStore = new SavedViewsStore(pane.host);
   pane.rail = new RailController({onDetailResize: () => saveTicketsPlace(pane)});
-  pane.held.onFlush(nextPage => paneFlushHeld(pane, nextPage));
   restoreTicketsPlace(pane);
 }
 

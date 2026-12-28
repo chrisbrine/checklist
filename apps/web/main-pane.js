@@ -13,7 +13,7 @@ import {loadTriageMembersFor, reloadOpenTriagesFor} from "./past-triages.js";
 import {followReview} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
-import {paneApplyFilter, paneCloseDetail, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
+import {paneApplyFilter, paneCloseDetail, paneFlushHeld, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
 import {adoptTicketWindow, readTicketWindow} from "./ticket-window.js";
 import {reportDesktopView, saveTicketsPlace, defaultRowFields, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
 import {commitTicketUpdate, defaultRowHeight, virtualThreshold} from "./tickets-view.js";
@@ -28,6 +28,7 @@ export class MainPane {
     this.needsYou = this.page = this.next = this.loadMoreError = this.viewportOverride = null;
     this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.triageLoads = new Map();
     initTicketControllers(this);
+    this.held.onFlush(page => { paneFlushHeld(this, page); this.#planMore(); this.#updatePager(); });
   }
   #facetCache = new Map(); #raf = null; #scrollRaf = null; #lastVirtualBand = null; #listed = null; #wired = false;
 
@@ -226,6 +227,7 @@ export class MainPane {
   }
 
   #planMore() {
+    if (this.held.hasPending) return;
     this.wantsMore &&= Boolean(this.next);
     if (this.page.olderFrom !== null) this.app.onOlder();
     else if (this.wantsMore) setTimeout(() => { if (this.wantsMore) void this.goOn(); }, 0);
@@ -233,11 +235,15 @@ export class MainPane {
 
   async goOn() { return this.page && this.page.olderFrom !== null ? this.load("passive") : this.wantsMore && this.loadMore(); }
 
+  #shouldDeferMore(manual) {
+    return this.held.hasPending || this.lane.busy || (this.page.olderFrom !== null && !manual);
+  }
+
   async loadMore(manual = false) {
     if (!this.page || !this.next || this.loadingMore) return false;
     const current = this.#currentSpec();
     if (current.kind !== this.page.kind) return false;
-    this.wantsMore = this.lane.busy || (this.page.olderFrom !== null && !manual);
+    this.wantsMore = this.#shouldDeferMore(manual);
     if (this.wantsMore) { this.#updatePager(); return false; }
     if (manual) this.autoFills = 0;
     this.loadingMore = true; this.loadMoreError = null; this.#updatePager();
@@ -249,6 +255,8 @@ export class MainPane {
     let next = await fetchLoadedPages(this.app.reader, current, before, signal, true);
     if (this.#facetsStale(current)) next = await fetchLoadedPages(this.app.reader, this.#currentSpec(), next, signal);
     this.loadingMore = false; this.loadMoreError = null;
+    // A held refresh owns the next cursor. Resume from it on Show or release.
+    if (this.held.hasPending) { this.wantsMore = true; this.#updatePager(); return false; }
     this.wantsMore = this.page !== before || next.olderFrom !== null || next.pageBuckets.length <= before.pageBuckets.length;
     if (this.page === before) this.page = this.#facetCache.has(this.#facetKey()) ? this.#applyCachedFacets(next) : next;
     if (!this.page) return false;

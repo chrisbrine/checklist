@@ -58,10 +58,10 @@ function handleSingleKey(event, ctx) {
 
 /** Shared ticket list keyboard handler (rows 23, 27, 45, 61, 63). Returns true when handled. */
 export function handleTicketKeydown(event, ctx) {
-  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return false;
   if (event.key === "Escape") return handleEscape(ctx);
   if (isEditable(event.target)) return false;
   if (handleListNav(event, ctx)) return true;
-  if (event.key === "/") { event.preventDefault(); ctx.onFind(); return true; }
+  if (event.key === "/" && ctx.singleKeyShortcuts) { event.preventDefault(); ctx.onFind(); return true; }
   return handleSingleKey(event, ctx);
 }

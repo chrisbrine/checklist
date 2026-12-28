@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
+import {host, useHost} from "./host.js";
 import {projectSelector} from "./routes.js";
 import {installDom} from "./testing/fake-dom.js";
 
@@ -8,6 +9,7 @@ import {installDom} from "./testing/fake-dom.js";
  * and takes-loading.test.js at how the files load. */
 installDom();
 const {clipStep} = await import("./take-stage.js");
+const {mediaSummary} = await import("./inbox-media.js");
 const {mediaPage} = await import("./project-view.js");
 const {takePieces} = await import("./media-view.js");
 
@@ -74,6 +76,17 @@ test("the words of a suggestion stay text, and the card calls them advice", () =
   assert.match(list.textContent, /Suggested: Needs look By the agent that prepared this round\. This is advice, not a decision\./);
   assert.match(notice.textContent, /To decide, open Media review in the Checklist Mac app\./);
   assert.equal(list.querySelectorAll("button").length, 1, "only the title is a button beside the pictures");
+});
+
+test("an older server gives desktop users the same read-only explanation on the list and detail", t => {
+  const before = host();
+  t.after(() => useHost(before));
+  useHost({kind: "desktop"});
+  const item = row([{slot: "take", name: "take.mp4"}]);
+  const {notice} = card(item);
+  const [detail] = mediaSummary({...item, originals: []}, {projectName: () => "Project one"}, {selector});
+  assert.equal(notice.textContent, "Read-only. Decisions need a server that supports full Media review.");
+  assert.equal(detail.textContent, notice.textContent);
 });
 
 test("a card asks for exactly the listed version and digest, and a new target is a new picture", () => {
