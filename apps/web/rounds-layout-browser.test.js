@@ -177,7 +177,7 @@ test("a desktop app gets the sheets of the state of the round, the closer look a
   await page.hit(".card:nth-child(1) .take-screen");
   const ids = {project_id: R.project, round_id: "stills"};
   assert.deepEqual(await asked(), [["round_sheet", {sheet: "close", ...ids, item_id: "s0"}], ["closer_look", {...ids, item_id: "s1", target_id: "target-s1", reference_id: null}],
-    ["closer_look", {...ids, item_id: "s0", target_id: "target-s0", reference_id: "0-0"}], [{...ids, item_id: "s0"}]]);
+    ["closer_look", {...ids, item_id: "s0", target_id: "target-s0", reference_id: "0-0"}]]);
   assert.deepEqual(await page.texts(".card:first-child figcaption kbd"), ["1", "2", "3"], "the keys of the app's strip");
   // The strip follows the current item, whichever way it changes.
   await tab.run(() => window.__checklistPage.move(1));
