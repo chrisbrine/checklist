@@ -38,12 +38,19 @@ pub fn bit(value: bool) -> &'static str {
 
 // Swift uses POSIX %.17g on the same finite binary64 values.
 pub fn number(value: f64) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
     if value == 0.0 {
         return "0".into();
     }
     let scientific = format!("{:.16e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
-    let exponent: i32 = exponent.parse().expect("scientific exponent");
+    let Some((mantissa, exponent)) = scientific.split_once('e') else {
+        return scientific;
+    };
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return scientific;
+    };
     let mut output = if value.is_sign_negative() {
         String::from("-")
     } else {
@@ -86,5 +93,9 @@ mod tests {
         ] {
             assert_eq!(number(input), expected);
         }
+        // Non-finite floats never panic.
+        assert!(!number(f64::NAN).is_empty());
+        assert!(!number(f64::INFINITY).is_empty());
+        assert!(!super::canonical::canonical(&serde_json::json!({"n": 42, "f": -0.0})).is_empty());
     }
 }

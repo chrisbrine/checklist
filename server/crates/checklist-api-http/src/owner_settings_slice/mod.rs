@@ -165,8 +165,10 @@ fn save_command_id<'a>(
 }
 
 fn decode_save_args(bytes: &[u8], extended: bool) -> Result<SaveArgs, Error> {
-    // The closed structs reject repeated and unknown keys at both levels.
-    let args: SaveArgs = serde_json::from_slice(bytes).map_err(|_| Error::InvalidInput)?;
+    // Reject duplicate keys at every depth, including inside dynamic Value fields
+    // such as work_health_settings.
+    let args: SaveArgs =
+        checklist_domain::json_input::decode_unique(bytes).map_err(|_| Error::InvalidInput)?;
     if !identifier_valid(&args.project_id)
         || !extended && (args.brief.is_some() || args.pinned_decisions.is_some())
         || args

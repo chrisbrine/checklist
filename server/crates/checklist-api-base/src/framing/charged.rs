@@ -12,6 +12,7 @@ pub struct ChargedWriter<'a> {
     permit: Option<OwnedSemaphorePermit>,
     max: usize,
     chunk: usize,
+    initial_cap: usize,
     error: Option<FrameError>,
 }
 
@@ -21,9 +22,21 @@ impl<'a> ChargedWriter<'a> {
         max: usize,
         initial_chunk: usize,
     ) -> Result<Self, FrameError> {
+        Self::with_hint(budget, max, initial_chunk, 0)
+    }
+    pub fn with_hint(
+        budget: Option<&'a FrameBudget>,
+        max: usize,
+        initial_chunk: usize,
+        hint: usize,
+    ) -> Result<Self, FrameError> {
         let chunk = initial_chunk.max(1);
+        let initial_cap = hint.max(chunk).min(max).max(1);
         let permit = budget
-            .map(|b| b.reserve(chunk.min(max).max(1)))
+            .map(|b| {
+                let chunked = initial_cap.next_multiple_of(chunk).min(max);
+                b.reserve(chunked).or_else(|_| b.reserve(initial_cap))
+            })
             .transpose()?;
         Ok(Self {
             budget,
@@ -31,6 +44,7 @@ impl<'a> ChargedWriter<'a> {
             permit,
             max,
             chunk,
+            initial_cap,
             error: None,
         })
     }
@@ -57,7 +71,11 @@ impl<'a> ChargedWriter<'a> {
         }
         let (needed, cap) = (self.bytes.len() + data.len(), self.bytes.capacity());
         if needed > cap {
-            self.grow(cap, needed.max(cap.saturating_mul(2)).min(self.max))?;
+            let floor = usize::from(cap == 0) * self.initial_cap;
+            self.grow(
+                cap,
+                needed.max(cap.saturating_mul(2)).max(floor).min(self.max),
+            )?;
         }
         self.bytes.extend_from_slice(data);
         Ok(data.len())

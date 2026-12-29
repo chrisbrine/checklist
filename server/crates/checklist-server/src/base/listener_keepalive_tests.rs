@@ -257,3 +257,6 @@ async fn streaming_response_coalesces_fresh_verification_and_notifies_write_comp
     control.shutdown();
     server.await.unwrap().unwrap();
 }
+
+#[path = "listener_keepalive_timeout_tests.rs"]
+mod timeout_tests;

@@ -259,7 +259,7 @@ async fn command_body(
     body: axum::body::Body,
 ) -> Result<Result<axum::body::Bytes, (StatusCode, &'static str)>, Error> {
     if field(headers, "content-encoding")?
-        .is_some_and(|value| !value.eq_ignore_ascii_case("identity"))
+        .is_some_and(|value| !value.trim().eq_ignore_ascii_case("identity"))
     {
         return Ok(Err((
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -385,30 +385,11 @@ fn field<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a st
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    field(headers, "authorization")?
-        .and_then(|header| header.strip_prefix("Bearer "))
-        .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace))
-        .ok_or(AuthError::Unauthenticated)
+    crate::base::media_bearer(headers)
 }
 
 fn status(code: &str) -> StatusCode {
-    match code {
-        "PROJECTION_BUSY" => StatusCode::TOO_MANY_REQUESTS,
-        "INVALID_INPUT" => StatusCode::BAD_REQUEST,
-        "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
-        "COMMAND_ADMISSION_REQUIRED" => StatusCode::CONFLICT,
-        "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
-        "NOT_FOUND" => StatusCode::NOT_FOUND,
-        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "OWNER_PROOF_REFUSED" | "POLICY_DENIED" => {
-            StatusCode::FORBIDDEN
-        }
-        "COMMAND_RESULT_EXPIRED" => StatusCode::GONE,
-        "RESULT_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
-        "STORE_UNAVAILABLE" | "STORE_FENCED" | "STORE_CONTINUITY_UNPROVED" => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
-        _ => StatusCode::CONFLICT,
-    }
+    crate::base::media_status(code)
 }
 
 fn fault(

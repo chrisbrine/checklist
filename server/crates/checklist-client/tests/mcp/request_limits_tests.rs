@@ -19,7 +19,7 @@ fn cases() -> Vec<NumberCase> {
     serde_json::from_str(fixture).unwrap()
 }
 
-// The assembled CLI enables arbitrary_precision through its move crate.
+// Detect whether the active serde_json features preserve exact decimal spelling.
 fn exact_numbers_enabled() -> bool {
     let original = serde_json::from_str::<Value>("1.00").unwrap();
     let shorter = serde_json::from_str::<Value>("1.0").unwrap();

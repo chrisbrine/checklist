@@ -95,7 +95,7 @@ impl RegistryCore {
     pub fn raw(&self, extensions: &Extensions, value: String) -> Response {
         match raw_kind(&value) {
             Err(response) => response,
-            Ok(true) => emit_raw(Some((self.respond_raw())(extensions, &value))),
+            Ok(true) => emit_raw(Some((self.respond_raw())(extensions, value))),
             Ok(false) => {
                 let permit = (self.reserve())(extensions, value.capacity());
                 emit_raw(permit.map(|permit| raw_stream(value, permit)))
@@ -280,14 +280,7 @@ pub fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>,
 
 pub fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
     single(headers, "authorization")?
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, token)| {
-            scheme.eq_ignore_ascii_case("bearer")
-                && !token.is_empty()
-                && token.len() <= 256
-                && !token.as_bytes().contains(&b' ')
-        })
-        .map(|(_, token)| token)
+        .and_then(|value| checklist_api_base::headers::parse_bearer_token(value, 256))
         .ok_or(AuthError::Unauthenticated)
 }
 

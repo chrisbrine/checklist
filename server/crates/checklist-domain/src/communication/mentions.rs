@@ -46,94 +46,88 @@ pub fn parse(body: &str) -> Result<Vec<Token<'_>>, InvalidSyntax> {
     if !body.contains('@') {
         return Ok(Vec::new());
     }
-    let points: Vec<_> = body.char_indices().collect();
+    let bytes = body.as_bytes();
     let mut tokens = Vec::new();
-    let mut index = 0;
-    while let Some(&(_, point)) = points.get(index) {
-        if let Some(end) = literal_at(&points, point, index) {
-            index = end;
-        } else if point == '@' && mention_boundary(&points, index) {
-            let (token, end) = mention_at(body, &points, index)?;
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let byte = bytes[pos];
+        if let Some(end) = literal_at(body, byte, pos) {
+            pos = end;
+        } else if byte == b'@' && mention_boundary(body, pos) {
+            let (token, end) = mention_at(body, pos)?;
             if tokens.len() == MAX_MENTIONS {
                 return Err(InvalidSyntax);
             }
             tokens.push(token);
-            index = end;
+            pos = end;
         } else {
-            index += 1;
+            pos += body[pos..].chars().next().map_or(1, char::len_utf8);
         }
     }
     Ok(tokens)
 }
 
-fn mention_at<'a>(
-    body: &'a str,
-    points: &[(usize, char)],
-    start: usize,
-) -> Result<(Token<'a>, usize), InvalidSyntax> {
-    let offset = |index: usize| points.get(index).map_or(body.len(), |p| p.0);
-    let mut index = start + 1;
-    let braced = points.get(index).is_some_and(|p| p.1 == '{');
-    index += usize::from(braced);
-    let query_start = index;
-    while points.get(index).is_some_and(|p| {
-        if braced {
-            !matches!(p.1, '{' | '}' | '\\') && !newline(p.1)
-        } else {
-            bare(p.1)
-        }
-    }) {
-        index += 1;
-    }
-    if index == query_start
-        || (braced
-            && (points.get(index).is_none_or(|p| p.1 != '}')
-                || points[query_start].1.is_whitespace()
-                || points[index - 1].1.is_whitespace()))
+fn mention_at(body: &str, start: usize) -> Result<(Token<'_>, usize), InvalidSyntax> {
+    let bytes = body.as_bytes();
+    let mut pos = start + 1;
+    let braced = bytes.get(pos) == Some(&b'{');
+    pos += usize::from(braced);
+    let query_start = pos;
+    pos = body[pos..]
+        .find(|ch| {
+            if braced {
+                matches!(ch, '{' | '}' | '\\') || newline(ch)
+            } else {
+                !bare(ch)
+            }
+        })
+        .map_or(body.len(), |rel| pos + rel);
+    let query = &body[query_start..pos];
+    if query.is_empty()
+        || query.len() > 4_000
+        || (braced && (bytes.get(pos) != Some(&b'}') || query.trim() != query))
     {
         return Err(InvalidSyntax);
     }
-    let query = &body[offset(query_start)..offset(index)];
-    if query.len() > 4_000 {
-        return Err(InvalidSyntax);
-    }
-    index += usize::from(braced);
+    pos += usize::from(braced);
     Ok((
         Token {
-            start: offset(start),
-            end: offset(index),
+            start,
+            end: pos,
             query,
         },
-        index,
+        pos,
     ))
 }
 
-fn mention_boundary(points: &[(usize, char)], index: usize) -> bool {
-    let before = preceding(points, index, '\\');
-    let boundary = before == 0 || {
-        let previous = points[before - 1].1;
-        previous.is_whitespace() || "([{\"'".contains(previous)
-    };
-    boundary && (index - before).is_multiple_of(2)
+fn mention_boundary(body: &str, pos: usize) -> bool {
+    let before = preceding_byte(body.as_bytes(), pos, b'\\');
+    (pos - before).is_multiple_of(2)
+        && (before == 0
+            || body[..before]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_whitespace() || "([{\"'".contains(ch)))
 }
 
-fn literal_at(points: &[(usize, char)], point: char, index: usize) -> Option<usize> {
-    if point != '`' && !(point == '~' && fence_start(points, index)) {
+fn literal_at(body: &str, byte: u8, pos: usize) -> Option<usize> {
+    let bytes = body.as_bytes();
+    if (byte != b'`' && !(byte == b'~' && fence_start(body, pos)))
+        || !(pos - preceding_byte(bytes, pos, b'\\')).is_multiple_of(2)
+    {
         return None;
     }
-    if !(index - preceding(points, index, '\\')).is_multiple_of(2) {
-        return None;
-    }
-    let end = run_end(points, index, point);
-    (point == '`' || end - index >= 3).then(|| literal_end(points, point, index, end))
+    let end = run_end_byte(bytes, pos, byte);
+    (byte == b'`' || end - pos >= 3).then(|| literal_end(body, byte, pos, end))
 }
 
 fn bare(point: char) -> bool {
+    let cp = point as u32;
     point.is_alphanumeric()
         || matches!(point, '_' | '-')
         || marks::RANGES
-            .get(marks::RANGES.partition_point(|range| range.1 < point as u32))
-            .is_some_and(|range| range.0 <= point as u32)
+            .get(marks::RANGES.partition_point(|r| r.1 < cp))
+            .is_some_and(|r| r.0 <= cp)
 }
 
 fn newline(point: char) -> bool {
@@ -143,47 +137,43 @@ fn newline(point: char) -> bool {
     )
 }
 
-fn preceding(points: &[(usize, char)], mut index: usize, point: char) -> usize {
-    while index > 0 && points[index - 1].1 == point {
-        index -= 1;
-    }
-    index
+fn preceding_byte(bytes: &[u8], pos: usize, needle: u8) -> usize {
+    bytes[..pos]
+        .iter()
+        .rposition(|&b| b != needle)
+        .map_or(0, |i| i + 1)
 }
 
-fn run_end(points: &[(usize, char)], mut index: usize, point: char) -> usize {
-    while points.get(index).is_some_and(|p| p.1 == point) {
-        index += 1;
-    }
-    index
+fn run_end_byte(bytes: &[u8], pos: usize, needle: u8) -> usize {
+    bytes[pos..]
+        .iter()
+        .position(|&b| b != needle)
+        .map_or(bytes.len(), |r| pos + r)
 }
 
-fn fence_start(points: &[(usize, char)], index: usize) -> bool {
-    let before = preceding(points, index, ' ');
-    index - before <= 3 && (before == 0 || newline(points[before - 1].1))
+fn fence_start(body: &str, pos: usize) -> bool {
+    let before = preceding_byte(body.as_bytes(), pos, b' ');
+    pos - before <= 3 && (before == 0 || body[..before].chars().next_back().is_some_and(newline))
 }
 
-fn literal_end(points: &[(usize, char)], point: char, start: usize, end: usize) -> usize {
-    let width = end - start;
-    let fenced = width >= 3 && fence_start(points, start);
-    let mut index = end;
-    while let Some(&(_, mark)) = points.get(index) {
-        if mark != point {
-            index += 1;
-            continue;
-        }
-        let next = run_end(points, index, point);
-        let size = next - index;
+fn literal_end(body: &str, byte: u8, start: usize, end: usize) -> usize {
+    let (bytes, width) = (body.as_bytes(), end - start);
+    let fenced = width >= 3 && fence_start(body, start);
+    let mut pos = end;
+    while let Some(rel) = bytes[pos..].iter().position(|&b| b == byte) {
+        pos += rel;
+        let next = run_end_byte(bytes, pos, byte);
+        let size = next - pos;
+        let at_eol = body[run_end_byte(bytes, next, b' ')..]
+            .chars()
+            .next()
+            .is_none_or(newline);
         if (!fenced && size == width)
-            || (fenced
-                && size >= width
-                && fence_start(points, index)
-                && points
-                    .get(run_end(points, next, ' '))
-                    .is_none_or(|p| newline(p.1)))
+            || (fenced && size >= width && fence_start(body, pos) && at_eol)
         {
             return next;
         }
-        index = next;
+        pos = next;
     }
-    points.len()
+    bytes.len()
 }

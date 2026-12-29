@@ -1,24 +1,25 @@
 use super::*;
+use checklist_api::base::mcp::wire_format::maybe_compact_tool_result as tool_res;
 
 impl McpService {
     pub(super) async fn attachment_tool(
         &self,
-        access: &str,
-        name: &str,
+        (access, name, fmt): (&str, &str, McpResultFormat),
         input: (&Option<String>, Value, (bool, bool)),
         mutation: Mutation<'_>,
         output: &mut ToolOutput,
-    ) -> Value {
+    ) -> (Value, Value) {
+        let args = input.1;
         let (objects, project) = match self.object_commands(input.0.as_deref()) {
             Ok(scoped) => scoped,
-            Err(error) => return tool_failure(error),
+            Err(error) => return (tool_failure_for(error, fmt), args),
         };
         let command_id = mutation.command_id;
         let Ok(id) = Uuid::parse_str(command_id) else {
-            return tool_failure(Error::InvalidInput.into());
+            return (tool_failure_for(Error::InvalidInput.into(), fmt), args);
         };
-        let args = input.1;
         let (bounded, stream_whole) = input.2;
+        let err_hint = super::small_error_hint(&args);
         let command = match name {
             "attachment_read" => AttachmentCommand::read(args)
                 .map(|command| command.apply_read_mode(bounded, stream_whole)),
@@ -27,19 +28,25 @@ impl McpService {
             "attachment_update" => AttachmentCommand::update(args),
             "attachment_missing_settle" => AttachmentCommand::settle_original(args),
             "storage_missing_settle" => AttachmentCommand::settle_storage(args),
-            _ => return tool_failure(Error::NotFound.into()),
+            _ => return (tool_failure_for(Error::NotFound.into(), fmt), err_hint),
         };
-        let result = match command {
-            Ok(command) => objects.attachment(access, project, command, mutation).await,
-            Err(error) => Err(error),
+        let (result, recovered) = match command {
+            Ok(command) => {
+                let res = objects
+                    .attachment_borrowed(access, project, &command, mutation)
+                    .await;
+                (res, command.into_args())
+            }
+            Err(error) => (Err(error), err_hint),
         };
-        match result {
+        let reply = match result {
             Ok(data) => {
                 output.receipt_id = data["command_id"].as_str().map(str::to_owned);
-                tool_result(false, data)
+                tool_res(false, data, fmt)
             }
-            Err(error) => attachment_failure(error, Some(command_id), output),
-        }
+            Err(error) => attachment_failure(error, Some(command_id), fmt, output),
+        };
+        (reply, recovered)
     }
 
     fn object_commands<'a>(
@@ -63,13 +70,18 @@ impl McpService {
         access: &str,
         name: &str,
         mut args: Value,
-    ) -> Value {
+        fmt: McpResultFormat,
+    ) -> (Value, Value) {
+        let err_hint = super::small_error_hint(&args);
         let fields = args.as_object_mut().expect("validated tool arguments");
         let requested = fields.remove("project_id");
         let (objects, project) =
             match self.object_commands(requested.as_ref().and_then(Value::as_str)) {
                 Ok(scoped) => scoped,
-                Err(error) => return tool_failure(error),
+                Err(error) => {
+                    restore_optional_project(fields, requested);
+                    return (tool_failure_for(error, fmt), args);
+                }
             };
         let result = match name {
             "attachment_read" => {
@@ -83,10 +95,11 @@ impl McpService {
                     .await
             }
         };
-        match result {
-            Ok(data) => tool_result(false, data),
-            Err(error) => attachment_failure(error, None, &mut ToolOutput::default()),
-        }
+        let reply = match result {
+            Ok(data) => tool_res(false, data, fmt),
+            Err(error) => attachment_failure(error, None, fmt, &mut ToolOutput::default()),
+        };
+        (reply, err_hint)
     }
 }
 
@@ -110,6 +123,7 @@ pub(super) fn metadata_representation(args: &Value) -> bool {
 fn attachment_failure(
     error: checklist_api_objects::object_routes::AttachmentCommandFailure,
     command_id: Option<&str>,
+    fmt: McpResultFormat,
     output: &mut ToolOutput,
 ) -> Value {
     let mut data = json!({"error":{
@@ -128,7 +142,13 @@ fn attachment_failure(
         data["command_id"] = json!(id);
         data["command_outcome"] = json!(outcome);
     }
-    tool_result(true, data)
+    tool_res(true, data, fmt)
+}
+
+fn restore_optional_project(fields: &mut serde_json::Map<String, Value>, project: Option<Value>) {
+    if let Some(value) = project {
+        fields.insert("project_id".into(), value);
+    }
 }
 
 #[cfg(test)]
@@ -159,7 +179,7 @@ mod tests {
             command: None,
         };
         let mut output = ToolOutput::default();
-        let reply = attachment_failure(err, Some(&cmd), &mut output);
+        let reply = attachment_failure(err, Some(&cmd), McpResultFormat::LegacyDual, &mut output);
         let data = &reply["structuredContent"];
         assert_eq!(data["error"]["code"], "STORE_UNAVAILABLE");
         assert_eq!(data["error"]["http_status"], 503);
@@ -167,13 +187,33 @@ mod tests {
         assert_eq!(data["command_outcome"], "unknown");
         assert!(output.receipt_id.is_none());
 
+        let compact = attachment_failure(
+            AttachmentCommandFailure {
+                status: StatusCode::NOT_FOUND,
+                code: "NOT_FOUND".into(),
+                details: json!({}),
+                command: None,
+            },
+            Some(&cmd),
+            McpResultFormat::StructuredV1,
+            &mut ToolOutput::default(),
+        );
+        assert!(compact.get("content").is_none());
+        assert_eq!(compact["isError"], true);
+        assert_eq!(compact["structuredContent"]["error"]["code"], "NOT_FOUND");
+
         let read_err = AttachmentCommandFailure {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "STORE_UNAVAILABLE".into(),
             details: json!({}),
             command: None,
         };
-        let read_reply = attachment_failure(read_err, None, &mut ToolOutput::default());
+        let read_reply = attachment_failure(
+            read_err,
+            None,
+            McpResultFormat::LegacyDual,
+            &mut ToolOutput::default(),
+        );
         assert!(read_reply["structuredContent"].get("command_id").is_none());
 
         let definite = AttachmentCommandFailure {
@@ -182,7 +222,12 @@ mod tests {
             details: json!({}),
             command: None,
         };
-        let def_reply = attachment_failure(definite, Some(&cmd), &mut ToolOutput::default());
+        let def_reply = attachment_failure(
+            definite,
+            Some(&cmd),
+            McpResultFormat::LegacyDual,
+            &mut ToolOutput::default(),
+        );
         assert!(def_reply["structuredContent"].get("command_id").is_none());
     }
 }

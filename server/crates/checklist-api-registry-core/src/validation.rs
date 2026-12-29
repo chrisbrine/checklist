@@ -4,18 +4,53 @@ use checklist_domain::identity::identifier_valid;
 use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
 use serde_json::{Value, json};
+use std::{collections::HashMap, sync::OnceLock};
+
+const EXTRA_SCHEMA_METHODS: &[&str] = &[
+    "storage_status",
+    "backup_retention_get",
+    "backup_retention_status",
+    "diagnostics_summary",
+    "media_navigation",
+    "delivery_host_status",
+    "review_request_get",
+    "media_round_header",
+    "media_round_page",
+    "media_item_get",
+    "media_item_page",
+    "media_item_counts",
+    "media_bulk_get",
+    "media_bulk_selection",
+    "media_approved_examples",
+];
+
+fn extra_schemas() -> &'static HashMap<&'static str, Value> {
+    static CACHE: OnceLock<HashMap<&'static str, Value>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        EXTRA_SCHEMA_METHODS
+            .iter()
+            .filter_map(|&method| {
+                let fields = extra_schema_fields(method)?;
+                let properties = fields
+                    .iter()
+                    .copied()
+                    .chain((method != "storage_status").then_some("project_id"))
+                    .map(|field| (field.into(), schema_property(field)))
+                    .collect::<serde_json::Map<String, Value>>();
+                Some((method, json!({"properties":properties,"required":[]})))
+            })
+            .collect()
+    })
+}
+
+fn schema_ref(method: &str) -> Option<&'static Value> {
+    extra_schemas()
+        .get(method)
+        .or_else(|| checklist_api_catalog::named_read_schema(method))
+}
 
 pub fn schema(method: &str) -> Option<Value> {
-    let Some(fields) = extra_schema_fields(method) else {
-        return checklist_api_catalog::named_read_schema(method).cloned();
-    };
-    let properties = fields
-        .iter()
-        .copied()
-        .chain((method != "storage_status").then_some("project_id"))
-        .map(|field| (field.into(), schema_property(field)))
-        .collect::<serde_json::Map<String, Value>>();
-    Some(json!({"properties":properties,"required":[]}))
+    schema_ref(method).cloned()
 }
 
 fn extra_schema_fields(method: &str) -> Option<&'static [&'static str]> {
@@ -51,7 +86,7 @@ fn schema_property(field: &str) -> Value {
 }
 
 pub fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
-    let schema = schema(method).ok_or(Error::NotFound)?;
+    let schema = schema_ref(method).ok_or(Error::NotFound)?;
     let fields = args
         .as_object()
         .ok_or_else(|| invalid_input("arguments", "JSON object"))?;
@@ -109,7 +144,7 @@ pub fn query_arguments(
     method: &str,
     decoder: &mut QueryJson<'_>,
 ) -> Result<Value, ReadError> {
-    let schema = schema(method).ok_or(Error::NotFound)?;
+    let schema = schema_ref(method).ok_or(Error::NotFound)?;
     if method == "media_bulk_selection"
         && QueryJson::pairs(uri, true)?
             .iter()

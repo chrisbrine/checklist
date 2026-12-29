@@ -49,12 +49,20 @@ const ATTACHMENT_ADD_PATH: &str = "/v1/commands/attachment_add";
 const ATTACHMENT_UPDATE_PATH: &str = "/v1/commands/attachment_update";
 
 pub const OBJECT_GET_PATHS: &[&str] = &[
-    ATTACHMENT_METADATA_PATH, ATTACHMENT_MISSING_LIST_PATH, STORAGE_MISSING_LIST_PATH,
+    ATTACHMENT_METADATA_PATH,
+    ATTACHMENT_MISSING_LIST_PATH,
+    STORAGE_MISSING_LIST_PATH,
 ];
 pub const OBJECT_POST_PATHS: &[&str] = &[
-    RESERVE_PATH, COMMIT_PATH, ATTACHMENT_ADD_PATH, ATTACHMENT_UPDATE_PATH,
-    ATTACHMENT_MISSING_SETTLE_PATH, STORAGE_MISSING_SETTLE_PATH,
-    ATTACHMENT_READ_PATH, ATTACHMENT_RELEASE_PATH, REISSUE_PATH,
+    RESERVE_PATH,
+    COMMIT_PATH,
+    ATTACHMENT_ADD_PATH,
+    ATTACHMENT_UPDATE_PATH,
+    ATTACHMENT_MISSING_SETTLE_PATH,
+    STORAGE_MISSING_SETTLE_PATH,
+    ATTACHMENT_READ_PATH,
+    ATTACHMENT_RELEASE_PATH,
+    REISSUE_PATH,
 ];
 
 #[derive(Clone)]
@@ -75,7 +83,11 @@ struct Routes {
 
 impl ObjectCommands {
     pub fn new(identity: Arc<IdentityService>, pool: Pool, objects: Arc<Objects>) -> Self {
-        Self { identity, pool, objects }
+        Self {
+            identity,
+            pool,
+            objects,
+        }
     }
 }
 
@@ -87,33 +99,43 @@ pub fn router(
     cursor_key: &[u8; 32],
     reserve: ReserveOutput,
 ) -> Router {
-    Router::new()
-        .route(RESERVE_PATH, post(|State(routes): State<Routes>, Path(project): Path<String>, request| async move {
-            command::handle(routes, command::Action::Reserve(project), request).await
-        }))
-        .route(COMMIT_PATH, post(|State(routes): State<Routes>, Path((project, upload)): Path<(String, Uuid)>, request| async move {
-            command::handle(routes, command::Action::Commit(project, upload), request).await
-        }))
+    command_routes()
         .route(REISSUE_PATH, post(reissue::handle))
-        .route(ATTACHMENT_READ_PATH, post(|State(routes): State<Routes>, request| async move {
-            command::handle(routes, command::Action::Read, request).await
-        }))
-        .route(ATTACHMENT_RELEASE_PATH, post(|State(routes): State<Routes>, request| async move {
-            command::handle(routes, command::Action::Release, request).await
-        }))
-        .route(ATTACHMENT_ADD_PATH, post(|State(routes): State<Routes>, request| async move {
-            command::handle(routes, command::Action::Add, request).await
-        }))
-        .route(ATTACHMENT_UPDATE_PATH, post(|State(routes): State<Routes>, request| async move {
-            command::handle(routes, command::Action::Update, request).await
-        }))
         .route(ATTACHMENT_METADATA_PATH, get(metadata::read))
         .route(PROJECT_ICON_LEASE_PATH, get(project_icon::lease))
         .merge(missing::router())
         .with_state(Routes {
             commands: ObjectCommands::new(identity, pool, objects),
-            maintenance, project_response, cursor_key: *cursor_key, reserve,
+            maintenance,
+            project_response,
+            cursor_key: *cursor_key,
+            reserve,
         })
+}
+
+fn command_routes() -> Router<Routes> {
+    let fixed = |action: fn() -> command::Action| {
+        post(move |State(routes): State<Routes>, request| async move {
+            command::handle(routes, action(), request).await
+        })
+    };
+    Router::new()
+        .route(
+            RESERVE_PATH,
+            post(|State(routes), Path(project), req| async move {
+                command::handle(routes, command::Action::Reserve(project), req).await
+            }),
+        )
+        .route(
+            COMMIT_PATH,
+            post(|State(routes), Path((project, upload)), req| async move {
+                command::handle(routes, command::Action::Commit(project, upload), req).await
+            }),
+        )
+        .route(ATTACHMENT_READ_PATH, fixed(|| command::Action::Read))
+        .route(ATTACHMENT_RELEASE_PATH, fixed(|| command::Action::Release))
+        .route(ATTACHMENT_ADD_PATH, fixed(|| command::Action::Add))
+        .route(ATTACHMENT_UPDATE_PATH, fixed(|| command::Action::Update))
 }
 
 struct Caller<'a> {
@@ -122,15 +144,16 @@ struct Caller<'a> {
 }
 
 impl<'a> Caller<'a> {
-    async fn authenticate(identity: &IdentityService, headers: &'a HeaderMap) -> Result<Self, Failure> {
+    async fn authenticate(
+        identity: &IdentityService,
+        headers: &'a HeaderMap,
+    ) -> Result<Self, Failure> {
         Self::from_access(identity, Self::bearer(headers)?).await
     }
 
     fn bearer(headers: &HeaderMap) -> Result<&str, Failure> {
         scalar_header(headers, "authorization")?
-            .and_then(|value| value.split_once(' '))
-            .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && token.len() <= 128)
-            .map(|(_, token)| token)
+            .and_then(|value| crate::base::headers::parse_bearer_token(value, 256))
             .ok_or_else(|| AuthError::Unauthenticated.into())
     }
 
@@ -150,12 +173,19 @@ impl<'a> Caller<'a> {
 }
 
 fn audience(access: &str) -> Audience {
-    if checklist_store_core::is_owner_token(access) { Audience::Owner } else { Audience::Agent }
+    if checklist_store_core::is_owner_token(access) {
+        Audience::Owner
+    } else {
+        Audience::Agent
+    }
 }
 
 impl ObjectCommands {
     async fn begin(
-        &self, caller: &Caller<'_>, issuer: &Issuer<'_>, project: &str,
+        &self,
+        caller: &Caller<'_>,
+        issuer: &Issuer<'_>,
+        project: &str,
     ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Failure> {
         let mut db = self.transaction().await?;
         self.authorize(&mut db, caller, issuer, project).await?;
@@ -163,14 +193,28 @@ impl ObjectCommands {
     }
 
     async fn transaction(&self) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Failure> {
-        let mut db = self.pool.begin().await.map_err(checklist_store_core::Error::from)?;
-        sqlx::query("SET LOCAL lock_timeout='1500ms';").execute(&mut *db).await.map_err(checklist_store_core::Error::from)?;
-        sqlx::query("SET LOCAL statement_timeout='5s';").execute(&mut *db).await.map_err(checklist_store_core::Error::from)?;
+        let mut db = self
+            .pool
+            .begin()
+            .await
+            .map_err(checklist_store_core::Error::from)?;
+        sqlx::query("SET LOCAL lock_timeout='1500ms';")
+            .execute(&mut *db)
+            .await
+            .map_err(checklist_store_core::Error::from)?;
+        sqlx::query("SET LOCAL statement_timeout='5s';")
+            .execute(&mut *db)
+            .await
+            .map_err(checklist_store_core::Error::from)?;
         Ok(db)
     }
 
     async fn authorize(
-        &self, db: &mut sqlx::PgConnection, caller: &Caller<'_>, issuer: &Issuer<'_>, project: &str,
+        &self,
+        db: &mut sqlx::PgConnection,
+        caller: &Caller<'_>,
+        issuer: &Issuer<'_>,
+        project: &str,
     ) -> Result<(), Failure> {
         let authority = issuer.lock(db, project).await?;
         // 5A credential verification runs under live generation locks on the same
@@ -197,8 +241,14 @@ impl Routes {
                 let location = body["operation_id"]
                     .as_str()
                     .and_then(|value| value.parse::<Uuid>().ok())
-                    .map(|id| HeaderValue::from_str(&format!("/v1/operations/{id}")).expect("UUID path"));
-                let status = if location.is_some() { StatusCode::ACCEPTED } else { StatusCode::OK };
+                    .map(|id| {
+                        HeaderValue::from_str(&format!("/v1/operations/{id}")).expect("UUID path")
+                    });
+                let status = if location.is_some() {
+                    StatusCode::ACCEPTED
+                } else {
+                    StatusCode::OK
+                };
                 (status, body, location)
             }
             Err(fault) => {
@@ -221,24 +271,40 @@ impl Routes {
                 response.headers_mut().insert(header::LOCATION, location);
             }
         }
-        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         response
     }
 }
 
 fn append_transfer(data: &mut Value, signed: Option<(SignedTransfer, String)>) {
-    let Some((signed, expiry)) = signed else { return; };
+    let Some((signed, expiry)) = signed else {
+        return;
+    };
     let headers: serde_json::Map<String, Value> = signed
         .headers
         .iter()
-        .map(|(name, header)| (name.to_string(), json!(header.to_str().expect("ASCII signed transfer header"))))
+        .map(|(name, header)| {
+            (
+                name.to_string(),
+                json!(header.to_str().expect("ASCII signed transfer header")),
+            )
+        })
         .collect();
-    data["transfer"] = json!({ "url": signed.url.as_str(), "headers": headers, "expires_at": expiry });
+    data["transfer"] =
+        json!({ "url": signed.url.as_str(), "headers": headers, "expires_at": expiry });
 }
 
 fn scalar_header<'a>(headers: &'a HeaderMap, field: &str) -> Result<Option<&'a str>, Failure> {
     let mut values = headers.get_all(field).iter();
-    let value = values.next().map(HeaderValue::to_str).transpose().map_err(|_| Failure::invalid())?;
-    if values.next().is_some() { return Err(Failure::invalid()); }
+    let value = values
+        .next()
+        .map(HeaderValue::to_str)
+        .transpose()
+        .map_err(|_| Failure::invalid())?;
+    if values.next().is_some() {
+        return Err(Failure::invalid());
+    }
     Ok(value)
 }

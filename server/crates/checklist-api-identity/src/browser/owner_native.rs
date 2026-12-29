@@ -22,12 +22,7 @@ use std::future::Future;
 
 const PRIVATE_OVERHEAD: usize = 4096;
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
-const FORBIDDEN_FIELDS: &[&str] = &[
-    "claim_token",
-    "owner_proof",
-    "signature",
-    "signed_envelope",
-];
+const FORBIDDEN_FIELDS: &[&str] = &["claim_token", "owner_proof", "signature", "signed_envelope"];
 
 pub fn delegates_to_native(method: &Method, path: &str) -> bool {
     !(*method == Method::POST && (path == CHALLENGE_PATH || BrowserAction::path(path).is_some()))
@@ -60,7 +55,8 @@ where
     Fut: Future<Output = Response>,
 {
     let reader = api.reader(&parts.headers).map_err(|error| {
-        if matches!(error, AuthError::Unauthenticated) && parts.headers.contains_key("authorization")
+        if matches!(error, AuthError::Unauthenticated)
+            && parts.headers.contains_key("authorization")
         {
             Error::OwnerProofRefused.into()
         } else {
@@ -157,8 +153,11 @@ where
     let Value::Object(mut args) = wire.args else {
         return Err(Error::InvalidInput.into());
     };
-    if post.is_command && let Some(project_id) = wire.project_id {
-        args.entry("project_id").or_insert(Value::String(project_id));
+    if post.is_command
+        && let Some(project_id) = wire.project_id
+    {
+        args.entry("project_id")
+            .or_insert(Value::String(project_id));
     }
     let native_body = serde_json::to_vec(&Value::Object(args)).map_err(|_| Error::InvalidInput)?;
     post.parts.headers.insert(
@@ -173,6 +172,9 @@ where
         "checklist-device-id",
         HeaderValue::from_str(post.issuer_id).map_err(|_| Error::Conflict)?,
     );
+    post.parts
+        .extensions
+        .remove::<std::sync::Arc<crate::base::framing::JsonFrame>>();
     let extensions = post.parts.extensions.clone();
     let forwarded = Request::from_parts(post.parts, Body::from(native_body));
     let response = with_verified_browser_owner(verified, forward(forwarded)).await;
@@ -194,7 +196,11 @@ async fn wrap_receipt(
             .ok()
             .and_then(|v| v["error"]["code"].as_str().map(str::to_owned))
             .unwrap_or_else(|| fallback_owner_error_code(status.as_u16()).to_owned());
-        return Ok(api.owner_json(extensions, status, &json!({"error":{"code":code,"details":{}}})));
+        return Ok(api.owner_json(
+            extensions,
+            status,
+            &json!({"error":{"code":code,"details":{}}}),
+        ));
     }
     let parsed: Value = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
     let outcome = match parsed.get("command_outcome").and_then(Value::as_str) {

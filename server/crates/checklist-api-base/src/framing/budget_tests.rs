@@ -126,7 +126,12 @@ fn projected_outputs_stay_charged_for_their_allocated_capacity() {
         assert_eq!(p.as_ref().len(), length);
         assert!(alloc <= ORDINARY_OUTPUT_BYTES && charged >= alloc);
         assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES - charged);
-        assert!((length, chunk) != (1800, 600) || (alloc, charged) == (2400, 2400));
+        if (length, chunk) == (1800, 600) {
+            assert_eq!(
+                (alloc, charged),
+                (PROJECTION_CHUNK_BYTES, PROJECTION_CHUNK_BYTES)
+            );
+        }
         drop(p);
         assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
     }
@@ -297,28 +302,4 @@ fn projected_output_errors_and_overflow_release_all_permits() {
     });
     assert_eq!(interrupted.err(), Some(FrameError::Interrupted));
     assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
-}
-
-#[test]
-fn swallowed_projection_writer_errors_preserve_first_failure() {
-    let budget = FrameBudget::default();
-    let over = vec![b'x'; ORDINARY_OUTPUT_BYTES + 1];
-    let swallowed_overflow = budget.project(|output| {
-        assert!(output.write(&over).is_err());
-        assert!(output.write(b"a").is_err());
-        Ok(())
-    });
-    assert_eq!(swallowed_overflow.err(), Some(FrameError::TooLarge));
-    assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
-
-    let tight = budget_with_total(PROJECTION_CHUNK_BYTES);
-    let block = vec![b'a'; PROJECTION_CHUNK_BYTES];
-    let swallowed_busy = tight.project(|output| {
-        output.write_all(&block)?;
-        assert!(output.write(b"efgh").is_err());
-        assert!(output.write(b"x").is_err());
-        Ok(())
-    });
-    assert_eq!(swallowed_busy.err(), Some(FrameError::Busy));
-    assert_eq!(tight.bytes.available_permits(), PROJECTION_CHUNK_BYTES);
 }

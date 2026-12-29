@@ -98,7 +98,7 @@ pub struct Routers {
     pub webhooks: Router,
 }
 
-pub type ProjectRaw = fn(&Extensions, &str) -> Response;
+pub type ProjectRaw = fn(&Extensions, String) -> Response;
 
 pub const BOUNDED_RAW_BYTES: usize = 16 * checklist_api::base::limits::MIB;
 

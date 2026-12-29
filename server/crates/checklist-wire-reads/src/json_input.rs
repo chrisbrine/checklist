@@ -8,6 +8,11 @@ use std::{borrow::Cow, collections::BTreeSet, fmt};
 
 mod guard;
 pub mod mcp;
+mod scan;
+mod strict;
+
+pub use scan::{canonicalize_json, has_top_level_json_key, is_empty_json_object};
+pub use strict::StrictJson;
 
 const NUMBER_MARKER: &str = "$serde_json::private::Number";
 const RAW_VALUE_MARKER: &str = "$serde_json::private::RawValue";
@@ -19,6 +24,17 @@ impl<'de> Deserialize<'de> for JsonSyntax {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // The ordinary string decoder checks Unicode escapes and surrogate pairs.
         deserializer.deserialize_any(SyntaxVisitor::<false>)
+    }
+}
+
+/// Deserializes one complete JSON value, rejecting duplicate object keys at every depth.
+pub struct UniqueJsonSyntax;
+
+impl<'de> Deserialize<'de> for UniqueJsonSyntax {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(SyntaxVisitor::<true>)
+            .map(|_| Self)
     }
 }
 struct SyntaxVisitor<const UNIQUE: bool>;
@@ -72,8 +88,10 @@ impl<'de, const UNIQUE: bool> Visitor<'de> for SyntaxVisitor<UNIQUE> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        match map.next_key::<JsonKey<'_>>()? {
-            Some(JsonKey::Number) => finite_number::<A::Error>(&map.next_value::<String>()?)?,
+        match map.next_key::<JsonKey<'de>>()? {
+            Some(JsonKey::Number) => {
+                finite_number::<A::Error>(&map.next_value::<StrCow<'de>>()?.0)?
+            }
             Some(JsonKey::Object(key)) => visit_object::<A, UNIQUE>(map, key)?,
             None => {}
         }
@@ -162,6 +180,10 @@ impl<'de> Visitor<'de> for ObjectKeyVisitor {
         checked_key(Cow::Owned(key.to_owned()))
     }
 
+    fn visit_string<E: Error>(self, key: String) -> Result<Self::Value, E> {
+        checked_key(Cow::Owned(key))
+    }
+
     fn visit_borrowed_str<E: Error>(self, key: &'de str) -> Result<Self::Value, E> {
         checked_key(Cow::Borrowed(key))
     }
@@ -191,7 +213,7 @@ pub fn finite_number<E: Error>(token: &str) -> Result<(), E> {
     Ok(())
 }
 
-pub(super) struct StrCow<'de>(pub(super) Cow<'de, str>);
+pub struct StrCow<'de>(pub Cow<'de, str>);
 
 impl<'de> Deserialize<'de> for StrCow<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -211,6 +233,9 @@ impl<'de> Visitor<'de> for StrCowVisitor {
     }
     fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> {
         Ok(StrCow(Cow::Owned(v.to_owned())))
+    }
+    fn visit_string<E: Error>(self, v: String) -> Result<Self::Value, E> {
+        Ok(StrCow(Cow::Owned(v)))
     }
 }
 
@@ -290,5 +315,23 @@ mod tests {
             accepted,
             "{input}"
         );
+    }
+
+    #[test]
+    fn unique_json_syntax_rejects_duplicate_and_escaped_keys() {
+        use super::UniqueJsonSyntax;
+        assert!(serde_json::from_str::<UniqueJsonSyntax>(r#"{"a":1,"b":{"c":2}}"#).is_ok());
+        for dup in [
+            r#"{"a":1,"a":2}"#,
+            r#"{"a":1,"\u0061":2}"#,
+            r#"{"nested":[{"x":1,"x":2}]}"#,
+            r#"{"$serde_json::private::Number":"1"}"#,
+            r#"{"n":1e400}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<UniqueJsonSyntax>(dup).is_err(),
+                "{dup}"
+            );
+        }
     }
 }

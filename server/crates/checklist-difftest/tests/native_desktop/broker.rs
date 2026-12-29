@@ -117,8 +117,8 @@ impl Service {
     }
 }
 
-fn raw_response(_: &Extensions, raw: &str) -> Response {
-    Json(serde_json::from_str::<Value>(raw).unwrap()).into_response()
+fn raw_response(_: &Extensions, raw: String) -> Response {
+    Json(serde_json::from_str::<Value>(&raw).unwrap()).into_response()
 }
 
 fn reserve(_: &Extensions, size: usize) -> Option<OwnedSemaphorePermit> {

@@ -78,7 +78,7 @@ fn pass31_router(fixture: &Fixture, origin: &str, faults: Arc<Faults>) -> axum::
     routers.ordinary.merge(routers.mcp).layer(Extension(faults))
 }
 
-fn raw_response(ext: &Extensions, body: &str) -> Response {
+fn raw_response(ext: &Extensions, body: String) -> Response {
     if let Some(faults) = ext.get::<Arc<Faults>>()
         && faults
             .drop_replies
@@ -93,5 +93,5 @@ fn raw_response(ext: &Extensions, body: &str) -> Response {
             .body(Body::from_stream(stream))
             .unwrap();
     }
-    ([(header::CONTENT_TYPE, "application/json")], body.to_owned()).into_response()
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }

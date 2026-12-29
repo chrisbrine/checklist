@@ -8,8 +8,8 @@ pub use named_query::{matches_query_field, named_query};
 
 use axum::response::Response;
 pub use checklist_api_base::{
-    BoundedRawOutput, JsonSyntax, ReserveOutput, explained_receipt_response, framing, limits, mcp,
-    projected_receipt_response, receipt, receipt_refusal_response, stream,
+    BoundedRawOutput, JsonSyntax, ReserveOutput, explained_receipt_response, framing, headers,
+    limits, mcp, projected_receipt_response, receipt, receipt_refusal_response, stream,
 };
 use checklist_store_core::{AuthError, Error};
 use receipt::ReceiptKind;
@@ -64,5 +64,78 @@ pub(crate) fn apply_media_revision(
     Ok(())
 }
 
+pub(crate) fn media_bearer(headers: &axum::http::HeaderMap) -> Result<&str, AuthError> {
+    crate::identity::field(headers, "authorization")?
+        .and_then(|header| checklist_api_base::headers::parse_bearer_token(header, 256))
+        .ok_or(AuthError::Unauthenticated)
+}
+
+pub(crate) fn media_status(code: &str) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    match code {
+        "PROJECTION_BUSY" => StatusCode::TOO_MANY_REQUESTS,
+        "INVALID_INPUT" => StatusCode::BAD_REQUEST,
+        "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
+        "FORBIDDEN"
+        | "HUMAN_CHANNEL_REQUIRED"
+        | "OWNER_PROOF_REFUSED"
+        | "POLICY_DENIED"
+        | "CAPABILITY_FORBIDDEN" => StatusCode::FORBIDDEN,
+        "NOT_FOUND" => StatusCode::NOT_FOUND,
+        "COMMAND_RESULT_EXPIRED" | "ORIGINAL_CLEANED" => StatusCode::GONE,
+        "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
+        "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
+        "PAYLOAD_TOO_LARGE" | "RESULT_TOO_LARGE" | "CAPACITY_EXCEEDED" => {
+            StatusCode::PAYLOAD_TOO_LARGE
+        }
+        "UNSUPPORTED_ENCODING" => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "STORE_UNAVAILABLE"
+        | "STORE_FENCED"
+        | "STORE_CONTINUITY_UNPROVED"
+        | "OBJECT_STORE_UNAVAILABLE" => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::CONFLICT,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod receipt_tests;
+
+#[cfg(test)]
+mod media_http_tests {
+    use super::{media_bearer, media_status};
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+
+    #[test]
+    fn media_bearer_accepts_case_insensitive_scheme_and_rejects_bad_tokens() {
+        let mut h = HeaderMap::new();
+        let long_ok = format!("bearer {}", "a".repeat(256));
+        h.insert("authorization", HeaderValue::from_str(&long_ok).unwrap());
+        assert_eq!(media_bearer(&h).unwrap().len(), 256);
+
+        for bad in [
+            "Bearer ",
+            "Bearer tok with space",
+            "Basic abc",
+            &format!("Bearer {}", "a".repeat(257)),
+        ] {
+            h.insert("authorization", HeaderValue::from_str(bad).unwrap());
+            assert!(media_bearer(&h).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn media_status_covers_auth_encoding_payload_and_outage_codes() {
+        for (code, expected) in [
+            ("UNAUTHENTICATED", StatusCode::UNAUTHORIZED),
+            ("PROJECTION_BUSY", StatusCode::TOO_MANY_REQUESTS),
+            ("PAYLOAD_TOO_LARGE", StatusCode::PAYLOAD_TOO_LARGE),
+            ("CAPACITY_EXCEEDED", StatusCode::PAYLOAD_TOO_LARGE),
+            ("UNSUPPORTED_ENCODING", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            ("POLICY_DENIED", StatusCode::FORBIDDEN),
+            ("ORIGINAL_CLEANED", StatusCode::GONE),
+            ("OBJECT_STORE_UNAVAILABLE", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            assert_eq!(media_status(code), expected, "{code}");
+        }
+    }
+}

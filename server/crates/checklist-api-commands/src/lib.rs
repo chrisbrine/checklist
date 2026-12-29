@@ -12,12 +12,15 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use checklist_api::base::limits::{check_review_input, command_body_limit};
 use checklist_api::base::mcp::reconciliation::{
     ReconciliationContext, attach_http_error, audience_of, is_lock_contention,
     lock_contention_details, store_receipt_refusal_response,
 };
 use checklist_api::base::receipt::ReceiptKind;
+use checklist_api::base::{
+    framing::JsonFrame,
+    limits::{ORDINARY_FRAME_BYTES, check_review_input, command_body_limit, command_decode_budget},
+};
 use checklist_api_registry_core::{
     AwaitedReceipt, Input, ReceiptWaitDeadline, RegistryCore, RegistryDispatch, auth_status_code,
     bearer, build_mutation, command_refusal_wire, mutation_headers, single,
@@ -161,6 +164,15 @@ async fn decode_command_input(
         return Err(Error::InvalidInput.into());
     }
     let limit = command_body_limit(method);
+    if let Some(frame) = parts.extensions.get::<Arc<JsonFrame>>() {
+        if frame.as_bytes().len() > limit
+            || (limit == ORDINARY_FRAME_BYTES
+                && frame.decoded_charge() > command_decode_budget(limit))
+        {
+            return Err(ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})));
+        }
+        return Ok(Input::decode_frame(method, frame, &parts.headers)?);
+    }
     let bytes = to_bytes(body, limit)
         .await
         .map_err(|_| ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})))?;

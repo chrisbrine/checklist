@@ -9,6 +9,10 @@ use checklist_store_runtime::identity::AgentAction;
 #[cfg(test)]
 use serde_json::Value;
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
+
+const MAX_CACHED_CATALOGS: usize = 64;
 
 /// Capabilities required to observe the complete catalog for one role.
 pub fn catalog_capabilities(role: &str) -> std::collections::BTreeSet<&'static str> {
@@ -29,11 +33,19 @@ pub fn known_agent_capability(name: &str) -> bool {
             .any(|action| action.capability == name)
 }
 
-/// The `tools/list` result: `service_info` and each permitted tool, joined from the
-/// definitions serialized once at start. The bytes equal the serialized object
-/// `{"_meta": {"checklist/workspace-project": project}, "tools": [...]}`, whose keys
-/// serialize in sorted order; `_meta` is present only with a workspace project.
-pub fn catalog_result(project: Option<String>, permitted: &[bool]) -> String {
+fn permission_bitset(permitted: &[bool]) -> Vec<u64> {
+    let registered = tools();
+    let words = registered.len().div_ceil(64);
+    let mut bits = vec![0u64; words];
+    for (index, (tool, allowed)) in registered.iter().zip(permitted).enumerate() {
+        if *allowed || tool.name == "service_info" {
+            bits[index / 64] |= 1u64 << (index % 64);
+        }
+    }
+    bits
+}
+
+fn assemble_tools_object(permitted: &[bool]) -> Arc<str> {
     let listed: Vec<&str> = tools()
         .iter()
         .zip(permitted)
@@ -41,14 +53,8 @@ pub fn catalog_result(project: Option<String>, permitted: &[bool]) -> String {
         .map(|(tool, _)| tool.published.as_str())
         .collect();
     let bytes: usize = listed.iter().map(|definition| definition.len() + 1).sum();
-    let mut result = String::with_capacity(bytes + 128);
-    result.push('{');
-    if let Some(project) = project {
-        result.push_str("\"_meta\":");
-        result.push_str(&json!({"checklist/workspace-project": project}).to_string());
-        result.push(',');
-    }
-    result.push_str("\"tools\":[");
+    let mut result = String::with_capacity(bytes + 16);
+    result.push_str("{\"tools\":[");
     for (index, definition) in listed.into_iter().enumerate() {
         if index > 0 {
             result.push(',');
@@ -56,7 +62,71 @@ pub fn catalog_result(project: Option<String>, permitted: &[bool]) -> String {
         result.push_str(definition);
     }
     result.push_str("]}");
-    result
+    Arc::from(result)
+}
+
+fn cached_base_catalog(bitset: &[u64], permitted: &[bool]) -> Arc<str> {
+    static CACHE: OnceLock<RwLock<HashMap<Vec<u64>, Arc<str>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read()
+        && let Some(hit) = guard.get(bitset)
+    {
+        return Arc::clone(hit);
+    }
+    let assembled = assemble_tools_object(permitted);
+    if let Ok(mut guard) = cache.write() {
+        if let Some(hit) = guard.get(bitset) {
+            return Arc::clone(hit);
+        }
+        if guard.len() >= MAX_CACHED_CATALOGS {
+            guard.clear();
+        }
+        guard.insert(bitset.to_vec(), Arc::clone(&assembled));
+    }
+    assembled
+}
+
+type ProjectCatalogCache = RwLock<HashMap<(Vec<u64>, String), Arc<str>>>;
+
+/// The cached serialized `tools/list` result, keyed by the role permission bitset
+/// (and optional workspace project). Avoids re-allocating and copying ~151 KiB on
+/// every `tools/list` call.
+pub fn catalog_result_shared(project: Option<String>, permitted: &[bool]) -> Arc<str> {
+    let bitset = permission_bitset(permitted);
+    let Some(project) = project else {
+        return cached_base_catalog(&bitset, permitted);
+    };
+    static PROJECT_CACHE: OnceLock<ProjectCatalogCache> = OnceLock::new();
+    let cache = PROJECT_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let key = (bitset, project);
+    if let Ok(guard) = cache.read()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Arc::clone(hit);
+    }
+    let base = cached_base_catalog(&key.0, permitted);
+    let meta = json!({"checklist/workspace-project": &key.1}).to_string();
+    let mut result = String::with_capacity(base.len() + meta.len() + 12);
+    result.push_str("{\"_meta\":");
+    result.push_str(&meta);
+    result.push(',');
+    result.push_str(&base[1..]);
+    let shared: Arc<str> = Arc::from(result);
+    if let Ok(mut guard) = cache.write() {
+        if let Some(hit) = guard.get(&key) {
+            return Arc::clone(hit);
+        }
+        if guard.len() >= MAX_CACHED_CATALOGS {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&shared));
+    }
+    shared
+}
+
+#[cfg(test)]
+pub(crate) fn catalog_result(project: Option<String>, permitted: &[bool]) -> String {
+    catalog_result_shared(project, permitted).to_string()
 }
 
 #[cfg(test)]

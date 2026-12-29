@@ -53,3 +53,20 @@ async fn a_store_receipt_failure_is_explained_on_the_settings_route() {
     assert_eq!(refused["reason"], "receipt_unreadable");
     assert_eq!(refused["retryable"], false);
 }
+
+#[test]
+fn decode_save_args_rejects_duplicate_keys_at_all_depths() {
+    let ok = br#"{"project_id":"proj-1","work_health_settings":{"enabled":true,"hours":4}}"#;
+    assert!(decode_save_args(ok, true).is_ok());
+    for dup in [
+        br#"{"project_id":"proj-1","project_id":"proj-2"}"#.as_slice(),
+        br#"{"project_id":"proj-1","work_health_settings":{"enabled":true,"enabled":false}}"#,
+        br#"{"project_id":"proj-1","work_health_settings":{"nested":{"a":1,"\u0061":2}}}"#,
+    ] {
+        assert!(
+            matches!(decode_save_args(dup, true), Err(Error::InvalidInput)),
+            "{}",
+            String::from_utf8_lossy(dup)
+        );
+    }
+}

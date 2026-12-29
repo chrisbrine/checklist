@@ -74,10 +74,7 @@ fn routes(service: MediaIntake, respond: ProjectResponse, document: bool) -> Rou
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, Fault> {
-    singleton(headers, "authorization")?
-        .and_then(|header| header.strip_prefix("Bearer "))
-        .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace))
-        .ok_or_else(|| AuthError::Unauthenticated.into())
+    crate::base::media_bearer(headers).map_err(Into::into)
 }
 
 async fn handle(routes: Routes, method: Method, request: Request) -> Response {
@@ -210,7 +207,7 @@ async fn intake_body(
         return Err(Error::InvalidInput.into());
     }
     if singleton(&parts.headers, "content-encoding")?
-        .is_some_and(|s| !s.eq_ignore_ascii_case("identity"))
+        .is_some_and(|s| !s.trim().eq_ignore_ascii_case("identity"))
     {
         return Ok(Err((
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -394,20 +391,7 @@ fn singleton<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'
 }
 
 fn status(code: &str) -> StatusCode {
-    match code {
-        "INVALID_INPUT" => StatusCode::BAD_REQUEST,
-        "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
-        "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
-        "NOT_FOUND" => StatusCode::NOT_FOUND,
-        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "OWNER_PROOF_REFUSED" => StatusCode::FORBIDDEN,
-        "COMMAND_RESULT_EXPIRED" | "ORIGINAL_CLEANED" => StatusCode::GONE,
-        "RESULT_TOO_LARGE" | "CAPACITY_EXCEEDED" => StatusCode::PAYLOAD_TOO_LARGE,
-        "STORE_UNAVAILABLE"
-        | "STORE_FENCED"
-        | "STORE_CONTINUITY_UNPROVED"
-        | "OBJECT_STORE_UNAVAILABLE" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::CONFLICT,
-    }
+    crate::base::media_status(code)
 }
 
 fn error_wire(code: &str, details: Value, id: Option<CommandId>, outcome: &str) -> Value {

@@ -1,59 +1,36 @@
 use crate::identity::InvalidIdentity;
+use checklist_wire::json_input::canonicalize_json;
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
 
 mod number;
 
-/// Canonicalize the companion without losing the original numeric tokens.
+/// Canonicalize the companion in a single pass without losing original numeric tokens.
 /// The command decoder checks unique keys before calling this function.
 pub fn canonical_content(value: &RawValue) -> Result<String, InvalidIdentity> {
-    let mut result = String::new();
-    canonical(value, &mut result).ok_or(InvalidIdentity)?;
-    Ok(result)
+    canonicalize_json(value.get(), number::canonical).ok_or(InvalidIdentity)
 }
 
-fn canonical(value: &RawValue, out: &mut String) -> Option<()> {
-    let raw = value.get();
-    // All accepted v1 object fields have fixed ASCII names.
-    match raw.as_bytes().first()? {
-        b'{' => canonical_object(raw, out)?,
-        b'[' => canonical_array(raw, out)?,
-        b'-' | b'0'..=b'9' => out.push_str(&number::canonical(raw)?),
-        b'"' => {
-            let string: String = serde_json::from_str(raw).ok()?;
-            out.push_str(
-                &serde_json::to_string(&string).expect("serializing a string is infallible"),
-            );
-        }
-        _ => out.push_str(raw),
-    }
-    Some(())
-}
+#[cfg(test)]
+mod tests {
+    use super::canonical_content;
+    use serde_json::value::RawValue;
 
-fn canonical_object(raw: &str, out: &mut String) -> Option<()> {
-    let map: BTreeMap<String, &RawValue> = serde_json::from_str(raw).ok()?;
-    out.push('{');
-    for (index, (key, value)) in map.into_iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        out.push_str(&serde_json::to_string(&key).expect("serializing a string is infallible"));
-        out.push(':');
-        canonical(value, out)?;
+    #[test]
+    fn single_pass_canonical_content_preserves_exact_numbers_escapes_and_ordering() {
+        let raw = RawValue::from_string(
+            r#"{ "z": [1.2300e+03, 18446744073709551616, -0.0, true, false, null, "\u0061\"b"], "a": { "\u0062": 2, "a": 1 } }"#.into(),
+        )
+        .unwrap();
+        let out = canonical_content(&raw).unwrap();
+        assert_eq!(
+            out,
+            r#"{"a":{"a":1,"b":2},"z":[1230,18446744073709551616,-0,true,false,null,"a\"b"]}"#
+        );
+        let distinct = RawValue::from_string(r#"{"x":18446744073709551617}"#.into()).unwrap();
+        let base = RawValue::from_string(r#"{"x":18446744073709551616}"#.into()).unwrap();
+        assert_ne!(
+            canonical_content(&base).unwrap(),
+            canonical_content(&distinct).unwrap()
+        );
     }
-    out.push('}');
-    Some(())
-}
-
-fn canonical_array(raw: &str, out: &mut String) -> Option<()> {
-    let values: Vec<&RawValue> = serde_json::from_str(raw).ok()?;
-    out.push('[');
-    for (index, value) in values.into_iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        canonical(value, out)?;
-    }
-    out.push(']');
-    Some(())
 }

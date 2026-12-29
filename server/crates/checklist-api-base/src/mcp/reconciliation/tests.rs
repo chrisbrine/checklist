@@ -239,6 +239,18 @@ fn splice_raw_receipt_attaches_reconciliation_within_budget() {
     );
     assert_eq!(splice_raw_receipt(spliced.clone(), &ctx, 4096), spliced);
     assert_eq!(splice_raw_receipt(raw.clone(), &ctx, raw.len() + 4), raw);
+
+    // Nested string or object containing "reconciliation": must not block top-level splice.
+    let nested = format!(
+        "{{\"command_id\":\"{CMD}\",\"command_outcome\":\"succeeded\",\"data\":{{\"body\":\"\\\"reconciliation\\\": ok\",\"nested\":{{\"reconciliation\":{{}}}}}}}}"
+    );
+    let spliced_nested = splice_raw_receipt(nested, &ctx, 4096);
+    let parsed_nested: Value = serde_json::from_str(&spliced_nested).expect("valid spliced nested");
+    assert_eq!(parsed_nested["reconciliation"]["outcome"], "applied");
+    assert_eq!(
+        splice_raw_receipt(spliced_nested.clone(), &ctx, 4096),
+        spliced_nested
+    );
 }
 
 #[test]

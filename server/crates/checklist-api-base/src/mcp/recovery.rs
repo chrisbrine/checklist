@@ -41,14 +41,7 @@ pub fn format_tool_error(code: &str, mut details: Value) -> Value {
     error
 }
 
-/// Prepend `"write_outcome":"applied"` to a raw succeeded command JSON object
-/// without re-parsing exact numeric literals in `data`.
-pub fn apply_applied_raw(raw: String) -> String {
-    if !raw.starts_with('{') || raw.contains("\"write_outcome\"") {
-        return raw;
-    }
-    raw.replacen('{', "{\"write_outcome\":\"applied\",", 1)
-}
+pub use super::apply_applied_raw;
 
 /// Extract reply fields, invoke `classify`, and decorate the MCP reply in place.
 pub fn decorate_with(
@@ -98,36 +91,37 @@ pub fn decorate_tool_reply(result: &mut Value, hint: &CallHint<'_>, spec: Outcom
         result["isError"] == true,
         result.get("content").and_then(|c| c.get(0)).is_some(),
     );
-    let Some(data) = result
-        .get_mut("structuredContent")
-        .filter(|v| v.is_object())
-    else {
-        return;
+    let text = {
+        let Some(data) = result
+            .get_mut("structuredContent")
+            .filter(|v| v.is_object())
+        else {
+            return;
+        };
+        let changed = if !is_error {
+            decorate_success(data, hint, &spec)
+        } else {
+            decorate_error(data, hint, &spec);
+            true
+        };
+        (changed && sync).then(|| data.to_string())
     };
-    if !is_error {
-        decorate_success(data, hint, &spec);
-    } else {
-        decorate_error(data, hint, &spec);
-    }
-    if let Some(text) = sync.then(|| data.to_string())
-        && let Some(slot) = result.get_mut("content").and_then(|c| c.get_mut(0))
-    {
-        slot["text"] = json!(text);
+    if let (Some(text), Some(slot)) = (text, result.get_mut("content").and_then(|c| c.get_mut(0))) {
+        slot["text"] = Value::String(text);
     }
 }
 
-fn decorate_success(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
-    let has_outcome = data.get("command_outcome").is_some();
-    if hint.read_only && !has_outcome {
-        return;
+fn decorate_success(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) -> bool {
+    if hint.read_only && data.get("command_outcome").is_none() {
+        return false;
     }
     data["write_outcome"] = spec.write_outcome.clone();
     let Some(outcome) = spec.write_outcome.as_str() else {
-        return;
+        return true;
     };
     if !matches!(outcome, "accepted" | "unknown") {
         super::reconciliation::attach_for_mcp(data, hint, false, &spec.code);
-        return;
+        return true;
     }
     let next = actions::accepted_next_action(hint, data).or_else(|| {
         (outcome == "unknown")
@@ -137,13 +131,14 @@ fn decorate_success(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
     let (code, resource, advice) = if outcome == "accepted" {
         ("OPERATION_ACCEPTED", "operation", advice_for_accepted())
     } else {
+        let resource = if data.get("operation_id").is_some() {
+            "operation"
+        } else {
+            "command"
+        };
         (
             "COMMAND_OUTCOME_UNKNOWN",
-            if data.get("operation_id").is_some() {
-                "operation"
-            } else {
-                "command"
-            },
+            resource,
             unknown_advice("COMMAND_OUTCOME_UNKNOWN", &Value::Null),
         )
     };
@@ -162,6 +157,7 @@ fn decorate_success(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
     }
     data["recovery"] = recovery;
     super::reconciliation::attach_for_mcp(data, hint, false, code);
+    true
 }
 
 fn decorate_error(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
@@ -312,6 +308,8 @@ fn terminal_advice(code: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod decoration_tests;
 #[cfg(test)]
 mod media_round_tests;
 #[cfg(test)]

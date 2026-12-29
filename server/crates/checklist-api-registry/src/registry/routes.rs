@@ -1,6 +1,6 @@
 use super::Registry;
+use super::route_index::ClientRouteIndex;
 use axum::http::Method;
-use checklist_api::base::target::path_matches;
 use checklist_api::{agents, media_intake};
 use checklist_api_identity::browser;
 use checklist_api_objects::object_routes::{OBJECT_GET_PATHS, OBJECT_POST_PATHS};
@@ -42,25 +42,10 @@ impl Registry {
 
     /// Match the request target before the router decodes path parameters.
     pub fn client_route_allowed(method: &Method, raw_path: &str) -> bool {
-        static ROUTES: OnceLock<Vec<Route>> = OnceLock::new();
-        let routes = ROUTES.get_or_init(|| {
-            deployment_routes()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|route| route.access == Access::Client)
-                .collect()
-        });
-        let verb = method.as_str();
-        let exact = routes
-            .binary_search_by(|route| (route.method, route.path.as_str()).cmp(&(verb, raw_path)))
-            .is_ok_and(|index| !routes[index].path.contains('{'));
-        exact
-            || browser::owner_web_route_allowed(method, raw_path)
-            || routes.iter().any(|route| {
-                route.method == verb
-                    && route.path.contains('{')
-                    && path_matches(&route.path, raw_path)
-            })
+        static ROUTES: OnceLock<ClientRouteIndex> = OnceLock::new();
+        ROUTES
+            .get_or_init(ClientRouteIndex::build)
+            .allows(method, raw_path)
     }
 }
 

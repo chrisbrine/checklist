@@ -13,7 +13,8 @@ use axum::{
 };
 use checklist_api_identity::browser::{BrowserApi, Observation};
 use checklist_api_registry::registry::Registry;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
+use std::sync::Arc;
 use tokio::sync::watch;
 use tower::ServiceExt;
 #[derive(Clone, Copy)]
@@ -27,13 +28,9 @@ impl Bridge {
             .extensions()
             .get::<ConnectInfo<TransportOutput>>()
             .and_then(|ConnectInfo(output)| output.addresses)
-            .is_some_and(|(local, peer)| self.matches(local, peer))
-    }
-    fn matches(self, local: SocketAddr, peer: SocketAddr) -> bool {
-        local.ip() == self.server && peer.ip() == self.gateway
+            .is_some_and(|(local, peer)| local.ip() == self.server && peer.ip() == self.gateway)
     }
 }
-#[derive(Clone)]
 struct Ingress {
     api: BrowserApi,
     owner_writes: bool,
@@ -66,43 +63,38 @@ pub(super) fn layer(
             )
             .merge(routing::media_watch_ingress(media_watch, budget.clone()))
             .merge(routing::stream_ingress(streams, budget));
-            let authority = config
-                .authority
-                .as_ref()
-                .map(|s| s.0.as_str())
-                .unwrap_or_default();
+            let authority = config.authority.as_ref().map_or("", |s| s.0.as_str());
             (
                 Bridge { server, gateway },
                 authority.to_owned(),
                 routing::client_egress(router),
             )
         });
-    let ingress = Ingress {
+    let ingress = Arc::new(Ingress {
         api,
         native: native.clone(),
         private,
         owner_writes: config.browser_m4_enabled,
-    };
+    });
     Router::new()
         .fallback_service(native)
         .layer(middleware::from_fn(move |request: Request, next: Next| {
-            let ingress = ingress.clone();
+            let ingress = Arc::clone(&ingress);
             async move { ingress.dispatch(request, next).await }
         }))
 }
 impl Ingress {
-    async fn dispatch(self, request: Request, next: Next) -> Response {
-        let method = request.method();
-        let path = request.uri().path();
-        if let Some((bridge, authority, router)) = self.private
+    async fn dispatch(&self, request: Request, next: Next) -> Response {
+        let (method, path) = (request.method(), request.uri().path());
+        if let Some((bridge, authority, router)) = &self.private
             && bridge.verified(&request)
         {
-            let observation = Observation::start(request.method(), request.uri().path());
+            let observation = Observation::start(method, path);
             let response = private_request(
                 &self.api,
-                &authority,
+                authority,
                 router,
-                self.native,
+                &self.native,
                 request,
                 self.owner_writes,
             )
@@ -110,8 +102,9 @@ impl Ingress {
             observation.record(&response);
             return response;
         }
-        if (Registry::client_protected_route(method, path)
-            || checklist_api_identity::browser::owner_route(method, path))
+        if self.api.has_browser_bearer(request.headers())
+            && (Registry::client_protected_route(method, path)
+                || checklist_api_identity::browser::owner_route(method, path))
             && let Some(denied) = self.api.reject_published_browser(request.headers()).await
         {
             return denied;
@@ -122,8 +115,8 @@ impl Ingress {
 async fn private_request(
     api: &BrowserApi,
     authority: &str,
-    router: Router,
-    native: Router,
+    router: &Router,
+    native: &Router,
     request: Request,
     owner_writes: bool,
 ) -> Response {
@@ -137,7 +130,8 @@ async fn private_request(
     let method = request.method();
     let path = request.uri().path();
     let browser_allowed = Registry::browser_route_allowed(method, path);
-    let owner_route = !browser_allowed && checklist_api_identity::browser::owner_route(method, path);
+    let owner_route =
+        !browser_allowed && checklist_api_identity::browser::owner_route(method, path);
     if owner_route && !owner_writes {
         return api.reject_private_route();
     }
@@ -152,12 +146,19 @@ async fn private_request(
         return denied;
     }
     if owner_route && checklist_api_identity::browser::delegates_to_native(method, path) {
-        return checklist_api_identity::browser::dispatch_owner_native(api, request, |req| async move {
-            native.oneshot(req).await.expect("router is infallible")
-        })
+        let native = native.clone();
+        return checklist_api_identity::browser::dispatch_owner_native(
+            api,
+            request,
+            |req| async move { native.oneshot(req).await.expect("router is infallible") },
+        )
         .await;
     }
-    router.oneshot(request).await.expect("router is infallible")
+    router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router is infallible")
 }
 pub(super) struct BrowserWakes {
     generation: u64,
@@ -254,6 +255,12 @@ pub(super) fn protect_client_routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
+    impl Bridge {
+        fn matches(self, local: SocketAddr, peer: SocketAddr) -> bool {
+            local.ip() == self.server && peer.ip() == self.gateway
+        }
+    }
     #[test]
     fn private_ingress_checks_both_kernel_addresses() {
         let bridge = Bridge {

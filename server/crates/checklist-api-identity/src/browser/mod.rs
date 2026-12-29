@@ -102,6 +102,10 @@ impl BrowserApi {
         BrowserActivity::new(self.identity.access_handle(), reader, project).await
     }
 
+    pub fn has_browser_bearer(&self, headers: &HeaderMap) -> bool {
+        bearer(headers).is_ok_and(|access| access.starts_with("browser."))
+    }
+
     pub async fn reject_published_browser(&self, headers: &HeaderMap) -> Option<Response> {
         let access = bearer(headers).ok()?;
         if !access.starts_with("browser.") {
@@ -164,7 +168,12 @@ impl BrowserApi {
         self.reject_in(extensions, error)
     }
 
-    pub fn owner_json(&self, extensions: &Extensions, status: StatusCode, data: &Value) -> Response {
+    pub fn owner_json(
+        &self,
+        extensions: &Extensions,
+        status: StatusCode,
+        data: &Value,
+    ) -> Response {
         self.json_status(extensions, status, data)
     }
 

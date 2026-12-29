@@ -1,19 +1,27 @@
-use super::{
-    MAX_ROWS, MediaView, ReadKind, TARGET_BYTES, View, id_valid,
-    media_view::{parse_match_fields, parse_media_filter},
-    workspace_query,
-};
-use crate::{browser_selector, json_input};
+mod filter;
+
+use super::{MAX_ROWS, MediaView, ReadKind, TARGET_BYTES, View, id_valid, workspace_query};
+use crate::browser_selector;
+use filter::{CachedFilter, filter, match_fields, media_filter, parse_cached, sextet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub struct QueryError;
 
-#[derive(Default, Serialize)]
-pub struct ReadQuery(BTreeMap<String, String>);
+#[derive(Default)]
+pub struct ReadQuery {
+    params: BTreeMap<String, String>,
+    cached: Option<CachedFilter>,
+}
 
-#[derive(Deserialize)]
+impl Serialize for ReadQuery {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.params.serialize(serializer)
+    }
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TicketFilter {
     pub view: View,
@@ -42,8 +50,15 @@ impl ReadQuery {
     fn insert(&mut self, kind: ReadKind, pair: &str) -> Result<(), QueryError> {
         let (key, value) = pair.split_once('=').ok_or(QueryError)?;
         let value = decode_component(value, true)?;
-        if !accepted(kind, key, &value) || self.0.insert(key.to_owned(), value).is_some() {
+        let parsed_filter = parse_cached(kind, key, &value)?;
+        if parsed_filter.is_none() && !accepted(kind, key, &value) {
             return Err(QueryError);
+        }
+        if self.params.insert(key.to_owned(), value).is_some() {
+            return Err(QueryError);
+        }
+        if let Some(parsed) = parsed_filter {
+            self.cached = Some(parsed);
         }
         Ok(())
     }
@@ -69,11 +84,11 @@ impl ReadQuery {
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0.get(key).map(String::as_str)
+        self.params.get(key).map(String::as_str)
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.0.contains_key(key)
+        self.params.contains_key(key)
     }
 
     pub fn limit(&self, default: usize) -> usize {
@@ -83,21 +98,30 @@ impl ReadQuery {
     }
 
     pub fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.0
+        self.params
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
     pub fn ticket_filter(&self) -> Option<TicketFilter> {
-        self.get("filter").and_then(filter)
+        match &self.cached {
+            Some(CachedFilter::Ticket(parsed)) => Some(parsed.clone()),
+            _ => self.get("filter").and_then(filter),
+        }
     }
 
     pub fn media_filter(&self) -> Option<MediaView> {
-        self.get("filter").and_then(media_filter)
+        match &self.cached {
+            Some(CachedFilter::Media(parsed)) => Some(parsed.clone()),
+            _ => self.get("filter").and_then(media_filter),
+        }
     }
 
     pub fn match_fields(&self) -> Option<Vec<String>> {
-        self.get("match").and_then(match_fields)
+        match &self.cached {
+            Some(CachedFilter::MatchFields(parsed)) => Some(parsed.clone()),
+            _ => self.get("match").and_then(match_fields),
+        }
     }
 
     pub fn ticket_ids(&self) -> Option<Vec<&str>> {
@@ -109,13 +133,16 @@ impl ReadQuery {
     }
 
     pub fn without_cursor(&self) -> Self {
-        let mut query = Self(self.0.clone());
-        query.0.remove("cursor");
-        query.0.remove("directions");
-        query.0.remove("tickets");
-        query.0.remove("members");
-        query.0.remove("facets");
-        query
+        let mut params = self.params.clone();
+        params.remove("cursor");
+        params.remove("directions");
+        params.remove("tickets");
+        params.remove("members");
+        params.remove("facets");
+        Self {
+            params,
+            cached: self.cached.clone(),
+        }
     }
 }
 
@@ -138,12 +165,7 @@ fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
     use ReadKind::*;
     match (kind, key) {
         (
-            Tickets
-            | NeedsYou
-            | Triages
-            | Epics
-            | WorkspaceActivity
-            | WorkspaceOverviewSummary,
+            Tickets | NeedsYou | Triages | Epics | WorkspaceActivity | WorkspaceOverviewSummary,
             "text",
         ) => value.len() <= 4000 && !value.contains('\0'),
         (Tickets, "filter") => filter(value).is_some(),
@@ -241,57 +263,6 @@ pub fn strong_etag(value: &str) -> bool {
             tag.bytes()
                 .all(|byte| byte == b'!' || (b'#'..=b'~').contains(&byte))
         })
-}
-
-fn filter(value: &str) -> Option<TicketFilter> {
-    let bytes = base64url(value)?;
-    let result = json_input::decode(&bytes).ok()?;
-    let parsed: TicketFilter = serde_json::from_value(result).ok()?;
-    (matches!(
-        parsed.view.surface.as_str(),
-        "tickets" | "archived" | "trash"
-    ) && parsed.view.valid())
-    .then_some(parsed)
-}
-
-fn media_filter(value: &str) -> Option<MediaView> {
-    let bytes = base64url(value)?;
-    parse_media_filter(&bytes)
-}
-
-fn match_fields(value: &str) -> Option<Vec<String>> {
-    let bytes = base64url(value)?;
-    parse_match_fields(&bytes)
-}
-
-fn base64url(value: &str) -> Option<Vec<u8>> {
-    if value.len() % 4 == 1 || value.is_empty() {
-        return None;
-    }
-    let mut output = Vec::with_capacity(value.len() * 3 / 4);
-    let mut pending: u16 = 0;
-    let mut bits = 0;
-    for byte in value.bytes() {
-        pending = (pending << 6) | u16::from(sextet(byte)?);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            output.push((pending >> bits) as u8);
-            pending &= (1 << bits) - 1;
-        }
-    }
-    (pending == 0).then_some(output)
-}
-
-fn sextet(byte: u8) -> Option<u8> {
-    Some(match byte {
-        b'A'..=b'Z' => byte - b'A',
-        b'a'..=b'z' => byte - b'a' + 26,
-        b'0'..=b'9' => byte - b'0' + 52,
-        b'-' => 62,
-        b'_' => 63,
-        _ => return None,
-    })
 }
 
 pub(super) fn decode_component(value: &str, form: bool) -> Result<String, QueryError> {

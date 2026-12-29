@@ -186,4 +186,30 @@ fn startup_path_caches_process_identity_before_opening_dependencies() {
         initialize.contains("init_process_identity()"),
         "initialize_process must cache the process identity: {initialize}"
     );
+    assert!(
+        initialize.contains("log_panic_location(info.location())"),
+        "initialize_process must install panic location hook: {initialize}"
+    );
+}
+
+#[test]
+fn panic_hook_logs_location_without_leaking_payloads() {
+    let capture = Capture::default();
+    let writer = capture.clone();
+    let subscriber = log_subscriber(move || writer.clone(), EnvFilter::new("error"));
+    let loc = std::panic::Location::caller();
+    tracing::subscriber::with_default(subscriber, || {
+        super::log_panic_location(Some(loc));
+        super::log_panic_location(None);
+    });
+    let lines = capture.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let with_loc = &lines[0]["fields"];
+    assert_eq!(with_loc["message"], "server task panicked");
+    assert_eq!(with_loc["file"], loc.file());
+    assert_eq!(with_loc["line"], loc.line());
+    assert_eq!(with_loc["column"], loc.column());
+    let without_loc = &lines[1]["fields"];
+    assert_eq!(without_loc["message"], "server task panicked");
+    assert!(without_loc.get("file").is_none());
 }

@@ -28,13 +28,19 @@ fn parse_owner_headers(headers: &HeaderMap) -> Result<Option<OwnerHeaders>, Erro
     }
 }
 
+/// Parse a strict `Bearer <token>` header value (non-empty, `<= max_len`, no whitespace).
+pub fn parse_bearer_token(value: &str, max_len: usize) -> Option<&str> {
+    let (scheme, token) = value.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer")
+        && !token.is_empty()
+        && token.len() <= max_len
+        && !token.contains(char::is_whitespace))
+    .then_some(token)
+}
+
 pub fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
     field(headers, "authorization")?
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, value)| {
-            scheme.eq_ignore_ascii_case("bearer") && !value.is_empty() && value.len() <= 128
-        })
-        .map(|(_, value)| value)
+        .and_then(|value| parse_bearer_token(value, 128))
         .ok_or(AuthError::Unauthenticated)
 }
 
@@ -57,14 +63,7 @@ pub fn agent_bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
     field(headers, "authorization")
         .ok()
         .flatten()
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, token)| {
-            scheme.eq_ignore_ascii_case("bearer")
-                && !token.is_empty()
-                && token.len() <= 256
-                && !token.contains(' ')
-        })
-        .map(|(_, token)| token)
+        .and_then(|value| parse_bearer_token(value, 256))
         .ok_or(AuthError::Unauthenticated)
 }
 

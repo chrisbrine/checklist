@@ -29,7 +29,10 @@ fn encode(out: &mut Vec<u8>, value: &Value) {
         }
         Value::Number(value) => {
             atom(out, "number");
-            atom(out, &number(value.as_f64().expect("finite JSON number")));
+            match value.as_f64().filter(|n| n.is_finite()) {
+                Some(finite) => atom(out, &number(finite)),
+                None => atom(out, &value.to_string()),
+            }
         }
         Value::Array(values) => {
             atom(out, "array");

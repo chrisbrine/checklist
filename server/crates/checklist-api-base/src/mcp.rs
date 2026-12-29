@@ -117,3 +117,17 @@ fn header_single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let first = values.next()?.to_str().ok();
     values.next().is_none().then_some(first).flatten()
 }
+
+pub(crate) use checklist_wire::json_input::{has_top_level_json_key, is_empty_json_object};
+
+/// Prepend `"write_outcome":"applied"` to a raw succeeded command JSON object
+/// without re-parsing exact numeric literals in `data`.
+pub fn apply_applied_raw(raw: String) -> String {
+    if !raw.starts_with('{') || has_top_level_json_key(&raw, "write_outcome") {
+        return raw;
+    }
+    if is_empty_json_object(&raw) {
+        return "{\"write_outcome\":\"applied\"}".into();
+    }
+    raw.replacen('{', "{\"write_outcome\":\"applied\",", 1)
+}

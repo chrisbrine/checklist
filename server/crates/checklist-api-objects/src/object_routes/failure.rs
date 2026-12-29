@@ -166,13 +166,17 @@ impl From<checklist_store_core::Error> for Failure {
         }
         let status = match error {
             Error::InvalidInput => StatusCode::BAD_REQUEST,
-            Error::Unauthorized | Error::OwnerProofRefused => StatusCode::FORBIDDEN,
+            Error::Unauthorized | Error::CapabilityForbidden | Error::OwnerProofRefused => {
+                StatusCode::FORBIDDEN
+            }
             Error::NotFound => StatusCode::NOT_FOUND,
             Error::ResultExpired => StatusCode::GONE,
-            Error::Conflict | Error::IdempotencyConflict | Error::AdmissionRequired => {
-                StatusCode::CONFLICT
-            }
-            _ => StatusCode::SERVICE_UNAVAILABLE,
+            Error::ResultTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Error::Database(_)
+            | Error::Migration(_)
+            | Error::Fenced
+            | Error::ContinuityUnproved => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::CONFLICT,
         };
         Self::new(status, error.code())
     }

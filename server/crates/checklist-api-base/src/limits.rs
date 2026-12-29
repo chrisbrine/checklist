@@ -1,5 +1,12 @@
-pub use checklist_wire::json_input::mcp::mcp_tool_request_bytes as mcp_tool_body_limit;
+mod mcp_input;
+
+#[cfg(test)]
+use checklist_wire::json_input::mcp::mcp_id_fast_strict;
+pub use checklist_wire::json_input::mcp::{
+    ByteCounter, encode_mcp_rpc, mcp_inbox_budget, mcp_tool_request_bytes as mcp_tool_body_limit,
+};
 use checklist_wire::json_input::mcp::{MAX_MCP_REQUEST_BYTES, REVIEW_MCP_TOOLS};
+pub use mcp_input::{McpEnvelopeFields, McpInput, McpInputError, read_mcp_body};
 
 pub const KIB: usize = 1024;
 pub const MIB: usize = 1024 * KIB;
@@ -52,87 +59,6 @@ pub fn check_review_input(bytes: &[u8], limit: usize) -> Result<(), LimitError> 
         decoded_json_charge(bytes, command_decode_budget(limit))?;
     }
     Ok(())
-}
-
-const EMPTY_RAW_RESULT_LEN: usize =
-    r#"{"isError":false,"content":[{"type":"text","text":""}],"structuredContent":}"#.len();
-const JSON_INBOX_OVERHEAD: usize =
-    r#"{"jsonrpc":"2.0","id":,"result":}"#.len() + EMPTY_RAW_RESULT_LEN;
-const SSE_INBOX_OVERHEAD: usize =
-    "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":,\"result\":}\n\n".len()
-        + EMPTY_RAW_RESULT_LEN;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum McpInputError {
-    TooLarge,
-    InvalidJson,
-}
-
-pub struct McpInput {
-    pub bytes: axum::body::Bytes,
-    pub charge: usize,
-}
-
-/// The method, ID and raw params that `McpInput::parse_mcp` reads from an envelope.
-pub type McpEnvelopeFields<'a, 'r> = (&'a str, Option<&'r serde_json::Value>, Option<&'a str>);
-
-impl McpInput {
-    fn enforce_limit(&self, method: Option<&str>, tool: Option<&str>) -> Result<(), McpInputError> {
-        let limit = if method == Some("tools/call") {
-            mcp_tool_body_limit(tool.unwrap_or_default())
-        } else {
-            command_body_limit("")
-        };
-        if self.bytes.len() > limit || self.charge > command_decode_budget(limit) {
-            return Err(McpInputError::TooLarge);
-        }
-        Ok(())
-    }
-
-    /// Parse an MCP JSON-RPC frame once on the fast path, validating `params`
-    /// with `parse_strict` without re-parsing the outer envelope. The caller
-    /// still validates the method and ID of a returned envelope.
-    pub fn parse_mcp<'a, R>(
-        &'a self,
-        parse_envelope: impl FnOnce(&'a str) -> Option<R>,
-        inspect: impl for<'r> FnOnce(&'r R) -> McpEnvelopeFields<'a, 'r>,
-        parse_strict: impl Fn(&str) -> Option<serde_json::Value>,
-    ) -> Result<Option<(R, serde_json::Value)>, McpInputError> {
-        let text = std::str::from_utf8(&self.bytes).map_err(|_| McpInputError::InvalidJson)?;
-        let Some(rpc) = parse_envelope(text) else {
-            let req = parse_strict(text).ok_or(McpInputError::InvalidJson)?;
-            self.enforce_limit(req["method"].as_str(), req["params"]["name"].as_str())?;
-            return Ok(None);
-        };
-        let (method, id, raw_params) = inspect(&rpc);
-        if !mcp_id_fast_strict(text, id, raw_params) {
-            let req = parse_strict(text).ok_or(McpInputError::InvalidJson)?;
-            self.enforce_limit(req["method"].as_str(), req["params"]["name"].as_str())?;
-            let params = raw_params.map_or_else(
-                || serde_json::Value::Object(serde_json::Map::new()),
-                |_| req["params"].clone(),
-            );
-            return Ok(Some((rpc, params)));
-        }
-        let params = match raw_params {
-            Some(raw) => parse_strict(raw).ok_or(McpInputError::InvalidJson)?,
-            None => serde_json::Value::Object(serde_json::Map::new()),
-        };
-        self.enforce_limit(Some(method), params["name"].as_str())?;
-        Ok(Some((rpc, params)))
-    }
-}
-
-pub async fn read_mcp_body(
-    body: axum::body::Body,
-    limit: usize,
-) -> Result<McpInput, McpInputError> {
-    let bytes = axum::body::to_bytes(body, limit)
-        .await
-        .map_err(|_| McpInputError::TooLarge)?;
-    let charge = decoded_json_charge(&bytes, command_decode_budget(limit))
-        .map_err(|_| McpInputError::TooLarge)?;
-    Ok(McpInput { bytes, charge })
 }
 
 /// Why a charged request body could not be read.
@@ -196,93 +122,6 @@ fn grow_charged<P>(
     bytes
         .try_reserve_exact(target - bytes.len())
         .map_err(|_| BodyError::Busy)
-}
-
-fn mcp_id_fast_strict(
-    text: &str,
-    id: Option<&serde_json::Value>,
-    params_raw: Option<&str>,
-) -> bool {
-    match id {
-        None | Some(serde_json::Value::String(_) | serde_json::Value::Bool(_)) => true,
-        Some(serde_json::Value::Number(n)) => {
-            n.as_f64().is_some_and(f64::is_finite) && !has_nested_brace(text, params_raw)
-        }
-        Some(_) => false,
-    }
-}
-
-fn has_nested_brace(text: &str, params_raw: Option<&str>) -> bool {
-    let trimmed = text.trim_start();
-    let rest = trimmed.strip_prefix('{').unwrap_or(trimmed);
-    let Some(raw) = params_raw else {
-        return rest.as_bytes().contains(&b'{');
-    };
-    let Some(start) = (raw.as_ptr() as usize).checked_sub(rest.as_ptr() as usize) else {
-        return true;
-    };
-    let end = start.saturating_add(raw.len());
-    end > rest.len()
-        || rest.as_bytes()[..start].contains(&b'{')
-        || rest.as_bytes()[end..].contains(&b'{')
-}
-
-pub(crate) struct ByteCounter(pub(crate) usize);
-
-impl std::io::Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Compute the remaining `session_inbox` byte budget without allocating the
-/// outer JSON-RPC / raw tool envelopes.
-pub fn mcp_inbox_budget(total_bytes: usize, id: &serde_json::Value, sse: bool) -> usize {
-    let mut id_len = ByteCounter(0);
-    let _ = serde_json::to_writer(&mut id_len, id);
-    let overhead = id_len.0
-        + if sse {
-            SSE_INBOX_OVERHEAD
-        } else {
-            JSON_INBOX_OVERHEAD
-        };
-    total_bytes.saturating_sub(overhead)
-}
-
-#[derive(serde::Serialize)]
-struct RpcResultEnvelope<'a> {
-    jsonrpc: &'static str,
-    id: &'a serde_json::Value,
-    result: &'a serde_json::Value,
-}
-
-/// Serialize a JSON-RPC result envelope directly in one pass without an
-/// intermediate `result.to_string()` copy.
-pub fn encode_mcp_rpc(id: &serde_json::Value, result: &serde_json::Value, sse: bool) -> String {
-    let envelope = RpcResultEnvelope {
-        jsonrpc: "2.0",
-        id,
-        result,
-    };
-    let mut out = if sse {
-        let mut out = Vec::from(&b"event: message\ndata: "[..]);
-        serde_json::to_writer(&mut out, &envelope).expect("JSON-RPC serialization is infallible");
-        out.extend_from_slice(b"\n\n");
-        String::from_utf8(out).expect("JSON-RPC serialization is UTF-8")
-    } else {
-        serde_json::to_string(&envelope).expect("JSON-RPC serialization is infallible")
-    };
-    // A reply above the ordinary output pool is charged by its capacity, so
-    // drop the serializer's doubling slack before it is reserved.
-    if out.len() > ORDINARY_OUTPUT_BYTES {
-        out.shrink_to_fit();
-    }
-    out
 }
 
 /// Estimate the storage needed to decode a JSON frame before building a tree.

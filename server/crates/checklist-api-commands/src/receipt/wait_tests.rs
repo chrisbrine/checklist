@@ -254,3 +254,24 @@ async fn assert_stalled_final_read(duration: Duration) {
     assert_eq!(err.code(), "STORE_UNAVAILABLE");
     assert!((duration..=duration + Duration::from_millis(1)).contains(&started.elapsed()));
 }
+
+#[tokio::test(start_paused = true)]
+async fn receipt_wait_preserves_valid_receipt_observed_at_exact_deadline() {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+    let (_tx, wakes) = watch::channel(());
+    let duration = Duration::from_secs(5);
+    let observe = || async {
+        // Advance to the exact deadline during the read poll (observed_at == deadline).
+        let mut step = pin!(tokio::time::advance(duration));
+        let _ = step.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        Ok(preview_receipt())
+    };
+    let (_, _, finished, _) = wait_for_receipt(observe, wakes, Some(duration))
+        .await
+        .expect("valid receipt returned at exact deadline must not be discarded");
+    assert_eq!(finished, Some(true));
+}

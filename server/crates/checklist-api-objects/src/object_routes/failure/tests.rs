@@ -64,3 +64,44 @@ fn other_failures_are_unchanged() {
     let unknown = Failure::new(StatusCode::CONFLICT, "RECEIPT_UNAVAILABLE");
     assert!(unknown.receipt_response().is_err());
 }
+
+#[test]
+fn store_error_status_and_object_bearer_handle_edge_cases() {
+    use super::super::Caller;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    assert_eq!(
+        Failure::from(StoreError::CapabilityForbidden).status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        Failure::from(StoreError::ResultTooLarge).status,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        Failure::from(StoreError::CursorReset).status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        Failure::from(StoreError::Database(None)).status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let mut headers = HeaderMap::new();
+    let max_ok = format!("bearer {}", "t".repeat(256));
+    headers.insert("authorization", HeaderValue::from_str(&max_ok).unwrap());
+    assert_eq!(Caller::bearer(&headers).unwrap().len(), 256);
+
+    for bad in [
+        "Bearer ",
+        "Bearer has space",
+        &format!("Bearer {}", "t".repeat(257)),
+    ] {
+        headers.insert("authorization", HeaderValue::from_str(bad).unwrap());
+        assert_eq!(
+            Caller::bearer(&headers).unwrap_err().status,
+            StatusCode::UNAUTHORIZED,
+            "{bad}"
+        );
+    }
+}

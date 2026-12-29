@@ -25,7 +25,7 @@ pub(crate) async fn events(
 ) -> Response {
     crate::with_query(reads, query, request, |reads, query, request| async move {
         let (parts, _) = request.into_parts();
-        let mut response = match bearer(&parts.headers)
+        let response = match bearer(&parts.headers)
             .and_then(|access| ActivityAuthority::new(reads.0.config().identity.clone(), access))
         {
             Ok(authority) => {
@@ -37,13 +37,22 @@ pub(crate) async fn events(
             }
             Err(error) => reads.0.reject(&parts.extensions, error),
         };
-        if response.status() == StatusCode::FORBIDDEN {
-            *response.status_mut() = StatusCode::UNAUTHORIZED;
-        }
-        no_store(&mut response);
-        response
+        finalize_events_response(response)
     })
     .await
+}
+
+fn finalize_events_response(mut response: Response) -> Response {
+    if response.status() == StatusCode::FORBIDDEN {
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+    }
+    if !response
+        .headers()
+        .contains_key(axum::http::header::CACHE_CONTROL)
+    {
+        no_store(&mut response);
+    }
+    response
 }
 
 pub(crate) async fn history(
@@ -171,5 +180,32 @@ pub(crate) async fn backup_receipt(
             .0
             .json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
         Err(error) => reads.0.reject(&parts.extensions, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finalize_events_response;
+    use axum::{
+        http::{HeaderValue, StatusCode, header},
+        response::{IntoResponse, Response},
+    };
+
+    #[test]
+    fn events_route_preserves_sse_no_transform_and_sets_no_store_when_missing() {
+        let mut sse = Response::new(axum::body::Body::empty());
+        checklist_api::activity::set_sse_transport_headers(sse.headers_mut());
+        let finalized = finalize_events_response(sse);
+        assert_eq!(
+            finalized.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store, no-transform"))
+        );
+
+        let forbidden = finalize_events_response(StatusCode::FORBIDDEN.into_response());
+        assert_eq!(forbidden.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            forbidden.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
     }
 }

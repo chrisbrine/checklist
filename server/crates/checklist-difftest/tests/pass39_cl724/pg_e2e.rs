@@ -99,7 +99,7 @@ fn project_json(ext: &Extensions, data: &Value) -> Response {
     }
 }
 
-fn project_raw(ext: &Extensions, data: &str) -> Response {
+fn project_raw(ext: &Extensions, data: String) -> Response {
     let Some(b) = ext.get::<FrameBudget>() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };

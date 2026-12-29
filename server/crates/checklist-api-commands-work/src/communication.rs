@@ -27,10 +27,7 @@ async fn dispatch_communication(
     let mutation = command.mutation();
     let project = input.project.as_deref();
     let identity = &core.config().identity;
-    let parsed = checklist_api::communication::decode_command_args(
-        method,
-        input.communication.as_deref().ok_or(Error::InvalidInput)?,
-    )?;
+    let parsed = input.communication_args(method)?;
     if checklist_store_core::is_owner_token(access) {
         let inspection = inspect_answer(core, command, project).await?;
         return Ok(checklist_api::communication::owner_write_composed(

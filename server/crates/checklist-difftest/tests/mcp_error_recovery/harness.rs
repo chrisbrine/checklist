@@ -380,7 +380,7 @@ async fn spawn_tls(fixture: &Fixture, faults: Arc<Faults>) -> (String, String, J
     (origin, ca_pem, task)
 }
 
-fn raw_response(ext: &Extensions, body: &str) -> Response {
+fn raw_response(ext: &Extensions, body: String) -> Response {
     let Some(faults) = ext.get::<Arc<Faults>>() else {
         return json_ok(body);
     };
@@ -398,12 +398,8 @@ fn raw_response(ext: &Extensions, body: &str) -> Response {
     json_ok(body)
 }
 
-fn json_ok(body: &str) -> Response {
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        body.to_owned(),
-    )
-        .into_response()
+fn json_ok(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 fn dropped_reply() -> Response {

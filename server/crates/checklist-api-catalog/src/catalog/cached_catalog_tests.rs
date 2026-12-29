@@ -69,7 +69,7 @@ fn assert_same_envelopes(cached: &str, previous: &Value, case: &str) {
                 (sse, McpResultFormat::LegacyDual),
                 false,
                 &mut null,
-                Some(cached.to_owned()),
+                Some(cached),
                 (16 * MIB, None),
             )
             .expect("cached tools/list fits budget");
@@ -162,4 +162,23 @@ fn submission_tools_publish_check_outcomes_and_explain_labels() {
         json!(["passed", "failed", "not_run"])
     );
     assert_eq!(check["label"]["type"], "string");
+}
+
+#[test]
+fn shared_catalog_caches_assembled_json_by_permission_bitset() {
+    let registered = tools();
+    let worker: Vec<bool> = registered
+        .iter()
+        .map(|tool| tool.actions.iter().any(|action| action.role == "worker"))
+        .collect();
+    let first = catalog_result_shared(None, &worker);
+    let second = catalog_result_shared(None, &worker);
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert_eq!(&*first, catalog_result(None, &worker));
+
+    let project = Some("proj-cache-test".to_owned());
+    let first_p = catalog_result_shared(project.clone(), &worker);
+    let second_p = catalog_result_shared(project.clone(), &worker);
+    assert!(std::sync::Arc::ptr_eq(&first_p, &second_p));
+    assert_eq!(&*first_p, catalog_result(project, &worker));
 }

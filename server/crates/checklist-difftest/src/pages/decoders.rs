@@ -20,8 +20,8 @@ const BROWSER: [(&str, &str); 2] = [
     ("workspace/bootstrap", "decode_bootstrap"),
 ];
 
-/// This build of the suites cannot read a number in a list with more than rows, because another crate turns on
-/// `serde_json/arbitrary_precision`. The page itself can: a test of the app reads such an answer with the packaged decoder.
+/// Media round item lists with non-row numeric fields are exercised directly by the packaged
+/// page decoder suite rather than this host harness.
 const UNREADABLE_HERE: &str = "projects/{project}/media/rounds/{id}/items";
 const GROUP: &str = "workspace/overview/{group}";
 const SUMMARY: &str = "workspace/overview/summary";

@@ -31,7 +31,7 @@ impl McpService {
             wire_fmt,
             is_tool,
             &mut result,
-            raw,
+            raw.as_ref().map(RawPayload::as_str),
             (BOUNDED_RAW_BYTES, budget),
         );
         drop(_raw_permit);
@@ -138,7 +138,7 @@ pub(super) fn settled_reply(
             output.applied_receipt = true;
             value["write_outcome"] = json!("applied");
         }
-        output.raw = Some(bulk_wire(value, BOUNDED_RAW_BYTES / 4));
+        output.raw = Some(RawPayload::Owned(bulk_wire(value, BOUNDED_RAW_BYTES / 4)));
         return Value::Null;
     }
     if !receipt::bound_receipt(&mut value) {
@@ -216,7 +216,7 @@ pub(super) fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator
 }
 
 pub(super) fn command_input(tool: &Tool, args: Value, call: &ToolCall<'_>) -> Result<Input, Error> {
-    let meta = &call.params["_meta"];
+    let meta = call.meta;
     let tid = meta
         .get("checklist/command-id")
         .map(|id| id.as_str().ok_or(Error::InvalidInput)?.parse::<CommandId>())
@@ -236,13 +236,12 @@ mod tests {
         let src = r#"{"deliveries":[{"message":{"content":{"amount":1.2300e+03}}}]}"#;
         let (fmt, mut null) = ((false, McpResultFormat::LegacyDual), Value::Null);
         let budget = FrameBudget::default();
-        let raw = Some(src.to_owned());
         let charged = wf::encode_mcp_output_budgeted(
             &json!(1),
             fmt,
             true,
             &mut null,
-            raw,
+            Some(src),
             (4096, Some(&budget)),
         )
         .unwrap();
@@ -313,12 +312,13 @@ mod tests {
         for sse in [false, true] {
             let enc = encode_mcp_rpc(&json!(9), &reply, sse);
             let mut null = Value::Null;
+            let reply_text = reply.to_string();
             let budgeted = wf::encode_mcp_output_budgeted(
                 &json!(9),
                 (sse, McpResultFormat::LegacyDual),
                 false,
                 &mut null,
-                Some(reply.to_string()),
+                Some(&reply_text),
                 (16 * MIB, None),
             )
             .unwrap();

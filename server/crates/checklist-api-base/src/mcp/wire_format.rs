@@ -1,5 +1,6 @@
 //! Negotiated internal single-representation MCP tool result framing (CL-724).
 
+mod compact;
 #[cfg(test)]
 mod tests;
 
@@ -9,7 +10,8 @@ use axum::{
     http::{HeaderMap, HeaderValue},
     response::Response,
 };
-use serde_json::{Map, Value};
+use compact::write_compact_result;
+use serde_json::Value;
 use tokio::sync::OwnedSemaphorePermit;
 
 pub const MCP_RESULT_FORMAT_HEADER: &str = "checklist-mcp-result-format";
@@ -127,22 +129,28 @@ pub fn encode_mcp_output_budgeted(
     (sse, format): (bool, McpResultFormat),
     is_tool: bool,
     result: &mut Value,
-    raw: Option<String>,
+    raw: Option<&str>,
     (max_bytes, budget): (usize, Option<&FrameBudget>),
 ) -> Result<ChargedWire, WireEncodeError> {
     match raw {
-        Some(raw) if is_tool => encode_raw_tool_rpc(id, &raw, (sse, format), max_bytes, budget),
-        Some(raw) => encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
-            w.push(raw.as_bytes())?;
-            Ok(0)
-        }),
+        Some(raw) if is_tool => encode_raw_tool_rpc(id, raw, (sse, format), max_bytes, budget),
+        Some(raw) => encode_rpc_envelope(
+            id,
+            sse,
+            (max_bytes, budget),
+            raw.len().saturating_add(128),
+            |w| {
+                w.push(raw.as_bytes())?;
+                Ok(0)
+            },
+        ),
         None if is_tool => {
             if format == McpResultFormat::StructuredV1 {
                 strip_duplicate_content(result);
             }
             encode_tool_rpc(id, result, (sse, format), max_bytes, budget)
         }
-        None => encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
+        None => encode_rpc_envelope(id, sse, (max_bytes, budget), 0, |w| {
             w.push_json(result)?;
             Ok(0)
         }),
@@ -158,7 +166,7 @@ pub fn encode_mcp_output(
     raw: Option<String>,
     max_bytes: usize,
 ) -> Result<String, WireTooLarge> {
-    encode_mcp_output_budgeted(id, mode, is_tool, result, raw, (max_bytes, None))
+    encode_mcp_output_budgeted(id, mode, is_tool, result, raw.as_deref(), (max_bytes, None))
         .map(|w| w.text)
         .map_err(|_| WireTooLarge)
 }
@@ -207,6 +215,7 @@ fn encode_rpc_envelope(
     id: &Value,
     sse: bool,
     (max_bytes, budget): (usize, Option<&FrameBudget>),
+    hint_bytes: usize,
     write_result: impl FnOnce(&mut ChargedWriter<'_>) -> Result<usize, WireEncodeError>,
 ) -> Result<ChargedWire, WireEncodeError> {
     let (pre, suf) = if sse {
@@ -217,7 +226,7 @@ fn encode_rpc_envelope(
     } else {
         ("{\"jsonrpc\":\"2.0\",\"id\":", "}")
     };
-    let mut w = ChargedWriter::new(budget, max_bytes, PROJECTION_CHUNK_BYTES)?;
+    let mut w = ChargedWriter::with_hint(budget, max_bytes, PROJECTION_CHUNK_BYTES, hint_bytes)?;
     w.push(pre.as_bytes())?;
     w.push_json(id)?;
     w.push(b",\"result\":")?;
@@ -240,7 +249,8 @@ fn encode_raw_tool_rpc(
     max_bytes: usize,
     budget: Option<&FrameBudget>,
 ) -> Result<ChargedWire, WireEncodeError> {
-    let extra = if format == McpResultFormat::StructuredV1 {
+    let structured = format == McpResultFormat::StructuredV1;
+    let extra = if structured {
         added_public_content_bytes(raw_data, None)
     } else {
         0
@@ -248,8 +258,12 @@ fn encode_raw_tool_rpc(
     if raw_data.len().saturating_add(extra) > max_bytes {
         return Err(WireEncodeError::TooLarge);
     }
-    encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
-        if format == McpResultFormat::StructuredV1 {
+    let hint = raw_data
+        .len()
+        .saturating_mul(if structured { 1 } else { 2 })
+        .saturating_add(192);
+    encode_rpc_envelope(id, sse, (max_bytes, budget), hint, |w| {
+        if structured {
             w.push(br#"{"isError":false,"structuredContent":"#)?;
         } else {
             w.push(br#"{"isError":false,"content":[{"type":"text","text":"#)?;
@@ -269,7 +283,7 @@ fn encode_tool_rpc(
     max_bytes: usize,
     budget: Option<&FrameBudget>,
 ) -> Result<ChargedWire, WireEncodeError> {
-    encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
+    encode_rpc_envelope(id, sse, (max_bytes, budget), 0, |w| {
         if format == McpResultFormat::StructuredV1
             && let Some(obj) = result.as_object()
             && let Some(structured) = obj.get("structuredContent")
@@ -280,43 +294,4 @@ fn encode_tool_rpc(
             Ok(0)
         }
     })
-}
-
-fn write_compact_result(
-    w: &mut ChargedWriter<'_>,
-    obj: &Map<String, Value>,
-    structured: &Value,
-) -> Result<usize, WireEncodeError> {
-    w.push(b"{")?;
-    let (mut first, mut existing) = (true, None);
-    for (key, value) in obj {
-        if key == "structuredContent" {
-            continue;
-        }
-        if key == "content" {
-            existing = value.as_array().map(Vec::len);
-        }
-        write_entry_key(w, &mut first, key)?;
-        w.push_json(value)?;
-    }
-    write_entry_key(w, &mut first, "structuredContent")?;
-    let sc_start = w.as_slice().len();
-    w.push_json(structured)?;
-    let sc_end = w.as_slice().len();
-    w.push(b"}")?;
-    let sc_str = std::str::from_utf8(&w.as_slice()[sc_start..sc_end]).expect("JSON is UTF-8");
-    Ok(added_public_content_bytes(sc_str, existing))
-}
-
-fn write_entry_key(
-    w: &mut ChargedWriter<'_>,
-    first: &mut bool,
-    key: &str,
-) -> Result<(), WireEncodeError> {
-    if !std::mem::replace(first, false) {
-        w.push(b",")?;
-    }
-    w.push_json(key)?;
-    w.push(b":")?;
-    Ok(())
 }

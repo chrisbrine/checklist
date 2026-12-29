@@ -1,7 +1,10 @@
 use super::*;
-use checklist_api::base::limits::{
-    McpEnvelopeFields, McpInput, McpInputError, ORDINARY_FRAME_BYTES, mcp_inbox_budget,
-    mcp_tool_body_limit, read_mcp_body,
+use checklist_api::base::{
+    framing::JsonFrame,
+    limits::{
+        McpEnvelopeFields, McpInput, McpInputError, ORDINARY_FRAME_BYTES, mcp_inbox_budget,
+        mcp_tool_body_limit, read_mcp_body,
+    },
 };
 
 struct Exchange<'a> {
@@ -40,7 +43,11 @@ pub(super) async fn exchange(State(mcp): State<McpService>, request: Request) ->
         .ok()
         .flatten()
         .map_or(ORDINARY_FRAME_BYTES, mcp_tool_body_limit);
-    let input = match read_mcp_body(body, limit).await {
+    let input = match ext.get::<Arc<JsonFrame>>().cloned() {
+        Some(frame) => McpInput::from_frame(frame, limit),
+        None => read_mcp_body(body, limit).await,
+    };
+    let input = match input {
         Ok(input) => input,
         Err(error) => return scope.input_error(error),
     };
@@ -138,22 +145,22 @@ impl Exchange<'_> {
         let Some(id) = rpc.id else {
             return StatusCode::ACCEPTED.into_response();
         };
-        let mut response = self.dispatch(id, rpc.method, &params, raw).await;
+        let mut response = self.dispatch(id, rpc.method, params, raw).await;
         if let Some(legacy) = legacy {
             protect_response(&mut response, legacy.authority(self.mcp.sessions.clone()));
         }
         response
     }
 
-    async fn dispatch(&self, id: Value, method: &str, params: &Value, raw: &str) -> Response {
+    async fn dispatch(&self, id: Value, method: &str, params: Value, raw: &str) -> Response {
         let sse = accepts_only_sse(self.headers);
         let mut output = ToolOutput::default();
         let result = match method {
             "ping" => Ok(json!({})),
-            "tools/list" => self.list_tools(&id, params, &mut output).await,
+            "tools/list" => self.list_tools(&id, &params, &mut output).await,
             "tools/call" => self.invoke_tool(&id, params, raw, sse, &mut output).await,
             "resources/list" => self.list_resources().await,
-            "resources/read" => self.read_resource(&id, params).await,
+            "resources/read" => self.read_resource(&id, &params).await,
             _ => Err(self.rpc_error(Some(id.clone()), -32601, "Method not found", StatusCode::OK)),
         };
         let format = if method == "tools/call" {
@@ -180,21 +187,27 @@ impl Exchange<'_> {
             return Err(self.bad_params(Some(id.clone()), "Invalid cursor"));
         }
         let catalog = self.mcp.catalog(self.access).await;
-        output.raw = Some(catalog.map_err(|error| self.mcp.core.reject(self.ext, error))?);
+        let shared = catalog.map_err(|error| self.mcp.core.reject(self.ext, error))?;
+        output.raw = Some(RawPayload::Shared(shared));
         Ok(Value::Null)
     }
 
     async fn invoke_tool(
         &self,
         id: &Value,
-        params: &Value,
+        mut params: Value,
         raw: &str,
         only_sse: bool,
         output: &mut ToolOutput,
     ) -> Result<Value, Response> {
-        let Some(name) = params["name"].as_str() else {
+        let Some(obj) = params.as_object_mut() else {
             return Err(self.bad_params(Some(id.clone()), "Invalid tool name"));
         };
+        let Some(name) = obj.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            return Err(self.bad_params(Some(id.clone()), "Invalid tool name"));
+        };
+        let args = obj.remove("arguments").unwrap_or_else(|| json!({}));
+        let meta = obj.remove("_meta").unwrap_or(Value::Null);
         // Empty data accounts for nested MCP envelopes and the quoted text copy.
         let inbox_budget = if name == "session_inbox" {
             let bytes = mcp_inbox_budget(BOUNDED_RAW_BYTES, id, only_sse);
@@ -207,8 +220,8 @@ impl Exchange<'_> {
         };
         let call = ToolCall {
             access: self.access,
-            name,
-            params,
+            name: &name,
+            meta: &meta,
             raw,
             inbox_budget,
             ext: self.ext,
@@ -216,11 +229,12 @@ impl Exchange<'_> {
             result_format: self.format,
         };
         let identity = &self.mcp.core.config().identity;
-        let result = self.mcp.call_tool(call, output).await;
+        let result = self.mcp.call_tool(call, args, output).await;
         // CL-410 refreshes structured replies on replay. Raw handlers pass null here.
+        let hint_args = output.call.as_ref().map_or(&Value::Null, |(_, a)| a);
         let wait = name != "service_info";
         Ok(identity
-            .with_pending_notes(self.access, &params["arguments"], result, wait)
+            .with_pending_notes(self.access, hint_args, result, wait)
             .await)
     }
 
@@ -298,54 +312,5 @@ mod review_size_tests {
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn json_number_rpc_ids_admit_negative_zero_as_integer_zero() {
-    type NumberCase<'a> = (String, bool, Option<&'a str>, bool, Option<&'a str>);
-    let fixture = include_str!("../../checklist-api-base/tests/fixtures/json-numbers.json");
-    let cases: Vec<NumberCase<'_>> = serde_json::from_str(fixture).unwrap();
-    for (token, finite, _, integer_id, _) in cases {
-        let input = format!(r#"{{"jsonrpc":"2.0","id":{token},"method":"ping"}}"#);
-        let frame = read_mcp_body(Body::from(input), ORDINARY_FRAME_BYTES)
-            .await
-            .unwrap();
-        let parsed = parse_mcp_rpc(&frame);
-        assert_eq!(parsed.is_ok(), finite, "{token}");
-        let parsed = match parsed {
-            Ok(parsed) => parsed,
-            Err(McpInputError::InvalidJson) => continue,
-            Err(McpInputError::TooLarge) => panic!("unexpected size refusal for {token}"),
-        };
-        let id = parsed.as_ref().and_then(|(rpc, _)| rpc.id.as_ref());
-        assert_eq!(parsed.is_some() && valid_rpc_id(id), integer_id, "{token}");
-        assert!(token != "-0" || id.and_then(Value::as_i64) == Some(0));
-    }
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn single_pass_mcp_parse_preserves_strict_errors() {
-    for (raw, expected) in [
-        (
-            r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":1,"a":2}}"#,
-            Err(McpInputError::InvalidJson),
-        ),
-        (
-            r#"{"jsonrpc":"2.0","id":1,"method":"ping","method":"ping"}"#,
-            Err(McpInputError::InvalidJson),
-        ),
-        (
-            r#"{"jsonrpc":"2.0","id":1,"method":"ping","extra":true}"#,
-            Ok(false),
-        ),
-        (r#"{"jsonrpc":"2.0","id":1,"method":"foo{bar"}"#, Ok(true)),
-    ] {
-        let frame = read_mcp_body(Body::from(raw), ORDINARY_FRAME_BYTES)
-            .await
-            .unwrap();
-        assert_eq!(
-            parse_mcp_rpc(&frame).map(|opt| opt.is_some()),
-            expected,
-            "{raw}"
-        );
-    }
-}
+#[path = "exchange_tests.rs"]
+mod tests;

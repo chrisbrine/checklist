@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 
-const CONNECTION_IDLE: Duration = Duration::from_secs(15);
+pub(super) const CONNECTION_IDLE: Duration = Duration::from_secs(15);
 const STREAM_IDLE: Duration = Duration::from_secs(30);
 const FINITE_WRITE_WINDOW: Duration = Duration::from_millis(50);
 

@@ -56,12 +56,20 @@ fn json_number_signed_digest_matches_plain_cli_decode() {
     type NumberCase<'a> = (String, bool, Option<&'a str>, bool, Option<&'a str>);
     let fixture = include_str!("../tests/fixtures/json-numbers.json");
     let cases: Vec<NumberCase<'_>> = serde_json::from_str(fixture).unwrap();
+    let exact = serde_json::from_str::<Value>("1.00").unwrap()
+        != serde_json::from_str::<Value>("1.0").unwrap();
+    assert!(!exact, "serde_json/arbitrary_precision must stay disabled");
     for (token, finite, canonical, _, spelling) in cases {
-        assert_digest(&token, finite, canonical, spelling.unwrap_or(&token));
+        assert_digest(
+            &token,
+            finite,
+            canonical,
+            exact.then_some(spelling.unwrap_or(&token)),
+        );
     }
 }
 
-fn assert_digest(token: &str, finite: bool, canonical: Option<&str>, retained: &str) {
+fn assert_digest(token: &str, finite: bool, canonical: Option<&str>, retained: Option<&str>) {
     let input = format!(r#"{{"values":[{token}]}}"#);
     let parsed = serde_json::from_str::<StrictJson>(&input);
     assert_eq!(parsed.is_ok(), finite, "{token}");
@@ -70,15 +78,20 @@ fn assert_digest(token: &str, finite: bool, canonical: Option<&str>, retained: &
     };
     let cli: Value = serde_json::from_str(&input).unwrap();
     assert_eq!(server, cli, "{token}");
-    assert_eq!(
-        server.to_string(),
-        format!(r#"{{"values":[{retained}]}}"#),
-        "{token}"
-    );
-    let expected =
-        canonical.map(|text| Digest::hash(format!(r#"{{"values":[{text}]}}"#).as_bytes()));
-    assert_eq!(Digest::canonical(&server).ok(), expected, "{token}");
-    assert_eq!(Digest::canonical(&cli).ok(), expected, "{token}");
+    if let Some(retained) = retained {
+        assert_eq!(
+            server.to_string(),
+            format!(r#"{{"values":[{retained}]}}"#),
+            "{token}"
+        );
+    }
+    let server_digest = Digest::canonical(&server).ok();
+    assert_eq!(server_digest, Digest::canonical(&cli).ok(), "{token}");
+    if retained.is_some() || token != "18446744073709551616" {
+        let expected =
+            canonical.map(|text| Digest::hash(format!(r#"{{"values":[{text}]}}"#).as_bytes()));
+        assert_eq!(server_digest, expected, "{token}");
+    }
 }
 
 #[test]

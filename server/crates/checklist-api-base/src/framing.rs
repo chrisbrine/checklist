@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use checklist_wire::json_input::JsonSyntax as InputSyntax;
+use checklist_wire::json_input::UniqueJsonSyntax as InputSyntax;
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io, ops::Deref, sync::Arc, time::Duration};
@@ -12,6 +12,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 #[cfg(test)]
 mod budget_tests;
 pub mod charged;
+#[cfg(test)]
+mod framing_tests;
 pub use charged::{ChargedWriter, PROJECTION_CHUNK_BYTES};
 const INGRESS_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +71,7 @@ impl Default for FrameBudget {
 }
 pub struct JsonFrame {
     text: String,
+    charge: usize,
     used_for_decode: AtomicBool,
     _slot: Option<OwnedSemaphorePermit>,
     _input: OwnedSemaphorePermit,
@@ -77,6 +80,12 @@ pub struct JsonFrame {
 impl JsonFrame {
     pub fn as_bytes(&self) -> &[u8] {
         self.text.as_bytes()
+    }
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+    pub fn decoded_charge(&self) -> usize {
+        self.charge
     }
     pub fn decode<T: DeserializeOwned>(self: Arc<Self>) -> Result<DecodedJson<T>, FrameError> {
         if self.used_for_decode.swap(true, Ordering::AcqRel) {
@@ -152,10 +161,25 @@ impl FrameBudget {
         serde_json::from_str::<JsonSyntax<InputSyntax>>(&text).map_err(|_| FrameError::Json)?;
         Ok(JsonFrame {
             text,
+            charge,
             used_for_decode: AtomicBool::new(false),
             _slot: slot,
             _input: input,
             _decoded: decoded,
+        })
+    }
+    pub fn admit_raw_json(&self, mut text: String) -> Result<Projection, FrameError> {
+        if text.len() > limits::ORDINARY_OUTPUT_BYTES {
+            return Err(FrameError::TooLarge);
+        }
+        if text.capacity() > limits::ORDINARY_OUTPUT_BYTES {
+            text.shrink_to_fit();
+        }
+        let permit = self.reserve(text.capacity().max(1))?;
+        Ok(Projection {
+            bytes: text.into_bytes(),
+            _permit: permit,
+            json: true,
         })
     }
     pub fn project_json<T: Serialize>(&self, value: &T) -> Result<Projection, FrameError> {

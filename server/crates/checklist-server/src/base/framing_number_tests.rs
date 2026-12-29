@@ -69,10 +69,14 @@ fn assert_frame(result: Result<JsonFrame, FrameError>, input: &str, finite: bool
     if finite {
         let frame = Arc::new(result.unwrap());
         assert_eq!(frame.as_bytes(), input.as_bytes());
-        assert_eq!(
-            frame.decode::<Value>().unwrap().to_string(),
-            format!(r#"{{"value":[{retained}]}}"#)
-        );
+        let decoded = frame.decode::<Value>().unwrap();
+        let plain: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(&*decoded, &plain, "{input}");
+        let exact = serde_json::from_str::<Value>("1.00").unwrap()
+            != serde_json::from_str::<Value>("1.0").unwrap();
+        if exact {
+            assert_eq!(decoded.to_string(), format!(r#"{{"value":[{retained}]}}"#));
+        }
     } else {
         assert_eq!(result.err(), Some(FrameError::Json), "{input}");
     }

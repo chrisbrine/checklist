@@ -172,9 +172,23 @@ fn valid_rpc_id(id: Option<&Value>) -> bool {
     id.is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64())
 }
 
+pub(crate) enum RawPayload {
+    Owned(String),
+    Shared(Arc<str>),
+}
+
+impl RawPayload {
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(s) => s,
+            Self::Shared(s) => s,
+        }
+    }
+}
+
 #[derive(Default)]
 struct ToolOutput {
-    raw: Option<String>,
+    raw: Option<RawPayload>,
     raw_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     receipt_id: Option<String>,
     authority: Option<StreamAuthority>,

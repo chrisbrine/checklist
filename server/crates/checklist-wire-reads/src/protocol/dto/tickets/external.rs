@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 #[derive(Deserialize, Serialize)]
 pub struct TicketSource {
@@ -126,9 +126,9 @@ pub struct ProviderProjectionMeta {
 
 pub type ProviderMetaMap = BTreeMap<String, ProviderProjectionMeta>;
 
-fn provider_meta_store() -> &'static RwLock<ProviderMetaMap> {
-    static STORE: OnceLock<RwLock<ProviderMetaMap>> = OnceLock::new();
-    STORE.get_or_init(|| RwLock::new(BTreeMap::new()))
+fn provider_meta_store() -> &'static RwLock<Arc<ProviderMetaMap>> {
+    static STORE: OnceLock<RwLock<Arc<ProviderMetaMap>>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(Arc::new(BTreeMap::new())))
 }
 
 /// Merge registered provider manifests into the process-wide projection metadata map.
@@ -136,17 +136,18 @@ pub fn register_provider_projection_meta(
     entries: impl IntoIterator<Item = ProviderProjectionMeta>,
 ) {
     if let Ok(mut guard) = provider_meta_store().write() {
+        let map = Arc::make_mut(&mut *guard);
         for entry in entries {
-            guard.insert(entry.id.clone(), entry);
+            map.insert(entry.id.clone(), entry);
         }
     }
 }
 
-/// Snapshot the currently registered provider projection metadata map.
-pub fn registered_provider_meta() -> ProviderMetaMap {
+/// Snapshot the currently registered provider projection metadata map without cloning it.
+pub fn registered_provider_meta() -> Arc<ProviderMetaMap> {
     provider_meta_store()
         .read()
-        .map(|guard| guard.clone())
+        .map(|guard| Arc::clone(&*guard))
         .unwrap_or_default()
 }
 

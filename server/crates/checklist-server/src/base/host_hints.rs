@@ -95,15 +95,6 @@ fn build_router(
         })
 }
 
-fn single_header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, ()> {
-    let mut values = headers.get_all(name).iter();
-    match (values.next(), values.next()) {
-        (None, _) => Ok(None),
-        (Some(v), None) => v.to_str().map(Some).map_err(|_| ()),
-        (Some(_), Some(_)) => Err(()),
-    }
-}
-
 async fn connect(
     State(mut routes): State<Routes>,
     headers: HeaderMap,
@@ -120,11 +111,11 @@ async fn connect(
     routes.wake.borrow_and_update();
     let host = reported_host(&headers).map_err(|_| StatusCode::BAD_REQUEST)?;
     let wake_context = wake_context_requested(&headers)?;
-    let opened = routes
+    let (scope, initial) = routes
         .identity
         .open_delivery_hints(bearer, host.as_ref())
-        .await;
-    let (scope, initial) = opened.map_err(|e| connect_error(host.is_some(), e))?;
+        .await
+        .map_err(|e| connect_error(host.is_some(), e))?;
     let after = resume(&routes.key, &scope, &headers)
         .ok()
         .filter(|a| a.is_none_or(|seq| seq <= initial.checkpoint))
@@ -145,8 +136,9 @@ async fn connect(
 
 fn connect_error(reporting: bool, error: AuthError) -> StatusCode {
     match (reporting, error) {
-        (false, _) | (_, AuthError::Unauthenticated) => StatusCode::UNAUTHORIZED,
-        (_, AuthError::Store(Error::Unauthorized)) => StatusCode::FORBIDDEN,
+        (_, AuthError::Unauthenticated) => StatusCode::UNAUTHORIZED,
+        (false, AuthError::Store(Error::Unauthorized)) => StatusCode::UNAUTHORIZED,
+        (true, AuthError::Store(Error::Unauthorized)) => StatusCode::FORBIDDEN,
         (_, AuthError::Store(Error::Conflict)) => StatusCode::CONFLICT,
         (_, AuthError::Store(Error::InvalidInput)) => StatusCode::BAD_REQUEST,
         _ => StatusCode::SERVICE_UNAVAILABLE,
@@ -165,11 +157,9 @@ fn reply(source: Source) -> Response {
         check_transport(id.clone(), sc.clone(), br.clone(), wit.clone())
     })
     .with_write_complete(move || on_written.note_written());
-    let body = unfold_body(
-        source,
-        |mut s| async move { s.next().await.map(|b| (b, s)) },
-    );
-    let mut response = Response::new(body);
+    let mut response = Response::new(unfold_body(source, |mut s| async move {
+        s.next().await.map(|b| (b, s))
+    }));
     response.extensions_mut().insert(check);
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -259,7 +249,8 @@ impl Source {
 }
 
 fn resume(key: &CursorKey, scope: &HintScope, headers: &HeaderMap) -> Result<Option<i64>, Error> {
-    let token = single_header(headers, "last-event-id").map_err(|()| Error::CursorReset)?;
+    let token = checklist_api::base::headers::field(headers, "last-event-id")
+        .map_err(|_| Error::CursorReset)?;
     token.map(|t| cursor(key, scope)?.open(t)).transpose()
 }
 
@@ -278,7 +269,7 @@ fn cursor<'a>(key: &'a CursorKey, scope: &HintScope) -> Result<Cursor<'a>, Error
 }
 
 fn wake_context_requested(headers: &HeaderMap) -> Result<bool, StatusCode> {
-    match single_header(headers, WAKE_CONTEXT_HEADER) {
+    match checklist_api::base::headers::field(headers, WAKE_CONTEXT_HEADER) {
         Ok(None) => Ok(false),
         Ok(Some(WAKE_CONTEXT_VERSION)) => Ok(true),
         _ => Err(StatusCode::BAD_REQUEST),

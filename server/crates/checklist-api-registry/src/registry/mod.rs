@@ -5,6 +5,7 @@ mod browser_routes;
 mod gitea_webhook;
 mod host;
 mod objects;
+mod route_index;
 mod routes;
 #[cfg(test)]
 mod tests;

@@ -41,13 +41,13 @@ struct RefuseOutput(StatusCode);
 #[derive(Clone, Copy)]
 struct RefuseQuery;
 
-fn raw(ext: &Extensions, data: &str) -> Response {
+fn raw(ext: &Extensions, data: String) -> Response {
     if let Some(refuse) = ext.get::<RefuseOutput>() {
         return refuse.0.into_response();
     }
     (
         [(axum::http::header::CONTENT_TYPE, "application/json")],
-        data.to_owned(),
+        data,
     )
         .into_response()
 }
@@ -149,7 +149,7 @@ impl Fixture {
                 objects: objects.then(|| schema_contract::object_services(pool)),
             },
             wakes,
-            |ext, value| raw(ext, &value.to_string()),
+            |ext, value| raw(ext, value.to_string()),
             raw,
             |ext, bytes| {
                 if ext.get::<RefuseOutput>().is_some() || ext.get::<RefuseQuery>().is_some() {

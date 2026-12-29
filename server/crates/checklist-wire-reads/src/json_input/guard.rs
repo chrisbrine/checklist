@@ -72,25 +72,24 @@ impl<'de, D: Deserializer<'de>, const UNIQUE: bool> Deserializer<'de>
         deserialize_map(),
         deserialize_identifier(),
         deserialize_unit_struct(n: &'static str),
-        deserialize_newtype_struct(n: &'static str),
         deserialize_tuple(len: usize),
         deserialize_tuple_struct(n: &'static str, len: usize),
+        deserialize_struct(n: &'static str, f: &'static [&'static str]),
         deserialize_enum(n: &'static str, vs: &'static [&'static str]),
     );
 
-    fn deserialize_struct<V: Visitor<'de>>(
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
         n: &'static str,
-        f: &'static [&'static str],
         v: V,
     ) -> Result<V::Value, Self::Error> {
         if n == RAW_VALUE_MARKER {
             return self
                 .0
-                .deserialize_struct(n, f, RawGuardVisitor::<V, UNIQUE>(v));
+                .deserialize_newtype_struct(n, RawGuardVisitor::<V, UNIQUE>(v));
         }
         self.0
-            .deserialize_struct(n, f, GuardedVisitor::<V, UNIQUE>(v))
+            .deserialize_newtype_struct(n, GuardedVisitor::<V, UNIQUE>(v))
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {

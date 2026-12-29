@@ -43,7 +43,7 @@ pub(super) async fn wait_for_receipt<F: Future<Output = Result<BoundReceipt, Aut
         let started = Instant::now();
         let result = read_before_deadline(observe(), deadline).await;
         let observed_at = Instant::now();
-        if observed_at >= deadline {
+        if observed_at > deadline {
             break;
         }
         if result.is_ok() {

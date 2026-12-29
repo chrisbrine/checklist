@@ -13,8 +13,8 @@ use axum::{
 };
 use checklist_domain::{
     browser_write::{
-        BrowserAction, CHALLENGE_PATH, COMMAND_PREFIX, WriteInput, command_body_limit,
-        command_method, is_owner_challenge_method, is_owner_read_path, optional_command_id,
+        BrowserAction, CHALLENGE_PATH, COMMAND_PREFIX, command_body_limit, command_method,
+        is_owner_challenge_method, is_owner_read_path, optional_command_id,
         owner_http_write_method,
     },
     identity::Signature,
@@ -28,7 +28,7 @@ use checklist_store_runtime::{
     identity::BrowserRequest,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use uuid::Uuid;
 
 const PRIVATE_OVERHEAD: usize = 4096;
@@ -71,12 +71,7 @@ async fn handle(
     let bytes = read_body(parts, body, path_action).await?;
     let (method, wire) = input(path_action, &bytes)?;
     let chosen = command_id(wire.command_id.as_deref(), path_action.is_none())?;
-    let normalized = if BrowserAction::from_method(&method).is_some() {
-        let raw = serde_json::to_vec(&wire.args).map_err(|_| Error::InvalidInput)?;
-        decode_command_args(&method, &raw)?.normalized().clone()
-    } else {
-        wire.args.clone()
-    };
+    let normalized = normalize_wire_args(&method, wire.args)?;
     let intent = BrowserOwnerIntent {
         method: &method,
         project: wire.project_id.as_deref(),
@@ -84,6 +79,16 @@ async fn handle(
         args: &normalized,
     };
     submit_owner_intent(api, &parts.extensions, &reader, proof, intent, &normalized).await
+}
+
+fn normalize_wire_args(method: &str, raw_args: &RawValue) -> Result<Value, Error> {
+    if BrowserAction::from_method(method).is_some() {
+        Ok(decode_command_args(method, raw_args.get().as_bytes())?
+            .normalized()
+            .clone())
+    } else {
+        serde_json::from_str(raw_args.get()).map_err(|_| Error::InvalidInput)
+    }
 }
 
 async fn submit_owner_intent(
@@ -153,23 +158,38 @@ async fn read_body(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ChallengeInput {
-    method: String,
+struct RawWriteInput<'a> {
     #[serde(default)]
     project_id: Option<String>,
-    args: Value,
+    #[serde(borrow)]
+    args: &'a RawValue,
     #[serde(default, deserialize_with = "optional_command_id")]
     command_id: Option<String>,
 }
 
-fn input(path: Option<BrowserAction>, bytes: &[u8]) -> Result<(String, WriteInput), Error> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawChallengeInput<'a> {
+    method: String,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(borrow)]
+    args: &'a RawValue,
+    #[serde(default, deserialize_with = "optional_command_id")]
+    command_id: Option<String>,
+}
+
+fn input<'a>(
+    path: Option<BrowserAction>,
+    bytes: &'a [u8],
+) -> Result<(String, RawWriteInput<'a>), Error> {
     let (method, input) = match path {
         Some(action) => (
             action.method().to_owned(),
             json_input::decode_unique(bytes).map_err(|_| Error::InvalidInput)?,
         ),
         None => {
-            let ChallengeInput {
+            let RawChallengeInput {
                 method,
                 project_id,
                 args,
@@ -180,7 +200,7 @@ fn input(path: Option<BrowserAction>, bytes: &[u8]) -> Result<(String, WriteInpu
             }
             (
                 method,
-                WriteInput {
+                RawWriteInput {
                     project_id,
                     args,
                     command_id,
@@ -217,5 +237,33 @@ impl<'a> ProofHeaders<'a> {
                 .map_err(|_| Error::OwnerProofRefused)?,
             signature: Signature::parse(required("checklist-signature")?)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_owner_args_preserve_exact_numeric_tokens_without_reserialization() {
+        let body_a = br#"{"project_id":"proj-1","args":{"body":"note","content":{"x":18446744073709551616,"scale":1.2300e+03}}}"#;
+        let body_b = br#"{"project_id":"proj-1","args":{"body":"note","content":{"x":18446744073709551617,"scale":1.2300e+03}}}"#;
+        let (method_a, wire_a) = input(Some(BrowserAction::MessageSend), body_a).unwrap();
+        let (method_b, wire_b) = input(Some(BrowserAction::MessageSend), body_b).unwrap();
+        let norm_a = normalize_wire_args(&method_a, wire_a.args).unwrap();
+        let norm_b = normalize_wire_args(&method_b, wire_b.args).unwrap();
+        assert_eq!(
+            norm_a["content"],
+            serde_json::json!("{\"scale\":1230,\"x\":18446744073709551616}")
+        );
+        assert_eq!(
+            norm_b["content"],
+            serde_json::json!("{\"scale\":1230,\"x\":18446744073709551617}")
+        );
+        assert_ne!(norm_a, norm_b);
+
+        // Duplicate keys inside raw args are rejected at decode_unique time.
+        let dup = br#"{"project_id":"proj-1","args":{"body":"a","body":"b"}}"#;
+        assert!(input(Some(BrowserAction::MessageSend), dup).is_err());
     }
 }

@@ -1,10 +1,14 @@
 use super::InvalidIdentity;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use proof_jcs::{HashWriter, write_command_payload};
 use ring::{digest, signature};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::fmt;
 use uuid::Uuid;
+
+#[path = "proof_jcs.rs"]
+mod proof_jcs;
 
 /// Configured canonical HTTPS origin. It is never derived from a request header.
 #[derive(Clone)]
@@ -102,8 +106,9 @@ impl Digest {
     }
 
     pub fn canonical(value: &impl Serialize) -> Result<Self, InvalidIdentity> {
-        let canonical = serde_jcs::to_vec(value).map_err(|_| InvalidIdentity)?;
-        Ok(Self::hash(&canonical))
+        let mut writer = HashWriter(digest::Context::new(&digest::SHA256));
+        serde_jcs::to_writer(&mut writer, value).map_err(|_| InvalidIdentity)?;
+        Self::from_slice(writer.0.finish().as_ref())
     }
 
     pub fn command_payload(
@@ -111,7 +116,9 @@ impl Digest {
         project: Option<&str>,
         args: &Value,
     ) -> Result<Self, InvalidIdentity> {
-        Self::canonical(&json!({"method": method, "project_id": project, "args": args}))
+        let mut writer = HashWriter(digest::Context::new(&digest::SHA256));
+        write_command_payload(&mut writer, method, project, args).map_err(|_| InvalidIdentity)?;
+        Self::from_slice(writer.0.finish().as_ref())
     }
 
     pub fn from_slice(bytes: &[u8]) -> Result<Self, InvalidIdentity> {
@@ -257,3 +264,7 @@ impl Envelope {
         serde_jcs::to_vec(self).map_err(|_| InvalidIdentity)
     }
 }
+
+#[cfg(test)]
+#[path = "proof_tests.rs"]
+mod tests;

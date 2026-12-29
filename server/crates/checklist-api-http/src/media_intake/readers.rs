@@ -40,15 +40,17 @@ async fn handle(routes: Routes, reader: Reader, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let result = async {
         let access = bearer(&parts.headers)?;
-        if parts.uri.query().is_some()
-            || singleton(&parts.headers, "content-encoding")?
-                .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("identity"))
-        {
+        if parts.uri.query().is_some() {
             return Err(Error::InvalidInput.into());
+        }
+        if singleton(&parts.headers, "content-encoding")?
+            .is_some_and(|encoding| !encoding.trim().eq_ignore_ascii_case("identity"))
+        {
+            return Err(Fault::Rule("UNSUPPORTED_ENCODING", json!({})));
         }
         let bytes = to_bytes(body, 16 * KIB)
             .await
-            .map_err(|_| Error::InvalidInput)?;
+            .map_err(|_| Fault::Rule("PAYLOAD_TOO_LARGE", json!({})))?;
         let StrictJson(args) = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
         match reader {
             Reader::Original => routes.service.original_read(access, &input(args)?).await,

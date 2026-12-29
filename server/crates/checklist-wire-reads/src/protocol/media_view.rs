@@ -13,7 +13,7 @@ const DISPOSITIONS: &[&str] = &[
 ];
 const MAX_MATCH_BYTES: usize = 2048;
 
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaView {
     #[serde(default)]
@@ -34,14 +34,14 @@ pub struct MediaView {
     pub sort: Vec<MediaSort>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaSameAs {
     pub item_id: String,
     pub field_ids: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaSort {
     #[serde(default)]
@@ -73,8 +73,7 @@ pub(super) fn parse_media_filter(bytes: &[u8]) -> Option<MediaView> {
     if bytes.len() > MEDIA_FILTER_BYTES {
         return None;
     }
-    let result = json_input::decode(bytes).ok()?;
-    let parsed: MediaView = serde_json::from_value(result).ok()?;
+    let parsed: MediaView = json_input::decode(bytes).ok()?;
     parsed.valid().then_some(parsed)
 }
 
@@ -82,8 +81,7 @@ pub(super) fn parse_match_fields(bytes: &[u8]) -> Option<Vec<String>> {
     if bytes.len() > MAX_MATCH_BYTES {
         return None;
     }
-    let result = json_input::decode(bytes).ok()?;
-    let fields: Vec<String> = serde_json::from_value(result).ok()?;
+    let fields: Vec<String> = json_input::decode(bytes).ok()?;
     unique_valid(&fields, 3, id_valid).then_some(fields)
 }
 

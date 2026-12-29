@@ -8,6 +8,7 @@ mod dependencies;
 mod framing_number_tests;
 mod health;
 mod host_hints;
+mod lifecycle;
 mod listener;
 #[cfg(test)]
 mod logging_tests;
@@ -31,6 +32,7 @@ use framing::{FrameBudget, FrameKind};
 use health::Probes;
 #[cfg(feature = "difftest-fixture")]
 pub use host_hints::hint_router_for_fixture;
+use lifecycle::{log_listening, log_panic_location, log_stopped, migrate_probe};
 use listener::{LimitedListener, Peer, TransportOutput};
 #[cfg(feature = "difftest-fixture")]
 pub use private_backup::seal_object_delta_for_fixture;
@@ -44,7 +46,8 @@ use tokio::{net::TcpListener, signal, time::timeout};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, fmt::MakeWriter, prelude::*};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
-const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
+const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const KEEPALIVE_HEADER_TIMEOUT: Duration = listener::CONNECTION_IDLE;
 const CLIENT_CONNECTIONS: usize = 96;
 const OPERATOR_CONNECTIONS: usize = 8;
 pub async fn run() -> Result<(), Box<dyn Error>> {
@@ -66,11 +69,8 @@ pub async fn migrate_only() -> Result<(), Box<dyn Error>> {
         .ok_or("migration ledger does not match this server")?;
     let mut output = std::io::stdout().lock();
     for (version, checksum, success) in ledger {
-        write!(output, "{version}:")?;
-        for byte in checksum {
-            write!(output, "{byte:02x}")?;
-        }
-        writeln!(output, ":{success}")?;
+        let hex: String = checksum.iter().map(|b| format!("{b:02x}")).collect();
+        writeln!(output, "{version}:{hex}:{success}")?;
     }
     Ok(output.flush()?)
 }
@@ -144,11 +144,11 @@ fn bounded_server(socket: TcpListener, connections: usize, control: &Control) ->
     let mut server = Server::from_listener(LimitedListener::new(socket, connections))
         .handle(Handle::with_control(control.clone()))
         .http1_only()
-        .first_request_timeout(HEADER_TIMEOUT);
+        .first_request_timeout(FIRST_REQUEST_TIMEOUT);
     server
         .http_builder()
         .http1()
-        .header_read_timeout(HEADER_TIMEOUT)
+        .header_read_timeout(KEEPALIVE_HEADER_TIMEOUT)
         .max_headers(64)
         .max_buf_size(32 * 1024)
         // Keep the charged body Bytes in Hyper's write queue until consumed by
@@ -161,29 +161,24 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
     let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     Ok(async move {
         #[cfg(unix)]
-        tokio::select! {
-            _ = terminate.recv() => tracing::info!(signal = "SIGTERM", "shutting down"),
-            _result = signal::ctrl_c() => log_interrupt(_result),
-        }
+        let res = tokio::select! {
+            _ = terminate.recv() => { tracing::info!(signal = "SIGTERM", "shutting down"); return; }
+            r = signal::ctrl_c() => r,
+        };
         #[cfg(not(unix))]
-        log_interrupt(signal::ctrl_c().await);
+        let res = signal::ctrl_c().await;
+        if res.is_ok() {
+            tracing::info!(signal = "SIGINT", "shutting down");
+        } else {
+            tracing::error!("could not listen for SIGINT");
+        }
     })
-}
-fn log_interrupt(result: std::io::Result<()>) {
-    if result.is_ok() {
-        tracing::info!(signal = "SIGINT", "shutting down");
-    } else {
-        log_interrupt_error();
-    }
-}
-fn log_interrupt_error() {
-    tracing::error!("could not listen for SIGINT");
 }
 fn initialize_process() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     log_subscriber(std::io::stdout, level).init();
-    std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
+    std::panic::set_hook(Box::new(|info| log_panic_location(info.location())));
     if let Some(reason) = init_process_identity().fallback_reason() {
         tracing::warn!(reason, "executable identity fell back from /proc/self/exe");
     }
@@ -211,7 +206,7 @@ async fn bind_listeners(
     let operator_authority = operator.local_addr()?.to_string().parse()?;
     let client_authority = match &config.authority {
         Some(authority) => authority.0.clone(),
-        None => client.local_addr()?.to_string().parse::<Authority>()?,
+        None => client.local_addr()?.to_string().parse()?,
     };
     Ok((client, operator, client_authority, operator_authority))
 }
@@ -276,30 +271,9 @@ async fn serve_client(
     let routes = client_routes.into_make_service_with_connect_info::<TransportOutput>();
     match tls {
         Some(tls) => {
-            client
-                .acceptor(RustlsAcceptor::new(tls).handshake_timeout(HANDSHAKE_TIMEOUT))
-                .serve(routes)
-                .await
+            let acceptor = RustlsAcceptor::new(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
+            client.acceptor(acceptor).serve(routes).await
         }
         None => client.serve(routes).await,
     }
-}
-fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
-    if migrate {
-        tokio::spawn(run_startup_migration(probes.clone(), postgres));
-    }
-}
-async fn run_startup_migration(probes: Probes, postgres: sqlx::PgPool) {
-    let run = Store::migrate(&postgres, checklist_store_migrations::migrator());
-    if matches!(timeout(Duration::from_secs(60), run).await, Ok(Ok(()))) {
-        probes.finish_starting();
-    } else {
-        tracing::error!("startup migration did not complete");
-    }
-}
-fn log_listening() {
-    tracing::info!("server listening");
-}
-fn log_stopped() {
-    tracing::info!("server stopped");
 }

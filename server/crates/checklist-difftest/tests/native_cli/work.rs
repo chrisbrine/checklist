@@ -102,8 +102,8 @@ fn respond(_ext: &Extensions, value: &Value) -> Response {
     Json(value.clone()).into_response()
 }
 
-fn respond_raw(_ext: &Extensions, raw: &str) -> Response {
-    let value: Value = serde_json::from_str(raw).expect("fixture raw response");
+fn respond_raw(_ext: &Extensions, raw: String) -> Response {
+    let value: Value = serde_json::from_str(&raw).expect("fixture raw response");
     Json(value).into_response()
 }
 

@@ -86,6 +86,7 @@ async fn route(routes: Routes, method: Method, request: Request) -> Response {
             .transpose()?;
         let parsed = body_id.map(str::parse::<CommandId>).transpose()?;
         if command_id.zip(parsed).is_some_and(|(a, b)| a != b) {
+            command_id = None;
             return Err(Error::InvalidInput.into());
         }
         command_id = command_id.or(parsed);
@@ -112,16 +113,7 @@ async fn route(routes: Routes, method: Method, request: Request) -> Response {
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    field(headers, "authorization")?
-        .and_then(|header| header.split_once(' '))
-        .filter(|(scheme, value)| {
-            scheme.eq_ignore_ascii_case("bearer")
-                && !value.is_empty()
-                && value.len() <= 128
-                && !value.contains(char::is_whitespace)
-        })
-        .map(|(_, token)| token)
-        .ok_or(AuthError::Unauthenticated)
+    crate::base::media_bearer(headers)
 }
 
 type WireReply = (StatusCode, Value, Option<Uuid>);
@@ -229,7 +221,7 @@ async fn command_body(
         return Err(Error::InvalidInput.into());
     }
     if field(&parts.headers, "content-encoding")?
-        .is_some_and(|s| !s.eq_ignore_ascii_case("identity"))
+        .is_some_and(|s| !s.trim().eq_ignore_ascii_case("identity"))
     {
         return Err(Fault::Rule("UNSUPPORTED_ENCODING", json!({})));
     }
@@ -382,22 +374,7 @@ fn field<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a st
 }
 
 fn status(code: &str) -> StatusCode {
-    match code {
-        "PROJECTION_BUSY" => StatusCode::TOO_MANY_REQUESTS,
-        "INVALID_INPUT" => StatusCode::BAD_REQUEST,
-        "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
-        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "OWNER_PROOF_REFUSED" => StatusCode::FORBIDDEN,
-        "NOT_FOUND" => StatusCode::NOT_FOUND,
-        "COMMAND_RESULT_EXPIRED" => StatusCode::GONE,
-        "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
-        "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
-        "STORE_UNAVAILABLE" | "STORE_FENCED" | "STORE_CONTINUITY_UNPROVED" => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
-        "PAYLOAD_TOO_LARGE" | "RESULT_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
-        "UNSUPPORTED_ENCODING" => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        _ => StatusCode::CONFLICT,
-    }
+    crate::base::media_status(code)
 }
 
 fn error(code: &str, details: Value, id: Option<CommandId>, outcome: &str) -> Value {

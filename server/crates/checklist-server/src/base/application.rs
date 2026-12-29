@@ -276,24 +276,22 @@ async fn object_services(
         transfer_origin,
     ))
 }
-fn project_json(extensions: &Extensions, data: &Value) -> Response {
+fn with_budget(
+    extensions: &Extensions,
+    project: impl FnOnce(&FrameBudget) -> Result<Response, super::framing::FrameError>,
+) -> Response {
     match extensions.get::<FrameBudget>() {
-        Some(b) => b
-            .project_json(data)
-            .map_or_else(|e| e.status().into_response(), IntoResponse::into_response),
+        Some(budget) => project(budget).unwrap_or_else(|e| e.status().into_response()),
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-fn project_raw(extensions: &Extensions, data: &str) -> Response {
-    let Some(budget) = extensions.get::<FrameBudget>() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    match budget.project(|out| out.write_all(data.as_bytes())) {
-        Ok(projection) => (
-            [(axum::http::header::CONTENT_TYPE, "application/json")],
-            projection,
-        )
-            .into_response(),
-        Err(error) => error.status().into_response(),
-    }
+fn project_json(extensions: &Extensions, data: &Value) -> Response {
+    with_budget(extensions, |b| {
+        b.project_json(data).map(IntoResponse::into_response)
+    })
+}
+fn project_raw(extensions: &Extensions, data: String) -> Response {
+    with_budget(extensions, |b| {
+        b.admit_raw_json(data).map(IntoResponse::into_response)
+    })
 }

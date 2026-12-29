@@ -85,11 +85,16 @@ pub fn splice_raw_receipt(
     ctx: &ReconciliationContext<'_>,
     max_bytes: usize,
 ) -> String {
-    if !raw.ends_with('}') || raw.contains("\"reconciliation\":") {
+    if !raw.ends_with('}') || super::has_top_level_json_key(&raw, "reconciliation") {
         return raw;
     }
     let rec = for_receipt(&json!({"command_outcome": "succeeded"}), ctx);
-    let suffix = format!(",\"reconciliation\":{rec}}}");
+    let prefix = if super::is_empty_json_object(&raw) {
+        ""
+    } else {
+        ","
+    };
+    let suffix = format!("{prefix}\"reconciliation\":{rec}}}");
     if raw.len() - 1 + suffix.len() <= max_bytes {
         raw.pop();
         raw.push_str(&suffix);

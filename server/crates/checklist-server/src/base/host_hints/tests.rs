@@ -57,3 +57,41 @@ async fn wait_for_shutdown_resolves_only_on_true_and_never_spins_on_dropped_send
         .await
         .expect("already-true receiver must resolve immediately");
 }
+
+#[test]
+fn connect_error_maps_database_outages_to_503_regardless_of_host_reporting() {
+    for reporting in [false, true] {
+        for outage in [
+            AuthError::Store(Error::Database(None)),
+            AuthError::Store(Error::Fenced),
+            AuthError::Store(Error::ContinuityUnproved),
+            AuthError::Store(Error::Migration(None)),
+        ] {
+            assert_eq!(
+                connect_error(reporting, outage),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "reporting={reporting}"
+            );
+        }
+        assert_eq!(
+            connect_error(reporting, AuthError::Unauthenticated),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            connect_error(reporting, AuthError::Store(Error::Conflict)),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            connect_error(reporting, AuthError::Store(Error::InvalidInput)),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        connect_error(false, AuthError::Store(Error::Unauthorized)),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        connect_error(true, AuthError::Store(Error::Unauthorized)),
+        StatusCode::FORBIDDEN
+    );
+}
