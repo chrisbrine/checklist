@@ -200,4 +200,20 @@ final class ProjectionReadTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(value["id"].string, "a1")
         await client.close()
     }
+
+    func testWatchValueInt64BoundaryAndUnderflowParity() throws {
+        let cases = [
+            "-9223372036854775808", "-9223372036854775809", "-9223372036854776320",
+            "9223372036854775807", "9223372036854775808", "-0", "-0.0", "1e2",
+        ]
+        for raw in cases {
+            let data = Data("{\"n\":\(raw)}".utf8)
+            let fast = try WatchValue.decode(from: data)
+            let foundation = try JSONDecoder().decode(WatchValue.self, from: data)
+            XCTAssertEqual(fast, foundation, "Parity mismatch for \(raw)")
+        }
+        let underflow = try WatchValue.decode(from: Data("-9223372036854775809".utf8))
+        XCTAssertEqual(underflow, .number(-9_223_372_036_854_775_808.0))
+        XCTAssertNil(underflow.integer, "Int64.min - 1 must decode as .number, not .integer(Int64.min)")
+    }
 }

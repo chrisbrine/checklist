@@ -207,7 +207,7 @@ enum WatchValueParser {
         let (range, isInteger) = try s.scanNumber()
         if isInteger, let intValue = s.parseInt64(range) { return .integer(intValue) }
         guard let d = Double(String(decoding: s.bytes[range], as: UTF8.self)), d.isFinite else { throw ClientError.invalidResponse }
-        return Int64(exactly: d).map(WatchValue.integer) ?? .number(d)
+        return isInteger ? .number(d) : (Int64(exactly: d).map(WatchValue.integer) ?? .number(d))
     }
 }
 

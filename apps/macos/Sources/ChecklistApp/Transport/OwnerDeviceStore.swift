@@ -45,8 +45,10 @@ private final class OwnerStoreSlot<Key: Hashable & Sendable, Value: Sendable>: @
         }
     }
 
-    func store(_ value: Value?, for key: Key, stamp: PrivateStorageStamp, epoch: UInt64) {
+    func store(_ value: Value?, for key: Key, stamp: PrivateStorageStamp, epoch: UInt64, requireCurrentEpoch: Bool) {
         state.withLock { state in
+            if requireCurrentEpoch { guard OwnerStoreEpoch.current == epoch else { return } }
+            guard epoch >= state.epoch else { return }
             if state.epoch != epoch { state = Snapshot(epoch: epoch) }
             state.values[key] = (stamp, value)
         }
@@ -72,19 +74,19 @@ struct OwnerDeviceStore: Sendable {
 
     func read(_ installation: OwnerInstallation) throws -> OwnerDeviceRecord? {
         if let stamp = files.cacheStamp(installation.account), let hit = records.read(installation.account, stamp: stamp) { return hit }
-        let epoch = OwnerStoreEpoch.current, decoded = try decode(files.read(installation.account), for: installation)
-        if let after = files.cacheStamp(installation.account), OwnerStoreEpoch.current == epoch { records.store(decoded, for: installation.account, stamp: after, epoch: epoch) }
+        let epoch = OwnerStoreEpoch.current, (raw, stamp) = try files.readStamped(installation.account)
+        let decoded = try decode(raw, for: installation)
+        if let stamp { records.store(decoded, for: installation.account, stamp: stamp, epoch: epoch, requireCurrentEpoch: true) }
         return decoded
     }
 
     @discardableResult
     func update(_ installation: OwnerInstallation, _ change: (inout OwnerDeviceRecord) throws -> Void) throws -> OwnerDeviceRecord {
         var record = OwnerDeviceRecord()
-        try files.update(installation.account) { previous in
+        let (stamp, epoch) = try files.updateStamped(installation.account) { previous in
             record = try decode(previous, for: installation) ?? .init(); try change(&record); return try JSONEncoder().encode(record)
         }
-        let epoch = OwnerStoreEpoch.bump()
-        if let stamp = files.cacheStamp(installation.account) { records.store(record, for: installation.account, stamp: stamp, epoch: epoch) }
+        if let stamp { records.store(record, for: installation.account, stamp: stamp, epoch: epoch, requireCurrentEpoch: false) }
         return record
     }
 
@@ -112,27 +114,26 @@ struct OwnerDeviceStore: Sendable {
     func pinned(_ origin: ServerOrigin) throws -> OwnerInstallation? {
         let account = pinAccount(origin)
         if let stamp = files.cacheStamp(account), let hit = pins.read(origin, stamp: stamp) { return hit }
-        let epoch = OwnerStoreEpoch.current
-        guard let data = try files.read(account) else {
-            if let after = files.cacheStamp(account), OwnerStoreEpoch.current == epoch { pins.store(nil, for: origin, stamp: after, epoch: epoch) }
+        let epoch = OwnerStoreEpoch.current, (data, stamp) = try files.readStamped(account)
+        guard let data else {
+            if let stamp { pins.store(nil, for: origin, stamp: stamp, epoch: epoch, requireCurrentEpoch: true) }
             return nil
         }
         let pin = try JSONDecoder().decode(OwnerInstallation.self, from: data)
         guard pin.origin == origin else { throw ClientError.credentialMismatch }
-        if let after = files.cacheStamp(account), OwnerStoreEpoch.current == epoch { pins.store(pin, for: origin, stamp: after, epoch: epoch) }
+        if let stamp { pins.store(pin, for: origin, stamp: stamp, epoch: epoch, requireCurrentEpoch: true) }
         return pin
     }
 
     func pin(_ installation: OwnerInstallation, confirmingReplacement: Bool = false) throws {
         let account = pinAccount(installation.origin)
-        try files.update(account) { previous in
+        let (stamp, epoch) = try files.updateStamped(account) { previous in
             if !confirmingReplacement, let previous, try JSONDecoder().decode(OwnerInstallation.self, from: previous) != installation {
                 throw ClientError.identityChanged
             }
             return try JSONEncoder().encode(installation)
         }
-        let epoch = OwnerStoreEpoch.bump()
-        if let stamp = files.cacheStamp(account) { pins.store(installation, for: installation.origin, stamp: stamp, epoch: epoch) }
+        if let stamp { pins.store(installation, for: installation.origin, stamp: stamp, epoch: epoch, requireCurrentEpoch: false) }
     }
 
     private func pinAccount(_ origin: ServerOrigin) -> String { "pin:" + origin.description }

@@ -40,6 +40,7 @@ package struct NoteStripView: View {
         .environment(\.commitEntry, .page)
         .environment(\.commitGuard, gate)
         .onAppear { gate.current = { true }; gate.rest() }
+        .onDisappear { controller.flushOnDisappear() }
         .onChange(of: controller.focusToken) { _, _ in fieldFocused = true }
         .onChange(of: fieldFocused) { _, _ in gate.reset() }
         .sheet(isPresented: $showingPicker, onDismiss: syncPickedAttachments) { attachmentPickerSheet }

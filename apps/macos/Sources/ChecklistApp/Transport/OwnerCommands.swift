@@ -195,8 +195,8 @@ extension ChecklistClient {
         let existing = pending.commands.first { $0.intent.target == intent.target }
         if firstSend {
             try checkConflict(intent, feature: record.feature, in: pending)
-            pending.commands.append(record)
-            try save(pending, scope: scope)
+            pending.commands.append(record); try save(pending, scope: scope)
+            NotificationCenter.default.post(name: Self.ownerCommandChanged, object: self)
         } else {
             guard let existing, existing.admission.command_id.opaqueID == id.opaqueID, !existing.hasTerminalReceipt else {
                 throw ClientError.stale
@@ -245,6 +245,7 @@ extension ChecklistClient {
         else if value.commands[index].isLinkedMediaDecision, let outcome = Journal.MediaDecisionReceipt(rawValue: receipt.outcome) { value.commands[index].decisionReceipt = outcome }
         else { value.commands[index].decisionReceipt = nil; value.commands[index].settled = true }
         try save(value, scope: scope)
+        NotificationCenter.default.post(name: Self.ownerCommandChanged, object: self)
         if receipt.outcome != "rejected" { invalidateProjections(forCommitted: intent) }
     }
 }

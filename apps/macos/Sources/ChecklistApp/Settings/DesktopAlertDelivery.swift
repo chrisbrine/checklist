@@ -18,8 +18,7 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
     private var deliveryScope: InstallationScope?
     private var issues = DesktopDeliveryLedger()
     let alertNamespace = UUID()
-    var cachedAlertInstallation: String?
-    var cachedAlertBuckets: [Int: [DesktopAlertSignal]] = [:]
+    var alertTracker = DesktopAlertDirtyTracker()
 
     public init(preferences: DesktopAlertPreferences, open: @escaping (StorageLink) -> Void) {
         self.preferences = preferences
@@ -66,15 +65,19 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
         clearPresentation()
         deliveryScope = nil
         issues = DesktopDeliveryLedger()
-        cachedAlertInstallation = nil
-        cachedAlertBuckets = [:]
+        alertTracker.reset()
     }
 
     package var isEnabled: Bool { preferences.enabled }
+    package var hasDirtyAlerts: Bool { alertTracker.hasDirty }
+
+    package func markDirty(changes: [ResourceInvalidation], isBootstrap: Bool) {
+        alertTracker.markDirty(changes: changes, isBootstrap: isBootstrap)
+    }
 
     package func clearIfNeeded() {
         guard installation != nil || !routes.isEmpty || !latest.isEmpty || deliveryScope != nil ||
-                cachedAlertInstallation != nil || !cachedAlertBuckets.isEmpty else { return }
+                alertTracker.hasState else { return }
         clear()
     }
 
@@ -125,7 +128,7 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
         generation = UUID()
         issues.revoke(project: project.opaqueID)
         latest.removeAll { $0.project == project }
-        for key in cachedAlertBuckets.keys { cachedAlertBuckets[key]?.removeAll { $0.project == project } }
+        alertTracker.revoke(project: project)
         remove(routes.compactMap { $0.value.project == project ? $0.key : nil })
         if opening?.project == project { opening = nil }
     }

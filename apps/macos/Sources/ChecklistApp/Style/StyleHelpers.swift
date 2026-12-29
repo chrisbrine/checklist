@@ -99,13 +99,14 @@ package enum BidiText {
     }
 }
 
-/// Thread-safe cached `DateFormatter` pool avoiding per-call formatter instantiation while honoring autoupdating time zones.
+/// Thread-safe cached `DateFormatter` pool avoiding per-call formatter instantiation while honoring autoupdating time zones and calendars.
 package enum CachedDateFormat {
     private struct Key: Hashable {
         let pattern: String
         let localeID: String
         let timeZoneID: String
         let isAutoupdating: Bool
+        let calendarID: String
     }
 
     private final class Store: @unchecked Sendable {
@@ -118,14 +119,16 @@ package enum CachedDateFormat {
         _ date: Date,
         pattern: String,
         timeZone: TimeZone = .autoupdatingCurrent,
-        locale: Locale = Locale(identifier: "en_US_POSIX")
+        locale: Locale = Locale(identifier: "en_US_POSIX"),
+        calendar: Calendar? = nil
     ) -> String {
         let autoupdating = timeZone == TimeZone.autoupdatingCurrent
         let key = Key(
             pattern: pattern,
             localeID: locale.identifier,
             timeZoneID: autoupdating ? "__autoupdating__" : timeZone.identifier,
-            isAutoupdating: autoupdating
+            isAutoupdating: autoupdating,
+            calendarID: calendar.map { String(describing: $0.identifier) } ?? ""
         )
         return cache.withLock { store in
             let formatter: DateFormatter
@@ -139,7 +142,12 @@ package enum CachedDateFormat {
                 store.formatters[key] = created
                 formatter = created
             }
-            formatter.timeZone = autoupdating ? .autoupdatingCurrent : timeZone
+            let resolvedZone = autoupdating ? TimeZone.autoupdatingCurrent : timeZone
+            if var calendar {
+                calendar.timeZone = resolvedZone
+                formatter.calendar = calendar
+            }
+            formatter.timeZone = resolvedZone
             return formatter.string(from: date)
         }
     }

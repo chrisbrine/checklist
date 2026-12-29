@@ -32,8 +32,10 @@ package final class NoteStripController: TicketStripPort {
     @ObservationIgnored let saveDebounce: Duration
     @ObservationIgnored var loadTask: Task<Void, Never>?
     @ObservationIgnored var loadGeneration = 0
+    @ObservationIgnored var hydratedSubject: NoteSubject?
     @ObservationIgnored var draftWriteGeneration = 0
-    @ObservationIgnored var pendingDraftSave: (subject: NoteSubject, draft: NoteStripDraft, generation: Int)?
+    @ObservationIgnored var pendingDraftSaves: [NoteSubject: (draft: NoteStripDraft, generation: Int)] = [:]
+    @ObservationIgnored var pendingDraftOrder: [NoteSubject] = []
     @ObservationIgnored var draftDebounceTask: Task<Void, Never>?
     @ObservationIgnored var draftWriteTask: Task<Void, Never>?
 
@@ -59,45 +61,62 @@ package final class NoteStripController: TicketStripPort {
     }
 
     package func select(_ selection: TicketSelectionIntent) {
+        switchSubject(to: Self.subject(for: selection), selection: selection)
+    }
+
+    package func deselect() {
         flushCurrentDraftOnLeave()
         loadTask?.cancel()
+        loadTask = nil
+        loadGeneration += 1
+        hydratedSubject = nil
+        selection = nil
+        subject = nil
+        clearTransientState()
+    }
+
+    package func didClose() {
+        flushCurrentDraftOnLeave()
+        loadTask?.cancel()
+        loadTask = nil
+        loadGeneration += 1
+    }
+
+    package func flushOnDisappear() {
+        flushCurrentDraftOnLeave()
+    }
+
+    package func focusNote(project: TicketID, target: TicketSelectionTarget) {
+        let next = Self.subject(project: project, target: target)
+        if subject != next {
+            switchSubject(to: next, selection: TicketSelectionIntent(project: project, target: target, revision: TicketID("0")))
+        }
+        focusToken = UUID()
+    }
+
+    private func switchSubject(to next: NoteSubject, selection: TicketSelectionIntent) {
+        flushCurrentDraftOnLeave()
+        loadTask?.cancel()
+        loadGeneration += 1
+        hydratedSubject = nil
         self.selection = selection
-        let next = Self.subject(for: selection)
         subject = next
-        recipientsChanged = false
-        confirming = false
-        resolvedMentionsSummary = nil
-        draftSaveIssue = nil
+        clearTransientState()
         loadTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             await self?.runLoad(subject: next)
         }
     }
 
-    package func deselect() {
-        loadTask?.cancel()
-        flushCurrentDraftOnLeave()
-        selection = nil
-        subject = nil
+    private func clearTransientState() {
+        draft = NoteStripDraft()
         destination = nil
+        pendingCommandID = nil
         recipientsChanged = false
         confirming = false
         resolvedMentionsSummary = nil
         draftSaveIssue = nil
-    }
-
-    package func focusNote(project: TicketID, target: TicketSelectionTarget) {
-        let next = Self.subject(project: project, target: target)
-        if subject != next {
-            subject = next
-            selection = TicketSelectionIntent(project: project, target: target, revision: TicketID("0"))
-            loadTask?.cancel()
-            loadTask = Task { [weak self] in
-                guard !Task.isCancelled else { return }
-                await self?.runLoad(subject: next)
-            }
-        }
-        focusToken = UUID()
+        if case .uncertain = outcome { outcome = .none }
     }
 
     package func updateBody(_ text: String) {
@@ -139,21 +158,31 @@ package final class NoteStripController: TicketStripPort {
         if case .refused = outcome { outcome = .none }
     }
 
+    private func enqueuePendingSave(subject: NoteSubject, draft: NoteStripDraft) {
+        draftWriteGeneration += 1
+        if pendingDraftSaves[subject] == nil { pendingDraftOrder.append(subject) }
+        pendingDraftSaves[subject] = (draft, draftWriteGeneration)
+    }
+
+    func removePendingSave(for subject: NoteSubject) {
+        pendingDraftSaves[subject] = nil
+        pendingDraftOrder.removeAll { $0 == subject }
+    }
+
     private func flushCurrentDraftOnLeave() {
         draftDebounceTask?.cancel()
         draftDebounceTask = nil
-        if let current = subject, pendingCommandID == nil,
-           pendingDraftSave != nil || !draft.body.isEmpty {
-            draftWriteGeneration += 1
-            pendingDraftSave = (current, draft, draftWriteGeneration)
-            startDraftWriteLoop()
+        if let current = subject, hydratedSubject == current, pendingCommandID == nil,
+           pendingDraftSaves[current] != nil || !draft.body.isEmpty {
+            enqueuePendingSave(subject: current, draft: draft)
         }
+        if !pendingDraftOrder.isEmpty { startDraftWriteLoop() }
     }
 
     private func saveDraftAsync() {
         guard let subject, pendingCommandID == nil else { return }
-        draftWriteGeneration += 1
-        pendingDraftSave = (subject, draft, draftWriteGeneration)
+        hydratedSubject = subject
+        enqueuePendingSave(subject: subject, draft: draft)
         draftDebounceTask?.cancel()
         if saveDebounce == .zero {
             draftDebounceTask = nil
@@ -161,17 +190,18 @@ package final class NoteStripController: TicketStripPort {
             return
         }
         let delay = saveDebounce
-        draftDebounceTask = Task { [weak self] in
+        // Retain self strongly until the debounced write flushes or is cancelled, so closing mid-debounce never drops edits.
+        draftDebounceTask = Task {
             do { try await Task.sleep(for: delay) } catch { return }
-            self?.draftDebounceTask = nil
-            self?.startDraftWriteLoop()
+            self.draftDebounceTask = nil
+            self.startDraftWriteLoop()
         }
     }
 
     package func flushDraftSaves() async {
         draftDebounceTask?.cancel()
         draftDebounceTask = nil
-        if pendingDraftSave != nil { startDraftWriteLoop() }
+        if !pendingDraftOrder.isEmpty { startDraftWriteLoop() }
         while let task = draftWriteTask { await task.value }
     }
 
@@ -179,7 +209,8 @@ package final class NoteStripController: TicketStripPort {
         guard let subject, pendingCommandID == nil else { return }
         draftDebounceTask?.cancel()
         draftDebounceTask = nil
-        if pendingDraftSave?.subject == subject { pendingDraftSave = nil }
+        removePendingSave(for: subject)
+        if !pendingDraftOrder.isEmpty { startDraftWriteLoop() }
         while let task = draftWriteTask { await task.value }
         do {
             try await draft.save(client, subject: subject)
@@ -191,23 +222,20 @@ package final class NoteStripController: TicketStripPort {
     }
 
     func startDraftWriteLoop() {
-        guard draftWriteTask == nil, pendingDraftSave != nil else { return }
+        guard draftWriteTask == nil, !pendingDraftOrder.isEmpty else { return }
         draftWriteTask = Task { await self.drainPendingDraftSaves() }
     }
 
     private func drainPendingDraftSaves() async {
         defer { draftWriteTask = nil }
-        while let job = pendingDraftSave {
-            pendingDraftSave = nil
+        while !pendingDraftOrder.isEmpty {
+            let nextSubject = pendingDraftOrder.removeFirst()
+            guard let job = pendingDraftSaves.removeValue(forKey: nextSubject) else { continue }
             do {
-                try await job.draft.save(client, subject: job.subject)
-                if subject == job.subject && draftWriteGeneration == job.generation {
-                    draftSaveIssue = nil
-                }
+                try await job.draft.save(client, subject: nextSubject)
+                if subject == nextSubject && draftWriteGeneration == job.generation { draftSaveIssue = nil }
             } catch {
-                if subject == job.subject && draftWriteGeneration == job.generation {
-                    draftSaveIssue = ownerIssue(error)
-                }
+                if subject == nextSubject && draftWriteGeneration == job.generation { draftSaveIssue = ownerIssue(error) }
             }
         }
     }

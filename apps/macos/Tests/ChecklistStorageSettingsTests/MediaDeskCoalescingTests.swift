@@ -84,6 +84,56 @@ final class MediaDeskCoalescingTests: XCTestCase {
         XCTAssertEqual(first.names, second.names)
         XCTAssertEqual(state.choices(for: review).map(\.id), review.choices.map(\.id))
     }
+
+    func testDesktopAlertDirtyTrackerAccumulatesAcrossCancelledFailedAndConcurrentFetches() {
+        var tracker = DesktopAlertDirtyTracker()
+        let reqSig = DesktopAlertSignal(id: "r1", project: "p", revision: "1", kind: .needsYou, target: .needsYou(project: "p", request: "r1", review: nil))
+        let medSig = DesktopAlertSignal(id: "m1", project: "p", revision: "1", kind: .needsYou, target: .ownerInbox(project: "p", kind: "media", id: "m1"))
+        let tktSig = DesktopAlertSignal(id: "t1", project: "p", revision: "1", kind: .needsYou, target: .ticket(project: "p", id: "t1"))
+
+        // Initial full populate clears all dirty categories.
+        let initial = tracker.beginFetch(for: "inst-1")
+        XCTAssertEqual(initial.categories, .all)
+        tracker.commit([
+            DesktopAlertCategories.requests.rawValue: [reqSig],
+            DesktopAlertCategories.media.rawValue: [medSig],
+            DesktopAlertCategories.tickets.rawValue: [tktSig],
+        ], for: initial)
+        XCTAssertFalse(tracker.hasDirty)
+
+        // Batch 1 marks .requests dirty and starts fetching, then gets cancelled/fails without committing.
+        let reqEv = ResourceInvalidation(id: "e1", projectID: "p", entityID: "r1", entityKind: "human_request", kind: "created", revision: 2, occurredAt: nil, delivery: nil)
+        let tktEv = ResourceInvalidation(id: "e2", projectID: "p", entityID: "t1", entityKind: "task", kind: "updated", revision: 2, occurredAt: nil, delivery: nil)
+        tracker.markDirty(changes: [reqEv], isBootstrap: false)
+        let cancelledSnap = tracker.beginFetch(for: "inst-1")
+        XCTAssertEqual(cancelledSnap.categories, [.requests])
+        // Batch 2 marks .tickets dirty; next fetch must include BOTH .requests and .tickets.
+        tracker.markDirty(changes: [tktEv], isBootstrap: false)
+        let combined = tracker.beginFetch(for: "inst-1")
+        XCTAssertEqual(combined.categories, [.requests, .tickets])
+        tracker.commit([
+            DesktopAlertCategories.requests.rawValue: [reqSig],
+            DesktopAlertCategories.tickets.rawValue: [tktSig],
+        ], for: combined)
+        XCTAssertFalse(tracker.hasDirty)
+        XCTAssertEqual(tracker.signals.count, 3)
+
+        // Cancelled bootstrap (.all) followed by a single-category event must still fetch .all.
+        tracker.markDirty(changes: [], isBootstrap: true)
+        _ = tracker.beginFetch(for: "inst-1")
+        tracker.markDirty(changes: [tktEv], isBootstrap: false)
+        XCTAssertEqual(tracker.beginFetch(for: "inst-1").categories, .all)
+
+        // Concurrent invalidation while a fetch is in flight keeps that category dirty after commit.
+        let inflight = tracker.beginFetch(for: "inst-1")
+        tracker.markDirty(changes: [reqEv], isBootstrap: false)
+        tracker.commit([
+            DesktopAlertCategories.requests.rawValue: [reqSig],
+            DesktopAlertCategories.media.rawValue: [medSig],
+            DesktopAlertCategories.tickets.rawValue: [tktSig],
+        ], for: inflight)
+        XCTAssertEqual(tracker.dirty, [.requests])
+    }
 }
 
 @MainActor

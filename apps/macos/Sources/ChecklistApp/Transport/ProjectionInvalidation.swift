@@ -30,9 +30,10 @@ package enum ProjectionInvalidationRules {
         return admissionFamilies.contains(family) || !entityClasses.keys.contains(family) && !family.hasPrefix("media_")
     }
     package static func changesOrchestrator(_ change: ResourceInvalidation) -> Bool {
-        if isLifecycleOrScope(change.kind) { return true }
+        if isLifecycleOrScope(change.kind) || change.kind.contains("orchestrator") { return true }
         if isBackupKind(change.kind) { return false }
-        return change.entityKind == "orchestrator" || (change.projectID == nil && change.entityKind == nil)
+        guard let family = change.entityKind else { return change.projectID == nil }
+        return ["orchestrator", "session", "agent", "machine"].contains(family)
     }
     package static func desktopAlertCategories(for change: ResourceInvalidation) -> DesktopAlertCategories {
         if isLifecycleOrScope(change.kind) { return .all }
@@ -52,7 +53,8 @@ package enum ProjectionInvalidationRules {
     private static func isBackupKind(_ kind: String) -> Bool { kind.hasPrefix("backup_") || kind.hasPrefix("restore_") }
     private static func isInboxAffectingTaskKind(_ kind: String) -> Bool {
         let lower = kind.lowercased()
-        return ["cancel", "archive", "trash", "delete", "bulk", "review", "request", "restore"].contains { lower.contains($0) }
+        return ["cancel", "archive", "trash", "delete", "purge", "bulk", "review", "request", "restore", "submit"]
+            .contains { lower.contains($0) }
     }
     private static let familiesWithoutOwnerInbox: Set<String> = [
         "agent", "attachment", "attempt", "backup", "backup_generation", "batch", "delivery", "direction", "epic",

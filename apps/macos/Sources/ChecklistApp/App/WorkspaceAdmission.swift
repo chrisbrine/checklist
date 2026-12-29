@@ -109,6 +109,7 @@ struct WorkspaceAdmissionBar: View {
     let watcher: WatchModel
     @State private var model = WorkspaceAdmissionModel()
     @State private var receiptMessage: String?
+    @State private var localCommandToken = UUID()
 
     var body: some View {
         Group {
@@ -118,18 +119,27 @@ struct WorkspaceAdmissionBar: View {
             }
         }
         .task(id: refreshKey) {
-            if let key = refreshKey, let client = watcher.client { await model.refresh(client, revision: key) }
+            if refreshKey != nil, let client = watcher.client { await model.refresh(client, revision: UUID()) }
         }
         .onChange(of: refreshKey) { receiptMessage = nil }
+        .onReceive(NotificationCenter.default.publisher(for: ChecklistClient.ownerCommandChanged)) { note in
+            if let client = watcher.client, note.object as AnyObject? === client { localCommandToken = UUID() }
+        }
         .alert("Command status", isPresented: Binding(get: { receiptMessage != nil }, set: { if !$0 { receiptMessage = nil } })) {
             Button("OK") { receiptMessage = nil }
         } message: { Text(receiptMessage ?? "").textSelection(.enabled) }
     }
 
-    private var refreshKey: UUID? {
+    private struct RefreshKey: Equatable {
+        let invalidation: UUID
+        let localCommand: UUID
+    }
+
+    private var refreshKey: RefreshKey? {
         guard watcher.status == .current else { return nil }
         let activeBanner = model.feed?.readOnly == true || (model.feed?.pendingCount ?? 0) > 0 || model.issue != nil
-        return activeBanner ? watcher.invalidationID : watcher.admissionInvalidationID
+        return RefreshKey(invalidation: activeBanner ? watcher.invalidationID : watcher.admissionInvalidationID,
+                          localCommand: localCommandToken)
     }
 
     private func feedBar(_ feed: WorkspaceAdmission) -> some View {

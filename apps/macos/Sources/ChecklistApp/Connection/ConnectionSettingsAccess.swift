@@ -22,9 +22,10 @@ extension ConnectionModel {
             desktopAlerts.clearIfNeeded()
             return
         }
+        desktopAlerts.markDirty(changes: changes, isBootstrap: isBootstrap)
         syncAlertProjectDefaults(to: desktopAlerts)
-        guard isBootstrap || changes.isEmpty || changes.contains(where: ProjectionInvalidationRules.changesDesktopAlerts) else { return }
-        scheduleDesktopAlertReconcile(using: client, alerts: desktopAlerts, changes: isBootstrap ? [] : changes)
+        guard isBootstrap || changes.isEmpty || desktopAlerts.hasDirtyAlerts || changes.contains(where: { $0.delivery != nil }) else { return }
+        scheduleDesktopAlertReconcile(using: client, alerts: desktopAlerts)
     }
 
     private func applyDesktopAlertChanges(
@@ -43,12 +44,10 @@ extension ConnectionModel {
         desktopAlerts.setProjectDefaults(Dictionary(projects, uniquingKeysWith: { _, latest in latest }))
     }
 
-    private func scheduleDesktopAlertReconcile(
-        using client: ChecklistClient, alerts desktopAlerts: DesktopAlertDelivery, changes: [ResourceInvalidation]
-    ) {
+    private func scheduleDesktopAlertReconcile(using client: ChecklistClient, alerts desktopAlerts: DesktopAlertDelivery) {
         alertRefresh?.cancel()
         alertRefresh = Task { [weak desktopAlerts] in
-            do { try await desktopAlerts?.reconcile(using: client, changes: changes) }
+            do { try await desktopAlerts?.reconcileDirty(using: client) }
             catch ClientError.revoked { desktopAlerts?.clear() }
             catch {}
         }

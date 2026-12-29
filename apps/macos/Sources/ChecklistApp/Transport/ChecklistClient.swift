@@ -10,6 +10,7 @@ public struct ConnectionProbe: Sendable {
 public actor ChecklistClient {
     package static let accessRenewed = Notification.Name("ChecklistOwnerAccessRenewed")
     package static let didClose = Notification.Name("ChecklistClientDidClose")
+    package static let ownerCommandChanged = Notification.Name("ChecklistOwnerCommandChanged")
     public nonisolated let origin: ServerOrigin
     let http: HTTPS
     let storage: any PrivateStorage

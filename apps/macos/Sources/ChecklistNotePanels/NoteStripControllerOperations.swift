@@ -84,7 +84,7 @@ extension NoteStripController {
     }
 
     private func loadAll(subject: NoteSubject, generation: Int) async throws {
-        try await restoreDurableState(for: subject)
+        try await restoreDurableState(for: subject, generation: generation)
         guard isCurrentLoad(generation) else { return }
         try await loadHeader(for: subject)
         guard isCurrentLoad(generation) else { return }
@@ -130,7 +130,7 @@ extension NoteStripController {
             outcome = .uncertain(commandID: commandID)
         case .committed(let commandID, let data):
             draftDebounceTask?.cancel(); draftDebounceTask = nil
-            if pendingDraftSave?.subject == subject { pendingDraftSave = nil }
+            removePendingSave(for: subject)
             draftWriteGeneration += 1
             try await client.retireFeature(journal, commandID: commandID, removeDraft: true)
             pendingCommandID = nil
@@ -164,17 +164,23 @@ extension NoteStripController {
         outcome = .refused(ownerIssue(error))
     }
 
-    private func restoreDurableState(for subject: NoteSubject) async throws {
+    private func restoreDurableState(for subject: NoteSubject, generation: Int) async throws {
         await flushDraftSaves()
+        guard isCurrentLoad(generation) else { return }
         let journal = NoteStripDraft.journal(for: subject)
         if let pending = try await client.featureCommand(for: journal) {
+            guard isCurrentLoad(generation) else { return }
             pendingCommandID = pending.id
             if let bytes = pending.content { draft = try NoteStripDraft.decode(bytes) }
+            hydratedSubject = subject
             outcome = .uncertain(commandID: pending.id)
             return
         }
+        let restored = try await NoteStripDraft.read(client, subject: subject) ?? NoteStripDraft()
+        guard isCurrentLoad(generation) else { return }
         pendingCommandID = nil
-        draft = try await NoteStripDraft.read(client, subject: subject) ?? NoteStripDraft()
+        draft = restored
+        hydratedSubject = subject
         if case .uncertain = outcome { outcome = .none }
     }
 

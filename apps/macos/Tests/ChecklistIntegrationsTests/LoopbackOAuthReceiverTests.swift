@@ -223,6 +223,33 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
         XCTAssertEqual(callback, LoopbackOAuthCallback(code: "split_ok", state: "frag-state"))
     }
 
+    func testPreCancelledTaskReturnsCanceledForStartAndWaitForCallback() async throws {
+        let startReceiver = LoopbackOAuthReceiver(timeoutSeconds: 60, state: "precancel-start")
+        let cancelledStart = Task<LoopbackOAuthSessionInfo, Error> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await startReceiver.start()
+        }
+        do {
+            _ = try await cancelledStart.value
+            XCTFail("Expected canceled")
+        } catch let error as LoopbackOAuthError {
+            XCTAssertEqual(error, .canceled)
+        }
+
+        let waitReceiver = LoopbackOAuthReceiver(timeoutSeconds: 60, state: "precancel-wait")
+        _ = try await waitReceiver.start()
+        let cancelledWait = Task<LoopbackOAuthCallback, Error> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await waitReceiver.waitForCallback()
+        }
+        do {
+            _ = try await cancelledWait.value
+            XCTFail("Expected canceled")
+        } catch let error as LoopbackOAuthError {
+            XCTAssertEqual(error, .canceled)
+        }
+    }
+
     private func sendChunk(_ data: Data, on connection: NWConnection) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             connection.send(content: data, completion: .contentProcessed { error in

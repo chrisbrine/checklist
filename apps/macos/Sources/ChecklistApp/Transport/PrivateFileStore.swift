@@ -10,9 +10,18 @@ protocol PrivateStorage: Sendable {
     func read(_ account: String) throws -> Data?
     func update(_ account: String, _ replace: (Data?) throws -> Data?) throws
     func cacheStamp(_ account: String) -> PrivateStorageStamp?
+    func readStamped(_ account: String) throws -> (data: Data?, stamp: PrivateStorageStamp?)
+    func updateStamped(_ account: String, _ replace: (Data?) throws -> Data?) throws -> (stamp: PrivateStorageStamp?, epoch: UInt64)
 }
 extension PrivateStorage {
     func cacheStamp(_ account: String) -> PrivateStorageStamp? { nil }
+    func readStamped(_ account: String) throws -> (data: Data?, stamp: PrivateStorageStamp?) {
+        let before = cacheStamp(account), data = try read(account), after = cacheStamp(account)
+        return (data, before != nil && before == after ? after : nil)
+    }
+    func updateStamped(_ account: String, _ replace: (Data?) throws -> Data?) throws -> (stamp: PrivateStorageStamp?, epoch: UInt64) {
+        try update(account, replace); return (nil, OwnerStoreEpoch.bump())
+    }
     func write(_ data: Data, to account: String) throws { try update(account) { _ in data } }
 }
 
@@ -95,24 +104,43 @@ package struct PrivateFileStore: PrivateStorage {
         guard Self.matchesMode(dir, kind: S_IFDIR, mode: Self.directoryMode) else { return nil }
         var file = stat(); if lstat(folderPath + "/" + Self.filename(account), &file) != 0 { return errno == ENOENT ? .absent : nil }
         guard Self.matchesMode(file, kind: S_IFREG, mode: Self.fileMode, singleLink: true) else { return nil }
-        return PrivateStorageStamp(device: UInt64(bitPattern: Int64(file.st_dev)), inode: file.st_ino,
-                                   mtimeSeconds: file.st_mtimespec.tv_sec, mtimeNanos: file.st_mtimespec.tv_nsec, size: file.st_size)
+        return Self.makeStamp(file)
+    }
+
+    private static func makeStamp(_ info: stat) -> PrivateStorageStamp {
+        PrivateStorageStamp(device: UInt64(bitPattern: Int64(info.st_dev)), inode: info.st_ino,
+                            mtimeSeconds: info.st_mtimespec.tv_sec, mtimeNanos: info.st_mtimespec.tv_nsec, size: info.st_size)
     }
 
     private static func matchesMode(_ info: stat, kind: mode_t, mode: mode_t, singleLink: Bool = false) -> Bool {
         info.st_uid == geteuid() && info.st_mode & S_IFMT == kind && info.st_mode & 0o7777 == mode && (!singleLink || info.st_nlink == 1)
     }
 
-    func read(_ account: String) throws -> Data? {
-        guard let folder = try openFolder(create: false) else { return nil }
-        defer { close(folder) }
-        return try read(account, in: folder)
+    private func stampInFolder(_ account: String, folder: Int32) -> PrivateStorageStamp? {
+        var file = stat()
+        if fstatat(folder, Self.filename(account), &file, AT_SYMLINK_NOFOLLOW) != 0 { return errno == ENOENT ? .absent : nil }
+        return Self.matchesMode(file, kind: S_IFREG, mode: Self.fileMode, singleLink: true) ? Self.makeStamp(file) : nil
     }
 
-    func update(_ account: String, _ replace: (Data?) throws -> Data?) throws {
+    func read(_ account: String) throws -> Data? { try readStamped(account).data }
+
+    func readStamped(_ account: String) throws -> (data: Data?, stamp: PrivateStorageStamp?) {
+        let before = cacheStamp(account)
+        guard let folder = try openFolder(create: false) else {
+            return (nil, before == .absent && cacheStamp(account) == .absent ? .absent : nil)
+        }
+        defer { close(folder) }
+        let (data, stamp) = try readStamped(account, in: folder)
+        if data == nil { return (nil, before == .absent && cacheStamp(account) == .absent ? .absent : nil) }
+        return (data, stamp)
+    }
+
+    func update(_ account: String, _ replace: (Data?) throws -> Data?) throws { _ = try updateStamped(account, replace) }
+
+    func updateStamped(_ account: String, _ replace: (Data?) throws -> Data?) throws -> (stamp: PrivateStorageStamp?, epoch: UInt64) {
         guard let folder = try openFolder(create: true) else { throw ClientError.fileStore(ENOENT) }
         defer { close(folder) }
-        // Hold the directory lock across read, rename and read-back, including when the inode changes.
+        // Hold the directory lock across read, rename, read-back, stamp sampling, and epoch bump.
         try checked(flock(folder, LOCK_EX))
         let previous = try read(account, in: folder)
         let value = try replace(previous)
@@ -124,7 +152,7 @@ package struct PrivateFileStore: PrivateStorage {
             try checked(fsync(folder))
         }
         guard try read(account, in: folder) == value else { throw ClientError.fileStore(EIO) }
-        OwnerStoreEpoch.bump()
+        return (stampInFolder(account, folder: folder), OwnerStoreEpoch.bump())
     }
 
     func verifyModes(_ account: String) throws {
@@ -148,23 +176,26 @@ package struct PrivateFileStore: PrivateStorage {
               errno == 0 else { throw ClientError.fileStore(ENOTEMPTY) }
     }
 
-    private func read(_ account: String, in folder: Int32) throws -> Data? {
-        guard let data = try readFile(Self.filename(account), in: folder) else { return nil }
-        guard let record = try? JSONDecoder().decode(Record.self, from: data) else {
-            throw ClientError.fileStore(EINVAL)
-        }
+    private func read(_ account: String, in folder: Int32) throws -> Data? { try readStamped(account, in: folder).data }
+
+    private func readStamped(_ account: String, in folder: Int32) throws -> (data: Data?, stamp: PrivateStorageStamp?) {
+        let (data, stamp) = try readFileStamped(Self.filename(account), in: folder)
+        guard let data else { return (nil, nil) }
+        guard let record = try? JSONDecoder().decode(Record.self, from: data) else { throw ClientError.fileStore(EINVAL) }
         guard record.bundleID == bundleID, record.dataRoot.opaqueID == root.path.opaqueID,
               record.account.opaqueID == account.opaqueID else { throw ClientError.credentialMismatch }
-        return record.data
+        return (record.data, stamp)
     }
 
-    private func readFile(_ name: String, in folder: Int32) throws -> Data? {
-        guard let file = try validated(openat(folder, name, Self.readFlags), kind: S_IFREG, mode: Self.fileMode)
-        else { return nil }
+    private func readFile(_ name: String, in folder: Int32) throws -> Data? { try readFileStamped(name, in: folder).data }
+
+    private func readFileStamped(_ name: String, in folder: Int32) throws -> (data: Data?, stamp: PrivateStorageStamp?) {
+        guard let file = try validated(openat(folder, name, Self.readFlags), kind: S_IFREG, mode: Self.fileMode) else { return (nil, nil) }
         defer { close(file) }
+        var info = stat(); guard fstat(file, &info) == 0 else { throw ClientError.fileStore(errno) }
         let data = try FileHandle(fileDescriptor: file, closeOnDealloc: false).read(upToCount: Self.maxBytes + 1) ?? Data()
         guard data.count <= Self.maxBytes else { throw ClientError.fileStore(EFBIG) }
-        return data
+        return (data, Self.makeStamp(info))
     }
 
     private func openRecord(_ account: String, in folder: Int32) throws -> Int32? {

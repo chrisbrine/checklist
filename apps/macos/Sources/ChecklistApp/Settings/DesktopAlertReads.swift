@@ -2,45 +2,103 @@ import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
+struct DesktopAlertDirtyTracker: Sendable {
+    struct Snapshot: Sendable {
+        let installation: String
+        let categories: DesktopAlertCategories
+        let generations: [Int: UInt64]
+    }
+
+    private static let allRawValues = [
+        DesktopAlertCategories.requests.rawValue,
+        DesktopAlertCategories.media.rawValue,
+        DesktopAlertCategories.tickets.rawValue,
+    ]
+
+    private(set) var installation: String?
+    private(set) var buckets: [Int: [DesktopAlertSignal]] = [:]
+    private(set) var dirty: DesktopAlertCategories = .all
+    private var generations: [Int: UInt64] = [:]
+
+    var hasDirty: Bool { !dirty.isEmpty }
+    var hasState: Bool { installation != nil || !buckets.isEmpty || dirty != .all }
+    var signals: [DesktopAlertSignal] { Self.allRawValues.flatMap { buckets[$0] ?? [] } }
+
+    mutating func reset() {
+        installation = nil
+        buckets = [:]
+        dirty = .all
+        generations = [:]
+    }
+
+    mutating func markDirty(changes: [ResourceInvalidation], isBootstrap: Bool) {
+        if isBootstrap || changes.isEmpty {
+            markCategories(.all)
+            return
+        }
+        var added: DesktopAlertCategories = []
+        for change in changes { added.formUnion(ProjectionInvalidationRules.desktopAlertCategories(for: change)) }
+        markCategories(added)
+    }
+
+    mutating func revoke(project: String) {
+        for key in buckets.keys { buckets[key]?.removeAll { $0.project == project } }
+    }
+
+    mutating func beginFetch(for installation: String) -> Snapshot {
+        if self.installation != installation || buckets.count < 3 { markCategories(.all) }
+        let needed = dirty
+        let gens = Self.allRawValues.reduce(into: [Int: UInt64]()) { acc, raw in
+            if needed.contains(DesktopAlertCategories(rawValue: raw)) { acc[raw] = generations[raw] ?? 0 }
+        }
+        return Snapshot(installation: installation, categories: needed, generations: gens)
+    }
+
+    mutating func commit(_ fetched: [Int: [DesktopAlertSignal]], for snapshot: Snapshot) {
+        if installation != snapshot.installation {
+            installation = snapshot.installation
+            buckets = [:]
+            let missing = DesktopAlertCategories.all.subtracting(snapshot.categories)
+            if !missing.isEmpty { markCategories(missing) }
+        }
+        for (bucket, signals) in fetched { buckets[bucket] = signals }
+        for (raw, gen) in snapshot.generations where (generations[raw] ?? 0) == gen {
+            if fetched[raw] != nil { dirty.remove(DesktopAlertCategories(rawValue: raw)) }
+        }
+    }
+
+    private mutating func markCategories(_ categories: DesktopAlertCategories) {
+        guard !categories.isEmpty else { return }
+        dirty.formUnion(categories)
+        for raw in Self.allRawValues where categories.contains(DesktopAlertCategories(rawValue: raw)) {
+            generations[raw, default: 0] &+= 1
+        }
+    }
+}
+
 extension DesktopAlertDelivery {
     public func reconcile(using client: ChecklistClient, changes: [ResourceInvalidation] = []) async throws {
+        alertTracker.markDirty(changes: changes, isBootstrap: changes.isEmpty)
+        try await reconcileDirty(using: client)
+    }
+
+    package func reconcileDirty(using client: ChecklistClient) async throws {
         let scope = try await client.currentScope()
         let installation = scope.alertKey
         guard preferences.enabled else { clearIfNeeded(); return }
-        let needed = categoriesToRead(for: installation, changes: changes)
-        let assigned: [DesktopAlertSignal]
-        if needed.isEmpty {
-            assigned = cachedAssignedSignals()
-        } else {
+        let snapshot = alertTracker.beginFetch(for: installation)
+        if !snapshot.categories.isEmpty {
             let fetched = try await AlertProjection.fetch(
-                StorageClient(client, namespace: alertNamespace), categories: needed
+                StorageClient(client, namespace: alertNamespace), categories: snapshot.categories
             )
             try Task.checkCancellation()
             guard try await client.currentScope() == scope else { throw ClientError.stale }
-            if cachedAlertInstallation != installation {
-                cachedAlertInstallation = installation
-                cachedAlertBuckets = [:]
-            }
-            for (bucket, signals) in fetched { cachedAlertBuckets[bucket] = signals }
-            assigned = cachedAssignedSignals()
+            alertTracker.commit(fetched, for: snapshot)
         }
         try Task.checkCancellation()
         guard try await client.currentScope() == scope else { throw ClientError.stale }
-        await update(assigned + deliveryIssues(in: scope), installation: installation, preferencesInstallation: scope.serverID)
-    }
-
-    private func categoriesToRead(for installation: String, changes: [ResourceInvalidation]) -> DesktopAlertCategories {
-        guard cachedAlertInstallation == installation, cachedAlertBuckets.count == 3, !changes.isEmpty else {
-            return .all
-        }
-        return changes.reduce(into: DesktopAlertCategories()) { acc, change in
-            acc.formUnion(ProjectionInvalidationRules.desktopAlertCategories(for: change))
-        }
-    }
-
-    private func cachedAssignedSignals() -> [DesktopAlertSignal] {
-        [DesktopAlertCategories.requests.rawValue, DesktopAlertCategories.media.rawValue,
-         DesktopAlertCategories.tickets.rawValue].flatMap { cachedAlertBuckets[$0] ?? [] }
+        await update(alertTracker.signals + deliveryIssues(in: scope),
+                     installation: installation, preferencesInstallation: scope.serverID)
     }
 
     public func refreshDeliveryIssues(using client: ChecklistClient, project: String, ticket: String, note: String) async throws {

@@ -28,14 +28,14 @@ package struct AgentDates {
         let zone = activeTimeZone
         let short: String
         if calendar.isDate(date, inSameDayAs: now) {
-            short = "Today " + CachedDateFormat.format(date, pattern: "h:mm a", timeZone: zone)
+            short = "Today " + CachedDateFormat.format(date, pattern: "h:mm a", timeZone: zone, calendar: calendar)
         } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
                   calendar.isDate(date, inSameDayAs: yesterday) {
-            short = "Yesterday " + CachedDateFormat.format(date, pattern: "h:mm a", timeZone: zone)
+            short = "Yesterday " + CachedDateFormat.format(date, pattern: "h:mm a", timeZone: zone, calendar: calendar)
         } else {
-            short = CachedDateFormat.format(date, pattern: "MMM d, h:mm a", timeZone: zone)
+            short = CachedDateFormat.format(date, pattern: "MMM d, h:mm a", timeZone: zone, calendar: calendar)
         }
-        let full = CachedDateFormat.format(date, pattern: "EEEE, MMMM d, yyyy 'at' h:mm:ss a z", timeZone: zone)
+        let full = CachedDateFormat.format(date, pattern: "EEEE, MMMM d, yyyy 'at' h:mm:ss a z", timeZone: zone, calendar: calendar)
         return Display(short: short, full: full)
     }
 }

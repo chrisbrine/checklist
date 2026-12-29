@@ -65,6 +65,37 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertFalse(display.short.isEmpty)
         XCTAssertTrue(display.full.contains(":"))
     }
+
+    func testOrchestratorAndInboxRulesCoverServerSessionSubmitAndPurgeEvents() {
+        for kind in ["checklist_orchestrator_designated", "checklist_orchestrator_revoked",
+                     "checklist_orchestrator_answer_applied", "session_updated"] {
+            let scoped = ResourceInvalidation(id: "s-\(kind)", projectID: "p", entityID: "sess-1", entityKind: "session", kind: kind, revision: 1, occurredAt: nil, delivery: nil)
+            XCTAssertTrue(ProjectionInvalidationRules.changesOrchestrator(scoped), "Expected \(kind) to refresh orchestrator")
+        }
+        let globalSession = ResourceInvalidation(id: "s-global", projectID: nil, entityID: "sess-1", entityKind: "session", kind: "session_updated", revision: 1, occurredAt: nil, delivery: nil)
+        XCTAssertTrue(ProjectionInvalidationRules.changesOrchestrator(globalSession))
+
+        let backup = ResourceInvalidation(id: "b-1", projectID: "p", entityID: "b1", entityKind: "backup", kind: "backup_completed", revision: 1, occurredAt: nil, delivery: nil)
+        XCTAssertFalse(ProjectionInvalidationRules.changesOrchestrator(backup))
+
+        for kind in ["work_submitted", "task_purged"] {
+            let ev = ResourceInvalidation(id: "t-\(kind)", projectID: "p", entityID: "t1", entityKind: "task", kind: kind, revision: 2, occurredAt: nil, delivery: nil)
+            XCTAssertTrue(ProjectionInvalidationRules.changesOwnerInbox(ev), "Expected \(kind) to refresh owner inbox")
+            XCTAssertEqual(ProjectionInvalidationRules.desktopAlertCategories(for: ev), [.requests, .tickets])
+        }
+    }
+
+    func testAgentDatesPropagatesExplicitCalendarToFormatter() throws {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = TimeZone(secondsFromGMT: 0)!
+        var japanese = Calendar(identifier: .japanese)
+        japanese.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = Date(timeIntervalSince1970: 1_798_500_000)
+        let gDisplay = try XCTUnwrap(AgentDates(calendar: gregorian).format("2026-12-28T12:00:00Z", now: now))
+        let jDisplay = try XCTUnwrap(AgentDates(calendar: japanese).format("2026-12-28T12:00:00Z", now: now))
+        XCTAssertTrue(gDisplay.full.contains("2026"))
+        XCTAssertFalse(jDisplay.full.contains("2026"), "Non-Gregorian calendar must be propagated to DateFormatter")
+    }
 }
 
 private final class FakeShortcutRegistration: CaptureShortcutRegistration, @unchecked Sendable {
