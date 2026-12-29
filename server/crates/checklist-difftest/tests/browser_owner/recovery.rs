@@ -27,6 +27,42 @@ async fn receipt_retry_requires_the_original_reader_issuer() {
     assert_eq!(f.count_responses().await, 1);
 }
 
+/// Pre-CL-1032 proofs recorded at a historical grant generation >= 2 stay intact
+/// and fail closed with IDEMPOTENCY_CONFLICT on retry under unified generation 1.
+#[tokio::test]
+async fn legacy_pre_cutover_generation_receipt_retry_returns_idempotency_conflict() {
+    let (f, reader, http, _server) = writer_http_fixture().await;
+    let browser = Browser(&http, &reader);
+    let args = request_args("answer");
+    let done = browser.submit(ANSWER, &args).await;
+    let cmd_id: uuid::Uuid = done["command_id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "UPDATE checklist.owner_proofs
+         SET signed_envelope = jsonb_set(signed_envelope, '{grant_generation}', '\"2\"'::jsonb)
+         WHERE command_id=$1",
+    )
+    .bind(cmd_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let before = counts(&f).await;
+    refused(
+        browser.challenge(ANSWER, &args, done["command_id"].as_str()),
+        StatusCode::CONFLICT,
+        Some("IDEMPOTENCY_CONFLICT"),
+    )
+    .await;
+    assert_eq!(counts(&f).await, before);
+    let preserved: String = sqlx::query_scalar(
+        "SELECT signed_envelope->>'grant_generation' FROM checklist.owner_proofs WHERE command_id=$1",
+    )
+    .bind(cmd_id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(preserved, "2");
+}
+
 pub(super) async fn assert_fresh_retry(
     f: &Fixture,
     browser: &Browser<'_>,

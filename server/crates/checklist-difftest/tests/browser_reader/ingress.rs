@@ -4,7 +4,7 @@ mod credentials;
 mod events;
 
 use credentials::assert_http_pair_and_refresh;
-use events::{assert_quiet_scope_wake, assert_stream_limit};
+use events::{assert_quiet_creation_wake, assert_quiet_scope_wake, assert_stream_limit};
 
 use super::{Fixture, Key, LOGIN, ORIGIN, PROJECT, Reader, approve, enroll};
 use axum::http::StatusCode;
@@ -26,6 +26,7 @@ async fn browser_tls_ingress_denies_native_dispatch_and_projects_only_its_scope(
     assert_reader(&http, &reader).await;
     super::partial::assert_dotted_project_parity(&f, &http).await;
     assert_http_pair_and_refresh(&f, &http).await;
+    assert_quiet_creation_wake(&f, &http, &reader).await;
     assert_quiet_scope_wake(&f, &http, &reader).await;
     assert_stream_limit(&f, &http).await;
 }

@@ -2,6 +2,65 @@ use super::{Fixture, Http, Method, PROJECT, Reader, StatusCode, body, enroll, js
 use checklist_store_events::{EventDraft, finish_transaction};
 use std::time::Duration;
 
+pub(super) async fn assert_quiet_creation_wake(f: &Fixture, http: &Http, reader: &Reader) {
+    let request = |path: &str| http.browser_request(&http.gateway, Method::GET, path, reader);
+    let before = body(request("/v1/workspace/bootstrap")).await;
+    assert!(
+        !before["data"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "quiet-created")
+    );
+    let cursor = before["event_cursor"].as_str().unwrap();
+    let (mut open, _) =
+        open_ready_stream(request("/v1/events").header("Last-Event-ID", cursor)).await;
+    // Quiet project INSERT with no events row and no project_grants row must wake
+    // via browser_project_membership_authority and close the already-open stream.
+    sqlx::query(
+        "INSERT INTO checklist.projects
+         (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,
+          settings_revision,context_revision,closed_days,next_ticket_number,next_epic_number,
+          next_triage_number)
+         VALUES ('quiet-created',1,'Quiet Created','QC','allowed',1,1,1,1,30,1,1,1)",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(5), open.chunk())
+        .await
+        .expect("INSERT trigger must wake and close open SSE stream");
+    assert!(!matches!(next, Ok(Some(_))));
+    let stale = request("/v1/events")
+        .header("Last-Event-ID", cursor)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let after = body(request("/v1/workspace/bootstrap")).await;
+    assert!(
+        after["data"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "quiet-created")
+    );
+    let fresh = after["event_cursor"].as_str().unwrap();
+    let (_reconnected, _) =
+        open_ready_stream(request("/v1/events").header("Last-Event-ID", fresh)).await;
+}
+
+async fn open_ready_stream(request: reqwest::RequestBuilder) -> (reqwest::Response, String) {
+    let mut response = request.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut text = String::new();
+    while !text.contains("event: ready\n") {
+        let data = response.chunk().await.unwrap().unwrap();
+        text.push_str(std::str::from_utf8(&data).unwrap());
+    }
+    (response, text)
+}
+
 pub(super) async fn assert_quiet_scope_wake(f: &Fixture, http: &Http, reader: &Reader) {
     let mut response = replay_scoped_events(f, http, reader).await;
     f.service
@@ -26,17 +85,8 @@ async fn replay_scoped_events(f: &Fixture, http: &Http, reader: &Reader) -> reqw
     finish_transaction(f.pool.begin().await.unwrap(), rows, false)
         .await
         .unwrap();
-    let mut response = request("/v1/events")
-        .header("Last-Event-ID", cursor)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut text = String::new();
-    while !text.contains("event: ready\n") {
-        let data = response.chunk().await.unwrap().unwrap();
-        text.push_str(std::str::from_utf8(&data).unwrap());
-    }
+    let (response, text) =
+        open_ready_stream(request("/v1/events").header("Last-Event-ID", cursor)).await;
     assert!(text.contains("event: change\n"));
     assert!(text.contains("\"project_id\":\"project-identity\""));
     assert!(text.contains("\"tickets\""));

@@ -4,6 +4,47 @@ use super::*;
 use crate::reader::{self, Reader};
 use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
 
+/// Active project IDs visible to the Desktop owner via `owner_web_snapshot`.
+async fn owner_active_ids(case: &Case) -> Vec<String> {
+    let (_tx, read) = case
+        .fixture
+        .service
+        .owner_web_snapshot(&case.fixture.owner.access_token)
+        .await
+        .unwrap();
+    read.grants()
+        .iter()
+        .filter(|grant| !grant.project_archived)
+        .map(|grant| grant.project_id.clone())
+        .collect()
+}
+
+/// Assert Web (`browser_snapshot`) and Desktop (`owner_web_snapshot`) show the
+/// exact same active projects, with zero `browser_reader` rows in `project_grants`.
+async fn assert_owner_web_parity(case: &Case, reader: &Reader) -> Vec<String> {
+    let (_tx, web) = case
+        .fixture
+        .service
+        .browser_snapshot(&reader.credentials.access_token, reader.peer())
+        .await
+        .unwrap();
+    let web_ids: Vec<String> = web
+        .grants()
+        .iter()
+        .filter(|grant| !grant.project_archived)
+        .map(|grant| grant.project_id.clone())
+        .collect();
+    assert_eq!(web_ids, owner_active_ids(case).await);
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1")
+            .bind(&reader.credentials.issuer_id)
+            .fetch_one(&case.fixture.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 0, "browser_reader must hold zero project_grants rows");
+    web_ids
+}
+
 /// The reader's live web scope: (project, grant generation, capabilities).
 async fn web_grants(case: &Case, reader: &Reader) -> Vec<(String, i64, Vec<BrowserCapability>)> {
     let (_tx, read) = case
@@ -83,6 +124,8 @@ async fn created_project_joins_live_readers_but_not_revoked_ones() {
         .expect("the new project is in the web scope");
     assert_eq!(caps, &BrowserCapability::ALL);
     assert_eq!(*generation, 1);
+    let active_ids = assert_owner_web_parity(&case, &narrowed).await;
+    assert!(active_ids.iter().any(|id| id == project));
     let revoked_grant: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM checklist.project_grants WHERE issuer_id=$1 AND project_id=$2)",
     )
@@ -192,6 +235,8 @@ async fn restored_project_joins_live_readers() {
             .command(&case.fixture, &case.root, "project_archive", &args)
             .await;
         assert_eq!(status, StatusCode::OK, "{reply}");
+        let active_ids = assert_owner_web_parity(&case, &reader).await;
+        assert_eq!(active_ids.iter().any(|id| id == &project), !archived);
     }
     let grants = web_grants(&case, &reader).await;
     assert!(

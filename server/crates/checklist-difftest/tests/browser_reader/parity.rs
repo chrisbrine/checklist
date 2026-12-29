@@ -2,10 +2,14 @@
 //! (zero separate browser_reader project_grants), the 2,048 live-project bound,
 //! and live parity with projects created before or after pairing.
 
-use super::fixtures::{Fixture, PROJECT, sign_command};
+use super::fixtures::{Fixture, Key, OTHER_PROJECT, PROJECT, pair, sign_command};
 use super::net::{self, Http, body};
 use super::reader;
-use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability, encode_secret};
+use checklist_domain::identity::{
+    Audience, BROWSER_PROJECT_LIMIT, BrowserCapability, EnrollmentPurpose, KeyPurpose,
+    encode_secret,
+};
+use checklist_store_runtime::identity::Credentials;
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -167,4 +171,104 @@ async fn owner_created_project_appears_in_the_readers_project_list() {
         "{listed}"
     );
     assert_eq!(web_ids, ids(&owner_listed));
+}
+
+async fn enroll_owner_device(f: &Fixture, issuer_id: &str) -> Credentials {
+    let key = Key::new();
+    let purpose = EnrollmentPurpose::AdditionalOwner;
+    let target = key.target(issuer_id, KeyPurpose::OwnerSigning);
+    let args = json!({"purpose": purpose, "target": target, "machine": null});
+    let signed = sign_command(f, "POST /v1/auth/owner/enrollments", None, &args).await;
+    let (_, approval) = f
+        .service
+        .approve_enrollment(&f.owner.access_token, signed.mutation(), target, None, purpose)
+        .await
+        .unwrap();
+    pair(&f.service, Audience::Owner, &approval.unwrap(), &key).await
+}
+
+async fn seed_pre_cutover_drift(f: &Fixture, second_id: &str, revoked_id: &str) {
+    sqlx::query("DELETE FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2")
+        .bind(OTHER_PROJECT)
+        .bind(second_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE checklist.issuer_bindings SET revoked_at=now() WHERE id=$1")
+        .bind(revoked_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM checklist.project_grants WHERE issuer_id=$1")
+        .bind(revoked_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let mut tx = f.pool.begin().await.unwrap();
+    seed_project(&mut tx, "revoked-grant-project").await;
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities,revoked_at)
+         VALUES ('revoked-grant-project',$1,1,'{}',now())",
+    )
+    .bind(second_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+}
+
+/// CL-1032 AC1: reconciling an existing second live Desktop device missing a
+/// historical project grant brings both Desktop devices and Web into exact parity,
+/// without reviving a revoked Desktop issuer or an explicitly revoked grant.
+#[tokio::test]
+async fn two_desktop_devices_upgrade_reconciliation_matches_web() {
+    let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
+    let second = enroll_owner_device(&f, "second-desktop").await;
+    let revoked = enroll_owner_device(&f, "revoked-desktop").await;
+    let reader = reader::enroll_all(&f).await;
+    seed_pre_cutover_drift(&f, &second.issuer_id, &revoked.issuer_id).await;
+
+    sqlx::query(
+        "INSERT INTO checklist.project_grants (project_id, issuer_id, generation, capabilities)
+         SELECT p.id, i.id, 1, '{}'::jsonb
+         FROM checklist.projects p
+         CROSS JOIN checklist.issuer_bindings i
+         JOIN checklist.identity_owner_state s ON s.principal = i.principal AND s.initialized
+         WHERE i.kind = 'owner_device' AND i.revoked_at IS NULL
+         ON CONFLICT (project_id, issuer_id) DO NOTHING",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let created = owner_create(&f, "Post-reconcile parity").await;
+
+    let (_, a_read) = f.service.owner_web_snapshot(&f.owner.access_token).await.unwrap();
+    let (_, b_read) = f.service.owner_web_snapshot(&second.access_token).await.unwrap();
+    let (_, w_read) = f
+        .service
+        .browser_snapshot(&reader.credentials.access_token, reader.peer())
+        .await
+        .unwrap();
+    let [a_ids, b_ids, w_ids] = [&a_read, &b_read, &w_read].map(|read| {
+        read.grants()
+            .iter()
+            .filter(|g| !g.project_archived)
+            .map(|g| g.project_id.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(a_ids, w_ids);
+    assert!(b_ids.contains(&OTHER_PROJECT.to_owned()) && b_ids.contains(&created));
+    let expected_b: Vec<String> =
+        a_ids.into_iter().filter(|id| id != "revoked-grant-project").collect();
+    assert_eq!(b_ids, expected_b, "reconciled desktop must match web minus explicit revocation");
+    let revoked_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1 OR issuer_id=$2",
+    )
+    .bind(&revoked.issuer_id)
+    .bind(&reader.credentials.issuer_id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(revoked_rows, 0, "revoked desktop and browser_reader must hold zero grant rows");
 }

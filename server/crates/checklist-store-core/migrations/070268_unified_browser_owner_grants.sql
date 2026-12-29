@@ -15,6 +15,18 @@ DELETE FROM checklist.project_grants g
 USING checklist.issuer_bindings i
 WHERE g.issuer_id = i.id AND i.kind = 'browser_reader';
 
+-- 2b. Reconcile missing project_grants rows for all live owner_device issuers
+--     belonging to the initialized owner principal (without reviving revoked
+--     issuers or revoked grants) so existing second Desktop devices match Web
+--     100% on every historical project.
+INSERT INTO checklist.project_grants (project_id, issuer_id, generation, capabilities)
+SELECT p.id, i.id, 1, '{}'::jsonb
+FROM checklist.projects p
+CROSS JOIN checklist.issuer_bindings i
+JOIN checklist.identity_owner_state s ON s.principal = i.principal AND s.initialized
+WHERE i.kind = 'owner_device' AND i.revoked_at IS NULL
+ON CONFLICT (project_id, issuer_id) DO NOTHING;
+
 -- 3. Wake browser authority on project creation/deletion as well as archive toggles,
 --    and drop the obsolete per-project browser grant trigger on project_grants.
 DROP TRIGGER IF EXISTS browser_grant_authority ON checklist.project_grants;
