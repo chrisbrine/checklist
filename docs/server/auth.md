@@ -936,6 +936,11 @@ tells them apart, so a folder that the owner revoked before the backup stays
 blocked. A restore with a program from before this rule left two different
 moments; its folders count as revoked by the owner.
 
+A backup does not know what the owner revoked after it. Such a folder is
+`binding_ended` after the restore and takes a bind to its project again. The
+owner cannot revoke an ended binding (`NOT_FOUND`): after a restore, somebody
+binds the folder first, then the owner revokes it again.
+
 A conversation goes on with the binding that it enrolled with, in its own
 session, when that binding fits the folder. An ended or revoked conversation
 does not come back.
