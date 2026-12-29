@@ -1,5 +1,5 @@
 use super::{Caller, recognise::Found};
-use checklist_container_folder::ContainerWorkspace;
+use checklist_container_folder::{ContainerWorkspace, FolderState};
 use checklist_domain::identity::{BrokerBinding, Digest, KeyPurpose};
 use checklist_store_core::Error;
 use checklist_store_identity::pairing::{current_key, live_issuer};
@@ -23,6 +23,8 @@ pub(super) struct FolderGrant {
     pub(super) folder_path: Option<String>,
     pub(super) revoked: bool,
     pub(super) live: bool,
+    /// The asking issuer can reach the project, whatever became of this binding.
+    pub(super) open: bool,
     /// Microseconds since 1970; only read for a binding without a key.
     pub(super) first_session: Option<i64>,
 }
@@ -86,27 +88,50 @@ async fn verify_physical_host(
     }
 }
 
-/// Store the folder's key with bindings that fit it. Their name stays, so conversations and
-/// a rolled back host still find them.
+/// Store the folder's key with bindings that fit it, or take away a key that this host cannot
+/// read any more. Their name stays, so conversations and a rolled back host still find them.
 pub(super) async fn set_key(
     db: &mut PgConnection,
     found: &Found<'_>,
     ids: &[&str],
 ) -> Result<(), Error> {
-    let Some(key) = &found.observed.key else {
+    let observed = &found.observed;
+    if observed.folder.lasting.is_none() {
         return Ok(());
-    };
+    }
     sqlx::query(
         "UPDATE checklist.workspace_grants SET folder_key=$2,folder_path=$3
          WHERE id=ANY($1) AND revoked_at IS NULL
            AND (folder_key,folder_path) IS DISTINCT FROM ($2::text,$3::text)",
     )
     .bind(ids)
-    .bind(key)
-    .bind(&found.observed.folder.path)
+    .bind(&observed.key)
+    .bind(observed.key.as_ref().map(|_| &observed.folder.path))
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Give the issuer its own binding, because a sibling issuer in its container proves one. The
+/// inner error says why it gets none.
+pub(super) async fn follow_sibling(
+    db: &mut PgConnection,
+    caller: Caller<'_>,
+    request: &ContainerWorkspace,
+    found: &Found<'_>,
+    (project, scope): (&str, GrantScope),
+) -> Result<Result<FolderGrant, FolderState>, Error> {
+    let sibling = found
+        .sibling(&request.peers, project)
+        .ok_or(Error::Conflict)?;
+    sibling.verify_peer(db, caller, request).await?;
+    let machine = caller.machine;
+    if found.movable(machine, project).is_none() && found.name_taken(machine) {
+        return Ok(Err(FolderState::NotRecognised));
+    }
+    let target = (machine, project);
+    let row = attach(db, target, &request.fallback, scope, found, Some(sibling)).await?;
+    Ok(row.ok_or(FolderState::ProjectClosed))
 }
 
 /// Give the issuer its own binding of the folder for `project`: move its earlier one here,
@@ -161,6 +186,7 @@ pub(super) async fn attach(
         folder_path: None,
         revoked: false,
         live: true,
+        open: true,
         first_session: None,
     }))
 }

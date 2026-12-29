@@ -11762,6 +11762,24 @@
       ]
     },
     {
+      "id": "69e979134b38",
+      "sql": "UPDATE checklist.issuer_bindings SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.issuer_keys SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.auth_tokens SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.identity_token_families SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.auth_enrollments SET used_at=clock_timestamp() WHERE used_at IS NULL; UPDATE checklist.auth_challenges SET used_at=clock_timestamp() WHERE used_at IS NULL; UPDATE checklist.project_grants SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL;   UPDATE checklist.workspace_grants w SET revoked_at=m.revoked_at FROM checklist.issuer_bindings m WHERE m.id=w.machine_id AND w.revoked_at IS NULL; UPDATE checklist.sessions SET state='fenced',authorization_generation=authorization_generation+1 WHERE state='active'; UPDATE checklist.session_projects SET status='fenced',generation=generation+1 WHERE status='active'; UPDATE checklist.attempts SET state=CASE WHEN state='active' THEN 'fenced' ELSE state END, token_verifier=NULL,token_epoch=token_epoch+1 WHERE state='active' OR token_verifier IS NOT NULL; UPDATE checklist.worker_jobs SET state='suspended',lease_owner=NULL,lease_until=NULL, last_error_code='STORE_RECOVERED' WHERE state IN ('ready','leased'); UPDATE checklist.deliveries SET state='quarantined' WHERE state NOT IN ('acknowledged','quarantined')",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/restore.rs",
+          "function": "apply_restore_fencing",
+          "kind": "raw_sql"
+        },
+        {
+          "crate": "checklist-store-records",
+          "file": "server/crates/checklist-store-records/src/importer/restore.rs",
+          "function": "apply_restore",
+          "kind": "raw_sql"
+        }
+      ]
+    },
+    {
       "id": "6a1088a51f4c",
       "sql": "INSERT INTO checklist.objects(id,object_series_id,kind,revision,object_version,bucket,bucket_role, object_key,display_name,size,sha256,state,created_at,updated_at) VALUES($1,$1,'export',1,1,$2,'portable_export',$3,'export',$4,$5,'verifying',clock_timestamp(),clock_timestamp()) ON CONFLICT(id) DO NOTHING",
       "sites": [
@@ -14190,24 +14208,6 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/requests.rs",
           "function": "bind_target",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "7d73dae5a7cd",
-      "sql": "UPDATE checklist.issuer_bindings SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.issuer_keys SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.auth_tokens SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.identity_token_families SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.auth_enrollments SET used_at=clock_timestamp() WHERE used_at IS NULL; UPDATE checklist.auth_challenges SET used_at=clock_timestamp() WHERE used_at IS NULL; UPDATE checklist.project_grants SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.workspace_grants SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL; UPDATE checklist.sessions SET state='fenced',authorization_generation=authorization_generation+1 WHERE state='active'; UPDATE checklist.session_projects SET status='fenced',generation=generation+1 WHERE status='active'; UPDATE checklist.attempts SET state=CASE WHEN state='active' THEN 'fenced' ELSE state END, token_verifier=NULL,token_epoch=token_epoch+1 WHERE state='active' OR token_verifier IS NOT NULL; UPDATE checklist.worker_jobs SET state='suspended',lease_owner=NULL,lease_until=NULL, last_error_code='STORE_RECOVERED' WHERE state IN ('ready','leased'); UPDATE checklist.deliveries SET state='quarantined' WHERE state NOT IN ('acknowledged','quarantined')",
-      "sites": [
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/restore.rs",
-          "function": "apply_restore_fencing",
-          "kind": "raw_sql"
-        },
-        {
-          "crate": "checklist-store-records",
-          "file": "server/crates/checklist-store-records/src/importer/restore.rs",
-          "function": "apply_restore",
-          "kind": "raw_sql"
         }
       ]
     },
@@ -21222,6 +21222,18 @@
       ]
     },
     {
+      "id": "bd262cadf803",
+      "sql": "SELECT w.id::text,w.machine_id::text,w.project_id::text,w.root_ref::text, w.root_fingerprint::bytea AS fingerprint,w.folder_key::text,w.folder_path::text, w.revoked_at IS NOT NULL AND w.revoked_at IS DISTINCT FROM m.revoked_at AS revoked, w.revoked_at IS NULL AND NOT p.archived AND m.revoked_at IS NULL AND g.issuer_id IS NOT NULL AS live, NOT p.archived AND asking.issuer_id IS NOT NULL AS open, CASE WHEN w.folder_key IS NULL THEN ( SELECT floor(extract(epoch FROM min(i.created_at))*1000000)::bigint FROM checklist.identity_broker_sessions b JOIN checklist.issuer_bindings i ON i.id=b.session_id WHERE b.workspace_id=w.id ) END AS first_session FROM checklist.workspace_grants w JOIN checklist.projects p ON p.id=w.project_id JOIN checklist.issuer_bindings m ON m.id=w.machine_id LEFT JOIN checklist.project_grants g ON g.issuer_id=w.machine_id AND g.project_id=w.project_id AND (g.workspace_id IS NULL OR g.workspace_id=w.id) AND g.revoked_at IS NULL LEFT JOIN checklist.project_grants asking ON asking.issuer_id=$4 AND asking.project_id=w.project_id AND asking.revoked_at IS NULL WHERE checklist.container_scope(w.binding_scope) AND w.root_ref LIKE 'container-folder:%' AND (w.root_ref=$1 OR w.folder_key=$2 OR w.machine_id=ANY($3)) ORDER BY w.id",
+      "sites": [
+        {
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/recognise.rs",
+          "function": "load",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "bd486ead9d7a",
       "sql": "WITH RECURSIVE edges(project,source,target) AS ( SELECT project_id,source_task_id,target_task_id FROM checklist.relations WHERE state='active' AND relation='prerequisite' AND required ), walk(project,source,target) AS ( SELECT project,source,target FROM edges UNION SELECT walk.project,walk.source,edges.target FROM walk JOIN edges ON edges.project=walk.project AND edges.source=walk.target ) SELECT EXISTS (SELECT FROM walk WHERE source=target)",
       "sites": [
@@ -27389,18 +27401,6 @@
           "crate": "checklist-store-retention-effects",
           "file": "server/crates/checklist-store-retention-effects/src/receipt_scan.rs",
           "function": "read_page",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "f5160494ee75",
-      "sql": "SELECT w.id::text,w.machine_id::text,w.project_id::text,w.root_ref::text, w.root_fingerprint::bytea AS fingerprint,w.folder_key::text,w.folder_path::text, w.revoked_at IS NOT NULL AS revoked, NOT p.archived AND m.revoked_at IS NULL AND g.issuer_id IS NOT NULL AS live, CASE WHEN w.folder_key IS NULL THEN ( SELECT floor(extract(epoch FROM min(i.created_at))*1000000)::bigint FROM checklist.identity_broker_sessions b JOIN checklist.issuer_bindings i ON i.id=b.session_id WHERE b.workspace_id=w.id ) END AS first_session FROM checklist.workspace_grants w JOIN checklist.projects p ON p.id=w.project_id JOIN checklist.issuer_bindings m ON m.id=w.machine_id LEFT JOIN checklist.project_grants g ON g.issuer_id=w.machine_id AND g.project_id=w.project_id AND (g.workspace_id IS NULL OR g.workspace_id=w.id) AND g.revoked_at IS NULL WHERE checklist.container_scope(w.binding_scope) AND w.root_ref LIKE 'container-folder:%' AND (w.root_ref=$1 OR w.folder_key=$2 OR w.machine_id=ANY($3)) ORDER BY w.id",
-      "sites": [
-        {
-          "crate": "checklist-store-container-folder",
-          "file": "server/crates/checklist-store-container-folder/src/recognise.rs",
-          "function": "load",
           "kind": "query_as"
         }
       ]

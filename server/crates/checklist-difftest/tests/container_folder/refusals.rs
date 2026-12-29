@@ -200,7 +200,7 @@ async fn old_bindings_of_two_projects_wait_for_an_explicit_bind() {
     assert_eq!(rows(&case).await.len(), 2, "no third row");
 }
 
-async fn revoke(case: &Case, project: &str, name: &str) -> Value {
+pub(super) async fn revoke(case: &Case, project: &str, name: &str) -> Value {
     let args = json!({"project_id":project,"root_ref":name});
     let path = format!("/v1/auth/container-workspaces/{name}/revoke");
     let (status, reply) = case

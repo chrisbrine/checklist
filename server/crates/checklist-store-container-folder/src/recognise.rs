@@ -5,6 +5,9 @@
 //! the same path, device and inode, and the present folder is older than the binding's first
 //! conversation, so it is the folder of that time. Nothing else fits, and bindings of
 //! several projects are refused instead of ordered.
+//!
+//! A binding that is not live gives nothing, but its folder stays with its project: a bind to
+//! that project works again. Only the owner's revocation blocks the folder for good.
 
 use super::grant::FolderGrant;
 use checklist_container_folder::{ContainerFolder, FolderPeer, FolderState};
@@ -56,7 +59,7 @@ impl<'a> Observed<'a> {
             return Ok((key == stored).then_some(Fit::at(self.same_path(row))));
         }
         if row.root_ref == self.name {
-            let same_place = row.fingerprint == self.fingerprint.as_bytes();
+            let same_place = self.same_place(row) && !self.lacks_key(row);
             return Ok((!self.newer(row)).then_some(Fit::at(same_place)));
         }
         Ok((self.older(row) && self.same_inode(row)?).then_some(Fit::Proven))
@@ -73,6 +76,17 @@ impl<'a> Observed<'a> {
         }
         let unclear = self.key.is_none() || row.folder_key.is_none();
         Ok(unclear && !self.newer(row) && (self.same_path(row) || self.same_inode(row)?))
+    }
+
+    /// The row has a key and this host reads none now, so the name alone is no proof. A host
+    /// from before CL-1027 sends no facts at all and keeps the rule of the name.
+    fn lacks_key(&self, row: &FolderGrant) -> bool {
+        self.folder.lasting.is_some() && self.key.is_none() && row.folder_key.is_some()
+    }
+
+    /// The row's conversations attested the name, path, device and inode of this folder.
+    fn same_place(&self, row: &FolderGrant) -> bool {
+        row.fingerprint == self.fingerprint.as_bytes()
     }
 
     fn same_path(&self, row: &FolderGrant) -> bool {
@@ -114,6 +128,7 @@ impl<'a> Found<'a> {
             .bind(&observed.name)
             .bind(&observed.key)
             .bind(&machines)
+            .bind(machine)
             .fetch_all(db)
             .await?;
         let mut found = Self {
@@ -145,23 +160,42 @@ impl<'a> Found<'a> {
         if self.revoked {
             return Err(FolderState::Revoked);
         }
-        let named = || self.fitting.iter().filter(|(_, fit)| *fit != Fit::Proven);
-        let rows: Vec<_> = if named().next().is_some() {
-            named().collect()
-        } else {
-            self.fitting.iter().collect()
-        };
-        let projects: BTreeSet<_> = rows.iter().map(|(row, _)| &row.project_id).collect();
-        if projects.len() > 1 {
+        let rows = self.deciding();
+        if projects(&rows).len() > 1 {
             return Err(FolderState::Ambiguous);
         }
-        let mut here = rows.iter().filter(|(_, fit)| *fit != Fit::Moved).peekable();
-        if here.peek().is_none() {
-            return Err(self.unknown(!rows.is_empty()));
+        let here = || rows.iter().filter(|(_, fit)| *fit != Fit::Moved);
+        if let Some((row, _)) = here().find(|(row, _)| row.live) {
+            return Ok(&row.project_id);
         }
-        here.find(|(row, _)| row.live)
-            .map(|(row, _)| row.project_id.as_str())
-            .ok_or(FolderState::ProjectClosed)
+        Err(match here().next() {
+            None => self.unknown(!rows.is_empty()),
+            Some((row, _)) if row.open => FolderState::BindingEnded,
+            Some(_) => FolderState::ProjectClosed,
+        })
+    }
+
+    /// The project for one issuer. When its own binding of the folder is not live, the owner
+    /// took the project from it, so it must not follow a sibling back.
+    pub(super) fn project_for(&self, machine: &str) -> Result<&str, FolderState> {
+        let project = self.project()?;
+        let own = |row: &&FolderGrant| row.machine_id == machine && row.project_id == project;
+        let mut closed = self.fitting.iter().map(|(row, _)| row).filter(own);
+        if closed.any(|row| !row.live) && !self.usable(project).any(|row| own(&row)) {
+            return Err(FolderState::ProjectClosed);
+        }
+        Ok(project)
+    }
+
+    /// The bindings that decide: the ones with the key or the live name, else the proven ones.
+    fn deciding(&self) -> Vec<&(FolderGrant, Fit)> {
+        let named = |(_, fit): &&(FolderGrant, Fit)| *fit != Fit::Proven;
+        let rows: Vec<_> = self.fitting.iter().filter(named).collect();
+        if rows.is_empty() {
+            self.fitting.iter().collect()
+        } else {
+            rows
+        }
     }
 
     fn unknown(&self, moved: bool) -> FolderState {
@@ -172,14 +206,15 @@ impl<'a> Found<'a> {
         }
     }
 
-    /// True when a bind to `project` would take the folder from the owner's revocation, from
-    /// another project, or from a project that is closed to this agent.
+    /// True when a bind to `project` would take the folder from the owner's revocation or from
+    /// another project. Of several proven projects, the bind names one.
     pub(super) fn refuses_bind(&self, project: &str) -> bool {
+        let rows = self.deciding();
+        let projects = projects(&rows);
+        let proven = rows.iter().all(|(_, fit)| *fit == Fit::Proven);
         self.revoked
-            || self
-                .fitting
-                .iter()
-                .any(|(row, fit)| *fit != Fit::Proven && (row.project_id != project || !row.live))
+            || !projects.is_empty() && !projects.contains(project)
+            || projects.len() > 1 && !proven
     }
 
     /// The usable bindings of this folder at this path for `project`.
@@ -191,17 +226,27 @@ impl<'a> Found<'a> {
             .filter(move |row| row.live && row.project_id == project)
     }
 
+    /// A usable binding of `project`, if possible one whose issuer signed the request.
+    pub(super) fn sibling(&self, signers: &[FolderPeer], project: &str) -> Option<&FolderGrant> {
+        let signs = |row: &&FolderGrant| signers.iter().any(|peer| peer.issuer == row.machine_id);
+        let mut signed = self.usable(project).filter(signs);
+        signed.next().or_else(|| self.usable(project).next())
+    }
+
     /// The issuer's binding of `project` that a new bind moves to this folder instead of
     /// adding a row: the folder moved here, or it replaces the one that was at this path.
+    /// Without a key the row must already describe this folder.
     pub(super) fn movable(&self, machine: &str, project: &str) -> Option<&FolderGrant> {
-        self.observed.key.as_ref()?;
+        let (observed, keyed) = (&self.observed, self.observed.key.is_some());
         let own =
             |row: &&FolderGrant| row.machine_id == machine && row.project_id == project && row.live;
-        let moved = self.fitting.iter().map(|(row, _)| row).find(own);
-        moved.or_else(|| {
-            let mut others = self.others.iter().filter(own);
-            others.find(|row| self.observed.same_path(row))
-        })
+        let mut fitting = self.fitting.iter().map(|(row, _)| row).filter(own);
+        let mut others = self.others.iter().filter(own);
+        fitting
+            .find(|row| keyed || observed.same_place(row))
+            .or_else(|| {
+                others.find(|row| observed.same_place(row) || keyed && observed.same_path(row))
+            })
     }
 
     /// A row of this issuer already has the name that a new row would get. The folder then
@@ -211,4 +256,10 @@ impl<'a> Found<'a> {
         rows.into_iter()
             .any(|row| row.machine_id == machine && row.root_ref == self.observed.name)
     }
+}
+
+fn projects<'a>(rows: &[&'a (FolderGrant, Fit)]) -> BTreeSet<&'a str> {
+    rows.iter()
+        .map(|(row, _)| row.project_id.as_str())
+        .collect()
 }

@@ -19,13 +19,26 @@ const FIRST_ANSWERS: [&str; 4] = [
     "work_claim",
     "work_submit_prepare",
 ];
-/// A refusal of these tools can be an effect of the missing binding.
+/// A refusal of these tools can be an effect of the missing binding, see `explains`.
 const EFFECTS: [&str; 4] = [
     "work_claim",
     "work_submit_prepare",
     "work_submit",
     "work_source_capture",
 ];
+const CAPTURE_FIELD: &str = "evidence_manifest.source_capture";
+const NEW_CONVERSATION: &str = "Start a new conversation in this folder and go on there.";
+/// The way out of a folder that keeps its project or its revocation, tried by the reviewer of
+/// CL-1027. A folder is recognised by its inode and birth time, so a new one starts free.
+macro_rules! new_folder {
+    ($when:literal) => {
+        concat!(
+            $when,
+            " a new folder: rename this one, make a new top-level folder at the old path, move the contents into it, start a conversation there and call project_workspace_bind."
+        )
+    };
+}
+pub(crate) use new_folder;
 const TAKE_OVER: &str = "Take a ticket that you claimed over with work_takeover there.";
 
 /// Why a conversation could not enroll.
@@ -97,11 +110,14 @@ impl FolderNotice {
             FolderState::Ambiguous => format!(
                 "The folder {path} is not bound to a project now, because earlier bindings of more than one project fit it."
             ),
+            FolderState::BindingEnded => format!(
+                "The folder {path} is not bound to a project now. Its earlier binding ended, because the agent service was connected again or lost the project, or because a backup was restored."
+            ),
             FolderState::ProjectClosed => format!(
                 "The folder {path} is bound to a project that is archived or closed to this agent."
             ),
             FolderState::Revoked => {
-                format!("The owner ended the binding of the folder {path}.")
+                format!("The binding of the folder {path} was revoked.")
             }
             FolderState::ConversationEnded => {
                 format!("Checklist ended this conversation in the folder {path}.")
@@ -113,17 +129,35 @@ impl FolderNotice {
         match self.state {
             FolderState::NotBound | FolderState::NotRecognised | FolderState::Ambiguous => &[
                 "Call project_workspace_bind in this folder with the project's ID (project_list names the projects).",
-                "Start a new conversation in this folder and go on there.",
+                NEW_CONVERSATION,
+            ],
+            FolderState::BindingEnded => &[
+                "Call project_workspace_bind in this folder with the ID of the same project. Another project is refused.",
+                NEW_CONVERSATION,
             ],
             FolderState::Bound
             | FolderState::BoundForNewConversations
-            | FolderState::ConversationEnded => {
-                &["Start a new conversation in this folder and go on there."]
-            }
-            FolderState::ProjectClosed | FolderState::Revoked => &[
-                "Ask the owner. An agent cannot bind this folder again; another folder can be bound.",
+            | FolderState::ConversationEnded => &[NEW_CONVERSATION],
+            FolderState::ProjectClosed => &[
+                "Ask the owner to open the project for this agent. The folder stays with it.",
+                new_folder!("For another project, use"),
+            ],
+            FolderState::Revoked => &[
+                "Ask the owner. This folder cannot be bound again.",
+                new_folder!("If the owner agrees, use"),
             ],
         }
+    }
+
+    /// An agent can bind the folder where it is.
+    fn bindable(&self) -> bool {
+        matches!(
+            self.state,
+            FolderState::NotBound
+                | FolderState::NotRecognised
+                | FolderState::Ambiguous
+                | FolderState::BindingEnded
+        )
     }
 
     fn message(&self) -> String {
@@ -139,7 +173,7 @@ impl FolderNotice {
     /// the missing binding can explain.
     pub fn attach(&self, tool: &str, reply: &mut Value) {
         let refused = reply["result"]["isError"] == true;
-        if refused && EFFECTS.contains(&tool) {
+        if refused && EFFECTS.contains(&tool) && explains(&reply["result"]) {
             self.explain(&mut reply["result"]);
         } else if !refused && FIRST_ANSWERS.contains(&tool) {
             attach_to_result(reply, BLOCK, self.block());
@@ -159,10 +193,11 @@ impl FolderNotice {
     /// The refusal of a conversation that enrolled in the folder before and cannot go on
     /// with that binding. Sending the call again does not help.
     pub fn stopped(&self, id: Value) -> Value {
-        let mut steps = self.steps().join(" ");
-        if self.steps().len() > 1 {
-            steps = "Start a new conversation in this folder, call project_workspace_bind there with the project's ID, and go on in one more new conversation.".into();
-        }
+        let steps = if self.bindable() {
+            "Start a new conversation in this folder, call project_workspace_bind there with the project's ID, and go on in one more new conversation.".into()
+        } else {
+            self.steps().join(" ")
+        };
         let reason = if self.state == FolderState::BoundForNewConversations {
             format!("The folder {} has a newer binding now.", self.path)
         } else {
@@ -172,6 +207,18 @@ impl FolderNotice {
             "{LOST}: Checklist did not send this call. {reason} This conversation enrolled with an earlier binding and cannot go on. {steps} {TAKE_OVER}"
         );
         tool_error_details(id, LOST, &message, json!({BLOCK:self.block()}), None)
+    }
+}
+
+/// The refusal says that this conversation cannot reserve or capture files here, or that the
+/// hand-in has no capture. A stale revision or a foreign claim has nothing to do with it.
+fn explains(refusal: &Value) -> bool {
+    let error = &refusal["structuredContent"]["error"];
+    let field = error["details"]["field"].as_str();
+    match error["code"].as_str() {
+        Some("FILE_ACCESS_REQUIRED" | "SOURCE_ATTESTATION_REFUSED") => true,
+        Some("INVALID_INPUT") => field.is_some_and(|field| field.starts_with(CAPTURE_FIELD)),
+        _ => false,
     }
 }
 

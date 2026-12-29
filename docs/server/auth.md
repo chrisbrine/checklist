@@ -896,10 +896,12 @@ conversations attested them and an older host still looks for them.
 
 The rules, in this order:
 
-1. A revoked binding of the folder blocks it for every issuer in the container,
-   for every project and for earlier conversations. When the key is missing on
-   one side, the same path, or a fingerprint of the same path, device and inode,
-   is enough to block.
+1. A binding that the owner revoked blocks the folder for every issuer in the
+   container, for every project and for earlier conversations. When the key is
+   missing on one side, the same path, or a fingerprint of the same path, device
+   and inode, is enough to block. A revoked binding without a key blocks only
+   its own issuer and the issuers that it signs for, because nothing else shows
+   that they share the folder.
 2. Bindings with this key, or with the name of the live container, decide. When
    they name more than one project, the folder is not bound (`ambiguous`).
    When the key fits but the path does not, the folder is not bound
@@ -912,11 +914,27 @@ The rules, in this order:
    Two such bindings of different projects are refused until a bind names one.
 4. Everything else is not bound. No rule picks the newest or the first binding.
 
-A generation or a birth time that is missing or different after a restart costs
-one new bind and never gives a grant. A bind of a moved or replaced folder to
-the same project moves the issuer's existing row, so rows do not pile up. Old
-rows that fit nothing stay, because they can also carry the issuer's access to
-the project.
+A fact that is missing or different costs one new bind and never gives a grant,
+also in the live container: when the binding has a key and the host reads none,
+the name alone does not count. Only a host from before CL-1027 keeps the rule of
+the name. A bind of a moved or replaced folder to the same project moves the
+issuer's existing row, so rows do not pile up. Old rows that fit nothing stay,
+because they can also carry the issuer's access to the project.
+
+A binding that is not live gives nothing, but the folder stays with its project:
+
+| What happened | What a question answers | What a bind does |
+| --- | --- | --- |
+| The owner revoked the folder | `revoked` | `CONFLICT` for every project |
+| The project was archived | `project_closed` | `FORBIDDEN` for this project, `CONFLICT` for another that the caller can reach. The binding is back when the project is |
+| The owner took the project from this issuer, and a sibling keeps it | `project_closed`. The conversation works on its home workspace | `FORBIDDEN` for this project, `CONFLICT` for another that the caller can reach |
+| The issuer was revoked and paired again, or a backup was restored | `binding_ended` when the new issuer can reach the project, else `project_closed` | Works for the same project, `CONFLICT` for another |
+
+A restored backup revokes every binding at the exact moment of its issuer's
+revocation. The owner's revocation has another moment. That is how the server
+tells them apart, so a folder that the owner revoked before the backup stays
+blocked. A restore with a program from before this rule left two different
+moments; its folders count as revoked by the owner.
 
 A conversation goes on with the binding that it enrolled with, in its own
 session, when that binding fits the folder. An ended or revoked conversation
@@ -928,8 +946,19 @@ Limits:
 - A revocation blocks the folder, not the path. An agent with access to the
   project can make a new folder at the same path and bind it.
 - The folder's project cannot be changed: a bind to another project returns
-  `CONFLICT` while the folder is bound, and after a revocation. Before CL-1027 a
-  recreated container ended that by accident. Use a new folder.
+  `CONFLICT` as soon as one binding fits the folder, also one without a key that
+  is only proven, and whether or not a conversation asked before. Before CL-1027
+  a recreated container ended that by accident.
+- The owner has no command that releases a folder. The way out is a new folder:
+  rename the old one, make a new top-level folder at the old path, move the
+  contents into it, start a conversation there and bind it. After a revocation,
+  ask the owner first.
+- A new folder in the live container can get the inode number of a bound folder
+  that was removed. When it has another path or project, its bind returns
+  `CONFLICT`, because the old name is taken. The same way out works.
+- One sibling that has the binding and signs is enough. When none of them signs,
+  for example because its credentials are missing on the host, the answer is
+  `FORBIDDEN`.
 - A file system without an ID or without file handles gives no key, for example
   an overlay. The bind reply then has `lasting: false`, and the binding ends with
   the container.
@@ -956,16 +985,20 @@ keeps its enrollment; new conversations in the folder pick up
 not enroll with its binding: `state`, `path`, `message` and `next_steps`. A
 refusal of `work_claim`, `work_submit_prepare`, `work_submit` or
 `work_source_capture` carries it in `error.details.folder_binding`, and its text
-ends with the same words.
+ends with the same words, when the missing binding can explain it:
+`FILE_ACCESS_REQUIRED`, `SOURCE_ATTESTATION_REFUSED`, or `INVALID_INPUT` for
+`evidence_manifest.source_capture`. Other refusals, such as a stale revision,
+keep only their own words.
 
 | `state` | Meaning | What helps |
 | --- | --- | --- |
 | `not_bound` | No binding fits. | `project_workspace_bind`, then a new conversation |
 | `not_recognised` | The folder was moved, replaced or restored. | The same two steps |
 | `ambiguous` | Bindings of several projects fit. | The same two steps; `CONFLICT` when both have the key |
+| `binding_ended` | The agent service was connected again or lost the project, or a backup was restored. | The same two steps with the same project |
 | `bound_for_new_conversations` | Bound, but this conversation enrolled before. | A new conversation |
-| `project_closed` | The project is archived or closed to this agent. | The owner |
-| `revoked` | The owner ended the binding. | The owner, or another folder |
+| `project_closed` | The project is archived or closed to this agent. | The owner, or a new folder for another project |
+| `revoked` | The binding was revoked. | The owner; with the owner's consent a new folder |
 | `conversation_ended` | Checklist ended this conversation or its access. | A new conversation |
 
 A conversation that enrolled with a binding of the folder and cannot go on with

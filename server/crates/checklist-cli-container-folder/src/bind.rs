@@ -1,5 +1,6 @@
 //! MCP schema and replies for binding an admitted container folder.
 
+use crate::notice::new_folder;
 use checklist_client::commands::{
     Attestor, ContainerWorkspace, FolderPeer, Installation,
     mcp::{instructions::labelled, tool_error},
@@ -84,7 +85,9 @@ pub fn reply(id: &Value, value: Value) -> Value {
         .unwrap_or("CHECKLIST_UNAVAILABLE");
     let message = match code {
         "CONFLICT" => {
-            "This folder is bound to another project, or the owner revoked its binding. An agent cannot change that: use another folder or ask the owner."
+            new_folder!(
+                "This folder cannot be bound to that project. An earlier binding gives it to another project, its binding was revoked, or it replaced a bound folder in this container. After a revocation, ask the owner first. The way out is"
+            )
         }
         "FORBIDDEN" => "The current session needs a live grant in the target project.",
         _ => "Checklist could not bind this folder.",

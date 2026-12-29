@@ -311,14 +311,14 @@ ticket = "CL-691"
 max_worst_cost = 42.0
 
 [[allow]]
-id = "7d73dae5a7cd.12"
+id = "69e979134b38.12"
 rule = "seq_scan_large"
 reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
 ticket = "CL-691"
 max_worst_cost = 1147.0
 
 [[allow]]
-id = "7d73dae5a7cd.2"
+id = "69e979134b38.2"
 rule = "seq_scan_large"
 reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
 ticket = "CL-691"

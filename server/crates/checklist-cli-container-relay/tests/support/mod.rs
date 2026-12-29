@@ -9,7 +9,7 @@ use checklist_client::commands::mcp::{
         BeforeDispatch, BrokerIo, BrokerReply, Disposition, decode_frame, read_frame_into,
         write_frame,
     },
-    tool_error,
+    tool_error_details,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io};
@@ -27,7 +27,7 @@ pub struct TestHost {
     pub discovery_current: bool,
     pub catalog: Tools,
     pub refusal: Option<fn() -> EnrollRefusal>,
-    /// Answer each call as the server refuses invalid fields.
+    /// Answer each call as the server refuses a hand-in without a capture.
     pub refuse_calls: bool,
 }
 
@@ -105,7 +105,9 @@ impl Host for TestHost {
     ) -> io::Result<Option<BrokerReply>> {
         let id = request["id"].clone();
         let reply = if self.refuse_calls {
-            tool_error(id, "INVALID_INPUT", "INVALID_INPUT: Invalid fields.", None)
+            let field = json!({"field":"evidence_manifest.source_capture.capture_id"});
+            let message = "INVALID_INPUT: Invalid fields.";
+            tool_error_details(id, "INVALID_INPUT", message, field, None)
         } else {
             let result = json!({"isError": false, "content": [{"type": "text", "text": "{}"}], "structuredContent": {}});
             json!({"jsonrpc": "2.0", "id": id, "result": result})

@@ -8,7 +8,7 @@ use checklist_container_folder::{ContainerWorkspace, FolderAnswer, FolderBind, F
 use checklist_domain::identity::{BrokerBinding, Installation};
 use checklist_store_core::Error;
 use checklist_store_identity::broker::{enrollment_target, machine_workspace};
-use grant::{FolderGrant, GrantScope, attach, set_key};
+use grant::{FolderGrant, GrantScope, attach, follow_sibling, set_key};
 use recognise::{Found, Observed};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -74,7 +74,7 @@ async fn resolve_folder(
         })
     };
     let enrolled_here = pinned.as_ref().is_some_and(|pinned| pinned.folder);
-    let project = match found.project() {
+    let project = match found.project_for(caller.machine) {
         Ok(project) => project,
         Err(state) => return without(state, enrolled_here),
     };
@@ -93,8 +93,8 @@ async fn resolve_folder(
         None => match own.first() {
             Some(row) => (*row).clone(),
             None => match follow_sibling(db, caller, request, found, (project, scope)).await? {
-                Some(row) => row,
-                None => return without(FolderState::ProjectClosed, false),
+                Ok(row) => row,
+                Err(state) => return without(state, false),
             },
         },
     };
@@ -103,20 +103,6 @@ async fn resolve_folder(
         conversation_stopped: false,
         binding: Some(row.binding(&request.fallback)?),
     })
-}
-
-/// Give the issuer its own binding, because a sibling issuer in its container proves one.
-async fn follow_sibling(
-    db: &mut PgConnection,
-    caller: Caller<'_>,
-    request: &ContainerWorkspace,
-    found: &Found<'_>,
-    (project, scope): (&str, GrantScope),
-) -> Result<Option<FolderGrant>, Error> {
-    let sibling = found.usable(project).next().ok_or(Error::Conflict)?;
-    sibling.verify_peer(db, caller, request).await?;
-    let target = (caller.machine, project);
-    attach(db, target, &request.fallback, scope, found, Some(sibling)).await
 }
 
 /// The binding of the conversation's own session with this issuer, if it has one.
@@ -205,7 +191,7 @@ async fn verify_sibling(
     if own_binding(found, (caller.machine, project)).is_some() {
         return Ok(());
     }
-    match found.usable(project).next() {
+    match found.sibling(&request.peers, project) {
         Some(sibling) => sibling.verify_peer(db, caller, request).await,
         None => Ok(()),
     }

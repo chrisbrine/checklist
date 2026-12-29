@@ -1,11 +1,12 @@
 use super::*;
 
 const PATH: &str = "/workspaces/project";
-const STATES: [FolderState; 7] = [
+const STATES: [FolderState; 8] = [
     FolderState::BoundForNewConversations,
     FolderState::NotBound,
     FolderState::NotRecognised,
     FolderState::Ambiguous,
+    FolderState::BindingEnded,
     FolderState::ProjectClosed,
     FolderState::Revoked,
     FolderState::ConversationEnded,
@@ -87,6 +88,37 @@ fn a_refusal_that_the_missing_binding_explains_says_so() {
 }
 
 #[test]
+fn an_unrelated_refusal_keeps_its_own_words() {
+    let refusal = |code: &str, details: Value| {
+        tool_error_details(json!(1), code, &format!("{code}: no."), details, None)
+    };
+    for (code, details) in [
+        ("REVISION_CONFLICT", json!({"revision":4})),
+        ("CLAIM_CONFLICT", json!({})),
+        ("DEPENDENCY_UNSATISFIED", json!({})),
+        ("INVALID_INPUT", json!({"field":"expected_revision"})),
+        (
+            "INVALID_INPUT",
+            json!({"field":"evidence_manifest.decision.text"}),
+        ),
+        ("INVALID_INPUT", json!({})),
+        ("FORBIDDEN", json!({})),
+    ] {
+        for tool in EFFECTS {
+            let mut reply = refusal(code, details.clone());
+            notice(FolderState::NotBound).attach(tool, &mut reply);
+            assert_eq!(reply, refusal(code, details.clone()), "{tool}");
+        }
+    }
+    for code in ["FILE_ACCESS_REQUIRED", "SOURCE_ATTESTATION_REFUSED"] {
+        let mut reply = refusal(code, json!({"reason":"workspace_not_bound"}));
+        notice(FolderState::NotBound).attach("work_claim", &mut reply);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("project_workspace_bind"), "{text}");
+    }
+}
+
+#[test]
 fn a_stopped_conversation_never_reads_send_it_again() {
     for state in STATES {
         let reply = notice(state).stopped(json!(7));
@@ -103,16 +135,32 @@ fn a_stopped_conversation_never_reads_send_it_again() {
 }
 
 #[test]
-fn only_a_folder_that_an_agent_may_bind_names_the_bind() {
+fn a_folder_that_an_agent_cannot_bind_names_the_owner_and_a_new_folder() {
     for state in STATES {
-        let bindable = matches!(
-            state,
-            FolderState::NotBound | FolderState::NotRecognised | FolderState::Ambiguous
-        );
+        let message = notice(state).message();
+        let locked = matches!(state, FolderState::ProjectClosed | FolderState::Revoked);
+        for words in [
+            "Ask the owner",
+            "make a new top-level folder at the old path",
+        ] {
+            assert_eq!(message.contains(words), locked, "{state:?}: {message}");
+        }
         assert_eq!(
-            notice(state).message().contains("project_workspace_bind"),
-            bindable,
-            "{state:?}"
+            message.contains("Call project_workspace_bind in this folder"),
+            notice(state).bindable(),
+            "{state:?}: {message}"
         );
     }
+}
+
+#[test]
+fn a_binding_that_only_ended_names_the_same_project() {
+    let message = notice(FolderState::BindingEnded).message();
+    assert!(message.contains("the ID of the same project"), "{message}");
+    assert!(
+        !message.contains("archived") && !message.contains("owner"),
+        "{message}"
+    );
+    let revoked = notice(FolderState::Revoked).message();
+    assert!(revoked.contains("was revoked"), "{revoked}");
 }

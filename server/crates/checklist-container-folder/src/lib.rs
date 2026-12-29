@@ -139,6 +139,9 @@ pub enum FolderState {
     NotRecognised,
     /// Bindings of more than one project fit.
     Ambiguous,
+    /// The binding's issuer was replaced or lost the project, or a backup was restored. The
+    /// asking issuer can bind the folder to the same project again.
+    BindingEnded,
     /// The bound project is archived, or the agent service lost its access to it.
     ProjectClosed,
     /// The owner revoked a binding of this folder.

@@ -1,5 +1,7 @@
 #[path = "binding.rs"]
 mod binding;
+#[path = "ended.rs"]
+mod ended;
 #[path = "lasting.rs"]
 mod lasting;
 #[path = "refusals.rs"]
