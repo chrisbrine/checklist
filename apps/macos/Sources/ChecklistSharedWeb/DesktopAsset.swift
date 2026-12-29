@@ -119,18 +119,7 @@ final class VerifiedAsset: Sendable {
         }
     }
 
-    static func mediaType(_ data: Data) -> String {
-        if data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) { return "image/png" }
-        if data.starts(with: [255, 216, 255]) { return "image/jpeg" }
-        if data.dropFirst(8).starts(with: "WEBP".utf8) { return "image/webp" }
-        // The browser gateway only offers a GIF as a download. WebKit moves it by itself.
-        if data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8) { return "image/gif" }
-        if data.dropFirst(4).starts(with: "ftyp".utf8) {
-            return data.dropFirst(8).starts(with: "qt  ".utf8) ? "video/quicktime" : "video/mp4"
-        }
-        if data.starts(with: [26, 69, 223, 163]) { return "video/webm" }
-        return "application/octet-stream"
-    }
+    static func mediaType(_ data: Data) -> String { VerifiedFileDescriptor.mediaType(data) }
 
     func response(_ range: String?) -> WebBundle.Reply {
         var headers = ["Accept-Ranges": "bytes", "Content-Type": mime, "Content-Length": String(count),
@@ -188,11 +177,11 @@ struct NativeAssets: Sendable {
             file = try await readAttachment(task, attachment, representation)
         case .media:
             guard let size else { throw WatchIssue.denied }
+            let target = try await resolveMedia(key, size: size)
             let cacheKey = SharedEvidenceCache.Key(client: client, scope: scope, project: project,
-                                                   object: (key.version, key.digest, size))
-            file = try await SharedEvidenceCache.shared.acquire(key: cacheKey, requiresReleased: key.example != nil) {
-                try await inspection(key, size: size)
-            }
+                                                   object: (key.version, key.digest, size, target.ext))
+            file = try await SharedEvidenceCache.shared.acquire(key: cacheKey, requiresReleased: target.requiresReleased,
+                                                                fetch: target.read)
         }
         do {
             guard file.sha256 == key.digest else { throw WatchIssue.changed }
@@ -204,19 +193,39 @@ struct NativeAssets: Sendable {
     }
 
     func inspection(_ key: AssetKey, size: Int64) async throws -> EvidenceFile {
+        try await resolveMedia(key, size: size).read()
+    }
+
+    private struct MediaTarget: Sendable {
+        let requiresReleased: Bool
+        let ext: String
+        let read: @Sendable () async throws -> EvidenceFile
+    }
+
+    private func resolveMedia(_ key: AssetKey, size: Int64) async throws -> MediaTarget {
         guard case .media(let round, let id, let target, let reference) = key.source,
               (0...Int64(VerifiedAsset.byteLimit)).contains(size) else { throw WatchIssue.denied }
         let item = try await current(round, id, target)
         if let address = key.example {
-            return try await historical(address, item: item, key: key, reference: reference, size: size)
+            let example = try historicalOriginal(address, item: item, key: key, reference: reference, size: size)
+            let ext = URL(fileURLWithPath: example.name).pathExtension
+            return MediaTarget(requiresReleased: true, ext: ext) { [client] in
+                let file = try await example.read(using: client)
+                guard file.released else { file.discard(); throw WatchIssue.changed }
+                return file
+            }
         }
         let original = try original(item, reference)
         guard original.objectVersion == key.version, original.sha256 == key.digest else { throw WatchIssue.changed }
-        let file = try await original.readOriginal(using: client)
-        // Managed media has a time-limited lease. Retained attachments and
-        // historical examples additionally require an acknowledged hold release.
-        if case .attachment = original, !file.released { file.discard(); throw WatchIssue.changed }
-        return file
+        let needsRelease: Bool = if case .attachment = original { true } else { false }
+        let ext = URL(fileURLWithPath: original.name).pathExtension
+        return MediaTarget(requiresReleased: needsRelease, ext: ext) { [client] in
+            let file = try await original.readOriginal(using: client)
+            // Managed media has a time-limited lease. Retained attachments and
+            // historical examples additionally require an acknowledged hold release.
+            if needsRelease, !file.released { file.discard(); throw WatchIssue.changed }
+            return file
+        }
     }
 
     private func current(_ round: OpaqueID, _ id: OpaqueID, _ target: OpaqueID) async throws -> WatchValue {
@@ -226,8 +235,8 @@ struct NativeAssets: Sendable {
         return item
     }
 
-    private func historical(_ address: MediaExampleAddress, item: WatchValue, key: AssetKey,
-                            reference: OpaqueID, size: Int64) async throws -> EvidenceFile {
+    private func historicalOriginal(_ address: MediaExampleAddress, item: WatchValue, key: AssetKey,
+                                    reference: OpaqueID, size: Int64) throws -> MediaExampleOriginal {
         let decision = item["decision"]
         guard item["published"].bool == true, decision["disposition"].string == "accepted",
               decision["id"].string.opaqueID == address.decision.opaqueID,
@@ -238,9 +247,7 @@ struct NativeAssets: Sendable {
         else { throw WatchIssue.changed }
         let original = try MediaExampleOriginal(address: address, reference: reference.rawValue, slot: slot, original: record)
         guard original.version == key.version, original.digest == key.digest, original.bytes == size else { throw WatchIssue.changed }
-        let file = try await original.read(using: client)
-        guard file.released else { file.discard(); throw WatchIssue.changed }
-        return file
+        return original
     }
 
     private func original(_ item: WatchValue, _ reference: OpaqueID) throws -> MediaOriginal {

@@ -191,16 +191,24 @@ package struct HostButton: NSViewRepresentable {
     }
 }
 
+private final class StripHostView: NSView {
+    weak var gate: StripGuard?
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); gate?.wake() }
+    override func viewDidHide() { super.viewDidHide(); gate?.wake() }
+    override func viewDidUnhide() { super.viewDidUnhide(); gate?.wake() }
+}
+
 package struct StripSurface: NSViewRepresentable {
     package init(gate: StripGuard) { self.gate = gate }
     let gate: StripGuard
     package func makeCoordinator() -> StripGuard { gate }
     package func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = StripHostView()
+        view.gate = gate
         gate.start(view)
         return view
     }
-    package func updateNSView(_ view: NSView, context: Context) {}
+    package func updateNSView(_ view: NSView, context: Context) { gate.wake() }
     package static func dismantleNSView(_ view: NSView, coordinator: StripGuard) {
         if coordinator.surface === view { coordinator.stop() }
     }

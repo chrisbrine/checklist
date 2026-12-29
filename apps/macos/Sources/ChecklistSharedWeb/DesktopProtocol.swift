@@ -96,8 +96,10 @@ actor DesktopReads {
     private let view: String
     private let source: PageSource
     private var projection: DesktopProjection
-    private var deliveredTags: [String: (epoch: Int, etag: String)] = [:]
+    private var deliveredCache: [String: (etag: String, value: WatchValue)] = [:]
     private var deliveredOrder: [String] = []
+    private var cacheEpoch = -1
+    private(set) var projectCount = 0
 
     init(surface: any PageSurface, rules: PageRules, scope: PageScope, view: String, source: PageSource) {
         (self.surface, self.rules, self.scope) = (surface, rules, scope)
@@ -109,26 +111,38 @@ actor DesktopReads {
 
     func read(_ path: String, validator: String) async throws -> Wire {
         let fetched = try await loadRaw(path)
+        if fetched.epoch != cacheEpoch { clearDeliveredCache(epoch: fetched.epoch) }
         let etag = fetched.tag.map { "\"" + Data((view + "\n" + path + "\n" + $0).utf8).sha256 + "\"" }
-        if isUnchanged(path, validator: validator, epoch: fetched.epoch, etag: etag), let etag {
-            return ["status": 304, "etag": etag]
-        }
+        let cached = cachedValue(path, validator: validator, etag: etag)
         let value: WatchValue
         do {
-            value = try project(fetched)
+            value = try cached ?? decodeAndProject(fetched)
             try await surface.delivered(PageValue(value), for: fetched.address)
         } catch where Self.isUnusable(error) {
             PageLog.unusable(fetched.route)
             throw error
         }
-        if let etag { remember(path, epoch: fetched.epoch, etag: etag) }
+        if let etag, cached != nil { return ["status": 304, "etag": etag] }
+        if let etag { remember(path, etag: etag, value: value) }
         if let etag, validator == etag { return ["status": 304, "etag": etag] }
         return try encoded(value, etag: etag)
     }
 
-    private func isUnchanged(_ path: String, validator: String, epoch: Int, etag: String?) -> Bool {
-        guard let etag, !validator.isEmpty, validator == etag, let prior = deliveredTags[path] else { return false }
-        return prior.epoch == epoch && prior.etag == etag
+    private func cachedValue(_ path: String, validator: String, etag: String?) -> WatchValue? {
+        guard let etag, !validator.isEmpty, validator == etag,
+              let prior = deliveredCache[path], prior.etag == etag else { return nil }
+        return prior.value
+    }
+
+    private func decodeAndProject(_ raw: RawReply) throws -> WatchValue {
+        projectCount += 1
+        return try project(raw)
+    }
+
+    private func clearDeliveredCache(epoch: Int) {
+        deliveredCache.removeAll()
+        deliveredOrder.removeAll()
+        cacheEpoch = epoch
     }
 
     private func encoded(_ value: WatchValue, etag: String?) throws -> Wire {
@@ -211,12 +225,12 @@ actor DesktopReads {
         }
     }
 
-    private func remember(_ path: String, epoch: Int, etag: String) {
-        if deliveredTags[path] == nil {
-            if deliveredOrder.count >= 256 { deliveredTags[deliveredOrder.removeFirst()] = nil }
+    private func remember(_ path: String, etag: String, value: WatchValue) {
+        if deliveredCache[path] == nil {
+            if deliveredOrder.count >= 64 { deliveredCache[deliveredOrder.removeFirst()] = nil }
             deliveredOrder.append(path)
         }
-        deliveredTags[path] = (epoch, etag)
+        deliveredCache[path] = (etag, value)
     }
 }
 

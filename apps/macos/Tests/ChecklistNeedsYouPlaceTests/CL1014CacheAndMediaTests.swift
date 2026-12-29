@@ -6,6 +6,7 @@ import os
 import XCTest
 @testable import ChecklistEvidence
 @testable import ChecklistSharedWeb
+@testable import ChecklistStyle
 @testable import ChecklistTransport
 
 @MainActor
@@ -90,21 +91,26 @@ final class CL1014CacheAndMediaTests: XCTestCase {
         }
     }
 
+    private nonisolated static func stageTemp(_ name: String, data: Data, released: Bool) throws -> EvidenceFile {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "cl1014-shared-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appending(path: name)
+        try data.write(to: file)
+        return .stagedOriginal(url: file, version: 1, sha256: data.sha256, released: released)
+    }
+
     func testSharedEvidenceCacheSharesTempFileAndDeletesOnlyAfterLastDiscard() async throws {
         let fixture = try OwnerFixture { _, _, _ in false }
         try await fixture.withSession { scope in
-            let digest = Data("media".utf8).sha256
-            let key = SharedEvidenceCache.Key(client: fixture.client, scope: scope, project: "p", object: (1, digest, 5))
+            let payload = Data("media".utf8)
+            let key = SharedEvidenceCache.Key(client: fixture.client, scope: scope, project: "p",
+                                              object: (1, payload.sha256, Int64(payload.count), "mp4"))
             actor Counter { var downloads = 0; func inc() { downloads += 1 } }
             let counter = Counter()
             let fetch: @Sendable () async throws -> EvidenceFile = {
                 await counter.inc()
                 try await Task.sleep(for: .milliseconds(40))
-                let dir = FileManager.default.temporaryDirectory.appending(path: "cl1014-shared-\(UUID())")
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let file = dir.appending(path: "Evidence.mp4")
-                try Data("media".utf8).write(to: file)
-                return .stagedOriginal(url: file, version: 1, sha256: digest, released: true)
+                return try Self.stageTemp("Evidence.mp4", data: payload, released: true)
             }
             async let first = SharedEvidenceCache.shared.acquire(key: key, fetch: fetch)
             async let second = SharedEvidenceCache.shared.acquire(key: key, fetch: fetch)
@@ -122,6 +128,91 @@ final class CL1014CacheAndMediaTests: XCTestCase {
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: b.url.path))
         }
+    }
+
+    func testSharedEvidenceCacheIsolatesRequiresReleasedFlightsAndPathExtensions() async throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        try await fixture.withSession { scope in
+            let payload = Data("release-check".utf8)
+            let mp4Key = SharedEvidenceCache.Key(client: fixture.client, scope: scope, project: "p",
+                                                 object: (1, payload.sha256, Int64(payload.count), "MP4"))
+            let movKey = SharedEvidenceCache.Key(client: fixture.client, scope: scope, project: "p",
+                                                 object: (1, payload.sha256, Int64(payload.count), "mov"))
+            XCTAssertNotEqual(mp4Key, movKey)
+            actor Counter { var releasedCalls = 0, managedCalls = 0; func r() { releasedCalls += 1 }; func m() { managedCalls += 1 } }
+            let counter = Counter()
+            async let managed = SharedEvidenceCache.shared.acquire(key: mp4Key, requiresReleased: false) {
+                await counter.m()
+                try await Task.sleep(for: .milliseconds(50))
+                return try Self.stageTemp("Evidence.mp4", data: payload, released: false)
+            }
+            async let released = SharedEvidenceCache.shared.acquire(key: mp4Key, requiresReleased: true) {
+                await counter.r()
+                try await Task.sleep(for: .milliseconds(50))
+                return try Self.stageTemp("Evidence.mp4", data: payload, released: true)
+            }
+            let (mFile, rFile) = try await (managed, released)
+            defer { mFile.discard(); rFile.discard() }
+            XCTAssertFalse(mFile.released)
+            XCTAssertTrue(rFile.released)
+            let (mc, rc) = await (counter.managedCalls, counter.releasedCalls)
+            XCTAssertEqual(mc, 1)
+            XCTAssertEqual(rc, 1)
+
+            // Subsequent requiresReleased: true must reuse the released entry and never accept an unreleased one.
+            let reuse = try await SharedEvidenceCache.shared.acquire(key: mp4Key, requiresReleased: true) {
+                XCTFail("Expected cached released file hit")
+                return try Self.stageTemp("Evidence.mp4", data: payload, released: true)
+            }
+            defer { reuse.discard() }
+            XCTAssertEqual(reuse.url, rFile.url)
+        }
+    }
+
+    func testSharedEvidenceCacheBlocksUnreleasedEntryFromReleasedCaller() async throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        try await fixture.withSession { scope in
+            let payload = Data("hold-release".utf8)
+            let key = SharedEvidenceCache.Key(client: fixture.client, scope: scope, project: "p",
+                                              object: (2, payload.sha256, Int64(payload.count), "png"))
+            let unreleased = try await SharedEvidenceCache.shared.acquire(key: key, requiresReleased: false) {
+                try Self.stageTemp("Thumb.png", data: payload, released: false)
+            }
+            defer { unreleased.discard() }
+            do {
+                _ = try await SharedEvidenceCache.shared.acquire(key: key, requiresReleased: true) {
+                    try Self.stageTemp("Thumb.png", data: payload, released: false)
+                }
+                XCTFail("requiresReleased: true must refuse an unreleased fetch and never hit unreleased cache")
+            } catch let error as WatchIssue {
+                XCTAssertEqual(error, .changed)
+            }
+        }
+    }
+
+    func testMovieFrameDecoderRejectsInvalidIndefiniteAndOutOfRangeTimestamps() throws {
+        let badTimes: [CMTime] = [
+            .invalid, .indefinite, .positiveInfinity, .negativeInfinity,
+            CMTime(seconds: -0.25, preferredTimescale: 600),
+            CMTime(seconds: 600.5, preferredTimescale: 600),
+            CMTime(value: Int64.max, timescale: 1),
+        ]
+        for bad in badTimes {
+            XCTAssertThrowsError(try MovieFrameDecoder.timestampUs(bad)) { error in
+                XCTAssertEqual(error as? MovieFrameDecoder.Issue, .unsupported)
+            }
+        }
+        XCTAssertEqual(try MovieFrameDecoder.timestampUs(.zero), 0)
+        XCTAssertEqual(try MovieFrameDecoder.timestampUs(CMTime(seconds: 1.5, preferredTimescale: 600)), 1_500_000)
+        XCTAssertEqual(try MovieFrameDecoder.timestampUs(CMTime(seconds: 600, preferredTimescale: 600)), 600_000_000)
+
+        for badDur in [CMTime.invalid, .indefinite, .zero, CMTime(seconds: -1, preferredTimescale: 600),
+                       CMTime(seconds: 1.25, preferredTimescale: 600)] {
+            XCTAssertThrowsError(try MovieFrameDecoder.durationUs(badDur)) { error in
+                XCTAssertEqual(error as? MovieFrameDecoder.Issue, .unsupported)
+            }
+        }
+        XCTAssertEqual(try MovieFrameDecoder.durationUs(CMTime(value: 1, timescale: 8)), 125_000)
     }
 
     func testFileBackedVerifiedAssetPreadAndSequentialMovieFrameDecoding() async throws {

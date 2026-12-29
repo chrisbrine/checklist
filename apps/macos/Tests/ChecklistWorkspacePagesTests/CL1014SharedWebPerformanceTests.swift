@@ -6,19 +6,32 @@ import XCTest
 
 @MainActor
 final class CL1014SharedWebPerformanceTests: XCTestCase {
-    func testSharedPageWebStoreReusesPerClientAndResetsCleanly() {
+    func testSharedPageWebStoreUsesWeakOwnerAndResetsCleanly() {
         final class Token {}
-        let pool = SharedPage.WebStore(), a = Token(), b = Token()
-        let first = pool.store(for: a)
-        XCTAssertTrue(first === pool.store(for: a))
+        let pool = SharedPage.WebStore()
+        var firstOwner: Token? = Token()
+        let first = pool.store(for: firstOwner!)
+        XCTAssertTrue(first === pool.store(for: firstOwner!))
         XCTAssertFalse(first.isPersistent)
-        let other = pool.store(for: b)
+        let secondOwner = Token()
+        let other = pool.store(for: secondOwner)
         XCTAssertFalse(other === first)
+        firstOwner = nil
         pool.reset()
-        XCTAssertFalse(pool.store(for: b) === other)
+        XCTAssertFalse(pool.store(for: secondOwner) === other)
     }
 
-    func testDesktopReadsKeysScopeByGrantGenerationAndSkipsRedecodingUnchangedETag() async throws {
+    func testPageCommandsDisconnectedIgnoresNonMatchingWebView() {
+        let commands = PageCommands()
+        let current = WKWebView(frame: .zero), older = WKWebView(frame: .zero)
+        commands.page = current
+        commands.disconnected(from: older)
+        XCTAssertTrue(commands.page === current)
+        commands.disconnected(from: current)
+        XCTAssertNil(commands.page)
+    }
+
+    func testDesktopReadsKeysScopeByGrantGenerationAndSkipsReprojectionOn304() async throws {
         let project = PageProject(id: "p", name: "Proj", grantGeneration: "42")
         final class SpySurface: PageSurface {
             let title = "Spy"
@@ -53,13 +66,43 @@ final class CL1014SharedWebPerformanceTests: XCTestCase {
         let r2 = DesktopReads(surface: s2, rules: PageRules(s2), scope: PageScope([project]), view: "v2", source: source)
         let first = try await r1.read("/v1/projects/p1_70", validator: "")
         let etag = try XCTUnwrap(first["etag"] as? String)
+        let firstCount = await r1.projectCount
+        XCTAssertEqual(firstCount, 1)
         XCTAssertEqual(s1.deliveries, 1)
         let hit304 = try await r1.read("/v1/projects/p1_70", validator: etag)
         XCTAssertEqual(hit304["status"] as? Int, 304)
-        XCTAssertEqual(s1.deliveries, 1, "Unchanged ETag must return 304 before re-decoding/delivering")
+        let afterCount = await r1.projectCount
+        XCTAssertEqual(afterCount, 1, "Unchanged ETag must skip JSON decode and projection")
+        XCTAssertEqual(s1.deliveries, 2, "304 must re-deliver cached PageValue so stateful surfaces stay synchronized")
         _ = try await r2.read("/v1/projects/p1_70", validator: "")
         let gens = await collector.generations
         XCTAssertEqual(gens, ["42", "42", "42"])
+    }
+
+    func test304PreservesMediaSurfaceDisplayedFilesAttachmentsOnTicketRevisit() async throws {
+        let project = PageProject(id: "p", name: "Proj", grantGeneration: "9")
+        let surface = MediaSurface(project: project)
+        let shaA = String(repeating: "a", count: 64), shaB = String(repeating: "b", count: 64)
+        let bodyA = Data(#"{"data":{"project_id":"p","rows":[{"id":"att-a","task_id":"t-a","project_id":"p","version":"1","sha256":"\#(shaA)"}]}}"#.utf8)
+        let bodyB = Data(#"{"data":{"project_id":"p","rows":[{"id":"att-b","task_id":"t-b","project_id":"p","version":"1","sha256":"\#(shaB)"}]}}"#.utf8)
+        let source = PageSource(fetch: { query in
+            query.path.contains("t-a") ? (bodyA, "\"att-a-v1\"") : (bodyB, "\"att-b-v1\"")
+        }, load: { _, _ in throw WatchIssue.denied })
+        let reads = DesktopReads(surface: surface, rules: PageRules(surface), scope: PageScope([project]), view: "v", source: source)
+        let pathA = "/v1/projects/\(project.selector)/tickets/t-a/attachments"
+        let pathB = "/v1/projects/\(project.selector)/tickets/t-b/attachments"
+        let fileA = PageFile(try AssetKey(try XCTUnwrap(URL(string: "checklist-app://localhost/v1/web/projects/\(project.selector)/tickets/t-a/attachments/att-a/original?object_version=1&sha256=\(shaA)")), project: project))
+
+        let firstA = try await reads.read(pathA, validator: "")
+        let etagA = try XCTUnwrap(firstA["etag"] as? String)
+        XCTAssertTrue(surface.lists(fileA))
+        _ = try await reads.read(pathB, validator: "")
+        XCTAssertFalse(surface.lists(fileA), "Reading ticket B overwrites DisplayedFiles.attachments")
+        let revisitA = try await reads.read(pathA, validator: etagA)
+        XCTAssertEqual(revisitA["status"] as? Int, 304)
+        let countAfter304 = await reads.projectCount
+        XCTAssertEqual(countAfter304, 2, "304 revisit must skip re-decoding ticket A attachments")
+        XCTAssertTrue(surface.lists(fileA), "304 revisit must restore DisplayedFiles.attachments for ticket A")
     }
 
     func testDesktopFilesDeduplicatesConcurrentOpens() async throws {

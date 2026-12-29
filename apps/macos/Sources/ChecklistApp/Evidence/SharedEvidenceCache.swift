@@ -16,14 +16,21 @@ package actor SharedEvidenceCache {
         package let version: Int64
         package let sha256: String
         package let bytes: Int64
+        package let pathExtension: String
 
         package init(client: ChecklistClient, scope: InstallationScope, project: String,
-                     object: (version: Int64, sha256: String, bytes: Int64)) {
+                     object: (version: Int64, sha256: String, bytes: Int64, ext: String)) {
             clientID = ObjectIdentifier(client)
             self.scope = scope
             self.project = project.opaqueID
-            (version, sha256, bytes) = object
+            (version, sha256, bytes) = (object.version, object.sha256, object.bytes)
+            pathExtension = object.ext.lowercased()
         }
+    }
+
+    private struct FlightKey: Hashable, Sendable {
+        let key: Key
+        let requiresReleased: Bool
     }
 
     private struct Active {
@@ -40,21 +47,15 @@ package actor SharedEvidenceCache {
 
     private var activeByID: [UUID: Active] = [:]
     private var currentByKey: [Key: UUID] = [:]
-    private var inFlight: [Key: Pending] = [:]
+    private var releasedByKey: [Key: UUID] = [:]
+    private var inFlight: [FlightKey: Pending] = [:]
 
     package func acquire(key: Key, requiresReleased: Bool = false,
                          fetch: @escaping @Sendable () async throws -> EvidenceFile) async throws -> EvidenceFile {
         try Task.checkCancellation()
-        if let id = currentByKey[key], let entry = activeByID[id],
-           FileManager.default.fileExists(atPath: entry.file.url.path) {
-            if !requiresReleased || entry.file.released {
-                activeByID[id]?.refs += 1
-                return lease(for: key, id: id, file: entry.file)
-            }
-        } else {
-            currentByKey[key] = nil
-        }
-        let file = try await joinOrFetch(key: key, fetch: fetch)
+        if let leased = existingLease(for: key, requiresReleased: requiresReleased) { return leased }
+        let flight = FlightKey(key: key, requiresReleased: requiresReleased)
+        let file = try await joinOrFetch(flight: flight, fetch: fetch)
         if requiresReleased && !file.released {
             file.discard()
             throw WatchIssue.changed
@@ -62,56 +63,77 @@ package actor SharedEvidenceCache {
         return file
     }
 
-    private func joinOrFetch(key: Key, fetch: @escaping @Sendable () async throws -> EvidenceFile) async throws -> EvidenceFile {
+    private func existingLease(for key: Key, requiresReleased: Bool) -> EvidenceFile? {
+        if let leased = leaseIfLive(releasedByKey[key], for: key) { return leased }
+        releasedByKey[key] = nil
+        guard !requiresReleased else { return nil }
+        if let leased = leaseIfLive(currentByKey[key], for: key) { return leased }
+        currentByKey[key] = nil
+        return nil
+    }
+
+    private func leaseIfLive(_ id: UUID?, for key: Key) -> EvidenceFile? {
+        guard let id, let entry = activeByID[id], FileManager.default.fileExists(atPath: entry.file.url.path) else {
+            return nil
+        }
+        activeByID[id]?.refs += 1
+        return lease(for: key, id: id, file: entry.file)
+    }
+
+    private func joinOrFetch(flight: FlightKey, fetch: @escaping @Sendable () async throws -> EvidenceFile) async throws -> EvidenceFile {
         try Task.checkCancellation()
         let waiterID = UUID()
-        let pendingID = (inFlight[key] ?? startPending(key: key, fetch: fetch)).id
+        let pendingID = (inFlight[flight] ?? startPending(flight: flight, fetch: fetch)).id
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                registerWaiter(key: key, pendingID: pendingID, waiterID: waiterID, continuation: continuation)
+                registerWaiter(flight: flight, pendingID: pendingID, waiterID: waiterID, continuation: continuation)
             }
         } onCancel: {
-            Task { await self.cancelWaiter(key: key, pendingID: pendingID, waiterID: waiterID) }
+            Task { await self.cancelWaiter(flight: flight, pendingID: pendingID, waiterID: waiterID) }
         }
     }
 
-    private func registerWaiter(key: Key, pendingID: UUID, waiterID: UUID,
+    private func registerWaiter(flight: FlightKey, pendingID: UUID, waiterID: UUID,
                                 continuation: CheckedContinuation<EvidenceFile, any Error>) {
-        guard !Task.isCancelled, let pending = inFlight[key], pending.id == pendingID else {
+        guard !Task.isCancelled, let pending = inFlight[flight], pending.id == pendingID else {
+            if let pending = inFlight[flight], pending.id == pendingID, pending.waiters.isEmpty {
+                inFlight[flight] = nil
+                pending.task?.cancel()
+            }
             continuation.resume(throwing: CancellationError())
             return
         }
         pending.waiters[waiterID] = continuation
     }
 
-    private func startPending(key: Key, fetch: @escaping @Sendable () async throws -> EvidenceFile) -> Pending {
+    private func startPending(flight: FlightKey, fetch: @escaping @Sendable () async throws -> EvidenceFile) -> Pending {
         let pending = Pending()
-        inFlight[key] = pending
+        inFlight[flight] = pending
         pending.task = Task {
             let outcome: Result<EvidenceFile, any Error>
             do { outcome = .success(try await fetch()) }
             catch { outcome = .failure(error) }
-            self.completePending(key: key, pendingID: pending.id, outcome: outcome)
+            self.completePending(flight: flight, pendingID: pending.id, outcome: outcome)
         }
         return pending
     }
 
-    private func cancelWaiter(key: Key, pendingID: UUID, waiterID: UUID) {
-        guard let pending = inFlight[key], pending.id == pendingID,
+    private func cancelWaiter(flight: FlightKey, pendingID: UUID, waiterID: UUID) {
+        guard let pending = inFlight[flight], pending.id == pendingID,
               let waiter = pending.waiters.removeValue(forKey: waiterID) else { return }
         waiter.resume(throwing: CancellationError())
         if pending.waiters.isEmpty {
-            inFlight[key] = nil
+            inFlight[flight] = nil
             pending.task?.cancel()
         }
     }
 
-    private func completePending(key: Key, pendingID: UUID, outcome: Result<EvidenceFile, any Error>) {
-        guard let pending = inFlight[key], pending.id == pendingID else {
+    private func completePending(flight: FlightKey, pendingID: UUID, outcome: Result<EvidenceFile, any Error>) {
+        guard let pending = inFlight[flight], pending.id == pendingID else {
             if case .success(let file) = outcome { file.discard() }
             return
         }
-        inFlight[key] = nil
+        inFlight[flight] = nil
         let waiters = Array(pending.waiters.values)
         pending.waiters.removeAll()
         switch outcome {
@@ -121,8 +143,9 @@ package actor SharedEvidenceCache {
             guard !waiters.isEmpty else { file.discard(); return }
             let id = UUID()
             activeByID[id] = Active(id: id, file: file, refs: waiters.count)
-            currentByKey[key] = id
-            waiters.forEach { $0.resume(returning: lease(for: key, id: id, file: file)) }
+            currentByKey[flight.key] = id
+            if file.released { releasedByKey[flight.key] = id }
+            waiters.forEach { $0.resume(returning: lease(for: flight.key, id: id, file: file)) }
         }
     }
 
@@ -144,6 +167,7 @@ package actor SharedEvidenceCache {
         if entry.refs <= 0 {
             activeByID[id] = nil
             if currentByKey[key] == id { currentByKey[key] = nil }
+            if releasedByKey[key] == id { releasedByKey[key] = nil }
             entry.file.discard()
         } else {
             activeByID[id] = entry
@@ -195,6 +219,19 @@ package final class VerifiedFileDescriptor: @unchecked Sendable {
 
     package func mappedData() throws -> Data {
         try Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    package static func mediaType(_ data: Data) -> String {
+        if data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) { return "image/png" }
+        if data.starts(with: [255, 216, 255]) { return "image/jpeg" }
+        if data.dropFirst(8).starts(with: "WEBP".utf8) { return "image/webp" }
+        // The browser gateway only offers a GIF as a download. WebKit moves it by itself.
+        if data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8) { return "image/gif" }
+        if data.dropFirst(4).starts(with: "ftyp".utf8) {
+            return data.dropFirst(8).starts(with: "qt  ".utf8) ? "video/quicktime" : "video/mp4"
+        }
+        if data.starts(with: [26, 69, 223, 163]) { return "video/webm" }
+        return "application/octet-stream"
     }
 }
 

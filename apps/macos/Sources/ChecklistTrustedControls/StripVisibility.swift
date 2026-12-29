@@ -3,7 +3,7 @@ import AppKit
 /// A visibility bit alone is insufficient. Use the WindowServer's front-to-back order,
 /// including windows from other processes and transient menus, in global screen coordinates.
 @MainActor package enum StripVisibility {
-    private static func foreground(_ window: NSWindow) -> Bool {
+    static func foreground(_ window: NSWindow) -> Bool {
         NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace && window.isVisible &&
             !window.isMiniaturized && window.attachedSheet == nil && window.alphaValue == 1 &&
             window.occlusionState.contains(.visible)
@@ -18,7 +18,10 @@ import AppKit
         let rect = window.convertToScreen(view.convert(view.bounds, to: nil))
         // The Dock icons need not have a separate row from its screen-sized backdrop.
         guard NSScreen.screens.contains(where: { $0.visibleFrame.contains(rect) }),
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
+              let windows = CGWindowListCopyWindowInfo(
+                  [.optionOnScreenOnly, .optionOnScreenAboveWindow, .optionIncludingWindow],
+                  CGWindowID(window.windowNumber)
+              ) as? [[String: Any]] else { return false }
         let flipped = CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
         let screens = NSScreen.screens.map { screen in
             CGRect(x: screen.frame.minX, y: top - screen.frame.maxY, width: screen.frame.width, height: screen.frame.height)

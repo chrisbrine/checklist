@@ -75,19 +75,19 @@ extension SharedPage {
     /// One non-persistent `WKWebsiteDataStore` shared per window and authenticated client.
     @MainActor
     package final class WebStore {
-        private var current: (client: ObjectIdentifier, store: WKWebsiteDataStore)?
+        private weak var owner: AnyObject?
+        private var current: WKWebsiteDataStore?
 
         package init() {}
 
         package func store(for client: AnyObject) -> WKWebsiteDataStore {
-            let id = ObjectIdentifier(client)
-            if let current, current.client == id { return current.store }
+            if let owner, owner === client, let current { return current }
             let store = WKWebsiteDataStore.nonPersistent()
-            current = (id, store)
+            (owner, current) = (client, store)
             return store
         }
 
-        package func reset() { current = nil }
+        package func reset() { (owner, current) = (nil, nil) }
     }
 
     /// Observes `NSWindow.didChangeOcclusionStateNotification` for hidden-window watchdog gating (CL-990).

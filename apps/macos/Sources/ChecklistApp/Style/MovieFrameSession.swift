@@ -20,11 +20,23 @@ package enum MovieFrameDecoder {
         package let timeUs: Int
         package let durationUs: Int
         package let bytes: Data
+
+        package var wire: [String: any Sendable] {
+            ["width": width, "height": height, "stride": stride, "format": "sRGB-straight-RGBA8",
+             "timeUs": timeUs, "durationUs": durationUs, "bytes": bytes.base64EncodedString()]
+        }
     }
 
     package enum Decoded: Sendable {
         case end
         case frame(Frame)
+
+        package var wire: [String: any Sendable] {
+            switch self {
+            case .end: ["end": true]
+            case .frame(let rendered): rendered.wire
+            }
+        }
     }
 
     private struct ReaderHandle: @unchecked Sendable { let value: AVAssetReader }
@@ -92,10 +104,11 @@ package enum MovieFrameDecoder {
             while let sample = output.copyNextSampleBuffer() {
                 try Task.checkCancellation()
                 let pts = sample.presentationTimeStamp
-                let ptsUs = Int(pts.seconds * 1_000_000)
+                let ptsUs = try MovieFrameDecoder.timestampUs(pts)
                 if ptsUs + 1_000 < targetUs { continue }
                 guard let image = sample.imageBuffer else { continue }
-                let duration = sample.duration.isNumeric && sample.duration.seconds > 0 ? sample.duration : fallbackDuration
+                let duration = sample.duration.isValid && sample.duration.isNumeric && sample.duration.seconds > 0
+                    ? sample.duration : fallbackDuration
                 let frame = try MovieFrameDecoder.render(CIImage(cvPixelBuffer: image).transformed(by: transform),
                                                          time: pts, duration: duration)
                 lastEndUs = frame.timeUs + frame.durationUs
@@ -114,10 +127,24 @@ package enum MovieFrameDecoder {
         }
     }
 
+    package static func timestampUs(_ time: CMTime) throws -> Int {
+        guard time.isValid, time.isNumeric, !time.isIndefinite else { throw Issue.unsupported }
+        let seconds = time.seconds
+        guard seconds.isFinite, (0...600).contains(seconds) else { throw Issue.unsupported }
+        return Int(seconds * 1_000_000)
+    }
+
+    package static func durationUs(_ duration: CMTime) throws -> Int {
+        guard duration.isValid, duration.isNumeric, !duration.isIndefinite else { throw Issue.unsupported }
+        let seconds = duration.seconds
+        guard seconds.isFinite, seconds > 0, seconds <= 1 else { throw Issue.unsupported }
+        return Int(seconds * 1_000_000)
+    }
+
     package static func render(_ image: CIImage, time: CMTime, duration: CMTime) throws -> Frame {
         let bounds = image.extent.integral
-        guard (1...CGFloat(edge)).contains(bounds.width), (1...CGFloat(edge)).contains(bounds.height),
-              (0...600).contains(time.seconds), duration.seconds > 0, duration.seconds <= 1 else { throw Issue.unsupported }
+        let ptsUs = try timestampUs(time), durUs = try durationUs(duration)
+        guard (1...CGFloat(edge)).contains(bounds.width), (1...CGFloat(edge)).contains(bounds.height) else { throw Issue.unsupported }
         let width = Int(bounds.width), height = Int(bounds.height), stride = width * 4
         var bytes = Data(count: stride * height)
         let upright = image.transformed(by: CGAffineTransform(scaleX: 1, y: -1))
@@ -127,8 +154,7 @@ package enum MovieFrameDecoder {
             straighten(buffer.bindMemory(to: UInt8.self))
         }
         try Task.checkCancellation()
-        return Frame(width: width, height: height, stride: stride,
-                     timeUs: Int(time.seconds * 1_000_000), durationUs: Int(duration.seconds * 1_000_000), bytes: bytes)
+        return Frame(width: width, height: height, stride: stride, timeUs: ptsUs, durationUs: durUs, bytes: bytes)
     }
 
     private static func straighten(_ buffer: UnsafeMutableBufferPointer<UInt8>) {

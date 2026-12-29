@@ -85,6 +85,11 @@ package struct NeedsYouPlace: View {
     }
 }
 
+private struct AheadPollKey: Equatable {
+    let ahead: String?
+    let active: Bool
+}
+
 enum NeedsYouAheadPoller {
     static let maxAttempts = 8
 
@@ -136,7 +141,8 @@ private struct SharedNeedsYou: View {
         }
         .onChange(of: bridge.draft) { _, draft in bridge.commands.ask(.draft, draft) }
         .onChange(of: refreshID) { bridge.reread() }
-        .task(id: bridge.ahead) {
+        .task(id: AheadPollKey(ahead: bridge.ahead, active: pageActive)) {
+            guard pageActive else { return }
             let call = bridge.ahead
             await NeedsYouAheadPoller.run(
                 call: call,

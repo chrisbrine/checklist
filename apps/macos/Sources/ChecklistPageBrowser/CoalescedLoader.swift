@@ -32,6 +32,10 @@ package final class CoalescedLoader<Key: Hashable & Sendable, Value: Sendable> {
     private func register(key: Key, pendingID: UUID, waiterID: UUID,
                           continuation: CheckedContinuation<Value, any Error>) {
         guard !Task.isCancelled, let active = inFlight[key], active.id == pendingID else {
+            if let active = inFlight[key], active.id == pendingID, active.waiters.isEmpty {
+                inFlight[key] = nil
+                active.task?.cancel()
+            }
             continuation.resume(throwing: CancellationError())
             return
         }

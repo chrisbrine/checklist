@@ -143,7 +143,7 @@ private struct MountedPage: NSViewRepresentable {
         func report(_ failure: DesktopFailure, to preference: PagePreference, commands: PageCommands) {
             Task { @MainActor [weak self] in
                 guard self?.active == true else { return }
-                commands.disconnected(from: self?.page)
+                if let mounted = self?.page { commands.disconnected(from: mounted) }
                 preference.fallback(failure)
             }
         }
@@ -238,11 +238,12 @@ private struct MountedPage: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: PageContainerView, coordinator: Coordinator) {
+        let mounted = coordinator.page
         coordinator.active = false
         coordinator.loadTask?.cancel()
         coordinator.loadTask = nil
         view.detach()
         coordinator.host?.close()
-        coordinator.commands?.disconnected(from: coordinator.page)
+        if let mounted { coordinator.commands?.disconnected(from: mounted) }
     }
 }

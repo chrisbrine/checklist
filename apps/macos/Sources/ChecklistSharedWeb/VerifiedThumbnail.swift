@@ -153,20 +153,24 @@ struct VerifiedThumbnail: NSViewRepresentable {
     @MainActor func isVisible(_ view: NSView, clear: @MainActor (NSView) -> Bool = StripVisibility.clear) -> Bool { onScreen() && clear(view) }
 
     func readFile() async throws -> EvidenceFile {
-        let fetch: @Sendable () async throws -> EvidenceFile = { [file, client] in
-            try await readTwice {
+        let needsRelease: Bool = if case .attachment = file { true } else { false }
+        let fetch: @Sendable () async throws -> EvidenceFile = { [file, client, needsRelease] in
+            let loaded = try await readTwice {
                 try await OwnerReadNamespace.$current.withValue("strip-" + UUID().uuidString) {
                     try await file.readOriginal(using: client)
                 }
             }
+            if needsRelease, !loaded.released { loaded.discard(); throw WatchIssue.changed }
+            return loaded
         }
         guard let project = file.projectID, let version = file.objectVersion, let digest = file.sha256 else {
             return try await fetch()
         }
         let scope = try await client.currentProjectScope(project)
+        let ext = URL(fileURLWithPath: file.name).pathExtension
         let key = SharedEvidenceCache.Key(client: client, scope: scope, project: project,
-                                          object: (version, digest, file.size))
-        return try await SharedEvidenceCache.shared.acquire(key: key, fetch: fetch)
+                                          object: (version, digest, file.size, ext))
+        return try await SharedEvidenceCache.shared.acquire(key: key, requiresReleased: needsRelease, fetch: fetch)
     }
 
     private func watch(_ view: WitnessView, url: URL, loader: Loader) async throws -> Bool {
