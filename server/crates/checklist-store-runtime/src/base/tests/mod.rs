@@ -3,6 +3,7 @@ mod admission_fence;
 mod context_notices;
 mod events_and_queues;
 mod integration_pool;
+mod maintenance_pruning;
 mod operations;
 mod promotion;
 mod receipts;

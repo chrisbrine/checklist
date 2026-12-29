@@ -33,6 +33,14 @@ pub(super) async fn maintenance_turn(
         store.expire_receipts(100).await,
         "receipt retirement turn refused",
     );
+    log_err(
+        store.prune_retired_capture_locators(500).await,
+        "retired backup capture locator cleanup refused",
+    );
+    log_err(
+        store.prune_expired_auth_tokens(200).await,
+        "expired auth token cleanup refused",
+    );
 }
 
 async fn integration_turn(store: &Store, writeback: &mut WritebackSupervisor) {
