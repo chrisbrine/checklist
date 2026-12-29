@@ -32,6 +32,15 @@ pub(crate) async fn run_eligibility_and_cutoff_parity() {
 
     assert_group_totals_match_native(&native, &owner_web);
     assert_reviews_and_cutoff(&owner_web);
+    verify_focused_group(&http, &fixture, &reader, &owner_web, ("needs_review", None)).await;
+    verify_focused_group(
+        &http,
+        &fixture,
+        &reader,
+        &owner_web,
+        ("completed_since", Some(since)),
+    )
+    .await;
     verify_focused_group_cursors(&http, &fixture, &reader).await;
 }
 
@@ -67,6 +76,50 @@ pub(crate) async fn run_work_health_parity() {
         assert_order(&native, &owner_web, group);
     }
     assert_work_health_rows(&owner_web);
+    for surface in ["needs_active", "needs_quiet", "needs_recovery"] {
+        verify_focused_group(&http, &fixture, &reader, &owner_web, (surface, None)).await;
+    }
+}
+
+async fn fetch_overview_pair(
+    http: &Http,
+    fixture: &Fixture,
+    reader: &reader::Reader,
+    surface: &str,
+    since: Option<&str>,
+    limit: Option<u32>,
+) -> (Value, Value) {
+    let mut path = format!(
+        "/v1/workspace/overview?surface={surface}&project_id={}",
+        p1(PROJECT)
+    );
+    if let Some(max) = limit {
+        path.push_str(&format!("&limit={max}"));
+    }
+    if let Some(cutoff) = since {
+        path.push_str(&format!("&since={cutoff}"));
+    }
+    let owner = get_no_store_data(owner_web_get(http, fixture, &path)).await;
+    let browser = get_no_store_data(browser_get(http, reader, &path)).await;
+    (owner, browser)
+}
+
+async fn verify_focused_group(
+    http: &Http,
+    fixture: &Fixture,
+    reader: &reader::Reader,
+    overview: &Value,
+    (surface, since): (&str, Option<&str>),
+) {
+    let (owner, browser) =
+        fetch_overview_pair(http, fixture, reader, surface, since, Some(50)).await;
+    assert_eq!(owner, browser, "focused {surface} parity");
+    assert_eq!(owner["surface"], surface);
+    let expected = &overview["groups"][surface];
+    assert_eq!(owner["total"], expected["total"], "focused {surface} total");
+    let rows = row_ids(&owner["rows"]);
+    assert!(!rows.is_empty(), "focused {surface} must return rows");
+    assert_eq!(rows, row_ids(&expected["rows"]), "focused {surface} rows");
 }
 
 async fn shared_groups(
@@ -75,15 +128,8 @@ async fn shared_groups(
     reader: &reader::Reader,
     since: Option<&str>,
 ) -> Value {
-    let mut path = format!(
-        "/v1/workspace/overview?surface=overview&project_id={}",
-        p1(PROJECT)
-    );
-    if let Some(cutoff) = since {
-        path.push_str(&format!("&since={cutoff}"));
-    }
-    let owner = get_no_store_data(owner_web_get(http, fixture, &path)).await;
-    let browser = get_no_store_data(browser_get(http, reader, &path)).await;
+    let (owner, browser) =
+        fetch_overview_pair(http, fixture, reader, "overview", since, None).await;
     assert_eq!(owner["groups"], browser["groups"]);
     let scope = serde_json::json!({"project_id": PROJECT}).to_string();
     let body = serde_json::json!({"data": &owner}).to_string();
@@ -111,16 +157,20 @@ fn assert_group_totals_match_native(native: &Value, shared: &Value) {
     }
 }
 
+fn row_ids(list: &Value) -> Vec<Value> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].clone())
+        .collect()
+}
+
 fn assert_order(native: &Value, shared: &Value, group: &str) {
-    let ids = |page: &Value| {
-        page["groups"][group]["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["id"].clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(ids(native), ids(shared), "{group} order");
+    assert_eq!(
+        row_ids(&native["groups"][group]["rows"]),
+        row_ids(&shared["groups"][group]["rows"]),
+        "{group} order"
+    );
 }
 
 fn assert_reviews_and_cutoff(shared: &Value) {

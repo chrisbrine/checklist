@@ -3,8 +3,12 @@
  *   node read.js FOLDER
  *
  * The last line is {"answers": 557, "apps": {"mac": {"read": 570, "refused": [...], "unjudged": [...]}, "web": {"error": "..."}}}. `refused`: the app cannot read this. `unjudged`:
- * nobody can say it, because no answer reached this read of the app, its page has no such decoder, or two lists of the app lead to different results. Before that line, each refusal has
- * its own line at once, so it counts also when the program does not come to its end.
+ * nobody can say it, because no answer reached a request of the app, its page has no such decoder, or two lists of the app lead to different results. Before that line, each refusal
+ * has its own line at once, so it counts also when the program ends early or errors later.
+ *
+ * Coverage: every listed `surface`, every allowed optional word value (`facets=none`), and every sub-list continuation (`directions`, `tickets`, `members`) counts as its own request.
+ * Plain-text reads (`text: true`, such as `agents/{id}/received?message_id=…`) have no JSON fields to compare and are skipped. Cursor further pages (`?cursor=…`) share the same record
+ * shape as page one: any recorded cursor page is decoded and judged, without requiring a separate cursor page per list.
  *
  * FOLDER/answers/*.jsonl   What the six browser suites read: {address, decoder, scope, answer} in each line (server/Dockerfile, target page-answers).
  * FOLDER/page-names.json   The one of this commit. It names the suites.
@@ -20,20 +24,76 @@ import {lists} from "./lists.js";
 const text = (...path) => readFileSync(join(...path), "utf8");
 /** Words of an address that ask for another record. An answer counts for a page only when the page asks with the same ones. */
 const words = ["facets", "more", "owner_inbox_kind", "view"];
+/** Optional word values that a page also sends when its list allows the name without fixing it in the example. */
+const optionalWords = {facets: ["none"]};
+/** Sub-list continuation parameters that ask for another part of the same record when present. */
+const continuations = ["directions", "tickets", "members"];
+const short = address => address.replace(/=([^&]{24})[^&]+/g, "=$1…");
 
-/** Whether the page sends this address: only names that it knows, and the same words as its example. */
-export function asks(read, address) {
-  const [path, search = ""] = address.split("?"), own = read.path.split("/"), parts = path.split("/"), query = new URLSearchParams(search);
-  const example = new URLSearchParams(read.example.split("?")[1] ?? "");
-  return !read.text && own.length === parts.length && own.every((name, i) => name === parts[i] || name.startsWith("{"))
-    && [...query.keys()].every(name => read.query.includes(name)) && words.every(name => query.get(name) === example.get(name))
-    && (!read.surface || read.surface.includes(query.get("surface")));
+function queryOf(address) { return new URLSearchParams(address.split("?")[1] ?? ""); }
+
+function allowedWord(read, example, query, name) {
+  const got = query.get(name), want = example.get(name);
+  return got === want || (want === null && read.query.includes(name) && Boolean(optionalWords[name]?.includes(got)));
 }
 
-/** The reads of these pages that none of the addresses is one of, as the page asks. */
+function withQuery(example, name, value) {
+  const [path, search = ""] = example.split("?"), items = search ? search.split("&") : [];
+  const at = items.findIndex(item => item.split("=")[0] === name);
+  if (at >= 0) items[at] = `${name}=${value}`;
+  else items.push(`${name}=${value}`);
+  return `${path}?${items.join("&")}`;
+}
+
+/** Whether the page sends this address: only names that it knows, and the same words as its example or an allowed optional value. */
+export function asks(read, address) {
+  if (read.text) return false;
+  const [path, search = ""] = address.split("?"), own = read.path.split("/"), parts = path.split("/"), query = new URLSearchParams(search);
+  if (own.length !== parts.length || !own.every((name, i) => name === parts[i] || name.startsWith("{"))) return false;
+  if (![...query.keys()].every(name => read.query.includes(name))) return false;
+  const example = queryOf(read.example);
+  return words.every(name => allowedWord(read, example, query, name)) && (!read.surface || read.surface.includes(query.get("surface")));
+}
+
+function splitWord(items, name, values) {
+  return items.flatMap(({label, match}) => [
+    {label, match: address => match(address) && queryOf(address).get(name) === null},
+    ...values.map(value => ({label: withQuery(label, name, value), match: address => match(address) && queryOf(address).get(name) === value})),
+  ]);
+}
+
+function splitPart(items, name) {
+  return items.flatMap(({label, match}) => [
+    {label, match: address => match(address) && !queryOf(address).has(name)},
+    {label: withQuery(label, name, "…"), match: address => match(address) && queryOf(address).has(name)},
+  ]);
+}
+
+/** Individual requests that one list entry stands for: each listed surface, optional word value, and sub-list continuation. */
+function requestsOf(read) {
+  if (Array.isArray(read.surface) && !read.surface.length) throw new Error(`empty surface list for ${read.path}`);
+  const example = queryOf(read.example);
+  let items = read.surface
+    ? read.surface.map(surface => ({label: withQuery(read.example, "surface", surface), match: address => asks({...read, surface: [surface]}, address)}))
+    : [{label: read.example, match: address => asks(read, address)}];
+  for (const [name, values] of Object.entries(optionalWords)) if (example.get(name) === null && read.query.includes(name)) items = splitWord(items, name, values);
+  for (const name of continuations) if (!example.has(name) && read.query.includes(name)) items = splitPart(items, name);
+  return items;
+}
+
+/** The individual requests of these pages that none of the addresses reached. Plain-text reads have no JSON fields and are skipped. */
 export function unreached(pages, addresses) {
-  const missed = ([page, {reads}]) => reads.filter(read => !read.text && !addresses.some(address => asks(read, address))).map(({example}) => ({page, read: example.replace(/=([^&]{24})[^&]+/g, "=$1…")}));
-  return Object.entries(pages).flatMap(missed);
+  const seen = new Set(), found = [];
+  for (const [page, {reads}] of Object.entries(pages)) {
+    for (const read of reads) {
+      if (read.text) continue;
+      for (const {label, match} of requestsOf(read)) {
+        const shown = short(label), key = `${page}\0${shown}`;
+        if (!seen.has(key) && !addresses.some(match)) { seen.add(key); found.push({page, read: shown}); }
+      }
+    }
+  }
+  return found;
 }
 
 /** A name is listed alone, with the record that holds it, or with the one above that too. `leftOut` gets the others, each with its place. */
@@ -97,10 +157,21 @@ function learn(good, sent) {
   }
 }
 
+function matchingReads(pages, address, onError) {
+  const found = [];
+  for (const [page, {fields, reads}] of Object.entries(pages)) {
+    for (const read of reads) {
+      try { if (asks(read, address)) found.push([page, read, read.fields ?? fields]); }
+      catch (error) { onError(error); }
+    }
+  }
+  return found;
+}
+
 /** What one app cannot read with these pages, and what nobody can say. No pages: a browser. `tell` hears each refusal before the search for its field. */
 function judged(answers, decoder, {pages, closes}, tell) {
   const known = new Map(), failed = new Map(), refused = new Map(), unjudged = new Map();
-  let count = 0;
+  let count = 0, problem = null;
   const say = (page, read, address, fault) => { entry(refused, JSON.stringify([page, read, fault]), () => ({page, read, ...fault, address, times: 0})).times += 1; };
   const judge = (page, read, {address, decoder: name, scope, answer}, sent, leftOut) => {
     const decode = decoder(name), reads = data => { try { decode(JSON.stringify({...answer, data}), JSON.stringify(scope)); return true; } catch { return false; } };
@@ -117,11 +188,9 @@ function judged(answers, decoder, {pages, closes}, tell) {
   };
   for (const one of answers) {
     if (!pages) { judge("the web page", one.address.split("?")[0], one, one.answer.data, new Set()); continue; }
-    for (const [page, {fields, reads}] of Object.entries(pages)) {
-      for (const read of reads.filter(read => asks(read, one.address))) {
-        const leftOut = new Set();
-        judge(page, read.path, one, passedOn(new Set(read.fields ?? fields), one.answer.data, leftOut), leftOut);
-      }
+    for (const [page, read, fields] of matchingReads(pages, one.address, error => { problem ??= error; })) {
+      const leftOut = new Set();
+      judge(page, read.path, one, passedOn(new Set(fields), one.answer.data, leftOut), leftOut);
     }
   }
   // The search for the field takes many tries. A few answers of each decoder are enough to name it.
@@ -129,6 +198,7 @@ function judged(answers, decoder, {pages, closes}, tell) {
     all.forEach(({page, read, address, reads, answer, sent, leftOut}, at) => say(page, read, address, at < 3 ? atFault(reads, answer, sent, leftOut, entry(known, name, () => new Map())) : {more: true}));
   }
   const missed = unreached(pages ?? {}, answers.map(({address}) => address)).map(one => ({...one, why: "no recorded answer reached it"}));
+  if (problem) throw problem;
   return {read: count, refused: [...refused.values()], unjudged: [...unjudged.values(), ...missed]};
 }
 
@@ -146,15 +216,21 @@ export async function look(answers, folder, tell = () => {}) {
   return agreed(app.all.map(pages => judged(answers, decoder, {pages, closes: app.closes}, app.all.length > 1 ? () => {} : tell)));
 }
 
+function keepTold(told, row) {
+  const key = JSON.stringify([row.page, row.read, row.unlisted ?? null, Boolean(row.early)]);
+  entry(told, key, () => ({...row, times: 0})).times += 1;
+}
+
 if (import.meta.filename === process.argv[1]) {
-  const [, , root] = process.argv, files = readdirSync(join(root, "answers")).filter(name => name.endsWith(".jsonl")), apps = {};
+  const [, , root] = process.argv, files = readdirSync(join(root, "answers")).filter(name => name.endsWith(".jsonl")).sort(), apps = {};
   const answers = files.flatMap(name => text(root, "answers", name).split("\n").filter(Boolean).map(line => JSON.parse(line)));
   const suites = new Set(Object.values(JSON.parse(text(root, "page-names.json")).pages).flatMap(({reads}) => reads.map(({suite}) => suite)));
   const without = [...suites].filter(name => !files.includes(`${name}.jsonl`));
   if (without.length) throw new Error(`no answers of ${without.join(", ")}: server/Dockerfile has to run each suite that page-names.json names`);
   for (const name of readdirSync(join(root, "apps"))) {
-    const tell = row => console.log(JSON.stringify({app: name, ...row}));
-    try { apps[name] = await look(answers, join(root, "apps", name), tell); } catch (error) { apps[name] = {error: String(error)}; }
+    const told = new Map(), tell = row => { keepTold(told, row); console.log(JSON.stringify({app: name, ...row})); };
+    try { apps[name] = await look(answers, join(root, "apps", name), tell); }
+    catch (error) { apps[name] = {error: String(error), ...(told.size ? {refused: [...told.values()]} : {})}; }
   }
   console.log(JSON.stringify({answers: answers.length, apps}));
 }

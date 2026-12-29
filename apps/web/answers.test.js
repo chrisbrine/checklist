@@ -29,18 +29,26 @@ const row = {project_id: "p", title: "One", state: "open"};
 
 /** What the program says about one answer, for a Mac app with these lists and for a browser. */
 function said(rows, how = {}) {
-  const {suite, others, address, name, web, mac, ends} = {suite: "tickets", others: [], address: "projects/p/tickets?facets=none&limit=2", name: "decode_rich_tickets", web: decoder, mac: decoder, ends: true, ...how};
+  const {suite, others, address, name, web, mac, ends, extraAnswers} = {
+    suite: "tickets", others: [], address: "projects/p/tickets?facets=none&limit=2", name: "decode_rich_tickets",
+    web: decoder, mac: decoder, ends: true, extraAnswers: [], ...how,
+  };
   const app = how.app ?? {"lists/one.json": names(how.fields ?? all)};
   const folder = mkdtempSync(join(root, "in-"));
-  write(join(folder, `answers/${suite}.jsonl`), [rows, ...others].map(rows => `${JSON.stringify({address, decoder: name, scope: {project_id: "p"}, answer: {data: {rows}}})}\n`).join(""));
+  const lines = [
+    ...[rows, ...others].map(dataRows => ({address, decoder: name, scope: {project_id: "p"}, answer: {data: {rows: dataRows}}})),
+    ...extraAnswers,
+  ];
+  write(join(folder, `answers/${suite}.jsonl`), lines.map(item => `${JSON.stringify(item)}\n`).join(""));
   write(join(folder, "page-names.json"), names(all));
   for (const [one, page] of [["mac", mac], ["web", web]]) { write(join(folder, `apps/${one}/page/checklist_web_core.js`), page); write(join(folder, `apps/${one}/page/checklist_web_core_bg.wasm`), ""); }
   for (const [file, text] of Object.entries(app)) write(join(folder, "apps/mac/app", file), text);
   write(join(folder, "package.json"), '{"type": "module"}');
   if (!ends) return spawnSync(process.execPath, [program, folder], {encoding: "utf8"});
-  const {answers, apps} = JSON.parse(execFileSync(process.execPath, [program, folder], {encoding: "utf8"}).trim().split("\n").at(-1));
-  assert.equal(answers, 1 + others.length);
-  return apps;
+  const raw = execFileSync(process.execPath, [program, folder], {encoding: "utf8"}).trim().split("\n");
+  const {answers, apps} = JSON.parse(raw.at(-1));
+  assert.equal(answers, lines.length);
+  return how.lines ? {apps, lines: raw.map(line => JSON.parse(line))} : apps;
 }
 const faults = app => app.refused.map(({page, read, address: _, times: _times, ...fault}) => [page, read, fault]);
 
@@ -88,34 +96,122 @@ test("a read of the app that no answer reached is no pass", () => {
   }
 });
 
-test("a refusal is told at once, so it counts also when the program ends early", () => {
+test("a refusal is told at once, and survives both early exit and a later error", () => {
   const mac = decoder.replace("function decodeRichTickets(text, scope) {", "function decodeRichTickets(text, scope) {\n  if (text.includes('the end')) process.exit(3);");
   const {status, stdout} = said([{...row, state: "paused"}], {mac, others: [[{...row, title: "the end"}]], ends: false});
   assert.equal(status, 3);
   assert.deepEqual(stdout.trim().split("\n").map(line => JSON.parse(line)), [{app: "mac", page: "tickets", read: read.path, address: "projects/p/tickets?facets=none&limit=2", early: true}]);
+
+  const damaged = JSON.stringify({
+    pages: {
+      broken_first: {fields: all, unused: {}, reads: [{path: "projects/{project}/tickets", query: ["facets", "limit"]}]},
+      tickets: {fields: all.filter(name => name !== "triage.key"), unused: {}, reads: [read]},
+      project_info: {fields: all, unused: {}, reads: [{path: "projects/{project}/policy", query: []}]},
+    },
+  });
+  const {apps, lines} = said([{...row, triage: {key: "T-1"}}], {app: {"lists/one.json": damaged}, lines: true});
+  assert.equal(lines[0].app, "mac");
+  assert.equal(lines[0].page, "tickets");
+  assert.match(apps.mac.error, /TypeError/);
+  assert.deepEqual(faults(apps.mac), [["tickets", read.path, {early: true}]]);
 });
 
-test("with two lists of the same app, only what both refuse is a refusal", () => {
+test("with two lists of the same app, only what both refuse is a refusal, and unreached reads from either list count", () => {
   const without = name => names(all.filter(one => one !== name)), rows = [{...row, triage: {key: "T-1"}}];
   const both = said(rows, {app: {"lists/a.json": without("triage.key"), "lists/b.json": without("triage.key")}}).mac;
   assert.deepEqual([both.refused.length, both.unjudged], [1, []]);
   const one = said(rows, {app: {"lists/a.json": without("triage.key"), "lists/b.json": names(all)}}).mac;
   assert.deepEqual([one.refused, one.unjudged], [[], [{page: "tickets", read: read.path, why: "two commits have this app and different lists, and only one of them can read it"}]]);
+  const extraRead = {path: "projects/{project}/policy", query: [], example: "projects/{project}/policy", suite: "tickets"};
+  const secondListMissing = said([row], {app: {"lists/a.json": names(all, [read]), "lists/b.json": names(all, [read, extraRead])}}).mac;
+  assert.deepEqual(secondListMissing.unjudged, [{page: "tickets", read: extraRead.example, why: "no recorded answer reached it"}]);
 });
 
-test("each read of the pages has a stored answer, also those of the apps without a list", () => {
+test("each read of the pages has a stored answer or a suite-recorded variant, also for apps without a list", () => {
   const shared = name => JSON.parse(readFileSync(new URL(`../macos/Tests/Shared/${name}`, import.meta.url), "utf8"));
   const addresses = Object.keys(shared("page-answers.json").answers).map(key => key.slice(key.indexOf(" ") + 1));
-  const older = JSON.parse(readFileSync(new URL("testing/answers/older-reads.json", import.meta.url), "utf8")).reads;
-  assert.deepEqual(unreached(shared("page-names.json").pages, addresses), []);
-  assert.deepEqual(unreached(Object.fromEntries(Object.entries(older).map(([page, reads]) => [page, {reads}])), addresses), [],
+  const older = Object.fromEntries(Object.entries(JSON.parse(readFileSync(new URL("testing/answers/older-reads.json", import.meta.url), "utf8")).reads).map(([page, reads]) => [page, {reads}]));
+  const suiteVariants = [
+    {page: "media", read: "projects/{project}/media/rounds/r-1?directions=…"},
+    {page: "media", read: "projects/{project}/media/rounds/r-1?tickets=…"},
+    {page: "tickets", read: "projects/{project}/tickets?limit=50&facets=none"},
+    {page: "tickets", read: "projects/{project}/batches/batch-1?members=…"},
+    {page: "overview", read: "workspace/overview?surface=completed_since&limit=50"},
+    {page: "overview", read: "workspace/overview?surface=needs_active&limit=50"},
+    {page: "overview", read: "workspace/overview?surface=needs_quiet&limit=50"},
+    {page: "overview", read: "workspace/overview?surface=needs_recovery&limit=50"},
+    {page: "overview", read: "workspace/overview?surface=needs_review&limit=50"},
+  ];
+  assert.deepEqual(unreached(shared("page-names.json").pages, addresses), suiteVariants);
+  assert.deepEqual(unreached(older, addresses), suiteVariants,
     "An app of before 29 December asks this. A deploy stops while it is in use. When it cannot come back, remove older-reads.json and the older part of testing/answers/lists.js");
+  const withSuites = [...addresses, ...suiteVariants.map(item => item.read.replace("…", "cursor1"))];
+  assert.deepEqual(unreached(shared("page-names.json").pages, withSuites), []);
+  assert.deepEqual(unreached(older, withSuites), []);
 });
 
-test("an answer counts for a page only when the page asks so", () => {
+test("an answer counts for a page only when the page asks so, including optional facets=none", () => {
   const cases = {"projects/p/tickets?facets=none": true, "projects/p/tickets?facets=none&cursor=c&limit=9": true, "projects/p/tickets": false, "projects/p/tickets?facets=none&since=x": false, "projects/p/tickets/t?facets=none": false};
   assert.deepEqual(Object.fromEntries(Object.keys(cases).map(address => [address, asks(read, address)])), cases);
   assert.equal(asks({...read, surface: ["overview"], query: ["surface", "facets"]}, "projects/p/tickets?facets=none&surface=other"), false);
+
+  const plainTickets = {path: "projects/{project}/tickets", query: ["cursor", "facets", "limit"], example: "projects/{project}/tickets?limit=50", suite: "tickets"};
+  assert.equal(asks(plainTickets, "projects/p/tickets?limit=50"), true);
+  assert.equal(asks(plainTickets, "projects/p/tickets?limit=50&facets=none"), true);
+  assert.equal(asks(plainTickets, "projects/p/tickets?limit=50&facets=few"), false);
+
+  const broken = {address: "projects/p/tickets?limit=50&facets=none", decoder: "decode_rich_tickets", scope: {project_id: "p"}, answer: {data: {rows: [{...row, state: "paused"}]}}};
+  const {mac} = said([row], {address: "projects/p/tickets?limit=50", app: {"lists/one.json": names(all, [plainTickets])}, extraAnswers: [broken]});
+  assert.deepEqual(faults(mac), [["tickets", plainTickets.path, {unreadable: ["rows.state"]}]]);
+  assert.deepEqual(mac.unjudged, []);
+});
+
+test("unreached checks every page, read, surface, word, optional facets=none, continuation, text skip, and throws on bad entries", () => {
+  const pages = {
+    tickets: {
+      reads: [
+        {path: "projects/{project}/tickets", query: ["cursor", "facets", "limit"], example: "projects/{project}/tickets?limit=50"},
+        {path: "projects/{project}", query: ["more"], example: "projects/{project}?more=1"},
+        {path: "projects/{project}/batches/{id}", query: ["members"], example: "projects/{project}/batches/batch-1"},
+      ],
+    },
+    overview: {
+      reads: [
+        {path: "workspace/overview", query: ["limit", "since", "surface"], surface: ["completed_since", "needs_active", "needs_pickup"], example: "workspace/overview?surface=needs_pickup&limit=50"},
+        {path: "agents/roster", query: ["limit", "view"], example: "agents/roster?view=work&limit=50"},
+      ],
+    },
+    media: {
+      reads: [
+        {path: "workspace", query: ["limit", "owner_inbox_kind", "surface"], surface: ["requests"], example: "workspace?surface=requests&owner_inbox_kind=media&limit=50"},
+        {path: "projects/{project}/media/rounds/{id}", query: ["directions"], example: "projects/{project}/media/rounds/r-1"},
+        {path: "projects/{project}/media/rounds/{id}", query: ["tickets"], example: "projects/{project}/media/rounds/r-1"},
+        {path: "agents/{id}/received", query: ["message_id", "project_id"], example: "agents/s/received?project_id={project}&message_id=m", text: true},
+      ],
+    },
+  };
+  const complete = [
+    "projects/p/tickets?limit=50", "projects/p/tickets?limit=50&facets=none",
+    "projects/p?more=1", "projects/p/batches/b1", "projects/p/batches/b1?members=c1",
+    "workspace/overview?surface=completed_since&since=2026-12-01T00:00:00Z&limit=50",
+    "workspace/overview?surface=needs_active&limit=50", "workspace/overview?surface=needs_pickup&limit=50",
+    "agents/roster?view=work&limit=50",
+    "workspace?surface=requests&owner_inbox_kind=media&limit=50",
+    "projects/p/media/rounds/r1", "projects/p/media/rounds/r1?directions=d1", "projects/p/media/rounds/r1?tickets=t1",
+  ];
+  assert.deepEqual(unreached(pages, complete), []);
+  const without = (drop, replace = []) => unreached(pages, [...complete.filter(address => address !== drop), ...replace]);
+  assert.deepEqual(without("projects/p/tickets?limit=50&facets=none"), [{page: "tickets", read: "projects/{project}/tickets?limit=50&facets=none"}]);
+  assert.deepEqual(without("projects/p?more=1", ["projects/p", "projects/p?more=2"]), [{page: "tickets", read: "projects/{project}?more=1"}]);
+  assert.deepEqual(without("projects/p/batches/b1?members=c1"), [{page: "tickets", read: "projects/{project}/batches/batch-1?members=…"}]);
+  assert.deepEqual(without("workspace/overview?surface=needs_active&limit=50"), [{page: "overview", read: "workspace/overview?surface=needs_active&limit=50"}]);
+  assert.deepEqual(without("agents/roster?view=work&limit=50", ["agents/roster?limit=50", "agents/roster?view=tasks&limit=50"]), [{page: "overview", read: "agents/roster?view=work&limit=50"}]);
+  assert.deepEqual(without("workspace?surface=requests&owner_inbox_kind=media&limit=50", ["workspace?surface=requests&limit=50"]), [{page: "media", read: "workspace?surface=requests&owner_inbox_kind=media&limit=50"}]);
+  assert.deepEqual(without("projects/p/media/rounds/r1?directions=d1"), [{page: "media", read: "projects/{project}/media/rounds/r-1?directions=…"}]);
+  assert.deepEqual(without("projects/p/media/rounds/r1?tickets=t1"), [{page: "media", read: "projects/{project}/media/rounds/r-1?tickets=…"}]);
+  assert.deepEqual(without("projects/p/media/rounds/r1"), [{page: "media", read: "projects/{project}/media/rounds/r-1"}]);
+  assert.throws(() => unreached({bad: {reads: [{path: "projects/{project}", query: []}]}}, []), TypeError);
+  assert.throws(() => unreached({bad: {reads: [{path: "workspace/overview", query: ["surface"], surface: [], example: "workspace/overview?surface=overview"}]}}, []), /empty surface/);
 });
 
 const swift = `enum Reads {

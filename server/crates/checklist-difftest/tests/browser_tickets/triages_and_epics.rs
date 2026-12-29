@@ -154,6 +154,19 @@ async fn verify_epics(f: &Fixture, http: &Http, reader: &reader::Reader, sel: &s
 
     let epic_one = assert_parity(http, f, reader, &format!("/v1/projects/{sel}/epics?epic_id=ep-prog")).await;
     assert_eq!(epic_one["data"]["rows"][0]["brief"], "Full epic brief");
+    let epic_view = json!({"surface":"tickets","status_filter":"all","tag_filter":"all","group_by":"status","order_by":"manual","epic_id":"ep-prog"});
+    let epic_tickets = assert_parity(
+        http,
+        f,
+        reader,
+        &format!(
+            "/v1/projects/{sel}/tickets?limit=50&filter={}&facets=none",
+            encode_filter(&epic_view)
+        ),
+    )
+    .await;
+    let units = epic_tickets["data"]["tickets_page"]["units"].as_array().unwrap();
+    assert!(!units.is_empty(), "epic tickets with facets=none must return rows");
     let epics_arch = assert_parity(http, f, reader, &format!("/v1/projects/{sel}/epics?archived=true")).await;
     assert_eq!(epics_arch["data"]["rows"][0]["id"], "ep-arch");
 }

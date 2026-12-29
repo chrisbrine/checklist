@@ -473,13 +473,19 @@ answers through the field lists of the app on the Mac, the decoder of its page
 and the decoder of the open web page
 ([`testing/answers`](../../apps/web/testing/answers/read.js)), before anything
 closes. An answer that the app on the Mac cannot read stops the deploy. The
-message names page and field, and the order: install the new app first. A read
-of the app that no recorded answer reached stops it too, because nobody can say
-what the app gets there. `answers.test.js` names such a read before a push. A
-web page that is open now is replaced by the deploy, so what it cannot read is
-only a note: open tabs need a reload. What the app’s own Swift readers refuse is
-not seen here. `RealAnswerTests` checks that when an app is installed, and such
-a refusal costs one part of a page (CL-1026).
+message names page and field, and the order: install the new app first. A read of the app that no recorded answer reached stops it too, because nobody
+can say what the app gets there; every listed `surface`, every allowed
+`facets=none` ticket read and every sub-list continuation (`directions`,
+`tickets`, `members`) counts individually. Plain-text reads (such as
+`agents/{id}/received?message_id=…`, marked `text: true`) have no JSON fields
+to compare and are outside this JSON-field check; cursor further pages
+(`?cursor=…`) share the page-one record shape, so any recorded cursor page is
+judged without requiring a separate cursor page per list. `answers.test.js`
+checks these rules and names missing reads before a push. A web page that is
+open now is replaced by the deploy, so what it cannot read is only a note: open
+tabs need a reload. What the app’s own Swift readers refuse is not seen here.
+`RealAnswerTests` checks that when an app is installed, and such a refusal costs
+one part of a page (CL-1026).
 
 The app’s existing event stream supplies
 reconciled changes for `needs_you` and `media`, plus heartbeats. File
