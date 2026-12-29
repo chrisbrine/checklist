@@ -240,3 +240,87 @@ fn non_recent_subagents_directory_is_skipped_without_reading_stale_children() {
         Err(Refusal::NoSessionId)
     );
 }
+
+#[test]
+fn same_tick_subagents_creation_does_not_poison_absent_cache() {
+    let fixture = PairFixture::new("cl-same-tick-sub");
+    let access = HookAccess(|path: &Path| File::open(path).ok());
+    for age in [Duration::from_secs(0), Duration::from_secs(3600)] {
+        let conv = Uuid::new_v4();
+        let conv_dir = fixture.dir.join(conv.to_string());
+        fs::create_dir(&conv_dir).unwrap();
+        let pinned_mtime = fixture.now - age;
+        let times = fs::FileTimes::new().set_modified(pinned_mtime);
+        fs::File::open(&conv_dir).unwrap().set_times(times).unwrap();
+
+        // First poll observes `subagents/` absent at `pinned_mtime`.
+        assert_eq!(
+            first_look(&access, &fixture.dir, "toolu_sub_tick", fixture.now),
+            Err(Refusal::NoSessionId)
+        );
+
+        // Simulate creating `subagents/` within the exact same filesystem mtime tick:
+        // `nlink` increments (2 -> 3) while `conv_dir` mtime stays identical to `pinned_mtime`.
+        let sub = conv_dir.join("subagents");
+        fs::create_dir(&sub).unwrap();
+        let child = sub.join("agent-sub01.jsonl");
+        write_timed(
+            &child,
+            &call_line("toolu_sub_tick", "mcp__checklist__task_list"),
+            fixture.now,
+        );
+        fs::File::open(&conv_dir).unwrap().set_times(times).unwrap();
+
+        assert_eq!(
+            first_look(&access, &fixture.dir, "toolu_sub_tick", fixture.now),
+            Ok(ConversationTarget {
+                conversation: conv,
+                subagent: Some("agent-sub01".into()),
+            })
+        );
+        let _ = fs::remove_dir_all(&conv_dir);
+    }
+}
+
+#[test]
+fn active_subagent_is_not_starved_when_parent_dirs_age_past_grace_window() {
+    let fixture = PairFixture::new("cl-long-sub");
+    let access = HookAccess(|path: &Path| File::open(path).ok());
+    let conv = Uuid::new_v4();
+    let conv_dir = fixture.dir.join(conv.to_string());
+    let sub = conv_dir.join("subagents");
+    fs::create_dir_all(&sub).unwrap();
+    let child = sub.join("agent-long01.jsonl");
+    write_timed(
+        &child,
+        &call_line("toolu_long_1", "mcp__checklist__task_list"),
+        fixture.now,
+    );
+    // Initial poll records this subagents directory as active.
+    assert_eq!(
+        first_look(&access, &fixture.dir, "toolu_long_1", fixture.now),
+        Ok(ConversationTarget {
+            conversation: conv,
+            subagent: Some("agent-long01".into()),
+        })
+    );
+
+    // Age parent and subagents directories past both RECENT (10m) and grace (30m) while
+    // keeping the existing child transcript actively appended at `fixture.now`.
+    let old = fs::FileTimes::new().set_modified(fixture.now - Duration::from_secs(2400));
+    fs::File::open(&sub).unwrap().set_times(old).unwrap();
+    fs::File::open(&conv_dir).unwrap().set_times(old).unwrap();
+    write_timed(
+        &child,
+        &call_line("toolu_long_2", "mcp__checklist__task_list"),
+        fixture.now,
+    );
+
+    assert_eq!(
+        first_look(&access, &fixture.dir, "toolu_long_2", fixture.now),
+        Ok(ConversationTarget {
+            conversation: conv,
+            subagent: Some("agent-long01".into()),
+        })
+    );
+}

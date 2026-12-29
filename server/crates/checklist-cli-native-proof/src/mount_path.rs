@@ -1,11 +1,15 @@
 //! Bind-mount path selection and short-TTL caching for container host-path resolution.
 
 mod cache;
-pub use cache::{MountsCache, SnapshotCache, cached_slot};
+pub use cache::cached_slot;
+#[cfg(target_os = "linux")]
+pub use cache::{MountsCache, SnapshotCache};
 
+#[cfg(target_os = "linux")]
 use serde::Deserialize;
 
 /// One entry of `docker inspect` `.Mounts`.
+#[cfg(target_os = "linux")]
 #[derive(Deserialize)]
 pub struct Mount {
     #[serde(rename = "Type")]
@@ -18,6 +22,7 @@ pub struct Mount {
 
 /// The bind mount whose destination is the longest component prefix of `workspace`, and
 /// the rest of the path beneath it.
+#[cfg(target_os = "linux")]
 pub fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> Option<(&'a str, &'a str)> {
     if !canonical(workspace) {
         return None;
@@ -38,6 +43,7 @@ pub fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> Option<(&'a str, &
     Some((&mount.source, rest))
 }
 
+#[cfg(target_os = "linux")]
 fn canonical(path: &str) -> bool {
     path == "/"
         || path.strip_prefix('/').is_some_and(|rest| {
@@ -45,7 +51,7 @@ fn canonical(path: &str) -> bool {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

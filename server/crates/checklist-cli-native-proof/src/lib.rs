@@ -10,7 +10,7 @@ pub mod gate;
 pub mod integration_stdin;
 #[cfg(target_os = "macos")]
 pub mod macos;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mount_path;
 pub mod procfs;
 #[cfg(target_os = "linux")]

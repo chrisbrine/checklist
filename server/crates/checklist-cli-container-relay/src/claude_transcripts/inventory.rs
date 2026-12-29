@@ -16,8 +16,13 @@ use std::{
 use uuid::Uuid;
 
 pub(super) const MAX_FILES: usize = 64;
-const MAX_ABSENT_DIRS: usize = 4096;
-static ABSENT_SUBAGENTS: Mutex<BTreeMap<(u64, u64), SystemTime>> = Mutex::new(BTreeMap::new());
+const MAX_CACHED_DIRS: usize = 4096;
+const SUBAGENT_DIR_GRACE: Duration = Duration::from_secs(30 * 60);
+type DirId = (u64, u64);
+type DirState = (SystemTime, u64);
+type SubDir = (Uuid, OsString, DirState, DirId);
+type DirCaches = (BTreeMap<DirId, DirState>, BTreeMap<DirId, SystemTime>);
+static DIR_CACHES: Mutex<DirCaches> = Mutex::new((BTreeMap::new(), BTreeMap::new()));
 
 #[derive(Default)]
 pub(super) struct Transcripts {
@@ -31,7 +36,7 @@ pub(super) struct Transcript {
     name: OsString,
     dir: Option<OsString>,
     changed: SystemTime,
-    pub(super) identity: (u64, u64),
+    pub(super) identity: DirId,
 }
 impl Transcripts {
     fn covered(&mut self, scan: Scan) {
@@ -42,62 +47,55 @@ impl Transcripts {
 impl Transcript {
     pub(super) fn open(
         &self,
-        access: &impl TranscriptAccess,
+        ax: &impl TranscriptAccess,
         project: &Path,
         now: SystemTime,
     ) -> Result<Option<(File, SystemTime)>, Refusal> {
-        let Some(name) = &self.dir else {
-            return recent_file_with_mtime(
-                access,
-                &project.join(&self.name),
-                now,
-                RECENT,
-                Some(self.identity),
-            );
+        let sub = self
+            .dir
+            .as_deref()
+            .map(|d| ax.subagents(project, d))
+            .transpose()?;
+        let path = match sub.as_ref() {
+            Some(Some(d)) => d.as_ref().join(&self.name),
+            Some(None) => return Ok(None),
+            None => project.join(&self.name),
         };
-        let Some(sub) = access.subagents(project, name)? else {
-            return Ok(None);
-        };
-        recent_file_with_mtime(
-            access,
-            &sub.as_ref().join(&self.name),
-            now,
-            RECENT,
-            Some(self.identity),
-        )
+        recent_file_with_mtime(ax, &path, now, RECENT, Some(self.identity))
     }
 }
 pub(super) fn newest_transcripts(
-    access: &impl TranscriptAccess,
+    ax: &impl TranscriptAccess,
     dir: &Path,
     now: SystemTime,
 ) -> Result<Transcripts, Refusal> {
+    let (files, roots, dirs) = Default::default();
     let mut inv = Inventory {
-        files: Transcripts::default(),
+        files,
         now,
-        recent_roots: BTreeSet::new(),
-        subagent_dirs: Vec::new(),
+        roots,
+        dirs,
     };
     let scan = scan_directory(fs::read_dir(dir)?, |e| inv.root_entry(e));
     inv.files.covered(scan);
-    for entry in std::mem::take(&mut inv.subagent_dirs) {
-        inv.subagents(access, dir, entry)?;
+    for entry in std::mem::take(&mut inv.dirs) {
+        inv.subagents(ax, dir, entry)?;
     }
     Ok(inv.files)
 }
 struct Inventory {
     files: Transcripts,
     now: SystemTime,
-    recent_roots: BTreeSet<Uuid>,
-    subagent_dirs: Vec<(Uuid, OsString, SystemTime, (u64, u64))>,
+    roots: BTreeSet<Uuid>,
+    dirs: Vec<SubDir>,
 }
 impl Inventory {
     fn root_entry(&mut self, entry: fs::DirEntry) -> io::Result<()> {
         let (name, meta) = (entry.file_name(), entry.metadata()?);
-        let id_pair = (meta.dev(), meta.ino());
+        let identity = (meta.dev(), meta.ino());
         if let Some(id) = directory_id(&meta, &name) {
-            self.subagent_dirs
-                .push((id, name, meta.modified()?, id_pair));
+            self.dirs
+                .push((id, name, (meta.modified()?, meta.nlink()), identity));
             return Ok(());
         }
         let Some(id) = file_id(&meta, &name) else {
@@ -105,49 +103,55 @@ impl Inventory {
         };
         let changed = meta.modified()?;
         if is_recent(changed, self.now, RECENT) {
-            self.recent_roots.insert(id);
+            self.roots.insert(id);
             let target = ConversationTarget::root(id);
             self.add(Transcript {
                 target,
                 name,
                 dir: None,
                 changed,
-                identity: id_pair,
+                identity,
             });
         }
         Ok(())
     }
-    fn subagents(
-        &mut self,
-        access: &impl TranscriptAccess,
-        project: &Path,
-        (conv, dir, dir_mtime, dir_id): (Uuid, OsString, SystemTime, (u64, u64)),
-    ) -> io::Result<()> {
-        let absent = ABSENT_SUBAGENTS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if absent.get(&dir_id) == Some(&dir_mtime) {
+    fn subagents(&mut self, ax: &impl TranscriptAccess, dir: &Path, e: SubDir) -> io::Result<()> {
+        let (conv, name, state, id) = e;
+        if lock_dirs().0.get(&id) == Some(&state) {
             return Ok(());
         }
-        drop(absent);
-        let Some(subagents) = access.subagents(project, &dir)? else {
-            record_absent_subagent_dir(dir_id, dir_mtime);
+        let Some(sub) = ax.subagents(dir, &name)? else {
+            record_absent(id, state, self.now);
             return Ok(());
         };
-        let path = subagents.as_ref();
-        let sub_recent = is_recent(fs::metadata(path)?.modified()?, self.now, RECENT);
-        self.files.child_activity |= sub_recent;
-        if !sub_recent
-            && !is_recent(dir_mtime, self.now, RECENT)
-            && !self.recent_roots.contains(&conv)
-        {
+        let (path, sub_mtime) = (sub.as_ref(), fs::metadata(sub.as_ref())?.modified()?);
+        self.files.child_activity |= is_recent(sub_mtime, self.now, RECENT);
+        if !self.should_scan(id, conv, (state.0, sub_mtime)) {
             return Ok(());
         }
-        let scan = scan_directory(fs::read_dir(path)?, |e| self.child_entry(e, conv, &dir));
+        let mut latest = None;
+        let scan = scan_directory(fs::read_dir(path)?, |d| {
+            self.child_entry(d, (conv, &name), &mut latest)
+        });
+        update_active_dir(id, latest);
         self.files.covered(scan);
         Ok(())
     }
-    fn child_entry(&mut self, entry: fs::DirEntry, conv: Uuid, dir: &OsString) -> io::Result<()> {
+    fn should_scan(&self, id: DirId, conv: Uuid, (dm, sm): (SystemTime, SystemTime)) -> bool {
+        is_recent(sm, self.now, SUBAGENT_DIR_GRACE)
+            || is_recent(dm, self.now, SUBAGENT_DIR_GRACE)
+            || self.roots.contains(&conv)
+            || lock_dirs()
+                .1
+                .get(&id)
+                .is_some_and(|&t| is_recent(t, self.now, RECENT))
+    }
+    fn child_entry(
+        &mut self,
+        entry: fs::DirEntry,
+        (conv, dir): (Uuid, &OsString),
+        latest: &mut Option<SystemTime>,
+    ) -> io::Result<()> {
         let name = entry.file_name();
         if !name.as_encoded_bytes().ends_with(b".jsonl") {
             return Ok(());
@@ -158,6 +162,7 @@ impl Inventory {
             return Ok(());
         }
         self.files.child_activity = true;
+        *latest = Some(latest.map_or(changed, |prev| prev.max(changed)));
         if let Some(stem) = transcript_stem(&name).filter(|s| valid_tool_use_id(s)) {
             let target = ConversationTarget {
                 conversation: conv,
@@ -179,37 +184,41 @@ impl Inventory {
         entries.push(transcript);
         if entries.len() > MAX_FILES {
             self.files.truncated = true;
-            let oldest = entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.changed)
-                .unwrap()
-                .0;
+            let oldest = (0..entries.len())
+                .min_by_key(|&i| entries[i].changed)
+                .unwrap();
             entries.swap_remove(oldest);
         }
     }
 }
-fn record_absent_subagent_dir(dir_id: (u64, u64), dir_mtime: SystemTime) {
-    let mut cache = ABSENT_SUBAGENTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if cache.len() >= MAX_ABSENT_DIRS && !cache.contains_key(&dir_id) {
+fn lock_dirs() -> std::sync::MutexGuard<'static, DirCaches> {
+    DIR_CACHES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+fn insert_capped<V>(cache: &mut BTreeMap<DirId, V>, id: DirId, val: V) {
+    if cache.len() >= MAX_CACHED_DIRS && !cache.contains_key(&id) {
         cache.clear();
     }
-    cache.insert(dir_id, dir_mtime);
+    cache.insert(id, val);
+}
+fn record_absent(id: DirId, state: DirState, now: SystemTime) {
+    if !is_recent(state.0, now, RECENT) {
+        insert_capped(&mut lock_dirs().0, id, state);
+    }
+}
+fn update_active_dir(id: DirId, latest: Option<SystemTime>) {
+    let active = &mut lock_dirs().1;
+    if let Some(t) = latest {
+        insert_capped(active, id, t);
+    } else {
+        active.remove(&id);
+    }
 }
 pub(super) fn recent_file_with_mtime(
-    access: &impl TranscriptAccess,
+    ax: &impl TranscriptAccess,
     path: &Path,
     now: SystemTime,
-    window: Duration,
-    expected: Option<(u64, u64)>,
+    win: Duration,
+    id: Option<DirId>,
 ) -> Result<Option<(File, SystemTime)>, Refusal> {
-    Ok(open_recent_file(
-        &|p| access.open(p),
-        path,
-        now,
-        window,
-        expected,
-    )?)
+    Ok(open_recent_file(&|p| ax.open(p), path, now, win, id)?)
 }

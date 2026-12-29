@@ -63,8 +63,10 @@ pub(super) fn scan_thread_table(
     let max_link = links.iter().map(|l| l.len()).max().unwrap_or(0);
     let mut buf = [0_u8; 256];
     loop {
-        let Some(name_ptr) = next_dirent(dir.0)? else {
-            return Ok(true);
+        let name_ptr = match next_dirent(dir.0)? {
+            Dirent::Entry(ptr) => ptr,
+            Dirent::Eof => return Ok(true),
+            Dirent::Vanished => return Ok(false),
         };
         if is_dot_entry(name_ptr) {
             continue;
@@ -83,20 +85,30 @@ pub(super) fn scan_thread_table(
     }
 }
 
-fn next_dirent(dir: *mut libc::DIR) -> io::Result<Option<*const libc::c_char>> {
+enum Dirent {
+    Entry(*const libc::c_char),
+    Eof,
+    Vanished,
+}
+
+fn next_dirent(dir: *mut libc::DIR) -> io::Result<Dirent> {
     // SAFETY: `dir` is valid; reset errno before `readdir` to distinguish EOF from errors.
     unsafe {
         *libc::__errno_location() = 0;
         let entry = libc::readdir(dir);
         if !entry.is_null() {
-            return Ok(Some((*entry).d_name.as_ptr()));
+            return Ok(Dirent::Entry((*entry).d_name.as_ptr()));
         }
         let code = *libc::__errno_location();
         if code == 0 {
-            return Ok(None);
+            return Ok(Dirent::Eof);
         }
         let err = io::Error::from_raw_os_error(code);
-        if vanished(&err) { Ok(None) } else { Err(err) }
+        if vanished(&err) {
+            Ok(Dirent::Vanished)
+        } else {
+            Err(err)
+        }
     }
 }
 
@@ -117,34 +129,36 @@ fn read_stack_target(
     // SAFETY: `dir_fd`, `name_ptr`, and `buf` are valid for `readlinkat`.
     let n = unsafe { libc::readlinkat(dir_fd, name_ptr, buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 {
-        return handle_readlink_error((proc, fd_dir, name_ptr), links, stat);
+        let error = io::Error::last_os_error();
+        let path = entry_path(fd_dir, name_ptr);
+        return handle_readlink_error((proc, &path), error, links, stat);
     }
     let n = n as usize;
     if n < buf.len() {
         record_bytes(&buf[..n], links, held);
     } else if max_link >= buf.len() {
         let path = entry_path(fd_dir, name_ptr);
-        if let Ok(target) = fs::read_link(&path) {
-            record_bytes(target.as_os_str().as_encoded_bytes(), links, held);
+        match fs::read_link(&path) {
+            Ok(target) => record_bytes(target.as_os_str().as_encoded_bytes(), links, held),
+            Err(error) => return handle_readlink_error((proc, &path), error, links, stat),
         }
     }
     Ok(true)
 }
 
 fn handle_readlink_error(
-    (proc, fd_dir, name_ptr): (&Path, &Path, *const libc::c_char),
+    (proc, path): (&Path, &Path),
+    error: io::Error,
     links: &[&str],
     stat: Stat,
 ) -> io::Result<bool> {
-    let error = io::Error::last_os_error();
     if is_esrch(&error) {
         return Ok(false);
     }
     if error.kind() == io::ErrorKind::NotFound {
         return Ok(true);
     }
-    let path = entry_path(fd_dir, name_ptr);
-    match check_long_non_ipc((proc, &path), &error, links, stat) {
+    match check_long_non_ipc((proc, path), &error, links, stat) {
         Some(DescriptorRead::Skip) => Ok(true),
         None => Err(error),
     }

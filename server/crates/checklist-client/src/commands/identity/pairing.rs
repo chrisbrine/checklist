@@ -79,4 +79,80 @@ impl Machine {
             host: None,
         })
     }
+
+    /// Validate persisted machine credentials against `expected_origin` using the exact
+    /// canonical `Credentials::validate` bearer contract and trailing-slash origin normalization,
+    /// without constructing a `Server` or `Machine`.
+    pub fn validate_stored(
+        expected_origin: &str,
+        credential_origin: &str,
+        credentials: Value,
+    ) -> Result<Value, Error> {
+        if expected_origin.trim_end_matches('/') != credential_origin.trim_end_matches('/') {
+            return Err(Error::Invalid("credential belongs to a different origin"));
+        }
+        let parsed: Credentials = serde_json::from_value(credentials.clone())
+            .map_err(|_| Error::Invalid("invalid machine enrollment"))?;
+        parsed.validate(Audience::Machine, None)?;
+        Ok(credentials)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(audience: &str, kind: &str, id: &str, byte: u8) -> String {
+        format!("{audience}.{kind}.{id}.{}", encode_secret(&[byte; 32]))
+    }
+
+    #[test]
+    fn validate_stored_enforces_canonical_bearer_and_normalized_origin() {
+        let origin = "https://checklist.example.test";
+        let id = Uuid::from_u128(0x0a0b).to_string();
+        let valid = json!({
+            "issuer_id": "issuer-1",
+            "issuer_generation": "3",
+            "audience": "machine",
+            "access_token": token("machine", "access", &id, 1),
+            "refresh_token": token("machine", "refresh", &id, 2),
+            "expires_in": 300
+        });
+        assert_eq!(
+            Machine::validate_stored(origin, origin, valid.clone()).unwrap(),
+            valid
+        );
+        assert_eq!(
+            Machine::validate_stored(&format!("{origin}/"), origin, valid.clone()).unwrap(),
+            valid
+        );
+        assert_eq!(
+            Machine::validate_stored(origin, &format!("{origin}/"), valid.clone()).unwrap(),
+            valid
+        );
+        assert!(Machine::validate_stored(origin, "https://other.test", valid.clone()).is_err());
+
+        for (field, bad) in [
+            ("access_token", "sample-access".to_owned()),
+            ("access_token", token("agent", "access", &id, 1)),
+            ("access_token", token("machine", "refresh", &id, 1)),
+            ("access_token", format!("machine.access.{id}.short")),
+            ("refresh_token", token("machine", "access", &id, 2)),
+            (
+                "refresh_token",
+                format!(
+                    "machine.refresh.{}.{}",
+                    id.to_uppercase(),
+                    encode_secret(&[2; 32])
+                ),
+            ),
+        ] {
+            let mut malformed = valid.clone();
+            malformed[field] = json!(bad);
+            assert!(
+                Machine::validate_stored(origin, origin, malformed).is_err(),
+                "{field} should reject {bad}"
+            );
+        }
+    }
 }

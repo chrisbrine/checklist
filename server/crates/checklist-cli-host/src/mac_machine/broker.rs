@@ -20,9 +20,9 @@ pub trait Peer: Send + Sync {
     fn conversation(&self, thread: Option<Uuid>) -> Option<Conversation>;
     fn source(&self, binding: &BrokerBinding) -> io::Result<Option<Arc<dyn ch::SourceCapture>>>;
 }
-struct Channel<'a, P: Peer> {
-    store: &'a MacStore,
-    peer: &'a P,
+struct Channel<P: Peer + 'static> {
+    store: Arc<MacStore>,
+    peer: Arc<P>,
     initial: BrokerBinding,
 }
 struct Active<'a> {
@@ -40,29 +40,29 @@ type Out = io::Result<Option<Value>>;
 type Rpc<'a, 'b> =
     ch::BrokerIo<'a, BufReader<tokio::net::unix::ReadHalf<'b>>, tokio::net::unix::WriteHalf<'b>>;
 
-pub async fn serve_provider(
+pub async fn serve_provider<P: Peer + 'static>(
     mut stream: UnixStream,
-    store: &MacStore,
+    store: Arc<MacStore>,
     initial: BrokerBinding,
-    peer: &impl Peer,
+    peer: Arc<P>,
 ) -> io::Result<()> {
     let channel = Channel {
         store,
         initial,
         peer,
     };
-    peer.check().await?;
+    channel.peer.check().await?;
     write_mode(&stream, LOCAL_PROVIDER, || Ok(())).await?;
-    peer.check().await?;
+    channel.peer.check().await?;
     let (input, mut output) = stream.split();
     let mut input = BufReader::new(input);
     let hello = timeout(Duration::from_secs(30), ch::read_value(&mut input)).await??;
-    cat::check_origin_hello(&hello, store.origin())?;
+    cat::check_origin_hello(&hello, channel.store.origin())?;
     let mut rpc = ch::BrokerIo::new(&mut input, &mut output);
     rpc.reply(&json!({"ready":true})).await?;
     channel.run(&mut rpc).await
 }
-impl<'a, P: Peer> Channel<'a, P> {
+impl<P: Peer + 'static> Channel<P> {
     async fn run(&self, rpc: &mut Rpc<'_, '_>) -> io::Result<()> {
         let (mut sessions, mut ann) = (BTreeMap::new(), Announced::default());
         while let Some(req) = rpc.next_request().await? {
@@ -84,7 +84,12 @@ impl<'a, P: Peer> Channel<'a, P> {
         }
         Ok(())
     }
-    async fn catalog(&self, (s, a): State<'a, '_>, req: &Value, id: Value) -> io::Result<Value> {
+    async fn catalog<'a>(
+        &'a self,
+        (s, a): State<'a, '_>,
+        req: &Value,
+        id: Value,
+    ) -> io::Result<Value> {
         let thread = host_thread_value(req)?;
         let pin = self
             .peer
@@ -96,13 +101,14 @@ impl<'a, P: Peer> Channel<'a, P> {
         };
         Ok(cat::record_listed(a, &id, pin.map(|p| p.id), &tools))
     }
-    async fn refresh(&self, s: &mut Sessions<'a>, (t, pin): Pin) -> io::Result<Vec<Value>> {
+    async fn refresh<'a>(&'a self, s: &mut Sessions<'a>, (t, pin): Pin) -> io::Result<Vec<Value>> {
         let cur = s
             .get_mut(&pin.id)
             .filter(|a| a.pin == pin)
             .ok_or_else(mac_unavailable)?;
         cur.last_used = Instant::now();
-        let mut v = async |r| self.verify((t, pin), r).await;
+        let (store, peer) = (Arc::clone(&self.store), Arc::clone(&self.peer));
+        let mut v = move |r| verify_current(Arc::clone(&store), Arc::clone(&peer), (t, pin), r);
         let err = io::Error::other;
         cur.session
             .refresh_if_due(&cur.machine, &mut v)
@@ -114,7 +120,7 @@ impl<'a, P: Peer> Channel<'a, P> {
         cat::cache_workspace_tools(&self.store.catalogs, ws, tools.clone())?;
         Ok(tools)
     }
-    async fn call(&self, rpc: &mut Rpc<'_, '_>, (s, a): State<'a, '_>, req: Value) -> Out {
+    async fn call<'a>(&'a self, rpc: &mut Rpc<'_, '_>, (s, a): State<'a, '_>, req: Value) -> Out {
         let id = req["id"].clone();
         let deadline = ch::broker_deadline(&req).ok_or_else(mac_unavailable)?;
         let thread = host_thread_value(&req)?;
@@ -125,19 +131,20 @@ impl<'a, P: Peer> Channel<'a, P> {
             !s.contains_key(&pin.id),
             req["params"]["name"] == "service_info",
         );
-        let mut v = async |r| self.verify((thread, pin), r).await;
+        let (store, peer) = (Arc::clone(&self.store), Arc::clone(&self.peer));
+        let v = move |r| verify_current(Arc::clone(&store), Arc::clone(&peer), (thread, pin), r);
         let cur = self.select(s, a, (thread, pin)).await?;
         if new_s {
             a.enrolled(pin.id);
         }
         let m = &mut cur.machine;
-        let Some(out) = cur.session.exchange(m, rpc, &mut v, req, deadline).await? else {
+        let Some(out) = cur.session.exchange(m, rpc, v, req, deadline).await? else {
             return Ok(None);
         };
         finish_call(rpc, (s, a), pin.id, (new_s, info), out).await
     }
-    async fn select<'s>(
-        &self,
+    async fn select<'a, 's>(
+        &'a self,
         s: &'s mut Sessions<'a>,
         a: &mut Announced,
         (t, pin): Pin,
@@ -157,23 +164,15 @@ impl<'a, P: Peer> Channel<'a, P> {
         cur.last_used = Instant::now();
         (cur.pin == pin).then_some(cur).ok_or_else(mac_unavailable)
     }
-    async fn verify(&self, (t, pin): Pin, renew: bool) -> io::Result<Option<Value>> {
-        let creds = if renew {
-            Some(self.store.credentials().await?)
-        } else {
-            None
-        };
-        self.peer.check().await?;
-        let matched = self.peer.conversation(t) == Some(pin);
-        matched.then_some(creds).ok_or_else(mac_unavailable)
-    }
-    async fn enroll(&self, (thread, pin): Pin) -> io::Result<Active<'a>> {
+    async fn enroll<'a>(&'a self, (thread, pin): Pin) -> io::Result<Active<'a>> {
         let lease = self.store.claim_peer(pin.id)?;
         let machine = self.store.wake_machine().await?;
         let mut binding = self.initial.clone();
         binding.conversation = pin.id.to_string();
         let source = self.peer.source(&binding)?;
-        let mut v = async |r| self.verify((thread, pin), r).await;
+        let (store, peer) = (Arc::clone(&self.store), Arc::clone(&self.peer));
+        let mut v =
+            move |r| verify_current(Arc::clone(&store), Arc::clone(&peer), (thread, pin), r);
         let err = io::Error::other;
         let mut sess = ch::SharedEnrollment::enroll(&machine, &binding, &mut v, source)
             .await
@@ -190,6 +189,21 @@ impl<'a, P: Peer> Channel<'a, P> {
             last_used: Instant::now(),
         })
     }
+}
+async fn verify_current<P: Peer>(
+    store: Arc<MacStore>,
+    peer: Arc<P>,
+    (t, pin): Pin,
+    renew: bool,
+) -> io::Result<Option<Value>> {
+    let creds = if renew {
+        Some(store.credentials().await?)
+    } else {
+        None
+    };
+    peer.check().await?;
+    let matched = peer.conversation(t) == Some(pin);
+    matched.then_some(creds).ok_or_else(mac_unavailable)
 }
 async fn finish_call(
     rpc: &mut Rpc<'_, '_>,

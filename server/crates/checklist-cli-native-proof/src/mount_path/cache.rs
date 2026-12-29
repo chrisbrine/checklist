@@ -1,13 +1,18 @@
 //! Short-TTL caches for container bind mounts and `docker inspect` live snapshots.
 
+#[cfg(target_os = "linux")]
 use super::Mount;
+use std::sync::Mutex;
+#[cfg(target_os = "linux")]
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, PoisonError},
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
 const MAX_CACHED_CONTAINERS: usize = 64;
+#[cfg(target_os = "linux")]
 const MAX_UNKNOWN_IDS: usize = 64;
 
 /// Lazily populate and clone a shared value behind a `Mutex<Option<T>>`.
@@ -24,6 +29,7 @@ pub fn cached_slot<T: Clone>(
     }
 }
 
+#[cfg(target_os = "linux")]
 struct CachedMounts {
     mount_namespace: String,
     mounts: Arc<Vec<Mount>>,
@@ -31,14 +37,17 @@ struct CachedMounts {
 }
 
 /// Short-TTL cache of per-container bind mounts keyed by `(name, mount_namespace)`.
+#[cfg(target_os = "linux")]
 pub struct MountsCache(Mutex<BTreeMap<String, CachedMounts>>);
 
+#[cfg(target_os = "linux")]
 impl Default for MountsCache {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(target_os = "linux")]
 impl MountsCache {
     pub const fn new() -> Self {
         Self(Mutex::new(BTreeMap::new()))
@@ -82,6 +91,7 @@ impl MountsCache {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct Snapshot<T> {
     fetched_at: Instant,
     names: Vec<String>,
@@ -90,14 +100,17 @@ struct Snapshot<T> {
 }
 
 /// Short-TTL cache of container inspect snapshots with live validation and stampede guard.
+#[cfg(target_os = "linux")]
 pub struct SnapshotCache<T>(Mutex<Option<Snapshot<T>>>);
 
+#[cfg(target_os = "linux")]
 impl<T> Default for SnapshotCache<T> {
     fn default() -> Self {
         Self(Mutex::new(None))
     }
 }
 
+#[cfg(target_os = "linux")]
 impl<T: Clone> SnapshotCache<T> {
     pub fn get_or_refresh<E>(
         &self,
@@ -116,14 +129,12 @@ impl<T: Clone> SnapshotCache<T> {
         drop(cached);
         let entries = refresh()?;
         let values: Vec<T> = entries.iter().map(|(_, v)| v.clone()).collect();
-        let unknown_ids = peer_id
-            .filter(|id| !entries.iter().any(|(k, _)| k == id))
-            .map(str::to_owned)
-            .into_iter()
-            .collect();
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Snapshot {
+        let names_owned: Vec<String> = names.iter().map(|&n| n.to_owned()).collect();
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let unknown_ids = next_unknown_ids(guard.as_ref(), ttl, &names_owned, &entries, peer_id);
+        *guard = Some(Snapshot {
             fetched_at: Instant::now(),
-            names: names.iter().map(|&n| n.to_owned()).collect(),
+            names: names_owned,
             entries,
             unknown_ids,
         });
@@ -131,6 +142,32 @@ impl<T: Clone> SnapshotCache<T> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn next_unknown_ids<T>(
+    prev: Option<&Snapshot<T>>,
+    ttl: Duration,
+    names: &[String],
+    entries: &[(String, T)],
+    peer_id: Option<&str>,
+) -> BTreeSet<String> {
+    let mut unknown_ids = prev
+        .filter(|s| {
+            s.fetched_at.elapsed() < ttl
+                && s.names == names
+                && s.entries.len() == entries.len()
+                && s.entries.iter().zip(entries).all(|((a, _), (b, _))| a == b)
+        })
+        .map(|s| s.unknown_ids.clone())
+        .unwrap_or_default();
+    if let Some(id) = peer_id.filter(|id| !entries.iter().any(|(k, _)| k == id))
+        && unknown_ids.len() < MAX_UNKNOWN_IDS
+    {
+        unknown_ids.insert(id.to_owned());
+    }
+    unknown_ids
+}
+
+#[cfg(target_os = "linux")]
 fn snapshot_usable<T>(
     snap: &Snapshot<T>,
     ttl: Duration,
@@ -146,14 +183,14 @@ fn snapshot_usable<T>(
     }
     if let Some(id) = peer_id
         && !snap.entries.iter().any(|(k, _)| k == id)
-        && (snap.unknown_ids.len() >= MAX_UNKNOWN_IDS || !snap.unknown_ids.contains(id))
+        && !snap.unknown_ids.contains(id)
     {
         return false;
     }
     snap.entries.iter().all(|(_, v)| still_valid(v))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::mount_path::choose;
@@ -252,12 +289,15 @@ mod tests {
             AtomicUsize::new(0),
             Duration::from_secs(10),
         );
-        let (id_a, id_b) = ("a".repeat(64), "b".repeat(64));
+        let (id_a, id_b, id_c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
         assert_eq!(query_snap(&cache, ttl, &id_a, true, &calls), 1);
         assert_eq!(query_snap(&cache, ttl, &id_a, true, &calls), 1);
         assert_eq!(query_snap(&cache, ttl, &id_b, true, &calls), 2);
         assert_eq!(query_snap(&cache, ttl, &id_b, true, &calls), 2);
-        assert_eq!(query_snap(&cache, ttl, &id_a, false, &calls), 3);
-        assert_eq!(query_snap(&cache, Duration::ZERO, &id_a, true, &calls), 4);
+        assert_eq!(query_snap(&cache, ttl, &id_c, true, &calls), 3);
+        assert_eq!(query_snap(&cache, ttl, &id_b, true, &calls), 3);
+        assert_eq!(query_snap(&cache, ttl, &id_c, true, &calls), 3);
+        assert_eq!(query_snap(&cache, ttl, &id_a, false, &calls), 4);
+        assert_eq!(query_snap(&cache, Duration::ZERO, &id_a, true, &calls), 5);
     }
 }

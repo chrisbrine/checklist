@@ -32,7 +32,7 @@ pub(super) async fn serve(
     let generation = worker.generation(&store)?;
     let initial = worker.binding(&store, generation)?;
     let peer = UnixStream::from_std(stream.as_fd().try_clone_to_owned()?.into())?;
-    let channel = Channel {
+    let channel = Arc::new(Channel {
         stream: Arc::new(peer),
         store: Arc::clone(&store),
         shim: Arc::new(shim),
@@ -40,8 +40,8 @@ pub(super) async fn serve(
         generation,
         initial: initial.clone(),
         claude: Default::default(),
-    };
-    serve_provider(stream, &store, initial, &channel).await
+    });
+    serve_provider(stream, store.mac_store(), initial, channel).await
 }
 
 impl Peer for Channel {

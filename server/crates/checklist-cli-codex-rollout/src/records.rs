@@ -6,6 +6,7 @@ use serde::{
     de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 use std::{
+    borrow::Cow,
     fmt,
     fs::File,
     io::{BufRead, BufReader, Read},
@@ -14,8 +15,8 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 struct SessionMetaRecord<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
     payload: SessionMeta,
 }
 
@@ -42,8 +43,8 @@ pub(super) fn header(file: &File, is_target: bool) -> Result<Option<SessionMeta>
 
 #[derive(Deserialize)]
 struct TurnRecord<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
     #[serde(default)]
     payload: Option<TurnPayload>,
 }
@@ -93,8 +94,8 @@ impl<'de> Visitor<'de> for TurnPayloadVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut cwd: Option<String> = None;
         let mut invalid = false;
-        while let Some(key) = map.next_key::<&str>()? {
-            visit_payload_entry(&mut map, key, &mut cwd, &mut invalid)?;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            visit_payload_entry(&mut map, &key, &mut cwd, &mut invalid)?;
         }
         Ok(match cwd {
             Some(cwd) if !invalid => TurnPayload::Valid(cwd),
@@ -142,5 +143,35 @@ pub(super) fn parse_turn_cwd(line: &[u8]) -> Result<Option<String>, Refusal> {
     match record.payload {
         Some(TurnPayload::Valid(cwd)) => Ok(Some(cwd)),
         _ => Err(UNPROVEN),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_turn_cwd_handles_escaped_json_keys_in_turn_and_non_turn_lines() {
+        let turn_escaped_other = br#"{"type":"turn_context","payload":{"a\"b":1,"c\\d":"x","e\nf":true,"g\u0041h":[],"cwd":"/ws/alpha"}}"#;
+        assert_eq!(
+            parse_turn_cwd(turn_escaped_other),
+            Ok(Some("/ws/alpha".to_owned()))
+        );
+
+        let turn_escaped_cwd = br#"{"type":"turn_context","payload":{"c\u0077d":"/ws/beta"}}"#;
+        assert_eq!(
+            parse_turn_cwd(turn_escaped_cwd),
+            Ok(Some("/ws/beta".to_owned()))
+        );
+
+        let non_turn_response = br#"{"type":"response_item","payload":{"k\"quote":"mentions turn_context","k\\slash":1,"k\nline":"turn_context","k\u0041":2}}"#;
+        assert_eq!(parse_turn_cwd(non_turn_response), Ok(None));
+
+        let non_turn_event =
+            br#"{"type":"event_msg","payload":{"nested\"key":{"msg":"turn_context"}}}"#;
+        assert_eq!(parse_turn_cwd(non_turn_event), Ok(None));
+
+        let dup_cwd = br#"{"type":"turn_context","payload":{"cwd":"/ws/a","c\u0077d":"/ws/b"}}"#;
+        assert_eq!(parse_turn_cwd(dup_cwd), Err(Refusal::Unproven));
     }
 }

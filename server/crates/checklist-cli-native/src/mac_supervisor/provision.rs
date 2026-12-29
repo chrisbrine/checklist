@@ -3,12 +3,12 @@ use crate::desktop_providers::{Provider, Target};
 use checklist_cli_host::mac_machine::{MacStore, ObservedWorkspace};
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::BrokerBinding;
-use std::{io, ops::Deref};
+use std::{io, ops::Deref, sync::Arc};
 
 pub(super) use checklist_cli_host::mac_machine::{CodexExec, DIRECTORY, Workload};
 
 pub(super) struct Store {
-    machine: MacStore,
+    machine: Arc<MacStore>,
     pub(super) hints: Hints,
 }
 
@@ -23,9 +23,13 @@ impl Deref for Store {
 impl Store {
     pub(super) fn open(origin: &str, initialize: bool) -> io::Result<Self> {
         Ok(Self {
-            machine: MacStore::open(origin, initialize)?,
+            machine: Arc::new(MacStore::open(origin, initialize)?),
             hints: Hints::default(),
         })
+    }
+
+    pub(super) fn mac_store(&self) -> Arc<MacStore> {
+        Arc::clone(&self.machine)
     }
 
     pub(super) fn grant(&self, launch: &VerifiedLaunch) -> io::Result<BrokerBinding> {

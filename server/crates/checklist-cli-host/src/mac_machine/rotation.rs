@@ -1,17 +1,6 @@
 use super::*;
 use checklist_cli_native_proof::mount_path::cached_slot;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedCredentials {
-    issuer_id: String,
-    issuer_generation: String,
-    audience: String,
-    access_token: String,
-    refresh_token: String,
-    expires_in: u64,
-}
-
 impl MacStore {
     pub(super) fn server(&self) -> io::Result<Server> {
         cached_slot(&self.server, || {
@@ -86,21 +75,8 @@ pub(super) fn validate_fresh_credentials(
     credential_origin: &str,
     credentials: Value,
 ) -> io::Result<Value> {
-    if expected_origin != credential_origin {
-        return Err(io::Error::other("credential belongs to a different origin"));
-    }
-    let p: SavedCredentials = serde_json::from_value(credentials.clone())
-        .map_err(|_| io::Error::other("invalid machine enrollment"))?;
-    let bearer =
-        |t: &str| !t.is_empty() && t.len() <= 256 && t.bytes().all(|b| b.is_ascii_graphic());
-    let ok = p.audience == "machine"
-        && !p.issuer_id.is_empty()
-        && p.issuer_generation.parse::<u64>().is_ok_and(|n| n > 0)
-        && (1..=600).contains(&p.expires_in)
-        && bearer(&p.access_token)
-        && bearer(&p.refresh_token);
-    ok.then_some(credentials)
-        .ok_or_else(|| io::Error::other("credential binding mismatch"))
+    Machine::validate_stored(expected_origin, credential_origin, credentials)
+        .map_err(io::Error::other)
 }
 
 pub(super) fn rotation_fenced() -> io::Error {

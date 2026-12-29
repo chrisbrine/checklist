@@ -107,22 +107,40 @@ fn mac_rotation_checks_expiry_and_validates_fresh_credentials_without_building_m
     assert!(rotation::needs_rotation(now + 60, now));
     assert!(rotation::needs_rotation(now + 601, now));
 
+    let id = Uuid::from_u128(0x0a0b).to_string();
+    let tok = |aud, kind, byte| {
+        format!(
+            "{aud}.{kind}.{id}.{}",
+            checklist_client::commands::encode_secret(&[byte; 32])
+        )
+    };
     let valid = json!({
         "issuer_id": "issuer-1",
         "issuer_generation": "3",
         "audience": "machine",
-        "access_token": "sample-access",
-        "refresh_token": "sample-refresh",
+        "access_token": tok("machine", "access", 1),
+        "refresh_token": tok("machine", "refresh", 2),
         "expires_in": 300
     });
     assert_eq!(
         rotation::validate_fresh_credentials(origin, origin, valid.clone()).unwrap(),
         valid
     );
+    assert_eq!(
+        rotation::validate_fresh_credentials(&format!("{origin}/"), origin, valid.clone()).unwrap(),
+        valid
+    );
     assert!(
         rotation::validate_fresh_credentials(origin, "https://other.test", valid.clone()).is_err()
     );
-    let mut wrong_aud = valid.clone();
-    wrong_aud["audience"] = json!("agent");
-    assert!(rotation::validate_fresh_credentials(origin, origin, wrong_aud).is_err());
+    for (field, bad) in [
+        ("audience", json!("agent")),
+        ("access_token", json!("sample-access")),
+        ("access_token", json!(tok("agent", "access", 1))),
+        ("refresh_token", json!(tok("machine", "access", 2))),
+    ] {
+        let mut bad_creds = valid.clone();
+        bad_creds[field] = bad;
+        assert!(rotation::validate_fresh_credentials(origin, origin, bad_creds).is_err());
+    }
 }
