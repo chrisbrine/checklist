@@ -249,9 +249,9 @@ fn load_macos_prompt_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
 }
 
 fn load_handoff_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
-    let cont_rel = "apps/macos/Sources/ChecklistApp/NativeHandoff/ContinuationInstruction.swift";
-    let codex_rel = "apps/macos/Sources/ChecklistApp/NativeHandoff/CodexHandoff.swift";
-    let rev_rel = "apps/macos/Sources/ChecklistApp/Tickets/WorkReview/WorkReviewPrompt.swift";
+    let cont_rel = "apps/macos/Sources/ChecklistNativeHandoff/ContinuationInstruction.swift";
+    let codex_rel = "apps/macos/Sources/ChecklistNativeHandoff/CodexHandoff.swift";
+    let rev_rel = "apps/macos/Sources/ChecklistWorkReview/WorkReviewPrompt.swift";
     let codex = read_rel(repo, codex_rel);
     assert!(
         codex.contains("target.ticketTarget.instruction(origin: origin)")
@@ -285,7 +285,7 @@ fn load_handoff_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
 }
 
 fn load_setup_and_triage_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
-    let ws_rel = "apps/macos/Sources/ChecklistApp/ProjectSettings/ProjectVerifiedWorkspace.swift";
+    let ws_rel = "apps/macos/Sources/ChecklistProjectSettings/ProjectVerifiedWorkspace.swift";
     let blocks = extract_triple_quoted(&read_rel(repo, ws_rel));
     assert!(
         blocks.len() >= 2,
@@ -293,9 +293,9 @@ fn load_setup_and_triage_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> 
     );
     let id_text = read_rel(
         repo,
-        "apps/macos/Sources/ChecklistApp/ProjectSettings/ProjectIdentity.swift",
+        "apps/macos/Sources/ChecklistProjectSettings/ProjectIdentity.swift",
     );
-    let tri_rel = "apps/macos/Sources/ChecklistApp/Tickets/Groups/TriageOrchestration.swift";
+    let tri_rel = "apps/macos/Sources/ChecklistGroups/TriageOrchestration.swift";
     vec![
         PromptSurface {
             file: ws_rel.into(),

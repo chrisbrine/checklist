@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from affected import (
-    GATE_PACKAGES, GATE_PATHS, PARITY_GATES, SERVICE_GATES, STORE_BASELINE_PREFIX, STORE_LEDGER,
-    WorkspaceRoutes, git_changed_paths, main, plan,
+    GATE_PACKAGES, GATE_PATHS, PARITY_EXTERNAL, PARITY_GATES, SERVICE_GATES, STORE_BASELINE_PREFIX,
+    STORE_LEDGER, WorkspaceRoutes, git_changed_paths, main, plan,
 )
 
 
@@ -273,9 +273,7 @@ class AffectedTests(unittest.TestCase):
 
     def assert_full_ledger_route(self, path):
         packages, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(path, build_only=False)
-        self.assertEqual(packages, {
-            "checklist-store-core", "checklist-store-runtime", "checklist-store", "checklist-server",
-        })
+        self.assertEqual(packages, {"checklist-store-core", "checklist-store-runtime", "checklist-store", "checklist-server"})
         self.assertTrue({"retention_records", "server_base", "store_admission"} <= gates)
         self.assertNotIn("s3_backend", gates)
 
@@ -311,9 +309,7 @@ class AffectedTests(unittest.TestCase):
         packages, _, gates = WorkspaceRoutes(ROOT, without_facade).for_path(
             "crates/checklist-store/src/lib.rs", build_only=False,
         )
-        self.assertEqual(packages, {
-            "checklist-store-core", "checklist-store-runtime", "checklist-server",
-        })
+        self.assertEqual(packages, {"checklist-store-core", "checklist-store-runtime", "checklist-server"})
         self.assertEqual(gates, {
             "catalog", "extra", "harness", "identity", "media_decisions_terminal", "object_lifecycle",
             "owner_slice", "retention_records", "server_base", "store_admission", *PARITY_GATES,
@@ -429,6 +425,14 @@ class AffectedTests(unittest.TestCase):
                     ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS, *UNI],
                 ])
 
+    def test_macos_transport_targets_select_all_parity_gates(self):
+        expected = [["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS, *UNI]]
+        self.assertNotIn("apps/macos/Sources/ChecklistApp/Transport", PARITY_EXTERNAL)
+        for path in ("apps/macos/Sources/ChecklistTransport/ChecklistClient.swift",
+                     "apps/macos/Sources/ChecklistTransportCore/HTTPS.swift"):
+            with self.subTest(path=path):
+                self.assertEqual(self.planned(path), expected)
+
     def test_terminal_shared_fixture_selects_both_media_targets(self):
         packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
             ("media_decisions", "tests/media_decisions.rs"),
@@ -520,16 +524,12 @@ class AffectedTests(unittest.TestCase):
         ])
 
     def test_workspace_runs_ready_assembled_gates_with_partial_inputs(self):
-        with patch.dict("os.environ", dict.fromkeys(SERVICE_GATES["catalog"], "disposable"),
-                        clear=True):
+        with patch.dict("os.environ", dict.fromkeys(SERVICE_GATES["catalog"], "disposable"), clear=True):
             _, commands, _ = plan(ROOT, {"Cargo.lock"}, "test")
         self.assertEqual(commands, [
-            CLIENT_FIXTURE_BUILD,
-            ["cargo", "test", "--locked", "--workspace", *UNI_WS],
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
-             "--test", "catalog_scoped",
-             "--test", "native_desktop", "--test", "native_handoff", "--test", "parity_projects",
-             *UNI_ASM],
+            CLIENT_FIXTURE_BUILD, ["cargo", "test", "--locked", "--workspace", *UNI_WS],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog", "--test", "catalog_scoped",
+             "--test", "native_desktop", "--test", "native_handoff", "--test", "parity_projects", *UNI_ASM],
         ])
 
 
