@@ -56,7 +56,7 @@ extension SharedDeskTests {
             var other = sight(0, "shown")
             other["target"] = "target-9"
             let old = sight(0, "shown", heard: 7)
-            for words in [sight(0, "away"), sight(0, "moving"), sight(0, "leaving"), sight(1, "shown"), other, sight(0, "shown", next: "item-1"), old, [:]] {
+            for words in [sight(0, "away"), sight(0, "loading"), sight(0, "moving"), sight(0, "leaving"), sight(1, "shown"), other, sight(0, "shown", next: "item-1"), old, [:]] {
                 _ = session.see(words)
                 try accept(card)
                 card.key("c")
@@ -64,8 +64,12 @@ extension SharedDeskTests {
                 if words != old { XCTAssertFalse(card.editing || menu.available(.keep) || menu.available(.flag), "\(words)") }
                 card.editing = false
             }
-            _ = session.see(sight(0, "away"))
+            _ = session.see(sight(0, "loading"))
             let show = "Show " + (try XCTUnwrap(card.review)).displayTitle
+            try await view.wait("loading details reason without false off-screen flicker") {
+                view.shows("Loading details…") && !view.shows("Not on the screen.") && view.isEnabled(show) && !view.isEnabled("Accept")
+            }
+            _ = session.see(sight(0, "away"))
             try await view.wait("the reason and the way back") { view.shows("Not on the screen.") && view.isEnabled(show) && !view.isEnabled("Accept") }
             let page = try await recorder(session)
             try await view.press(show)

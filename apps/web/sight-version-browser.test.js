@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {afterEach, test} from "node:test";
 import {R, skip, wait} from "./testing/round-page.js";
 import {RoundReads} from "./testing/round-server.js";
-import {ask, look, players, useStrip} from "./testing/strip.js";
+import {ask, agrees, look, players, useStrip} from "./testing/strip.js";
 
 /* CL-1023: the strip decides one version of a take. It may do so only while the page shows this version, not the one before. An agent publishes a new version into the
  * open round, and one read of the page takes long or fails: that of Details, or that of the eight directions. */
@@ -56,6 +56,7 @@ for (const width of [700, 1280]) {
         assert.equal((await strip()).decides, null, `Details still shows the version before, after ${time * 200} ms`);
         await wait(200);
       }
+      assert.equal(await tab.run(() => window.strip.state), way === "held" ? "loading" : "away", `Details ${way} reports honest state without false off-screen copy`);
       goOn();
       await opens("the new version in Details");
       assert.equal(await tab.run(() => document.getElementById("shell").dataset.view), "detail", "nobody had to close Details");
@@ -122,3 +123,89 @@ for (const [way, hasDetails] of [["held", true], ["held", false], ["failed", fal
     await tab.until("the first take of the next round", () => window.strip.decides() === "st00");
   });
 }
+
+/* V3: when the current take actually leaves the round, choose the visible one by the same rule as after a scroll —
+ * never when it is still in the round (hidden by a filter or on an unloaded page), and never ahead of the app's step after a decision. */
+test("when the current take leaves the round and what stays fits without scrolling, the visible take is chosen", {skip}, async () => {
+  const round = players(clip, 2);
+  await open(round, {width: 1280, height: 800});
+  await agrees(tab, "initial take", "t00");
+  round.items.shift();
+  page.change();
+  await tab.until("t00 removed", () => !document.querySelector('.card[data-item="t00"]'));
+  assert.ok(await tab.run(() => document.getElementById("main").scrollHeight <= document.getElementById("main").clientHeight + 2), "remaining take fits without scrolling");
+  await tab.until("t01 chosen without scrolling", () => window.strip.decides() === "t01");
+  await agrees(tab, "remaining take after t00 left", "t01");
+});
+
+test("when the take in Details leaves a short round, Back chooses the visible take without scrolling", {skip}, async () => {
+  const round = players(clip, 2);
+  await open(round, {width: 1280, height: 800});
+  await tab.run(() => document.querySelector('[data-key="item:t00"]').click());
+  await tab.until("Details of t00", () => document.querySelector("#detail-body .state"));
+  await wait(300);
+  round.items.shift();
+  page.change();
+  await tab.until("t00 gone from list", () => !document.querySelector('.card[data-item="t00"]'));
+  await wait(500);
+  const beside = await look(tab);
+  assert.deepEqual([beside.marked, beside.selected, beside.decides], [null, null, null], "nothing chosen while Details is open");
+  await tab.run(() => document.getElementById("back").click());
+  await tab.until("t01 chosen after Back", () => window.strip.decides() === "t01");
+  await agrees(tab, "after Back", "t01");
+});
+
+test("when the current take leaves the round under a filter, the visible take is chosen", {skip}, async () => {
+  const round = players(clip, 3);
+  await open(round, {width: 1280, height: 800});
+  await tab.run(() => document.querySelector('[data-key="filter:pending"]').click());
+  await tab.until("Waiting filter on", () => document.querySelector('[data-key="filter:pending"][aria-pressed="true"]'));
+  await agrees(tab, "initial waiting take", "t00");
+  round.items.shift();
+  page.change();
+  await tab.until("t01 chosen under Waiting filter", () => window.strip.decides() === "t01");
+  await agrees(tab, "remaining waiting take", "t01");
+});
+
+test("a take hidden by a filter or pushed to an unloaded page is not replaced automatically", {skip}, async () => {
+  // Trap 1: hidden by filter "Waiting" (still in the round, not gone).
+  const filtered = players(clip, 3);
+  await open(filtered, {width: 1280, height: 800});
+  await tab.run(() => document.querySelector('[data-key="filter:pending"]').click());
+  await tab.until("Waiting filter on", () => document.querySelector('[data-key="filter:pending"][aria-pressed="true"]'));
+  await agrees(tab, "t00 before external decision", "t00");
+  Object.assign(filtered.items[0], {disposition: "accepted", advice: [], decision: {disposition: "accepted", candidate: 1, note: "", decided_at: R.time(), current: true}, revision: 2});
+  page.change();
+  await tab.until("t00 hidden by filter", () => !document.querySelector('.card[data-item="t00"]'));
+  await wait(600);
+  const hidden = await look(tab);
+  assert.deepEqual([hidden.marked, hidden.selected, hidden.decides], [null, null, null], "filter-hidden take must not auto-select another");
+
+  // Trap 2: pushed to an unloaded page (still in the round, matches filter).
+  const paged = players(clip, 4);
+  await open(paged, {width: 1280, height: 800, state: {pageRows: 2}});
+  await agrees(tab, "t00 selected on page 1", "t00");
+  paged.items.unshift(...players(clip, 2).items.map((item, at) => ({...item, id: `n${at}`, title: `New ${at}`})));
+  page.change();
+  await tab.until("t00 pushed off page 1", () => !document.querySelector('.card[data-item="t00"]'));
+  await wait(600);
+  const unloaded = await look(tab);
+  assert.deepEqual([unloaded.marked, unloaded.selected, unloaded.decides], [null, null, null], "unloaded-page take must not auto-select another");
+});
+
+test("after a decision with the Waiting filter, the app's own step still comes first", {skip}, async () => {
+  const round = players(clip, 3);
+  await open(round, {width: 1280, height: 800});
+  await tab.run(() => document.querySelector('[data-key="filter:pending"]').click());
+  await tab.until("Waiting filter on", () => document.querySelector('[data-key="filter:pending"][aria-pressed="true"]'));
+  await agrees(tab, "t00 before decision", "t00");
+  Object.assign(round.items[0], {disposition: "accepted", advice: [], decision: {disposition: "accepted", candidate: 1, note: "", decided_at: R.time(), current: true}, revision: 2});
+  page.change();
+  await tab.until("t00 left Waiting rows", () => !document.querySelector('.card[data-item="t00"]'));
+  await wait(500);
+  const beforeMove = await look(tab);
+  assert.deepEqual([beforeMove.marked, beforeMove.selected, beforeMove.decides], [null, null, null], "must wait for the app's move(1)");
+  await tab.run(() => window.__checklistPage.move(1));
+  await tab.until("app step chooses t01", () => window.strip.decides() === "t01");
+  await agrees(tab, "app step landed on t01, not skipped to t02", "t01");
+});

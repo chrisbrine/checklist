@@ -5,8 +5,8 @@ import WebKit
 /// Which take the page shows, and whether it is really on the screen (CL-1023). The strip decides the selected take, so it
 /// works only while exactly this take can be seen. That does not depend on the page choosing the right one.
 struct StripSight: Equatable {
-    /// A page that moves can still show the take, or it has left the screen.
-    enum State: String { case shown, moving, leaving, away }
+    /// A page that moves can still show the take, or it has left the screen; `loading` locks while Details fetches its version.
+    enum State: String { case shown, moving, leaving, away, loading }
     private(set) var state = State.leaving
     private var take: [OpaqueID?] = []
 
@@ -96,7 +96,15 @@ extension StripCard {
     /// The take of this strip is on the screen of the page.
     var onScreen: Bool { session?.sight.state(of: selection) == .shown }
     var isAway: Bool { session?.sight.state(of: selection) == .away }
+    var isLoading: Bool { session?.sight.state(of: selection) == .loading }
     var isMoving: Bool { session?.sight.isMoving(selection) == true }
+    var needsShow: Bool { isAway || isLoading }
+    var sightStatus: String? {
+        if isLoading { return "Loading details…" }
+        if isAway { return "Not on the screen." }
+        if isMoving { return "Scrolling…" }
+        return nil
+    }
 
     /// By the last word of the page the take can be seen, at rest or while the page moves. The loop goes on meanwhile.
     var isInView: Bool { [.shown, .moving].contains(session?.sight.state(of: selection)) }

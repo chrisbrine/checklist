@@ -177,7 +177,7 @@ extension StripContents {
             if let status {
                 Text(status).foregroundStyle(Color(nsColor: card.failed && card.onScreen ? ink.warning : ink.detail)).font(.callout)
             }
-            if card.isAway {
+            if card.needsShow {
                 Button("Show") { card.session?.show() }
                     .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).font(.callout.weight(.medium))
                     .accessibilityLabel("Show \(title)").accessibilityHint("Brings this take back onto the screen.")
@@ -198,8 +198,7 @@ extension StripContents {
     private var status: String? {
         if card.state.isSending { return "Sending…" }
         if review.hasContextAttention { return "The round’s context changed. An agent must update it first." }
-        if card.isAway { return "Not on the screen." }
-        if card.isMoving { return "Scrolling…" }
+        if let sight = card.sightStatus { return sight }
         if card.failed { return "Preview unavailable. Inspect in Closer look." }
         if inspected || decided { return nil }
         if needsPlay && !card.play { return "Press Play to watch the verified preview." }

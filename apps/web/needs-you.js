@@ -272,7 +272,7 @@ export class NeedsYouPage {
     const {pane} = this, key = requestKey(told.row), isOpen = pane.key === key, hasLeft = leaves(this.filter.status, result), goesOn = isOpen && hasLeft && pane.ended !== "denied", next = goesOn ? this.steps.after(key) : null;
     this.receipt.say(this.maySee(told.row.project_id) ? told : {...told, title: "", missing: []});
     if (hasLeft) this.list.rows = this.list.rows.filter(one => requestKey(one) !== key);
-    if (next) void this.openRow(next, true);
+    if (next) void this.openRow(next, !this.steps.keepsFocus());
     else if (goesOn) this.close();
     else if (isOpen) pane.setMode(null);
     this.app.notify(next ? `${this.receipt.text}. Next: ${next.title}` : this.receipt.text);

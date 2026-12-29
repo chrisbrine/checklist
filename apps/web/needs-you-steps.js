@@ -4,6 +4,8 @@ import {requestKey} from "./needs-you-reads.js";
 import {utf8Bytes} from "./web-helpers.js";
 import {isGone} from "./workspace-agents-reads.js";
 
+const typing = "input:not([type=radio], [type=checkbox]), textarea, select, [contenteditable]";
+
 /** Which list has a request in this state: the one that is shown when it can, else the open ones, else all. A canceled request and one that is gone stand in none. */
 function listFor(state, shown) {
   if (state === null || state === "canceled") return null;
@@ -34,10 +36,18 @@ export class PageSteps {
   get hasNext() { return this.after(this.page.pane.key) !== null; }
   next() { return this.page.open(requestKey(this.after(this.page.pane.key))); }
 
+  /** Whether the owner is typing in a field that remains visible beside the open request. */
+  keepsFocus() {
+    const active = document.activeElement;
+    if (!active?.closest?.(typing)) return false;
+    const detail = document.getElementById("detail");
+    return !detail?.contains(active) && detail?.checkVisibility?.() !== false;
+  }
+
   /** The next or the previous request of the list. */
   move(step) {
     const at = this.#place(this.page.pane.key), row = this.#rows[at < 0 ? 0 : at + step];
-    return row ? this.page.open(requestKey(row)) : null;
+    return row ? this.page.open(requestKey(row), !this.keepsFocus()) : null;
   }
 
   /**

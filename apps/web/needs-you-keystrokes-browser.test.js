@@ -53,3 +53,41 @@ for (const [name, end, text] of [["is left right after it", typeAndLeave, "So 2A
     assert.equal(desk.kinds("draft_edit").length, text.length, "one request for each key, and none later");
   });
 }
+
+/* CL-1023 (W2): when the app moves the page on (`move(step)`), a field in use beside the request keeps focus.
+ * Must be tested in WebKit as well as Chromium, because Chromium can bounce focus back after `focusout`. */
+for (const width of [1280, 1000]) {
+  test(`when the app moves Needs You on (${width} px), the search field in use keeps focus and every typed letter`, {skip}, async () => {
+    const desk = new ScriptedApp(bench);
+    await desk.open();
+    await bench.press(server);
+    await ready(tab);
+    await tab.send("Emulation.setDeviceMetricsOverride", {width, height: 800, deviceScaleFactor: 1, mobile: false});
+    await wait(150);
+    await tab.run(() => {
+      document.querySelector("[data-key='search']").focus();
+      window.focusTrace = [];
+      const name = node => node?.dataset?.key ?? node?.id ?? node?.tagName;
+      for (const type of ["focusout", "focusin"]) {
+        document.addEventListener(type, event => window.focusTrace.push(`${type}:${name(event.target)}`), true);
+      }
+    });
+    await tab.send("Input.insertText", {text: "p"});
+    await wait(500);
+    await tab.run(() => { window.focusTrace = []; void window.__checklistPage.move(1); });
+    await tab.send("Input.insertText", {text: "x"});
+    await wait(30);
+    await tab.send("Input.insertText", {text: "y"});
+    await wait(500);
+    const after = await tab.run(() => ({
+      focus: document.activeElement?.dataset?.key ?? document.activeElement?.id,
+      search: document.querySelector("[data-key='search']")?.value,
+      open: document.getElementById("detail").checkVisibility() ? document.getElementById("detail-heading").textContent.trim() : null,
+      trace: window.focusTrace,
+    }));
+    assert.equal(after.open, "Approve the new start page", `next request must open (${JSON.stringify(after)})`);
+    assert.equal(after.focus, "search", `search field must keep focus (${JSON.stringify(after)})`);
+    assert.equal(after.search, "pxy", `letters typed during move must not be lost (${JSON.stringify(after)})`);
+    assert.deepEqual(after.trace, [], `focus must never leave search (${JSON.stringify(after)})`);
+  });
+}

@@ -34,6 +34,9 @@ export class Sight {
   /** Details of another take opens in the same step in which that one becomes the current one. */
   isOpening = false;
   #hasDetails = false;
+  /** Checks whether a missing current take actually left the round (vs hidden by a filter or on another page). */
+  #goneCheck = null;
+  #checkedGone = null;
 
   constructor(page) { this.page = page; }
 
@@ -48,7 +51,7 @@ export class Sight {
     listen("pointermove", ({buttons}) => { if (!buttons) this.#isPressed = false; });
     window.addEventListener("checklistSight", ({detail}) => this.#asked(detail));
     // The end of a menu, and that of a dialog.
-    for (const type of ["toggle", "close"]) document.addEventListener(type, () => this.#again("menu"), {capture: true});
+    for (const type of ["toggle", "close"]) document.addEventListener(type, () => { this.#again("menu"); if (!this.page.rounds.current) this.settled(); }, {capture: true});
     // Details was read, or that failed. Until then it shows nothing, or the version before.
     new MutationObserver(() => this.look()).observe(ui.detailBody, {childList: true});
     if (typeof ResizeObserver === "function") for (const node of [ui.list, ui.main]) new ResizeObserver(() => this.resized()).observe(node);
@@ -104,6 +107,7 @@ export class Sight {
     if (!isSame && performance.now() - this.#input > inputTime) return;
     this.#isStirred = true;
     this.#question = null;
+    this.#cancelGone();
     this.page.place.leave();
     this.look();
   }
@@ -120,16 +124,61 @@ export class Sight {
     this.#isStirred = false;
     this.#owed = null;
     this.#question = null;
+    this.#cancelGone();
+    this.#checkedGone = null;
   }
 
   /** The page stopped here by itself: it was drawn, or its height changed. */
   settled() {
     if (!this.#isOn) return;
-    const {currentId} = this.page.rounds;
+    const {currentId, current} = this.page.rounds;
     if (currentId !== this.#item) this.arrived();
     this.#item = currentId;
     if (!this.#isStirred) this.#stay();
     this.look();
+    if (current || !currentId) {
+      this.#cancelGone();
+      this.#checkedGone = null;
+    } else if (!this.#isStirred && !this.#isPressed && !this.#isBusy()) {
+      void this.#chooseIfGone(currentId);
+    }
+  }
+
+  #cancelGone() {
+    this.#goneCheck?.abort();
+    this.#goneCheck = null;
+  }
+
+  #sameGone(record, item, roundId, list) {
+    return record?.list === list && record.item === item && record.roundId === roundId;
+  }
+
+  #canChooseGone(item, roundId) {
+    const {rounds} = this.page;
+    return this.#isOn && !this.#isStirred && !this.#isPressed && !this.#isBusy()
+      && rounds.roundId === roundId && rounds.currentId === item && !rounds.current;
+  }
+
+  /** When the current take actually left the round (not hidden by a filter or on an unloaded page),
+   * choose the visible take by the same rule as after a scroll. */
+  async #chooseIfGone(item) {
+    const {rounds} = this.page, {roundId, list} = rounds;
+    if (!list || !this.#next()) return;
+    if (this.#sameGone(this.#checkedGone, item, roundId, list) || this.#sameGone(this.#goneCheck, item, roundId, list)) return;
+    this.#cancelGone();
+    const check = Object.assign(new AbortController(), {item, roundId, list});
+    this.#goneCheck = check;
+    const shown = await this.#lookupGone(item, check);
+    if (check.signal.aborted || shown === undefined) return;
+    if (shown !== null) return void (this.#checkedGone = {list, item, roundId});
+    const next = this.#canChooseGone(item, roundId) ? this.#next() : null;
+    if (next) return void this.#follow(next);
+  }
+
+  async #lookupGone(item, check) {
+    try { return await this.page.rounds.shows(item, check.signal); }
+    catch { return undefined; }
+    finally { if (this.#goneCheck === check) this.#goneCheck = null; }
   }
 
   /** After a drawing. The strip decides the current take, and the owner reads about one in Details, so both are always the same one. When another take becomes the
@@ -163,8 +212,17 @@ export class Sight {
     else this.#takeBack();
   }
 
-  /** The current take rests on the screen or away from it, or the page moves and the take still goes along or has left the screen. */
-  #state() { return this.#isStirred ? (this.#isInView ? "moving" : "leaving") : this.#isInView ? "shown" : "away"; }
+  /** Details of the current take is loading its version. Lock the strip without falsely saying the take is off-screen. */
+  get #isLoadingDetails() {
+    const {app: {detail: {view, lane}}, rounds: {current, currentId}} = this.page;
+    return view?.kind === "item" && view.id === currentId && lane.busy && versionOf(ui.detailBody) !== current?.target_id;
+  }
+
+  /** The current take rests on the screen or away from it, or Details is loading it, or the page moves. */
+  #state() {
+    if (this.#isStirred) return this.#isInView ? "moving" : "leaving";
+    return this.#isInView ? "shown" : this.#isLoadingDetails ? "loading" : "away";
+  }
 
   /** In the list with a third of its pictures or more, or alone in Details. Beside Details of another take nobody could tell which one is meant. In both places it has
    * to be the version that the strip decides: a newer one can be known before it is drawn. */
@@ -254,6 +312,8 @@ export class Sight {
 
   clear() {
     clearTimeout(this.#timer);
+    this.#cancelGone();
+    this.#checkedGone = null;
     this.#own = this.#told = this.#question = this.#item = null;
     this.#isStirred = this.#isPressed = this.#hasDetails = false;
     this.#owed = null;
