@@ -85,16 +85,16 @@ test("grant loss clears totals before a failed read and retry uses only retained
     window.app.state.projects = window.app.state.projects.filter(({id}) => id === "beta");
     await window.page.applyGrants().catch(() => {});
   });
-  assert.equal(await count(), "Requests");
+  assert.equal(await count(), "Requests – could not be read");
   state.refuse = () => null;
   for (const reply of previous) reply();
   await tab.run(() => window.oldScope);
-  assert.equal(await count(), "Requests");
+  assert.equal(await count(), "Requests – could not be read");
   assert.equal(await bench.live(), "current");
   assert.deepEqual([await count(), await query(), await bench.text(".ask-title")], ["Requests 1", "release date", []]);
   state.refuse = path => totals(path) ? 403 : null;
   assert.equal(await bench.live(), "current");
-  assert.equal(await count(), "Requests");
+  assert.equal(await count(), "Requests – could not be read");
 });
 
 test("paging a search reuses its totals until a cursor reset", {skip}, async () => {

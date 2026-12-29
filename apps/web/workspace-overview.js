@@ -20,7 +20,7 @@ export function workspaceOverview(root, options) {
   const digest = options.digest ?? sessionDigest(options.session ?? read);
   let project = options.project ?? null, projects = new Map(), allowed, visit;
   let text = "", group, cursor, trail, selected, timer, result, trigger;
-  let advanced, disposed = false;
+  let advanced, disposed = false, hasFailed = false;
   const retry = retryOnce(), previewRetry = retryOnce();
   const lane = new Lane(), previewLane = new Lane();
   const title = heading(1, "Overview"), content = el("div", {className: "ov-groups"});
@@ -237,9 +237,12 @@ export function workspaceOverview(root, options) {
     if (current) await preview(current, selected.key, true, retrying);
   }
 
+  /** After a failure one retry comes soon. From then on, and after a refresh of theirs, the live updates of the workspace read the page again. */
   function finish(parts, requested, counts, retrying) {
-    if (parts.failed || requested) announce(resultMessage(parts, text));
-    if (parts.retryable && !retrying) retry.schedule(() => load(false, counts, true));
+    if (parts.failed || requested || hasFailed) announce(resultMessage(parts, text));
+    hasFailed = Boolean(parts.failed);
+    if (retrying && parts.failed) options.onFailed?.(parts.error);
+    else if (requested && parts.retryable) retry.schedule(() => load(false, counts, true));
   }
 
   function load(move, counts = {}, retrying = false) {
@@ -255,13 +258,13 @@ export function workspaceOverview(root, options) {
         if (cancelled(signal)) return;
         if (error instanceof CursorReset && cursor) { trail = []; return go(null); }
         fail(error);
-        parts = {failed: true};
+        parts = {failed: true, error};
       }
       if (cancelled(signal) || disposed) return;
       await show(parts, move, retrying);
       if (cancelled(signal) || result !== parts) return;
       finish(parts, move !== false, counts, retrying);
-      return !parts.failed;
+      return parts.failed ? parts.error : true;
     });
   }
 

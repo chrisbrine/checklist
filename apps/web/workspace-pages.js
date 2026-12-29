@@ -183,7 +183,7 @@ export class WorkspacePages {
     };
     this.#overview = workspaceOverview(ui.list, {
       read, openTicket: ports.openTicket, openProject: ports.openProject, openInbox: ports.openInbox,
-      onAccessLost: () => this.#accessLost(),
+      onAccessLost: () => this.#accessLost(), onFailed: error => app.onFailed?.(error),
       // The window supplies the allowed list. Overview has its own All projects / project selection.
       digest, session: app.session, projects: app.state.projects,
     });
@@ -196,7 +196,7 @@ export class WorkspacePages {
     this.#infoProject = project;
     this.#info = workspaceInfo(ui.list, {
       project, reader: app.reader, desktop: desktopPorts, openProject: ports.openProject,
-      onAccessLost: () => this.#accessLost(), onMediaError: () => app.probeSession?.(),
+      onAccessLost: () => this.#accessLost(), onFailed: error => app.onFailed?.(error), onMediaError: () => app.probeSession?.(),
     });
     return this.#info.ready;
   }

@@ -152,7 +152,7 @@ export function workspaceInfoView(values, shelf, options) {
 }
 
 /** Selected-project page for the workspace registry. A failed or pending read owns just its own section. */
-export function workspaceInfo(root, {project, reader, desktop, openProject, onAccessLost, onMediaError, minimum = {}}) {
+export function workspaceInfo(root, {project, reader, desktop, openProject, onAccessLost, onMediaError, onFailed, minimum = {}}) {
   const shelf = new MediaShelf(onMediaError), values = {}, revisions = {...minimum}, lanes = new Map();
   const status = el("p", {className: "visually-hidden", attrs: {role: "status"}});
   const retries = new Map(parts.map(name => [name, retryOnce()]));
@@ -171,7 +171,7 @@ export function workspaceInfo(root, {project, reader, desktop, openProject, onAc
     replace(root, [page, status], {passive, announce: message => { status.textContent = message; }});
     if (!passive) page.querySelector("h1").focus();
   }
-  function update(name, part, retrying) {
+  function update(name, part, how) {
     const previous = values[name];
     const stale = part.retryable && previous?.data;
     values[name] = stale ? {data: previous.data, stale: true} : part.value;
@@ -179,10 +179,16 @@ export function workspaceInfo(root, {project, reader, desktop, openProject, onAc
     if (name === "project" && !values[name].data) shelf.clear();
     draw(true);
     if (part.value.error) status.textContent = stale ? "Some information may be out of date." : `${titles[name]} unavailable.`;
-    if (part.retryable && !retrying) retries.get(name).schedule(() => load(name, true));
-    return !part.value.error;
+    else if (!Object.values(values).some(value => value.error || value.stale)) status.textContent = "";
+    again(name, part, how);
+    return part.failure ?? true;
   }
-  function load(name, retrying = false) {
+  /** After a press one retry comes soon. From then on, and after a refresh of theirs, the live updates of the workspace read the section again. */
+  function again(name, part, how) {
+    if (part.failure && how === "retry") onFailed?.(part.failure);
+    else if (part.retryable && how === "press") retries.get(name).schedule(() => load(name, "retry"));
+  }
+  function load(name, how = "press") {
     if (closed) return;
     retries.get(name).cancel();
     const lane = lanes.get(name) ?? new Lane();
@@ -191,7 +197,7 @@ export function workspaceInfo(root, {project, reader, desktop, openProject, onAc
       try {
         const part = await readInfoPart(reader, project, name, signal, {minimum: revisions[name]});
         if (closed || cancelled(signal)) return;
-        return update(name, part, retrying);
+        return update(name, part, how);
       } catch (error) {
         if (closed || cancelled(signal)) return;
         if (!(error instanceof AccessRequired)) throw error;
@@ -200,7 +206,7 @@ export function workspaceInfo(root, {project, reader, desktop, openProject, onAc
       }
     });
   }
-  const refresh = () => Promise.all(parts.map(name => load(name))).then(results => results.every(Boolean));
+  const refresh = () => Promise.all(parts.map(name => load(name, "live"))).then(results => results.find(result => result instanceof Error) ?? true);
   draw(false);
   return {ready: refresh(), refresh, dispose, revoke: id => { if (project === id) dispose(); }};
 }

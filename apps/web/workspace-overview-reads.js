@@ -39,6 +39,7 @@ export function retryOnce() {
 function failed(parts, name, previous, error) {
   if (error instanceof CursorReset || error instanceof AccessRequired) throw error;
   parts.failed = true;
+  parts.error ??= error;
   if (!temporary(error)) return;
   parts.retryable = true;
   if (previous?.[name]) {
@@ -57,7 +58,7 @@ export async function overviewRead(read, signal, {project, allowed, group, curso
     catch (error) { return failed(parts, name, previous, error); }
     // Never restore a malformed, crossed or denied reply from an earlier snapshot.
     try { parts[name] = decode(data); }
-    catch { parts.failed = true; }
+    catch (error) { parts.failed = true; parts.error ??= error; }
   }
   if (group) {
     const since = group === "completed_since" ? {since: visit.since} : {};

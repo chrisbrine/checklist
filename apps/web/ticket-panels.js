@@ -81,9 +81,9 @@ async function moreRows(pane, id) {
       if (id === "earlierFiles") await refreshHandles(pane, signal);
       return result;
     });
-    if (failure) pane.app.onFailed?.(failure);
+    if (failure) pane.app.onFailed?.(failure, "detail");
     if (view === pane.view) pane.repaint();
-  } catch (error) { if (!interrupted(error)) pane.app.onFailed?.(error); }
+  } catch (error) { if (!interrupted(error)) pane.app.onFailed?.(error, "detail"); }
 }
 
 function chooseSubmission(pane, id) {

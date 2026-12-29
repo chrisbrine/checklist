@@ -37,8 +37,14 @@ export class Reader {
     try {
       const {text, revalidated} = await cachedRead(this.cache, path, signal);
       signal.throwIfAborted();
-      return {data: JSON.parse(this.core[decoder](text, JSON.stringify(scope))), revalidated};
-    } catch (error) { throw this.#refused(info, error); }
+      return {data: this.#decoded(path, decoder, text, scope), revalidated};
+    } catch (error) { throw Object.assign(this.#refused(info, error), {path}); } // The live updates ask which list failed.
+  }
+
+  /** An answer that cannot be read is forgotten. The next read sends no tag for it then, and cannot be told that nothing changed. */
+  #decoded(path, decoder, text, scope) {
+    try { return JSON.parse(this.core[decoder](text, JSON.stringify(scope))); }
+    catch (error) { this.cache.invalidate((_, url) => url === path); throw error; }
   }
 
   async page(build, cursor, decoder, scope, signal, mayRestart = () => true) {
@@ -80,13 +86,14 @@ export const interrupted = error => error?.name === "AbortError" || error instan
 export const settledFailure = error => error instanceof Unavailable;
 const refusedList = "The server refused this list, so this page cannot show what waits. Try Refresh.";
 const plans = {shown: "Showing earlier data; retrying.", empty: "Retrying…"};
+const notLoaded = (plan, code = "") => `Checklist could not load this view${code}.${plan === "shown" ? " Showing earlier data." : ""}`;
 
 export function failureText(error, isList = false, plan = null) {
   if (error instanceof Unavailable) return error.message;
   if (error instanceof TemporaryReadFailure) return `Checklist is temporarily unavailable. ${plans[plan] ?? "Try again in a moment."}`;
   if (error instanceof ReadRefused && error.status === 404) return isList ? refusedList : "This item is no longer available.";
-  if (error instanceof ReadRefused && error.code) return `Checklist could not load this view (${error.code}).`;
-  return "Checklist could not load this view. Try Refresh.";
+  if (error instanceof ReadRefused && error.code) return notLoaded(plan, ` (${error.code})`);
+  return `${notLoaded(plan)} Try Refresh.`;
 }
 
 /** Index the loaded pages once. Keep the first ticket and the last Triage at its original position. */

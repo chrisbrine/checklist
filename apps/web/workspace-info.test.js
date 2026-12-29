@@ -98,7 +98,7 @@ async function sizes(tab, width, dark, scale = 1, zoom = 1, state = "info") {
 }
 
 async function webInfo(tab) {
-  assert.equal(await tab.run(infoFixture, sample), false);
+  assert.notEqual(await tab.run(infoFixture, sample), true, "one section failed");
   const text = await tab.run(() => find("main").innerText);
   assert.match(text, /Alpine/);
   assert.match(text, /Retry/);

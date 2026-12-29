@@ -80,7 +80,7 @@ test("counts and cursors of the old projects are gone at once, also when the ser
   Object.assign(state, {version: 2, refuse: () => 503});
   await revoke();
   await until("the trouble", () => /Not up to date/.test(document.querySelector(".ask-list").innerText));
-  assert.deepEqual([await bench.text(".ask-segments button"), await tab.run(() => [window.page.list.next, window.page.tickets.next, document.querySelector("[data-key='list:more']")])], [["Requests", "Your tickets"], [null, null, null]]);
+  assert.deepEqual([await bench.text(".ask-segments button"), await tab.run(() => [window.page.list.next, window.page.tickets.next, document.querySelector("[data-key='list:more']")])], [["Requests – could not be read", "Your tickets – could not be read"], [null, null, null]]);
   const before = state.reads.length;
   await tab.run(() => window.page.more());
   state.refuse = () => null;

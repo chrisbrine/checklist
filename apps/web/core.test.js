@@ -309,7 +309,7 @@ test("All Tickets keeps equal Triage, Epic and ticket IDs from two projects apar
   assert.deepEqual([app.state.surface, app.state.project], ["project", "second"]);
 });
 
-test("a refused ticket section still refreshes remaining open sections and keeps the frontier behind", {skip}, async t => {
+test("a refused ticket section still refreshes remaining open sections and gives its error to the live updates", {skip}, async t => {
   const app = new App(core, () => {});
   app.state.projects = [{id: project, selector: projectSelector(project), name: "Project", tickets_readable: true}];
   app.detail.view = {kind: "ticket", project, id: "ticket", title: "CL-1"};

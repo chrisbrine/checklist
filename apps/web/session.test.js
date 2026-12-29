@@ -79,7 +79,9 @@ function send(stream, cursor, change) {
   stream.frames.enqueue(new TextEncoder().encode(`event: change\nid: ${cursor}\ndata: ${JSON.stringify(change)}\n\n`));
 }
 
-test("bootstrap advances the applied frontier only after every visible read is current", async t => {
+/* Until CL-1026 the frontier waited for every visible read, so that no change was lost for one that failed. Now such a read is owed whole: the server answers it with its
+ * newest state, and what changes later comes with the stream. So one list that cannot be read holds back neither the others nor their changes. */
+test("bootstrap follows the changes as soon as something was read, and a failed read is owed whole", async t => {
   t.mock.timers.enable({apis: ["setTimeout"]});
   const streams = gateway(t);
   const main = surface(() => [paths.allTickets({}, null)]);
@@ -88,22 +90,35 @@ test("bootstrap advances the applied frontier only after every visible read is c
   void workspace.bootstrap(true);
   await settle();
   assert.deepEqual([main.loads, detail.loads], [["passive"], ["passive"]]);
-  assert.equal(workspace.frontier.applied, null, "a failed visible read keeps the frontier uninstalled");
-  assert.equal(streams.length, 0, "live updates wait for current visible data");
-  assert.deepEqual(statuses.at(-1)[1], true, "visible data stays marked stale");
+  assert.equal(workspace.frontier.applied, "frontier");
+  assert.equal(streams.length, 1, "the list was read, so its changes are followed");
+  assert.equal(streams[0].request.headers["Last-Event-ID"], "frontier");
+  assert.deepEqual(statuses.at(-1)[1], true, "the detail stays marked stale");
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(detail.loads.length, 2);
-  assert.equal(workspace.frontier.applied, null);
   t.mock.timers.tick(1999);
   await settle();
   assert.equal(detail.loads.length, 2, "the second retry waits two seconds");
   t.mock.timers.tick(1);
   await settle();
-  assert.deepEqual([main.loads.length, detail.loads.length], [3, 3]);
-  assert.equal(workspace.frontier.applied, "frontier");
-  assert.equal(streams.length, 1);
-  assert.equal(streams[0].request.headers["Last-Event-ID"], "frontier");
+  assert.deepEqual([main.loads.length, detail.loads.length], [1, 3], "only what failed is read again");
+  workspace.stop();
+});
+
+test("bootstrap waits without a stream while nothing at all can be read", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const streams = gateway(t);
+  const main = surface(() => [paths.allTickets({}, null)], ["fail", "fail"]), detail = surface(() => [paths.ticket(project, ticket)]);
+  const {workspace, statuses} = workspaceWith({main, detail});
+  void workspace.bootstrap(true);
+  for (const delay of [1000, 2000]) {
+    await settle();
+    assert.deepEqual([workspace.frontier.applied, streams.length, detail.loads.length, statuses.at(-1)[1]], [null, 0, 0, true]);
+    t.mock.timers.tick(delay);
+  }
+  await settle();
+  assert.deepEqual([main.loads.length, detail.loads.length, streams.length, workspace.frontier.applied], [3, 1, 1, "frontier"]);
   workspace.stop();
 });
 
@@ -159,14 +174,17 @@ test("a bare 403 revokes at once and stops live updates; a scoped CAPABILITY_FOR
   assert.equal(streams.length, 1, "no reconnect until reauthorization");
 });
 
-test("HTTP 413 ReadRefused does not advance the applied frontier on bootstrap or SSE change", async t => {
+/* The applied frontier goes on past a list that fails (CL-1026): held back, each new stream would bring everything since the failure again, and in the end a reset. The list is
+ * owed a whole read instead, says so, and gets it by itself. */
+test("a list that is refused with HTTP 413 holds back no change, keeps its message and is read again", async t => {
   t.mock.timers.enable({apis: ["setTimeout"]});
   const streams = gateway(t);
-  let refused = true;
+  let refused = true, reads = 0;
   const main = {
     paths: () => [paths.allTickets({}, null)],
     clear() {},
     async load(mode) {
+      reads += 1;
       if (!refused) return true;
       const error = new ReadRefused(413, "RESULT_TOO_LARGE");
       if (mode === "passive") throw error;
@@ -176,20 +194,24 @@ test("HTTP 413 ReadRefused does not advance the applied frontier on bootstrap or
   const {workspace, statuses} = workspaceWith({main, detail: {view: null, paths: () => [], clear() {}}});
   void workspace.bootstrap(false);
   await settle();
-  assert.equal(workspace.frontier.applied, null, "413 on initial read keeps frontier uninstalled");
-  assert.equal(streams.length, 0);
+  assert.equal(workspace.frontier.applied, "frontier", "the server has answered, so the page follows its changes");
+  assert.equal(streams.length, 1);
   assert.match(statuses.at(-1)[0], /RESULT_TOO_LARGE/, "bootstrap status preserves RESULT_TOO_LARGE");
   refused = false;
   t.mock.timers.tick(1000);
   await settle();
-  assert.equal(workspace.frontier.applied, "frontier");
+  assert.equal(reads, 2, "read again by itself");
   refused = true;
   send(streams[0], "c1", {project_id: project, projection: "tickets"});
   await settle();
   t.mock.timers.tick(batchDelay);
   await settle();
-  assert.equal(workspace.frontier.applied, "frontier", "413 on passive refresh keeps applied frontier");
+  assert.equal(workspace.frontier.applied, "c1");
   assert.match(statuses.at(-1)[0], /RESULT_TOO_LARGE/);
+  refused = false;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(reads, 4, "the change that the refused read was for is not lost");
   workspace.stop();
 });
 

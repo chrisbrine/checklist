@@ -285,8 +285,11 @@ export class AgentsPage {
   readPart(key) { return this.#partRead((this.parts.get(key) ?? this.#partOf(key)).read()); }
   morePart(key) { return this.#partRead(this.parts.get(key).more()); }
 
+  /** The list shows its failure itself, and the live updates read the page again. */
+  failed(error) { if (!interrupted(error)) this.app.onFailed?.(error); }
+
   async #partRead(read) {
-    const settled = read.catch(() => {});
+    const settled = read.catch(error => this.failed(error));
     this.draw();
     await settled;
     this.#answered();

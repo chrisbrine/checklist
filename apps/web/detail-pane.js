@@ -31,7 +31,8 @@ export class DetailPane {
   textInspector = new TextFileInspector(); notesState = new NotesPanelState(); data = null; message = null; received = null;
   extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
   flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
-  #quietTimer = null; #selectionPending = false;
+  /** The pane `tells` above its contents that they are old: the live updates need no line for it elsewhere. */
+  tells = true; #quietTimer = null; #selectionPending = false; #isRead = false; #old = null;
 
   constructor(app) {
     this.app = app;
@@ -53,7 +54,7 @@ export class DetailPane {
   #reset() {
     this.abort(); this.textInspector.teardown(); this.notesState.reset(); this.lanes.clear(); this.open = new Set(); this.openSources = new Set(); this.sections = new Map(); this.deps.clear();
     this.data = this.message = this.received = null;
-    this.#selectionPending = false;
+    this.#selectionPending = this.#isRead = false; this.#old = null;
     this.extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
     this.flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
   }
@@ -133,7 +134,7 @@ export class DetailPane {
     const res = await this.#runFor(this.#lane("extra:work"), view, signal => loadWorkSubmissions(this, more, signal));
     if (!res.live) return;
     this.flags.submissionLoading = false;
-    if (res.ok && res.value) this.app.onFailed?.(res.value);
+    if (res.ok && res.value) this.app.onFailed?.(res.value, "detail");
     this.repaint();
   }
 
@@ -148,9 +149,12 @@ export class DetailPane {
       this.#render([note("This ticket was permanently removed.", "warning"), button("Close", () => this.close(), {data: {key: "detail:close-missing"}})], mode);
       return true;
     }
-    if (mode === "passive" && !settledFailure(error)) throw error;
-    this.#render([note(failureText(error), "warning")], mode);
-    return settledFailure(error) ? true : error;
+    if (settledFailure(error) || !this.#isRead) this.#render([note(failureText(error), "warning")], mode);
+    else if (!error.isTold) this.#keepOld(error);
+    if (settledFailure(error)) return true;
+    if (mode === "passive") throw error;
+    this.app.onFailed?.(error, "detail"); // It is read again like a list.
+    return error;
   }
 
   async load(mode) {
@@ -172,6 +176,7 @@ export class DetailPane {
     try {
       const made = await this.app.run(this.lane, read);
       if (this.view === view) {
+        this.#isRead = true; this.#old = null;
         if (view.kind === "ticket") this.#renderTicket(mode);
         else this.#render(typeof made === "function" ? made() : made, mode);
         if (mode === "enter" && (groupFor(this) || view.kind === "ticket")) this.app.main?.rememberWindow?.();
@@ -183,7 +188,8 @@ export class DetailPane {
     }
   }
 
-  #render(nodes, mode) { replace(ui.detailBody, nodes, {passive: mode === "passive", announce}); }
+  #render(nodes, mode) { replace(ui.detailBody, this.#old ? [this.#old, ...nodes] : nodes, {passive: mode === "passive", announce}); }
+  #keepOld(error) { this.#old?.remove(); this.#old = note(failureText(error, false, "shown"), "warning"); ui.detailBody.prepend(this.#old); }
 
   #renderTicket(mode) {
     const view = this.view, revision = String(this.data.summary.revision);
@@ -235,8 +241,9 @@ export class DetailPane {
     await loadOptionalTicketReads(this, "ticket", signal);
     const failure = (await this.#loadActiveSegment(signal, mode, view)) ?? relFailure;
     signal.throwIfAborted();
-    if (failure && mode === "passive") { this.#renderTicket(mode); throw failure; }
-    if (failure) this.app.onFailed?.(failure);
+    // The section says it itself, and all others are new.
+    if (failure && mode === "passive") { this.#isRead = true; this.#old = null; this.#renderTicket(mode); throw Object.assign(failure, {isTold: true}); }
+    if (failure) this.app.onFailed?.(failure, "detail");
   }
 
   get readOnly() {
@@ -291,7 +298,7 @@ export class DetailPane {
     const res = await this.#runFor(this.#lane(id), view, signal => this.#readSection(id, more, signal, view));
     if (!res.live) return;
     if (res.ok && id === "relations") this.#syncRelations();
-    if (!res.ok) { const fail = this.#sectionError(id, res.error); if (fail) this.app.onFailed?.(fail); }
+    if (!res.ok) { const fail = this.#sectionError(id, res.error); if (fail) this.app.onFailed?.(fail, "detail"); }
     if (this.data) this.#renderTicket("passive");
   }
 

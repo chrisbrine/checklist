@@ -13,13 +13,14 @@ import {projectPick, timeMark, words} from "./workspace-agents-pieces.js";
 const filters = [["open", "Open"], ["snoozed", "Snoozed"], ["answered", "Answered"], ["all", "All"]];
 const countText = count => (count === null || count === undefined ? "" : BigInt(count).toLocaleString());
 
-function segment(page, name, label, count) {
-  return el("button", {attrs: {type: "button", "aria-pressed": String(page.segment === name)}, data: {key: `segment:${name}`}, on: {click: () => page.show(name)}},
-    el("span", {text: label}), count === null ? null : el("b", {text: ` ${countText(count)}`}));
+/** The number of a list that could not be read again would be an old one. The other list can be the one that is open, so the name says it. */
+function segment(page, name, label, list, count) {
+  const number = list.error ? el("b", {}, " –", el("span", {className: "visually-hidden", text: " could not be read"})) : count === null ? null : el("b", {text: ` ${countText(count)}`});
+  return el("button", {attrs: {type: "button", "aria-pressed": String(page.segment === name)}, data: {key: `segment:${name}`}, on: {click: () => page.show(name)}}, el("span", {text: label}), number);
 }
 
 const segments = page => el("div", {className: "segments ask-segments", attrs: {role: "group", "aria-label": "View"}, data: {item: "segments"}},
-  segment(page, "requests", "Requests", page.counts.open), segment(page, "tickets", "Your tickets", page.counts.tickets));
+  segment(page, "requests", "Requests", page.list, page.counts.open), segment(page, "tickets", "Your tickets", page.tickets, page.counts.tickets));
 
 function searchField(page) {
   return textField("input", {className: "ask-search", attrs: {type: "search", placeholder: "Search", "aria-label": "Search requests", autocomplete: "off", spellcheck: "false"}, data: {key: "search"}, on: {input: event => page.search(event.currentTarget.value)}}, () => page.typed);

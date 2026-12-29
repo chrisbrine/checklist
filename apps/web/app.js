@@ -64,6 +64,8 @@ export class App {
   status(text, stale = false) { setStatus(text, stale); }
   notify(text) { announce(text); }
   markStale(stale) { ui.shell.classList.toggle("stale", stale); }
+  /** Takes a text of the live updates back when nothing else has been said since. */
+  unsay(text) { if (ui.status.textContent === text) setStatus(""); }
 
   /** Run a read in a lane; an explicit auth refusal clears the session through BrowserSession. */
   run(lane, operation) {
@@ -296,7 +298,7 @@ export class App {
     this.paintRail();
     setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
     if (state.surface === "project") this.#learnProject(state.project);
-    this.onViewChanged?.();
+    this.onViewChanged?.(true);
     focusMain();
     return this.reread("enter");
   }
@@ -317,14 +319,14 @@ export class App {
     if (this.state.surface === "all" && facet) return this.go({surface: "project", project: facet[0], filters});
     this.state.filters = filters;
     this.persistNav();
-    this.onViewChanged?.();
+    this.onViewChanged?.(true);
     return this.reread("filter");
   }
 
   filterInbox(filters) {
     this.state.inbox = filters;
     this.persistNav();
-    this.onViewChanged?.();
+    this.onViewChanged?.(true);
     return this.main.needsYou ? this.main.needsYou.setFilter(filters) : this.reread("filter");
   }
 

@@ -401,7 +401,7 @@ test("a late Clear for All projects cannot replace the selected project visit", 
 
 test("a desktop without begin_digest cannot use a browser cutoff", async t => {
   const f = overviewFixture(t, () => initial, 1, ["clear_digest"]);
-  assert.equal(await f.load("enter"), false);
+  assert.ok(await f.load("enter") instanceof Error);
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.reads, []);
 });
@@ -410,7 +410,7 @@ test("malformed host visits and an unconfirmed native Clear never substitute the
   let reply;
   const f = overviewFixture(t, () => reply);
   for (reply of [{}, {...initial, first: "yes"}, {...initial, since: "2026-02-31T12:00:00Z"}, {...initial, visit: ""}]) {
-    assert.equal(await f.load("enter"), false);
+    assert.ok(await f.load("enter") instanceof Error);
     assert.equal(f.reads.length, 0);
   }
   reply = initial;

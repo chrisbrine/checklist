@@ -80,7 +80,7 @@ export class SessionPanel {
     showDetail(agent.label);
     this.draw(false);
     document.getElementById("detail").scrollTop = 0;
-    return this.read().catch(() => {});
+    return this.read().catch(error => this.page.failed(error));
   }
 
   clear() {

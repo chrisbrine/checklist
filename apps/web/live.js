@@ -1,12 +1,14 @@
 import {affects, cachedAuxRead, cachedRead, invalidateBatchFacets, rowDeltaPayload} from "./cache.js";
 import {Backoff, changeClasses, minimumDelay} from "./events.js";
+import {host} from "./host.js";
 import {integrationsPath, normalizeIntegrationsPayload, setIntegrationsAvailability} from "./integrations-model.js";
-import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
-import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
+import {Lane, failureText, interrupted} from "./loader.js";
+import {AccessRequired, ReadRefused, TemporaryReadFailure, deadlineMilliseconds, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
 import {applyTicketProjects} from "./ticket-window.js";
 import {LiveConnection, batchDelay, pause, startupWaiter} from "./live-refresh.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
+import {Unread, failureOf, isTransient} from "./live-unread.js";
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
 
@@ -58,37 +60,29 @@ function refreshFlagFor(batch, state) {
 
 /** Why the visible lists are not current. A detail settles its own 404, so here a list was refused, and it is read again. */
 const waitText = (error, {main}) => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error, true, main.page ? "shown" : "empty"));
-const maxNonTransientRetries = 3;
-const isTransient = error => error instanceof TemporaryReadFailure || error instanceof TypeError;
-const isTerminal = error => error instanceof CapabilityRefused || settledFailure(error)
-  || (error instanceof ReadRefused && (error.status === 400 || error.status === 422));
-
-/** Wait for every read; reject unless all finished with a current result. */
-async function allCurrent(work) {
-  const results = await Promise.allSettled(work);
-  const failed = results.find(result => result.status === "rejected");
-  if (failed) throw failed.reason;
-  const error = results.find(result => result.value instanceof Error)?.value;
-  if (error) throw error;
-  if (results.some(result => result.value === false)) throw new TemporaryReadFailure();
-}
+/** What stands beside the view, in the rail. The view itself is current when one of them failed. */
+const rail = {projects: "The list of projects", flag: "The Integrations entry"};
+/** The tab of the reviews shows no number when it could not be read, and other parts can have a place of their own for their message. */
+const tells = (app, part) => part === "reviews" || Boolean(app[part]?.tells);
+/** A first list that takes longer than this comes later, and the page opens without it. */
+const firstWait = deadlineMilliseconds / 2;
 
 /**
  * Session, bootstrap and live-update control over the page adapter `app` (app.js), which owns the DOM.
- * The applied SSE frontier moves only after every affected visible read is current.
+ * The applied SSE frontier moves when every visible part that the change affects was read after it, or is owed a whole new read (live-unread.js).
  */
 export class Workspace {
   frontier = new LiveFrontier(); boot = new Lane(); rail = new Lane(); integrationsLane = new Lane();
-  #connection = null; #flush = null; #retry = null; #pause = null; #running = false; disconnected = false;
-  #epoch = 0; #backoff = new Backoff(); #rest = null; #restFrom = null; #restPause = new Backoff();
-  #halted = false; #nonTransientFailures = 0;
+  #connection = null; #flush = null; #pause = null; #running = false; disconnected = false;
+  #epoch = 0; #rest = null; #restFrom = null; #restPause = new Backoff();
+  #unread = new Unread(() => void this.#reconcile()); #said = null;
 
   constructor(app) {
     this.app = app;
-    app.onFailed = error => this.#tryAgain(error);
+    app.onFailed = (error, part = "main") => this.#tryAgain(error, part);
     app.onOlder = () => this.#readRest();
     app.onAccessLost = message => { this.revoke(message); };
-    app.onViewChanged = () => this.resumeView();
+    app.onViewChanged = isNewList => this.resumeView(isNewList);
   }
 
   /** A long background read ended early. Its next part comes after a pause, and the pauses grow while the same page stops it. */
@@ -99,20 +93,20 @@ export class Workspace {
     this.#rest ??= setTimeout(() => {
       this.#rest = null;
       if (!this.app.session.active || document.hidden) return;
-      if (this.#running || this.#retry !== null || main.lane.busy || main.moreLane.busy) return void this.#readRest(minimumDelay);
-      main.goOn().catch(error => { if (!interrupted(error)) this.#tryAgain(error); });
+      if (this.#unread.has("main")) return; // Its next read is a whole one and asks for the rest again.
+      if (this.#running || main.lane.busy || main.moreLane.busy) return void this.#readRest(minimumDelay);
+      main.goOn().catch(error => { if (!interrupted(error)) this.#tryAgain(error, "main"); });
     }, pause ?? this.#restPause.next());
   }
 
-  /** The page that the owner opened could not be read. It is read again after a pause, as on the first load, until it or the next page is current. */
-  #tryAgain(error) {
+  /** What the owner opened could not be read. It is read again after a pause, as on the first load, until it or the next page is current. */
+  #tryAgain(error, part) {
     if (!this.app.session.active || interrupted(error)) return;
-    if (isTerminal(error)) { this.app.status(failureText(error, true, this.app.main.page ? "shown" : "empty"), true); return; }
-    this.#halted = false;
-    this.app.status(waitText(error, this.app), true);
-    this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
-    this.#retry ??= setTimeout(() => { this.#retry = null; void this.#reconcile(); }, this.#backoff.next());
+    this.#unread.owe(part, error, {isFirst: !this.#unread.has(part)});
+    this.#tell();
   }
+
+  #say(text, isStale = true) { this.#said = text; this.app.status(text, isStale); }
 
   /** Explicit auth refusal or pagehide: cancel every read, stop reconnecting and clear the page. */
   revoke(message) {
@@ -124,11 +118,11 @@ export class Workspace {
   /** Stop the event stream and any pending retry; forget both frontiers. */
   stop() {
     this.#connection?.stop(); this.#connection = null;
-    clearTimeout(this.#flush); clearTimeout(this.#retry); clearTimeout(this.#rest);
-    this.#pause?.abort();
-    this.#flush = this.#retry = this.#rest = this.#pause = null;
-    this.disconnected = this.#halted = false; this.#nonTransientFailures = 0;
-    this.#epoch += 1; this.#backoff.reset(); this.frontier.reset(null);
+    clearTimeout(this.#flush); clearTimeout(this.#rest);
+    this.#pause?.abort(); this.#unread.clear();
+    this.#flush = this.#rest = this.#pause = this.#said = null;
+    this.disconnected = this.#running = false;
+    this.#epoch += 1; this.frontier.reset(null);
   }
 
   /** Establish the browser session and render the workspace. `preserve` keeps navigation. */
@@ -142,7 +136,7 @@ export class Workspace {
     this.app.reader?.clear();
     this.app.main.invalidateFacets?.(null);
     if (!preserve) this.app.detail.clear();
-    this.app.status("Loading Checklist…");
+    this.#say("Loading Checklist…", false);
     const epoch = this.#epoch;
     const backoff = new Backoff();
     const wait = startupWaiter(this.#pause.signal);
@@ -159,7 +153,7 @@ export class Workspace {
       } catch (error) {
         if (interrupted(error) || epoch !== this.#epoch) return;
         if (error instanceof TemporaryReadFailure) {
-          this.app.status(waitText(error, this.app), true);
+          this.#say(waitText(error, this.app));
           await pause(backoff.next(), this.#pause.signal);
           continue;
         }
@@ -169,37 +163,80 @@ export class Workspace {
     }
   }
 
-  /** Read the visible surfaces until all are current, retrying with backoff; only then install `cursor`. */
+  /**
+   * Read the visible lists, then follow the changes from `cursor` on, which is older than all of these reads. A list that could not be read holds back neither the others nor
+   * their changes. Only when nothing at all can be read does the page wait, because the server or the network is away then. In a desktop app the stream asks no server, and
+   * the app shows the page only when it follows changes, so there it says that by itself.
+   */
   async #settle(cursor, mode) {
-    const epoch = this.#epoch, backoff = new Backoff(), wait = startupWaiter(this.#pause.signal);
-    let nonTransient = 0;
-    while (true) {
-      try {
-        await wait();
-        if (epoch !== this.#epoch) return;
-        await this.#visibleCurrent(mode);
-        break;
-      } catch (error) {
-        if (interrupted(error) || epoch !== this.#epoch) return;
-        if (isTerminal(error) || (!isTransient(error) && ++nonTransient > maxNonTransientRetries)) {
-          this.app.status(failureText(error, true, this.app.main.page ? "shown" : "empty"), true);
-          return;
-        }
-        this.app.status(waitText(error, this.app), true);
-        await pause(backoff.next(), this.#pause.signal);
-        if (epoch !== this.#epoch) return;
-        mode = "passive";
-      }
+    const epoch = this.#epoch, backoff = new Backoff(), wait = startupWaiter(this.#pause.signal), before = this.app.cache.answers;
+    for (let how = mode; ; how = "passive") {
+      await wait();
+      if (epoch !== this.#epoch) return;
+      const {away, isOver} = await this.#enough(this.#round(() => this.#first(how, before), before, true), before);
+      if (isOver || epoch !== this.#epoch) return;
+      if (!away || host().kind === "desktop") break;
+      this.#say(waitText(away, this.app));
+      await pause(backoff.next(), this.#pause.signal);
+      if (epoch !== this.#epoch) return;
     }
-    if (epoch !== this.#epoch) return;
     this.frontier.reset(cursor);
     this.#connection = new LiveConnection(this);
     this.#connection.resume();
+    this.#schedule();
   }
 
-  async #visibleCurrent(mode) {
-    await allCurrent([this.app.main.load(mode)]);
-    if (this.app.detail.view) await allCurrent([this.app.detail.load("passive")]);
+  async #first(mode, before) {
+    const {main, detail} = this.app, failure = await failureOf(main.load(mode));
+    return new Map([["main", failure], ...(detail.view ? [["detail", await this.#detailAfter(failure, before)]] : [])]);
+  }
+
+  /** The end of the first round, or of half its time when one list takes too long and the server has answered something else. That list then comes later. */
+  #enough(round, before) {
+    const {cache} = this.app;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { if (cache.answers !== before) resolve({away: null}); }, firstWait);
+      round.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+  }
+
+  /**
+   * One round of reads. `read` gives what failed, or null, for each part of the page that it read. A part that failed is owed, and all others are current. `away` is the
+   * failure when nothing at all could be read since the server had given `before` answers. The start of a browser page waits for that end by itself and owes nothing then.
+   */
+  async #round(read, before = this.app.cache.answers, isStart = false) {
+    const {cache} = this.app, epoch = this.#epoch;
+    this.#running = true;
+    try {
+      const failures = await read().catch(error => new Map([["main", error]])), all = [...failures.values()]; // Whatever breaks, the change that this round is for is not lost.
+      if (epoch !== this.#epoch || all.some(error => error instanceof AccessRequired)) return {away: null, isOver: true};
+      const away = cache.answers === before && all.every(isTransient) ? all[0] ?? null : null;
+      if (!isStart || !away || host().kind === "desktop") this.#keep(failures, Boolean(away));
+      return {away};
+    } finally {
+      if (epoch === this.#epoch) { this.#running = false; this.#schedule(); }
+    }
+  }
+
+  /** What a round means for each part that it read. */
+  #keep(failures, isDown) {
+    for (const [part, error] of failures) {
+      if (error === null) this.#unread.pay(part);
+      else if (interrupted(error)) this.#unread.again(part);
+      else this.#unread.owe(part, error, {isDown});
+    }
+    this.#tell(isDown);
+  }
+
+  /** Says what is not current. A part that `tells` it beside its own lists does not need this line, unless nothing at all could be read. */
+  #tell(isAway = false) {
+    const {name, error} = this.#unread.failure(part => isAway || !tells(this.app, part)) ?? {};
+    if (error) return this.#say(rail[name] && !isAway ? `${rail[name]} could not be read again and can be old. Trying again…` : waitText(error, this.app));
+    if (this.#said) this.app.unsay?.(this.#said);
+    this.#said = null;
+    if (this.#unread.size) return void this.app.markStale?.(true);
+    if (this.disconnected) { this.disconnected = false; this.app.status("Connected", false); }
+    this.app.markStale?.(false);
   }
 
   async #refreshProjects() {
@@ -207,7 +244,10 @@ export class Workspace {
     const {projects} = await this.app.run(this.rail, signal => readAllProjects(
       async () => JSON.parse(decode((await cachedAuxRead(this.app.cache, "/v1/projects", signal, projectsInfo)).text)),
       signal, decode));
-    return applyTicketProjects(this.app, projects);
+    // This can read the page again. What fails then is the page and not the list of projects.
+    const failure = await failureOf(applyTicketProjects(this.app, projects));
+    if (failure && !interrupted(failure)) this.#unread.owe("main", failure);
+    return true;
   }
 
   async #refreshMain(batch, listed, detailed) {
@@ -224,10 +264,6 @@ export class Workspace {
     return this.app.main.load("passive");
   }
 
-  #detailTouched(batch, detailed, hit) {
-    return hit(detailed) || Boolean(this.app.detail.touches?.(batch));
-  }
-
   #invalidateHidden(batch, visible, updateFlag) {
     const keep = new Set(visible.map(normalize));
     if (projectsChanged(batch)) keep.add("/v1/projects");
@@ -235,59 +271,46 @@ export class Workspace {
     this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
   }
 
-  /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */
+  /** The parts of the page that the batch affects or that are owed a read. */
+  #wanted(batch, listed, detailed, counted) {
+    const {app} = this, {main, detail} = app, unread = this.#unread, touched = pathsList => pathsList.filter(path => affects(batch, describe(path), path));
+    const mains = touched(listed), details = touched(detailed), isRound = main.page?.kind === "rounds" && app.rounds.touches(batch);
+    return {
+      projects: unread.wants("projects", projectsChanged(batch)), flag: unread.wants("flag", refreshFlagFor(batch, app.state)), reviews: unread.wants("reviews", touched(counted).length > 0),
+      main: unread.wants("main", mains.length > 0 || isRound, main.tells && unread.isBeside("main", mains)),
+      detail: unread.wants("detail", details.length > 0 || Boolean(detail.touches?.(batch)), unread.isBeside("detail", details)),
+    };
+  }
+
+  /** Reads these parts again; forget hidden cached views that the batch affects. Gives what failed, or null, for each part. */
   async #refreshVisible(batch) {
-    const facets = invalidateBatchFacets(this.app.main, batch);
-    const listed = this.app.main.paths(), detailed = this.app.detail.paths(), counted = this.app.reviewPaths?.() ?? [];
-    const updateFlag = refreshFlagFor(batch, this.app.state);
-    this.#invalidateHidden(batch, [...listed, ...detailed, ...counted], updateFlag);
-    const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
-    const mainHit = hit(listed) || (this.app.main.page?.kind === "rounds" && this.app.rounds.touches(batch));
-    const detailHit = this.#detailTouched(batch, detailed, hit), work = [];
-    if (projectsChanged(batch)) { this.app.reader?.clear(); work.push(this.#refreshProjects()); }
-    if (updateFlag) work.push(this.app.run(this.integrationsLane, signal => refreshIntegrationsFlag(this.app, signal)));
-    if (hit(counted)) work.push(this.app.loadReviews());
-    if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));
-    if (facets && mainHit && detailHit) { await allCurrent(work); return allCurrent([this.app.detail.load("passive")]); }
-    if (detailHit) work.push(this.app.detail.load("passive"));
-    await allCurrent(work);
+    const {app} = this, {main, detail} = app, before = app.cache.answers, facets = invalidateBatchFacets(main, batch);
+    const listed = main.paths(), detailed = detail.paths(), counted = app.reviewPaths?.() ?? [], wanted = this.#wanted(batch, listed, detailed, counted), work = new Map();
+    this.#invalidateHidden(batch, [...listed, ...detailed, ...counted], wanted.flag);
+    if (wanted.projects) { app.reader?.clear(); work.set("projects", this.#refreshProjects()); }
+    if (wanted.flag) work.set("flag", app.run(this.integrationsLane, signal => refreshIntegrationsFlag(app, signal)));
+    if (wanted.reviews) work.set("reviews", app.loadReviews());
+    if (wanted.main) work.set("main", this.#unread.has("main") ? main.load("passive") : this.#refreshMain(batch, listed, detailed));
+    const isLast = wanted.detail && wanted.main && facets;
+    if (wanted.detail && !isLast) work.set("detail", detail.load("passive"));
+    const failures = new Map(await Promise.all([...work].map(async ([part, read]) => [part, await failureOf(read)])));
+    return isLast ? failures.set("detail", await this.#detailAfter(failures.get("main"), before)) : failures;
+  }
+
+  /** The detail after the list. With the server away nothing else is asked. */
+  #detailAfter(failure, before) {
+    return isTransient(failure) && this.app.cache.answers === before ? failure : failureOf(this.app.detail.load("passive"));
   }
 
   #schedule() {
-    if (this.#flush !== null || this.#running || this.#retry !== null || this.#halted || !this.frontier.pending) return;
+    if (this.#flush !== null || this.#running || !(this.frontier.pending || this.#unread.isDue)) return;
     this.#flush = setTimeout(() => { this.#flush = null; void this.#reconcile(); }, batchDelay);
   }
 
-  #handleReconcileError(error, batch) {
-    this.frontier.restore(batch);
-    if (error?.name === "AbortError") return;
-    if (isTerminal(error) || (!isTransient(error) && ++this.#nonTransientFailures > maxNonTransientRetries)) {
-      this.#halted = true;
-      this.app.status(failureText(error, true, this.app.main.page ? "shown" : "empty"), true);
-      return;
-    }
-    this.app.status(waitText(error, this.app), true);
-    this.#retry = setTimeout(() => { this.#retry = null; void this.#reconcile(); }, this.#backoff.next());
-  }
-
   async #reconcile() {
-    if (this.#running || this.#retry !== null || !this.frontier.pending || this.#connection?.suspended) return;
-    const batch = this.frontier.take(), epoch = this.#epoch;
-    this.#running = true;
-    try {
-      await this.#refreshVisible(batch);
-      if (epoch !== this.#epoch) return;
-      this.frontier.complete(batch); this.#backoff.reset();
-      this.#halted = false; this.#nonTransientFailures = 0;
-      if (this.disconnected) { this.disconnected = false; this.app.status("Connected", false); }
-      this.app.markStale(false);
-    } catch (error) {
-      if (error instanceof AccessRequired || epoch !== this.#epoch) return;
-      this.#handleReconcileError(error, batch);
-    } finally {
-      this.#running = false;
-      this.#schedule();
-    }
+    if (this.#running || !(this.frontier.pending || this.#unread.isDue) || this.#connection?.suspended) return;
+    const batch = this.frontier.take() ?? emptyBatch(this.frontier.generation), {isOver} = await this.#round(() => this.#refreshVisible(batch));
+    if (!isOver) this.frontier.complete(batch);
   }
 
   #decodeChange(data) {
@@ -307,24 +330,24 @@ export class Workspace {
       if (changeClasses(decoded).has("projects")) isProjects = true;
       return decoded;
     });
-    if (this.#halted && isProjects) { this.#halted = false; this.#nonTransientFailures = 0; }
+    // A new stream begins when the server came back too. What it could not say before can be right now.
+    if (isProjects || frame.type === "ready") this.#unread.wake(isProjects);
     this.#schedule();
     return true;
   }
 
-  /** Clear terminal/non-transient halt state when the owner switches view, filter or detail. */
-  resumeView() {
-    clearTimeout(this.#retry); this.#retry = null;
-    this.#halted = false; this.#nonTransientFailures = 0; this.#backoff.reset();
+  /** The owner switched view, filter or detail, so what rests or was refused is asked again. A new list is read by itself. */
+  resumeView(isNewList = false) {
+    if (isNewList) this.#unread.pay("main");
+    this.#unread.wake(true);
     this.#schedule();
   }
 
   /** Refresh the visible views once and resume replay at the last successfully applied change. */
   recheck() {
     if (!this.app.session.active || (this.#pause && !this.#connection) || this.#connection?.suspended) return;
-    clearTimeout(this.#retry); this.#retry = null;
     clearTimeout(this.#flush); this.#flush = null;
-    this.#halted = false; this.#nonTransientFailures = 0; this.#backoff.reset();
+    this.#unread.wake(true);
     this.#connection?.resume();
     this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
     void this.#reconcile();

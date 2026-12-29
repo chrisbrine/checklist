@@ -15,6 +15,8 @@ export class ProjectionCache {
   #primary = {map: new Map(), bytes: 0, maxEntries, maxBytes};
   #aux = {map: new Map(), bytes: 0, ...auxLimits};
   #stats = emptyStats();
+  /** How often the server has answered a read. A page that fails without a further answer has lost the server and not one list. */
+  answers = 0;
 
   constructor(decoderVersion, limits = {}) {
     this.decoderVersion = decoderVersion;
@@ -107,6 +109,7 @@ async function revalidate(cache, path, signal, options, access) {
   const entry = access.allow ? access.get() : null;
   const headers = entry ? {"If-None-Match": entry.etag} : {};
   let reply = await readResponse(path, signal, {...options, headers});
+  cache.answers += 1;
   current(cache, generation);
   if (reply.status === 304) {
     if (entry && reply.etag === entry.etag) {

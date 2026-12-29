@@ -180,17 +180,17 @@ test("CL-1000: live.js unhalts on navigation/filter/detail close and ignores unr
   assert.equal(seen.length, afterGo + 1, "SSE change on healthy p2 reconciled after app.go()");
   assert.deepEqual(seen.at(-1), ["p2", "passive"]);
 
-  // 3. #tryAgain() batch.all + non-transient failure halts after bounded retries; unrelated SSE frames must NOT retrigger retries.
+  // 3. A failure that is no definite refusal gets bounded quick retries. After them the list is read once a minute (CL-1026), and unrelated SSE frames must NOT retrigger it.
   app.state.project = "p1";
   let p1Loads = 0;
   app.main.load = async () => { p1Loads += 1; throw new ReadRefused(413, "RESULT_TOO_LARGE", `/v1/projects/${sel1}/tickets`); };
   app.onFailed(new ReadRefused(413, "RESULT_TOO_LARGE", `/v1/projects/${sel1}/tickets`));
-  for (let step = 0; step < 6; step += 1) { t.mock.timers.tick(30000); await flush(); await flush(); }
-  assert.equal(p1Loads, 4, "bounded retries (<= 3 retries after initial) before halting");
+  for (let step = 0; step < 4; step += 1) { t.mock.timers.tick(10000); await flush(); await flush(); }
+  assert.equal(p1Loads, 4, "bounded retries (<= 3 retries after initial) before the long pause");
   ws.receive({type: "change", cursor: "c4"}, JSON.stringify({project_id: "p2", projection: "tickets"}));
-  t.mock.timers.tick(60000);
+  t.mock.timers.tick(59000);
   await flush();
-  assert.equal(p1Loads, 4, "unrelated SSE frame must not unhalt #tryAgain() batch.all");
+  assert.equal(p1Loads, 4, "an unrelated SSE frame does not end the pause");
 
   // 4. Explicit projects SSE frame DOES unhalt, and app.filter() / detail.close() also unhalt.
   ws.receive({type: "change", cursor: "c5"}, JSON.stringify({project_id: "p1", projection: "projects"}));

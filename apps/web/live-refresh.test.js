@@ -119,7 +119,8 @@ function flagWorkspace(t) {
   return workspace;
 }
 
-test("a failed link indicator read keeps the applied cursor behind until a valid retry", async t => {
+/* The cursor goes on, because the indicator is owed a read of its own that brings the newest state (CL-1026). */
+test("a failed link indicator read is tried again until it is valid, and holds back no other change", async t => {
   const attempts = [];
   t.mock.method(globalThis, "fetch", async (path, request) => {
     attempts.push([path, request.headers["If-None-Match"]]);
@@ -130,8 +131,7 @@ test("a failed link indicator read keeps the applied cursor behind until a valid
   const {frontier, app} = flagWorkspace(t);
   for (const [i, delay] of [1000, 2000].entries()) {
     await setImmediate();
-    assert.equal(frontier.applied, "before");
-    assert.equal(frontier.pending.cursor, "link-added");
+    assert.deepEqual([frontier.applied, frontier.pending], ["link-added", null]);
     assert.equal(app.state.hasIntegrations, false);
     t.mock.timers.tick(delay - 1);
     assert.equal(attempts.length, i + 1);
@@ -197,8 +197,8 @@ for (const failure of ["none", "bootstrap", "list"]) {
       if (kind === failure && calls.indexOf(kind) === calls.length - 1) throw new TemporaryReadFailure();
     }
     const workspace = new Workspace({
-      cache: {clear() {}}, abort() {}, status() {}, adopt() {}, detail: {clear() {}}, core: {},
-      main: {async load() { read("list"); return true; }},
+      cache: {clear() {}, invalidate() {}}, abort() {}, status() {}, adopt() {}, detail: {clear() {}, paths: () => [], load: () => true}, core: {}, state: {}, run: () => true,
+      main: {paths: () => [], async load() { read("list"); return true; }},
       session: {bootstrap() { read("bootstrap"); return {projects: [], events_covered: false}; }},
     });
     t.after(() => { workspace.stop(); useHost(prior); Object.assign(globalThis, old); });
@@ -209,7 +209,10 @@ for (const failure of ["none", "bootstrap", "list"]) {
     assert.deepEqual(calls, failure === "bootstrap" ? ["bootstrap"] : ["bootstrap", "list"]);
     doc.hidden = false;
     doc.dispatchEvent(new Event("visibilitychange"));
+    workspace.app.session.active = true;
+    workspace.recheck(); // As main.js does when the page is shown.
     await pending;
+    await setImmediate();
     const expected = ["bootstrap", "list"];
     if (failure !== "none") expected.splice(expected.indexOf(failure), 0, failure);
     assert.deepEqual(calls, expected);

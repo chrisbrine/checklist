@@ -25,6 +25,8 @@ export class MainPane {
   constructor(app) {
     this.app = app;
     this.lane = new Lane(); this.moreLane = new Lane(); this.roster = new Roster(app); this.triageLane = new Lane();
+    /** Why the rows are older than the server. They keep saying so, whatever draws them, until a whole read of them worked. */
+    this.readError = null;
     this.needsYou = this.page = this.next = this.loadMoreError = this.viewportOverride = null;
     this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.triageLoads = new Map();
     initTicketControllers(this);
@@ -42,7 +44,7 @@ export class MainPane {
   clear(place = null) {
     clearTimeout(this.epicFilters?.timer); this.epicFilters = this.windowTurn = null;
     clearTimeout(this._placeTimer); this._placeTimer = null; leaveNeedsYou(this);
-    this.page = this.next = this.loadMoreError = this.#lastVirtualBand = this.budgetError = null;
+    this.page = this.next = this.loadMoreError = this.#lastVirtualBand = this.budgetError = this.readError = null;
     this.#listed = place; this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.orderedTickets = [];
     this.triageLoads.clear(); this.#facetCache.clear(); this.held.clear(); this.selection.exit();
     this.filterPop.clear(); this.viewPop.clear(); this.pastTriages.reset(); this.workers.clear(); this.heights.clear();
@@ -55,6 +57,9 @@ export class MainPane {
     this.#facetCache.set(project, facets);
     return facets;
   }
+
+  /** A page of several lists says beside each of them what is wrong with it. */
+  get tells() { return Boolean(this.needsYou || this.app.pages?.handles(this.#currentSpec().kind)); }
 
   viewport() {
     const base = this.viewportOverride ?? {...scrollViewport(), rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold};
@@ -152,7 +157,7 @@ export class MainPane {
     });
     if (rounds.isOld) return this.load(mode);
     if (isKnown !== true || !this.app.session.active) return isKnown;
-    Object.assign(this, {page: {kind: "rounds", data: rounds, olderFrom: rounds.searched}, next: null, loadMoreError: null});
+    Object.assign(this, {page: {kind: "rounds", data: rounds, olderFrom: rounds.searched}, next: null, loadMoreError: null, readError: null});
     this.#listed = placeOf(this.app.state); this.render(mode);
     if (rounds.isSearching) this.app.onOlder();
     return true;
@@ -199,7 +204,7 @@ export class MainPane {
   }
 
   async #afterPage(current, signal, mode) {
-    this.next = this.page.next; this.loadMoreError = null; this.#listed = placeOf(this.app.state);
+    this.next = this.page.next; this.loadMoreError = this.readError = null; this.#listed = placeOf(this.app.state);
     if (current.kind === "tickets" && !this.placeRestored) restoreTicketsPlace(this);
     if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
     if (mode === "passive" && current.kind === "agents") await this.roster.reload(signal);
@@ -216,6 +221,7 @@ export class MainPane {
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, signal);
       this.wantsMore ||= mode === "passive" && this.page !== before;
       const hydrated = this.#applyCachedFacets(next);
+      this.readError = null;
       if (mode === "passive" && current.kind === "tickets" && this.page?.kind === "tickets"
           && commitTicketUpdate(this, hydrated, "passive", ui.list, announce, false)) {
         this.#listed = placeOf(this.app.state); this.#planMore(); return true;
@@ -286,13 +292,14 @@ export class MainPane {
 
   #summarize({status = ""}) {
     this.#updatePager();
+    if (this.readError) return setStatus(failureText(this.readError, true, "shown"), true);
     setStatus(this.page.olderFrom === null || this.page.kind === "rounds" ? status : "The last rows can be older. Reading them again…");
   }
 
   #failed(error, mode) {
     if (interrupted(error)) throw error;
     const isPassive = mode === "passive" && !settledFailure(error), place = placeOf(this.app.state);
-    if (isPassive && this.#listed === place) { setStatus(failureText(error, true, "shown"), true); throw error; }
+    if (isPassive && this.#listed === place) { this.readError = error; setStatus(failureText(error, true, "shown"), true); throw error; }
     this.clear(place);
     if (this.app.state.surface === "project" && this.app.state.tab === "media") this.app.countReviews(null);
     ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true, "empty"), "warning"));

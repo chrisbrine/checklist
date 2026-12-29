@@ -120,7 +120,7 @@ class GroupPane {
   #reload(more = false) {
     if (this.pane.view !== this.view || (more && this.pane.lane.busy)) return;
     this.more = more;
-    void this.pane.load("enter").catch(error => { if (!interrupted(error)) this.pane.app.onFailed?.(error); });
+    void this.pane.load("enter").catch(error => { if (!interrupted(error)) this.pane.app.onFailed?.(error, "detail"); });
   }
 
   select(id) {

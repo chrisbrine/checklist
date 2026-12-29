@@ -207,7 +207,7 @@ test("temporary outages retain earlier groups, a refusal and a crossed response 
   assert.ok(result.failed && result.stale && result.retryable);
   const crossed = {...summary, tickets_page: {...summary.tickets_page, tasks: [ticket(5, "secret")]}};
   const invalid = await overviewRead(() => crossed, signal, {...scope, text: "find", previous});
-  assert.deepEqual(invalid, {failed: true});
+  assert.deepEqual([Object.keys(invalid), invalid.failed, invalid.error.message], [["failed", "error"], true, "Unexpected Overview response"]);
 });
 
 test("a worker that ended can need recovery without the ticket being blocked", () => {
