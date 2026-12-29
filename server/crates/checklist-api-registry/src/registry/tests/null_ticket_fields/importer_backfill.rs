@@ -1,89 +1,14 @@
-//! PostgreSQL 19 proofs for importer `task.sql` normalization and migration `070242`
-//! backfill idempotency (CL-773).
+//! PostgreSQL 19 proofs for migration `070242` backfill idempotency (CL-773).
 
 use super::{EPIC, TicketSeed, insert_ticket};
 use crate::registry::tests::{Fixture, PROJECT};
-use serde_json::{Value, json};
 
-const IMPORTER_TASK_SQL: &str =
-    include_str!("../../../../../checklist-store-records/src/importer/project/sql/task.sql");
 const BACKFILL_SQL: &str = include_str!(
     "../../../../../checklist-store-core/migrations/070242_backfill_ticket_priority_and_kind.sql"
 );
 
 pub(super) async fn check_all(fixture: &Fixture) {
-    check_importer_task_sql(fixture).await;
     check_backfill_migration_070242(fixture).await;
-}
-
-async fn check_importer_task_sql(fixture: &Fixture) {
-    let cases = [
-        (
-            "imp-omitted",
-            9_001_i64,
-            json!({
-                "key": "IMP-1", "epic_id": EPIC, "status_id": "queued",
-                "title": "Omitted priority and kind", "brief": "Imported",
-                "tag_ids": []
-            }),
-            (Some("work"), Some("normal"), Some("draft")),
-        ),
-        (
-            "imp-null",
-            9_002_i64,
-            json!({
-                "key": "IMP-2", "epic_id": EPIC, "status_id": "queued",
-                "title": "Explicit null priority and kind", "brief": "Imported",
-                "kind": null, "priority": null, "readiness": "ready", "tag_ids": []
-            }),
-            (Some("work"), Some("normal"), Some("ready")),
-        ),
-        (
-            "imp-explicit",
-            9_003_i64,
-            json!({
-                "key": "IMP-3", "epic_id": EPIC, "status_id": "queued",
-                "title": "Explicit bug and high", "brief": "Imported",
-                "kind": "bug", "priority": "high", "readiness": "ready", "tag_ids": []
-            }),
-            (Some("bug"), Some("high"), Some("ready")),
-        ),
-        (
-            "imp-purged",
-            9_004_i64,
-            json!({
-                "key": "IMP-4", "title": "Purged ticket", "purged": true,
-                "kind": null, "priority": null, "tag_ids": []
-            }),
-            (None, None, None),
-        ),
-    ];
-    for (id, ord, payload, expected) in cases {
-        run_importer_task(fixture, id, ord, &payload).await;
-        let stored = fetch_kind_priority_readiness(fixture, id).await;
-        assert_eq!(
-            (
-                stored.0.as_deref(),
-                stored.1.as_deref(),
-                stored.2.as_deref()
-            ),
-            expected,
-            "importer stored unexpected values for {id}"
-        );
-    }
-}
-
-async fn run_importer_task(fixture: &Fixture, id: &str, ord: i64, payload: &Value) {
-    sqlx::query(IMPORTER_TASK_SQL)
-        .bind(id)
-        .bind(PROJECT)
-        .bind(1_i64)
-        .bind(ord)
-        .bind(payload)
-        .bind("task")
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
 }
 
 async fn check_backfill_migration_070242(fixture: &Fixture) {

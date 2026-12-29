@@ -1165,7 +1165,6 @@ dependencies = [
  "checklist-api-integrations",
  "checklist-cli-container-host",
  "checklist-cli-host",
- "checklist-cli-move",
  "checklist-cli-native",
  "checklist-client",
  "checklist-integration-core",
@@ -1286,22 +1285,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "uuid",
-]
-
-[[package]]
-name = "checklist-cli-move"
-version = "0.1.0"
-dependencies = [
- "checklist-move-json",
- "clap",
- "libc",
- "libsqlite3-sys",
- "ring",
- "serde",
- "serde_jcs",
- "serde_json",
- "time",
  "uuid",
 ]
 
@@ -1739,14 +1722,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "checklist-move-json"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "checklist-object-backup-root"
 version = "0.1.0"
 dependencies = [
@@ -1805,10 +1780,7 @@ dependencies = [
  "checklist-store-events",
  "futures-util",
  "libc",
- "object_store",
- "reqwest",
  "ring",
- "rustls",
  "serde",
  "serde_json",
  "sqlx",
@@ -2534,20 +2506,16 @@ name = "checklist-store-records"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
- "checklist-move-json",
  "checklist-object-recovery",
  "checklist-store-admission",
  "checklist-store-backup-records",
  "checklist-store-core",
- "futures-util",
- "object_store",
  "ring",
  "serde",
  "serde_jcs",
  "serde_json",
  "sqlx",
  "time",
- "tokio",
  "uuid",
 ]
 
@@ -2698,7 +2666,6 @@ dependencies = [
  "checklist-store-project-service",
  "checklist-store-project-transfer",
  "checklist-store-projects",
- "checklist-store-records",
  "checklist-store-records-service",
  "checklist-store-retention",
  "checklist-store-retention-effects",

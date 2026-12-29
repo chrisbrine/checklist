@@ -452,12 +452,11 @@ class ServiceGateSyncLinkTests(unittest.TestCase):
                 self.assertEqual(self.inventory(), before)
 
     def test_mount_roots_refuse_links(self):
-        self.plant(self.lane / "Package.swift", "leaf", b"outside")
+        (self.lane / "docs").symlink_to(self.outside, target_is_directory=True)
         before = self.inventory()
-        result = self.sync(quality={"Package.swift": str(self.outside)})
+        result = self.sync(quality={"docs/server/architecture.md": b"arch"})
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Linked service-gate mount source", result.stderr)
-        self.assertEqual(os.readlink(self.lane / "Package.swift"), str(self.outside))
+        self.assertEqual(os.readlink(self.lane / "docs"), str(self.outside))
         self.assertEqual(self.inventory(), before)
 
     def test_bundle_retirement_does_not_follow_trash_leaf(self):
@@ -494,7 +493,7 @@ class ServiceGateSyncLinkTests(unittest.TestCase):
 
     def test_host_input_refuses_linked_leaf_and_parent(self):
         start = REMOTE.index("\ncheck_host_input() {")
-        end = REMOTE.index("\nprepare_s5_scratch() {", start)
+        end = REMOTE.index("\ncontainers_removed() {", start)
         script = REMOTE[start:end] + '\nlane=$1; check_host_input server/tests/fixture\n'
         for placement in ("leaf", "parent"):
             with self.subTest(placement=placement):

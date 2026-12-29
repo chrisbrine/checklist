@@ -14,26 +14,13 @@ pub(super) fn fixture(name: &str, edition: &str, targets: &str) -> PathBuf {
         ))
         .join("repo");
     fs::create_dir(root.parent().unwrap()).unwrap();
-    for directory in [
-        "Packages/ChecklistShared",
-        "Sources",
-        "Tests",
-        "quality/crates.d",
-        "quality/moves",
-    ] {
+    for directory in ["quality/crates.d", "quality/moves"] {
         fs::create_dir_all(root.join(directory)).unwrap();
     }
-    write(&root, "Package.swift", "");
-    write(&root, "Package.resolved", "");
     write(
         &root,
         "apps/macos/Package.swift",
         "let package = Package(targets: [])\n",
-    );
-    write(
-        &root,
-        "quality/legacy-swift.sha256",
-        "9753b16740c09bbad15e1e251411919de19f31e0315ef5a5c691124a5653774c\n",
     );
     write(&root, "quality/exceptions.toml", "entries = []\n");
     crate_map(&root, "", "");

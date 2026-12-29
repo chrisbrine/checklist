@@ -3,6 +3,8 @@
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 
+#[path = "backup_records/application_restore.rs"]
+mod application_restore;
 #[path = "backup_records/scenarios.rs"]
 mod scenarios;
 
@@ -75,4 +77,10 @@ async fn operator_protect_upgrade_marks_verified_backup_and_refuses_invalid() {
 #[tokio::test]
 async fn operator_protect_upgrade_serializes_with_publication_under_api_role() {
     scenarios::operator_protect_upgrade_serializes_with_publication_under_api_role().await;
+}
+
+#[tokio::test]
+async fn verified_application_restore_stays_fenced_and_revokes_old_authority() {
+    application_restore::verified_application_restore_stays_fenced_and_revokes_old_authority()
+        .await;
 }

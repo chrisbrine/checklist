@@ -15,10 +15,6 @@ has_edge=false
 has_pg_tools=false
 has_pg_cluster_tools=false
 has_recovery_probe=false
-has_move_import=false
-has_move_admin=false
-has_s5=false
-s5_case=s5::s5_move_and_catalog
 has_server_base=false
 has_durable_pg=false
 has_native_cli=false
@@ -34,11 +30,7 @@ for gate; do
         harness) has_db=true ;;
         scenarios)
             has_assembly=true; has_s3=true; has_db=true; has_client=true; has_pg_tools=true
-            has_move_import=true; has_native_capture=true
-            if [[ ${CHECKLIST_GATE_SKIP_S5:-0} != 1
-                && ,${CHECKLIST_3I_CASES:-$s5_case}, == *,"$s5_case",* ]]; then
-                has_s5=true; has_move_admin=true
-            fi ;;
+            has_native_capture=true ;;
         parity_projects) has_assembly=true; has_s3=true; has_db=true ;;
         parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
         s3_backend) has_s3=true; has_db=true; has_edge=true ;;
@@ -57,11 +49,7 @@ for gate; do
         browser_media_review|browser_requests|browser_tickets|browser_ticket_records) has_db=true ;;
         browser_workspace_overview|browser_workspace_people|workspace_routes|pass43_cl888) has_db=true ;;
         client_protocol) has_client=true; has_stdio_fixture=true ;;
-        move_export) has_client=true ;;
         server_base) has_server_base=true ;;
-        move_import|move_verify)
-            has_s3=true; has_db=true; has_client=true; has_move_import=true
-            if [[ $gate == move_verify ]]; then has_move_admin=true; fi ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
     esac
     case $gate in
@@ -72,13 +60,10 @@ for gate; do
         catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop) root_gates+=("$gate") ;;
     esac
     # Gates that reach a production PostgreSQL durability guard keep default
-    # durability: protect_upgrade (backup_records), the move importer
-    # (move_import, move_verify, scenarios) and move_verify's PostgreSQL
-    # readiness check (move_verify, scenarios) refuse fsync, full_page_writes
-    # or synchronous_commit off (CL-775, CL-790). The cutover owner grant is
-    # tested in checklist-server unit tests, not in service-gates-remote.sh.
+    # durability: protect_upgrade (backup_records) refuses fsync,
+    # full_page_writes or synchronous_commit off (CL-775, CL-790).
     case $gate in
-        backup_records|move_import|move_verify|scenarios)
+        backup_records)
             has_durable_pg=true ;;
     esac
     test_flags+=(--test "$gate")
@@ -213,10 +198,6 @@ run_gate_binary() {
         local store_bin
         read -r store_bin < /gate-tests/store-admission
         local -x CHECKLIST_STORE_ADMISSION_BIN="$target/$store_bin"
-    fi
-    if [[ $gate == scenarios && -n ${CHECKLIST_GATE_S5_SCRATCH:-} ]]; then
-        local -x CHECKLIST_3I_SCRATCH="$CHECKLIST_GATE_S5_SCRATCH"
-        local -x PATH="/pg19/bin:$PATH"
     fi
     if [[ $gate == native_cli ]]; then
         local status=0
@@ -416,7 +397,6 @@ pg_storage=none
 pg_durability=none
 creating=
 pg_tools=
-s5_helper=
 fixture_watch=
 memory_services=()
 cargo_started=false
@@ -478,61 +458,6 @@ check_host_input() {
     [[ ! -L $path/$relative && -f $path/$relative ]]
 }
 
-prepare_s5_scratch() {
-    local private=$work-s5 target=$work-s5/scratch image=$work-s5/scratch.ext4
-    mkdir -m 0700 "$private"
-    mkdir -m 0700 "$target"
-    truncate -s 2G "$image"
-    timeout -k 2 30 mkfs.ext4 -q -F -L checklist-gate "$image"
-    timeout -k 2 30 sudo -n mount -t ext4 -o loop,nodev,nosuid,noexec "$image" "$target"
-    [[ $(findmnt -rn -o FSTYPE --mountpoint "$target") == ext4 ]]
-    timeout -k 2 10 sudo -n mkdir -m 0700 "$target/workspace" "$target/garage"
-    local in_container=/srv/appdata/checklist/move/gate
-    cargo_mounts+=(--mount "type=bind,src=$target/workspace,dst=$in_container")
-    cargo_env+=(-e "CHECKLIST_GATE_S5_SCRATCH=$in_container")
-}
-start_s5_durability() {
-    local relative=server/crates/checklist-difftest/fixtures/7Ac/s5_durability.py
-    local hook
-    check_host_input "$relative" || { echo "Unsafe service-gate host input: $relative" >&2; return 1; }
-    hook=$(python3 -B -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
-        python3 -B "/scratch/$relative" relay "/scratch/runs/$run/s5-garage.sock")
-    cargo_env+=(-e "CHECKLIST_7AC_GARAGE_DURABILITY_HOOK=$hook")
-    timeout -k 5 1020 sudo -n python3 -IB "$lane/$relative" host "$run" "$slot" "$pg_id" "$garage_image_id" </dev/null &
-    s5_helper=$!
-    until_ready 10 test -S "$work/s5-garage.sock" || { echo 'S5 Garage helper did not open its private socket.' >&2; return 1; }
-}
-remove_s5_scratch() (
-    [[ -n ${work:-} && -d $work-s5 ]] || return 0
-    cd "$work-s5" || return
-    if [[ -d scratch ]]; then
-        if mountpoint -q scratch; then
-            timeout -k 2 20 sudo -n umount scratch || return
-        fi
-        rmdir scratch || return
-    fi
-    if [[ -f scratch.ext4 ]]; then
-        local devices
-        devices=$(timeout -k 2 10 sudo -n losetup -j scratch.ext4) || return
-        [[ -z $devices ]] || return 1
-        ls -ld scratch.ext4 && du -sh scratch.ext4 && rm -- scratch.ext4 && [[ ! -e scratch.ext4 ]] || return
-    fi
-    cd .. && rmdir "$work-s5" && [[ ! -e $work-s5 ]]
-)
-remove_move_files() (
-    [[ -n ${work:-} && -d $work ]] || return 0
-    cd "$work" || return
-    if [[ -S s5-garage.sock ]]; then
-        ls -ld s5-garage.sock && du -sh s5-garage.sock && rm -- s5-garage.sock && [[ ! -e s5-garage.sock ]] || return
-    fi
-    if [[ -f s5-garage.stop ]]; then
-        ls -ld s5-garage.stop && du -sh s5-garage.stop && rm -- s5-garage.stop && [[ ! -e s5-garage.stop ]] || return
-    fi
-    if [[ -f garage-admin-token ]]; then
-        ls -ld garage-admin-token && du -sh garage-admin-token && rm -- garage-admin-token &&
-            [[ ! -e garage-admin-token ]] || return
-    fi
-)
 containers_removed() {
     local remaining
     local -a containers
@@ -718,8 +643,6 @@ retire_batch_files() {
 # Move the files of a run whose containers are gone to the Trash. What stays is an issue of the cleanup.
 retire_run_files() {
     retire_batch_files || cleanup_issues+=("gate batch files in $work")
-    remove_move_files || cleanup_issues+=("move admin files in $work")
-    remove_s5_scratch || cleanup_issues+=("S5 scratch $work-s5")
     if [[ -n ${pg_tools:-} && -d $pg_tools ]] && ! mv "$pg_tools" "$root/.Trash/$run/pg19"; then
         cleanup_issues+=("PostgreSQL tools $pg_tools")
     fi
@@ -748,7 +671,6 @@ note_left_files() {
     for path in "${pgdata:-}" "${pg_tools:-}"; do
         if [[ -n $path && -d $path ]]; then cleanup_issues+=("data $path"); fi
     done
-    if [[ -n ${work:-} && -d $work-s5 ]]; then cleanup_issues+=("S5 scratch $work-s5"); fi
 }
 # Add how the cleanup ended to the report that the summary reads.
 report_cleanup() {
@@ -822,11 +744,6 @@ cleanup() {
     fi
     report_memory || true
     if [[ -n ${pgdata:-} ]]; then report_postgres_memory || true; fi
-    if [[ -n $s5_helper ]]; then
-        # Let any in-flight Docker create finish before scanning its run label.
-        if kill -0 "$s5_helper" 2>/dev/null; then : > "$work/s5-garage.stop" || cleanup_issues+=("stop request for the S5 helper"); fi
-        wait "$s5_helper" || true
-    fi
     record_group_report "$status"
     if until_ready "$cleanup_wait" containers_removed && $launch_verified; then
         retire_run_files
@@ -1253,9 +1170,8 @@ root, archive, work, trash = map(Path, sys.argv[1:])
 manifest = root / "source-files"
 incoming = set()
 references = {"reference/manifest.json", "reference/3A-result.json", "reference/catalog.json"}
-source = ("server/", "quality/", "apps/macos/Sources/", "apps/macos/Tests/",
-          "Sources/", "Tests/", "Packages/ChecklistShared/")
-audit_files = {"docs/server/architecture.md", "apps/macos/Package.swift", "Package.swift", "Package.resolved"}
+source = ("server/", "quality/", "apps/macos/Sources/", "apps/macos/Tests/")
+audit_files = {"docs/server/architecture.md", "apps/macos/Package.swift"}
 reserved = {"cargo", "runs", "slots", "lease", ".Trash", "source-files", "reference", ".git", "audit-receipts"}
 quality = archive.with_name("quality.tar")
 marker = ".gate-build-inputs.json"
@@ -1665,7 +1581,6 @@ fixture_network=$network
 pg_port=$((20000 + 3 * (slot - 1)))
 s3_port=$((pg_port + 1))
 rpc_port=$((pg_port + 2))
-admin_port=$((20100 + slot - 1))
 echo "Service gate slot $slot loopback ports: PostgreSQL $pg_port, S3 $s3_port, Garage RPC $rpc_port."
 
 cargo_env=(
@@ -1678,9 +1593,6 @@ if [[ -n ${CHECKLIST_3I_PARITY_SCOPE:-} ]]; then
 fi
 if [[ -n ${CHECKLIST_3I_CASES:-} ]]; then
     cargo_env+=(-e "CHECKLIST_3I_CASES=$CHECKLIST_3I_CASES")
-fi
-if [[ ${CHECKLIST_GATE_SKIP_S5:-0} == 1 ]]; then
-    cargo_env+=(-e CHECKLIST_GATE_SKIP_S5=1)
 fi
 if [[ -f $work/reference/manifest.json ]]; then
     cargo_env+=(
@@ -1745,11 +1657,6 @@ if $has_db; then
     timeout -k 2 30 docker start "$pg" >/dev/null
     memory_services+=("$pg")
     fixture_network=container:$pg
-    if $has_s5; then
-        pg_id=$(timeout 10 docker inspect --type container --format '{{.Id}}' "$pg")
-        [[ $pg_id =~ ^[0-9a-f]{64}$ ]]
-        fixture_network=container:$pg_id
-    fi
 
     # Check the final PostgreSQL listener from inside its own container, after the
     # entrypoint's socket-only initialization server has stopped.
@@ -1773,8 +1680,7 @@ if $has_pg_tools; then
     pg_tools="$work/pg19"
     mkdir -p "$pg_tools/bin"
     utilities=(pg_dump pg_restore)
-    if $has_s5 || $has_pg_cluster_tools; then utilities+=(psql); fi
-    if $has_pg_cluster_tools; then utilities+=(pg_basebackup pg_ctl postgres); fi
+    if $has_pg_cluster_tools; then utilities+=(psql pg_basebackup pg_ctl postgres); fi
     timeout -k 2 15 docker exec "$pg" sh -ec '
         for utility; do
             tool=$(command -v "$utility")
@@ -1830,7 +1736,7 @@ if $has_stdio_fixture; then
 fi
 
 gate_user=$(id -u):$(id -g)
-if [[ -n ${root_gates[*]-} ]] || $has_move_admin; then
+if [[ -n ${root_gates[*]-} ]]; then
     [[ $role != single ]] || { echo 'Private root fixtures require prebuilt tests.' >&2; exit 2; }
     cargo_env+=(-e "CHECKLIST_GATE_USER=$gate_user" -e "CHECKLIST_GATE_ASSEMBLIES=${root_gates[*]-}")
     gate_user=0:0
@@ -1857,25 +1763,6 @@ if $has_assembly; then
         -e "CHECKLIST_3I_GARAGE_CONFIG=/scratch/runs/$run/garage.toml"
     )
 fi
-if $has_s5; then prepare_s5_scratch; fi
-
-prepare_move_admin() {
-    local token=/run/checklist-gate-garage-admin
-    # This bearer value is public fixture data. The listener is reachable only
-    # from the private network namespace shared with the disposable database.
-    printf '%s\n' checklist-service-gates-fixture > "$work/garage-admin-token"
-    chmod 600 "$work/garage-admin-token"
-    cat >> "$work/garage.toml" <<CONFIG
-[admin]
-api_bind_addr = "127.0.0.1:$admin_port"
-admin_token_file = "$token"
-CONFIG
-    local bind="type=bind,src=$work/garage-admin-token,dst=$token,readonly"
-    garage_mounts+=(--mount "$bind")
-    cargo_mounts+=(--mount "$bind")
-    cargo_env+=(-e "CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN=http://127.0.0.1:$admin_port"
-        -e "CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE=$token")
-}
 
 if $has_s3; then
     cat > "$work/garage.toml" <<CONFIG
@@ -1885,18 +1772,11 @@ db_engine = "sqlite"
 replication_factor = 1
 rpc_bind_addr = "127.0.0.1:$rpc_port"
 rpc_public_addr = "127.0.0.1:$rpc_port"
-CONFIG
-    garage_mounts=(--tmpfs /var/lib/garage)
-    if $has_s5; then
-        printf '%s\n' 'metadata_fsync = true' 'data_fsync = true' >> "$work/garage.toml"
-        garage_mounts=(--mount "type=bind,src=$work-s5/scratch/garage,dst=/var/lib/garage")
-    fi
-    cat >> "$work/garage.toml" <<CONFIG
 [s3_api]
 s3_region = "us-east-1"
 api_bind_addr = "127.0.0.1:$s3_port"
 CONFIG
-    if $has_move_admin; then prepare_move_admin; fi
+    garage_mounts=(--tmpfs /var/lib/garage)
     # Use a public synthetic RPC value and the existing suite's public S3
     # fixture values. Keep all three out of command output.
     GARAGE_RPC_SECRET=$(printf '%064x' 1) create_container \
@@ -1924,10 +1804,7 @@ CONFIG
         exit 1
     fi
     garage_cli key import --yes -n gate "$key" "$secret" >/dev/null 2>&1
-    buckets=("$(fixture_constant EXPORTS)")
-    if [[ ${CHECKLIST_3I_CASES:-} != "$s5_case" ]]; then
-        buckets+=("$(fixture_constant MANAGED)")
-    fi
+    buckets=("$(fixture_constant EXPORTS)" "$(fixture_constant MANAGED)")
     for bucket in "${buckets[@]}"; do
         garage_cli bucket create "$bucket" >/dev/null 2>&1
         garage_cli bucket allow "$bucket" --key gate --read --write --owner >/dev/null 2>&1
@@ -1937,14 +1814,6 @@ CONFIG
         -e "CHECKLIST_TEST_S3_ADDR=127.0.0.1:$s3_port"
         -e "CHECKLIST_TEST_S3_SCRATCH_DIR=$fixture_scratch"
     )
-    if $has_move_import; then
-        cargo_env+=(
-            -e "CHECKLIST_7AB_S3_ACCESS=$key"
-            -e "CHECKLIST_7AB_S3_SECRET=$secret"
-            -e "CHECKLIST_7AB_S3_BUCKET=$(fixture_constant MANAGED)"
-        )
-    fi
-    if $has_s5; then start_s5_durability; fi
 fi
 if $has_native_cli; then
     cargo_env+=(-e CHECKLIST_6A_SCRATCH=/gate-run)
@@ -1982,10 +1851,6 @@ create_container 6g --role runner --name "$cargo" --network "$fixture_network" -
             fi
         }
         trap record_cargo_peak EXIT
-        if [[ -n ${CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE:-} ]] && ! python3 -B -c "import boto3" 2>/dev/null; then
-            timeout -k 5 90 apt-get -qq update
-            DEBIAN_FRONTEND=noninteractive timeout -k 5 90 apt-get -qq install -y --no-install-recommends python3-boto3
-        fi
         if [[ -v CHECKLIST_4B_PG_TOOLS ]]; then
             "${CHECKLIST_4B_PG_TOOLS}/pg_dump" --version
             "${CHECKLIST_4B_PG_TOOLS}/pg_restore" --version
@@ -2032,9 +1897,6 @@ create_container 6g --role runner --name "$cargo" --network "$fixture_network" -
         if [[ -v CHECKLIST_3I_CASES ]]; then
             IFS=, read -ra exact <<< "$CHECKLIST_3I_CASES"
             case_filters+=(--exact "${exact[@]}")
-        fi
-        if [[ ${CHECKLIST_GATE_SKIP_S5:-0} == 1 ]]; then
-            case_filters+=(--skip s5::s5_move_and_catalog)
         fi
         if [[ -v CHECKLIST_3I_SERVER ]]; then
             fixture=crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs

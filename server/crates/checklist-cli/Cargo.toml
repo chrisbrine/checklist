@@ -12,7 +12,6 @@ path = "src/main.rs"
 checklist-api-integrations.workspace = true
 checklist-cli-container-host = { path = "../checklist-cli-container-host" }
 checklist-cli-host = { path = "../checklist-cli-host" }
-checklist-cli-move = { path = "../checklist-cli-move" }
 checklist-cli-native = { path = "../checklist-cli-native" }
 checklist-client = { path = "../checklist-client" }
 checklist-integration-core.workspace = true

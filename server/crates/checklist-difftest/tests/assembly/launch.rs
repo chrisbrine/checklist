@@ -224,7 +224,7 @@ impl Assembly {
         Self::start_with_fixture(Fixture::new().await).await
     }
 
-    pub async fn start_with_fixture(db: Fixture) -> Self {
+    async fn start_with_fixture(db: Fixture) -> Self {
         let binary = required_path("CHECKLIST_3I_SERVER");
         report_binary(&binary);
         let scratch = required_path("CHECKLIST_3I_SCRATCH");

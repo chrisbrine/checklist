@@ -65,7 +65,7 @@ if [[ -f scripts/check_deploy.py ]]; then
 else
     python3 scripts/bounded.py 900 nice -n 15 swift build --scratch-path "$PWD/.build" -Xswiftc -warnings-as-errors
     python3 scripts/bounded.py 900 nice -n 15 swift test --scratch-path "$PWD/.build" -Xswiftc -warnings-as-errors
-    (cd scripts && python3 -B -m unittest test_stage.py test_owner_confirmation.py)
+    (cd scripts && python3 -B -m unittest test_stage.py)
 fi
 
 if [[ -d "$incoming/cli/server" ]]; then

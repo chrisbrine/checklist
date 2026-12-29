@@ -1,7 +1,13 @@
 //! Protected administrative operations used only by disposable store fixtures.
-use crate::base::CutoverProof;
+use crate::base::{CutoverProof, Store};
 use checklist_store_core::{Error, Primary};
 use sqlx::PgConnection;
+
+impl Store {
+    pub(crate) async fn promote(&self, proof: CutoverProof) -> Result<(), Error> {
+        checklist_store_admission::promotion::promote(&self.primary, proof).await
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RollbackDecision {

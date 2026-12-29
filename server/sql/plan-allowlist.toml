@@ -185,20 +185,6 @@ ticket = "CL-691"
 max_worst_cost = 29.0
 
 [[allow]]
-id = "5891546ab5a7"
-rule = "unpruned_partitions"
-reason = "One-shot import/migration query (unpruned_partitions) at operations.rs"
-ticket = "CL-691"
-max_worst_cost = 38.0
-
-[[allow]]
-id = "5aef4113f636"
-rule = "unpruned_partitions"
-reason = "One-shot import/migration query (unpruned_partitions) at deletion.rs"
-ticket = "CL-691"
-max_worst_cost = 79.0
-
-[[allow]]
 id = "5e9282fa1770"
 rule = "limit_hope"
 reason = "Post-B1/B5 operations_intent_idx retention receipt scan (limit_hope) at receipts.rs"
@@ -227,39 +213,11 @@ ticket = "CL-691"
 max_worst_cost = 93.0
 
 [[allow]]
-id = "6f3556cbbf9d"
-rule = "index_filter_heavy"
-reason = "One-shot import/migration query (index_filter_heavy) at metadata.rs"
-ticket = "CL-691"
-max_worst_cost = 2995.0
-
-[[allow]]
-id = "6f3556cbbf9d"
-rule = "unpruned_partitions"
-reason = "One-shot import/migration query (unpruned_partitions) at metadata.rs"
-ticket = "CL-691"
-max_worst_cost = 2995.0
-
-[[allow]]
 id = "30fffde275bf"
 rule = "limit_hope"
 reason = "Epic deletion proof probes each key once under LIMIT 1 (CL-768/CL-803; real production L3 stats estimate shape-key fan-out on epic_refs_to, real execution ~100 ms for 10,001 keys) at epics/delete.rs"
 ticket = "CL-803"
 max_worst_cost = 56000.0
-
-[[allow]]
-id = "75ab99b5f3bb.3"
-rule = "seq_scan_large"
-reason = "One-shot import/migration event_fence_counters backfill (seq_scan_large; re-hashed from 5d752c0e2335.3) at project.rs"
-ticket = "CL-691"
-max_worst_cost = 26668.0
-
-[[allow]]
-id = "75ab99b5f3bb.3"
-rule = "unpruned_partitions"
-reason = "One-shot import/migration event_fence_counters backfill (unpruned_partitions; re-hashed from 5d752c0e2335.3) at project.rs"
-ticket = "CL-691"
-max_worst_cost = 26668.0
 
 [[allow]]
 id = "7647e4adac4b"
@@ -318,20 +276,6 @@ ticket = "CL-691"
 max_worst_cost = 5695.0
 
 [[allow]]
-id = "8438450d41da"
-rule = "large_sort"
-reason = "One-shot import/migration query (large_sort) at storage.rs"
-ticket = "CL-691"
-max_worst_cost = 3032424.0
-
-[[allow]]
-id = "8438450d41da"
-rule = "seq_scan_large"
-reason = "One-shot import/migration query (seq_scan_large) at storage.rs"
-ticket = "CL-691"
-max_worst_cost = 3032424.0
-
-[[allow]]
 id = "85e919c0de69"
 rule = "limit_hope"
 reason = "Pre-B7/CL-695 owner inbox read (limit_hope) at eligibility.rs"
@@ -351,13 +295,6 @@ rule = "unpruned_partitions"
 reason = "Pre-B7/B8 native recovery events scan without occurred_at bound (unpruned_partitions) at native_recovery.rs"
 ticket = "CL-691"
 max_worst_cost = 197.0
-
-[[allow]]
-id = "88253a727c1b"
-rule = "unpruned_partitions"
-reason = "One-shot import/migration query (unpruned_partitions) at cold.rs"
-ticket = "CL-691"
-max_worst_cost = 115.0
 
 [[allow]]
 id = "8a4b62d705ad"
@@ -444,13 +381,6 @@ ticket = "CL-691"
 max_worst_cost = 582.0
 
 [[allow]]
-id = "a786a581ac27"
-rule = "seq_scan_large"
-reason = "One-shot import/migration query (seq_scan_large) at proof.rs"
-ticket = "CL-691"
-max_worst_cost = 2607.0
-
-[[allow]]
 id = "a9270096298f"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
@@ -521,13 +451,6 @@ ticket = "CL-691"
 max_worst_cost = 5960.0
 
 [[allow]]
-id = "d4a9e2d5e632"
-rule = "seq_scan_large"
-reason = "One-shot import/migration query (seq_scan_large) at proof.rs"
-ticket = "CL-691"
-max_worst_cost = 1807.0
-
-[[allow]]
 id = "e3b13b43a6ab"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
@@ -547,20 +470,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7 owner_proofs uuid-as-text lookup (uuid_text_cast) at outcomes.rs"
 ticket = "CL-691"
 max_worst_cost = 7218.0
-
-[[allow]]
-id = "e95fa9411df7"
-rule = "limit_hope"
-reason = "One-shot import/migration query (limit_hope) at stage.rs"
-ticket = "CL-691"
-max_worst_cost = 7367.0
-
-[[allow]]
-id = "e95fa9411df7"
-rule = "seq_scan_large"
-reason = "One-shot import/migration query (seq_scan_large) at stage.rs"
-ticket = "CL-691"
-max_worst_cost = 7367.0
 
 [[allow]]
 id = "f08bed5f2e8c"

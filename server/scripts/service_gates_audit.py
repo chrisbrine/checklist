@@ -43,10 +43,10 @@ CHECKER_DIRS = (
     "server/crates/checklist-quality-sql",
 )
 CALLER_AUDIT_FILES = (
-    "docs/server/architecture.md", "Package.swift", "Package.resolved",
+    "docs/server/architecture.md",
     "apps/macos/Package.swift", "apps/macos/Package.resolved",
 )
-CALLER_AUDIT_DIRS = ("quality", "Sources", "Tests", "Packages/ChecklistShared")
+CALLER_AUDIT_DIRS = ("quality",)
 EXACT_ENV_KEYS = (
     "CHECKLIST_GATE_STRICT", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
     "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",

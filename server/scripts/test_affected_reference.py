@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import affected
+from affected_reference_retired import active_selections, is_retired_path
 from affected_store import STORE_CORE, STORE_FOUNDATION, is_store_area
 from test_affected_store import independent_required_gates
 
@@ -23,7 +24,7 @@ from test_affected_store import independent_required_gates
 REFERENCE = "efa9a1e9a6ceef390f5db3f1a14638fdcaee7772"
 MODES = ("build", "test", "check")
 STORE = "checklist-store"
-DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations", "checklist-object-recovery", "checklist-move-json", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
+DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations", "checklist-object-recovery", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
 # object_lifecycle reads the same fixture file as the others. Until CL-822 a Cargo run of its own hid that.
@@ -154,7 +155,7 @@ def missing_selections(required, actual, reference):
 
 def map_successors(selections, current_packages, core_dependents):
     store_successors = {name for name in core_dependents if name.startswith(f"{STORE}-")}
-    for item in selections:
+    for item in active_selections(selections, affected.DIFFTEST):
         if len(item) < 4 or item[1] != "package" or item[2] in current_packages:
             yield item
         elif item[2] == STORE:
@@ -224,8 +225,6 @@ def expected_gates(routes, crate, path, mode, required_gates):
     required = set(selected_tests(gates, mode)) | {
         ("service", g, affected.missing_service_input(g) or "") for g in gates & affected.SERVICE_GATES.keys()
     }
-    if mode != "build" and gates & {"move_export", "move_import", "move_verify"}:
-        required.add(("build", "package", "checklist-cli", "bin", "checklist"))
     return required
 
 
@@ -287,9 +286,10 @@ class ReferencePlannerTests(unittest.TestCase):
         cls.tracked = server_paths(git(repo, "ls-tree", "-r", "--name-only", "-z",
                                        REFERENCE, "--", "server"))
         cls.current = candidate_files(cls.root, repo)
+        cls.retired_paths = {p for p in cls.tracked - cls.current if is_retired_path(p)}
         cls.edge_fixtures = {path for path in cls.current if path.startswith(EDGE_FIXTURES)
                              and path.endswith(".rs") and path != EDGE_FIXTURES + "mod.rs"}
-        cls.inputs = sorted(cls.tracked | cls.current)
+        cls.inputs = sorted((cls.tracked - cls.retired_paths) | cls.current)
         cls.old_planner = load_reference(cls.reference)
         cls.new_packages = affected.workspace_packages(cls.root)
         cls.core_dependents = dependent_packages(cls.new_packages, STORE_CORE)

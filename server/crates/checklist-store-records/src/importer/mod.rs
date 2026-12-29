@@ -1,29 +1,17 @@
-//! Private move operator. A destination stays fenced until its exact capture
-//! has been staged, projected, independently verified and explicitly approved.
+//! Private recovery and portable-projection operator for PostgreSQL stores.
 
-mod budget;
-mod bundle;
 mod files;
-mod identity;
-mod measurements;
-mod objects;
 mod operator;
-mod project;
 mod proof;
 mod restore;
-mod stage;
 
-pub use identity::{IdentityLink, LinkIssuer, WorkerLineage};
-pub use objects::ImportStorage;
 pub use operator::run_private_operator;
-pub use proof::{CaptureProof, CutoverApproval, CutoverOwner, IndependentVerification, Signed};
+pub use proof::Signed;
 pub use restore::{RestoreVerification, fence_restored_application};
 
-use bundle::Bundle;
 use ring::digest::{Context, SHA256};
 use serde::{Serialize, de::DeserializeOwned};
-use sqlx::{PgPool, Postgres, Transaction};
-use std::{fmt, io, path::Path};
+use std::{fmt, io};
 use uuid::Uuid;
 
 pub type Digest = [u8; 32];
@@ -37,75 +25,26 @@ pub enum Error {
     Fenced,
     Io(io::ErrorKind),
     Database(Option<String>),
-    ProjectionDatabase {
-        step: &'static str,
-        sqlstate: Option<String>,
-    },
-    Objects,
-    ObjectStep {
-        step: &'static str,
-        reason: &'static str,
-        status: Option<u16>,
-        retries: u8,
-    },
-    StagingBudget,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(reason) => write!(out, "invalid move input ({reason})"),
-            Self::Conflict(reason) => write!(out, "move conflict ({reason})"),
-            Self::Unproved(reason) => write!(out, "move proof required ({reason})"),
+            Self::Invalid(reason) => write!(out, "invalid operator input ({reason})"),
+            Self::Conflict(reason) => write!(out, "operator conflict ({reason})"),
+            Self::Unproved(reason) => write!(out, "operator proof required ({reason})"),
             Self::Fenced => out.write_str("destination admission is fenced"),
-            Self::Io(kind) => write!(out, "unable to read the private bundle ({kind})"),
+            Self::Io(kind) => write!(out, "unable to read the private operator file ({kind})"),
             Self::Database(code) => write!(
                 out,
                 "destination transaction failed ({})",
                 code.as_deref().unwrap_or("driver")
             ),
-            Self::ProjectionDatabase { step, sqlstate } => write!(
-                out,
-                "destination {step} projection failed ({})",
-                sqlstate.as_deref().unwrap_or("driver")
-            ),
-            Self::Objects => out.write_str("unable to verify destination object bytes"),
-            Self::ObjectStep {
-                step,
-                reason,
-                status,
-                retries,
-            } => {
-                write!(
-                    out,
-                    "destination object {step} failed ({reason}, HTTP {status:?}, retries {retries})"
-                )
-            }
-            Self::StagingBudget => out.write_str("staging byte budget would be exhausted"),
         }
     }
 }
 
 impl std::error::Error for Error {}
-
-impl Error {
-    fn at(self, step: &'static str) -> Self {
-        match self {
-            Self::Database(sqlstate) => Self::ProjectionDatabase { step, sqlstate },
-            other => other,
-        }
-    }
-}
-
-impl From<&'static str> for Error {
-    fn from(reason: &'static str) -> Self {
-        match reason {
-            checklist_move_json::frame::POSTGRES_TEXT_BOUND => Self::Unproved(reason),
-            checklist_move_json::budget::OVERFLOW => Self::StagingBudget,
-            _ => Self::Invalid(reason),
-        }
-    }
-}
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
@@ -120,7 +59,7 @@ impl From<sqlx::Error> for Error {
             .and_then(|e| e.code())
             .map(|c| c.into_owned());
         if state.as_deref() == Some("23505") {
-            return Self::Conflict("duplicate source identity or destination receipt");
+            return Self::Conflict("duplicate destination receipt");
         }
         Self::Database(state)
     }
@@ -133,12 +72,6 @@ impl From<checklist_store_core::Error> for Error {
             | checklist_store_core::Error::ContinuityUnproved => Self::Fenced,
             other => Self::Database(other.sqlstate().map(str::to_owned)),
         }
-    }
-}
-
-impl From<checklist_object_recovery::backups::Error> for Error {
-    fn from(_: checklist_object_recovery::backups::Error) -> Self {
-        Self::Objects
     }
 }
 
@@ -161,11 +94,28 @@ fn finish(hash: Context) -> Digest {
     hash.finish().as_ref().try_into().expect("SHA-256 length")
 }
 
-pub fn digest_text(input: &str) -> Result<Digest> {
-    checklist_move_json::inventory::digest_text(input).map_err(Error::Invalid)
+fn digest_text(input: &str) -> Result<Digest> {
+    if input.len() != 64 {
+        return Err(Error::Invalid("SHA-256 hex digest"));
+    }
+    let mut output = [0u8; 32];
+    for (slot, pair) in output.iter_mut().zip(input.as_bytes().chunks_exact(2)) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        *slot = (hi << 4) | lo;
+    }
+    Ok(output)
 }
 
-pub fn hex(bytes: &[u8]) -> String {
+fn hex_nibble(byte: u8) -> Result<u8> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        _ => Err(Error::Invalid("SHA-256 hex digest")),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut value = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -176,195 +126,8 @@ pub fn hex(bytes: &[u8]) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Destination {
-    pub server: Uuid,
-    pub incarnation: Uuid,
-    pub build: Digest,
-}
-
-pub struct ApprovedBundle<'a> {
-    pub path: &'a Path,
-    pub manifest_digest: Digest,
-}
-
-/// Holds no source write handle. Constructors and methods belong to the
-/// private operator path. Do not expose them through ordinary application RPC.
-pub struct Importer {
-    pool: PgPool,
-    objects: ImportStorage,
-    destination: Destination,
-    bundle: Bundle,
-    fence: proof::SourceFence,
-    capture_manifest: Digest,
-    staging_budget: i64,
-}
-
-/// Rows in one object journal batch or one reference insert statement.
-const BATCH_ROWS: usize = 512;
-
-const MOVE_TIMEOUTS: &[&str] = &[
-    "transaction_timeout",
-    "statement_timeout",
-    "lock_timeout",
-    "idle_in_transaction_session_timeout",
-    "idle_session_timeout",
-    "tcp_keepalives_idle",
-    "tcp_keepalives_interval",
-    "tcp_keepalives_count",
-    "tcp_user_timeout",
-    "client_connection_check_interval",
-];
-
-const MOVE_FORMAT: &[(&str, &str)] = &[
-    ("array_nulls", "on"),
-    ("backslash_quote", "safe_encoding"),
-    ("bytea_output", "hex"),
-    ("client_encoding", "UTF8"),
-    ("datestyle", "ISO,MDY"),
-    ("extra_float_digits", "1"),
-    ("intervalstyle", "postgres"),
-    ("lc_monetary", "C"),
-    ("lc_numeric", "C"),
-    ("lc_time", "C"),
-    ("quote_all_identifiers", "off"),
-    ("search_path", "pg_catalog,pg_temp"),
-    ("standard_conforming_strings", "on"),
-    ("timezone", "UTC"),
-    ("timezone_abbreviations", "Default"),
-    ("transform_null_equals", "off"),
-    ("xmlbinary", "base64"),
-    ("xmloption", "content"),
-];
-
-impl Importer {
-    pub fn open(
-        pool: PgPool,
-        objects: ImportStorage,
-        destination: Destination,
-        approved: ApprovedBundle<'_>,
-        capture: CaptureProof<'_>,
-        staging_budget: i64,
-    ) -> Result<Self> {
-        let bundle = Bundle::open(approved.path, approved.manifest_digest)?;
-        if bundle.incarnation == destination.incarnation || destination.build == [0; 32] {
-            return Err(Error::Unproved("fresh destination with a pinned build"));
-        }
-        if staging_budget <= 0 {
-            return Err(Error::StagingBudget);
-        }
-        let (fence, capture_manifest) = proof::SourceFence::prove(capture, &bundle)?;
-        // Startup overrides cover acquisition, the admission lock and the connection
-        // holding the mover's advisory lock while the importer waits on Garage.
-        let timeouts = MOVE_TIMEOUTS.iter().map(|name| (*name, "0"));
-        let options = pool
-            .connect_options()
-            .as_ref()
-            .clone()
-            .extra_float_digits(None)
-            .options(timeouts.chain(MOVE_FORMAT.iter().copied()));
-        let pool = pool.options().clone().connect_lazy_with(options);
-        Ok(Self {
-            pool,
-            objects,
-            destination,
-            bundle,
-            fence,
-            capture_manifest,
-            staging_budget,
-        })
-    }
-
-    pub fn snapshot(&self) -> Digest {
-        self.bundle.snapshot
-    }
-
-    pub async fn stage(&self) -> Result<()> {
-        let move_lock = self.lock_move().await?;
-        let result = self.stage_all().await;
-        move_lock.release_now().await?;
-        result
-    }
-
-    async fn stage_all(&self) -> Result<()> {
-        let started = std::time::Instant::now();
-        self.pin().await?;
-        self.verify_namespace(true).await?;
-        measurements::observe(|stats| stats.stage_recheck += started.elapsed());
-        for family in &self.bundle.families {
-            if let Some(path) = &family.path {
-                self.stage_stream(family, &self.bundle.files[path]).await?;
-            }
-        }
-        self.stage_objects().await
-    }
-
-    async fn lock_move(
-        &self,
-    ) -> Result<sqlx::postgres::PgAdvisoryLockGuard<sqlx::pool::PoolConnection<Postgres>>> {
-        // Serialize operator work before taking the admission lock in a short
-        // transaction. No database transaction is held during Garage I/O.
-        let lock = sqlx::postgres::PgAdvisoryLock::new("checklist move importer");
-        let conn = self.pool.acquire().await?;
-        match lock.try_acquire(conn).await? {
-            sqlx::Either::Left(guard) => Ok(guard),
-            sqlx::Either::Right(_) => Err(Error::Conflict("move already in progress")),
-        }
-    }
-
-    async fn begin(&self) -> Result<(Transaction<'static, Postgres>, String)> {
-        let mut tx = checklist_store_core::begin_exclusive(&self.pool).await?;
-        sqlx::raw_sql("SET LOCAL statement_timeout = 0; SET LOCAL synchronous_commit = on; SET LOCAL DateStyle = 'ISO, MDY'")
-            .execute(&mut *tx)
-            .await?;
-        let (mode, true): (String, bool) =
-            sqlx::query_as(include_str!("statements/begin_select_installation.sql"))
-                .bind(self.destination.server)
-                .bind(self.destination.incarnation)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(Error::Fenced)?
-        else {
-            return Err(Error::Unproved(
-                "destination does not support durable commits",
-            ));
-        };
-        sqlx::query(
-            "SELECT pg_catalog.set_config(name, '0', true) FROM unnest($1::text[]) AS name",
-        )
-        .bind(MOVE_TIMEOUTS)
-        .execute(&mut *tx)
-        .await?;
-        Ok((tx, mode))
-    }
-
-    async fn begin_importing(&self) -> Result<Transaction<'static, Postgres>> {
-        let (mut tx, mode) = self.begin().await?;
-        self.require_capture(&mut tx).await?;
-        if mode != "importing" {
-            return Err(Error::Fenced);
-        }
-        Ok(tx)
-    }
-
-    async fn require_capture(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-        let matched: bool = sqlx::query_scalar(include_str!(
-            "statements/require_capture_select_move_import.sql"
-        ))
-        .bind(self.destination.incarnation)
-        .bind(self.bundle.incarnation)
-        .bind(&self.bundle.snapshot[..])
-        .bind(self.bundle.fence)
-        .bind(&self.bundle.manifest[..])
-        .bind(&self.destination.build[..])
-        .bind(self.objects.exact.bucket())
-        .bind(&self.fence.exact[..])
-        .bind(&self.capture_manifest[..])
-        .bind(&self.objects.namespace[..])
-        .bind(self.staging_budget)
-        .fetch_one(&mut **tx)
-        .await?;
-        matched.then_some(()).ok_or(Error::Conflict(
-            "capture, build, destination or object namespace",
-        ))
-    }
+struct Destination {
+    server: Uuid,
+    incarnation: Uuid,
+    build: Digest,
 }

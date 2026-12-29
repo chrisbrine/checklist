@@ -11,8 +11,8 @@ from time import monotonic
 
 ROOT = Path(__file__).resolve().parent.parent
 LINUX_TARGETS = ("aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl")
-INPUT_ROOTS = ("server", "apps/macos", "quality", "Sources", "Tests", "Packages/ChecklistShared")
-INPUT_FILES = ("Package.swift", "Package.resolved", "docs/server/architecture.md")
+INPUT_ROOTS = ("server", "apps/macos", "quality")
+INPUT_FILES = ("docs/server/architecture.md",)
 
 
 def fingerprint():

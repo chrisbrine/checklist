@@ -1,7 +1,5 @@
 //! Store entry points for primary admission and cutover.
 
-mod promotion;
-
 #[cfg(any(test, feature = "difftest-fixture"))]
 pub mod fixture;
 
@@ -18,7 +16,8 @@ pub(crate) use checklist_store_core::Lane;
 pub use checklist_store_core::{
     Error, Identity, InitialMode, SqlState, lock_record_order, postgres,
 };
-pub use promotion::CutoverProof;
+#[cfg(test)]
+pub(crate) use checklist_store_admission::promotion::CutoverProof;
 
 pub struct Store {
     pub(crate) primary: Arc<Primary>,
@@ -31,7 +30,11 @@ pub struct Store {
 
 impl Store {
     /// Bind to the verified primary without failover.
-    pub fn for_verified_primary(pool: PgPool, identity: Identity, admission_key: AdmissionKey) -> Self {
+    pub fn for_verified_primary(
+        pool: PgPool,
+        identity: Identity,
+        admission_key: AdmissionKey,
+    ) -> Self {
         Self::with_primary(Primary::for_verified_primary(pool, identity), admission_key)
     }
 
@@ -42,7 +45,11 @@ impl Store {
         admission_key: AdmissionKey,
         integrations: IntegrationStore,
     ) -> Self {
-        Self::assemble(Primary::for_verified_primary(pool, identity), admission_key, integrations)
+        Self::assemble(
+            Primary::for_verified_primary(pool, identity),
+            admission_key,
+            integrations,
+        )
     }
 
     fn with_primary(primary: Primary, admission_key: AdmissionKey) -> Self {
@@ -50,10 +57,25 @@ impl Store {
         Self::assemble(primary, admission_key, integrations)
     }
 
-    fn assemble(primary: Primary, admission_key: AdmissionKey, integrations: IntegrationStore) -> Self {
-        let (identity, primary, admission_key) = (primary.identity(), Arc::new(primary), Arc::new(admission_key));
+    fn assemble(
+        primary: Primary,
+        admission_key: AdmissionKey,
+        integrations: IntegrationStore,
+    ) -> Self {
+        let (identity, primary, admission_key) = (
+            primary.identity(),
+            Arc::new(primary),
+            Arc::new(admission_key),
+        );
         let admission = Arc::new(AdmissionStore::new(primary.clone(), admission_key.clone()));
-        Self { identity, admission, retention_sweep: Arc::new(RetentionSweep::new()), primary, integrations, admission_key }
+        Self {
+            identity,
+            admission,
+            retention_sweep: Arc::new(RetentionSweep::new()),
+            primary,
+            integrations,
+            admission_key,
+        }
     }
 
     pub fn identity(&self) -> Identity {
@@ -101,6 +123,10 @@ impl Store {
     /// Includes SQL BEGIN round-trip as well as checkout from the primary pool.
     pub fn pool_begin_metrics(&self) -> (u64, u64, u64) {
         self.primary.pool_begin_metrics()
+    }
+
+    pub async fn fence(&self) -> Result<(), Error> {
+        checklist_store_admission::promotion::fence(&self.primary).await
     }
 }
 

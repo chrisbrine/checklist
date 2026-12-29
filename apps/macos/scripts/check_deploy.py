@@ -40,7 +40,6 @@ HEX_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 PYTHON_TEST_MODULES = (
     "test_stage.py",
     "test_web_assets.py",
-    "test_owner_confirmation.py",
     "test_affected_checks.py",
     "test_lane_sync.py",
     "test_check_deploy.py",
@@ -53,8 +52,6 @@ def inputs():
     result = sources()
     paths = (PACKAGE / "Tests").rglob("*")
     result.update({p.relative_to(PACKAGE).as_posix(): sha(p) for p in paths if p.is_file()})
-    verifier = ROOT / "server/crates/checklist-difftest/src/move_verify"
-    result.update({p.relative_to(ROOT).as_posix(): sha(p) for p in verifier.rglob("*.py")})
     resolved = PACKAGE / "Package.resolved"
     if resolved.is_file():
         result[resolved.name] = sha(resolved)

@@ -1,12 +1,6 @@
 use checklist_difftest::invocation::valid_name;
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::{self, Read},
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Fixture {
     pub roles: BTreeMap<String, String>,
@@ -244,13 +238,6 @@ impl Bindings<'_> {
         }
         Ok(())
     }
-
-    pub(super) fn receipt(&self, step: &Step) -> BTreeMap<String, Value> {
-        step.bindings
-            .keys()
-            .map(|name| (name.clone(), self.values[name].clone()))
-            .collect()
-    }
 }
 
 impl Step {
@@ -335,54 +322,6 @@ fn walk_difference(expected: &Value, actual: &Value, path: &str) -> Option<Strin
 
 fn field_path(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
-}
-
-pub(super) fn sha256(bytes: &[u8]) -> String {
-    hex_digest(ring::digest::digest(&ring::digest::SHA256, bytes))
-}
-
-pub(super) fn file_digest(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buffer = [0u8; 65536];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            return Ok(hex_digest(hash.finish()));
-        }
-        hash.update(&buffer[..count]);
-    }
-}
-
-fn hex_digest(digest: ring::digest::Digest) -> String {
-    digest
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-pub(super) fn epoch_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("wall clock")
-        .as_secs() as i64
-}
-
-pub(super) fn check_event_times(
-    reply: &Value,
-    [start, finish]: [i64; 2],
-    last: &mut i64,
-) -> Result<(), &'static str> {
-    for event in reply["events"].as_array().into_iter().flatten() {
-        let time = event["occurred_at"].as_i64().ok_or("missing event time")?;
-        // Allow whole-second precision and the disposable database host's clock skew.
-        if time < *last || !(start - 5..=finish + 5).contains(&time) {
-            return Err("event time is out of order or outside the fixture window");
-        }
-        *last = time;
-    }
-    Ok(())
 }
 
 fn require_keys(value: &Value, allowed: &[&str]) -> Result<(), String> {

@@ -60,8 +60,7 @@ trap 'exit 143' TERM
 
 mkdir "$tmp_export/source"
 git -C "$repo_root" archive --format=tar "$sha" \
-    apps/macos Resources/AppIcon.icns script/retire_old_bundles.py script/publication_lock.py \
-    server/crates/checklist-difftest/src/move_verify |
+    apps/macos Resources/AppIcon.icns script/retire_old_bundles.py script/publication_lock.py |
     tar -xf - -C "$tmp_export/source"
 if ((cli == 1)); then
     [[ -f "$tmp_export/source/apps/macos/scripts/build_mac_cli.sh" ]] ||

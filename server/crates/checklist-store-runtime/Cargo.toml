@@ -40,7 +40,6 @@ checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
-checklist-store-records = { path = "../checklist-store-records" }
 checklist-store-records-service = { path = "../checklist-store-records-service" }
 checklist-store-retention-effects = { path = "../checklist-store-retention-effects" }
 checklist-object-operations = { path = "../checklist-object-operations" }

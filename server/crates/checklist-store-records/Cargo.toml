@@ -5,21 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-checklist-move-json = { path = "../checklist-move-json" }
 checklist-domain = { path = "../checklist-domain" }
 checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 checklist-store-core = { path = "../checklist-store-core" }
-futures-util.workspace = true
-object_store.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_jcs.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json.workspace = true
 sqlx = { workspace = true, features = ["uuid", "time", "json"] }
-time.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+time = { workspace = true, features = ["parsing"] }
 uuid.workspace = true
 
 [lints]

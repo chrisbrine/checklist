@@ -15,7 +15,7 @@ from service_gates_trash import make_fixture_dir
 
 BASE_IMAGE_ID = "sha256:" + "a" * 64
 ALT_IMAGE_ID = "sha256:" + "a" * 63 + "b"
-MOUNT_TOPS = ["Packages", "Package.resolved", "Package.swift", "Sources", "Tests", "apps", "contracts", "docs", "quality"]
+MOUNT_TOPS = ["apps", "contracts", "docs", "quality"]
 
 FIXTURE_FILES = {
     "server/Cargo.toml": '[workspace]\nmembers = ["crates/demo"]\n',
@@ -40,18 +40,12 @@ FIXTURE_FILES = {
     "docs/server/architecture.md": '<!-- quality-crate-map -->\n<!-- /quality-crate-map -->\n',
     "quality/baseline.toml": 'entries = []\n',
     "quality/exceptions.toml": 'entries = []\n',
-    "quality/legacy-swift.sha256": "0" * 64 + "\n",
     "quality/moves/a.toml": 'moves = []\n',
     "quality/crates.d/a.toml": '[crates]\n',
     "apps/macos/Package.swift": '// swift-tools-version: 6.0\n',
     "apps/macos/Sources/App/A.swift": 'let app = 1\n',
     "apps/macos/Tests/AppTests/T.swift": 'let test = 1\n',
     "apps/macos/Extra/B.swift": 'let extra = 2\n',
-    "Sources/A.swift": 'let legacy = 1\n',
-    "Tests/T.swift": 'let legacyTest = 1\n',
-    "Packages/ChecklistShared/S.swift": 'let shared = 1\n',
-    "Package.swift": '// legacy\n',
-    "Package.resolved": '{"version":2}\n',
     "contracts/schema.json": '{"type":"object"}\n',
 }
 
@@ -60,10 +54,10 @@ AUDITED_SAMPLE_PATHS = (
     "server/crates/demo/Cargo.toml.in", "server/clippy.toml", "server/sql/catalog.json",
     "server/sql/function_statements.sql", "server/sql/plan-allowlist.toml",
     "server/crates/demo/migrations/001_init.sql", "docs/server/architecture.md",
-    "quality/baseline.toml", "quality/exceptions.toml", "quality/legacy-swift.sha256",
+    "quality/baseline.toml", "quality/exceptions.toml",
     "quality/moves/a.toml", "quality/crates.d/a.toml", "apps/macos/Package.swift",
     "apps/macos/Sources/App/A.swift", "apps/macos/Tests/AppTests/T.swift",
-    "apps/macos/Extra/B.swift", "Sources/A.swift", "Package.swift", "Package.resolved",
+    "apps/macos/Extra/B.swift",
     "contracts/schema.json",
 )
 

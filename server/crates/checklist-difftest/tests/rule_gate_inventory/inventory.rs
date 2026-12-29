@@ -203,7 +203,7 @@ pub(super) const GATES: [Gate; 18] = [
 
 /// Production files that store, show or describe the policy switch without gating an
 /// agent command (owner app, policy storage, seeds and catalog text).
-pub(super) const OTHER_FILES: [&str; 23] = [
+pub(super) const OTHER_FILES: [&str; 22] = [
     "checklist-api-catalog/src/families/integrations/catalog.rs",
     "checklist-api-catalog/src/families/work.rs",
     "checklist-api-catalog/src/schema/compatibility.rs",
@@ -225,7 +225,6 @@ pub(super) const OTHER_FILES: [&str; 23] = [
     "checklist-store-projects/src/compatibility_policy.rs",
     "checklist-store-projects/src/compatibility_policy/normalization.rs",
     "checklist-store-projects/src/lib.rs",
-    "checklist-store-records/src/importer/project/sql/project.sql",
     "checklist-transfer-edge/src/transfer_edge/qualification/mod.rs",
     "checklist-wire/src/catalog_gates.rs",
 ];

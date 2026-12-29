@@ -31,7 +31,7 @@ BUILD_LANE_GATES = frozenset({"media_intake", "s3_backend"})
 
 # Must match has_durable_pg=true in service-gates-remote.sh. Keeping durable-PG
 # gates in separate groups avoids forcing fsync=on across fast-PG gates.
-DURABLE_PG_GATES = frozenset({"backup_records", "move_import", "move_verify", "scenarios"})
+DURABLE_PG_GATES = frozenset({"backup_records"})
 
 # Conservative calibrated gate runtimes in seconds (~1.3x headroom over
 # quiet-window Nalgrove Dec 2026 measurements) inside the 1,050 s group limit.
@@ -63,9 +63,6 @@ GATE_ESTIMATES_SECONDS = {
     "media_decisions": 30,
     "media_decisions_terminal": 55,
     "media_intake": 310,
-    "move_export": 150,
-    "move_import": 600,
-    "move_verify": 280,
     "native_capture": 30,
     "native_cli": 70,
     "native_desktop": 45,

@@ -1,14 +1,8 @@
-//! Package 3B's service and differential gates.
+//! Package 3B's PostgreSQL service gates.
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
-#[cfg(target_os = "macos")]
-#[path = "triages/reference.rs"]
-mod reference;
 #[path = "triages/scenarios.rs"]
 mod scenarios;
-#[cfg(target_os = "macos")]
-#[path = "scenario_support/swift_reference.rs"]
-mod swift_reference;
 
 const EXPECTED: &str = include_str!("../fixtures/3B/scenarios.json");
 
@@ -81,29 +75,4 @@ fn run(case: &str, observations: serde_json::Value) {
     let expected: serde_json::Value = serde_json::from_str(EXPECTED).unwrap();
     assert_eq!(observations, expected[case], "{case}");
     println!("3B {case} trace {observations}");
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-#[ignore = "requires the fixed incremental Swift reference lane and disposable PostgreSQL 19"]
-async fn paired_3b() {
-    let swift = reference::run();
-    let selected = std::env::var("CHECKLIST_3B_CASE").ok();
-    for case in ["membership", "orchestration", "transition"] {
-        if selected.as_deref().is_some_and(|selected| selected != case) {
-            continue;
-        }
-        let start = std::time::Instant::now();
-        let rust = match case {
-            "membership" => scenarios::membership().await,
-            "orchestration" => scenarios::orchestration().await,
-            _ => scenarios::transition().await,
-        };
-        run(case, rust.clone());
-        assert_eq!(rust, swift[case], "{case} Rust and Swift observations");
-        println!(
-            "3B paired {case}: Rust {:?}, matched Swift",
-            start.elapsed()
-        );
-    }
 }

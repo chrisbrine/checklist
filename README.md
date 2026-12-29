@@ -2,7 +2,7 @@
 
 Checklist is a single-owner ticketing and review system built for AI agents. It coordinates independent game and app work across Claude, Codex and Gemini (Antigravity) sessions. Agents make routine changes through MCP. The owner watches the work, writes notes, answers requests and approves decisions in the macOS app or the private web client. Checklist is not a multi-tenant team system.
 
-**Status (December 2026):** pre-alpha (`VERSION` 0.0.1). Production runs the Rust server with PostgreSQL 19 and Garage 2.6 on Nalgrove. The owner uses the native macOS client and the private web client, and agents connect through authenticated CLI/MCP brokers. The original local Swift/SQLite app retired at cutover 10B and stays frozen in the repository for parity and rollback only. [Implementation status](docs/implementation-status.md) lists the deployed capabilities and the work not yet deployed.
+**Status (December 2026):** pre-alpha (`VERSION` 0.0.1). Production runs the Rust server with PostgreSQL 19 and Garage 2.6 on Nalgrove. The owner uses the native macOS client and the private web client, and agents connect through authenticated CLI/MCP brokers. The original local Swift/SQLite app retired at cutover 10B, and its rollback window ended on 28 December 2026 (owner decision, CL-1017/CL-1022); the retired root Swift package, legacy helper scripts, and Cutover-10B migration crates/gates are preserved in git history. [Implementation status](docs/implementation-status.md) lists the deployed capabilities and the work not yet deployed.
 
 Repository instructions do not authorize installation, deploys, enrollments, external messages or source-board migration for any installation. Agents working in this repository follow [AGENTS.md](AGENTS.md).
 
@@ -39,7 +39,7 @@ The server owns records, policy, identity and authority. PostgreSQL holds domain
 | macOS client | `apps/macos/` | `ChecklistApp` (SwiftUI, package `ChecklistRemoteMac`, macOS 14+). The bundle ships the signed Rust `checklist` CLI and machine host and no local database. Owner signing uses a device-only Secure Enclave key. [macOS client](docs/server/ui.md) |
 | Private web client | `apps/web/`, `server/crates/checklist-web-core` | One static frontend plus the `checklist-web-core` WebAssembly decoder. It reads projects, tickets, Needs You, media and Agents, and follows live events. When enabled, it offers four basic owner writes (answer, snooze or cancel a Needs You request, and send a note or agent message). On the Mac, `ChecklistApp` can open a reviewed build of the same frontend for Media review with the Mac’s own decision controls below the page. Native is the default. [Web client](docs/server/web-client.md#shared-web-and-mac-interface) |
 | Worker skill | `skills/checklist/` | The `checklist` agent skill: quick start, worker, coordinator and reviewer guides, deploy and diagnosis references. [SKILL.md](skills/checklist/SKILL.md) |
-| Quality checker | `server/crates/checklist-quality*`, `quality/` | Enforces file size, complexity, crate, dead-code and copy limits on `server/` and `apps/macos/`, and keeps the frozen legacy baseline. [Code quality limits](docs/agents/code-quality-limits.md) |
+| Quality checker | `server/crates/checklist-quality*`, `quality/` | Enforces file size, complexity, crate, dead-code, SQL catalog and copy limits on `server/` and `apps/macos/`. [Code quality limits](docs/agents/code-quality-limits.md) |
 
 ## Agents and connections
 
@@ -70,10 +70,10 @@ The [quick start](skills/checklist/references/quick-start.md) and the [review ro
 | `deploy/` | Active | `deploy/local/` Compose bundle (server, PostgreSQL, Garage) for one computer, `deploy/nalgrove/` source for the Fleet stack, `deploy/clients/` Mac and Linux client templates and release builders |
 | `docs/` | Active and historical | `docs/server/` server, client and deployment contracts, `docs/agents/` project rules, and domain and MCP contracts at the top level. Some top-level pages describe the retired local app (see below) |
 | `contracts/`, `examples/` | Active | Closed JSON Schemas and matching synthetic examples (assistant schemas are historical) |
-| `quality/` | Active | Quality baseline, exceptions, inventory and the frozen legacy digest |
+| `quality/` | Active | Quality baseline, exceptions and inventory |
 | `templates/project/` | Active | Instruction blocks merged during an authorized Checklist project setup |
-| `scripts/`, `script/` | Mixed | Skill reference, install, public-source and plan checks, plus legacy local-app build, test-instance and cleanup tools |
-| `Package.swift`, `Sources/`, `Tests/`, `Packages/`, `Resources/` | Frozen legacy | Retired local Swift/SQLite app, service and shared package |
+| `scripts/`, `script/` | Active | Skill install/reference, bundle retirement, public-source, wire-contract and effort checks |
+| `Resources/` | Active | App icon assets (`AppIcon.icns`, `AppIcon/`) packaged by `apps/macos/` |
 | `plugins/checklist/` | Cancelled | Retained personal-assistant plugin package |
 
 ## Build and test
@@ -94,7 +94,7 @@ Use warm, incremental builds and run only the affected checks. Never create a fr
 | Code and instruction quality ratchet (Nalgrove hosts) | `/shared/quality/fleet-quality check --changed` |
 | Whitespace errors | `git diff --check` |
 
-[Local server development](docs/server/dev-setup.md) covers toolchains, the local HTTPS bundle in `deploy/local/` and the service gates. [Differential tests](docs/server/difftest.md) compare the server with the retained Swift reference.
+[Local server development](docs/server/dev-setup.md) covers toolchains, the local HTTPS bundle in `deploy/local/` and the service gates. [Differential tests](docs/server/difftest.md) document the server contract and parity test suites.
 
 ## Deploy
 
@@ -108,8 +108,7 @@ Deploys, enrollments and schedules need the owner's authorization. Never edit Po
 
 ## Retired and cancelled parts
 
-- **Local Swift/SQLite app**: the root SwiftPM package (`Package.swift`, `Sources/`, `Tests/`), its `ChecklistService` XPC bundle and the `script/build_and_run.sh` and `script/test_instances.py` tools were the product until cutover 10B. They are frozen under `quality/baseline.toml` for differential parity and rollback only. Pages such as [monorepo workspace](docs/monorepo-workspace.md), [database storage](docs/database-storage.md), [test instances](docs/test-instances.md) and [build plan](docs/build-plan.md), and the historical half of [implementation status](docs/implementation-status.md), describe that app.
-- **Pre-cutover plan check**: `scripts/validate-plan.py` (run as `uv run --no-project --with jsonschema --with pyyaml python scripts/validate-plan.py`) checked the retired app's contracts, examples, Swift catalog and assistant plugin. It no longer passes against the current skill text and public-file list and is kept only as history.
+- **Local Swift/SQLite app and Cutover-10B migration tooling**: the root SwiftPM package (`Package.swift`, `Sources/`, `Tests/`, `Packages/ChecklistShared/`), its `ChecklistService` XPC bundle, legacy local helper scripts (`script/build_and_run.sh`, `script/test_instances.py`, `scripts/validate-plan.py`, etc.), and Cutover-10B SQLite-to-server migration crates/gates (`checklist-cli-move`, `checklist-move-json`, `move_export`, `move_import`, `move_verify`, `s5_move_and_catalog`) were retired from the active tree on 28 December 2026 when the owner ended the rollback window (CL-1017/CL-1022) and remain preserved in git history. Pages such as [monorepo workspace](docs/monorepo-workspace.md), [database storage](docs/database-storage.md), [test instances](docs/test-instances.md) and [build plan](docs/build-plan.md), and the historical half of [implementation status](docs/implementation-status.md), remain as historical documentation.
 - **Personal-assistant integration** (Dot access, named contact and notifications): cancelled by the owner on 22 October 2026 (CL-3 and CL-22). Its contracts and source remain as history, and assistant UI and grants stay disabled. See the [cancellation decision](docs/assistant-plugin.md#cancellation-decision).
 
 ## Documentation

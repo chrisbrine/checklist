@@ -2,16 +2,17 @@
 
 use checklist_store_core::{Error, Primary};
 use sqlx::PgConnection;
-use uuid::Uuid;
 #[cfg(feature = "difftest-fixture")]
 use {
     crate::proof::AdmissionKey,
     checklist_store_core::{Identity, begin_exclusive, check_identity},
     sqlx::PgPool,
+    uuid::Uuid,
 };
 
 /// Exact prevalidated operator proof of the approved snapshot, immutable
 /// import verification and the durable source write/dispatch fence.
+#[cfg(feature = "difftest-fixture")]
 #[derive(Clone, Copy)]
 pub struct CutoverProof {
     pub source_snapshot: [u8; 32],
@@ -26,6 +27,7 @@ pub struct RecoveryFence {
     pub previous: Identity,
 }
 
+#[cfg(feature = "difftest-fixture")]
 pub async fn promote(primary: &Primary, proof: CutoverProof) -> Result<(), Error> {
     let (mut tx, _) = primary.begin_maintenance(None).await?;
     let changed = sqlx::query!(

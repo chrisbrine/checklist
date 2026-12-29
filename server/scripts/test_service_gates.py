@@ -128,160 +128,6 @@ class ServiceGateCleanupTests(unittest.TestCase):
         )
 
 
-class ServiceGateMoveFixtureTests(unittest.TestCase):
-    def test_mixed_scenarios_schedule_s5_separately_from_ordinary_cases(self):
-        start = LOCAL.index("split_s5_cases() {")
-        end = LOCAL.index("run_gate_groups() {", start)
-        harness = r'''
-s5_case=s5::s5_move_and_catalog
-split_s5=false
-CHECKLIST_3I_CASES=$1
-split_s5_cases "$2"
-printf '%s|%s|%s\n' "$split_s5" "$CHECKLIST_3I_CASES" "${CHECKLIST_GATE_SKIP_S5:-0}"
-'''
-        for cases, gate, expected in (
-            ("", "scenarios", "true||1"),
-            ("s5::s5_move_and_catalog,s1::worker", "scenarios", "true|s1::worker|1"),
-            ("s5::s5_move_and_catalog", "scenarios", "false|s5::s5_move_and_catalog|0"),
-            ("s1::worker", "scenarios", "false|s1::worker|0"),
-            ("", "move_verify", "false||0"),
-        ):
-            with self.subTest(cases=cases, gate=gate):
-                result = subprocess.run(["bash", "-euc", LOCAL[start:end] + harness, "--", cases, gate],
-                                        capture_output=True, text=True, timeout=12)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), expected)
-
-    def test_binds_ext4_only_inside_the_scenario_runner(self):
-        start = LIFECYCLE.index("\nprepare_s5_scratch() {")
-        end = LIFECYCLE.index("\ncontainers_removed() {")
-        harness = r'''
-set -euo pipefail
-work=$1/run
-mkdir "$work"
-cargo_env=()
-cargo_mounts=()
-truncate() { [[ $1 == -s && $2 == 2G ]]; touch "$3"; }
-timeout() { printf '%s\n' "${*:4}"; }
-findmnt() { printf '%s\n' ext4; }
-mountpoint() { [[ $* == '-q scratch' ]]; }
-prepare_s5_scratch
-printf 'bind=%s\nenv=%s\n' "${cargo_mounts[*]}" "${cargo_env[*]}"
-timeout() { if [[ $* == *losetup* ]]; then return 0; fi; printf '%s\n' "${*:4}"; }
-remove_s5_scratch
-'''
-        with tempfile.TemporaryDirectory() as folder:
-            result = subprocess.run(["bash", "-c", LIFECYCLE[start:end] + harness, "--", folder],
-                                    capture_output=True, text=True, timeout=12)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            protected = f"{folder}/run-s5"
-            self.assertIn(f"mount -t ext4 -o loop,nodev,nosuid,noexec {protected}/scratch.ext4", result.stdout)
-            self.assertIn(f"src={protected}/scratch/workspace,dst=/srv/appdata/checklist/move/gate", result.stdout)
-            self.assertIn(f"mkdir -m 0700 {protected}/scratch/workspace {protected}/scratch/garage", result.stdout)
-            self.assertIn("env=-e CHECKLIST_GATE_S5_SCRATCH=/srv/appdata/checklist/move/gate", result.stdout)
-            self.assertIn("sudo -n umount scratch", result.stdout)
-            self.assertFalse(Path(protected).exists())
-
-    def test_s5_hook_uses_private_socket_and_host_tool_with_exact_slot_identity(self):
-        start = LIFECYCLE.index("\nstart_s5_durability() {")
-        end = LIFECYCLE.index("\nremove_s5_scratch() (")
-        harness = r'''
-set -euo pipefail
-run=fictional-run-2
-lane=/fixture-slot
-work=/fixture-slot/runs/$run
-slot=2
-pg_id=fixture-database
-garage_image_id=fixture-image
-cargo_env=()
-check_host_input() { :; }
-timeout() { printf '%s\n' "${*:4}"; }
-until_ready() { printf '%s\n' "$*"; }
-start_s5_durability
-wait "$s5_helper"
-printf '%s\n' "${cargo_env[@]}"
-'''
-        result = subprocess.run(["bash", "-c", LIFECYCLE[start:end] + harness],
-                                capture_output=True, text=True, timeout=12)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        relative = "server/crates/checklist-difftest/fixtures/7Ac/s5_durability.py"
-        self.assertIn(f"sudo -n python3 -IB /fixture-slot/{relative} host fictional-run-2 2 "
-                      "fixture-database fixture-image", result.stdout)
-        self.assertIn("10 test -S /fixture-slot/runs/fictional-run-2/s5-garage.sock", result.stdout)
-        assignment, = (line for line in result.stdout.splitlines() if line.startswith("CHECKLIST_7AC_"))
-        self.assertEqual(json.loads(assignment.split("=", 1)[1]),
-                         ["python3", "-B", f"/scratch/{relative}", "relay",
-                          "/scratch/runs/fictional-run-2/s5-garage.sock"])
-
-    def test_admin_is_loopback_with_one_read_only_fixture_token_file(self):
-        setup = REMOTE.split("\nprepare_move_admin() {", 1)[1].split("\nif $has_s3; then", 1)[0]
-        harness = r'''
-set -euo pipefail
-umask 077
-work=$1
-admin_port=20102
-garage_mounts=()
-cargo_mounts=()
-cargo_env=()
-prepare_move_admin
-printf '%s\n' "${garage_mounts[*]}" "${cargo_mounts[*]}" "${cargo_env[*]}"
-'''
-        with tempfile.TemporaryDirectory() as folder:
-            result = subprocess.run(["bash", "-c", "prepare_move_admin() {" + setup + harness, "--", folder],
-                                    capture_output=True, text=True, timeout=12)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            garage, cargo, environment = result.stdout.splitlines()
-            self.assertEqual(garage, cargo)
-            self.assertIn(f"src={folder}/garage-admin-token,dst=/run/checklist-gate-garage-admin,readonly", garage)
-            self.assertIn("CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN=http://127.0.0.1:20102", environment)
-            self.assertIn("CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE=/run/checklist-gate-garage-admin", environment)
-            config = (Path(folder) / "garage.toml").read_text()
-            self.assertIn('api_bind_addr = "127.0.0.1:20102"', config)
-            self.assertIn('admin_token_file = "/run/checklist-gate-garage-admin"', config)
-            self.assertEqual((Path(folder) / "garage-admin-token").stat().st_mode & 0o777, 0o600)
-
-    def test_move_sdk_is_bootstrapped_only_when_needed(self):
-        start = REMOTE.index("        if [[ -n ${CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE:-} ]]")
-        end = REMOTE.index("        if [[ -v CHECKLIST_4B_PG_TOOLS ]]", start)
-        harness = r'''
-present=$1
-if [[ $present != ordinary ]]; then
-    CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE=/fixture-token
-fi
-python3() { [[ $present == installed ]]; }
-timeout() { printf '%s\n' "${*:3}"; }
-'''
-        for present in ("ordinary", "installed", "missing"):
-            with self.subTest(present=present):
-                result = subprocess.run(["bash", "-euc", harness + REMOTE[start:end], "--", present],
-                                        capture_output=True, text=True, timeout=12)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                if present == "missing":
-                    self.assertEqual(result.stdout.splitlines(), [
-                        "90 apt-get -qq update",
-                        "90 apt-get -qq install -y --no-install-recommends python3-boto3",
-                    ])
-                else:
-                    self.assertEqual(result.stdout, "")
-
-    def test_exact_s5_starts_without_precreating_its_managed_bucket(self):
-        start = REMOTE.index('    buckets=("$(fixture_constant EXPORTS)")')
-        end = REMOTE.index("    for bucket", start)
-        harness = r'''
-s5_case=s5::s5_move_and_catalog
-CHECKLIST_3I_CASES=$1
-fixture_constant() { printf '%s\n' "$1"; }
-'''
-        for cases, buckets in (("", ["EXPORTS", "MANAGED"]),
-                               ("s5::s5_move_and_catalog", ["EXPORTS"])):
-            with self.subTest(cases=cases):
-                script = harness + REMOTE[start:end] + 'printf "%s\\n" "${buckets[@]}"'
-                result = subprocess.run(["bash", "-euc", script, "--", cases],
-                                        capture_output=True, text=True, timeout=12)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), buckets)
-
-
 class ServiceGateParallelTests(unittest.TestCase):
     def run_selection(self, scenario, *gates):
         self.assertTrue("\nrun_gate_groups() {" in LOCAL, "missing parallel dispatcher")
@@ -311,12 +157,7 @@ run() {
         printf 'busy: %s\n' "${selected[*]}"
         return 75
     fi
-    if [[ $role == test && $run_id == *-s5* ]]; then
-        [[ $CHECKLIST_3I_CASES == s5::s5_move_and_catalog && $CHECKLIST_GATE_SKIP_S5 == 0 ]]
-        printf 'isolated: %s\n' "${selected[*]}"
-    else
-        printf '%s: %s\n' "$role" "${selected[*]}"
-    fi
+    printf '%s: %s\n' "$role" "${selected[*]}"
     if [[ $role == build && $scenario == build-fails ]]; then return 42; fi
     if [[ $role == test && $scenario == test-fails && ${selected[0]} == activity ]]; then return 101; fi
     if [[ $role == build && $scenario == cancel ]]; then
@@ -346,19 +187,18 @@ run "$@"
         self.assertEqual(result.stdout, "single: activity\n")
 
     def test_single_target_with_root_setup_uses_the_prebuilt_dispatcher(self):
-        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage", "move_verify", "store_admission"):
+        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage", "store_admission"):
             with self.subTest(gate=gate):
                 result = self.run_selection("success", gate)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                isolated = "isolated: scenarios\n" if gate == "scenarios" else ""
-                self.assertEqual(result.stdout, f"compile: {gate}\nbuild: {gate}\n{isolated}")
+                self.assertEqual(result.stdout, f"compile: {gate}\nbuild: {gate}\n")
 
     def test_capture_gates_can_use_read_only_test_workers(self):
         result = self.run_selection("success", "s3_backend", "native_capture", "scenarios")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
             "compile: s3_backend native_capture scenarios", "build: s3_backend",
-            "test: native_capture", "test: scenarios", "isolated: scenarios",
+            "test: native_capture", "test: scenarios",
         ])
 
     def test_build_failure_starts_no_consumers(self):
@@ -610,23 +450,19 @@ cargo() { printf 'cargo=%s\n' "$*"; }
                                 capture_output=True, text=True, timeout=12)
         self.assertEqual(result.returncode, 49, result.stderr)
 
-    def test_split_catalog_and_move_verifier_gates_register_their_dependencies(self):
+    def test_split_catalog_and_assembled_gates_register_their_dependencies(self):
         config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
         for gate, cases, flags in (
-            ("catalog_scoped", "", "true true true true false false false false"),
-            ("move_import", "", "true true true false true false false false"),
-            ("move_verify", "", "true true true false true false true false"),
-            ("parity_projects", "", "true true false true false false false false"),
-            ("native_capture", "", "true true true false false true false false"),
-            ("scenarios", "", "true true true true true true true true"),
-            ("scenarios", "s1::s1_agent_work_cycle", "true true true true true true false false"),
-            ("scenarios", "s5::s5_move_and_catalog", "true true true true true true true true"),
+            ("catalog_scoped", "", "true true true true false"),
+            ("parity_projects", "", "true true false true false"),
+            ("native_capture", "", "true true true false true"),
+            ("scenarios", "", "true true true true true"),
+            ("scenarios", "s1::s1_agent_work_cycle", "true true true true true"),
         ):
             with self.subTest(gate=gate, cases=cases):
                 script = ("configure_gates() {" + config + f'\nCHECKLIST_3I_CASES={quote(cases)}\n'
                           'role=test\nconfigure_gates "$@"\n'
-                          'echo "$has_s3 $has_db $has_client $has_assembly $has_move_import $has_native_capture '
-                          '$has_move_admin $has_s5"\n'
+                          'echo "$has_s3 $has_db $has_client $has_assembly $has_native_capture"\n'
                           'echo "${test_flags[*]}"')
                 result = subprocess.run(["bash", "-euc", script, "--", gate],
                                         capture_output=True, text=True, timeout=12)
@@ -665,7 +501,6 @@ run_case() {
         harness = r'''
 CHECKLIST_GATE_USER=42:43
 CHECKLIST_GATE_ASSEMBLIES='catalog_scoped scenarios parity_storage'
-CHECKLIST_GATE_S5_SCRATCH=/srv/appdata/checklist/move/gate
 CHECKLIST_3I_SCRATCH=/gate-run
 setpriv() { printf 'dropped %s\n' "$*"; }
 probe() { printf 'direct %s %s\n' "$CHECKLIST_3I_SCRATCH" "$*"; }
@@ -680,7 +515,7 @@ run_gate_binary client_protocol probe ordinary
                                 capture_output=True, text=True, timeout=12)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            "direct /srv/appdata/checklist/move/gate exact-scenario",
+            "direct /gate-run exact-scenario",
             "dropped --reuid 42 --regid 43 --clear-groups -- probe ordinary-catalog",
             "direct /gate-run exact-parity",
             "dropped --reuid 42 --regid 43 --clear-groups -- probe capture",

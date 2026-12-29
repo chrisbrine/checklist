@@ -1,7 +1,6 @@
 mod clippy;
 mod compiler_coverage;
 mod copies;
-mod legacy_swift;
 mod lexical;
 mod manifests;
 mod registry;
@@ -64,10 +63,9 @@ pub fn run(
     }
     let args = Arguments::parse(args)?;
     let root = &Path::new(&args.root).canonicalize()?;
-    if args.legacy_digest || args.update_sql_catalog {
-        return run_special_mode(root, &args, output);
+    if args.update_sql_catalog {
+        return run_update_sql_catalog(root, output);
     }
-    legacy_swift::check(root)?;
     let mut tree = Tree::read(root)?;
     let mut coverage = Coverage::default();
     let findings = collect(&mut tree, root, &args, &mut coverage)?;
@@ -97,16 +95,7 @@ pub fn run(
     Ok(assessment.issues.is_empty())
 }
 
-fn run_special_mode(
-    root: &Path,
-    args: &Arguments,
-    output: &mut impl std::io::Write,
-) -> Result<bool> {
-    if args.legacy_digest {
-        writeln!(output, "{}", legacy_swift::fingerprint(root)?)?;
-        return Ok(true);
-    }
-    legacy_swift::check(root)?;
+fn run_update_sql_catalog(root: &Path, output: &mut impl std::io::Write) -> Result<bool> {
     let mut tree = Tree::read(root)?;
     let metadata = manifests::metadata(&root.join("server"), None)?;
     let _ = manifests::findings(root, &mut tree, &metadata)?;
@@ -235,7 +224,6 @@ struct Arguments {
     previous: Option<String>,
     previous_exceptions: Option<String>,
     emit: bool,
-    legacy_digest: bool,
     update_sql_catalog: bool,
 }
 
@@ -282,7 +270,6 @@ impl Arguments {
             "--clippy-assembled" => self.clippy_assembled = true,
             "--strict-clippy" => self.strict_clippy = true,
             "--emit-baseline" => self.emit = true,
-            "--legacy-swift-digest" => self.legacy_digest = true,
             "--update-sql-catalog" => self.update_sql_catalog = true,
             _ => return false,
         }

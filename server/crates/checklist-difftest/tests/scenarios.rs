@@ -32,8 +32,5 @@ mod backup_paths;
 mod worker;
 use upload::{app_transfer, operation_result, wait_for_transfer_end};
 
-#[path = "scenarios/s5.rs"]
-mod s5;
-
 #[path = "scenario_support/desktop_broker.rs"]
 mod desktop_broker;

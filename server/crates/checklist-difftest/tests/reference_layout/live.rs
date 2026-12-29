@@ -7,9 +7,10 @@ use crate::oracle::{
 };
 use sqlx::PgPool;
 
-const IMPORTER: &str = include_str!(
-    "../../../checklist-store-records/src/importer/statements/epic_proof_insert_epic_incoming_refs.sql"
-);
+const IMPORTER: &str = "WITH named AS MATERIALIZED (
+    SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[])
+)
+SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))";
 
 /// Writes interleaved with L0 rollback rebuild batches: token changes, project moves, inserts
 /// and deletes on rows the rebuild has already passed and on rows it has not reached yet.

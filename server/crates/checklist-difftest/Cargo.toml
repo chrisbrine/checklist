@@ -10,10 +10,6 @@ test = false
 bench = false
 
 [[test]]
-name = "move_verify"
-path = "tests/move_verify.rs"
-
-[[test]]
 name = "parity_storage_access"
 path = "tests/parity_storage_access.rs"
 

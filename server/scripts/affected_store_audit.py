@@ -14,8 +14,7 @@ SUB_HARNESS_ENTRIES = {
     "media_intake": "server/crates/checklist-difftest/tests/media_intake/selected.rs",
 }
 NON_STORE_TARGETS = frozenset({
-    "client_protocol", "deployed_edge", "mac_supervisor", "move_export",
-    "move_import", "move_verify", "s3_backend", "server_base",
+    "client_protocol", "deployed_edge", "mac_supervisor", "s3_backend", "server_base",
 })
 CRATE_TOKEN_RE = re.compile(r"\b(checklist_[a-z0-9_]+)\b")
 GROUPED_USE_RE = re.compile(
@@ -252,7 +251,7 @@ def _record_file_requirements(checkout, dependencies, target, rel, required):
     for tok in set(CRATE_TOKEN_RE.findall(stream)):
         if (crate := tok.replace("_", "-")) in dependencies:
             required[crate].add(target)
-    if rel.endswith(("identity/fixtures.rs", "scenario_support/swift_reference.rs")) or "/identity_support/" in rel:
+    if rel.endswith("identity/fixtures.rs") or "/identity_support/" in rel:
         return None
     parts = ["\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))]
     for inc in INCLUDE_STR_RE.findall(text):

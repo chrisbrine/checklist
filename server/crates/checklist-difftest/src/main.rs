@@ -1,72 +1,22 @@
-use checklist_difftest::{
-    DEV_FEATURES_ARGS,
-    invocation::{Comparison, PAIRED_TARGETS, paired_target, paired_tests},
-};
+use checklist_difftest::invocation::{Comparison, PAIRED_TARGETS, paired_target, paired_tests};
 use checklist_quality_compiler::cargo_command;
 use std::{env, fs::OpenOptions, io::Write, process::ExitCode};
 
 fn main() -> ExitCode {
-    let mut args: Vec<_> = env::args().skip(1).collect();
-    let comparison = match Comparison::parse(args.clone()) {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let comparison = match Comparison::parse(args) {
         Ok(comparison) => comparison,
         Err(error) => return fail(error),
     };
     if comparison.suite == "3I" {
         return assembled(comparison).map_or_else(|error| fail(&error), |()| ExitCode::SUCCESS);
     }
-    if comparison.suite != "2D" {
-        return fail("comparison suites are 2D and 3I");
+    if comparison.suite == "2D" {
+        return fail(
+            "suite 2D Swift reference comparison retired with the root local Mac app (CL-1022)",
+        );
     }
-    let evidence_flag = args
-        .iter()
-        .position(|arg| arg == "--evidence")
-        .expect("validated evidence flag");
-    if args[evidence_flag + 1] != "-" {
-        let Ok(base) = env::current_dir() else {
-            eprintln!("could not resolve the evidence path from the caller's directory");
-            return ExitCode::FAILURE;
-        };
-        let Ok(evidence) = base
-            .join(&args[evidence_flag + 1])
-            .into_os_string()
-            .into_string()
-        else {
-            eprintln!("the evidence path must be UTF-8");
-            return ExitCode::FAILURE;
-        };
-        args[evidence_flag + 1] = evidence;
-    }
-    run_2d_harness(&args)
-}
-
-fn run_2d_harness(args: &[String]) -> ExitCode {
-    // The integration runner owns the HTTP, signing and PostgreSQL dependencies.
-    // Invoke the same executable Cargo uses for the component gate.
-    let mut invocation = cargo_command(env!("CARGO"));
-    invocation
-        .args(["test", "--locked", "-p", "checklist-difftest"])
-        .args(DEV_FEATURES_ARGS)
-        .args([
-            "--test",
-            "harness",
-            "compare_reference",
-            "--",
-            "--ignored",
-            "--exact",
-            "--nocapture",
-        ]);
-    for (index, value) in args.iter().enumerate() {
-        invocation.env(format!("CHECKLIST_DIFF_ARG_{index}"), value);
-    }
-    invocation.env("CHECKLIST_DIFF_ARG_COUNT", args.len().to_string());
-    match invocation.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::FAILURE,
-        Err(_) => {
-            eprintln!("could not start the differential integration runner");
-            ExitCode::FAILURE
-        }
-    }
+    fail("comparison suite is 3I")
 }
 
 fn fail(error: &str) -> ExitCode {

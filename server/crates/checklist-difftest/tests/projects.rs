@@ -5,14 +5,8 @@ mod epic_reference_lifecycle;
 mod epic_reference_trigger;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
-#[cfg(target_os = "macos")]
-#[path = "projects/reference.rs"]
-mod reference;
 #[path = "projects/scenarios.rs"]
 mod scenarios;
-#[cfg(target_os = "macos")]
-#[path = "scenario_support/swift_reference.rs"]
-mod swift_reference;
 
 #[tokio::test]
 async fn taxonomy_contract() {
@@ -100,42 +94,6 @@ postgres_case!(scale_history, 9);
 postgres_case!(guards, 10);
 postgres_case!(reads_and_import, 11);
 postgres_case!(worker_authority, 12);
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-#[ignore = "requires the fixed incremental Swift reference lane and disposable PostgreSQL 19"]
-async fn paired_3a() {
-    assert!(
-        std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-        "use a disposable PostgreSQL 19 database"
-    );
-    let selected = std::env::var("CHECKLIST_3A_CASE").ok();
-    let cases: Vec<_> = CASES
-        .iter()
-        .copied()
-        .filter(|(name, _)| {
-            selected
-                .as_deref()
-                .is_none_or(|cases| cases.split(',').any(|case| case == *name))
-        })
-        .collect();
-    assert!(!cases.is_empty(), "unknown 3A case");
-    let reference = reference::run(&cases);
-    for (name, script) in cases {
-        let start = std::time::Instant::now();
-        let rust = scenarios::run(name, script).await;
-        let swift = reference[name].as_object().expect("Swift reference case");
-        for (id, expected) in swift {
-            let expected = scenarios::paired_expectation(script, id, expected);
-            assert_eq!(rust[id], expected, "3A {name}, step {id}");
-        }
-        assert_eq!(rust.as_object().unwrap().len(), swift.len(), "3A {name}");
-        println!(
-            "3A paired {name}: Rust {:?}; selected observations matched",
-            start.elapsed()
-        );
-    }
-}
 
 #[test]
 fn paired_gate_expects_rust_key_lookup_details() {

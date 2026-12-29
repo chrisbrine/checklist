@@ -38,6 +38,13 @@ fn prebuilt_command(binary: OsString, case: Option<&OsString>) -> Command {
     command
 }
 
+const DEV_FEATURES_ARGS: [&str; 4] = [
+    "-p",
+    "checklist-dev-features",
+    "--features",
+    "checklist-dev-features/difftest-fixture",
+];
+
 fn cargo_command(case: Option<&OsString>) -> Command {
     // Run the PostgreSQL tests with the runtime package that owns them.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -45,7 +52,7 @@ fn cargo_command(case: Option<&OsString>) -> Command {
     command
         .current_dir(workspace)
         .args(["test", "--locked", "-p", "checklist-store-runtime"])
-        .args(checklist_difftest::DEV_FEATURES_ARGS)
+        .args(DEV_FEATURES_ARGS)
         .arg("--lib");
     if let Some(case) = case {
         command
@@ -76,5 +83,5 @@ fn store_admission_cargo_command_strips_package_and_manifest_env() {
             .all(|(k, v)| v.is_none() || !checklist_quality_compiler::is_package_cargo_env(k))
     );
     let store_args: Vec<_> = store_cmd.get_args().collect();
-    assert!(store_args.windows(4).any(|w| w == checklist_difftest::DEV_FEATURES_ARGS));
+    assert!(store_args.windows(4).any(|w| w == DEV_FEATURES_ARGS));
 }

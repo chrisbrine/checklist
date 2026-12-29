@@ -304,21 +304,12 @@ class SlowCleanupTests(unittest.TestCase):
                 if case == "symlink-leaf":
                     self.assertTrue(link.is_symlink(), result.stdout)
 
-    def test_left_s5_scratch_is_named_and_audit_does_not_promise_retry(self):
-        with self.subTest(case="s5-scratch"):
-            s5_dir = self.root / "runs" / f"{RUN}-s5"
-            s5_dir.mkdir()
-            result = self.worker(0, containers=NEVER, network=NEVER)
-            self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn(f"  - S5 scratch {s5_dir}\n", result.stdout)
-            self.assertIn("Left behind, the next gate run tries again:", result.stdout)
-        with self.subTest(case="audit-role"):
-            self.setUp()
-            audit = self.shell("role=audit\nexit 0", containers=NEVER, network=NEVER)
-            self.assertEqual(audit.returncode, 1, audit.stdout)
-            self.assertIn("cleanup NOT CONFIRMED (", audit.stdout)
-            self.assertIn("Left behind:\n", audit.stdout)
-            self.assertNotIn("the next gate run tries again", audit.stdout)
+    def test_audit_cleanup_failure_does_not_promise_retry(self):
+        audit = self.shell("role=audit\nexit 0", containers=NEVER, network=NEVER)
+        self.assertEqual(audit.returncode, 1, audit.stdout)
+        self.assertIn("cleanup NOT CONFIRMED (", audit.stdout)
+        self.assertIn("Left behind:\n", audit.stdout)
+        self.assertNotIn("the next gate run tries again", audit.stdout)
 
 
 class CleanupSummaryTests(unittest.TestCase):
@@ -372,24 +363,24 @@ class CleanupSummaryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("cleanup: NOT CONFIRMED in fixture-2", result.stdout)
 
-    def test_isolated_s5_test_failure_keeps_its_exit_code(self):
+    def test_group_test_failure_keeps_its_exit_code(self):
         for code in (101, 124):
             with self.subTest(code=code):
                 worker = (
                     'mkdir -p "$3/group-reports"\n'
-                    f'code=0; if [[ $2 == *-s5* ]]; then code={code}; fi\n'
+                    f'code=0; if [[ $2 == *-2 ]]; then code={code}; fi\n'
                     'printf \'{"run":"%s","status":%d,"cleanup":"ok"}\' "$2" "$code" > "$3/group-reports/$2.json"\n'
                     'exit "$code"\n')
-                result = self.launch(worker, "scenarios")
+                result = self.launch(worker, "activity", "s3_backend")
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-                self.assertIn("tests: FAILED in fixture-s5", result.stdout)
+                self.assertIn("tests: FAILED in fixture-2", result.stdout)
         worker = (
             'mkdir -p "$3/group-reports"\n'
-            'state=ok; if [[ $2 == *-s5* ]]; then state="not confirmed"; fi\n'
+            'state=ok; if [[ $2 == *-2 ]]; then state="not confirmed"; fi\n'
             'printf \'{"run":"%s","status":0,"cleanup":"%s"}\' "$2" "$state" > "$3/group-reports/$2.json"\n')
-        result = self.launch(worker, "scenarios")
+        result = self.launch(worker, "activity", "s3_backend")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("cleanup: NOT CONFIRMED in fixture-s5", result.stdout)
+        self.assertIn("cleanup: NOT CONFIRMED in fixture-2", result.stdout)
 
 
 if __name__ == "__main__":

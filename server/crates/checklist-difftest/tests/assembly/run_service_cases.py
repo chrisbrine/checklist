@@ -15,7 +15,7 @@ import tarfile
 SERVER = Path(__file__).resolve().parents[4]
 GATES = {
     "activity", "authority", "backup_records", "catalog", "catalog_scoped",
-    "client_protocol", "communication", "identity", "move_import", "move_verify",
+    "client_protocol", "communication", "identity",
     "object_lifecycle", "owner_slice", "parity", "parity_communication", "parity_media",
     "parity_projects", "parity_storage", "parity_storage_access", "parity_streams",
     "parity_workflow", "projects", "review", "s3_backend", "scenarios",

@@ -149,7 +149,7 @@ pub fn transcript_stem(name: &OsString) -> Option<&str> {
 }
 
 /// Parse a canonical 36-byte non-nil UUID string.
-pub fn parse_uuid(stem: &str) -> Option<Uuid> {
+fn parse_uuid(stem: &str) -> Option<Uuid> {
     (stem.len() == 36)
         .then(|| Uuid::parse_str(stem).ok())?
         .filter(|id| !id.is_nil())

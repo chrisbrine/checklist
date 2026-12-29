@@ -371,10 +371,8 @@ class AffectedTests(unittest.TestCase):
                 self.assertTrue(targets <= self.fixture_targets(path))
 
     def test_native_assembly_fixture_scripts_keep_the_prior_targets(self):
-        for name in ("run_service_cases.py", "swift_reference.py"):
-            path = f"{DIFF_ROOT}/tests/assembly/{name}"
-            with self.subTest(path=path):
-                self.assertTrue({"native_capture", "native_cli"} <= self.fixture_targets(path, "build"))
+        path = f"{DIFF_ROOT}/tests/assembly/run_service_cases.py"
+        self.assertTrue({"native_capture", "native_cli"} <= self.fixture_targets(path, "build"))
 
     def test_test_edits_are_linted_and_run_as_named_targets(self):
         for path in ("tests/store_admission/main.rs", "tests/store_admission/helper.rs",
@@ -399,18 +397,6 @@ class AffectedTests(unittest.TestCase):
                                   "retention_records", "s3_backend",
                                   "server_base", "store_admission"])
 
-    def test_move_export_fixture_selects_just_its_gate_and_prebuilds_the_cli(self):
-        packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
-            ("move_export", "tests/move_export.rs"), ("extra", "tests/extra.rs"),
-        ])]
-        with patch("affected.workspace_packages", return_value=packages):
-            _, commands, gates = plan(ROOT, {f"{DIFF_ROOT}/fixtures/7Aa/source.sql"}, "test")
-        self.assertEqual(gates, {"move_export"})
-        self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist", *UNI],
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_export", *UNI],
-        ])
-
     def test_client_stdio_gate_prebuilds_the_real_and_synthetic_shims(self):
         packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
             ("client_protocol", "tests/client_protocol.rs"),
@@ -421,18 +407,6 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(commands, [
             CLIENT_FIXTURE_BUILD,
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "client_protocol", *UNI],
-        ])
-
-    def test_move_verifier_fixture_selects_its_destination_gate(self):
-        packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
-            ("move_import", "tests/move_import.rs"), ("move_verify", "tests/move_verify.rs"),
-        ])]
-        with patch("affected.workspace_packages", return_value=packages):
-            _, commands, gates = plan(ROOT, {f"{DIFF_ROOT}/fixtures/7Ac/test_verify.py"}, "test")
-        self.assertEqual(gates, {"move_verify"})
-        self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist", *UNI],
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_verify", *UNI],
         ])
 
     def test_identity_fixture_selects_consuming_gates(self):
@@ -485,17 +459,6 @@ class AffectedTests(unittest.TestCase):
     def test_build_includes_an_edited_differential_library(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/src/lib.rs", "build"), [
             ["cargo", "build", "--locked", "-p", "checklist-difftest", *UNI],
-        ])
-
-    def test_build_keeps_library_and_gates_from_the_same_path(self):
-        paths = {f"{DIFF_ROOT}/src/move_verify/storage_projection.py"}
-        difftest = package("checklist-difftest", tests=[("move_verify", "tests/move_verify.rs")])
-        with patch("affected.workspace_packages", return_value=[difftest]):
-            _, commands, _ = plan(ROOT, paths, "build")
-        self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-difftest", *UNI],
-            ["cargo", "test", "--locked", "-p", "checklist-difftest",
-             "--test", "move_verify", "--no-run", *UNI],
         ])
 
     def test_build_keeps_the_differential_library_and_named_test_selections(self):

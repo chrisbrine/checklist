@@ -11,7 +11,6 @@ set -euo pipefail
 work=$1
 pg=fixture-pg
 has_pg_tools=true
-has_s5=false
 has_pg_cluster_tools=true
 cargo_mounts=()
 cargo_env=()

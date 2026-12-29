@@ -45,9 +45,11 @@ impl RustSlice {
         );
         let (fixture, project_id, worker) = seed_rust_fixture().await?;
         let router =
-            checklist_api_identity::identity::router(fixture.service.clone(), project, |_| false).merge(
-                checklist_api::owner_settings_slice::router(fixture.service.clone(), project),
-            );
+            checklist_api_identity::identity::router(fixture.service.clone(), project, |_| false)
+                .merge(checklist_api::owner_settings_slice::router(
+                    fixture.service.clone(),
+                    project,
+                ));
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -69,14 +71,6 @@ impl RustSlice {
 
     pub(super) fn project(&self) -> &str {
         &self.project_id
-    }
-
-    pub(super) fn metadata(&self) -> Value {
-        let digest = std::env::current_exe()
-            .ok()
-            .and_then(|path| crate::script::file_digest(&path).ok());
-        json!({"binary_sha256": digest, "protocol":"HTTP/1.1", "transport":"3A0 app HTTP",
-            "capabilities":[GET, SAVE], "stderr":"no separate service process"})
     }
 
     pub(super) async fn invoke(

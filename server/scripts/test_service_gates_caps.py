@@ -243,14 +243,11 @@ class FixtureBatchTests(unittest.TestCase):
         return result.stdout.strip()
 
     def test_gates_reaching_durability_guards_keep_default_durability(self):
-        # protect_upgrade (backup_records), the move importer (move_import,
-        # move_verify, scenarios) and move_verify's PostgreSQL readiness check
-        # refuse fsync, full_page_writes or synchronous_commit off (CL-775, CL-790).
-        for gate in ("backup_records", "move_import", "move_verify", "scenarios"):
-            with self.subTest(gate=gate):
-                self.assertEqual(self.durable(gate), "durable=true")
+        # protect_upgrade (backup_records) refuses fsync, full_page_writes or
+        # synchronous_commit off (CL-775, CL-790).
+        self.assertEqual(self.durable("backup_records"), "durable=true")
         for gate in ("identity", "owner_slice", "store_admission", "object_retention", "triages",
-                     "server_base", "catalog", "catalog_scoped", "parity_projects",
+                     "server_base", "catalog", "catalog_scoped", "scenarios", "parity_projects",
                      "parity_communication", "parity_media", "parity_storage",
                      "parity_storage_access", "parity_streams", "parity_workflow", "native_cli"):
             with self.subTest(gate=gate):

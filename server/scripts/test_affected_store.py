@@ -13,11 +13,10 @@ from test_affected import FIXTURE_TARGETS, PACKAGES, ROOT, package
 
 _DOMAIN_EXCLUDED = {
     "server_base", "s3_backend", "deployed_edge", "mac_supervisor", "object_lifecycle",
-    "attachment_read_replay", "move_export", "move_verify", "physical_host_enrollment",
+    "attachment_read_replay", "physical_host_enrollment",
     "backup_attention_parity", "storage_incomplete_retirement",
 }
-_COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edge",
-                  "mac_supervisor", "move_export", "move_verify"}
+_COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edge", "mac_supervisor"}
 # (crate, required_gates, excluded_gates, unrelated_crate, max_gates)
 # Pass 30 raised tickets, triage, review (60 -> 63), communication (68 -> 69) and
 # media-authoring (66 -> 68) by three gates: CL-570 ticket_search and CL-639
@@ -98,9 +97,9 @@ STORE_AREA_CASES = (
      {"projects", "triages", "review", "authority", "backup_records", "identity"},
      "checklist-store-tickets", 30),
     ("checklist-store-records",
-     {"backup_records", "move_import", "move_verify", "project_transfer", "parity_storage", "scenarios", "catalog"},
+     {"backup_records", "project_transfer", "parity_storage", "scenarios"},
      {"projects", "triages", "review", "authority", "media_authoring", "communication", "identity"},
-     "checklist-store-tickets", 12),
+     "checklist-store-tickets", 10),
     ("checklist-store-agent-service",
      {"automatic_machine_host", "existing_machine_host", "browser_reader_m2", "browser_owner_writes",
       "owner_agents", "owner_agent_roster", "native_t3", "native_handoff", "parity_communication",
@@ -243,7 +242,7 @@ class AffectedStoreTests(unittest.TestCase):
                 self.assertEqual(self.routes.for_path(path, False)[2] & SHARED_GATES, expected)
         direct = {g for g in SHARED_GATES if "checklist-object-operations" in GATE_PACKAGES[g]}
         self.assertEqual(direct, {"browser_media_review", "browser_ticket_records"})
-        cli = {"move_export", "move_import", "move_verify", "client_protocol", "parity_storage_access"}
+        cli = {"client_protocol", "parity_storage_access"}
         for name in ("tickets", "triage"):
             packages, _, gates = self.routes.for_path(f"crates/checklist-store-{name}/src/lib.rs", False)
             self.assertIn("checklist-cli", packages)
@@ -300,7 +299,7 @@ class AffectedStoreTests(unittest.TestCase):
     def test_cl674_regression_guards_cover_service_access_and_registry_gates(self):
         registry_required = {
             "projects", "authority", "review", "communication", "activity", "media_authoring",
-            "media_decisions_terminal", "media_intake", "move_import", "owner_agents",
+            "media_decisions_terminal", "media_intake", "owner_agents",
             "owner_inbox", "owner_slice", "project_transfer", "retention_records", "triages",
         }
         _, _, gates = self.routes.for_path(f"{self.crate_dirs['checklist-api-registry']}/src/lib.rs", build_only=False)
@@ -426,7 +425,7 @@ class AffectedStoreTests(unittest.TestCase):
                 (target, f"tests/{target}.rs") for target in sorted(FIXTURE_TARGETS)
             ]),
         ]
-        prior_targets = FIXTURE_TARGETS - {"client_protocol", "move_export", "s3_backend"}
+        prior_targets = FIXTURE_TARGETS - {"client_protocol", "s3_backend"}
         for filename in (
             "migrations/020000_baseline.sql", "migrations/020100_identity.sql",
             "migrations/030100_projects.sql", "migrations/040100_object_lifecycle.sql",

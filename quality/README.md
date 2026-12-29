@@ -1,6 +1,6 @@
 # Checklist code quality
 
-`AGENTS.md` and its [code quality limits](../docs/agents/code-quality-limits.md) define the limits for `server/` and `apps/macos/`. The legacy Swift package at the repository root remains frozen until 10B. The checker compares the root package inputs to their recorded SHA-256 digest.
+`AGENTS.md` and its [code quality limits](../docs/agents/code-quality-limits.md) define the limits for `server/` and `apps/macos/`. The legacy local Swift package at the repository root and its `quality/legacy-swift.sha256` freeze check were retired on 28 December 2026 when the owner ended the Cutover-10B rollback window (CL-1017/CL-1022).
 
 ## Limits and enforcement
 
@@ -105,9 +105,7 @@ dev-dependencies = []
 ### Staged commit check
 
 Run this from the root checkout. The export reads the index and the previous caps come from
-`HEAD`. The tracked Swift digest covers `Package.swift`, `Package.resolved`, `Sources/`,
-`Tests/` and `Packages/ChecklistShared/`. Compare the digest to the accepted copy to keep
-the freeze in force through cutover 10B.
+`HEAD`.
 
 ```sh
 set -eu
@@ -117,10 +115,6 @@ mkdir "$staged/tree"
 git checkout-index --all --prefix="$staged/tree/"
 git show HEAD:quality/baseline.toml > "$staged/baseline.toml"
 git show HEAD:quality/exceptions.toml > "$staged/exceptions.toml"
-if git cat-file -e HEAD:quality/legacy-swift.sha256 2>/dev/null; then
-    git show HEAD:quality/legacy-swift.sha256 > "$staged/legacy-swift.sha256"
-    cmp "$staged/legacy-swift.sha256" "$staged/tree/quality/legacy-swift.sha256"
-fi
 (cd "$staged/tree/server" && cargo fmt --all --check)
 CARGO_TARGET_DIR="$repo/server/target/lane-quality" CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true \
     nice -n 10 perl -e 'alarm shift; exec @ARGV or die $!' 1800 \

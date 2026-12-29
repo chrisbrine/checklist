@@ -1,6 +1,6 @@
 # Implementation status
 
-This page separates the **current deployed Rust server and clients** (December 2026) from the **retained historical record of the pre-cutover local macOS/SQLite Swift app** (October–November 2026, retired at cutover 10B). Historical provider, storage and installation receipts remain below at their original dates for audit and parity reference; they are not current operating procedures.
+This page separates the **current deployed Rust server and clients** (December 2026) from the **historical record of the pre-cutover local macOS/SQLite Swift app** (October–November 2026, retired at cutover 10B; rollback window ended and root package removed by owner decision on 28 December 2026, CL-1017/CL-1022). Historical provider, storage and installation receipts remain below at their original dates for audit reference; they are not current operating procedures.
 
 ## Active deployment and clients (December 2026)
 
@@ -9,7 +9,7 @@ This page separates the **current deployed Rust server and clients** (December 2
 - **Rust server (`server/`)**: `checklist-server` (HTTPS API, Streamable HTTP MCP, SSE events, domain rules and background workers over PostgreSQL 19 via SQLx), `checklist-transfer-edge` (exact-hash object serving over S3-compatible Garage 2.6) and `checklist-web-gateway` (private browser session proxy). Modular local checks run with `cd server && ./scripts/check.sh` and `./scripts/service-gates.sh` ([dev setup](server/dev-setup.md)). Production on Nalgrove deploys reviewed `origin/main` commits via `/shared/bin/checklist-deploy <40-char sha> --wait`; every native switch closes Checklist web until `web_reopen` or a qualified `manage.sh web-open` confirms `web=open readiness=ready` ([deploy procedure](../skills/checklist/references/deploy.md)).
 - **Current macOS client (`apps/macos/`)**: `ChecklistRemoteMac` (`ChecklistApp`, SwiftUI front end over HTTPS with device-only Secure Enclave signing and no user-presence prompts per the 4 December 2026 owner direction; ships no `ChecklistService`, GRDB or local SQLite database) bundled with the signed Rust `checklist` CLI and machine host ([macOS client](server/ui.md)). Includes Tickets, Epics, Needs You, Media review and the read-only **Agents** section (owner directions, 18 November and 1 December 2026; grants no authority). Checks run with `./apps/macos/scripts/check.sh`; deploys run on adama via `apps/macos/scripts/deploy_mac.sh <commit>` and retire old bundles to Trash via `script/retire_old_bundles.py`.
 - **Private web client (`apps/web/` + `checklist-web-core` Wasm)**: served behind Authelia, dedicated Caddy edge (`:8444`) and `checklist-web-gateway` ([web client](server/web-client.md)). Built with `./apps/web/build.sh --target web` (or `--target macos` for the WKWebView shell) and tested with `node --test apps/web/*.test.js`.
-- **Retained legacy local Swift app (`Sources/`, `Tests/`, `Package.swift` at repo root)**: retired at cutover 10B and frozen under `quality/baseline.toml` for differential parity and rollback only ([code quality limits](agents/code-quality-limits.md)).
+- **Retired legacy local Swift app & Cutover-10B migration tooling (owner decision, 28 December 2026; CL-1017/CL-1022)**: the Cutover-10B rollback window ended on 28 December 2026. The pre-cutover root SwiftPM app (`Sources/`, `Tests/`, `Package.swift`, `Package.resolved`, `Packages/ChecklistShared/`), legacy local helper scripts and Python tests, and Cutover-10B SQLite-to-server migration crates/gates (`checklist-cli-move`, `checklist-move-json`, `move_export`, `move_import`, `move_verify`, `s5_move_and_catalog`) were removed from the active tree and remain preserved in git history ([code quality limits](agents/code-quality-limits.md)). Active PostgreSQL application restore (`move-restore`) and export projection registration (`move-import register-projection`) remain in `checklist-store-records`.
 
 ### Windows and Linux relay (prepared, not deployed)
 
@@ -41,10 +41,10 @@ The [Pennyford package](../deploy/clients/pennyford/README.md) runs the existing
 
 ---
 
-## Historical record: retained legacy local Mac/SQLite Swift implementation (October–November 2026, retired at cutover 10B)
+## Historical record: retired legacy local Mac/SQLite Swift implementation (October–November 2026, removed 28 December 2026)
 
 > [!NOTE]
-> Everything below records the pre-cutover root SwiftPM app (`Sources/`, `Tests/`, `Package.swift`), local SQLite `ChecklistService`, SMAppService Mach XPC bundle, `script/build_and_run.sh`, `script/test_instances.py` and past local macOS installation/provider receipts. Retain this history for audit, differential parity and rollback; follow the active sections above and `docs/server/` for current server, Mac client and web client procedures.
+> Everything below records the pre-cutover root SwiftPM app (`Sources/`, `Tests/`, `Package.swift`), local SQLite `ChecklistService`, SMAppService Mach XPC bundle, `script/build_and_run.sh`, `script/test_instances.py` and past local macOS installation/provider receipts. That code and its helper scripts were retired from the active tree on 28 December 2026 (owner decision, CL-1017/CL-1022) and remain preserved in git history; follow the active sections above and `docs/server/` for current server, Mac client and web client procedures.
 
 CL-98 source extraction adds the first Swift 6 `ChecklistShared` package with real Core/App/IPC consumers, authoritative domain/read metadata and pure `task_create` planning behind the existing transactional facade. Legacy JSON/hash producers remain unchanged. See [shared module ownership and qualification limits](shared-modules.md); exact combined installed verification and independent completion gates remain required.
 

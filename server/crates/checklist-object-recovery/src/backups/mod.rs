@@ -1,7 +1,6 @@
 //! Operator-only recovery and typed portable publication.
 
 mod capture;
-pub mod move_requests;
 mod portable;
 mod restore;
 

@@ -48,6 +48,13 @@ pub(super) fn verify() {
     );
 }
 
+const DEV_FEATURES_ARGS: [&str; 4] = [
+    "-p",
+    "checklist-dev-features",
+    "--features",
+    "checklist-dev-features/difftest-fixture",
+];
+
 fn edge_cargo_command(
     workspace: &Path,
     database: &OsStr,
@@ -63,7 +70,7 @@ fn edge_cargo_command(
         .env("CHECKLIST_2C_EDGE_BIN", edge)
         .env("CHECKLIST_2C_SCRATCH_DIR", scratch)
         .args(["test", "--locked", "-p", "checklist-transfer-edge"])
-        .args(checklist_difftest::DEV_FEATURES_ARGS)
+        .args(DEV_FEATURES_ARGS)
         .args([
             "--lib",
             "transfer_edge::qualification::garage_2c",
@@ -106,5 +113,5 @@ fn s3_backend_cargo_command_strips_package_and_manifest_env() {
             .all(|(k, v)| v.is_none() || !checklist_quality_compiler::is_package_cargo_env(k))
     );
     let args: Vec<_> = edge_cmd.get_args().collect();
-    assert!(args.windows(4).any(|w| w == checklist_difftest::DEV_FEATURES_ARGS));
+    assert!(args.windows(4).any(|w| w == DEV_FEATURES_ARGS));
 }

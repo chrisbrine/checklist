@@ -27,7 +27,6 @@ WORKSPACE_INPUTS = {
 DIFFTEST = "checklist-difftest"
 DIFFTEST_FIXTURES = "crates/checklist-difftest/fixtures"
 DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", DIFFTEST_FIXTURES, "deploy/nalgrove/README.md")
-MOVE_FIXTURE_ROOTS = tuple(f"{DIFFTEST_FIXTURES}/{group}" for group in ("7Aa", "7Ab", "7Ac"))
 STORE_LEDGER = f"crates/{STORE_CORE}/migrations"
 STORE_BASELINE_PREFIX = tuple(f"{STORE_LEDGER}/{m}" for m in (
     "020000_baseline.sql", "020001_baseline_reservations.sql", "020002_baseline_transfers.sql"))
@@ -43,13 +42,11 @@ PARITY_ROOT = "crates/checklist-difftest/tests/parity"
 PARITY_SHARED_PATHS = {
     "parity_storage": ("crates/checklist-difftest/tests/object_retention/backup_identity.rs",),
 }
-CLI_MOVE_PACKAGE = "checklist-cli-move"
 EDGE_PACKAGE = "checklist-transfer-edge"
 TRANSFER_QUALIFICATION = f"crates/{EDGE_PACKAGE}/src/transfer_edge/qualification"
 OBJECT_OPERATIONS = "checklist-object-operations"
 OBJECT_RECOVERY = "checklist-object-recovery"
 IDENTITY_FIXTURE = "crates/checklist-difftest/tests/identity/fixtures.rs"
-SWIFT_REFERENCE = "crates/checklist-difftest/tests/scenario_support/swift_reference.rs"
 IDENTITY_PACKAGES = {"checklist-domain", *STORE_FOUNDATION}
 API_FIXTURE_PACKAGES = IDENTITY_PACKAGES | {"checklist-api"}
 REGISTRY_FIXTURE_PACKAGES = API_FIXTURE_PACKAGES | {"checklist-api-registry"}
@@ -59,11 +56,9 @@ ASSEMBLED_INPUTS = (
     "crates/checklist-difftest/tests/assembly",
     "crates/checklist-difftest/tests/identity/fixtures.rs",
     "docs/server/api.md", "docs/server/architecture.md", "docs/server/auth.md", "docs/server/difftest.md",
-    "Sources/ChecklistMCPServer", "scripts/mcp-smoke.py",
 )
 PARITY_EXTERNAL = (
     "docs/server/cache.md", "docs/server/objects.md", "docs/server/schema.md",
-    "Sources/ChecklistCore", "Tests/ChecklistDifferentialReferenceTests",
     "apps/macos/Sources/ChecklistApp/Transport",
 )
 ASSEMBLED_EXTERNAL = tuple(
@@ -74,7 +69,6 @@ ASSEMBLED_EXTERNAL = tuple(
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
     "client_protocol": {"checklist-cli", "checklist-cli-host", "checklist-client", "checklist-domain"},
-    "move_export": {"checklist-cli", CLI_MOVE_PACKAGE, "checklist-quality-compiler"},
     "s3_backend": {"checklist-objects", EDGE_PACKAGE, "checklist-quality-compiler"},
     "server_base": {"checklist-api", "checklist-client", "checklist-server", *STORE_FOUNDATION},
 }
@@ -88,17 +82,14 @@ GATE_PATHS = {
         for gate in PARITY_GATES
     },
     "authority": (IDENTITY_FIXTURE, "crates/checklist-difftest/tests/browser_reader/reader.rs"),
-    "media_authoring": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
+    "media_authoring": (IDENTITY_FIXTURE,),
     "media_decisions_terminal": (
         IDENTITY_FIXTURE,
         "crates/checklist-difftest/tests/media_decisions/round_fixture.rs",
         "crates/checklist-difftest/tests/media_decisions/terminal.rs",
     ),
-    "projects": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
+    "projects": (IDENTITY_FIXTURE,),
     "s3_backend": ("edge", TRANSFER_QUALIFICATION, *EDGE_QUALIFICATION_SQL),
-    "move_export": (MOVE_FIXTURE_ROOTS[0],),
-    "move_import": (MOVE_FIXTURE_ROOTS[1],),
-    "move_verify": (*MOVE_FIXTURE_ROOTS[1:], "crates/checklist-difftest/src/move_verify"),
     "native_capture": (*ASSEMBLED_INPUTS, TRANSFER_QUALIFICATION),
     "native_cli": ASSEMBLED_INPUTS,
     "native_t3": (
@@ -109,7 +100,7 @@ GATE_PATHS = {
         IDENTITY_FIXTURE, *STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL,
     ),
     **dict.fromkeys(("object_retention", "backup_capture", "incremental_backups", "upload_reconcile"), (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION)),
-    "triages": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
+    "triages": (IDENTITY_FIXTURE,),
     **dict.fromkeys((
         "activity", "backup_records", "communication", "harness", "media_decisions", "media_intake",
         "native_desktop", "native_handoff", "owner_agents", "owner_inbox", "owner_slice",
@@ -138,8 +129,6 @@ FIXTURE_GATES = {
     "3Hc/project.json": ("parity_storage",),
     "3Hc/scenarios.json": ("parity_storage",),
     "4A": ("object_lifecycle", "parity_storage"),
-    "7Aa/make_capture.py": ("move_import",),
-    "7Aa/schema.sql": ("move_import",),
 }
 for fixture_path, fixture_gates in FIXTURE_GATES.items():
     for gate in fixture_gates:
@@ -165,9 +154,6 @@ SERVICE_GATES = {
     "communication": (DATABASE_URL,),
     "authority": (DATABASE_URL,),
     "client_protocol": (),
-    "move_export": (),
-    "move_import": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
-    "move_verify": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
     "server_base": (),
     "native_capture": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_6D_SCRATCH"),
     "native_cli": (DATABASE_URL, "CHECKLIST_5B_SHIM", "CHECKLIST_6A_SCRATCH"),
@@ -200,7 +186,6 @@ register_store_gates(GATE_PACKAGES, {
     "object_operations": OBJECT_OPERATIONS,
     "object_recovery": OBJECT_RECOVERY,
     "edge": EDGE_PACKAGE,
-    "cli_move": CLI_MOVE_PACKAGE,
 })
 
 
@@ -301,8 +286,6 @@ class WorkspaceRoutes:
             # An unowned helper can be shared by every gate.
             return gates | (owned or gates or self.targets.keys())
         if within(path, (self.diff_root / "fixtures").as_posix()):
-            if gates and any(within(path, prefix) for prefix in MOVE_FIXTURE_ROOTS):
-                return gates
             gates.update(self.targets)
         return None
 
@@ -398,8 +381,6 @@ class Selection:
         for op in operations:
             if op == "test" and (self.workspace or "client_protocol" in self.gates):
                 yield unified_cargo_command("build", ["-p", "checklist-cli", "-p", "checklist-cli-host", "--bin", "checklist", "--example", "checklist-stdio-fixture"])
-            elif op == "test" and self.gates & {"move_export", "move_import", "move_verify"}:
-                yield unified_cargo_command("build", ["-p", "checklist-cli", "--bin", "checklist"])
             all_targets = ["--all-targets"] if op == "clippy" else []
             whole_assembled = op == "test" and self.ready == ASSEMBLED_SERVICE_GATES
             if self.workspace:

@@ -44,12 +44,6 @@ impl Cli {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    if let Some(code) = checklist_cli_move::dispatch_import() {
-        return code;
-    }
-    if let Some(code) = checklist_cli_move::dispatch_export() {
-        return code;
-    }
     if let Some(code) = checklist_cli_native::dispatch().await {
         return code;
     }

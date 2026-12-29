@@ -82,12 +82,11 @@ class GatePackingTests(unittest.TestCase):
             durable = set(group) & plan.DURABLE_PG_GATES
             if durable:
                 self.assertEqual(set(group), durable, f"mixed durable and fast gates: {group}")
-        for giant in ("reference_layout", "move_import", "browser_reader_m2"):
+        for giant in ("reference_layout", "browser_reader_m2"):
             owner = [group for group in groups if giant in group]
             self.assertEqual(owner, [[giant]], f"{giant} should run in its own group")
         durable_indices = [i for i, group in enumerate(groups) if set(group) & plan.DURABLE_PG_GATES]
-        self.assertEqual(len(durable_indices), 2)
-        self.assertGreaterEqual(durable_indices[1] - durable_indices[0], 3, groups)
+        self.assertEqual(len(durable_indices), 1)
 
     def test_object_lifecycle_and_store_admission_are_portable(self):
         self.assertNotIn("object_lifecycle", plan.BUILD_LANE_GATES)
@@ -120,7 +119,7 @@ class GatePackingTests(unittest.TestCase):
                 CHECKLIST_SERVICE_GATE_SLOTS="2",
                 CHECKLIST_GATE_PLANNER=(SCRIPTS / "service_gates_plan.py").read_text(),
             )
-            gates = ["s3_backend", "reference_layout", "move_import", "browser_reader_m2", "activity"]
+            gates = ["s3_backend", "reference_layout", "browser_reader_m2", "activity", "backup_records"]
             result = subprocess.run(
                 ["bash", "-c", "sleep() { :; }\n" + dispatcher + '\nrun_gate_groups "$@"',
                  "--", str(root), "fixture", REPORT_WORKER, *gates],

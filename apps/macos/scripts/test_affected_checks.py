@@ -52,7 +52,7 @@ class AffectedChecksTests(unittest.TestCase):
         self.assertEqual(checks(MANIFEST, {"Sources/Main/App.swift"}), ["AppTests"])
         self.assertEqual(checks(MANIFEST, {"Tests/TransportTests/Fixtures/snapshot.json"}), ["TransportTests"])
         self.assertIsNone(checks(MANIFEST, {"Bundle/Info.plist", "Sources/Main/App.swift"}))
-        self.assertIsNone(checks(MANIFEST, {"server/crates/checklist-difftest/src/move_verify/evidence.py"}))
+        self.assertIsNone(checks(MANIFEST, {"server/crates/checklist-domain/src/lib.rs"}))
 
     def test_noop_manifest_and_full_release(self):
         select = check_deploy.selected_tests

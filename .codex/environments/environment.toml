@@ -5,6 +5,6 @@ name = "Checklist"
 script = ""
 
 [[actions]]
-name = "Run"
+name = "Check server"
 icon = "run"
-command = "./script/build_and_run.sh --verify"
+command = "cd server && ./scripts/check.sh"
