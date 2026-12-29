@@ -1,7 +1,6 @@
 import ChecklistSharedTickets
 import ChecklistTicketIntents
 import Foundation
-import os
 import XCTest
 @testable import ChecklistSharedWeb
 @testable import ChecklistTransport
@@ -63,11 +62,7 @@ final class TicketsBridgeParityTests: XCTestCase {
     /// recorded reply under `server/crates/checklist-web-core/tests/ticket-replies/` (all 24 files).
     func testAll24ExampleRepliesProjectThroughDesktopProjectionWithoutDenied() throws {
         let (surface, _, _) = makeSurface(projectID: "proj-demo")
-        // An unlisted name is left out without an error, so the test listens for it.
-        let leftOut = OSAllocatedUnfairLock(initialState: [String]())
-        var projection = DesktopProjection(fields: surface.replyFields, cursorNames: surface.cursorNames) { name in
-            leftOut.withLock { $0.append(name) }
-        }
+        var projection = DesktopProjection(fields: surface.replyFields, cursorNames: surface.cursorNames)
         let owners: Set<OpaqueID> = [OpaqueID("proj-demo"), OpaqueID("p")]
         let query = ProjectionQuery(
             ["v1", "projects", "proj-demo", "tickets", "task-1"],
@@ -84,7 +79,6 @@ final class TicketsBridgeParityTests: XCTestCase {
         let projected = try projection.project(inlineDetail, query: query, owners: owners, epoch: 1)
         XCTAssertEqual(projected["item"]["requirements"]["reject_bar"].string, "blocking")
         XCTAssertEqual(projected["item"]["requirements"]["policy_revision"].string, "9")
-        XCTAssertEqual(leftOut.withLock { $0 }, [])
 
         // Full 24-fixture sweep against server/crates/checklist-web-core/tests/ticket-replies/.
         let repoRoot = URL(filePath: #filePath)
@@ -104,7 +98,6 @@ final class TicketsBridgeParityTests: XCTestCase {
         for file in files {
             let data = try Data(contentsOf: file)
             _ = try projection.project(data, query: query, owners: owners, epoch: 1)
-            XCTAssertEqual(leftOut.withLock { $0 }, [], file.lastPathComponent)
         }
     }
 

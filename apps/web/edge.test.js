@@ -162,10 +162,10 @@ test("the web edge allows every CL-864 T0 shared ticket read and refuses malform
   const p = `/v1/projects/${projectSelector(id)}`;
   const ok = [
     ticketReads.projects({archived: true}), ticketReads.projects({cursor}), ticketReads.projects({archived: true, cursor}),
-    ticketReads.projectMore(id), ticketReads.triages(id, {state: "past", text: "pass 42"}, cursor),
-    ticketReads.triages(id, {state: "past"}), ticketReads.triages(id, {triageId: "g1"}, cursor),
+    ticketReads.projectMore(id), ticketReads.triages(id, {state: "current", text: "pass 42"}, cursor),
+    ticketReads.triages(id, {state: "past"}), ticketReads.triages(id, {state: "all"}),
     ticketReads.epics(id, {epicId: "e1", text: "shared", archived: true}, cursor), ticketReads.epics(id, {archived: false}),
-    ticketReads.history(id, {taskId: "t1"}, cursor), ticketReads.history(id, {triageId: "g1"}),
+    ticketReads.history(id, {taskId: "t1", kind: "message"}, cursor), ticketReads.history(id, {triageId: "g1", kind: "event"}),
     ticketReads.attachmentsMore(id, "task one", cursor), ticketReads.triageStays(id, "g1", {state: "current"}, cursor),
     ticketReads.triageStays(id, "g1", {state: "past"}), ticketReads.triageBatches(id, "g1", cursor),
     ticketReads.batchDetail(id, "b1"), ticketReads.batchDetail(id, "b1", cursor),
@@ -178,7 +178,7 @@ test("the web edge allows every CL-864 T0 shared ticket read and refuses malform
   const bad = [
     "/v1/projects?state=active", "/v1/projects?limit=10", "/v1/projects?state=archived&state=archived",
     "/v1/projects?cursor=a&cursor=b", `${p}?more=0`, `${p}?more=1&more=1`, `${p}/policy?more=1`,
-    `${p}/triages?state=unknown`, `${p}/triages?state=past&state=past`, `${p}/epics?archived=yes`,
+    `${p}/triages?state=unknown`, `${p}/triages?state=current&state=past`, `${p}/epics?archived=yes`,
     `${p}/history?task_id=t1&triage_id=g1`, `${p}/history?task_id=t1&kind=other`,
     `${p}/tickets/t1/attachments?more=0`, `${p}/tickets/t1/attachments?more=1&limit=51`, `${p}/tickets/t1/attempts?more=1`,
     `${p}/triages/g1/stays?state=all`, `${p}/triages/g1/stays?limit=51`, `${p}/triages/g1/batches?limit=51`,
@@ -187,12 +187,4 @@ test("the web edge allows every CL-864 T0 shared ticket read and refuses malform
     `${p}/messages/m1?limit=1`, `${p}/messages/m1/deliveries?limit=51`, `${p}/messages/m1/deliveries?cursor=a&cursor=b`,
   ];
   for (const path of bad) assert.equal(passesEdge(path), false, path);
-});
-
-test("the web edge refuses a doubled name on every read, and values that no page sends (CL-992)", () => {
-  const p = `/v1/projects/${projectSelector(id)}`, doubled = [];
-  for (const path of Object.values(reads).flat()) for (const pair of path.split("?")[1]?.split("&") ?? []) doubled.push(`${path}&${pair}`);
-  assert.ok(doubled.length > 80);
-  for (const path of [...doubled, `${p}/triages?state=current`, `${p}/triages?state=all`, `${p}/history?task_id=t1&kind=message`, `${p}/media/rounds?state=draft`,
-    "/v1/agents/roster?include_quiet=false", "/v1/agents?project_id=p1_61&include_ended=false"]) assert.equal(passesEdge(path), false, path);
 });

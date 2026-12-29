@@ -18,7 +18,7 @@ mod workspace;
 #[cfg(target_os = "linux")]
 pub use provenance::{is_broker_attachment, mark_broker_attachment};
 #[cfg(target_os = "linux")]
-pub use snapshot::{CaptureSelection, CapturedSource, stage, stage_into};
+pub use snapshot::{CapturedSource, stage, stage_into};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use workspace::BoundWorkspace;
 

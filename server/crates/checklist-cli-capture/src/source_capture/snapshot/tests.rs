@@ -11,10 +11,8 @@ use std::{
 use uuid::Uuid;
 
 mod instructions;
-mod limits;
 mod pinned;
 mod provenance;
-mod scoped;
 
 struct Fixture {
     base: PathBuf,
@@ -176,14 +174,7 @@ fn captures_dirty_file_and_staged_directory_replacements() {
 
     let workspace = BoundWorkspace::from_observed_root(&fixture.repo, &fixture.binding()).unwrap();
     let mut archive = Vec::new();
-    capture(
-        &workspace,
-        CaptureSelection::default(),
-        &mut archive,
-        || Ok(()),
-        Git::select,
-    )
-    .unwrap();
+    capture(&workspace, &[], &mut archive, || Ok(()), Git::select).unwrap();
     let (_, index) = catalog(&archive);
     let files = &index["files"];
     for path in ["file-to-dir", "dir-to-file/deep/child"] {
@@ -206,44 +197,32 @@ fn captures_dirty_file_and_staged_directory_replacements() {
     .unwrap();
     symlink("file-to-dir", fixture.repo.join("dir-to-file")).unwrap();
     assert_eq!(
-        capture(
-            &workspace,
-            CaptureSelection::default(),
-            io::sink(),
-            || Ok(()),
-            Git::select,
-        )
-        .err()
-        .unwrap()
-        .to_string(),
+        capture(&workspace, &[], io::sink(), || Ok(()), Git::select)
+            .err()
+            .unwrap()
+            .to_string(),
         "SOURCE_PATH_OUTSIDE_SCOPE"
     );
 }
 
 #[test]
-fn plan_and_write_count_offsets_and_detect_equal_length_file_changes() {
+fn replay_counts_offsets_and_hashes_equal_length_file_changes() {
     let fixture = Fixture::new();
     fixture.git(&["init", "-q"]);
     fixture.put("first", b"before");
     fixture.put("second", b"stable");
     let root = open_root(&fixture.repo).unwrap();
     let git = Git::select().unwrap();
-    let run_once = || {
-        let plan = build_plan(&root, &git, CaptureSelection::default()).unwrap();
-        let mut writer = ArchiveWriter {
-            destination: io::sink(),
-            hash: None,
-            bytes: 0,
-            limit: MAX_BYTES,
-        };
-        let (index, _) = write_plan(&root, &plan, &mut writer).unwrap();
+    let replay = || {
+        let mut writer = replay_writer(MAX_BYTES);
+        let index = scan(&root, &git, &[], &mut writer).unwrap();
         assert!(writer.hash.is_none());
         assert_eq!(writer.bytes, MAGIC.len() as u64 + 12);
         index.files
     };
-    let first = run_once();
+    let first = replay();
     fixture.put("first", b"edited");
-    let second = run_once();
+    let second = replay();
     assert!(first["first"] != second["first"]);
     assert!(first["second"] == second["second"]);
     assert!(matches!(second["first"], Entry::File { offset, .. } if offset == MAGIC.len() as u64));
@@ -259,7 +238,7 @@ fn linux_native_git_fixture() {
     let binding = fixture.binding();
     let workspace = BoundWorkspace::from_observed_root(&fixture.repo, &binding).unwrap();
     let verifications = std::cell::Cell::new(0);
-    let (mut stage, captured) = stage(&workspace, CaptureSelection::default(), || {
+    let (mut stage, captured) = stage(&workspace, &[], || {
         verifications.set(verifications.get() + 1);
         Ok(())
     })
@@ -271,7 +250,7 @@ fn linux_native_git_fixture() {
     let mut archive = Vec::new();
     stage.read_to_end(&mut archive).unwrap();
     let checks = std::cell::Cell::new(0);
-    let changed = super::stage(&workspace, CaptureSelection::default(), || {
+    let changed = super::stage(&workspace, &[], || {
         checks.set(checks.get() + 1);
         if checks.get() == 2 {
             return Err(refused("LAUNCH_CHANGED"));
@@ -336,11 +315,6 @@ fn save_native_capture(archive: &[u8], captured: CapturedSource, binding: Broker
     }
 }
 
-fn capture_err(workspace: &BoundWorkspace, additional: &[String]) -> String {
-    let sel = CaptureSelection { include_paths: &[], additional_paths: additional };
-    capture(workspace, sel, io::sink(), || Ok(()), Git::select).err().unwrap().to_string()
-}
-
 #[test]
 fn refuses_escaped_paths_links_and_replaced_roots() {
     let fixture = Fixture::new();
@@ -350,19 +324,51 @@ fn refuses_escaped_paths_links_and_replaced_roots() {
     let outside = fixture.base.join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("outside.txt"), b"outside bytes").unwrap();
-    for path in ["../outside/outside.txt".to_owned(), outside.join("outside.txt").display().to_string()] {
-        assert_eq!(capture_err(&workspace, &[path]), "SOURCE_PATH_OUTSIDE_SCOPE");
+    for path in [
+        "../outside/outside.txt".to_owned(),
+        outside.join("outside.txt").display().to_string(),
+    ] {
+        assert_eq!(
+            capture(&workspace, &[path], io::sink(), || Ok(()), Git::select)
+                .err()
+                .unwrap()
+                .to_string(),
+            "SOURCE_PATH_OUTSIDE_SCOPE"
+        );
     }
-    for (name, target) in [("escape", "../outside/outside.txt"), ("ancestor", "../outside")] {
+    for (name, target) in [
+        ("escape", "../outside/outside.txt"),
+        ("ancestor", "../outside"),
+    ] {
         symlink(target, fixture.repo.join(name)).unwrap();
     }
-    let ancestor = ["ancestor/outside.txt".into()];
-    assert!(capture(&workspace, CaptureSelection { include_paths: &[], additional_paths: &ancestor }, io::sink(), || Ok(()), Git::select).is_err());
-    assert_eq!(capture_err(&workspace, &[]), "SOURCE_PATH_OUTSIDE_SCOPE");
+    assert!(
+        capture(
+            &workspace,
+            &["ancestor/outside.txt".into()],
+            io::sink(),
+            || Ok(()),
+            Git::select,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        capture(&workspace, &[], io::sink(), || Ok(()), Git::select)
+            .err()
+            .unwrap()
+            .to_string(),
+        "SOURCE_PATH_OUTSIDE_SCOPE"
+    );
     fs::rename(&fixture.repo, fixture.base.join("former")).unwrap();
     fs::create_dir(&fixture.repo).unwrap();
     assert!(BoundWorkspace::from_observed_root(&fixture.repo, &binding).is_err());
-    assert_eq!(capture_err(&workspace, &[]), "ROOT_MISMATCH");
+    assert_eq!(
+        capture(&workspace, &[], io::sink(), || Ok(()), Git::select)
+            .err()
+            .unwrap()
+            .to_string(),
+        "ROOT_MISMATCH"
+    );
 }
 
 #[test]
@@ -382,29 +388,31 @@ fn archive_limit_counts_every_byte_at_the_boundary() {
     writer.write_all(b"12345678").unwrap();
     let over = writer.write(b"9").unwrap_err();
     assert_eq!(over.to_string(), "SOURCE_LIMIT_EXCEEDED");
-    let details = checklist_domain::source_capture::extract_limit_details(&over).unwrap();
-    assert_eq!(details.dimension, "archive_bytes");
-    assert_eq!(details.measured, 9);
-    assert_eq!(details.limit, 8);
     assert_eq!(writer.destination, b"12345678");
+
+    // A file that fills the remaining space fits. One byte more is refused before it is read.
+    let fixture = Fixture::new();
+    fixture.put("exact", b"abcd");
+    fixture.put("over", b"abcde");
+    let root = open_root(&fixture.repo).unwrap();
+    let limit = MAGIC.len() as u64 + 4;
+    let mut writer = replay_writer(limit);
+    let entry = capture_entry(&root, "exact", false, &mut writer).unwrap();
+    assert!(matches!(entry, Entry::File { size: 4, .. }));
+    assert_eq!(writer.bytes, limit);
+    let mut writer = replay_writer(limit);
+    let over = capture_entry(&root, "over", false, &mut writer)
+        .err()
+        .unwrap();
+    assert_eq!(over.to_string(), "SOURCE_LIMIT_EXCEEDED");
+    assert_eq!(writer.bytes, MAGIC.len() as u64);
 }
 
 #[test]
 fn file_limit_refuses_one_record_past_the_boundary() {
     let at_limit = "a\0".repeat(MAX_FILES);
-    assert_eq!(
-        records_with_dim(at_limit.as_bytes(), "tracked_files_count")
-            .unwrap()
-            .count(),
-        MAX_FILES
-    );
+    assert_eq!(records(at_limit.as_bytes()).unwrap().count(), MAX_FILES);
     let over = format!("{at_limit}a\0");
-    let refused = records_with_dim(over.as_bytes(), "tracked_files_count")
-        .err()
-        .unwrap();
+    let refused = records(over.as_bytes()).err().unwrap();
     assert_eq!(refused.to_string(), "SOURCE_LIMIT_EXCEEDED");
-    let details = checklist_domain::source_capture::extract_limit_details(&refused).unwrap();
-    assert_eq!(details.dimension, "tracked_files_count");
-    assert_eq!(details.measured, MAX_FILES as u64 + 1);
-    assert_eq!(details.limit, MAX_FILES as u64);
 }

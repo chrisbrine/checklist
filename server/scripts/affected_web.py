@@ -18,12 +18,12 @@ WEB_FOLDER = Path(__file__).resolve().parents[2] / WEB_APP_ROOT
 BROWSER_READ = ("activity-service", "project-access")
 WEB_DECODERS = (WEB_CORE_PACKAGE, "checklist-api-identity")
 BROWSER_GATE_AREAS = {
-    "browser_requests": ((WEB_CORE_PACKAGE,), (*BROWSER_READ, "authority", "identity-service", "owner-service",
+    "browser_requests": ((), (*BROWSER_READ, "authority", "identity-service", "owner-service",
                                "projects", "review", "review-mutations")),
-    "browser_media_review": ((WEB_CORE_PACKAGE, "object_operations", "edge"), (*BROWSER_READ, "media-authoring",
+    "browser_media_review": (("object_operations", "edge"), (*BROWSER_READ, "media-authoring",
                                "media-decisions", "media-intake", "media-service", "owner-service")),
-    "browser_ticket_records": ((WEB_CORE_PACKAGE, "object_operations"), (*BROWSER_READ, "agent-service")),
-    "browser_tickets": ((WEB_CORE_PACKAGE,), (*BROWSER_READ, "agent-service", "project-service", "projects")),
+    "browser_ticket_records": (("object_operations",), (*BROWSER_READ, "agent-service")),
+    "browser_tickets": ((), (*BROWSER_READ, "agent-service", "project-service", "projects")),
     "browser_workspace_overview": (WEB_DECODERS, (*BROWSER_READ, "owner-service", "project-service")),
     "browser_workspace_people": ((WEB_CORE_PACKAGE,), (*BROWSER_READ, "agent-service")),
     "workspace_routes": (WEB_DECODERS, (*BROWSER_READ, "agent-service")),

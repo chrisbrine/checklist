@@ -97,22 +97,17 @@ async fn upload_and_register(
 
 async fn stage_capture(
     source: &Arc<dyn SourceCapture>,
-    include_paths: &[String],
     additional_paths: &[String],
     deadline: Instant,
 ) -> Result<StagedCapture, CaptureFailure> {
-    let (capture, include, additional) = (
-        Arc::clone(source),
-        include_paths.to_vec(),
-        additional_paths.to_vec(),
-    );
+    let (capture, paths) = (Arc::clone(source), additional_paths.to_vec());
     let (ready, staged) = tokio::sync::oneshot::channel();
     // A child helper can outlive its channel while it ends and is reaped.
     std::thread::Builder::new()
         .name("checklist-source-stage".into())
         .spawn(move || {
             let result = capture
-                .stage_scoped(&include, &additional, deadline)
+                .stage(&paths, deadline)
                 .map_err(stage_failure)
                 .and_then(|(file, details)| StagedCapture::from_file(file, details));
             let _ = ready.send(result);
@@ -128,7 +123,7 @@ async fn prepare_with_refresh(
     dl: Instant,
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<(UploadedSource, Option<reqwest::RequestBuilder>), CaptureFailure> {
-    let staged = stage_capture(source, &sel.include_paths, &sel.additional_paths, dl).await?;
+    let staged = stage_capture(source, &sel.additional_paths, dl).await?;
     let (p, t, s) = (&sel.project_id, sel.ticket_id(), sessions.current());
     match prepare_source_upload(&s, p, t, staged, dl, check).await {
         Err(CaptureFailure::Upstream(Error::Http(StatusCode::UNAUTHORIZED))) => {
@@ -136,8 +131,7 @@ async fn prepare_with_refresh(
             let fresh = sessions.rotated().ok_or(unauth)?;
             check.clear_rotated_auth();
             check.verify().await?;
-            let retry =
-                stage_capture(source, &sel.include_paths, &sel.additional_paths, dl).await?;
+            let retry = stage_capture(source, &sel.additional_paths, dl).await?;
             prepare_source_upload(&fresh, p, t, retry, dl, check).await
         }
         outcome => outcome,

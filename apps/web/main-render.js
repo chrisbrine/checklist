@@ -48,7 +48,7 @@ function paintToolbar(pane, toolbar, mode, passive) {
 function prepareCatalog(pane) {
   if (pane.page.kind !== "epics") return;
   ui.toolbar.replaceChildren();
-  if (pane.host.available && (!pane._offeredPage || globalThis.window?.__checklistPage !== pane._offeredPage)) offerHostCommands(pane);
+  if (pane.host.available && !globalThis.window?.__checklistPage?.find) offerHostCommands(pane);
 }
 
 export function renderMainPane(pane, mode) {

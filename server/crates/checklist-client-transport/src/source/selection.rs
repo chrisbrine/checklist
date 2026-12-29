@@ -1,5 +1,5 @@
 use super::{
-    MAX_INCLUDE_PATHS, MAX_SOURCE_FILES,
+    MAX_SOURCE_FILES,
     failure::{CaptureFailure, check_source_attempt, failure_reply, invalid_field, refusal},
     valid_source_path,
 };
@@ -9,7 +9,6 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 const PATHS: &str = "an array of workspace-relative file paths (up to 50,000 files, 1–1,024 bytes per path). Use / separators, no empty, dot, parent or .git components, backslashes, colons or control characters";
-const INCLUDE_PATHS: &str = "a non-empty array of workspace-relative file or directory paths (1–1,000 entries, 1–1,024 bytes per path). Use / separators, no empty, dot, parent or .git components, backslashes, colons or control characters";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SourceSelection {
@@ -19,7 +18,6 @@ pub struct SourceSelection {
     pub attempt_id: String,
     pub ticket_revision: i64,
     pub attempt_revision: i64,
-    pub include_paths: Vec<String>,
     pub additional_paths: Vec<String>,
 }
 
@@ -27,22 +25,54 @@ fn invalid(id: &Value, field: &str, expected: &str) -> Value {
     failure_reply(id.clone(), invalid_field(field, expected))
 }
 
-fn parse_path_list(args: &Value, id: &Value, field: &str, expected: &str, (min, max): (usize, usize)) -> Result<Vec<String>, Value> {
-    let Some(value) = args.get(field) else { return Ok(Vec::new()); };
-    let error = || invalid(id, field, expected);
-    let items = value.as_array().filter(|v| (min..=max).contains(&v.len())).ok_or_else(error)?;
-    items.iter().map(|item| item.as_str().filter(|p| valid_source_path(p)).map(str::to_owned).ok_or_else(error)).collect()
+fn paths(args: &Value, id: &Value) -> Result<Vec<String>, Value> {
+    let Some(value) = args.get("additional_paths") else {
+        return Ok(Vec::new());
+    };
+    let error = || invalid(id, "additional_paths", PATHS);
+    let items = value
+        .as_array()
+        .filter(|v| v.len() <= MAX_SOURCE_FILES)
+        .ok_or_else(error)?;
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .filter(|path| valid_source_path(path))
+                .map(str::to_owned)
+                .ok_or_else(error)
+        })
+        .collect()
 }
 
 impl SourceSelection {
     pub fn parse(args: &Value, id: &Value) -> Result<Self, Value> {
-        let fields = args.as_object().ok_or_else(|| invalid(id, "arguments", "a source selection object"))?;
+        let fields = args
+            .as_object()
+            .ok_or_else(|| invalid(id, "arguments", "a source selection object"))?;
         let identifier = |field: &str, expected| {
-            args[field].as_str().filter(|s| identifier_valid(s) && !matches!(*s, "." | "..")).map(str::to_owned).ok_or_else(|| invalid(id, field, expected))
+            args[field]
+                .as_str()
+                .filter(|s| identifier_valid(s) && !matches!(*s, "." | ".."))
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(id, field, expected))
         };
-        let revision = |field: &str| args[field].as_i64().filter(|n| *n > 0).ok_or_else(|| invalid(id, field, "a positive integer"));
-        let attempt_id = args["attempt_id"].as_str().filter(|s| canonical_id(s).is_ok_and(|u| !u.is_nil()))
-            .ok_or_else(|| invalid(id, "attempt_id", "the canonical nonzero UUID of the active attempt"))?;
+        let revision = |field: &str| {
+            args[field]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid(id, field, "a positive integer"))
+        };
+        let attempt_id = args["attempt_id"]
+            .as_str()
+            .filter(|s| canonical_id(s).is_ok_and(|uuid| !uuid.is_nil()))
+            .ok_or_else(|| {
+                invalid(
+                    id,
+                    "attempt_id",
+                    "the canonical nonzero UUID of the active attempt",
+                )
+            })?;
         let selection = Self {
             project_id: identifier("project_id", "the enrolled project ID")?,
             task_id: identifier("task_id", TICKET)?,
@@ -50,12 +80,22 @@ impl SourceSelection {
             attempt_id: attempt_id.to_owned(),
             ticket_revision: revision("ticket_revision")?,
             attempt_revision: revision("attempt_revision")?,
-            include_paths: parse_path_list(args, id, "include_paths", INCLUDE_PATHS, (1, MAX_INCLUDE_PATHS))?,
-            additional_paths: parse_path_list(args, id, "additional_paths", PATHS, (0, MAX_SOURCE_FILES))?,
+            additional_paths: paths(args, id)?,
         };
-        const FIELDS: [&str; 7] = ["project_id", "task_id", "attempt_id", "ticket_revision", "attempt_revision", "include_paths", "additional_paths"];
+        const FIELDS: [&str; 6] = [
+            "project_id",
+            "task_id",
+            "attempt_id",
+            "ticket_revision",
+            "attempt_revision",
+            "additional_paths",
+        ];
         if fields.keys().any(|k| !FIELDS.contains(&k.as_str())) {
-            return Err(invalid(id, "arguments", &format!("only the fields {}", FIELDS.join(", "))));
+            return Err(invalid(
+                id,
+                "arguments",
+                &format!("only the fields {}", FIELDS.join(", ")),
+            ));
         }
         Ok(selection)
     }

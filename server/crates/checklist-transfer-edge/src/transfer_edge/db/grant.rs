@@ -7,15 +7,13 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 mod authority;
-mod download;
 mod upload;
 
 use authority::IssuerKind;
 
 pub(in crate::transfer_edge) struct Grant {
-    pub(in crate::transfer_edge) id: Uuid,
+    pub(super) id: Uuid,
     pub(super) issuer: String,
-    issuer_kind: IssuerKind,
     principal: String,
     project: Option<String>,
     generation: i64,
@@ -49,7 +47,7 @@ pub(super) async fn lock_grant(
          WHERE g.id=$1 AND i.revoked_at IS NULL AND i.generation=g.issuer_generation FOR SHARE OF i",
     ).bind(id).fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
     let kind = IssuerKind::parse(&issuer_kind)?;
-    let issuer = (issuer, principal, issuer_generation, kind);
+    let issuer = (issuer, principal, issuer_generation);
     let (grant, discovered_bucket, discovered_key) = read_grant(tx, id, &issuer, false).await?;
     if grant.binding.authority_epoch != epoch || grant.binding.locator.bucket() != discovered_bucket
     {
@@ -128,7 +126,7 @@ struct GrantRow {
 async fn read_grant(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
-    issuer: &(String, String, i64, IssuerKind),
+    issuer: &(String, String, i64),
     lock: bool,
 ) -> Result<(Grant, String, String), Error> {
     let lock = if lock { " FOR SHARE OF g,o" } else { "" };
@@ -146,13 +144,12 @@ impl GrantRow {
     fn decode(
         self,
         id: Uuid,
-        issuer: &(String, String, i64, IssuerKind),
+        issuer: &(String, String, i64),
     ) -> Result<(Grant, String, String), Error> {
         let binding = serde_json::from_value(self.locator.clone()).map_err(|_| Error::Forbidden)?;
         let grant = Grant {
             id,
             issuer: issuer.0.clone(),
-            issuer_kind: issuer.3,
             principal: issuer.1.clone(),
             issuer_generation: issuer.2,
             project: self.project,
@@ -253,12 +250,34 @@ impl Grant {
         }
     }
 
-    fn same_transfer(&self, prior: &Self) -> bool {
-        let id = |g: &Self| (g.id, g.issuer_kind, g.issuer_generation, g.generation, g.object_id, g.object_version);
-        let body = |g: &Self| (g.put, g.bytes, g.object_bytes, g.scope, g.sha256, g.range, g.upload);
-        id(self) == id(prior) && body(self) == body(prior) && self.issuer == prior.issuer
-            && self.principal == prior.principal && self.project == prior.project
-            && self.bucket_role == prior.bucket_role && self.hold == prior.hold
+    pub(super) fn same_transfer(&self, prior: &Self) -> bool {
+        let identity = |grant: &Self| {
+            (
+                grant.id,
+                grant.issuer_generation,
+                grant.generation,
+                grant.object_id,
+                grant.object_version,
+            )
+        };
+        let body = |grant: &Self| {
+            (
+                grant.put,
+                grant.bytes,
+                grant.object_bytes,
+                grant.scope,
+                grant.sha256,
+                grant.range,
+                grant.upload,
+            )
+        };
+        identity(self) == identity(prior)
+            && body(self) == body(prior)
+            && self.issuer == prior.issuer
+            && self.principal == prior.principal
+            && self.project == prior.project
+            && self.bucket_role == prior.bucket_role
+            && self.hold == prior.hold
             && self.binding_record == prior.binding_record
     }
 

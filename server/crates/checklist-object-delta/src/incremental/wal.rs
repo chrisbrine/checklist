@@ -1,7 +1,7 @@
 use super::{
     types::{WAL_CHECKPOINT_FORMAT, WalCheckpoint, WalSnapshotConfig},
     verify_primary,
-    wal_ledger::{BaseBounds, latest_base, wait_for_wal_seal},
+    wal_ledger::{latest_base_name, wait_for_wal_seal},
 };
 use crate::Res;
 use checklist_object_operations::StorageError as Error;
@@ -15,7 +15,6 @@ pub struct WalPin {
     authority_epoch: i64,
     ledger_sha256: String,
     base_backup: String,
-    base_bounds: BaseBounds,
     end_lsn: String,
     restore_point: Option<String>,
     can_switch_wal: bool,
@@ -60,15 +59,14 @@ pub async fn pin_consistent_wal_snapshot<'a>(
         tx.rollback().await?;
         return Err(Error::CaptureBlocked);
     }
-    let base = latest_base(&cfg.state_dir, &state.system_identifier, state.timeline).await?;
+    let base_backup = latest_base_name(&cfg.state_dir, &state.system_identifier).await?;
     let pin = WalPin {
         system_identifier: state.system_identifier,
         timeline: state.timeline,
         event_head: state.event_head,
         authority_epoch: state.authority_epoch,
         ledger_sha256: state.ledger_sha256,
-        base_backup: base.name,
-        base_bounds: base.bounds,
+        base_backup,
         end_lsn,
         restore_point,
         can_switch_wal: state.can_switch_wal,
@@ -81,13 +79,7 @@ async fn capture_under_fence<'a>(
     db: &'a mut PgConnection,
     operation: Uuid,
     incarnation: Uuid,
-) -> Res<(
-    Transaction<'a, Postgres>,
-    DbWalState,
-    bool,
-    String,
-    Option<String>,
-)> {
+) -> Res<(Transaction<'a, Postgres>, DbWalState, bool, String, Option<String>)> {
     verify_primary(fence, incarnation).await?;
     sqlx::query("SELECT 1 FROM checklist.epic_reference_fence WHERE singleton FOR UPDATE")
         .execute(&mut **fence)
@@ -148,18 +140,10 @@ pub async fn finish_wal_seal(
     pin: WalPin,
 ) -> Res<WalPoint> {
     if pin.can_switch_wal {
-        let _ = sqlx::query("SELECT pg_switch_wal()")
-            .execute(&mut *db)
-            .await;
+        let _ = sqlx::query("SELECT pg_switch_wal()").execute(&mut *db).await;
     }
-    let (wal_segment, wal_sealed_at, wal_seal_ms) = wait_for_wal_seal(
-        cfg,
-        pin.base_bounds,
-        &pin.end_lsn,
-        pin.timeline,
-        &pin.system_identifier,
-    )
-    .await?;
+    let (wal_segment, wal_sealed_at, wal_seal_ms) =
+        wait_for_wal_seal(cfg, &pin.end_lsn, pin.timeline, &pin.system_identifier).await?;
     Ok(WalPoint {
         checkpoint: WalCheckpoint {
             format: WAL_CHECKPOINT_FORMAT.into(),

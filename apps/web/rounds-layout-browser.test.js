@@ -188,13 +188,13 @@ test("a desktop app gets the sheets of the state of the round, the closer look a
 });
 
 test("the card of the current item leaves its advice to the app's strip, and every other place still says it in full", {skip}, async () => {
-  const says = () => tab.run(() => [...document.querySelectorAll(".card")].filter(card => [...card.querySelectorAll(".suggestion, [data-key^='advice:']")].some(node => node.checkVisibility({visibilityProperty: true}))).map(card => card.dataset.item));
+  const says = () => tab.run(() => [...document.querySelectorAll(".card")].filter(card => card.querySelector(".suggestion, [data-key^='advice:']")).map(card => card.dataset.item));
   const all = ["s0", "s1", "s2", "s3", "s4", "s5"], others = all.slice(1), strip = {host: {capabilities: ["strip"]}}, more = R.suggest("b0", "needs_look", "The gem is dark");
   const two = (options = {}) => { const round = stills(options); round.items[0].advice = R.item("x", {advice: [round.items[0].advice[0].suggestion, more]}).advice; return round; };
   await page.openRounds([two()], strip);
   assert.deepEqual(await says(), others);
   assert.deepEqual(await page.texts(".card:first-child figcaption"), ["Old master oils1", "Painted theater2Suggested", "Soft watercolor3", "Approved picture"], "the badge stays");
-  assert.equal(await tab.run(() => document.querySelector(".card:first-child .notes").innerText.trim()), "Look at: The gem", "the advice leaves only its place");
+  assert.deepEqual(await page.texts(".card:first-child .notes"), ["Look at: The gem"]);
   await page.press(".card:first-child button", "Details");
   await tab.until("both suggestions in the details", () => /The warm fire stands out best\..*The gem is dark/s.test(document.querySelector("#detail-body").textContent));
   await page.press("#back", "Close");

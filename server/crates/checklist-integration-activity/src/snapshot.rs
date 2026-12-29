@@ -16,9 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ActivityError;
 
 pub use parse::parse_prior_snapshot;
-pub use pg_store::{
-    PgDetailsSnapshotStore, PreparedSnapshotTarget, SnapshotObjectLocator, SnapshotObjectWrite,
-};
+pub use pg_store::PgDetailsSnapshotStore;
 
 /// Canonical filename for the full external snapshot attachment (§4.3, §6.3).
 pub const SNAPSHOT_FILENAME: &str = "external-snapshot.json";

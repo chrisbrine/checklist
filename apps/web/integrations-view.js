@@ -216,7 +216,7 @@ export async function loadIntegrations(pane, signal, mode) {
     const allowed = app.state.projects.map(p => p.id);
     const model = await fetchAllIntegrations(app.cache, signal, allowed);
     setIntegrationsAvailability(app, true, model.links.length > 0);
-    if (!hadData || mode !== "passive") pane.clear(placeOf(app.state));
+    pane.clear(placeOf(app.state));
     pane.page = {kind: "integrations", data: model, pagesLoaded: 1, loadedPaths: [integrationsPath(null, pageSize)], olderFrom: null};
     ui.toolbar.replaceChildren();
     setPager({hasMore: false});

@@ -1,8 +1,7 @@
 //! CL-893 Rework Round 2/3 security regressions (Findings 1, 2, 3, 4, 8).
 
-use super::checked_reads::{read, read_native};
 use super::fixtures::{Fixture, PROJECT};
-use super::net::{Http, Running};
+use super::net::{Http, Running, body};
 use super::originals_seed::ObjectStub;
 use super::reader::{self, Reader};
 use super::rework_security_seed::{EdgeBox, HeldFixtures, seed_held_and_approval_round};
@@ -69,8 +68,8 @@ async fn reader_with_caps(f: &Fixture, caps: Vec<BrowserCapability>) -> Reader {
 }
 
 async fn get_parity(ctx: &TestCtx<'_>, reader: &Reader, route: &str) -> Value {
-    let br = read(ctx.http, reader, route).await;
-    let ow = read_native(ctx.http, ctx.f, route).await;
+    let br = body(ctx.http.browser_request(&ctx.http.gateway, Method::GET, route, reader)).await;
+    let ow = body(ctx.http.native.get(format!("{}/v1/owner/web{route}", ctx.http.url)).bearer_auth(&ctx.f.owner.access_token)).await;
     assert_eq!(br, ow, "browser/owner parity on {route}");
     br
 }

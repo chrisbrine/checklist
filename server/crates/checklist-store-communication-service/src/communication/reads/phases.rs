@@ -1,5 +1,5 @@
 use super::*;
-use checklist_domain::communication::inbox_query::format_delivery_row;
+use checklist_domain::communication::delivery_timeline::{build_timeline, sanitize_route_receipt};
 use std::sync::OnceLock;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -38,21 +38,48 @@ pub(super) async fn deliveries(
         .collect())
 }
 
-fn format_unix(secs: i64) -> Option<String> {
-    OffsetDateTime::from_unix_timestamp(secs)
-        .ok()
-        .and_then(|d| d.format(&Rfc3339).ok())
-}
-
-fn fmt((row, transport, history, reaction, disposition): Row) -> Value {
-    let receipt = transport.as_ref().and_then(route_receipt);
-    format_delivery_row(
-        row,
-        (transport.as_ref(), history.as_ref()),
-        (reaction, disposition),
-        receipt,
-        format_unix,
-    )
+fn fmt((mut row, transport, history, reaction, disposition): Row) -> Value {
+    if let Some(p) = transport.as_ref().and_then(route_receipt) {
+        row["route_receipt"] = p;
+    }
+    let arr = history.as_ref().and_then(Value::as_array);
+    let receipts: Vec<Value> = match arr {
+        Some(es) => es.iter().filter_map(sanitize_route_receipt).collect(),
+        None => transport
+            .as_ref()
+            .and_then(sanitize_route_receipt)
+            .into_iter()
+            .collect(),
+    };
+    let raw = row["state"].as_str().unwrap_or("queued").to_owned();
+    for f in ["addressed_at", "fenced_at"] {
+        let dt = row
+            .get(f)
+            .and_then(Value::as_i64)
+            .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok());
+        if let Some(text) = dt.and_then(|d| d.format(&Rfc3339).ok()) {
+            row[f] = json!(text);
+        }
+    }
+    if let Some(r) = reaction {
+        row["reaction"] = json!(r);
+    }
+    if let Some(d) = disposition {
+        row["disposition_id"] = json!(d);
+    }
+    let received = explicitly_received(&raw, row["acknowledged_at"].is_string());
+    let addressed = raw == "addressed" || !row["addressed_at"].is_null();
+    let state = match raw.as_str() {
+        "addressed" | "acknowledged" => "acknowledged",
+        "fenced" | "quarantined" | "delivered" => raw.as_str(),
+        _ => "queued",
+    };
+    row["timeline"] = json!(build_timeline(&row, &receipts));
+    row["explicitly_received"] = json!(received);
+    row["addressed"] = json!(addressed);
+    row["state"] = json!(state);
+    row["route_receipts"] = json!(receipts);
+    row
 }
 
 #[cfg(test)]

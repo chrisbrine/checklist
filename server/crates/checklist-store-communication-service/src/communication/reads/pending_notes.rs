@@ -1,11 +1,12 @@
 //! CL-410 pending-note observation for every native pickup session (worker,
 //! reviewer, orchestrator; Claude and Codex). No note body or acknowledgment.
 use super::{
-    generation_guard::{decorate_pending_item, pending_notes_envelope},
-    inbox_page::Scope,
     pointer::{NotificationRefPayload, seal_notification_ref},
-    resume_guidance::{GuidanceFilter, ResumeGuidance, load_access, load_guidance},
     *,
+};
+use checklist_domain::communication::{
+    expected_response::session_owes_reply,
+    inbox_projection::read_route,
 };
 use checklist_store_core::AuthError;
 use std::sync::OnceLock;
@@ -22,7 +23,29 @@ const MAX_PROJECTS: usize = 16;
 
 /// The inner select uses `deliveries_inbox_idx`, so a project costs at most
 /// `SCAN_ROWS + 1` index rows. The outer filters match `session_inbox`.
-const ROWS: &str = include_str!("pending_notes.sql");
+const ROWS: &str = "SELECT d.created_at,
+    CASE WHEN ({INBOX_RECIPIENT}) IS NOT TRUE THEN 'hidden'
+         WHEN COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
+           OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) THEN 'malformed'
+         WHEN m.origin='system' THEN 'system' ELSE 'note' END,
+    jsonb_strip_nulls(jsonb_build_object('project_id',d.project_id,'project_name',p.name,
+      'message_id',d.message_id,'delivery_id',d.id,'delivery_state',d.state,'created_at',d.created_at,
+      'human_request_id',m.details->'human_request_id','human_response_id',m.details->'human_response_id',
+      'task_id',m.task_id,'task_key',t.key,'task_title',t.title,'kind',m.kind,
+      'purpose',m.details->'purpose','action_requested',m.details->'action_requested',
+      '_expected_response',m.details->'expected_response',
+      'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END,
+      'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist'
+                            ELSE COALESCE(s.details->>'label','Worker') END)) ||
+    jsonb_build_object('subject', ({MESSAGE_SUBJECT}->'subject') - ARRAY['title','project_id','project_name'])
+  FROM (SELECT * FROM checklist.deliveries WHERE recipient_session_id=$2 AND recipient_generation=$3
+          AND project_id=$1 AND state='queued' ORDER BY created_at DESC,id DESC LIMIT $7) d
+  LEFT JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
+  LEFT JOIN checklist.projects p ON p.id=m.project_id
+  LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
+  {SUBJECT_JOINS}
+  LEFT JOIN checklist.sessions s ON s.id=m.author_session_id
+  ORDER BY d.created_at DESC,d.id DESC";
 static ROWS_SQL: OnceLock<String> = OnceLock::new();
 
 /// `ROWS` with its fragments expanded once, not on every tool call.
@@ -78,65 +101,24 @@ pub async fn pending_notes(
     };
     projects.dedup();
     let mut seen = Observation::for_projects(projects.len());
-    let inspected: Vec<String> = projects.iter().take(MAX_PROJECTS).cloned().collect();
-    for project in &inspected {
+    for project in projects.iter().take(MAX_PROJECTS) {
         let direct = selection.eligible_projects.contains(project);
         let rows = scan(db, caller, project, (direct, designation)).await?;
         seen.add(rows);
     }
-    let guidance = load_pending_guidance(
-        db,
-        caller,
-        &inspected,
-        selection.eligible_projects,
-        designation,
-    )
-    .await?;
     let roles = seen.current_roles(db, caller).await?;
-    let seal = load_seal(db, selection.cursor_key).await?;
-    Ok(seen.finish(caller, seal, &roles, &guidance))
-}
-
-async fn load_pending_guidance(
-    db: &mut PgConnection,
-    caller: &Subject,
-    inspected: &[String],
-    eligible_projects: &[String],
-    designation: Option<(Uuid, i64)>,
-) -> Result<ResumeGuidance, ReadError> {
-    if caller.generation <= 1 || inspected.is_empty() {
-        return Ok(ResumeGuidance::default());
-    }
-    let scope = Scope::new(caller, inspected, eligible_projects, designation);
-    let access = load_access(db, &scope).await?;
-    load_guidance(
-        db,
-        &scope,
-        &access,
-        GuidanceFilter {
-            task_id: None,
-            triage_id: None,
-            attempt_id: None,
-            include_native_recovery: false,
-        },
-    )
-    .await
-}
-
-async fn load_seal<'a>(
-    db: &mut PgConnection,
-    cursor_key: Option<&'a [u8]>,
-) -> Result<Option<(Uuid, i64, &'a [u8])>, ReadError> {
-    let Some(key) = cursor_key else {
-        return Ok(None);
+    let seal = if let Some(key) = selection.cursor_key {
+        let (incarnation, now): (Uuid, i64) = sqlx::query_as(
+            "SELECT incarnation, EXTRACT(EPOCH FROM statement_timestamp())::bigint
+             FROM checklist.installation",
+        )
+        .fetch_one(&mut *db)
+        .await?;
+        Some((incarnation, now, key))
+    } else {
+        None
     };
-    let (incarnation, now): (Uuid, i64) = sqlx::query_as(
-        "SELECT incarnation, EXTRACT(EPOCH FROM statement_timestamp())::bigint
-         FROM checklist.installation",
-    )
-    .fetch_one(db)
-    .await?;
-    Ok(Some((incarnation, now, key)))
+    Ok(seen.finish(caller, seal, &roles))
 }
 
 async fn scan(
@@ -159,22 +141,12 @@ async fn scan(
 }
 
 impl Observation {
-    async fn current_roles(
-        &mut self,
-        db: &mut PgConnection,
-        caller: &Subject,
-    ) -> Result<ReplyRoles, ReadError> {
+    async fn current_roles(&mut self, db: &mut PgConnection, caller: &Subject) -> Result<ReplyRoles, ReadError> {
         self.notes.sort_by_key(|note| std::cmp::Reverse(note.0));
-        let visible = self.notes.iter().take(MAX_ITEMS).filter_map(|(_, v)| {
-            Some((
-                v["project_id"].as_str()?,
-                v["message_id"].as_str()?,
-                v.get("_expected_response")?,
-            ))
+        let visible = self.notes.iter().take(MAX_ITEMS).filter_map(|(_,v)| {
+            Some((v["project_id"].as_str()?, v["message_id"].as_str()?, v.get("_expected_response")?))
         });
-        ReplyRoles::load(db, caller.id.as_str(), caller.generation, visible)
-            .await
-            .map_err(Into::into)
+        ReplyRoles::load(db, caller.id.as_str(), caller.generation, visible).await.map_err(Into::into)
     }
 
     fn for_projects(count: usize) -> Self {
@@ -197,13 +169,7 @@ impl Observation {
         self.past_bound |= notes.next().is_some();
     }
 
-    fn finish(
-        self,
-        caller: &Subject,
-        seal: Option<(Uuid, i64, &[u8])>,
-        roles: &ReplyRoles,
-        guidance: &ResumeGuidance,
-    ) -> Option<Value> {
+    fn finish(self, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>, roles: &ReplyRoles) -> Option<Value> {
         let has_more = self.past_bound || self.notes.len() > MAX_ITEMS;
         let items: Vec<Value> = self
             .notes
@@ -214,41 +180,50 @@ impl Observation {
                 item
             })
             .collect();
-        pending_notes_envelope(
-            items,
-            has_more,
-            (self.skipped_malformed, self.count_system),
-            guidance,
-        )
+        if items.is_empty() && !has_more && self.skipped_malformed == 0 && self.count_system == 0 {
+            return None;
+        }
+        let observation_state = if !items.is_empty() {
+            "unread"
+        } else if has_more || self.skipped_malformed > 0 {
+            "incomplete"
+        } else {
+            "system_only"
+        };
+        Some(json!({
+            "observation_state":observation_state,
+            "coverage_complete":!has_more && self.skipped_malformed == 0,
+            "schema_version":1,"status":"pending_pickup","channel":"authenticated_tool_result",
+            "observation":"live_recipient_delivery_state_not_cached_command_outcome",
+            "native_codex_wake_qualified":false,"items":items,"has_more":has_more,
+            "skipped_malformed":self.skipped_malformed,"count_system":self.count_system,
+        }))
     }
 }
 
-fn attach_pointer(
-    item: &mut Value,
-    caller: &Subject,
-    seal: Option<(Uuid, i64, &[u8])>,
-    roles: &ReplyRoles,
-) {
+fn attach_pointer(item: &mut Value, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>, roles: &ReplyRoles) {
     let id = caller.id.as_str();
+    let exp = item.as_object_mut().and_then(|obj| obj.remove("_expected_response"));
     let [Some(p), Some(d), Some(m)] = ["project_id", "delivery_id", "message_id"]
         .map(|key| item[key].as_str().map(str::to_owned))
     else {
         return;
     };
-    let payload = NotificationRefPayload {
-        p: p.clone(),
-        d: d.clone(),
-        m: m.clone(),
-        g: caller.generation,
-    };
-    let token =
-        seal.and_then(|(inc, now, key)| seal_notification_ref(inc, id, now, key, &payload).ok());
-    decorate_pending_item(item, id, roles.get(&p, &m).as_slice(), (&p, &d), token);
+    if exp.is_some_and(|e| session_owes_reply(&e, id, roles.get(&p, &m).as_slice())) {
+        item["expects_reply"] = json!(true);
+    }
+    // CL-735: the route names the delivery; the sealed pointer appears once, on the item.
+    item["read_route"] = read_route(&p, &d, None);
+    let g = caller.generation;
+    let payload = NotificationRefPayload { p, d, m, g };
+    if let Some((inc, now, key)) = seal
+        && let Ok(token) = seal_notification_ref(inc, id, now, key, &payload)
+    {
+        item["notification_ref"] = json!(token);
+    }
 }
 
-pub use checklist_domain::communication::inbox_projection::{
-    attach_pending_notes, pending_notes_unavailable,
-};
+pub use checklist_domain::communication::inbox_projection::{attach_pending_notes, pending_notes_unavailable};
 
 #[cfg(test)]
 use checklist_domain::communication::inbox_projection::pickup_line;

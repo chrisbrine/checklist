@@ -19,7 +19,7 @@ final class WorkspaceSummarySurfaceTests: XCTestCase {
         await surface.prepare()
 
         XCTAssertEqual(surface.start, ["surface": "overview"])
-        XCTAssertEqual(surface.routes.count, 6)
+        XCTAssertEqual(surface.routes.count, 3)
         XCTAssertEqual(surface.cursorNames, ["next_cursor": "cursor", "previous_cursor": "cursor"])
         XCTAssertEqual(desk.kept, [PageID("p1")])
         XCTAssertTrue(Set(["begin_digest", "advance_digest", "clear_digest"]).isSubset(of: surface.capabilities))

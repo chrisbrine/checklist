@@ -29,8 +29,6 @@ impl Page<'_> {
     async fn data(&self, path: &str) -> Value {
         let reply = body(self.get(path)).await;
         assert!(!reply.to_string().contains("hiddenmarker"));
-        let address = self.get(path).build().unwrap();
-        shared_pages::check(address.url().as_str(), &reply);
         reply["data"].clone()
     }
     async fn tag(&self, path: &str) -> String {

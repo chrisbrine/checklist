@@ -81,10 +81,7 @@ impl IntegrationStore {
         pub async fn create_connection(&self, input: &CreateConnectionInput) -> ConnectionRecord => Lane::Write, connections::create_connection;
         pub async fn get_connection(&self, id: &str) -> ConnectionRecord => Lane::Read, connections::get_connection;
         pub async fn load_connection_credential(&self, id: &str) -> Option<CredentialStorage> => Lane::Read, connections::load_connection_credential;
-        pub async fn get_connections_by_ids(&self, ids: &[String]) -> Vec<ConnectionRecord> => Lane::Read, connections::get_connections_by_ids;
         pub async fn list_connections(&self, provider_id: Option<&str>, state: Option<ConnectionState>, limit: i64) -> Vec<ConnectionRecord> => Lane::Read, connections::list_connections;
-        pub async fn list_all_connections(&self, provider_id: Option<&str>, state: Option<ConnectionState>) -> Vec<ConnectionRecord> => Lane::Read, connections::list_all_connections;
-        pub async fn has_eligible_active_link(&self) -> bool => Lane::Read, connections::has_eligible_active_link;
         pub async fn edit_connection(&self, input: &EditConnectionInput) -> ConnectionRecord => Lane::Write, connections::edit_connection;
         pub async fn set_connection_health(&self, id: &str, state: ConnectionState, reason_code: Option<IntegrationReasonCode>, missing_permissions: &[String]) -> ConnectionRecord => Lane::Write, connections::set_connection_health;
         pub async fn revoke_connection(&self, id: &str, expected_revision: i64) -> RevokeConnectionOutcome => Lane::Write, connections::revoke_connection;

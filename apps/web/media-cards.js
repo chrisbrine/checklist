@@ -37,10 +37,8 @@ function isInStrip(row, {rounds, header: {summary}}) {
 
 function adviceParts(row, shown, ctx) {
   const advice = row.review.suggestion;
-  if (!advice) return [];
-  const parts = [suggestionLine(advice, shown, {isQuiet: Boolean(advice.candidate) && !ctx.layout.loops}), ...otherAdvice(row, shown, ctx)];
-  // What the strip says leaves an empty place here. Else each new current take would change the size of its pictures.
-  return isInStrip(row, ctx) ? [el("div", {className: "in-strip", attrs: {inert: true, "aria-hidden": "true"}}, ...parts)] : parts;
+  if (!advice || isInStrip(row, ctx)) return [];
+  return [suggestionLine(advice, shown, {isQuiet: Boolean(advice.candidate) && !ctx.layout.loops}), ...otherAdvice(row, shown, ctx)];
 }
 
 /** All current suggestions of an item, each with its own choice, note and author. The newest stands there already. */
@@ -159,17 +157,13 @@ function decided({disposition, decision}, shown) {
   return disposition === decision.disposition ? words.map(word => ` · ${word}`).join("") : "";
 }
 
-/** A press on a control or a picture belongs to that part. Beside the strip of a desktop app it also makes the item the current one, or the strip
- * would name another one than the owner just touched. */
-export const takesPress = ({target}) => desktop().can("strip") || !target.closest("button, a, audio, .opens");
-
 /** One item of the round. The card of the current one is marked, and a press on any other makes it the current one. */
 export function itemCard(row, ctx) {
   const {rounds, core, layout, level} = ctx, shown = arrangement(core, row, layout), id = `item-${row.id}`, isCurrent = row.id === rounds.currentId;
   const notes = [...adviceParts(row, shown, ctx), hint(row, ctx), otherPieces(row, shown, ctx), earlierDecision(row)].filter(Boolean);
   const pictures = pictureSlot(row, shown, ctx), sounds = soundsOf(row).filter(file => !layout.loops || shown.rest.includes(file));
   return el("article", {className: `card ${layout.loops ? "take" : "still"}`, data: {item: row.id}, attrs: {"aria-labelledby": id, "aria-current": isCurrent ? "true" : null},
-    on: {click: event => { if (takesPress(event)) rounds.select(row.id); }}},
+    on: {click: event => { if (!event.target.closest("button, a, audio, .opens")) rounds.select(row.id); }}},
   el("header", {}, el(`h${level}`, {attrs: {id, tabindex: -1}, data: {key: `card:${row.id}`}},
     button(shown.label, event => { event.preventDefault(); ctx.quickDetails(row); }, {className: "link quick-title",
       data: {key: `quick:${row.id}`}, attrs: {"aria-haspopup": "dialog", title: "Quick details"}})), stateMark(row.disposition, decided(row, shown)), links(row, shown, ctx)),

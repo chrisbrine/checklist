@@ -11,103 +11,69 @@ package enum SummaryReads {
     package static let overviewSurfaces: Set<String> = Set(["overview"] + groupOrder)
     package static let requestKinds: Set<String> = ["request", "media"]
 
-    /// Each kind of answer has its own names. The decoder of the page refuses a name in the wrong place, also one that is right elsewhere.
-    package static let overviewRoutes: [PageRoute] = {
-        let page: [String: PageRule] = ["project_id": .project, "limit": .number(1...50), "cursor": .cursor]
-        func groups(_ surfaces: Set<String>, _ fields: Set<String>) -> PageRoute {
-            let query: [String: PageRule] = ["surface": .words(surfaces), "since": .text(40)]
-            return PageRoute("workspace/overview", query: page.merging(query) { $1 }, required: ["surface"], fields: fields)
-        }
-        return [
-            groups(["overview"], previewFields),
-            groups(Set(groupOrder).subtracting(["project_counts", "recent_reviews"]), focusedFields(ticketRow)),
-            groups(["project_counts"], focusedFields(countRow)),
-            groups(["recent_reviews"], focusedFields(reviewRow)),
-            PageRoute("workspace/overview/summary", query: page.merging(["text": .text(4_000)]) { $1 }, fields: summaryFields),
-            PageRoute("projects/{project}/requests/{id}", fields: requestFields),
-        ]
-    }()
+    package static let overviewRoutes: [PageRoute] = [
+        PageRoute("workspace/overview", query: [
+            "surface": .words(overviewSurfaces), "project_id": .project,
+            "since": .text(40), "limit": .number(1...50), "cursor": .cursor,
+        ], required: ["surface"]),
+        PageRoute("workspace/overview/summary", query: [
+            "project_id": .project, "text": .text(4_000), "limit": .number(1...50), "cursor": .cursor,
+        ]),
+        PageRoute("projects/{project}/requests/{id}"),
+    ]
 
     package static let projectInfoRoutes: [PageRoute] = [
-        PageRoute("projects/{project}", query: ["view": .words(["info"])], fields: infoFields),
-        PageRoute("projects/{project}/policy", fields: policyFields),
-        PageRoute("projects/{project}/taxonomy", fields: taxonomyFields),
+        PageRoute("projects/{project}", query: ["view": .words(["info"])]),
+        PageRoute("projects/{project}/policy"),
+        PageRoute("projects/{project}/taxonomy"),
     ]
 
-    private static let groupPage: Set<String> = ["available", "rows", "total", "has_more", "next_cursor", "previous_cursor"]
-    private static let countRow: Set<String> = ["id", "project_id", "ticket_count"]
-    private static let reviewRow: Set<String> = ["project_id", "id", "task_id", "key", "title", "verdict", "created_at"]
-    private static let ticketRow: Set<String> = [
-        "project_id", "id", "key", "title", "revision", "status_id", "category", "status_name", "readiness", "completed_at", "attempt",
-    ]
-    private static let attempt = PageRoute.names(["phase", "handler", "provider", "state", "last_checkpoint", "waiting_for_resource"], below: ["attempt"])
-    private static let answer: Set<String> = ["schema_version", "workspace_version", "surface"]
-
-    /// One group with all its rows.
-    private static func focusedFields(_ row: Set<String>) -> Set<String> {
-        PageRoute.names(answer.union(groupPage), below: [""]).union(PageRoute.names(row, below: ["rows"])).union(row.contains("attempt") ? attempt : [])
-    }
-
-    /// The first rows of every group.
-    static let previewFields: Set<String> = {
-        let rows = groupOrder.map { name in
-            PageRoute.names(name == "project_counts" ? countRow : name == "recent_reviews" ? reviewRow : ticketRow, below: [name + ".rows"])
-        }
-        return rows.reduce(attempt, { $0.union($1) }).union(PageRoute.names(answer.union(["groups"]), below: [""]))
-            .union(PageRoute.names(Set(groupOrder), below: ["groups"])).union(PageRoute.names(groupPage, below: Set(groupOrder)))
-    }()
-
-    static let summaryFields: Set<String> = PageRoute.names(["schema_version", "tickets_page"], below: [""])
-        .union(PageRoute.names([
-            "tickets_available", "requests_available", "matched_count", "tasks", "overview_request_count", "overview_requests",
-            "overview_snoozed_count", "overview_actionable_count", "previous_cursor", "next_cursor", "has_more",
-        ], below: ["tickets_page"]))
-        .union(PageRoute.names(["project_id", "id", "kind", "title", "state", "project_name", "task_key"], below: ["overview_requests"]))
-        .union(PageRoute.names([
-            "id", "project_id", "key", "title", "revision", "status_id", "status_name", "status_category", "kind", "readiness", "priority",
-            "epic_id", "triage_id", "planned_assignee", "actual_assignee", "waiting_for_resource", "active_progress",
-            "active_progress_truncated", "tags", "archived", "updated_at", "order", "source", "trashed", "status_reason", "waits_for",
-            "waits_count", "waits_ids", "waits_more", "request_count", "file_count", "entered_at", "created_at", "planned_kind", "quiet_after",
-        ], below: ["tasks"]))
-        .union(PageRoute.names(["id", "name", "color"], below: ["tags"]))
-        .union(PageRoute.names(["id", "project_id", "key", "title", "status_name", "status_category"], below: ["waits_for"]))
-        .union(PageRoute.names([
-            "provider_id", "provider_name", "category", "short_ref", "external_key", "normalized_state", "state_label", "url", "visibility",
-            "observed_at", "more_count", "update_failed",
-        ], below: ["source"]))
-
-    /// The request that the page shows beside the list. Its decoder passes over a name that it does not know.
-    static let requestFields: Set<String> = [
-        "schema_version", "item", "summary", "id", "project_id", "task_id", "revision", "form_revision", "kind", "target_id", "round_id",
-        "title", "status", "blocking", "created_at", "purpose", "task_key", "requester",
-        "description", "fields", "answers", "target", "form_identity", "protected", "actions", "withheld", "task_title", "command", "files",
-        "file_totals", "forms", "answer_total", "label", "required", "multiple", "allow_custom", "options", "explains_file", "origin",
-        "values", "action", "complete", "explanation", "form", "recipients", "recipient_total", "field_id", "text", "choice_ids", "result",
-        "custom_text", "display_name", "size", "sha256", "manifest_id", "attachment_id", "expected", "reason", "has_folder", "version",
-        "media_type", "kept", "recorded_at", "submitted", "earlier_request", "earlier_review", "place", "state", "name",
-        "originals", "originals.reference_id", "originals.filename", "originals.candidate", "originals.reference", "originals.take",
-        "review", "review.round_title", "review.candidates", "review.frame_rate", "review.suggestion", "suggestion.disposition",
-        "suggestion.note", "suggestion.source", "suggestion.candidate", "suggestion.author",
+    package static let overviewFields: Set<String> = [
+        "schema_version", "workspace_version", "surface", "groups", "available",
+        "project_counts", "needs_pickup", "needs_review", "needs_active",
+        "needs_quiet", "needs_recovery", "recent_reviews", "completed_since",
+        "rows", "total", "has_more", "next_cursor", "previous_cursor",
+        "id", "project_id", "ticket_count", "rows.key", "title", "revision",
+        "status_id", "category", "status_name", "readiness", "completed_at",
+        "attempt", "attempt.phase", "attempt.handler", "attempt.provider",
+        "attempt.last_checkpoint", "state", "waiting_for_resource", "task_id", "verdict", "created_at",
+        "tickets_page", "tickets_available", "requests_available", "matched_count",
+        "tasks", "tasks.key", "overview_request_count", "overview_requests",
+        "overview_snoozed_count", "overview_actionable_count", "project_name", "task_key",
+        "status_category", "kind", "priority", "epic_id", "triage_id",
+        "planned_assignee", "actual_assignee", "active_progress", "active_progress_truncated",
+        "tags", "name", "color", "archived", "updated_at", "order",
+        "tasks.trashed", "tasks.status_reason", "tasks.waits_for", "waits_for.key", "tasks.waits_count",
+        "tasks.waits_ids", "tasks.request_count", "tasks.file_count", "tasks.entered_at", "tasks.planned_kind",
+        "tasks.quiet_after", "tasks.waits_more",
+        "source", "source.provider_id", "source.provider_name", "source.short_ref",
+        "source.external_key", "source.normalized_state", "source.state_label",
+        "source.url", "source.visibility", "source.observed_at", "source.more_count", "source.update_failed",
+        "item", "summary", "description", "fields", "answers", "target", "form_identity",
+        "protected", "actions", "withheld", "task_title", "command", "files", "file_totals",
+        "forms", "answer_total", "form_revision", "target_id", "round_id", "status",
+        "purpose", "requester", "blocking", "label", "required", "multiple", "allow_custom",
+        "options", "explains_file", "origin", "values", "action", "complete", "explanation",
+        "form", "recipients", "recipient_total", "field_id", "text", "choice_ids", "result",
+        "custom_text", "display_name", "size", "sha256", "manifest_id", "attachment_id",
+        "expected", "reason", "has_folder", "version", "media_type", "kept", "recorded_at",
+        "submitted", "earlier_request", "earlier_review", "place",
+        "originals", "originals.reference_id", "originals.filename", "originals.candidate",
+        "originals.reference", "originals.take", "review", "review.round_title",
+        "review.candidates", "review.frame_rate", "review.suggestion",
+        "suggestion.disposition", "suggestion.note", "suggestion.source",
+        "suggestion.candidate", "suggestion.author",
     ]
 
-    static let infoFields: Set<String> = PageRoute.names(["schema_version", "item"], below: [""])
-        .union(PageRoute.names([
-            "id", "selector", "name", "revision", "archived", "brief", "pinned_decisions", "icon", "default_view", "key_prefix", "symbol",
-            "origin", "workspace_label", "required_gates", "overrides", "cleanup",
-        ], below: ["item"]))
-        .union(PageRoute.names(["id", "text"], below: ["pinned_decisions"]))
-        .union(PageRoute.names(["object_id", "version", "sha256"], below: ["icon"]))
-        .union(PageRoute.names(["group_by", "order_by"], below: ["default_view"]))
-    static let policyFields: Set<String> = [
-        "schema_version", "item", "project_id", "revision", "rules", "routing_preset", "allowed_providers", "roles", "role", "providers",
-        "preferred_provider", "review_batch_policy", "text",
+    package static let projectInfoFields: Set<String> = [
+        "schema_version", "item", "id", "project_id", "selector", "name", "key_prefix",
+        "brief", "archived", "revision", "symbol", "origin", "workspace_label",
+        "pinned_decisions", "icon", "object_id", "version", "sha256", "required_gates",
+        "default_view", "default_view.group_by", "default_view.order_by",
+        "overrides", "cleanup", "text", "rules", "routing_preset", "allowed_providers",
+        "roles", "role", "providers", "preferred_provider", "review_batch_policy",
+        "statuses", "tags", "category", "color", "sort_order", "retired",
     ]
-    static let taxonomyFields: Set<String> = [
-        "schema_version", "item", "project_id", "revision", "statuses", "tags", "id", "name", "category", "color", "sort_order", "retired",
-    ]
-
-    package static let overviewFields = overviewRoutes.reduce(into: Set<String>()) { $0.formUnion($1.fields ?? []) }
-    package static let projectInfoFields = infoFields.union(policyFields).union(taxonomyFields)
 
     package static let overviewCursors = ["next_cursor": "cursor", "previous_cursor": "cursor"]
 

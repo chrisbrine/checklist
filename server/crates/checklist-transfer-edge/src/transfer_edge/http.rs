@@ -12,17 +12,14 @@ const HEAD_BYTES: usize = 4096;
 const HEAD_FIELDS: usize = 32;
 
 pub(super) trait Receive {
-    const HEAD_ERROR: Error;
     async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error>;
 }
 impl Receive for Client {
-    const HEAD_ERROR: Error = Error::BadRequest;
     async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         self.receive(buf).await
     }
 }
 impl Receive for Socket {
-    const HEAD_ERROR: Error = Error::Backend;
     async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         self.read(buf).await.map_err(|_| Error::Backend)
     }
@@ -35,13 +32,13 @@ pub(super) struct Head {
 }
 
 impl Head {
-    pub(super) async fn read<R: Receive>(reader: &mut R) -> Result<Self, Error> {
+    pub(super) async fn read(reader: &mut impl Receive) -> Result<Self, Error> {
         let mut buf = [0; HEAD_BYTES];
         let mut used = 0;
         loop {
             let count = reader.receive(&mut buf[used..]).await?;
             if count == 0 {
-                return Err(R::HEAD_ERROR);
+                return Err(Error::BadRequest);
             }
             let search_from = used.saturating_sub(3);
             used += count;
@@ -56,7 +53,7 @@ impl Head {
                 });
             }
             if used == HEAD_BYTES {
-                return Err(R::HEAD_ERROR);
+                return Err(Error::BadRequest);
             }
         }
     }
@@ -359,107 +356,5 @@ mod tests {
                 assert!(parse(&invalid).is_err());
             }
         }
-    }
-
-    struct MockReader {
-        chunks: std::collections::VecDeque<Result<Vec<u8>, Error>>,
-    }
-
-    struct ClientMock(MockReader);
-    impl Receive for ClientMock {
-        const HEAD_ERROR: Error = Error::BadRequest;
-        async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-            self.0.next_chunk(buf)
-        }
-    }
-
-    struct GarageMock(MockReader);
-    impl Receive for GarageMock {
-        const HEAD_ERROR: Error = Error::Backend;
-        async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-            self.0.next_chunk(buf)
-        }
-    }
-
-    fn copy_chunk(bytes: &[u8], buf: &mut [u8]) -> Result<usize, Error> {
-        let count = bytes.len().min(buf.len());
-        buf[..count].copy_from_slice(&bytes[..count]);
-        Ok(count)
-    }
-
-    impl MockReader {
-        fn next_chunk(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-            match self.chunks.pop_front() {
-                None => Ok(0),
-                Some(Err(err)) => Err(err),
-                Some(Ok(bytes)) => copy_chunk(&bytes, buf),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn garage_eof_and_oversized_response_head_map_to_backend_502() {
-        let mut eof_garage = GarageMock(MockReader {
-            chunks: std::collections::VecDeque::from([Ok(b"HTTP/1.1 200".to_vec())]),
-        });
-        assert!(matches!(Head::read(&mut eof_garage).await, Err(Error::Backend)));
-        assert!(client_response(Error::Backend).starts_with(b"HTTP/1.1 502 Bad Gateway"));
-
-        let mut oversized_garage = GarageMock(MockReader {
-            chunks: std::collections::VecDeque::from([Ok(vec![b'x'; HEAD_BYTES])]),
-        });
-        assert!(matches!(
-            Head::read(&mut oversized_garage).await,
-            Err(Error::Backend)
-        ));
-
-        let mut eof_client = ClientMock(MockReader {
-            chunks: std::collections::VecDeque::new(),
-        });
-        assert!(matches!(
-            Head::read(&mut eof_client).await,
-            Err(Error::BadRequest)
-        ));
-
-        let mut oversized_client = ClientMock(MockReader {
-            chunks: std::collections::VecDeque::from([Ok(vec![b'x'; HEAD_BYTES])]),
-        });
-        assert!(matches!(
-            Head::read(&mut oversized_client).await,
-            Err(Error::BadRequest)
-        ));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn real_garage_socket_eof_and_oversized_head_return_backend_error() {
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let (client_stream, server_eof) = tokio::join!(
-            tokio::net::TcpStream::connect(addr),
-            listener.accept()
-        );
-        drop(server_eof.unwrap().0);
-        let mut socket = Socket::garage(client_stream.unwrap(), false).unwrap();
-        assert!(matches!(Head::read(&mut socket).await, Err(Error::Backend)));
-
-        let (client_stream, server_big) = tokio::join!(
-            tokio::net::TcpStream::connect(addr),
-            listener.accept()
-        );
-        let (writer, _) = server_big.unwrap();
-        let writer_task = tokio::spawn(write_oversized_head(writer));
-        let mut socket = Socket::garage(client_stream.unwrap(), false).unwrap();
-        assert!(matches!(Head::read(&mut socket).await, Err(Error::Backend)));
-        let _ = writer_task.await;
-    }
-
-    #[cfg(target_os = "linux")]
-    async fn write_oversized_head(mut writer: tokio::net::TcpStream) {
-        use tokio::io::AsyncWriteExt;
-        let _ = writer.write_all(&vec![b'A'; HEAD_BYTES]).await;
     }
 }

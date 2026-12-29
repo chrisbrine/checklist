@@ -319,7 +319,7 @@ extension NeedsYouSurfaceTests {
     /// The app builds the note anew. Only the names of the contract and what a reply named can stand in it.
     func testANoteAboutThePlaceIsBuiltFromKnownPartsOnly() async throws {
         try await open()
-        try deliver(#"{"tickets_page":{"units":[{"kind":"triage","triage":{"project_id":"q","id":"g"}},{"kind":"ticket","ticket":{"project_id":"q","id":"t2"}}]}}"#, "/v1/tickets?filter=\(NeedsYouReads.ownTickets)&facets=none")
+        try deliver(#"{"tickets_page":{"units":[{"ticket":{"project_id":"q","id":"t2"}}]}}"#, "/v1/tickets?filter=\(NeedsYouReads.ownTickets)&facets=none")
         func kept(_ json: String) throws -> WatchValue? {
             let text = try surface.kept(of: PageValue(JSONDecoder().decode(WatchValue.self, from: Data(json.utf8))))
             return try text.map { try JSONDecoder().decode(WatchValue.self, from: Data($0.utf8)) }

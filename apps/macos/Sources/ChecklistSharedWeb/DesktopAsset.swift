@@ -124,14 +124,13 @@ struct NativeAssets: Sendable {
     func load(_ key: AssetKey, size: Int64?) async throws -> VerifiedAsset {
         let scope = try await client.currentProjectScope(project)
         let asset: VerifiedAsset
-        if case .icon = key.source {
-            // The reader of icons has its own tries.
+        do { asset = try await fetch(key, scope: scope, size: size) }
+        catch WatchIssue.expired {
+            // A short lease can expire behind two long downloads. Recheck the project
+            // and acquire once more, with fresh metadata and a new place in the FIFO.
+            try Task.checkCancellation()
+            guard try await client.currentProjectScope(project) == scope else { throw WatchIssue.changed }
             asset = try await fetch(key, scope: scope, size: size)
-        } else {
-            // The second try has fresh metadata and a new place in the FIFO.
-            asset = try await readTwice { try await fetch(key, scope: scope, size: size) } before: {
-                guard try await client.currentProjectScope(project) == scope else { throw WatchIssue.changed }
-            }
         }
         try Task.checkCancellation()
         guard try await client.currentProjectScope(project) == scope else { throw WatchIssue.changed }

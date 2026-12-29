@@ -1,5 +1,5 @@
 //! Managed S3+PG attachment stager and snapshot store adapters backed by an
-//! injected `ManagedObjectBackend` (`CL-747`, `CL-750`, `CL-997`).
+//! injected `ManagedObjectBackend` (`CL-747`, `CL-750`).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use checklist_integration_activity::{
     ActivityError, PgDetailsSnapshotStore, SNAPSHOT_FILENAME, SnapshotAttachmentStore,
-    SnapshotFuture, SnapshotObjectWrite, SnapshotWriteRequest, StoredSnapshotAttachment,
+    SnapshotFuture, SnapshotWriteRequest, StoredSnapshotAttachment,
 };
 use checklist_integration_edge::ManagedAttachmentTarget;
 use checklist_integration_intake::{
@@ -19,8 +19,6 @@ use ring::digest;
 use uuid::Uuid;
 
 const S3_FALLBACK_READ_MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SEGMENT_RAW_BYTES: usize = 120;
-const MAX_SEGMENT_ESCAPED_BYTES: usize = 200;
 
 /// Boxed `Send` future returned by `ManagedObjectBackend`.
 pub type ObjectBackendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -67,53 +65,6 @@ struct BackendAttachmentStager {
     backend: Arc<dyn ManagedObjectBackend>,
 }
 
-struct StagedAttachmentSpec {
-    attachment_id: String,
-    filename: String,
-    media_type: String,
-    is_snapshot: bool,
-}
-
-impl BackendAttachmentStager {
-    async fn put_managed_attachment(
-        &self,
-        project_id: &str,
-        spec: StagedAttachmentSpec,
-        bytes: Vec<u8>,
-    ) -> Result<StagedAttachment, IntakeError> {
-        let sha256 = sha256_array(&bytes);
-        let size = bytes.len() as u64;
-        let bucket = self.backend.managed_bucket().to_owned();
-        let object_id = Uuid::new_v4();
-        let key = integration_object_key(
-            project_id,
-            &spec.attachment_id,
-            1,
-            object_id,
-            &spec.filename,
-        );
-        self.backend
-            .put_managed_final(&bucket, &key, sha256, bytes)
-            .await
-            .map_err(|e| IntakeError::invalid(format!("managed object put failed: {e}")))?;
-        Ok(StagedAttachment {
-            attachment_id: spec.attachment_id,
-            is_snapshot: spec.is_snapshot,
-            filename: spec.filename,
-            media_type: spec.media_type,
-            size,
-            sha256,
-            object_ref: Some(StagedObjectRef {
-                object_id,
-                series_id: Uuid::new_v4(),
-                bucket,
-                object_key: key,
-            }),
-            inline_snapshot_summary: None,
-        })
-    }
-}
-
 impl AttachmentStager for BackendAttachmentStager {
     fn prepare_download_target<'a>(
         &'a self,
@@ -124,26 +75,9 @@ impl AttachmentStager for BackendAttachmentStager {
         Box::pin(async move {
             Ok(PreparedDownloadTarget {
                 attachment_id: Uuid::new_v4().to_string(),
-                target: ManagedAttachmentTarget::BridgeResponse,
+                target: ManagedAttachmentTarget::BoundedDigestOnly,
             })
         })
-    }
-
-    fn stage_downloaded_bytes<'a>(
-        &'a self,
-        project_id: &'a str,
-        attachment_id: &'a str,
-        filename: &'a str,
-        media_type: &'a str,
-        bytes: Vec<u8>,
-    ) -> IntakeFuture<'a, Result<StagedAttachment, IntakeError>> {
-        let spec = StagedAttachmentSpec {
-            attachment_id: attachment_id.to_owned(),
-            filename: filename.to_owned(),
-            media_type: media_type.to_owned(),
-            is_snapshot: false,
-        };
-        Box::pin(async move { self.put_managed_attachment(project_id, spec, bytes).await })
     }
 
     fn stage_generated_bytes<'a>(
@@ -153,13 +87,38 @@ impl AttachmentStager for BackendAttachmentStager {
         media_type: &'a str,
         bytes: Vec<u8>,
     ) -> IntakeFuture<'a, Result<StagedAttachment, IntakeError>> {
-        let spec = StagedAttachmentSpec {
-            attachment_id: Uuid::new_v4().to_string(),
-            is_snapshot: filename == SNAPSHOT_FILENAME,
-            filename: filename.to_owned(),
-            media_type: media_type.to_owned(),
-        };
-        Box::pin(async move { self.put_managed_attachment(project_id, spec, bytes).await })
+        let project_id = project_id.to_owned();
+        let filename = filename.to_owned();
+        let media_type = media_type.to_owned();
+        Box::pin(async move {
+            let attachment_id = Uuid::new_v4().to_string();
+            let sha256 = sha256_array(&bytes);
+            let size = bytes.len() as u64;
+            let bucket = self.backend.managed_bucket().to_owned();
+            let key = format!(
+                "projects/{project_id}/shared/integration/{attachment_id}/v1/{}",
+                safe_segment(&filename)
+            );
+            self.backend
+                .put_managed_final(&bucket, &key, sha256, bytes)
+                .await
+                .map_err(|e| IntakeError::invalid(format!("managed object put failed: {e}")))?;
+            Ok(StagedAttachment {
+                attachment_id,
+                is_snapshot: filename == SNAPSHOT_FILENAME,
+                filename,
+                media_type,
+                size,
+                sha256,
+                object_ref: Some(StagedObjectRef {
+                    object_id: Uuid::new_v4(),
+                    series_id: Uuid::new_v4(),
+                    bucket,
+                    object_key: key,
+                }),
+                inline_snapshot_summary: None,
+            })
+        })
     }
 }
 
@@ -175,25 +134,6 @@ impl BackendSnapshotStore {
         task_id: &str,
         attachment_id: &str,
     ) -> Result<Option<Vec<u8>>, ActivityError> {
-        if let Some(loc) = self
-            .pg
-            .load_object_locator(project_id, task_id, attachment_id)
-            .await?
-            && loc.size > 0
-            && loc.size <= S3_FALLBACK_READ_MAX_BYTES as u64
-            && let Some(bytes) = self
-                .backend
-                .read_managed_bytes(
-                    &loc.bucket,
-                    &loc.object_key,
-                    loc.size,
-                    S3_FALLBACK_READ_MAX_BYTES,
-                )
-                .await
-                .map_err(|e| ActivityError::Snapshot(format!("read snapshot object: {e}")))?
-        {
-            return Ok(Some(bytes));
-        }
         if let Some(inline) = self
             .pg
             .load_snapshot(project_id, task_id, attachment_id)
@@ -205,13 +145,13 @@ impl BackendSnapshotStore {
         let key = format!(
             "projects/{project_id}/shared/integration/{attachment_id}/v1/{SNAPSHOT_FILENAME}"
         );
-        let size = self
-            .pg
-            .load_attachment_size(project_id, task_id, attachment_id)
-            .await?
-            .unwrap_or(S3_FALLBACK_READ_MAX_BYTES as u64);
         self.backend
-            .read_managed_bytes(bucket, &key, size, S3_FALLBACK_READ_MAX_BYTES)
+            .read_managed_bytes(
+                bucket,
+                &key,
+                S3_FALLBACK_READ_MAX_BYTES as u64,
+                S3_FALLBACK_READ_MAX_BYTES,
+            )
             .await
             .map_err(|e| ActivityError::Snapshot(format!("read snapshot object: {e}")))
     }
@@ -220,41 +160,22 @@ impl BackendSnapshotStore {
         &self,
         request: SnapshotWriteRequest,
     ) -> Result<StoredSnapshotAttachment, ActivityError> {
-        let target = self
-            .pg
-            .prepare_object_target(
-                &request.project_id,
-                &request.task_id,
-                request.existing_attachment_id.as_deref(),
-            )
-            .await?;
-        let bucket = self.backend.managed_bucket().to_owned();
-        let object_id = Uuid::new_v4();
-        let key = integration_object_key(
-            &request.project_id,
-            &target.attachment_id,
-            target.object_version,
-            object_id,
-            &request.filename,
+        let project_id = request.project_id.clone();
+        let task_id = request.task_id.clone();
+        let sha256 = request.sha256;
+        let bytes = request.bytes.clone();
+        let stored = self.pg.save_snapshot(request).await?;
+        let bucket = self.backend.managed_bucket();
+        let key = format!(
+            "projects/{project_id}/tickets/{task_id}/integration/{}/v1/{}",
+            stored.attachment_id,
+            safe_segment(&stored.filename)
         );
-        // Embed `object_id` so every upload uses a unique immutable S3 key before PG commit.
         self.backend
-            .put_managed_final(&bucket, &key, request.sha256, request.bytes.clone())
+            .put_managed_final(bucket, &key, sha256, bytes)
             .await
             .map_err(|e| ActivityError::Snapshot(format!("store snapshot object: {e}")))?;
-        self.pg
-            .save_with_object(
-                request,
-                SnapshotObjectWrite {
-                    attachment_id: target.attachment_id,
-                    object_id,
-                    series_id: target.series_id,
-                    object_version: target.object_version,
-                    bucket,
-                    object_key: key,
-                },
-            )
-            .await
+        Ok(stored)
     }
 }
 
@@ -276,46 +197,18 @@ impl SnapshotAttachmentStore for BackendSnapshotStore {
     }
 }
 
-fn integration_object_key(
-    project_id: &str,
-    attachment_id: &str,
-    object_version: i64,
-    object_id: Uuid,
-    filename: &str,
-) -> String {
-    format!(
-        "projects/{project_id}/shared/integration/{attachment_id}/v{object_version}/{object_id}-{}",
-        safe_segment(filename)
-    )
-}
-
 fn sha256_array(bytes: &[u8]) -> [u8; 32] {
-    digest::digest(&digest::SHA256, bytes)
-        .as_ref()
-        .try_into()
-        .expect("sha256 is 32 bytes")
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest::digest(&digest::SHA256, bytes).as_ref());
+    out
 }
 
 fn safe_segment(name: &str) -> String {
-    let (mut cleaned, mut escaped) = (String::new(), 0usize);
-    for ch in name
+    let cleaned: String = name
         .chars()
         .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '%'))
-    {
-        let mut buf = [0u8; 4];
-        let esc_len: usize = ch
-            .encode_utf8(&mut buf)
-            .bytes()
-            .map(|b| 3 - 2 * usize::from(b.is_ascii_alphanumeric() || b"-_.~".contains(&b)))
-            .sum();
-        if cleaned.len() + ch.len_utf8() > MAX_SEGMENT_RAW_BYTES
-            || escaped + esc_len > MAX_SEGMENT_ESCAPED_BYTES
-        {
-            break;
-        }
-        cleaned.push(ch);
-        escaped += esc_len;
-    }
+        .take(120)
+        .collect();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         SNAPSHOT_FILENAME.to_owned()
     } else {

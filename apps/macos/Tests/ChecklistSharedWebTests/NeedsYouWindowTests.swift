@@ -1,4 +1,3 @@
-import ChecklistTestViews
 import SwiftUI
 import WebKit
 import XCTest
@@ -73,23 +72,6 @@ extension WebPageTests {
             XCTAssertEqual(visit.open, alert)
             visit.follow(nil)
             try await window.wait("the older alert") { visit.notice == "Open the request from the list." }
-        }
-    }
-
-    /// The page draws the ticket alone, but it reads the whole answer or nothing. So the app may leave out no part of the Triage that the page needs.
-    @MainActor
-    func testATicketOfTheOwnerInATriageStandsInYourTickets() async throws {
-        var opened: [String] = []
-        try await needsYou(NeedsYouNetwork(["p"]), open: { opened.append($0) }) { window, _ in
-            let segment = "document.querySelector(\"[data-key='segment:tickets']\")"
-            try await window.wait("the count") { try await window.holds("\(segment)?.innerText.includes('1')") }
-            try await window.run("\(segment).click()")
-            try await window.wait("the ticket") { try await window.holds("document.querySelector('.ask-rows')?.innerText.includes('Hang the new lamp')") }
-            // The app shows this button only for a ticket that an answer named.
-            try await window.run("void __checklistHost.request('open_ticket', {project_id: 'p', task_id: 'lamp'})")
-            let view = try HostedView(of: window.window)
-            try await view.press("Open the ticket")
-            try await view.wait("the ticket of the owner") { opened == ["ticket lamp"] }
         }
     }
 

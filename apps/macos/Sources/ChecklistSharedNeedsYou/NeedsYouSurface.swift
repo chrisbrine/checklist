@@ -9,7 +9,6 @@ package final class NeedsYouSurface: PageSurface {
     package let start = ["surface": "inbox"]
     package let routes = NeedsYouReads.routes
     package let replyFields = NeedsYouReads.fields
-    package let unusedFields = NeedsYouReads.unused
     package let cursorNames = ["next_cursor": "cursor"]
     private weak var desk: (any NeedsYouDesk)?
     private var sheets = Set<String>()

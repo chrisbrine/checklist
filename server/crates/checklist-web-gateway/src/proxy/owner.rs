@@ -1,15 +1,14 @@
 use super::*;
 use crate::{identity::OwnerChallenge, wire};
-use axum::{Json, body::HttpBody};
+use axum::{Json, body::to_bytes};
 use checklist_domain::{
     browser_selector::identifier_valid,
     browser_write::{
         BrowserAction, CHALLENGE_PATH, CommandReceipt, WriteInput, canonical_command_id,
     },
 };
-use futures_util::StreamExt;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 impl Gateway {
     pub(super) async fn owner_write(
@@ -21,7 +20,7 @@ impl Gateway {
     ) -> Response {
         self.handle_owner_write(request, body, action, receipt)
             .await
-            .unwrap_or_else(|status| error_response(status, local_error(status), receipt))
+            .unwrap_or_else(|status| error(status, local_error(status)))
     }
 
     async fn handle_owner_write(
@@ -32,7 +31,6 @@ impl Gateway {
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
         admission::owner_write(&request.headers, &self.config)?;
-        receipt.caller = admission::Caller::Owner.label();
         if request.uri.query().is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -78,7 +76,7 @@ impl Gateway {
             .send()
             .await
             .map_err(|_| BAD_GATEWAY)?;
-        let bytes = match write_reply(reply, session, 8192, receipt).await? {
+        let bytes = match write_reply(reply, session, 8192).await? {
             WriteReply::Error(response) => return Ok(response),
             WriteReply::Ok(bytes) => bytes,
         };
@@ -102,25 +100,10 @@ impl Gateway {
     }
 }
 
-async fn read_bounded_body(body: Body, limit: usize) -> Result<Vec<u8>, StatusCode> {
-    let hint = body.size_hint().lower();
-    if hint > limit as u64 {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(hint).unwrap_or(0).min(limit));
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
-        if chunk.len() > limit - bytes.len() {
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
 async fn parse_body(body: Body, action: BrowserAction) -> Result<WriteInput, StatusCode> {
-    let bytes = read_bounded_body(body, action.body_limit()).await?;
+    let bytes = to_bytes(body, action.body_limit())
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let input: WriteInput =
         checklist_domain::json_input::decode_unique(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
     if !identifier_valid(&input.project_id)
@@ -154,7 +137,6 @@ async fn write_reply(
     reply: reqwest::Response,
     session: &Session,
     limit: usize,
-    receipt: &mut Receipt,
 ) -> Result<WriteReply, StatusCode> {
     let status = reply.status();
     if status == StatusCode::UNAUTHORIZED {
@@ -168,11 +150,7 @@ async fn write_reply(
         return if status == StatusCode::OK {
             Err(BAD_GATEWAY)
         } else {
-            Ok(WriteReply::Error(error_response(
-                status,
-                local_error(status),
-                receipt,
-            )))
+            Ok(WriteReply::Error(error(status, local_error(status))))
         };
     }
     let bytes = upstream::read_body(reply, limit)
@@ -190,10 +168,9 @@ async fn write_reply(
                 .bytes()
                 .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
     });
-    Ok(WriteReply::Error(error_response(
+    Ok(WriteReply::Error(error(
         status,
         code.unwrap_or_else(|| local_error(status)),
-        receipt,
     )))
 }
 
@@ -204,7 +181,7 @@ async fn finish(
     session: &Session,
     receipt: &mut Receipt,
 ) -> Result<Response, StatusCode> {
-    let bytes = match write_reply(reply, session, 256 * 1024, receipt).await? {
+    let bytes = match write_reply(reply, session, 256 * 1024).await? {
         WriteReply::Error(response) => return Ok(response),
         WriteReply::Ok(bytes) => bytes,
     };
@@ -218,17 +195,12 @@ async fn finish(
     Ok(Json(result).into_response())
 }
 
-fn error_response(status: StatusCode, code: &str, receipt: &mut Receipt) -> Response {
+fn error(status: StatusCode, code: &str) -> Response {
     if status == StatusCode::FORBIDDEN && code == "CAPABILITY_FORBIDDEN" {
-        receipt.bytes = super::page::CAPABILITY_FORBIDDEN_BYTES;
         return super::page::capability_forbidden();
     }
-    let body = serde_json::to_vec(&json!({"error":{"code":code,"details":{}}}))
-        .expect("serializable owner error envelope");
-    receipt.bytes = body.len();
-    let mut response = typed_response("application/json", Body::from(body), false);
-    *response.status_mut() = status;
-    response
+    let body: Value = json!({"error":{"code":code,"details":{}}});
+    (status, Json(body)).into_response()
 }
 
 fn local_error(status: StatusCode) -> &'static str {
@@ -264,76 +236,5 @@ mod tests {
                 .err(),
             Some(StatusCode::BAD_REQUEST)
         );
-    }
-
-    async fn broken_chunk() -> std::result::Result<axum::body::Bytes, std::io::Error> {
-        Err(std::io::Error::other("broken pipe"))
-    }
-
-    #[tokio::test]
-    async fn parse_body_classifies_length_limit_as_413_and_io_error_as_400() {
-        let oversized = vec![b'a'; BrowserAction::MessageSend.body_limit() + 1];
-        assert_eq!(
-            parse_body(Body::from(oversized), BrowserAction::MessageSend)
-                .await
-                .err(),
-            Some(StatusCode::PAYLOAD_TOO_LARGE)
-        );
-        let failing = Body::from_stream(futures_util::stream::once(broken_chunk()));
-        assert_eq!(
-            parse_body(failing, BrowserAction::MessageSend).await.err(),
-            Some(StatusCode::BAD_REQUEST)
-        );
-    }
-
-    #[test]
-    fn owner_error_response_records_receipt_bytes() {
-        let mut receipt = Receipt::new();
-        let forbidden = error_response(StatusCode::FORBIDDEN, "CAPABILITY_FORBIDDEN", &mut receipt);
-        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            receipt.bytes,
-            super::super::page::CAPABILITY_FORBIDDEN_BYTES
-        );
-
-        let mut conflict_receipt = Receipt::new();
-        let conflict = error_response(StatusCode::CONFLICT, "CONFLICT", &mut conflict_receipt);
-        assert_eq!(conflict.status(), StatusCode::CONFLICT);
-        assert!(conflict_receipt.bytes > 0);
-    }
-
-    #[tokio::test]
-    async fn handle_owner_write_records_owner_caller_and_bytes_on_refusal() {
-        let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
-        let mut config = crate::config::Config::fixture(addr);
-        config.allow_owner_writes = true;
-        let api = crate::upstream::fixture(addr);
-        let (identity, _) = crate::identity::Identity::fixture(
-            &config,
-            &api,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
-        );
-        let gateway = Gateway::new(config, vec![1; 32], api, identity).unwrap();
-        let request = axum::http::Request::builder()
-            .method(Method::POST)
-            .uri("/v1/commands/message_send?extra=1")
-            .header("x-checklist-verified-user", "fixture")
-            .header("x-checklist-verified-origin", "https://fixture.test")
-            .header("sec-fetch-site", "same-origin")
-            .header("sec-fetch-mode", "cors")
-            .header("sec-fetch-dest", "empty")
-            .header(header::ORIGIN, "https://fixture.test")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::empty())
-            .unwrap();
-        let (parts, body) = request.into_parts();
-        let mut receipt = Receipt::new();
-        let out = gateway
-            .owner_write(&parts, body, BrowserAction::MessageSend, &mut receipt)
-            .await;
-        assert_eq!(out.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(receipt.caller, "owner");
-        assert!(receipt.bytes > 0);
     }
 }

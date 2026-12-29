@@ -54,7 +54,6 @@ export class Popover {
   clear() {
     this.close();
     this.#element?.replaceChildren();
-    this.#anchor = null;
   }
 }
 

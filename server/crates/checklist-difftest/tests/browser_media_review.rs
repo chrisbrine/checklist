@@ -3,8 +3,6 @@
 
 #[path = "browser_reader_m2/caching_fixture.rs"]
 mod caching_fixture;
-#[path = "browser_support/checked_reads.rs"]
-mod checked_reads;
 #[path = "identity_support/agent.rs"]
 pub mod fixtures;
 #[path = "browser_reader/net.rs"]

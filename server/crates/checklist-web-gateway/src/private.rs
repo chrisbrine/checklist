@@ -3,17 +3,11 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use crate::{Failure, Result};
 
-#[derive(Clone)]
 pub(crate) struct Volume {
-    inner: Arc<VolumeInner>,
-}
-
-struct VolumeInner {
     dir: PathBuf,
     directory: File,
     _lock: File,
@@ -23,11 +17,9 @@ impl Volume {
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self {
-            inner: Arc::new(VolumeInner {
-                dir: PathBuf::new(),
-                directory: File::open("/dev/null").unwrap(),
-                _lock: File::open("/dev/null").unwrap(),
-            }),
+            dir: PathBuf::new(),
+            directory: File::open("/dev/null").unwrap(),
+            _lock: File::open("/dev/null").unwrap(),
         }
     }
 
@@ -47,25 +39,20 @@ impl Volume {
         lock.try_lock()
             .map_err(|_| Failure("gateway state is already in use"))?;
         Ok(Self {
-            inner: Arc::new(VolumeInner {
-                dir: dir.to_owned(),
-                directory,
-                _lock: lock,
-            }),
+            dir: dir.to_owned(),
+            directory,
+            _lock: lock,
         })
     }
 
     pub(crate) fn load(&self, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-        open_private(&self.inner.dir.join(name))?
+        open_private(&self.dir.join(name))?
             .map(|file| read_bounded(file, limit))
             .transpose()
     }
 
     pub(crate) fn replace(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let temp = self
-            .inner
-            .dir
-            .join(format!(".incoming-{}", uuid::Uuid::new_v4()));
+        let temp = self.dir.join(format!(".incoming-{}", uuid::Uuid::new_v4()));
         let result = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -75,17 +62,10 @@ impl Volume {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            fs::rename(&temp, self.inner.dir.join(name))?;
-            self.inner.directory.sync_all()
+            fs::rename(temp, self.dir.join(name))?;
+            self.directory.sync_all()
         })();
         result.map_err(|_| Failure("cannot durably replace gateway state"))
-    }
-
-    pub(crate) async fn replace_async(&self, name: &'static str, bytes: Vec<u8>) -> Result<()> {
-        let volume = self.clone();
-        tokio::task::spawn_blocking(move || volume.replace(name, &bytes))
-            .await
-            .map_err(|_| Failure("cannot durably replace gateway state"))?
     }
 }
 
@@ -141,23 +121,4 @@ pub(crate) fn read_bounded(source: impl Read, limit: u64) -> Result<Vec<u8>> {
         return Err(Failure("bounded input exceeds byte limit"));
     }
     Ok(buffer)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn replace_async_persists_atomically_with_private_mode() {
-        let dir = PathBuf::from("/workspaces/.trash")
-            .join(format!("checklist-cl1000-vol-{}", uuid::Uuid::new_v4()));
-        let volume = Volume::open(&dir).unwrap();
-        volume
-            .replace_async("state.json", b"{\"v\":1}".to_vec())
-            .await
-            .unwrap();
-        let file = open_private(&dir.join("state.json")).unwrap().unwrap();
-        let bytes = read_bounded(file, 64).unwrap();
-        assert_eq!(bytes, b"{\"v\":1}");
-    }
 }

@@ -67,7 +67,6 @@ pub(crate) async fn json_ok(resp: Response, label: &str) -> (Value, Option<Strin
     assert_eq!(body["data"]["schema_version"], 1, "{label}");
     assert_no_private(label, &body);
     decode_reply(label, &body);
-    crate::shared_pages::check(label.split_whitespace().last().unwrap(), &body);
     (body, etag)
 }
 

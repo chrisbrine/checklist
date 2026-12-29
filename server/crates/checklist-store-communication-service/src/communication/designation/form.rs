@@ -12,7 +12,7 @@ mod tests;
 use serde_json::Value;
 
 /// The option that grants the designation, and the label the owner sees.
-pub const GRANT: (&str, &str) = ("grant", "Grant");
+pub(super) const GRANT: (&str, &str) = ("grant", "Grant");
 /// The option that declines it.
 const DECLINE: (&str, &str) = ("decline", "Decline");
 /// Request fields a designation request may carry; the rest add a decision or a target.
@@ -42,7 +42,7 @@ fn designation_prompt(session: &str) -> String {
 
 /// Why an answered request does not designate the session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Refusal {
+pub(super) enum Refusal {
     /// The form is not exactly the designation question for this session.
     NotDesignationRequest,
     /// The owner did not choose `Grant`.
@@ -50,7 +50,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub fn reason(self) -> &'static str {
+    pub(super) fn reason(self) -> &'static str {
         match self {
             Self::NotDesignationRequest => "not_designation_request",
             Self::NoGrantInAnswer => "no_grant_in_answer",
@@ -60,7 +60,11 @@ impl Refusal {
 
 /// The owner's grant, or why there is none. `form` is the stored request form and
 /// `response` the owner's complete response to that form revision.
-pub fn designation_grant(form: &Value, response: &Value, session: &str) -> Result<(), Refusal> {
+pub(super) fn designation_grant(
+    form: &Value,
+    response: &Value,
+    session: &str,
+) -> Result<(), Refusal> {
     let question = designation_question(form, session).ok_or(Refusal::NotDesignationRequest)?;
     let chose_grant = match response["answers"].as_array().map(Vec::as_slice) {
         Some([answer]) => {

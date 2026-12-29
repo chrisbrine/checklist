@@ -159,13 +159,16 @@ async fn load_accounts(
     if refs.is_empty() {
         return Ok(Vec::new());
     }
-    let ids: Vec<String> = refs.into_iter().map(str::to_owned).collect();
-    let matched = svc
+    let all = svc
         .store
         .integrations()
-        .get_connections_by_ids(&ids)
+        .list_connections(None, None, 200)
         .await?;
-    Ok(matched.into_iter().map(to_account).collect())
+    Ok(all
+        .into_iter()
+        .filter(|c| refs.contains(c.id.as_str()))
+        .map(to_account)
+        .collect())
 }
 
 fn to_account(r: ConnectionRecord) -> BrowserAccountView {

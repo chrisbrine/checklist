@@ -5,6 +5,7 @@ use std::{
     ops::Range,
     os::fd::{AsRawFd, RawFd},
     sync::Arc,
+    time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, ReadBuf},
@@ -12,12 +13,8 @@ use tokio::{
     time::Instant,
 };
 
-mod sys;
 #[cfg(test)]
 mod tests;
-
-pub(super) use sys::Drain;
-use sys::{OUTPUT_POLL_MIN, next_output_poll, pending, require_drain, set_socket, tcp_state};
 
 const SOCKET_BYTES: usize = 10 * 1024;
 const GARAGE_PUT_PENDING: usize = 18 * 1024;
@@ -26,6 +23,15 @@ pub(super) static PEAK_OUTPUT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 const TLS_BYTES: usize = CHUNK_BYTES + 64;
+// Linux include/net/tcp_states.h.
+const TCP_CLOSE: u8 = 7;
+const TCP_CLOSE_WAIT: u8 = 8;
+
+#[derive(Clone, Copy)]
+pub(super) enum Drain {
+    Application,
+    CloseNotify,
+}
 
 pub(super) struct Socket {
     stream: TcpStream,
@@ -89,21 +95,16 @@ impl Socket {
             .output_limit
             .checked_sub(bytes)
             .ok_or(Error::Unavailable)?;
-        self.stream.writable().await.map_err(|_| Error::Closed)?;
-        let mut delay = OUTPUT_POLL_MIN;
         while self.pending()? > allowance {
-            tokio::time::sleep(delay).await;
-            delay = next_output_poll(delay);
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
         self.stream.writable().await.map_err(|_| Error::Closed)
     }
 
     pub(super) async fn wait_drained(&self, drain: Drain) -> Result<(), Error> {
-        let mut delay = OUTPUT_POLL_MIN;
         while self.pending()? != 0 {
             require_drain(tcp_state(self.fd())?, drain)?;
-            tokio::time::sleep(delay).await;
-            delay = next_output_poll(delay);
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
         Ok(())
     }
@@ -141,6 +142,75 @@ impl AsyncRead for Socket {
     ) -> std::task::Poll<io::Result<()>> {
         std::pin::Pin::new(&mut self.stream).poll_read(ctx, buf)
     }
+}
+
+fn set_socket<T>(fd: RawFd, name: libc::c_int, value: &T) -> Result<(), Error> {
+    // SAFETY: the borrowed fd is live and the option points to the documented C type.
+    let status = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            std::ptr::from_ref(value).cast(),
+            std::mem::size_of::<T>() as libc::socklen_t,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(Error::Unavailable)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pending(fd: RawFd) -> Result<usize, Error> {
+    let mut n: libc::c_int = 0;
+    // SAFETY: TIOCOUTQ writes one c_int for this connected TCP socket.
+    let status = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) };
+    if status != 0 || n < 0 {
+        return Err(Error::Unavailable);
+    }
+    Ok(n as usize)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pending(_: RawFd) -> Result<usize, Error> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn tcp_state(fd: RawFd) -> Result<u8, Error> {
+    let mut info = std::mem::MaybeUninit::<libc::tcp_info>::zeroed();
+    let mut size = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+    // SAFETY: TCP_INFO writes at most size bytes to the aligned, zeroed struct.
+    let status = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            info.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 || size == 0 {
+        return Err(Error::Unavailable);
+    }
+    // SAFETY: the allocation began initialized to zero and Linux wrote tcpi_state.
+    Ok(unsafe { info.assume_init() }.tcpi_state)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tcp_state(_: RawFd) -> Result<u8, Error> {
+    Err(Error::Unavailable)
+}
+
+fn require_drain(state: u8, drain: Drain) -> Result<(), Error> {
+    // A local client can close before its kernel acknowledges the TLS alert.
+    // Once application output is drained, abort the lingering alert on peer FIN.
+    if state == TCP_CLOSE || (state == TCP_CLOSE_WAIT && matches!(drain, Drain::CloseNotify)) {
+        return Err(Error::Closed);
+    }
+    Ok(())
 }
 
 struct SocketWriter<'a>(&'a Socket);

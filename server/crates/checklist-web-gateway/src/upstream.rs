@@ -207,14 +207,7 @@ fn identity_encoding(headers: &HeaderMap) -> bool {
 }
 
 pub(crate) async fn read_body(mut response: Response, limit: usize) -> Result<Bytes> {
-    let capacity = match response.content_length() {
-        Some(len) if len > limit as u64 => {
-            return Err(Failure("private response exceeded byte limit"));
-        }
-        Some(len) => usize::try_from(len).unwrap_or(0).min(limit),
-        None => 0,
-    };
-    let mut body = Vec::with_capacity(capacity);
+    let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
@@ -226,27 +219,6 @@ pub(crate) async fn read_body(mut response: Response, limit: usize) -> Result<By
         body.extend_from_slice(&chunk);
     }
     Ok(Bytes::from(body))
-}
-
-pub(crate) async fn drain_body(mut response: Response, limit: usize) -> Result<()> {
-    if response
-        .content_length()
-        .is_some_and(|len| len > limit as u64)
-    {
-        return Err(Failure("private response exceeded byte limit"));
-    }
-    let mut total = 0usize;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| Failure("private response ended"))?
-    {
-        if chunk.len() > limit - total {
-            return Err(Failure("private response exceeded byte limit"));
-        }
-        total += chunk.len();
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -305,32 +277,5 @@ mod tests {
             axum::http::HeaderValue::from_static("gzip"),
         );
         assert!(!content_type(&headers, "text/event-stream"));
-    }
-
-    #[tokio::test]
-    async fn read_body_and_drain_body_enforce_content_length_and_budget() {
-        let ok = axum::http::Response::builder()
-            .header(header::CONTENT_LENGTH, "5")
-            .body("hello")
-            .unwrap();
-        assert_eq!(read_body(ok.into(), 8).await.unwrap().as_ref(), b"hello");
-
-        let too_large = axum::http::Response::builder()
-            .header(header::CONTENT_LENGTH, "16")
-            .body("x".repeat(16))
-            .unwrap();
-        assert!(read_body(too_large.into(), 8).await.is_err());
-
-        let drain_ok = axum::http::Response::builder()
-            .header(header::CONTENT_LENGTH, "5")
-            .body("hello")
-            .unwrap();
-        assert!(drain_body(drain_ok.into(), 8).await.is_ok());
-
-        let drain_over = axum::http::Response::builder()
-            .header(header::CONTENT_LENGTH, "16")
-            .body("x".repeat(16))
-            .unwrap();
-        assert!(drain_body(drain_over.into(), 8).await.is_err());
     }
 }

@@ -39,34 +39,6 @@ pub(crate) struct Config {
     pub(crate) spool_dir: Option<PathBuf>,
 }
 
-#[cfg(test)]
-impl Config {
-    pub(crate) fn fixture(api_dial_addr: SocketAddr) -> Self {
-        Self {
-            listen_addr: "127.0.0.1:0".parse().unwrap(),
-            caddy_peer_ip: "127.0.0.1".parse().unwrap(),
-            edge_token_file: PathBuf::new(),
-            expected_browser_host: "fixture.test".to_owned(),
-            expected_browser_origin: "https://fixture.test".to_owned(),
-            expected_login: "fixture".to_owned(),
-            probe_login: None,
-            allow_owner_writes: false,
-            #[cfg(feature = "difftest-fixture")]
-            fixture_api_origin: None,
-            api_dial_addr,
-            api_sni_host: "fixture.internal".to_owned(),
-            api_authority: api_dial_addr.to_string(),
-            api_ca_file: PathBuf::new(),
-            state_dir: PathBuf::new(),
-            issuer_id: "fixture-issuer".to_owned(),
-            object_server_addr: None,
-            object_authority: None,
-            object_ca_path: None,
-            spool_dir: None,
-        }
-    }
-}
-
 impl Config {
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let file =

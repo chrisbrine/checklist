@@ -1,4 +1,9 @@
 //! Store record structs and storage-only state enums (`docs/external-integrations.md` §2.1).
+//!
+//! All provider-neutral domain enums (`SetupMethodKind`, `CredentialKind`, `ExternalVisibility`,
+//! `StartMode`, `NormalizedExternalState`, `ExternalItemRelation`, `ExternalActionKind`,
+//! `ActionReceiptState`, `IntegrationReasonCode`, `IntegrationRefusalCode`) are reused directly
+//! from `checklist-integration-core` without duplication.
 
 use checklist_integration_core::{
     CredentialKind, ExternalActionKind, ExternalActionReceipt, ExternalItemCounts,
@@ -10,31 +15,16 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-macro_rules! wire_enum {
-    ($(pub enum $name:ident { $($variant:ident),+ $(,)? })+) => {$(
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        pub enum $name { $($variant),+ }
-    )+};
+/// Lifecycle state of an `integration_connections` row (§2.1 #1).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionState {
+    Active,
+    NeedsAttention,
+    Revoked,
 }
 
-wire_enum! {
-    pub enum ConnectionState { Active, NeedsAttention, Revoked }
-    pub enum EpicMode { Existing, CreateOnFirstItem }
-    pub enum LinkState { Active, PausedRestore, NoAccount }
-    pub enum LinkHealthState { Healthy, NeedsAttention }
-    pub enum ExternalItemDisposition {
-        Imported, Linked, SkippedClosed, SkippedOnlyNew,
-        TombstonePurged, Unlinked, ResolvedThenRegressed,
-    }
-    pub enum ActionTriggerEvent { Done, Cancel, Reopen }
-    pub enum ActionOutboxState { Pending, Leased, Applied, Skipped, Failed, CanceledDisconnect }
-    pub enum CheckRunScopeKind { Global, Project }
-    pub enum CheckRunTrigger { Schedule, Agent, Owner, WebhookNudge }
-    pub enum CheckRunState { Queued, Waiting, Running, Succeeded, Failed }
-    pub enum CheckRunWaitReason { BackupCapture, WriteAdmissionClosed, Quiescence }
-}
-
+/// Encrypted blob or vault reference supplied when creating or rotating a connection (§2.1 #1).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CredentialStorage {
     Ciphertext {
@@ -46,6 +36,7 @@ pub enum CredentialStorage {
     },
 }
 
+/// Stored `checklist.integration_connections` row (metadata projection; ciphertext omitted by default).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectionRecord {
     pub id: String,
@@ -71,6 +62,32 @@ pub struct ConnectionRecord {
     pub revoked_at: Option<OffsetDateTime>,
 }
 
+/// Epic resolution mode on an `integration_links` row (§2.1 #2, §5).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpicMode {
+    Existing,
+    CreateOnFirstItem,
+}
+
+/// Operational state of an `integration_links` row (§2.1 #2).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    Active,
+    PausedRestore,
+    NoAccount,
+}
+
+/// Per-link health state, kept separate from account-wide connection health (§2.1 #1–#2).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkHealthState {
+    Healthy,
+    NeedsAttention,
+}
+
+/// Stored `checklist.integration_links` row (metadata projection; webhook ciphertext omitted).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntegrationLinkRecord {
     pub id: String,
@@ -105,6 +122,20 @@ pub struct IntegrationLinkRecord {
     pub removed_at: Option<OffsetDateTime>,
 }
 
+/// Disposition of a `checklist.external_items` row (§2.1 #3).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalItemDisposition {
+    Imported,
+    Linked,
+    SkippedClosed,
+    SkippedOnlyNew,
+    TombstonePurged,
+    Unlinked,
+    ResolvedThenRegressed,
+}
+
+/// Canonical unique identity of a retrieved external item generation (§2.1 #3).
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ExternalItemIdentity {
     pub provider_id: String,
@@ -114,6 +145,7 @@ pub struct ExternalItemIdentity {
     pub regression_generation: i32,
 }
 
+/// Stored `checklist.external_items` row (§2.1 #3).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalItemRecord {
     pub id: String,
@@ -143,6 +175,28 @@ pub struct ExternalItemRecord {
     pub updated_at: OffsetDateTime,
 }
 
+/// Ticket lifecycle event that enqueued an outbox action (§2.1 #4, §6.1).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionTriggerEvent {
+    Done,
+    Cancel,
+    Reopen,
+}
+
+/// Lifecycle state of an `integration_actions` outbox row (§2.1 #4).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionOutboxState {
+    Pending,
+    Leased,
+    Applied,
+    Skipped,
+    Failed,
+    CanceledDisconnect,
+}
+
+/// Stored `checklist.integration_actions` outbox row (§2.1 #4).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntegrationActionRecord {
     pub id: String,
@@ -169,6 +223,45 @@ pub struct IntegrationActionRecord {
     pub completed_at: Option<OffsetDateTime>,
 }
 
+/// Scope kind of a check run or observer operation (§2.1 #5, §3.2).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRunScopeKind {
+    Global,
+    Project,
+}
+
+/// Trigger source of a check run (§2.1 #5).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRunTrigger {
+    Schedule,
+    Agent,
+    Owner,
+    WebhookNudge,
+}
+
+/// Lifecycle state of a check run (§2.1 #5).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRunState {
+    Queued,
+    Waiting,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+/// Why a check run yielded to maintenance or backup capture (§2.1 #5, §3.3 #3).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRunWaitReason {
+    BackupCapture,
+    WriteAdmissionClosed,
+    Quiescence,
+}
+
+/// Aggregate check-run counts stored in `integration_check_runs.counts` (§2.1 #5).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CheckRunCounts {
     pub new: u64,
@@ -177,6 +270,7 @@ pub struct CheckRunCounts {
     pub failed: u64,
 }
 
+/// Per-link summary item stored in `integration_check_runs.per_link_results` (§2.1 #5, §3.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CheckRunLinkResult {
     pub link_id: String,
@@ -191,6 +285,7 @@ pub struct CheckRunLinkResult {
     pub error_code: Option<IntegrationReasonCode>,
 }
 
+/// Stored `checklist.integration_check_runs` row (§2.1 #5).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckRunRecord {
     pub id: String,
@@ -210,6 +305,7 @@ pub struct CheckRunRecord {
     pub created_at: OffsetDateTime,
 }
 
+/// Stored `checklist.integration_check_run_observers` row (§2.1 #5).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckRunObserverRecord {
     pub run_id: String,
@@ -220,6 +316,7 @@ pub struct CheckRunObserverRecord {
     pub created_at: OffsetDateTime,
 }
 
+/// Installation integration schedule settings (§2.1 #6, §3.1).
 #[derive(Clone, Copy, Debug, PartialEq, sqlx::FromRow)]
 pub struct InstallationIntegrationSettings {
     pub check_interval_hours: Option<f64>,
@@ -228,10 +325,12 @@ pub struct InstallationIntegrationSettings {
 
 impl InstallationIntegrationSettings {
     pub const HOURS: std::ops::RangeInclusive<f64> = 0.1..=720.0;
+
     pub const FAILED_AUTO_CHECK_RETRY_SECONDS: i64 = 3_600;
 }
 
 impl CheckRunRecord {
+    /// Shared by the scheduler, diagnostics, and both status projections.
     pub fn next_automatic_check(&self, hours: f64) -> OffsetDateTime {
         let start = self.started_at.unwrap_or(self.created_at);
         if self.state == CheckRunState::Failed && self.trigger == CheckRunTrigger::Schedule {

@@ -1,6 +1,5 @@
-use super::checked_reads::read;
 use super::fixtures::{Fixture, PROJECT};
-use super::net::Http;
+use super::net::{Http, body};
 use super::reader::{self, Reader};
 use super::seed;
 use axum::http::{StatusCode, header};
@@ -145,7 +144,7 @@ async fn seed_51_items_and_round(db: &mut PgConnection, def: &media::Record, ctx
 
 async fn check_51_pages(http: &Http, reader: &Reader, sel: &str) -> (String, String) {
     let base = format!("/v1/projects/{sel}/media/rounds/round-51");
-    let first = read(http, reader, &base).await;
+    let first = body(http.browser_request(&http.gateway, Method::GET, &base, reader)).await;
     let item = &first["data"]["item"];
     assert_eq!(item["direction_count"], "51");
     assert_eq!(item["directions"].as_array().unwrap().len(), 50);
@@ -155,8 +154,13 @@ async fn check_51_pages(http: &Http, reader: &Reader, sel: &str) -> (String, Str
     assert_eq!(item["result"]["unsent"], "0");
     let tkt_cur = item["result"]["more_tickets"].as_str().unwrap().to_owned();
 
-    let path = format!("{base}?directions={dir_cur}");
-    let dir_p2 = read(http, reader, &path).await;
+    let dir_p2 = body(http.browser_request(
+        &http.gateway,
+        Method::GET,
+        &format!("{base}?directions={dir_cur}"),
+        reader,
+    ))
+    .await;
     assert_eq!(
         dir_p2["data"]["item"]["directions"]
             .as_array()
@@ -166,8 +170,13 @@ async fn check_51_pages(http: &Http, reader: &Reader, sel: &str) -> (String, Str
     );
     assert!(dir_p2["data"]["item"]["more_directions"].is_null());
 
-    let path = format!("{base}?tickets={tkt_cur}");
-    let tkt_p2 = read(http, reader, &path).await;
+    let tkt_p2 = body(http.browser_request(
+        &http.gateway,
+        Method::GET,
+        &format!("{base}?tickets={tkt_cur}"),
+        reader,
+    ))
+    .await;
     let mut seen: BTreeSet<String> = item["result"]["tickets"]
         .as_array()
         .unwrap()
@@ -212,15 +221,20 @@ async fn check_swapped_cursors(
 
 async fn check_no_tickets_capability(http: &Http, reader: &Reader, sel: &str) {
     let base = format!("/v1/projects/{sel}/media/rounds/round-51");
-    let hdr = read(http, reader, &base).await;
+    let hdr = body(http.browser_request(&http.gateway, Method::GET, &base, reader)).await;
     let item = &hdr["data"]["item"];
     assert!(item["summary"]["task"].is_null());
     assert_eq!(item["result"]["ticket_count"], "0");
     assert_eq!(item["result"]["tickets"], json!([]));
     assert!(item["result"]["more_tickets"].is_null());
 
-    let path = format!("{base}/items?limit=5");
-    let items = read(http, reader, &path).await;
+    let items = body(http.browser_request(
+        &http.gateway,
+        Method::GET,
+        &format!("{base}/items?limit=5"),
+        reader,
+    ))
+    .await;
     for row in items["data"]["rows"].as_array().unwrap() {
         assert!(row["task"].is_null());
     }
@@ -284,7 +298,7 @@ async fn check_closed_round_unsent_and_relinked_item(
     .await
     .unwrap();
     let base = format!("/v1/projects/{sel}/media/rounds/round-51");
-    let hdr = read(http, reader, &base).await;
+    let hdr = body(http.browser_request(&http.gateway, Method::GET, &base, reader)).await;
     let result = &hdr["data"]["item"]["result"];
     // While tkt-049 and tkt-050 remain trashed, item-049 and item-050 look identical to
     // ticketless items falling back to visible round ticket tkt-000, so unsent = 1 + 2 = 3.
@@ -302,6 +316,6 @@ async fn check_closed_round_unsent_and_relinked_item(
     );
     seed::set_ticket_trashed(&f.pool, PROJECT, "tkt-049", false).await;
     seed::set_ticket_trashed(&f.pool, PROJECT, "tkt-050", false).await;
-    let restored = read(http, reader, &base).await;
+    let restored = body(http.browser_request(&http.gateway, Method::GET, &base, reader)).await;
     assert_eq!(restored["data"]["item"]["result"]["unsent"], "1");
 }

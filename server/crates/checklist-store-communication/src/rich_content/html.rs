@@ -1,6 +1,6 @@
 // Static allowlist matching the native rich-content parser. No source is executed.
-use checklist_domain::communication::rich_content_css as css;
 use std::collections::BTreeSet;
+mod css;
 
 const ELEMENTS: &[&str] = &[
     "section",
@@ -300,5 +300,5 @@ fn identifier(value: &str) -> bool {
 }
 
 pub(super) fn css(text: &str) -> Checked<usize> {
-    css::validate(text, ELEMENTS, identifier)
+    css::validate(text)
 }

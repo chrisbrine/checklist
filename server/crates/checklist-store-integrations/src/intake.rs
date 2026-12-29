@@ -98,18 +98,6 @@ pub async fn import_item_atomic(
     Ok(result.outcome)
 }
 
-/// Acquire the canonical intake lock order (`epic_reference_fence FOR SHARE`,
-/// `project_work_fences FOR UPDATE`, then `lock_record_order`) before any insert
-/// into `storage_order`-bearing tables such as `checklist.tags`.
-pub async fn lock_intake_order(
-    db: &mut PgConnection,
-    project_id: &str,
-) -> Result<(), IntegrationStoreError> {
-    lock_project(db, project_id).await?;
-    checklist_store_core::lock_record_order(db).await?;
-    Ok(())
-}
-
 /// Execute atomic Draft ticket creation, lazy Epic/Triage/tag resolution, `external_items`
 /// persistence, and deterministic UUIDv5 command recording inside the caller's transaction.
 pub async fn import_item_in_tx(
@@ -119,7 +107,8 @@ pub async fn import_item_in_tx(
     require_non_empty(&input.external_id, "external_id", 512)?;
     require_non_empty(&input.title, "title", 2000)?;
     let link = load_active_link(db, &input.link_id).await?;
-    lock_intake_order(db, &link.project_id).await?;
+    lock_project(db, &link.project_id).await?;
+    checklist_store_core::lock_record_order(db).await?;
 
     let latest = lookup_latest_external_item(
         db,
@@ -225,10 +214,8 @@ async fn materialize_intake(
     };
     persist::record_intake_command(
         db,
-        &actor.principal,
-        command_id,
-        &link.project_id,
-        input.store_incarnation,
+        (&actor.principal, command_id),
+        (&link.project_id, input.store_incarnation),
         (&task_id, &item.id),
     )
     .await?;

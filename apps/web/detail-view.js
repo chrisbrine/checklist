@@ -227,15 +227,12 @@ export class TextFileInspector {
   }
 
   async #load(item, fetcher) {
-    const signal = this.#abort.signal;
     try {
-      const bytes = await verifyFileBytes(item, {fetcher, signal});
-      if (signal.aborted || !this.#dialog) { bytes.fill(0); return; }
+      const bytes = await verifyFileBytes(item, {fetcher, signal: this.#abort.signal});
       const preview = decodeUtf8Preview(bytes, maxPreviewTextBytes);
-      if (signal.aborted || !this.#dialog) { bytes.fill(0); return; }
       this.#state = {...this.#state, loading: false, bytes, text: preview.text, truncated: preview.truncated};
     } catch (error) {
-      if (error?.name === "AbortError" || signal.aborted || !this.#dialog) return;
+      if (error?.name === "AbortError") return;
       this.#state = {...this.#state, loading: false, error: error?.message ?? "Could not read file."};
     }
     if (this.#dialog) this.#render();
@@ -278,7 +275,6 @@ export class TextFileInspector {
 
   teardown() {
     this.#abort?.abort(); this.#abort = null;
-    this.#state.bytes?.fill(0); this.#state = emptyInspectorState();
     const dialog = this.#dialog; this.#dialog = this.#trigger = null;
     this.model.close(); dismissInspectorDialog(dialog, false);
   }

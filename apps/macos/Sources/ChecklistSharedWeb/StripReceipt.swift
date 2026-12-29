@@ -34,14 +34,13 @@ extension StripSession {
         while sender.state.isReading && ContinuousClock.now < end {
             try? await Task.sleep(for: .milliseconds(10))
         }
-        await rest(on: sender.selection, until: end)
         guard let current = await committedReview(sender, review), current.records(review),
               pendingReceipt === sender, let selected, selected.sameRound(as: sender.selection),
               card == nil || card?.scope == sender.scope else { return }
         let receipt = StripReceipt(id: command, scope: sender.scope, client: sender.client, state: sender.state, review: current)
         previous = receipt
-        // The owner may have scrolled on since the press. Then the page stays where they are.
-        if isStill(on: sender.selection) { move(1) }
+        if selected.item.opaqueID == sender.selection.item.opaqueID,
+           selected.target.opaqueID == sender.selection.target.opaqueID { move(1) }
         expire(receipt)
     }
 

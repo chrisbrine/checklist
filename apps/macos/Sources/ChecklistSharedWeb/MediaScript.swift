@@ -35,7 +35,6 @@ enum MediaScript {
           closer_look: ["round_id", "item_id", "target_id", "reference_id"],
           frames: ["round_id", "item_id", "target_id", "reference_id", "version", "sha256"],
           deselect: [],
-          sight: ["round_id", "item_id", "target_id", "state", "next", "heard"],
           place: ["place"],
           selection: ["round_id", "item_id", "target_id", "revision"]
         };
@@ -43,7 +42,7 @@ enum MediaScript {
           if (!Object.hasOwn(forms, kind) || args?.project_id !== project) throw Error("Unknown request");
           const names = forms[kind];
           if (Object.keys(args).some(k => k !== "project_id" && !names.includes(k))) throw Error("Unknown field");
-          const nullable = {closer_look: ["reference_id"], sight: ["next"]}[kind] ?? ["item_id", "round_id"];
+          const nullable = kind === "closer_look" ? ["reference_id"] : ["item_id", "round_id"];
           for (const name of names) {
             const value = args[name];
             if (value === null && nullable.includes(name)) continue;
@@ -55,7 +54,6 @@ enum MediaScript {
             case "round_sheet": return request("sheet", {...ids, sheet: args.sheet});
             case "closer_look": return request("inspect", {...ids, target: args.target_id, reference: args.reference_id ?? ""});
             case "deselect": return request("deselect");
-            case "sight": return request("sight", {...ids, target: args.target_id, state: args.state, next: args.next ?? "", heard: args.heard});
             case "place": return request("place", {place: args.place});
             case "selection": return request("proposal", {...ids, target: args.target_id, revision: args.revision});
             case "frames": return frames(args);

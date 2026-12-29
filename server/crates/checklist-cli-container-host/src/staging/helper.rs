@@ -8,13 +8,10 @@ pub(super) use checklist_cli_capture::evidence_ops::linux_error_code as code;
 use checklist_cli_capture::{
     CapturedSource,
     evidence_ops::{
-        LINUX_FILE_LIMIT as FILE_LIMIT_BYTES, LINUX_FRAME_LIMIT as FRAME_LIMIT,
-        LINUX_SOURCE_REPORT_FRAME_LIMIT as SOURCE_REPORT_FRAME_LIMIT, OpRequest,
-        SourceLimitDetails, arm_linux_alarm, capture_budget as budget,
-        check_source_selection_limits, drop_privileges_linux, extract_limit_details,
-        known_linux_error as known, limit_error, linux_credential_ids as credential_ids,
-        prepare_linux_child, read_bounded_frame, unnamed_tmpfile as unnamed_output,
-        verify_staged_output,
+        LINUX_FILE_LIMIT as FILE_LIMIT_BYTES, LINUX_FRAME_LIMIT as FRAME_LIMIT, OpRequest,
+        arm_linux_alarm, capture_budget as budget, drop_privileges_linux,
+        known_linux_error as known, linux_credential_ids as credential_ids, prepare_linux_child,
+        read_bounded_frame, unnamed_tmpfile as unnamed_output, verify_staged_output,
     },
     evidence_workspace::{run_dir_op, stage_file_from_dir},
 };
@@ -84,7 +81,6 @@ enum Report {
     Received,
     Json(Value),
     Refused(String),
-    RefusedLimit(SourceLimitDetails),
 }
 
 fn reserve_file() -> io::Result<OwnedSemaphorePermit> {
@@ -126,20 +122,6 @@ pub(crate) fn invoke_op(
     Ok((output, value))
 }
 
-fn encode_job(job: &Job) -> io::Result<(Vec<u8>, u64)> {
-    if let Job::Source(req) = job {
-        check_source_selection_limits(&req.include_paths, &req.additional_paths)?;
-    }
-    let encoded = serde_json::to_vec(job).map_err(|_| access())?;
-    let budget_ms = job.limits().1;
-    if encoded.len() as u64 > FRAME_LIMIT || budget_ms == 0 { return Err(access()); }
-    Ok((encoded, budget_ms))
-}
-
-fn report_frame_limit(job: &Job) -> u64 {
-    if matches!(job, Job::Source(_)) { SOURCE_REPORT_FRAME_LIMIT } else { FRAME_LIMIT }
-}
-
 /// Start the helper with `job`, give it `workspace` as descriptor 3, wait for it, and
 /// give back its report and its output file. A refusal comes back as its code.
 fn exchange(
@@ -147,12 +129,23 @@ fn exchange(
     workspace: Option<&OwnedFd>,
     reservation: OwnedSemaphorePermit,
 ) -> io::Result<(Report, StagedFile)> {
-    let (encoded, budget_ms) = encode_job(job)?;
+    let encoded = serde_json::to_vec(job).map_err(|_| access())?;
+    let budget_ms = job.limits().1;
+    if encoded.len() as u64 > FRAME_LIMIT || budget_ms == 0 {
+        return Err(access());
+    }
     let mut input = unnamed_output()?;
     input.write_all(&encoded)?;
     input.rewind()?;
-    let (output, mut report_file) = (unnamed_output()?, unnamed_output()?);
-    let mut child = spawn(workspace, input, &output, report_file.try_clone()?, matches!(job, Job::Source(_)))?;
+    let output = unnamed_output()?;
+    let mut report_file = unnamed_output()?;
+    let mut child = spawn(
+        workspace,
+        input,
+        &output,
+        report_file.try_clone()?,
+        matches!(job, Job::Source(_)),
+    )?;
     let timeout = Duration::from_millis(budget_ms + WAIT_MARGIN_MS);
     let status = match wait::finish(&mut child, timeout) {
         Ok(status) => status,
@@ -163,16 +156,20 @@ fn exchange(
         }
     };
     report_file.rewind()?;
-    let report = read_bounded_frame(&mut report_file, report_frame_limit(job))?;
-    Ok((read_report(job, status, &report)?, StagedFile::new(output, reservation)))
+    let report = read_bounded_frame(&mut report_file, FRAME_LIMIT)?;
+    Ok((
+        read_report(job, status, &report)?,
+        StagedFile::new(output, reservation),
+    ))
 }
 
 fn read_report(job: &Job, status: ExitStatus, report: &[u8]) -> io::Result<Report> {
     match serde_json::from_slice(report) {
         Ok(Report::Refused(code)) => Err(known(&code)),
-        Ok(Report::RefusedLimit(d)) => Err(d.canonicalize().map(limit_error).unwrap_or_else(access)),
         Ok(report) if status.success() => Ok(report),
-        _ if matches!(job, Job::Source(_)) && status.signal() == Some(libc::SIGABRT) => Err(refused("SOURCE_CAPTURE_HELPER_ABORTED")),
+        _ if matches!(job, Job::Source(_)) && status.signal() == Some(libc::SIGABRT) => {
+            Err(refused("SOURCE_CAPTURE_HELPER_ABORTED"))
+        }
         _ => Err(access()),
     }
 }
@@ -208,9 +205,7 @@ fn spawn(
 
 /// The helper entry point. It always writes one report and returns `Ok` when it could.
 pub fn run() -> io::Result<()> {
-    let report = stage().unwrap_or_else(|e| {
-        extract_limit_details(&e).cloned().map(Report::RefusedLimit).unwrap_or_else(|| Report::Refused(code(&e).to_owned()))
-    });
+    let report = stage().unwrap_or_else(|error| Report::Refused(code(&error).to_owned()));
     serde_json::to_writer(io::stderr().lock(), &report).map_err(io::Error::other)
 }
 
@@ -274,8 +269,6 @@ mod memory;
 mod source;
 mod wait;
 
-#[cfg(test)]
-pub(crate) use source::SOURCE_TEST_LOCK;
 pub(crate) use source::{SourceRequest, invoke_source, reserve_source};
 
 #[cfg(test)]

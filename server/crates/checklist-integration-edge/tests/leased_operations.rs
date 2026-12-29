@@ -311,37 +311,6 @@ async fn spawn_upload_receiver(route_path: &str) -> (SocketAddr, CapturedUpload)
     (addr, captured)
 }
 
-fn screenshot_download_request(
-    cred: &EdgeCredentialInput,
-    scope: &ExternalScope,
-    corr_id: &str,
-    att_id: &str,
-    declared_len: usize,
-    destination: ManagedAttachmentTarget,
-) -> EdgeExecuteRequest {
-    EdgeExecuteRequest {
-        correlation_id: corr_id.to_owned(),
-        provider_id: "fakegit".to_owned(),
-        scope_key: Some(scope.canonical_id.clone()),
-        credential: cred.clone(),
-        operation: EdgeOperation::DownloadAttachment {
-            scope: scope.clone(),
-            attachment: ExternalAttachmentRef {
-                external_attachment_id: Some(att_id.to_owned()),
-                filename: "screenshot.png".to_owned(),
-                media_type: Some("image/png".to_owned()),
-                declared_bytes: Some(declared_len as u64),
-                download_url: "https://files.fake.example.test/att/screenshot.png".to_owned(),
-                requires_provider_auth: true,
-                skip_reason: None,
-            },
-            max_bytes: 1024 * 1024,
-            destination,
-            use_egress_stream: false,
-        },
-    }
-}
-
 async fn verify_managed_attachment_upload(
     client: &IntegrationEdgeClient,
     cred: &EdgeCredentialInput,
@@ -353,16 +322,34 @@ async fn verify_managed_attachment_upload(
     let route_path = format!("/checklist-managed/{key}");
     let (addr, captured) = spawn_upload_receiver(&route_path).await;
     let grant_id = Uuid::new_v4().to_string();
-    let dest = ManagedAttachmentTarget::PresignedUpload {
-        upload_url: format!("http://127.0.0.1:{}{route_path}", addr.port()),
-        headers: BTreeMap::from([(GRANT_HEADER.to_owned(), grant_id.clone())]),
-        bucket: Some("checklist-managed".to_owned()),
-        key: Some(key),
-    };
-    let req =
-        screenshot_download_request(cred, scope, "corr-att", "att-1", expected_att.len(), dest);
+
     let att_resp = client
-        .execute(&req)
+        .execute(&EdgeExecuteRequest {
+            correlation_id: "corr-att".to_owned(),
+            provider_id: "fakegit".to_owned(),
+            scope_key: Some(scope.canonical_id.clone()),
+            credential: cred.clone(),
+            operation: EdgeOperation::DownloadAttachment {
+                scope: scope.clone(),
+                attachment: ExternalAttachmentRef {
+                    external_attachment_id: Some("att-1".to_owned()),
+                    filename: "screenshot.png".to_owned(),
+                    media_type: Some("image/png".to_owned()),
+                    declared_bytes: Some(expected_att.len() as u64),
+                    download_url: "https://files.fake.example.test/att/screenshot.png".to_owned(),
+                    requires_provider_auth: true,
+                    skip_reason: None,
+                },
+                max_bytes: 1024 * 1024,
+                destination: ManagedAttachmentTarget::PresignedUpload {
+                    upload_url: format!("http://127.0.0.1:{}{route_path}", addr.port()),
+                    headers: BTreeMap::from([(GRANT_HEADER.to_owned(), grant_id.clone())]),
+                    bucket: Some("checklist-managed".to_owned()),
+                    key: Some(key),
+                },
+                use_egress_stream: false,
+            },
+        })
         .await
         .expect("managed attachment upload succeeds");
     assert!(matches!(
@@ -377,22 +364,6 @@ async fn verify_managed_attachment_upload(
     assert_eq!(got_bytes, expected_att);
     assert_eq!(got_sum, checksum(&expected_sha));
     assert_eq!(got_grant, grant_id);
-
-    let bridge_req = screenshot_download_request(
-        cred,
-        scope,
-        "corr-att-bridge",
-        "att-bridge-1",
-        expected_att.len(),
-        ManagedAttachmentTarget::BridgeResponse,
-    );
-    let (meta, bytes) = client
-        .download_attachment_bytes(&bridge_req, 1024 * 1024)
-        .await
-        .expect("bridge attachment download succeeds");
-    assert_eq!(bytes, expected_att);
-    assert_eq!(meta.bytes_written, expected_att.len() as u64);
-    assert!(meta.sha256_hex.as_deref().is_some_and(|h| h.len() == 64));
 }
 
 async fn verify_app_flow_stage(client: &IntegrationEdgeClient) {

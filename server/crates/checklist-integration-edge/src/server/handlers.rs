@@ -1,5 +1,6 @@
 //! Authenticated axum route handlers for the private server<->edge bridge (§7.2).
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -9,17 +10,18 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::Response,
 };
+use serde::Serialize;
 
-use crate::client::simple_edge_error;
+use crate::error::EdgeError;
 use crate::logging::{EdgeOperationLabel, EdgeRouteLabel};
 use crate::protocol::{
-    ConsumeHandleRequest, EdgeErrorEnvelope, EdgeExecuteRequest, ProvisionWebhookSecretRequest,
-    ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_STAGE_CREDENTIAL,
-    ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, StageCredentialRequest, StageMethodKind,
-    VerifyWebhookNudgeRequest,
+    ConsumeHandleRequest, EdgeErrorBody, EdgeErrorEnvelope, EdgeExecuteRequest,
+    ProvisionWebhookSecretRequest, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
+    ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY,
+    StageCredentialRequest, StageMethodKind, VerifyWebhookNudgeRequest,
 };
 use crate::server::EdgeService;
-use crate::server::dispatch::{execute_for_http, operation_label};
+use crate::server::dispatch::operation_label;
 use crate::server::http_io::{
     BridgePostRequest, PostRouteSpec, audit_error_response, emit_audit, handle_authenticated_post,
     serialize_json_response, unparsed_meta, verify_exact_bridge_request,
@@ -48,16 +50,20 @@ bridge_req!(
 );
 
 pub(crate) async fn handle_health_live() -> Response {
-    serialize_json_response(StatusCode::OK, &serde_json::json!({"status": "live"}), None).0
+    serialize_json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "status": "live" }),
+        None,
+    )
+    .0
 }
 
 pub(crate) async fn handle_health_ready(State(svc): State<Arc<EdgeService>>) -> Response {
-    let (st, lbl) = if svc.is_ready() {
-        (StatusCode::OK, "ready")
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "draining")
+    let (st, lbl) = match svc.is_ready() {
+        true => (StatusCode::OK, "ready"),
+        false => (StatusCode::SERVICE_UNAVAILABLE, "draining"),
     };
-    serialize_json_response(st, &serde_json::json!({"status": lbl}), None).0
+    serialize_json_response(st, &serde_json::json!({ "status": lbl }), None).0
 }
 
 pub(crate) async fn handle_internal_health(
@@ -91,14 +97,7 @@ macro_rules! post_handler {
             headers: HeaderMap,
             body: Bytes,
         ) -> Response {
-            let spec = PostRouteSpec {
-                route: $lbl,
-                expected_path: $route,
-                raw_path: request_target(&uri),
-                headers: &headers,
-                body: &body,
-            };
-            handle_authenticated_post(&$svc, spec, |$q| $call).await
+            run_post(&$svc, ($lbl, $route), (&uri, &headers, &body), |$q| $call).await
         }
     )+};
 }
@@ -109,12 +108,34 @@ post_handler!(
     handle_consume_handle, EdgeRouteLabel::ConsumeHandle, ROUTE_CONSUME_HANDLE,
         |svc, q| std::future::ready(svc.consume_handle(q));
     handle_execute, EdgeRouteLabel::Execute, ROUTE_EXECUTE,
-        |svc, q| execute_for_http(&svc, q);
+        |svc, q| svc.execute(q);
     handle_webhook_secret_provision, EdgeRouteLabel::WebhookSecretProvision, ROUTE_WEBHOOK_SECRET_PROVISION,
         |svc, q| std::future::ready(svc.provision_webhook_secret(q));
     handle_webhook_verify, EdgeRouteLabel::WebhookVerify, ROUTE_WEBHOOK_VERIFY,
         |svc, q| std::future::ready(svc.verify_webhook_nudge(q));
 );
+
+async fn run_post<Req, Resp, F, Fut>(
+    svc: &EdgeService,
+    route: (EdgeRouteLabel, &'static str),
+    req: (&Uri, &HeaderMap, &Bytes),
+    exec: F,
+) -> Response
+where
+    Req: BridgePostRequest,
+    Resp: Serialize,
+    F: FnOnce(Req) -> Fut,
+    Fut: Future<Output = Result<Resp, EdgeError>>,
+{
+    let spec = PostRouteSpec {
+        route: route.0,
+        expected_path: route.1,
+        raw_path: request_target(req.0),
+        headers: req.1,
+        body: req.2,
+    };
+    handle_authenticated_post(svc, spec, exec).await
+}
 
 fn request_target(uri: &Uri) -> &str {
     uri.path_and_query().map_or(uri.path(), |pq| pq.as_str())
@@ -128,7 +149,14 @@ pub(crate) async fn handle_not_found() -> Response {
         "route_not_found",
     );
     let envelope = EdgeErrorEnvelope {
-        error: simple_edge_error("NOT_FOUND", "unknown integration edge route", "none"),
+        error: EdgeErrorBody {
+            code: "NOT_FOUND".to_owned(),
+            reason_code: None,
+            missing_permissions: Vec::new(),
+            retry_after_at: None,
+            message: "unknown integration edge route".to_owned(),
+            correlation_id: "none".to_owned(),
+        },
     };
     serialize_json_response(StatusCode::NOT_FOUND, &envelope, None).0
 }

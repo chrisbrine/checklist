@@ -1,10 +1,6 @@
-//! Static allowlist CSS validator matching the native rich-content parser.
-
+use super::*;
 const BORDER: &[&str] = &["none", "solid", "dashed", "dotted", "double"];
-
-type Checked<T> = Result<T, &'static str>;
-
-pub fn validate(text: &str, elements: &[&str], valid_class: fn(&str) -> bool) -> Checked<usize> {
+pub(super) fn validate(text: &str) -> Checked<usize> {
     let mut source = text.to_owned();
     while let Some(start) = source.find("/*") {
         let tail = start + 2;
@@ -38,17 +34,12 @@ pub fn validate(text: &str, elements: &[&str], valid_class: fn(&str) -> bool) ->
         let (selectors, body) = rest.split_once('{').ok_or("malformed rule")?;
         let (body, tail) = body.split_once('}').ok_or("malformed rule")?;
         rest = tail;
-        rule_body(selectors, body, elements, valid_class)?;
+        rule_body(selectors, body)?;
     }
     Ok(rules)
 }
 
-fn rule_body(
-    selectors: &str,
-    body: &str,
-    elements: &[&str],
-    valid_class: fn(&str) -> bool,
-) -> Checked<()> {
+fn rule_body(selectors: &str, body: &str) -> Checked<()> {
     if body.contains('{') {
         return Err("nested blocks are not permitted");
     }
@@ -59,7 +50,7 @@ fn rule_body(
         .filter(|entry| !entry.is_empty())
     {
         has_selector = true;
-        check_selector(selector, elements, valid_class)?;
+        check_selector(selector)?;
     }
     if !has_selector {
         return Err("a rule needs a selector");
@@ -87,7 +78,7 @@ fn horizontal_space(c: char) -> bool {
         )
 }
 
-fn check_selector(selector: &str, elements: &[&str], valid_class: fn(&str) -> bool) -> Checked<()> {
+fn check_selector(selector: &str) -> Checked<()> {
     let mut steps = 0;
     for step in selector
         .split([' ', '\n', '\t'])
@@ -97,8 +88,8 @@ fn check_selector(selector: &str, elements: &[&str], valid_class: fn(&str) -> bo
         let (tag, class) = step
             .split_once('.')
             .map_or((step, None), |(tag, class)| (tag, Some(class)));
-        if (!tag.is_empty() && !elements.contains(&tag))
-            || class.is_some_and(|class| !valid_class(class))
+        if (!tag.is_empty() && !ELEMENTS.contains(&tag))
+            || class.is_some_and(|class| !identifier(class))
             || (tag.is_empty() && class.is_none())
         {
             return Err("selector step is not permitted");
@@ -110,62 +101,6 @@ fn check_selector(selector: &str, elements: &[&str], valid_class: fn(&str) -> bo
     Ok(())
 }
 
-const KEYWORDS: &[(&str, &[&str])] = &[
-    (
-        "font-weight",
-        &[
-            "normal", "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700",
-            "800", "900",
-        ],
-    ),
-    ("font-style", &["normal", "italic"]),
-    (
-        "text-align",
-        &["left", "right", "center", "start", "end", "justify"],
-    ),
-    ("text-decoration", &["none", "underline", "line-through"]),
-    (
-        "white-space",
-        &["normal", "nowrap", "pre", "pre-wrap", "pre-line"],
-    ),
-    ("overflow-wrap", &["normal", "anywhere", "break-word"]),
-    ("border-style", BORDER),
-    (
-        "display",
-        &["block", "inline", "inline-block", "flex", "grid", "none"],
-    ),
-    (
-        "flex-direction",
-        &["row", "column", "row-reverse", "column-reverse"],
-    ),
-    ("flex-wrap", &["nowrap", "wrap"]),
-    (
-        "align-items",
-        &[
-            "start",
-            "end",
-            "center",
-            "stretch",
-            "baseline",
-            "flex-start",
-            "flex-end",
-        ],
-    ),
-    (
-        "justify-content",
-        &[
-            "start",
-            "end",
-            "center",
-            "space-between",
-            "space-around",
-            "space-evenly",
-            "flex-start",
-            "flex-end",
-        ],
-    ),
-];
-
 fn css_value(property: &str, value: &str) -> bool {
     if value.len() > 200 {
         return false;
@@ -174,52 +109,40 @@ fn css_value(property: &str, value: &str) -> bool {
     let Some(&first) = words.first() else {
         return false;
     };
+    let length = |word: &&str| css_length(word, false);
     match property {
         "color" | "background-color" | "border-color" => words.len() == 1 && css_color(first),
-        "line-height" => css_line_height(&words, first),
-        "border" => css_border(&words),
-        "grid-template-columns" => css_grid_columns(&words, first),
-        _ => {
-            css_box_length(property, &words).unwrap_or_else(|| css_keyword(property, &words, first))
+        "line-height" => {
+            words.len() == 1
+                && first
+                    .parse::<f64>()
+                    .map_or_else(|_| css_length(first, false), |n| (0.0..=4.0).contains(&n))
         }
-    }
-}
-
-fn css_line_height(words: &[&str], first: &str) -> bool {
-    words.len() == 1
-        && first
-            .parse::<f64>()
-            .map_or_else(|_| css_length(first, false), |n| (0.0..=4.0).contains(&n))
-}
-
-fn css_box_length(property: &str, words: &[&str]) -> Option<bool> {
-    let max_words = match property {
-        "font-size" | "width" | "max-width" | "border-width" | "gap" => 2,
-        "padding" | "margin" => 4,
+        "font-size" | "width" | "max-width" | "border-width" | "gap" => {
+            words.len() <= 2 && words.iter().all(length)
+        }
+        "padding" | "margin" => words.len() <= 4 && words.iter().all(length),
         "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "margin-top"
-        | "margin-right" | "margin-bottom" | "margin-left" => 1,
-        _ => return None,
-    };
-    Some(words.len() <= max_words && words.iter().all(|w| css_length(w, false)))
-}
-
-fn css_border(words: &[&str]) -> bool {
-    words.len() <= 3
-        && words
-            .iter()
-            .all(|v| css_length(v, false) || css_color(v) || BORDER.contains(v))
-}
-
-fn css_grid_columns(words: &[&str], first: &str) -> bool {
-    let repeat = first
-        .strip_prefix("repeat(")
-        .and_then(|s| s.strip_suffix(",minmax(0,1fr))"));
-    (words.len() == 1
-        && repeat.is_some_and(|s| {
-            s.parse::<u8>()
-                .is_ok_and(|count| (1..=20).contains(&count) && count.to_string() == s)
-        }))
-        || (words.len() <= 20 && words.iter().all(|word| css_length(word, true)))
+        | "margin-right" | "margin-bottom" | "margin-left" => words.len() == 1 && length(&first),
+        "border" => {
+            words.len() <= 3
+                && words
+                    .iter()
+                    .all(|v| length(v) || css_color(v) || BORDER.contains(v))
+        }
+        "grid-template-columns" => {
+            let repeat = first
+                .strip_prefix("repeat(")
+                .and_then(|s| s.strip_suffix(",minmax(0,1fr))"));
+            (words.len() == 1
+                && repeat.is_some_and(|s| {
+                    s.parse::<u8>()
+                        .is_ok_and(|count| (1..=20).contains(&count) && count.to_string() == s)
+                }))
+                || (words.len() <= 20 && words.iter().all(|word| css_length(word, true)))
+        }
+        _ => css_keyword(property, &words, first),
+    }
 }
 
 fn css_color(word: &str) -> bool {
@@ -243,9 +166,40 @@ fn css_length(word: &str, allow_fr: bool) -> bool {
 }
 
 fn css_keyword(property: &str, words: &[&str], first: &str) -> bool {
-    words.len() == 1
-        && KEYWORDS
-            .iter()
-            .find(|(name, _)| *name == property)
-            .is_some_and(|(_, choices)| choices.contains(&first))
+    let one_of = |choices: &[&str]| words.len() == 1 && choices.contains(&first);
+    match property {
+        "font-weight" => one_of(&[
+            "normal", "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700",
+            "800", "900",
+        ]),
+        "font-style" => one_of(&["normal", "italic"]),
+        "text-align" => one_of(&["left", "right", "center", "start", "end", "justify"]),
+        "text-decoration" => one_of(&["none", "underline", "line-through"]),
+        "white-space" => one_of(&["normal", "nowrap", "pre", "pre-wrap", "pre-line"]),
+        "overflow-wrap" => one_of(&["normal", "anywhere", "break-word"]),
+        "border-style" => one_of(BORDER),
+        "display" => one_of(&["block", "inline", "inline-block", "flex", "grid", "none"]),
+        "flex-direction" => one_of(&["row", "column", "row-reverse", "column-reverse"]),
+        "flex-wrap" => one_of(&["nowrap", "wrap"]),
+        "align-items" => one_of(&[
+            "start",
+            "end",
+            "center",
+            "stretch",
+            "baseline",
+            "flex-start",
+            "flex-end",
+        ]),
+        "justify-content" => one_of(&[
+            "start",
+            "end",
+            "center",
+            "space-between",
+            "space-around",
+            "space-evenly",
+            "flex-start",
+            "flex-end",
+        ]),
+        _ => false,
+    }
 }

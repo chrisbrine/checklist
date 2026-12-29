@@ -1,24 +1,22 @@
 //! Caller-scoped check-run observer attachment and scope-projected settlement (§2.1 #5, §3.2).
 
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection, Row, postgres::PgRow};
+use sqlx::{FromRow, PgConnection};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::codec::{col_enum, enum_from_wire, enum_to_wire};
+use crate::codec::{enum_from_wire, enum_to_wire};
 use crate::error::IntegrationStoreError;
 use crate::types::{CheckRunCounts, CheckRunLinkResult, CheckRunObserverRecord, CheckRunScopeKind};
 
-impl<'r> FromRow<'r, PgRow> for CheckRunObserverRecord {
-    fn from_row(r: &'r PgRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            run_id: r.try_get("run_id")?,
-            operation_id: r.try_get("operation_id")?,
-            scope_kind: col_enum(r, "scope_kind")?,
-            project_id: r.try_get("project_id")?,
-            joined: r.try_get("joined")?,
-            created_at: r.try_get("created_at")?,
-        })
-    }
+#[derive(FromRow)]
+struct ObserverRow {
+    run_id: String,
+    operation_id: Uuid,
+    scope_kind: String,
+    project_id: Option<String>,
+    joined: bool,
+    created_at: OffsetDateTime,
 }
 
 #[derive(FromRow)]
@@ -30,6 +28,18 @@ struct ObserverOperationRow {
     project_id: Option<String>,
 }
 
+fn decode_observer(row: ObserverRow) -> Result<CheckRunObserverRecord, IntegrationStoreError> {
+    Ok(CheckRunObserverRecord {
+        run_id: row.run_id,
+        operation_id: row.operation_id,
+        scope_kind: enum_from_wire(&row.scope_kind, "scope_kind")?,
+        project_id: row.project_id,
+        joined: row.joined,
+        created_at: row.created_at,
+    })
+}
+
+/// Arguments for attaching one caller-scoped observer to a check run.
 pub(crate) struct AttachObserver<'a> {
     pub(crate) run_id: &'a str,
     pub(crate) operation_id: Uuid,
@@ -39,11 +49,13 @@ pub(crate) struct AttachObserver<'a> {
     pub(crate) run_already_running: bool,
 }
 
+/// Insert one caller-scoped observer row referencing the caller's own durable operation.
+/// If `run_already_running` is true, immediately moves the caller's queued operation to `running`.
 pub(crate) async fn attach_observer(
     db: &mut PgConnection,
     args: AttachObserver<'_>,
 ) -> Result<CheckRunObserverRecord, IntegrationStoreError> {
-    let rec = sqlx::query_as::<_, CheckRunObserverRecord>(
+    let row = sqlx::query_as::<_, ObserverRow>(
         "INSERT INTO checklist.integration_check_run_observers
              (run_id, operation_id, scope_kind, project_id, joined, created_at)
          VALUES ($1, $2, $3, $4, $5, clock_timestamp())
@@ -56,10 +68,12 @@ pub(crate) async fn attach_observer(
     .bind(args.joined)
     .fetch_one(&mut *db)
     .await?;
+
     if args.run_already_running {
         sqlx::query(
             "UPDATE checklist.operations
-             SET state = 'running', started_at = COALESCE(started_at, clock_timestamp()),
+             SET state = 'running',
+                 started_at = COALESCE(started_at, clock_timestamp()),
                  revision = revision + 1
              WHERE id = $1 AND state = 'queued'",
         )
@@ -67,16 +81,18 @@ pub(crate) async fn attach_observer(
         .execute(&mut *db)
         .await?;
     }
-    Ok(rec)
+    decode_observer(row)
 }
 
+/// Transition all queued observer operations attached to `run_id` into `running`.
 pub(crate) async fn start_run_observers(
     db: &mut PgConnection,
     run_id: &str,
 ) -> Result<u64, IntegrationStoreError> {
-    Ok(sqlx::query(
+    let updated = sqlx::query(
         "UPDATE checklist.operations op
-         SET state = 'running', started_at = COALESCE(op.started_at, clock_timestamp()),
+         SET state = 'running',
+             started_at = COALESCE(op.started_at, clock_timestamp()),
              revision = op.revision + 1
          FROM checklist.integration_check_run_observers o
          WHERE o.run_id = $1 AND o.operation_id = op.id AND op.state = 'queued'",
@@ -84,35 +100,29 @@ pub(crate) async fn start_run_observers(
     .bind(run_id)
     .execute(db)
     .await?
-    .rows_affected())
+    .rows_affected();
+    Ok(updated)
 }
 
-pub async fn get_observer_by_operation(
-    db: &mut PgConnection,
-    operation_id: Uuid,
-) -> Result<Option<CheckRunObserverRecord>, IntegrationStoreError> {
-    Ok(sqlx::query_as::<_, CheckRunObserverRecord>(
-        "SELECT run_id::text, operation_id, scope_kind, project_id::text, joined, created_at
-         FROM checklist.integration_check_run_observers WHERE operation_id = $1",
-    )
-    .bind(operation_id)
-    .fetch_optional(db)
-    .await?)
-}
-
+/// List all observer bindings attached to `run_id`.
 pub async fn list_run_observers(
     db: &mut PgConnection,
     run_id: &str,
 ) -> Result<Vec<CheckRunObserverRecord>, IntegrationStoreError> {
-    Ok(sqlx::query_as::<_, CheckRunObserverRecord>(
+    let rows = sqlx::query_as::<_, ObserverRow>(
         "SELECT run_id::text, operation_id, scope_kind, project_id::text, joined, created_at
-         FROM checklist.integration_check_run_observers WHERE run_id = $1 ORDER BY operation_id",
+         FROM checklist.integration_check_run_observers
+         WHERE run_id = $1
+         ORDER BY operation_id",
     )
     .bind(run_id)
     .fetch_all(db)
-    .await?)
+    .await?;
+    rows.into_iter().map(decode_observer).collect()
 }
 
+/// Settle every attached observer operation with a scope-projected receipt (§3.2).
+/// Project observers receive ONLY their own project's slice of `per_link_results` and recomputed `counts`.
 pub(crate) async fn settle_run_observers(
     db: &mut PgConnection,
     run_id: &str,
@@ -125,11 +135,13 @@ pub(crate) async fn settle_run_observers(
                 o.scope_kind, o.project_id::text
          FROM checklist.integration_check_run_observers o
          JOIN checklist.operations op ON op.id = o.operation_id
-         WHERE o.run_id = $1 AND op.state IN ('queued', 'running') ORDER BY o.operation_id",
+         WHERE o.run_id = $1 AND op.state IN ('queued', 'running')
+         ORDER BY o.operation_id",
     )
     .bind(run_id)
     .fetch_all(&mut *db)
     .await?;
+
     let mut settled = 0_u64;
     for obs in observers {
         if succeeded {
@@ -152,23 +164,31 @@ fn project_receipt(
     let scope: CheckRunScopeKind = enum_from_wire(&obs.scope_kind, "scope_kind")?;
     match (scope, obs.project_id.as_deref()) {
         (CheckRunScopeKind::Global, _) => Ok(json!({
-            "run_id": run_id, "scope_kind": "global", "state": "succeeded",
-            "counts": full_counts, "per_link_results": all_results,
+            "run_id": run_id,
+            "scope_kind": "global",
+            "state": "succeeded",
+            "counts": full_counts,
+            "per_link_results": all_results,
         })),
         (CheckRunScopeKind::Project, Some(project_id)) => {
             let sliced: Vec<&CheckRunLinkResult> = all_results
                 .iter()
                 .filter(|r| r.project_id == project_id)
                 .collect();
-            let scoped = CheckRunCounts {
-                new: sliced.iter().map(|r| r.new).sum(),
-                skipped: sliced.iter().map(|r| r.skipped).sum(),
-                carried_over: sliced.iter().map(|r| r.carried_over).sum(),
-                failed: sliced.iter().map(|r| r.failed).sum(),
-            };
+            let scoped_counts = sliced.iter().fold(CheckRunCounts::default(), |mut acc, r| {
+                acc.new += r.new;
+                acc.skipped += r.skipped;
+                acc.carried_over += r.carried_over;
+                acc.failed += r.failed;
+                acc
+            });
             Ok(json!({
-                "run_id": run_id, "scope_kind": "project", "project_id": project_id,
-                "state": "succeeded", "counts": scoped, "per_link_results": sliced,
+                "run_id": run_id,
+                "scope_kind": "project",
+                "project_id": project_id,
+                "state": "succeeded",
+                "counts": scoped_counts,
+                "per_link_results": sliced,
             }))
         }
         (CheckRunScopeKind::Project, None) => Err(IntegrationStoreError::conflict(
@@ -184,8 +204,11 @@ async fn settle_succeeded_observer(
 ) -> Result<(), IntegrationStoreError> {
     sqlx::query(
         "UPDATE checklist.commands
-         SET state = 'succeeded', semantic_committed = true, result = $3,
-             terminal_at = clock_timestamp(), replay_until = clock_timestamp() + interval '30 days'
+         SET state = 'succeeded',
+             semantic_committed = true,
+             result = $3,
+             terminal_at = clock_timestamp(),
+             replay_until = clock_timestamp() + interval '30 days'
          WHERE principal = $1 AND command_id = $2",
     )
     .bind(&obs.principal)
@@ -193,11 +216,16 @@ async fn settle_succeeded_observer(
     .bind(receipt)
     .execute(&mut *db)
     .await?;
+
     sqlx::query(
         "UPDATE checklist.operations
-         SET state = 'succeeded', recoverable = false, outcome_unknown = false,
-             interruption_code = NULL, interruption_replay_until = NULL,
-             terminal_at = clock_timestamp(), revision = revision + 1
+         SET state = 'succeeded',
+             recoverable = false,
+             outcome_unknown = false,
+             interruption_code = NULL,
+             interruption_replay_until = NULL,
+             terminal_at = clock_timestamp(),
+             revision = revision + 1
          WHERE id = $1 AND state IN ('queued', 'running')",
     )
     .bind(obs.operation_id)
@@ -213,7 +241,9 @@ pub(crate) async fn settle_failed_observer(
 ) -> Result<(), IntegrationStoreError> {
     sqlx::query(
         "UPDATE checklist.operations
-         SET state = 'failed', recoverable = false, interruption_code = $2,
+         SET state = 'failed',
+             recoverable = false,
+             interruption_code = $2,
              terminal_at = clock_timestamp(),
              interruption_replay_until = clock_timestamp() + interval '30 days',
              revision = revision + 1

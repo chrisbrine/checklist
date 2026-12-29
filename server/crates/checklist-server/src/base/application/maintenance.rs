@@ -1,7 +1,6 @@
 use super::{Store, backup_schedule};
 use checklist_api_integrations::registry::shared_provider_registry;
 use checklist_integration_edge::IntegrationEdgeClient as Edge;
-pub(super) use checklist_integration_runner::server_hook::WritebackSupervisor;
 use checklist_integration_runner::server_hook::tick_for_store;
 use checklist_integration_writeback as wb;
 use checklist_store_integrations::IntegrationStore;
@@ -11,7 +10,6 @@ use std::sync::Arc;
 pub(super) async fn maintenance_turn(
     store: &Store,
     schedule: &mut backup_schedule::ScheduleTurns,
-    writeback: &mut WritebackSupervisor,
     notes: HealthNotes,
 ) {
     log_err(
@@ -19,7 +17,7 @@ pub(super) async fn maintenance_turn(
         "verified backup wake refused",
     );
     schedule.run(store).await;
-    integration_turn(store, writeback).await;
+    integration_turn(store).await;
     log_err(
         store.retention_scan_turn().await,
         "ticket retention scan refused",
@@ -33,17 +31,9 @@ pub(super) async fn maintenance_turn(
         store.expire_receipts(100).await,
         "receipt retirement turn refused",
     );
-    log_err(
-        store.prune_retired_capture_locators(500).await,
-        "retired backup capture locator cleanup refused",
-    );
-    log_err(
-        store.prune_expired_auth_tokens(200).await,
-        "expired auth token cleanup refused",
-    );
 }
 
-async fn integration_turn(store: &Store, writeback: &mut WritebackSupervisor) {
+async fn integration_turn(store: &Store) {
     let int: IntegrationStore = store.integrations().clone();
     let reg = shared_provider_registry();
     let Some((edge, reg)) = tick_for_store(store.primary(), int.clone(), reg).await else {
@@ -52,7 +42,7 @@ async fn integration_turn(store: &Store, writeback: &mut WritebackSupervisor) {
     let (edge, cfg): (Edge, _) = (edge, wb::WritebackWorkerConfig::new("checklist-server"));
     let w =
         wb::WritebackOutboxWorker::new(int, reg, Arc::new(wb::EdgeBridgeExecutor::new(edge)), cfg);
-    writeback.try_spawn(async move {
+    tokio::spawn(async move {
         if let Err(err) = w.drain_once().await {
             tracing::warn!(code = err.code(), "integration write-back drain refused");
         }

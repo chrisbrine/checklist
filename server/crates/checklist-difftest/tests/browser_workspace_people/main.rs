@@ -7,8 +7,6 @@ mod browser_support;
 pub use browser_support::{fixtures, net, reader, seed};
 #[path = "../browser_support/reads.rs"]
 mod reads;
-#[path = "../browser_support/shared_pages.rs"]
-mod shared_pages;
 
 mod helpers;
 mod seed_people;

@@ -51,23 +51,16 @@ final class AgentsSurfaceTests: AgentCase {
         let afterText = await source.textCount
         XCTAssertEqual(afterText, beforeText, "Forged message_id must refuse before transport")
 
-        // An unknown field and a bare key are left out. The rest of the answer arrives.
-        let unlisted = [
+        // Unknown field, bare key, foreign project row, and mismatched parent_id are refused whole.
+        let badPayloads = [
             #"{"schema_version":1,"project_id":null,"parent_id":null,"rows":[{"project_id":"proj-alpha","id":"m2","label":"Bad","session_count":"0","working_directory":"/secret"}],"has_more":false,"next_cursor":null}"#,
             #"{"schema_version":1,"project_id":null,"parent_id":null,"rows":[{"project_id":"proj-alpha","id":"m2","label":"Bad","session_count":"0","key":"leak"}],"has_more":false,"next_cursor":null}"#,
-            // Right for a session, a note and a page, and not for a computer.
-            #"{"schema_version":1,"project_id":null,"parent_id":null,"rows":[{"project_id":"proj-alpha","id":"m2","label":"Good","session_count":"0","lifecycle":"active","sender":"private","rows":[]}],"has_more":false,"next_cursor":null}"#,
+            PeopleHarness.rosterJSON(project: "proj-foreign"),
         ]
-        for more in unlisted {
-            await source.setJSON(more)
-            let reply = try await reads.read("/v1/agents/roster?view=work&limit=50", validator: "")
-            let row = try XCTUnwrap((PeopleHarness.bodyObject(reply)["rows"] as? [[String: Any]])?.first)
-            XCTAssertEqual(Set(row.keys), ["project_id", "id", "label", "session_count"])
+        for bad in badPayloads {
+            await source.setJSON(bad)
+            do { _ = try await reads.read("/v1/agents/roster?view=work&limit=50", validator: ""); XCTFail("Accepted bad payload") } catch {}
         }
-
-        // A foreign project row and a mismatched parent_id are refused whole.
-        await source.setJSON(PeopleHarness.rosterJSON(project: "proj-foreign"))
-        do { _ = try await reads.read("/v1/agents/roster?view=work&limit=50", validator: ""); XCTFail("Accepted a foreign row") } catch {}
         await source.setJSON(PeopleHarness.receivedJSON(project: "proj-alpha", session: "wrong-session"))
         do { _ = try await reads.read("/v1/agents/session-1/received?project_id=\(alphaSel)&limit=50", validator: ""); XCTFail("Wrong parent_id") } catch {}
     }

@@ -152,8 +152,8 @@ export function workspaceInfoView(values, shelf, options) {
 }
 
 /** Selected-project page for the workspace registry. A failed or pending read owns just its own section. */
-export function workspaceInfo(root, {project, reader, desktop, openProject, onAccessLost, onMediaError, minimum = {}}) {
-  const shelf = new MediaShelf(onMediaError), values = {}, revisions = {...minimum}, lanes = new Map();
+export function workspaceInfo(root, {project, reader, desktop, openProject, onAccessLost, minimum = {}}) {
+  const shelf = new MediaShelf(), values = {}, revisions = {...minimum}, lanes = new Map();
   const status = el("p", {className: "visually-hidden", attrs: {role: "status"}});
   const retries = new Map(parts.map(name => [name, retryOnce()]));
   let closed = false;

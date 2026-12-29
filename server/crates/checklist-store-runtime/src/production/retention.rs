@@ -21,14 +21,4 @@ impl Store {
     pub async fn service_backup(&self, plan: BackupSchedule) -> Result<Option<Started>, Error> {
         service::service_backup_turn(&self.primary, &self.admission, plan).await
     }
-    pub async fn prune_retired_capture_locators(&self, limit: u16) -> Result<u64, Error> {
-        let (mut tx, _) = self.primary.begin(crate::base::Lane::Write).await?;
-        let pruned =
-            checklist_store_backup_records::prune_retired_capture_locators(&mut tx, limit).await?;
-        tx.commit().await?;
-        Ok(pruned)
-    }
-    pub async fn prune_expired_auth_tokens(&self, limit: u16) -> Result<u64, Error> {
-        service::prune_expired_auth_tokens(&self.primary, limit).await
-    }
 }

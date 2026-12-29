@@ -9,7 +9,7 @@ import XCTest
     }
 
     func open(_ session: StripSession, _ client: ChecklistClient, _ index: Int, revision: Int = 3, waiting: Int = 1) async throws -> StripCard {
-        session.display(try selection(index, revision: revision, waiting: waiting), client: client)
+        session.propose(try selection(index, revision: revision, waiting: waiting), client: client)
         let end = ContinuousClock.now + .seconds(4)
         while (session.card?.review == nil || session.card?.state.isReading == true), ContinuousClock.now < end {
             try await Task.sleep(for: .milliseconds(5))

@@ -16,13 +16,8 @@ export function defaultFilters() {
 }
 
 export function isUnfilteredTickets(filters) {
-  if (!filters) return true;
-  const active = [
-    filters.text, filters.assignee, filters.planned_assignee, filters.actual_assignee,
-    filters.tag, filters.tag_ids?.length, filters.epic, filters.epic_id,
-    filters.triage, filters.triage_id, filters.source_provider, filters.external_state,
-    filters.archived, filters.trash, filters.surface && filters.surface !== "tickets",
-  ];
+  const active = [filters.text, filters.assignee, filters.tag, filters.epic, filters.triage,
+    filters.source_provider, filters.external_state, filters.archived];
   return (!filters.status || filters.status === "all") && active.every(value => !value);
 }
 

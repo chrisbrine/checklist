@@ -1,5 +1,5 @@
 mod agent_read;
-use checklist_domain::communication::answer_content;
+mod answer_content;
 mod forms;
 mod revision;
 pub(super) use agent_read::agent_view;

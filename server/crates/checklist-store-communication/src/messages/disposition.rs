@@ -1,8 +1,5 @@
-mod pickup;
-pub use pickup::pickup;
-
 use super::{
-    carry_over::stale_ack_refusal,
+    persist::queue,
     reply::{Original, lock_original},
     *,
 };
@@ -199,6 +196,69 @@ async fn direction_evidence(
     Ok(attempt)
 }
 
+/// Materialize up to 50 eligible saved notes during handler/Triage pickup.
+/// A resume with its exact orchestration can also materialize its stale omissions.
+pub async fn pickup(
+    db: &mut PgConnection,
+    project: &str,
+    task: Option<&str>,
+    triage: Option<&str>,
+    session: &str,
+) -> Result<TransactionWork<Value>, checklist_store_projects::ReadError> {
+    checklist_store_core::lock_project_work(db, project).await?;
+    let Some(live) = routing::recipient(db, project, session).await? else {
+        return Err(Error::Unauthorized.into());
+    };
+    let route = routing::handlers(db, project, task, triage, Audience::All, None).await?;
+    let Some(target) = route.targets.get(session) else {
+        return Err(Error::Unauthorized.into());
+    };
+    if target.generation != live.generation {
+        return Err(Error::Unauthorized.into());
+    }
+    let mut work = Write {
+        project,
+        actor: Actor::system(),
+        events: Vec::new(),
+    };
+    let messages = sqlx::query_as::<_, (String, bool)>(PICKUP_MESSAGES)
+        .bind(project)
+        .bind(task)
+        .bind(triage)
+        .bind(target.role)
+        .bind(session)
+        .bind(live.generation)
+        .fetch_all(&mut *db)
+        .await?;
+
+    let mut saved = Vec::new();
+    let mut missed = Vec::new();
+    let mut more_saved = false;
+    let mut more_missed = false;
+    for (message, pending) in &messages {
+        let (list, more) = if *pending {
+            (&mut saved, &mut more_saved)
+        } else {
+            (&mut missed, &mut more_missed)
+        };
+        if list.len() == 50 {
+            *more = true;
+            continue;
+        }
+        let Some(delivery) = queue(db, &mut work, message, target.clone()).await? else {
+            continue;
+        };
+        if *pending {
+            materialize_pickup(db, &mut work, message).await?;
+        }
+        list.push(delivery);
+    }
+    Ok(work.done(
+        json!({"saved_notes_delivered":saved,"missed_notes_delivered":missed,
+                        "saved_note_delivery_has_more":more_saved,"missed_note_delivery_has_more":more_missed}),
+    ))
+}
+
 async fn acknowledgment_row(
     db: &mut PgConnection,
     project: &str,
@@ -207,7 +267,7 @@ async fn acknowledgment_row(
     recipient: &routing::LiveSession,
 ) -> Result<(String, String, Value), Fault> {
     let (session, generation) = address;
-    let row: Option<(String, String, Value)> = sqlx::query_as(
+    let row: (String, String, Value) = sqlx::query_as(
         "SELECT d.message_id::text,d.state,d.details FROM checklist.deliveries d
          JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
          LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
@@ -226,11 +286,9 @@ async fn acknowledgment_row(
     .bind(recipient.designation.map(|fence| fence.id))
     .bind(json!(recipient.grant()))
     .fetch_optional(&mut *db)
-    .await?;
-    match row {
-        Some(found) => Ok(found),
-        None => Err(stale_ack_refusal(db, project, delivery, address).await?),
-    }
+    .await?
+    .ok_or_else(|| Fault::code("FORBIDDEN"))?;
+    Ok(row)
 }
 async fn acknowledgment_details(
     db: &mut PgConnection,
@@ -262,4 +320,28 @@ async fn acknowledgment_details(
         details["reaction_at"] = json!(time::OffsetDateTime::now_utc().unix_timestamp());
     }
     Ok(details)
+}
+const PICKUP_MESSAGES: &str = include_str!("pickup_messages.sql");
+
+async fn materialize_pickup(
+    db: &mut PgConnection,
+    work: &mut Write<'_>,
+    message: &str,
+) -> Result<(), Error> {
+    let revision: i64 = sqlx::query_scalar(
+        "UPDATE checklist.messages SET pickup_pending=false,revision=revision+1
+                 WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
+    )
+    .bind(work.project)
+    .bind(message)
+    .fetch_one(&mut *db)
+    .await?;
+    work.emit(
+        message,
+        "message_pickup_materialized",
+        "message",
+        revision,
+        json!({}),
+    );
+    Ok(())
 }

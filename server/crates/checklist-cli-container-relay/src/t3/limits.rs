@@ -1,13 +1,15 @@
 use super::Outcome;
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 const COOLDOWN: Duration = Duration::from_secs(300);
-const OUTSTANDING_TTL: Duration = Duration::from_secs(3600);
 const MAX_TRACKED: usize = 4096;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Pickup {
     pub(crate) session: Uuid,
@@ -15,18 +17,22 @@ pub(crate) struct Pickup {
     pub(crate) delivery: Uuid,
     pub(crate) message: Uuid,
 }
+
 impl Pickup {
     fn matches(self, read: &Self) -> bool {
+        // A carry keeps the message and recipient and replaces the delivery ID.
         self.session == read.session
             && self.message == read.message
             && (self.generation < read.generation
                 || (self.generation == read.generation && self.delivery == read.delivery))
     }
 }
+
 struct Attempt {
     started: Instant,
     state: State,
 }
+
 #[derive(Clone, Copy)]
 enum State {
     Checking(Option<Pickup>),
@@ -34,12 +40,13 @@ enum State {
     Outstanding(Pickup),
     Closed,
 }
+
 impl State {
     fn clear_if(&mut self, finished: impl FnOnce(Pickup) -> bool) {
         let (pending, cleared) = match *self {
-            Self::Checking(p) => (p, Self::Checking(None)),
-            Self::Sending(p) => (p, Self::Sending(None)),
-            Self::Outstanding(p) => (Some(p), Self::Closed),
+            Self::Checking(pending) => (pending, Self::Checking(None)),
+            Self::Sending(pending) => (pending, Self::Sending(None)),
+            Self::Outstanding(pending) => (Some(pending), Self::Closed),
             Self::Closed => return,
         };
         if pending.is_some_and(finished) {
@@ -47,41 +54,49 @@ impl State {
         }
     }
 }
+
 pub(crate) struct Limits {
     pub(super) activated: OffsetDateTime,
     attempts: Mutex<BTreeMap<String, Attempt>>,
 }
+
 pub(crate) struct Preflight<'a> {
     limits: &'a Limits,
     thread: &'a str,
     confirmed: bool,
 }
+
 impl Preflight<'_> {
     pub(crate) fn confirm(mut self) -> Result<(), Outcome> {
-        let mut map = self
+        let mut attempts = self
             .limits
             .attempts
             .lock()
             .map_err(|_| Outcome::StateUnavailable)?;
-        let a = map.get_mut(self.thread).ok_or(Outcome::StateUnavailable)?;
-        let State::Checking(pending) = a.state else {
+        let attempt = attempts
+            .get_mut(self.thread)
+            .ok_or(Outcome::StateUnavailable)?;
+        let State::Checking(pending) = attempt.state else {
             return Err(Outcome::StateUnavailable);
         };
-        a.state = State::Sending(Some(pending.ok_or(Outcome::AlreadyPickedUp)?));
-        a.started = Instant::now();
+        let pickup = pending.ok_or(Outcome::AlreadyPickedUp)?;
+        attempt.state = State::Sending(Some(pickup));
+        attempt.started = Instant::now();
         self.confirmed = true;
         Ok(())
     }
 }
+
 impl Drop for Preflight<'_> {
     fn drop(&mut self) {
         if !self.confirmed
-            && let Ok(mut map) = self.limits.attempts.lock()
+            && let Ok(mut attempts) = self.limits.attempts.lock()
         {
-            map.remove(self.thread);
+            attempts.remove(self.thread);
         }
     }
 }
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -90,104 +105,107 @@ impl Default for Limits {
         }
     }
 }
+
 impl Limits {
     #[cfg(test)]
     pub(crate) fn reserve<'a>(
         &'a self,
-        t: &'a str,
+        thread: &'a str,
         now: Instant,
-        p: Pickup,
+        pickup: Pickup,
     ) -> Result<Preflight<'a>, Outcome> {
-        self.reserve_if_live(t, now, p, |_| true)
+        self.reserve_if_live(thread, now, pickup, |_| true)
     }
+
     pub(crate) fn reserve_if_live<'a>(
         &'a self,
         thread: &'a str,
         now: Instant,
         pickup: Pickup,
-        mut live: impl FnMut(Uuid) -> bool,
+        session_live: impl FnOnce(Uuid) -> bool,
     ) -> Result<Preflight<'a>, Outcome> {
-        let mut map = self
+        let mut attempts = self
             .attempts
             .lock()
             .map_err(|_| Outcome::StateUnavailable)?;
-        eligible(map.get(thread), now, pickup.session, &mut live)?;
-        prune_attempts(&mut map, now, &mut live);
-        if !map.contains_key(thread) && map.len() >= MAX_TRACKED {
+        eligible(attempts.get(thread), now, pickup.session, session_live)?;
+        attempts.retain(|_, attempt| {
+            !matches!(attempt.state, State::Closed)
+                || now.duration_since(attempt.started) < COOLDOWN
+        });
+        if attempts.len() >= MAX_TRACKED {
             return Err(Outcome::StateUnavailable);
         }
-        let attempt = Attempt {
-            started: now,
-            state: State::Checking(Some(pickup)),
-        };
-        map.insert(thread.to_owned(), attempt);
+        attempts.insert(
+            thread.to_owned(),
+            Attempt {
+                started: now,
+                state: State::Checking(Some(pickup)),
+            },
+        );
         Ok(Preflight {
             limits: self,
             thread,
             confirmed: false,
         })
     }
+
     pub(super) fn finish(&self, thread: &str, may_have_sent: bool) {
-        if let Ok(mut map) = self.attempts.lock()
-            && let Some(a) = map.get_mut(thread)
-            && let State::Sending(p) = a.state
+        if let Ok(mut attempts) = self.attempts.lock()
+            && let Some(attempt) = attempts.get_mut(thread)
+            && let State::Sending(pending) = attempt.state
         {
-            a.state = p
+            attempt.state = pending
                 .filter(|_| may_have_sent)
                 .map_or(State::Closed, State::Outstanding);
-            a.started = Instant::now();
+            // Count from the end of the command as well as before it starts.
+            attempt.started = Instant::now();
         }
     }
+
     pub(crate) fn picked_up(&self, pickups: &[Pickup]) {
-        self.clear_if(|p| pickups.iter().any(|r| p.matches(r)));
+        self.clear_if(|pending| pickups.iter().any(|read| pending.matches(read)));
     }
+
     pub(crate) fn generation_changed(&self, session: Uuid, generation: i64) {
-        self.clear_if(|p| p.session == session && p.generation < generation);
+        self.clear_if(|pending| pending.session == session && pending.generation < generation);
     }
+
     fn clear_if(&self, finished: impl Fn(Pickup) -> bool) {
-        let Ok(mut map) = self.attempts.lock() else {
+        let Ok(mut attempts) = self.attempts.lock() else {
             return;
         };
-        for a in map.values_mut() {
-            a.state.clear_if(&finished);
+        for attempt in attempts.values_mut() {
+            attempt.state.clear_if(&finished);
         }
     }
 }
-fn prune_attempts(
-    map: &mut BTreeMap<String, Attempt>,
-    now: Instant,
-    live: &mut impl FnMut(Uuid) -> bool,
-) {
-    map.retain(|_, a| {
-        let age = now.saturating_duration_since(a.started);
-        match a.state {
-            State::Closed => age < COOLDOWN,
-            State::Outstanding(p) => age < OUTSTANDING_TTL && (age < COOLDOWN || live(p.session)),
-            State::Checking(_) | State::Sending(_) => true,
-        }
-    });
-}
+
 fn eligible(
     attempt: Option<&Attempt>,
     now: Instant,
-    sid: Uuid,
-    live: &mut impl FnMut(Uuid) -> bool,
+    pickup_session: Uuid,
+    session_live: impl FnOnce(Uuid) -> bool,
 ) -> Result<(), Outcome> {
-    let Some(a) = attempt else { return Ok(()) };
-    if matches!(a.state, State::Checking(_)) {
+    let Some(attempt) = attempt else {
+        return Ok(());
+    };
+    if matches!(attempt.state, State::Checking(_)) {
         return Err(Outcome::Outstanding);
     }
-    let age = now.saturating_duration_since(a.started);
-    if age < COOLDOWN {
+    if now.duration_since(attempt.started) < COOLDOWN {
         return Err(Outcome::Cooldown);
     }
-    let mut expired_or_dead =
-        |p: Pickup| age >= OUTSTANDING_TTL || (p.session != sid && !live(p.session));
-    match a.state {
+    match attempt.state {
         State::Closed => Ok(()),
-        State::Outstanding(p) if expired_or_dead(p) => Ok(()),
+        State::Outstanding(pending)
+            if pending.session != pickup_session && !session_live(pending.session) =>
+        {
+            Ok(())
+        }
         State::Checking(_) | State::Sending(_) | State::Outstanding(_) => Err(Outcome::Outstanding),
     }
 }
+
 #[cfg(test)]
 mod tests;

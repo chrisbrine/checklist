@@ -2,7 +2,7 @@
 
 use super::{FORMAT, exact_fields, id, object_error, positive, relative, rule, sha, uuid};
 
-use checklist_domain::{identity::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret}, source_capture::SourceRelevance};
+use checklist_domain::identity::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret};
 use checklist_store_admission::{
     CommandOutcome, ReceiptBody, Terminal, TransactionWork, proof::CommandId,
 };
@@ -205,10 +205,9 @@ impl Registration {
              VALUES($1,'attachment',$2,'original',$3,$4,true)",
         ).bind(target.object).bind(archive_attachment_id).bind(&self.project).bind(&target.task)
             .execute(&mut *db).await?;
-        let mut response = json!({"capture_id":capture_id,"sha256":target.source_sha,
-            "archive_attachment_id":archive_attachment_id,"archive_object_version":object.version,"archive_sha256":target.archive_sha});
-        if let Some(relevance) = target.capture.get("relevance") { response["relevance"] = relevance.clone(); }
-        Ok(response)
+        Ok(json!({"capture_id":capture_id,"sha256":target.source_sha,
+            "archive_attachment_id":archive_attachment_id,"archive_object_version":object.version,
+            "archive_sha256":target.archive_sha}))
     }
 
     async fn publication_binding(
@@ -394,17 +393,20 @@ fn normalize_instructions(input: &Value, object: Uuid, source_sha: Digest) -> Re
     Ok(json!(result))
 }
 
-fn check_capture_fields(capture: &Value) -> Result<(), Error> {
-    const BASE: [&str; 8] = ["bytes", "archive_sha256", "sha256", "base_revision", "index_sha256", "git_path", "git_version", "instruction_refs"];
-    const SCOPED: [&str; 9] = ["bytes", "archive_sha256", "sha256", "base_revision", "index_sha256", "git_path", "git_version", "instruction_refs", "relevance"];
-    let Some(rel) = capture.get("relevance") else { return exact_fields(capture, &BASE); };
-    exact_fields(capture, &SCOPED)?;
-    let parsed: SourceRelevance = serde_json::from_value(rel.clone()).map_err(|_| Error::InvalidInput)?;
-    parsed.validate().then_some(()).ok_or(Error::InvalidInput)
-}
-
 fn validate_capture(capture: &Value) -> Result<(), Error> {
-    check_capture_fields(capture)?;
+    exact_fields(
+        capture,
+        &[
+            "bytes",
+            "archive_sha256",
+            "sha256",
+            "base_revision",
+            "index_sha256",
+            "git_path",
+            "git_version",
+            "instruction_refs",
+        ],
+    )?;
     let meta = |key: &str| {
         capture[key]
             .as_str()

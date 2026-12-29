@@ -225,40 +225,6 @@ async fn live_copy(
     .ok_or(Fault::Store(Error::Conflict))
 }
 
-/// Explain a same-session stale-generation `message_ack` refusal without leaking
-/// foreign deliveries or relaxing `FORBIDDEN` fencing (CL-1024).
-pub(super) async fn stale_ack_refusal(
-    db: &mut PgConnection,
-    project: &str,
-    delivery: &str,
-    (session, generation): (&str, i64),
-) -> Result<Fault, Error> {
-    let prior: Option<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT d.recipient_generation::bigint, d.details->>'carried_to_delivery_id'
-         FROM checklist.deliveries d
-         WHERE d.project_id=$1 AND d.id=$2 AND d.recipient_session_id=$3
-           AND d.recipient_generation<$4
-           AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined'])",
-    )
-    .bind(project)
-    .bind(delivery)
-    .bind(session)
-    .bind(generation)
-    .fetch_optional(db)
-    .await?;
-    let Some((prior_gen, carried_to)) = prior else {
-        return Ok(Fault::code("FORBIDDEN"));
-    };
-    let details =
-        checklist_domain::communication::inbox_generation_guard::stale_ack_refusal_details(
-            project,
-            prior_gen,
-            generation,
-            carried_to.as_deref(),
-        );
-    Ok(Fault::Rule("FORBIDDEN", details))
-}
-
 #[cfg(test)]
 mod sql_tests {
     use super::*;

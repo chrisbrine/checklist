@@ -2,23 +2,23 @@
 
 use serde_json::{Map, Value, json};
 
-pub struct ContinuationInput<'a> {
-    pub ticket_key: &'a str,
-    pub request_id: &'a str,
-    pub form_revision: i64,
-    pub form: &'a Value,
-    pub response_id: &'a str,
-    pub action: &'a str,
-    pub complete: bool,
-    pub partial: bool,
-    pub explanation: &'a str,
-    pub answers: &'a [Value],
-    pub files: &'a [Value],
+pub(super) struct ContinuationInput<'a> {
+    pub(super) ticket_key: &'a str,
+    pub(super) request_id: &'a str,
+    pub(super) form_revision: i64,
+    pub(super) form: &'a Value,
+    pub(super) response_id: &'a str,
+    pub(super) action: &'a str,
+    pub(super) complete: bool,
+    pub(super) partial: bool,
+    pub(super) explanation: &'a str,
+    pub(super) answers: &'a [Value],
+    pub(super) files: &'a [Value],
 }
 
 /// Build the continuation note body and structured `details` for a verified
 /// Human Request response, preserving all chosen options and owner-written text verbatim.
-pub fn continuation_payload(input: &ContinuationInput<'_>) -> (String, Value) {
+pub(super) fn continuation_payload(input: &ContinuationInput<'_>) -> (String, Value) {
     let answers: Vec<Value> = input
         .answers
         .iter()
@@ -273,4 +273,5 @@ fn append_file_lines(lines: &mut Vec<String>, file: &Value) {
 }
 
 #[cfg(test)]
+#[path = "answer_content_tests.rs"]
 mod tests;

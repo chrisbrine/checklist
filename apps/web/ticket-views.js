@@ -208,7 +208,7 @@ export class ViewPopoverController {
     if (views !== undefined && this.#latest) this.#latest = {...this.#latest, views};
     if (this.isOpen) this.#pop?.refresh();
   }
-  clear() { this.#pop?.clear(); this.#latest = null; this.#state = {saving: false, draftName: "", confirmRemove: false}; this.notice = null; this.activeViewId = null; }
+  clear() { this.close(); this.#state = {saving: false, draftName: "", confirmRemove: false}; this.notice = null; this.activeViewId = null; }
 
   bind(btn, args) {
     this.#latest = args;
@@ -245,7 +245,7 @@ export class ViewPopoverController {
 export function prepareTicketsRender(pane, mode, seen, listEl, box, offerCommands) {
   captureFocusedRow(pane, listEl, mode);
   pane.heights.syncEnvironment(listEl, seen.isNarrow);
-  if (pane.host.available && (!pane._offeredPage || globalThis.window?.__checklistPage !== pane._offeredPage)) offerCommands(pane);
+  if (pane.host.available && !globalThis.window?.__checklistPage?.find) offerCommands(pane);
   return mode === "passive" ? pane.heights.captureAnchor(listEl, box) : null;
 }
 

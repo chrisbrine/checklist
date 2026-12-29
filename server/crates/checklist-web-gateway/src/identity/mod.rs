@@ -8,7 +8,7 @@ use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::{sync::RwLock, time::Instant};
+use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
 use crate::{
@@ -65,7 +65,7 @@ pub(crate) struct Access {
 pub(crate) struct Identity {
     volume: Volume,
     key: SigningKey,
-    state: Arc<RwLock<(Pairing, Option<Access>)>>,
+    state: Arc<Mutex<(Pairing, Option<Access>)>>,
 }
 
 impl Identity {
@@ -83,7 +83,7 @@ impl Identity {
         Ok(Self {
             volume,
             key,
-            state: Arc::new(RwLock::new((pairing, None))),
+            state: Arc::new(Mutex::new((pairing, None))),
         })
     }
 
@@ -139,25 +139,24 @@ impl Identity {
                     .expect("signing proof is an object")
                     .clone(),
             );
-        pairing.persist(volume).await?;
+        pairing.persist(volume)?;
         let credentials: Credentials = upstream
             .auth(PAIR_FINISH, None, Some(input), &session_id)
             .await?;
         credentials.validate(&pairing)?;
         pairing.refresh_token = Some(credentials.refresh_token);
-        pairing.persist(volume).await
+        pairing.persist(volume)
     }
 
     pub(crate) async fn access(
         self: &Arc<Self>,
         api: &Arc<Upstream>,
     ) -> Result<Access, AuthFailure> {
-        if let Some(access) = self.cached_access().await {
-            return Ok(access);
-        }
-        let mut state = self.state.clone().write_owned().await;
-        if let Some(access) = fresh_access(&state.1) {
-            return Ok(access);
+        let mut state = self.state.clone().lock_owned().await;
+        if let Some(access) = &state.1
+            && access.expires.saturating_duration_since(Instant::now()) > RENEW_MARGIN
+        {
+            return Ok(access.clone());
         }
         let identity = self.clone();
         let api = api.clone();
@@ -170,11 +169,6 @@ impl Identity {
         })
         .await
         .map_err(|_| Failure("browser credential rotation failed"))?
-    }
-
-    async fn cached_access(&self) -> Option<Access> {
-        let state = self.state.read().await;
-        fresh_access(&state.1)
     }
 
     async fn rotate(
@@ -215,16 +209,16 @@ impl Identity {
         // or loss of its reply leaves this file fenced even across process restarts.
         let token = pairing.refresh_token.take().expect("active refresh token");
         *cached = None;
-        pairing.persist(&self.volume).await?;
+        pairing.persist(&self.volume)?;
         let started = Instant::now();
         let next: Credentials = api
             .auth(REFRESH_FINISH, Some(&token), Some(proof), &session_id)
             .await
             .map_err(|_| AuthFailure::Refused)?;
-        self.persist_rotation(pairing, &token, next, started).await
+        self.persist_rotation(pairing, &token, next, started)
     }
 
-    async fn persist_rotation(
+    fn persist_rotation(
         &self,
         pairing: &mut Pairing,
         token: &str,
@@ -236,7 +230,7 @@ impl Identity {
             return Err(AuthFailure::Refused);
         }
         pairing.refresh_token = Some(next.refresh_token);
-        if let Err(error) = pairing.persist(&self.volume).await {
+        if let Err(error) = pairing.persist(&self.volume) {
             pairing.refresh_token = None;
             return Err(error.into());
         }
@@ -260,9 +254,9 @@ impl Approval {
 }
 
 impl Pairing {
-    async fn persist(&self, volume: &Volume) -> Result<()> {
+    fn persist(&self, volume: &Volume) -> Result<()> {
         let bytes = serde_json::to_vec(self).map_err(|_| Failure("cannot encode pairing state"))?;
-        volume.replace_async(STATE, bytes).await
+        volume.replace(STATE, &bytes)
     }
 
     fn validate(&self, config: &Config, api: &Upstream, key: &SigningKey) -> Result<()> {
@@ -301,32 +295,9 @@ impl Credentials {
     }
 }
 
-fn fresh_access(cached: &Option<Access>) -> Option<Access> {
-    cached
-        .as_ref()
-        .filter(|access| access.expires.saturating_duration_since(Instant::now()) > RENEW_MARGIN)
-        .cloned()
-}
-
 fn bearer_valid(token: &str, expected: &str) -> bool {
     let mut parts = token.split('.');
     matches!((parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
         (Some("browser"), Some(kind), Some(id), Some(secret), None)
             if kind == expected && wire::canonical_id(id) && wire::opaque(secret, 32))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn access_rwlock_fast_path_allows_concurrent_readers() {
-        let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
-        let api = Arc::new(crate::upstream::fixture(addr));
-        let config = Config::fixture(addr);
-        let (identity, _) = Identity::fixture(&config, &api, Uuid::new_v4(), Uuid::new_v4());
-        let identity = Arc::new(identity);
-        let (first, second) = tokio::join!(identity.access(&api), identity.access(&api));
-        assert_eq!(first.ok().unwrap().token, second.ok().unwrap().token);
-    }
 }

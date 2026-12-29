@@ -1,5 +1,4 @@
 //! Background operation and retention scheduling on the verified primary.
-mod auth_tokens;
 mod health;
 mod lanes;
 mod media_wait;
@@ -8,7 +7,6 @@ mod private_operations;
 mod retention;
 mod retention_sweep;
 mod service_backup;
-pub use auth_tokens::prune_expired_auth_tokens;
 pub use health::{HealthFailure, observe_due_health};
 pub use lanes::{
     CONTEXT_NOTICE_KIND, Horizon, JobLane, LaneDriver, Outcome, ProductionWorker, Timing, Turn,

@@ -51,29 +51,36 @@ impl Grant {
         } else {
             super::IssuerKind::Owner
         };
-        let project = self.project.as_deref().ok_or(Error::Forbidden)?;
-        let (role, capability) = self.managed_role(kind, project)?;
+        let (role, capability) =
+            self.managed_role(kind, self.project.as_deref().ok_or(Error::Forbidden)?)?;
         let locator = &self.binding.locator;
         // This transaction holds locks and changes no durable state. Its commit
         // releases the fence without waiting to flush PostgreSQL row-lock WAL.
-        self.bind_managed_authority(
-            sqlx::query_scalar::<_, String>(LOCK_UPLOAD),
-            project,
-            self.binding.agent_scope.is_none(),
-            (role, capability),
-            (server_id, incarnation),
-        )
-        .bind(i64::try_from(self.bytes).map_err(|_| Error::Forbidden)?)
-        .bind(self.scope.as_slice())
-        .bind(self.upload)
-        .bind(self.object_id)
-        .bind(locator.bucket())
-        .bind(self.sha256.as_slice())
-        .bind(admission)
-        .bind(locator.key())
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Error::Forbidden)?;
+        sqlx::query_scalar::<_, String>(LOCK_UPLOAD)
+            .bind(&self.issuer)
+            .bind(&self.project)
+            .bind(self.binding.agent_scope.is_none())
+            .bind(role)
+            .bind(capability)
+            .bind(server_id)
+            .bind(&self.principal)
+            .bind(self.issuer_generation)
+            .bind(self.generation)
+            .bind(self.binding.authority_epoch)
+            .bind(incarnation)
+            .bind(self.id)
+            .bind(&self.binding_record)
+            .bind(i64::try_from(self.bytes).map_err(|_| Error::Forbidden)?)
+            .bind(self.scope.as_slice())
+            .bind(self.upload)
+            .bind(self.object_id)
+            .bind(locator.bucket())
+            .bind(self.sha256.as_slice())
+            .bind(admission)
+            .bind(locator.key())
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(Error::Forbidden)?;
         Ok(())
     }
 }

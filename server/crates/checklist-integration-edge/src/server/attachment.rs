@@ -94,31 +94,10 @@ pub(crate) async fn execute_attachment_download(
     d: &DispatchCtx<'_>,
     target: (&ExternalScope, &ExternalAttachmentRef),
     opts: (u64, &ManagedAttachmentTarget, bool),
-) -> Result<(DownloadedAttachment, Vec<u8>), EdgeError> {
+) -> Result<DownloadedAttachment, EdgeError> {
+    let (scope, att) = target;
     let (cap, dest, use_egress) = (opts.0.min(ATTACHMENT_MAX_BYTES), opts.1, opts.2);
-    let retain = !matches!(dest, ManagedAttachmentTarget::BoundedDigestOnly);
-    let (dl, sha, payload) =
-        download_attachment_payload(d, target, (cap, use_egress, retain)).await?;
-    if let ManagedAttachmentTarget::PresignedUpload {
-        upload_url,
-        headers,
-        bucket,
-        key,
-    } = dest
-    {
-        let loc = (bucket.as_deref(), key.as_deref());
-        let client = &d.service.internal_upload_client;
-        upload_to_managed_target(client, upload_url, headers, loc, (&sha, payload)).await?;
-        return Ok((dl, Vec::new()));
-    }
-    Ok((dl, payload))
-}
-
-async fn download_attachment_payload(
-    d: &DispatchCtx<'_>,
-    (scope, att): (&ExternalScope, &ExternalAttachmentRef),
-    (cap, use_egress, retain): (u64, bool, bool),
-) -> Result<(DownloadedAttachment, [u8; 32], Vec<u8>), EdgeError> {
+    let retain = matches!(dest, ManagedAttachmentTarget::PresignedUpload { .. });
     let mut sink = ManagedAttachmentSink::new(att.filename.clone(), cap, retain);
     let mut dl = if use_egress {
         download_via_egress(d, scope, att, cap, &mut sink).await?
@@ -136,8 +115,26 @@ async fn download_attachment_payload(
     let sha_hex = Digest::from_slice(&sha)
         .map_err(|_| EdgeError::Internal("invalid SHA-256"))?
         .to_string();
-    (dl.bytes_written, dl.sha256_hex) = (bytes_written, Some(sha_hex));
-    Ok((dl, sha, payload))
+    if let ManagedAttachmentTarget::PresignedUpload {
+        upload_url,
+        headers,
+        bucket,
+        key,
+    } = dest
+    {
+        let loc = (bucket.as_deref(), key.as_deref());
+        upload_to_managed_target(
+            &d.service.internal_upload_client,
+            upload_url,
+            headers,
+            loc,
+            (&sha, payload),
+        )
+        .await?;
+    }
+    dl.bytes_written = bytes_written;
+    dl.sha256_hex = Some(sha_hex);
+    Ok(dl)
 }
 
 async fn download_via_egress(
@@ -201,9 +198,12 @@ async fn upload_to_managed_target(
 }
 
 fn validate_staging_locator(bucket: &str, key: &str, url_path: &str) -> Result<(), EdgeError> {
-    let loc = Locator::new(bucket, key).map_err(|_| EdgeError::BadRequest("bad locator"))?;
+    let loc =
+        Locator::new(bucket, key).map_err(|_| EdgeError::BadRequest("invalid managed locator"))?;
     if loc.staging_upload().is_none() || !loc.route_matches(url_path) {
-        return Err(EdgeError::BadRequest("upload URL mismatches locator"));
+        return Err(EdgeError::BadRequest(
+            "managed upload URL does not match staging locator",
+        ));
     }
     Ok(())
 }
@@ -220,18 +220,20 @@ fn build_managed_upload_headers(
         let mut value = HeaderValue::from_str(v)
             .map_err(|_| EdgeError::BadRequest("invalid managed upload header value"))?;
         if name.as_str().eq_ignore_ascii_case(CHECKSUM_HEADER) && v != checksum_b64 {
-            return Err(EdgeError::AttachmentUploadFailed("digest mismatch"));
+            return Err(EdgeError::AttachmentUploadFailed(
+                "downloaded attachment digest mismatched expected upload checksum",
+            ));
         }
         if name.as_str().eq_ignore_ascii_case(GRANT_HEADER) {
             value.set_sensitive(true);
         }
         headers.insert(name, value);
     }
-    let len_val = HeaderValue::from_str(&byte_len.to_string())
-        .map_err(|_| EdgeError::Internal("invalid content length"))?;
-    let sum_val =
-        HeaderValue::from_str(checksum_b64).map_err(|_| EdgeError::Internal("invalid checksum"))?;
-    headers.insert(CONTENT_LENGTH, len_val);
-    headers.insert(HeaderName::from_static(CHECKSUM_HEADER), sum_val);
+    let len_value = HeaderValue::from_str(&byte_len.to_string())
+        .map_err(|_| EdgeError::Internal("invalid content length header"))?;
+    headers.insert(CONTENT_LENGTH, len_value);
+    let checksum_val = HeaderValue::from_str(checksum_b64)
+        .map_err(|_| EdgeError::Internal("invalid checksum header"))?;
+    headers.insert(HeaderName::from_static(CHECKSUM_HEADER), checksum_val);
     Ok(headers)
 }

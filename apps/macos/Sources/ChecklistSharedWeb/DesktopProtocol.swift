@@ -59,13 +59,12 @@ typealias Wire = [String: any Sendable]
 struct PageRules: Sendable {
     let routes: [PageRoute]
     let replyFields: Set<String>
-    let unusedFields: Set<String>
     let cursorNames: [String: String]
     let requests: [String: PageRequestRule]
     private let start: [String: String]
 
     @MainActor init(_ surface: any PageSurface) {
-        (routes, replyFields, unusedFields, cursorNames) = (surface.routes, surface.replyFields, surface.unusedFields, surface.cursorNames)
+        (routes, replyFields, cursorNames) = (surface.routes, surface.replyFields, surface.cursorNames)
         (requests, start) = (surface.requests, surface.start)
     }
 
@@ -100,20 +99,12 @@ actor DesktopReads {
     init(surface: any PageSurface, rules: PageRules, scope: PageScope, view: String, source: PageSource) {
         (self.surface, self.rules, self.scope) = (surface, rules, scope)
         (self.view, self.source) = (view, source)
-        projection = DesktopProjection(fields: rules.replyFields, cursorNames: rules.cursorNames) { [unused = rules.unusedFields] name in
-            if !unused.contains(name) { PageLog.leftOut(name) }
-        }
+        projection = DesktopProjection(fields: rules.replyFields, cursorNames: rules.cursorNames)
     }
 
     func read(_ path: String, validator: String) async throws -> Wire {
-        let value: WatchValue, address: PageAddress, tag: String?
-        do {
-            (value, address, tag) = try await load(path)
-            try await surface.delivered(PageValue(value), for: address)
-        } catch where Self.isUnusable(error) {
-            if let route = try? NativeProjection.route(path, in: rules.routes) { PageLog.unusable(route) }
-            throw error
-        }
+        let (value, address, tag) = try await load(path)
+        try await surface.delivered(PageValue(value), for: address)
         // No native headers cross the bridge. A validator is an opaque, view-local digest.
         let etag = tag.map { "\"" + Data((view + "\n" + path + "\n" + $0).utf8).sha256 + "\"" }
         if let etag, validator == etag { return ["status": 304, "etag": etag] }
@@ -128,9 +119,6 @@ actor DesktopReads {
         return reply
     }
 
-    /// The own checks of the app refused the answer.
-    static func isUnusable(_ error: any Error) -> Bool { error is PageRefusal || error is DecodingError || (error as? WatchIssue) == .denied }
-
     /// The same checks as for the page, for a surface that reads by itself.
     func value(_ address: PageAddress) async throws -> PageValue { try await PageValue(load(address.text).0) }
 
@@ -141,25 +129,22 @@ actor DesktopReads {
         guard epoch == scope.epoch, !scope.projects.isEmpty, route.project == nil || project != nil else {
             throw ClientError.refused(status: 404, code: "NOT_FOUND")
         }
-        guard await surface.accepts(address) else {
-            PageLog.refused(route)
-            throw NativeProjection.invalid
-        }
+        guard await surface.accepts(address) else { throw WatchIssue.denied }
         let query = try ProjectionQuery(route.path, arguments: projection.resolve(route, epoch: epoch),
                                         projectID: project?.id, scopeGeneration: view)
-        let (value, tag) = try await fetch(query, route, epoch: epoch)
+        let (value, tag) = try await fetch(query, plainText: route.plainText, epoch: epoch)
         try Task.checkCancellation()
         // Access ended during the read. Its rows reach neither the page nor the surface.
         guard epoch == scope.epoch else { throw WatchIssue.stale }
         return (value, address, tag)
     }
 
-    private func fetch(_ query: ProjectionQuery, _ route: NativeProjection.Route, epoch: Int) async throws -> (WatchValue, String?) {
+    private func fetch(_ query: ProjectionQuery, plainText: Bool, epoch: Int) async throws -> (WatchValue, String?) {
         do {
-            if route.plainText { return try await (.string(source.text(query)), nil) }
+            if plainText { return try await (.string(source.text(query)), nil) }
             let (data, tag) = try await source.fetch(query)
             let owners = query.projectID.map { [$0.opaqueID] } ?? scope.ids
-            return try (projection.project(data, query: query, owners: owners, epoch: epoch, fields: route.fields), tag)
+            return try (projection.project(data, query: query, owners: owners, epoch: epoch), tag)
         } catch let error as ClientError {
             guard WatchIssue(error) == .denied, let project = query.projectID else { throw error }
             throw ProjectEnded(project: project)

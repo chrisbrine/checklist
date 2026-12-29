@@ -152,56 +152,29 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let queue = self.queue.clone();
+        let Ok(slot) = self.queue.clone().try_acquire_owned() else {
+            return;
+        };
         let request = self
             .api
             .browser_request(Method::POST, media::RELEASE, &[], &self.session)
             .header(header::CONTENT_TYPE, "application/json")
             .header(media::RELEASE_SECRET, self.secret.clone())
             .body(serialize(&self.request));
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            warn_release("no_runtime");
-            return;
-        };
-        handle.spawn(async move {
-            run_release(queue, request).await;
+        tokio::spawn(async move {
+            let _slot = slot;
+            let _ = timeout(Duration::from_secs(2), release_request(request)).await;
         });
     }
 }
 
-fn warn_release(outcome: &'static str) {
-    tracing::warn!(route = "media-release", outcome);
-}
-
-async fn run_release(queue: Arc<Semaphore>, request: RequestBuilder) {
-    let Ok(Ok(_slot)) = timeout(Duration::from_secs(10), queue.acquire_owned()).await else {
-        warn_release("queue_timeout");
-        return;
-    };
-    match timeout(Duration::from_secs(2), release_request(request)).await {
-        Ok(true) => {}
-        Ok(false) => warn_release("failed"),
-        Err(_) => warn_release("timeout"),
-    }
-}
-
-async fn release_request(request: RequestBuilder) -> bool {
+async fn release_request(request: RequestBuilder) {
     let retry = request.try_clone();
-    if send_release_once(request).await {
-        return true;
+    if request.send().await.is_ok() {
+        return;
     }
-    let Some(retry) = retry else {
-        return false;
-    };
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    send_release_once(retry).await
-}
-
-async fn send_release_once(request: RequestBuilder) -> bool {
-    let Ok(reply) = request.send().await else {
-        return false;
-    };
-    let status = reply.status();
-    let _ = upstream::drain_body(reply, 4096).await;
-    status.is_success() || status == StatusCode::NOT_FOUND
+    if let Some(retry) = retry {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = retry.send().await;
+    }
 }

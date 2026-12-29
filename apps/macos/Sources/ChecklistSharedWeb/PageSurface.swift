@@ -17,8 +17,6 @@ package protocol PageSurface: AnyObject, Sendable {
     var routes: [PageRoute] { get }
     /// Every field name that may reach the page, at every depth. `task.key` allows `key` only below `task`.
     var replyFields: Set<String> { get }
-    /// Names that the service sends and this page has no use for. They stay out too, and the log does not name them.
-    var unusedFields: Set<String> { get }
     /// The field of a reply that continues a list, and the query name that takes it: `next_cursor` and `cursor`.
     var cursorNames: [String: String] { get }
     var requests: [String: PageRequestRule] { get }
@@ -52,7 +50,6 @@ package protocol PageSurface: AnyObject, Sendable {
 
 package extension PageSurface {
     var installationOnly: Bool { false }
-    var unusedFields: Set<String> { [] }
     func prepare() async {}
     func accepts(_ address: PageAddress) -> Bool { true }
     func received(_ request: PageRequest) throws -> [String: String]? { nil }

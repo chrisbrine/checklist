@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::IntegrationStoreError;
-use crate::links::link_columns;
+use crate::links::{LinkRow, decode_link_row, link_columns};
 use crate::types::IntegrationLinkRecord;
 
 const INCARNATION_RECEIPT_ID: &str = "integration-incarnation";
@@ -152,7 +152,7 @@ pub async fn resume_paused_links(
 ) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {
     let rows = match link_id {
         Some(id) => {
-            sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
+            sqlx::query_as::<_, LinkRow>(concat!(
                 "UPDATE checklist.integration_links
                  SET state = 'active',
                      last_error_code = CASE
@@ -170,7 +170,7 @@ pub async fn resume_paused_links(
             .await?
         }
         None => {
-            sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
+            sqlx::query_as::<_, LinkRow>(concat!(
                 "UPDATE checklist.integration_links
                  SET state = 'active',
                      last_error_code = CASE
@@ -187,7 +187,7 @@ pub async fn resume_paused_links(
             .await?
         }
     };
-    Ok(rows)
+    rows.into_iter().map(decode_link_row).collect()
 }
 
 async fn fail_inflight_runs(

@@ -16,7 +16,7 @@ use crate::IntegrationApiService as Svc;
 use crate::auth::{authenticate_caller, parse_client_audience};
 use crate::commands::{CommandInput, submit_command};
 use crate::error::{ApiError, ApiRes, bad};
-use crate::queries::parse_args;
+use crate::queries::{is_active_run, parse_args};
 use crate::types::receipt_to_wire;
 
 #[derive(Deserialize)]
@@ -44,19 +44,23 @@ pub async fn start_check_with_observer(
     input: CommandInput<'_>,
 ) -> ApiRes<CheckStartOutcome> {
     let args: CheckStartArgs = parse_args(input.args)?;
-    validate_check_scope(args.scope, input.project_id)?;
-    let (tr, trigger_wire) = resolve_check_trigger(parse_client_audience(input.access)?)?;
+    match (args.scope, input.project_id) {
+        (Sk::Global, None) => {}
+        (Sk::Project, Some(p)) if identifier_valid(p) => {}
+        _ => return Err(bad("project_id", "invalid project_id for scope")),
+    }
+    let tr = match parse_client_audience(input.access)? {
+        A::Owner => Tr::Owner,
+        A::Agent => Tr::Agent,
+        _ => return Err(ApiError::browser_forbidden()),
+    };
     let caller = authenticate_caller(&svc.identity, input.access).await?;
     let (scope, pid, project_id) = (
         args.scope,
         input.project_id,
         input.project_id.map(str::to_owned),
     );
-    let intent = json!({
-        "scope": scope,
-        "project_id": project_id,
-        "trigger": trigger_wire,
-    });
+    let intent = json!({ "scope": scope, "project_id": project_id });
     let receipt = submit_command(
         svc,
         input,
@@ -85,22 +89,6 @@ pub async fn start_check_with_observer(
         scope,
         project_id,
     })
-}
-
-fn validate_check_scope(scope: Sk, project_id: Option<&str>) -> ApiRes<()> {
-    match (scope, project_id) {
-        (Sk::Global, None) => Ok(()),
-        (Sk::Project, Some(p)) if identifier_valid(p) => Ok(()),
-        _ => Err(bad("project_id", "invalid project_id for scope")),
-    }
-}
-
-fn resolve_check_trigger(audience: A) -> ApiRes<(Tr, &'static str)> {
-    match audience {
-        A::Owner => Ok((Tr::Owner, "owner")),
-        A::Agent => Ok((Tr::Agent, "agent")),
-        _ => Err(ApiError::browser_forbidden()),
-    }
 }
 
 pub fn check_start_wire_json(o: &CheckStartOutcome) -> (S, Value) {
@@ -132,7 +120,7 @@ async fn attach_observer(
     if !matches!(op.state, Os::Queued | Os::Running) {
         return Ok((None, None));
     }
-    if let Some((r, j)) = find_observer(svc, op.id).await? {
+    if let Some((r, j)) = find_observer(svc, op.id, kind, pid).await? {
         return Ok((Some(r), Some(j)));
     }
     let inp = StartCheckRunInput {
@@ -150,11 +138,27 @@ async fn attach_observer(
     Ok((Some(s.run.id), Some(s.joined)))
 }
 
-async fn find_observer(svc: &Svc, op_id: Uuid) -> ApiRes<Option<(String, bool)>> {
-    let obs = svc
-        .store
-        .integrations()
-        .get_observer_by_operation(op_id)
-        .await?;
-    Ok(obs.map(|o| (o.run_id, o.joined)))
+async fn find_observer(
+    svc: &Svc,
+    op_id: Uuid,
+    kind: Sk,
+    pid: Option<&str>,
+) -> ApiRes<Option<(String, bool)>> {
+    let store = svc.store.integrations();
+    let mut cands = Vec::new();
+    if let Some(r) = store.latest_check_run(kind, pid).await? {
+        cands.push(r);
+    }
+    if kind == Sk::Project
+        && let Some(g) = store.latest_check_run(Sk::Global, None).await?
+    {
+        cands.push(g);
+    }
+    for run in cands.into_iter().filter(|r| is_active_run(r.state)) {
+        let obs = store.list_run_observers(&run.id).await?;
+        if let Some(o) = obs.into_iter().find(|o| o.operation_id == op_id) {
+            return Ok(Some((run.id, o.joined)));
+        }
+    }
+    Ok(None)
 }

@@ -1,12 +1,40 @@
 //! Row projection, decoding and post-receipt item sync for `checklist.integration_actions`.
 
 use checklist_integration_core::ExternalActionKind;
-use sqlx::{FromRow, PgConnection, postgres::PgRow};
+use serde_json::Value;
+use sqlx::{FromRow, PgConnection};
+use time::OffsetDateTime;
 
-use crate::codec::{col_enum, col_opt_enum, col_opt_json};
+use crate::codec::enum_from_wire;
 use crate::error::IntegrationStoreError;
 use crate::items::record_item_checklist_close;
 use crate::types::{ActionOutboxState, IntegrationActionRecord};
+
+#[derive(FromRow)]
+pub(super) struct ActionRow {
+    id: String,
+    project_id: String,
+    task_id: String,
+    external_item_id: String,
+    link_id: String,
+    connection_id: String,
+    trigger_event: String,
+    action_kind: String,
+    idempotency_marker: String,
+    comment_body: String,
+    commit_sha: Option<String>,
+    state: String,
+    attempts: i32,
+    max_attempts: i32,
+    due_at: OffsetDateTime,
+    lease_owner: Option<String>,
+    lease_expires_at: Option<OffsetDateTime>,
+    last_error_code: Option<String>,
+    receipt_json: Option<Value>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+    completed_at: Option<OffsetDateTime>,
+}
 
 macro_rules! action_columns {
     () => {
@@ -19,74 +47,43 @@ macro_rules! action_columns {
 }
 pub(super) use action_columns;
 
-macro_rules! active_action_candidate {
-    ($cond:literal) => {
-        concat!(
-            "SELECT a.id FROM checklist.integration_actions a
-             JOIN checklist.integration_links l ON l.id = a.link_id
-             JOIN checklist.integration_connections c ON c.id = a.connection_id
-             WHERE ",
-            $cond,
-            " AND a.attempts < a.max_attempts
-              AND l.state = 'active' AND l.removed_at IS NULL
-              AND c.state = 'active'
-             ORDER BY a.due_at, a.id
-             LIMIT $3
-             FOR UPDATE OF a SKIP LOCKED"
-        )
-    };
-}
-pub(super) use active_action_candidate;
-
-#[derive(FromRow)]
-struct ActionCore {
-    id: String,
-    project_id: String,
-    task_id: String,
-    external_item_id: String,
-    link_id: String,
-    connection_id: String,
-    idempotency_marker: String,
-    comment_body: String,
-    commit_sha: Option<String>,
-    attempts: i32,
-    max_attempts: i32,
-    due_at: time::OffsetDateTime,
-    lease_owner: Option<String>,
-    lease_expires_at: Option<time::OffsetDateTime>,
-    created_at: time::OffsetDateTime,
-    updated_at: time::OffsetDateTime,
-    completed_at: Option<time::OffsetDateTime>,
-}
-
-impl<'r> FromRow<'r, PgRow> for IntegrationActionRecord {
-    fn from_row(r: &'r PgRow) -> Result<Self, sqlx::Error> {
-        let c = ActionCore::from_row(r)?;
-        Ok(Self {
-            id: c.id,
-            project_id: c.project_id,
-            task_id: c.task_id,
-            external_item_id: c.external_item_id,
-            link_id: c.link_id,
-            connection_id: c.connection_id,
-            trigger_event: col_enum(r, "trigger_event")?,
-            action_kind: col_enum(r, "action_kind")?,
-            idempotency_marker: c.idempotency_marker,
-            comment_body: c.comment_body,
-            commit_sha: c.commit_sha,
-            state: col_enum(r, "state")?,
-            attempts: c.attempts,
-            max_attempts: c.max_attempts,
-            due_at: c.due_at,
-            lease_owner: c.lease_owner,
-            lease_expires_at: c.lease_expires_at,
-            last_error_code: col_opt_enum(r, "last_error_code")?,
-            receipt: col_opt_json(r, "receipt_json")?,
-            created_at: c.created_at,
-            updated_at: c.updated_at,
-            completed_at: c.completed_at,
-        })
-    }
+pub(super) fn decode_action_row(
+    row: ActionRow,
+) -> Result<IntegrationActionRecord, IntegrationStoreError> {
+    let last_error_code = row
+        .last_error_code
+        .as_deref()
+        .map(|code| enum_from_wire(code, "last_error_code"))
+        .transpose()?;
+    let receipt = row
+        .receipt_json
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| IntegrationStoreError::conflict("invalid receipt_json"))?;
+    Ok(IntegrationActionRecord {
+        id: row.id,
+        project_id: row.project_id,
+        task_id: row.task_id,
+        external_item_id: row.external_item_id,
+        link_id: row.link_id,
+        connection_id: row.connection_id,
+        trigger_event: enum_from_wire(&row.trigger_event, "trigger_event")?,
+        action_kind: enum_from_wire(&row.action_kind, "action_kind")?,
+        idempotency_marker: row.idempotency_marker,
+        comment_body: row.comment_body,
+        commit_sha: row.commit_sha,
+        state: enum_from_wire(&row.state, "state")?,
+        attempts: row.attempts,
+        max_attempts: row.max_attempts,
+        due_at: row.due_at,
+        lease_owner: row.lease_owner,
+        lease_expires_at: row.lease_expires_at,
+        last_error_code,
+        receipt,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        completed_at: row.completed_at,
+    })
 }
 
 pub(super) async fn sync_item_close_from_receipt(

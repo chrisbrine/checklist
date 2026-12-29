@@ -14,14 +14,6 @@ enum NativeProjection {
         let path: [String]
         let arguments: [URLQueryItem]
         let plainText: Bool
-        var fields: Set<String>?
-        /// The listed path and the names in the query, without any value.
-        var shape = ""
-
-        /// Two reads are the same when they ask for the same. How a page listed them does not matter.
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.path, lhs.plainText) == (rhs.path, rhs.plainText) && lhs.arguments == rhs.arguments
-        }
 
         /// The project that the address names, in its path or in its query.
         var project: String? {
@@ -56,8 +48,7 @@ enum NativeProjection {
         guard !listed.isEmpty else { throw notFound }
         let arguments = try query(rawQuery)
         guard let route = listed.first(where: { $0.permits(arguments) }) else { throw invalid }
-        let shape = ([route.path] + arguments.map(\.item.name).sorted()).joined(separator: " ")
-        return Route(path: ownerWeb + segments, arguments: arguments.map(\.item), plainText: route.plainText, fields: route.fields, shape: shape)
+        return Route(path: ownerWeb + segments, arguments: arguments.map(\.item), plainText: route.plainText)
     }
 
     private static func validateAddress(_ rawPath: String, _ rawQuery: String?) throws {
@@ -82,7 +73,7 @@ enum NativeProjection {
     }
 
     private static let notFound = ClientError.refused(status: 404, code: nil)
-    static let invalid = ClientError.refused(status: 400, code: "INVALID_INPUT")
+    private static let invalid = ClientError.refused(status: 400, code: "INVALID_INPUT")
 
     /// Segments after `/v1/`: selectors stay exactly as sent and object IDs are decoded once.
     private static func decode(_ raw: [String]) throws -> [String] {

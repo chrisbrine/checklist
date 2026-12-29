@@ -93,7 +93,7 @@ final class DesktopProtocolTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         let page = PagePreference(window: nil, defaults: defaults)
         let other = PagePreference(window: UUID(), defaults: defaults)
-        for reason in [DesktopFailure.assets, .timeout, .handshake, .terminated, .revoked, .scope, .mismatch, .projects] {
+        for reason in [DesktopFailure.assets, .timeout, .handshake, .terminated, .revoked, .scope] {
             page.fallback(reason)
             XCTAssertEqual(page.reason, reason.rawValue)
             XCTAssertNil(other.reason)

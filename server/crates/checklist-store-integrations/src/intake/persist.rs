@@ -3,17 +3,18 @@
 use checklist_domain::identity::Digest;
 use checklist_integration_core::{BugStarterFields, TicketKind};
 use checklist_store_events::EventDraft;
-use checklist_store_projects::Actor;
-use checklist_store_tickets::mutations::{self, Effects};
+use checklist_store_projects::{Actor, Fault};
+use checklist_store_tickets::mutations::{self, Effects, TriageMembershipChange};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::pin::Pin;
 use uuid::Uuid;
 
 use crate::error::IntegrationStoreError;
 use crate::intake::AtomicIntakeInput;
 use crate::items::{
-    bind_observation_fields, build_insert_item, encode_observation, insert_external_item,
-    item_columns,
+    ExternalItemRow, bind_observation_fields, build_insert_item, decode_item_row,
+    encode_observation, insert_external_item, item_columns,
 };
 use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord};
 
@@ -121,7 +122,8 @@ pub(super) async fn insert_imported_item(
         input.snapshot_attachment_id.as_deref(),
     );
     let params = build_insert_item!(input, identity, place);
-    Ok(insert_external_item(db, &params).await??)
+    let row = insert_external_item(db, &params).await??;
+    decode_item_row(row)
 }
 
 pub(super) async fn upgrade_skipped_item(
@@ -130,7 +132,7 @@ pub(super) async fn upgrade_skipped_item(
     task_id: &str,
     input: &AtomicIntakeInput,
 ) -> Result<ExternalItemRecord, IntegrationStoreError> {
-    let query = sqlx::query_as::<_, ExternalItemRecord>(concat!(
+    let query = sqlx::query_as::<_, ExternalItemRow>(concat!(
         "UPDATE checklist.external_items
          SET task_id = $2, disposition = 'imported', normalized_state = $3,
              state_label = $4, visibility = $5, counts = $6,
@@ -144,37 +146,58 @@ pub(super) async fn upgrade_skipped_item(
     ))
     .bind(item_id)
     .bind(task_id);
-    Ok(bind_observation_fields(query, encode_observation!(input))
+    let row = bind_observation_fields(query, encode_observation!(input))
         .bind(input.snapshot_attachment_id.as_deref())
         .fetch_one(db)
-        .await?)
+        .await?;
+    decode_item_row(row)
 }
 
 fn create_only_effects<'a>(actor: &'a Actor, events: &'a mut Vec<EventDraft>) -> Effects<'a> {
+    fn noop_terminal<'db>(
+        _: &'db mut PgConnection,
+        _: &'db str,
+        _: &'db str,
+        _: &'db Actor,
+        _: &'db mut Vec<EventDraft>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Fault>> + Send + 'db>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn noop_triage<'db>(
+        _: &'db mut PgConnection,
+        _: &'db str,
+        _: &'db Value,
+        _: TriageMembershipChange<'db>,
+        _: &'db Actor,
+        _: &'db mut Vec<EventDraft>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Fault>> + Send + 'db>> {
+        Box::pin(async { Ok(()) })
+    }
     Effects {
         actor,
         events,
-        terminal: |_, _, _, _, _| Box::pin(async { Ok(()) }),
-        triage_membership: |_, _, _, _, _, _| Box::pin(async { Ok(()) }),
+        terminal: noop_terminal,
+        triage_membership: noop_triage,
     }
 }
 
 pub(super) async fn record_intake_command(
     db: &mut PgConnection,
-    principal: &str,
-    command_id: Uuid,
-    project_id: &str,
-    incarnation: Uuid,
-    (task_id, item_id): (&str, &str),
+    cmd: (&str, Uuid),
+    scope: (&str, Uuid),
+    created: (&str, &str),
 ) -> Result<(), IntegrationStoreError> {
+    let ((principal, command_id), (project_id, incarnation), (task_id, item_id)) =
+        (cmd, scope, created);
     let digest = Digest::hash(command_id.as_bytes());
     sqlx::query(
         "INSERT INTO checklist.commands (
              principal, command_id, project_id, method, digest, incarnation,
              admitted_at, terminal_at, replay_until, state, result, receipt_kind, semantic_committed
          ) VALUES (
-             $1, $2, $3, 'integration_intake', $4, $5, clock_timestamp(), clock_timestamp(),
-             clock_timestamp() + interval '30 days', 'succeeded', $6, 'command', true
+             $1, $2, $3, 'integration_intake', $4, $5,
+             clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '30 days',
+             'succeeded', $6, 'command', true
          ) ON CONFLICT (principal, command_id) DO NOTHING",
     )
     .bind(principal)

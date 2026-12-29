@@ -10,7 +10,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{proxy::Receipt, transport::WRITE_TIME};
-use frame::{FrameOutcome, Frames};
+use frame::Frames;
 
 pub(crate) const LIFE: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(30);
@@ -21,21 +21,9 @@ pub(crate) struct StreamLease {
     pub(crate) _session: OwnedSemaphorePermit,
 }
 
-pub(crate) struct StreamDeadlines {
-    pub(crate) rollover: Instant,
-    pub(crate) auth_expires: Instant,
-}
-
 struct Downstream {
     frames: mpsc::Receiver<Bytes>,
-    aborted: CancellationToken,
-}
-
-enum Reserve<'a> {
-    Permit(mpsc::Permit<'a, Bytes>),
-    Eof,
-    Closed,
-    Abort,
+    stopped: CancellationToken,
 }
 
 pub(crate) fn body(
@@ -43,98 +31,87 @@ pub(crate) fn body(
     lease: StreamLease,
     lifetime: CancellationToken,
     revoked: CancellationToken,
-    deadlines: StreamDeadlines,
+    expires: Instant,
     receipt: Receipt,
 ) -> Body {
     let (send, frames) = mpsc::channel(1);
-    let aborted = revoked.child_token();
-    let abort_guard = aborted.clone().drop_guard();
+    let stopped = CancellationToken::new();
+    let finished = stopped.clone();
     tokio::spawn(async move {
         let _lease = lease;
         let mut receipt = receipt;
-        let clean_end = tokio::select! {
+        let guard = finished.drop_guard();
+        tokio::select! {
             biased;
-            _ = lifetime.cancelled() => false,
-            _ = revoked.cancelled() => false,
-            _ = sleep_until(deadlines.auth_expires) => false,
-            _ = sleep_until(deadlines.rollover) => true,
-            _outcome = pump(upstream, send, &mut receipt) => _outcome,
+            _ = lifetime.cancelled() => {},
+            _ = revoked.cancelled() => {},
+            _ = sleep_until(expires) => {},
+            _ = pump(upstream, send, &mut receipt) => {},
         };
-        if clean_end {
-            abort_guard.disarm();
-        }
+        drop(guard);
         receipt.log();
     });
-    Body::from_stream(unfold(Some(Downstream { frames, aborted }), next))
+    Body::from_stream(unfold(Some(Downstream { frames, stopped }), next))
 }
 
 async fn next(state: Option<Downstream>) -> Option<(io::Result<Bytes>, Option<Downstream>)> {
     let mut state = state?;
-    tokio::select! {
+    let chunk = tokio::select! {
         biased;
-        _ = state.aborted.cancelled() => Some((Err(io::ErrorKind::ConnectionAborted.into()), None)),
-        _chunk = state.frames.recv() => _chunk.map(|bytes| (Ok(bytes), Some(state))),
+        _ = state.stopped.cancelled() => None,
+        _chunk = state.frames.recv() => _chunk,
+    };
+    match chunk {
+        Some(chunk) => Some((Ok(chunk), Some(state))),
+        None => Some((Err(io::ErrorKind::ConnectionAborted.into()), None)),
     }
 }
 
-async fn pump(
-    response: reqwest::Response,
-    send: mpsc::Sender<Bytes>,
-    receipt: &mut Receipt,
-) -> bool {
+async fn pump(response: reqwest::Response, send: mpsc::Sender<Bytes>, receipt: &mut Receipt) {
     let mut frames = Frames::new(response);
     let mut total = 0;
     let mut idle = Instant::now() + IDLE;
     loop {
-        let permit = match reserve(&send, &mut frames).await {
-            Reserve::Permit(permit) => permit,
-            Reserve::Eof | Reserve::Closed => return true,
-            Reserve::Abort => return false,
+        let Some(permit) = reserve(&send, &mut frames).await else {
+            break;
         };
-        let outcome = tokio::select! {
+        let Some(frame) = (tokio::select! {
             biased;
-            _ = send.closed() => return true,
-            _res = tokio::time::timeout_at(idle, frames.next()) => _res,
+            _ = send.closed() => None,
+            _frame = tokio::time::timeout_at(idle, frames.next()) => _frame.ok().flatten(),
+        }) else {
+            break;
         };
-        match outcome {
-            Ok(FrameOutcome::Frame(frame)) if frame.len() > OUTPUT - total => return true,
-            Ok(FrameOutcome::Frame(frame)) => {
-                total += frame.len();
-                receipt.bytes = total;
-                permit.send(frame);
-                idle = Instant::now() + IDLE;
-            }
-            Ok(FrameOutcome::Eof) => return true,
-            Ok(FrameOutcome::Invalid) | Err(_) => return false,
+        if frame.len() > OUTPUT - total {
+            break;
         }
+        total += frame.len();
+        receipt.bytes = total;
+        permit.send(frame);
+        idle = Instant::now() + IDLE;
     }
 }
 
-async fn reserve<'a>(send: &'a mpsc::Sender<Bytes>, frames: &mut Frames) -> Reserve<'a> {
+async fn reserve<'a>(
+    send: &'a mpsc::Sender<Bytes>,
+    frames: &mut Frames,
+) -> Option<mpsc::Permit<'a, Bytes>> {
     match send.try_reserve() {
-        Ok(permit) => return Reserve::Permit(permit),
-        Err(mpsc::error::TrySendError::Closed(())) => return Reserve::Closed,
+        Ok(permit) => return Some(permit),
+        Err(mpsc::error::TrySendError::Closed(())) => return None,
         Err(mpsc::error::TrySendError::Full(())) => {}
     }
-    timeout(WRITE_TIME, wait_for_permit(send, frames))
-        .await
-        .unwrap_or(Reserve::Abort)
-}
-
-async fn wait_for_permit<'a>(send: &'a mpsc::Sender<Bytes>, frames: &mut Frames) -> Reserve<'a> {
-    if frames.needs_chunk() {
-        let read = tokio::select! {
-            biased;
-            _read = frames.read_chunk() => _read,
-            _permit = send.reserve() => return _permit.map_or(Reserve::Closed, Reserve::Permit),
-        };
-        match read {
-            Ok(true) => {}
-            Ok(false) if frames.at_boundary() => return Reserve::Eof,
-            Ok(false) | Err(()) => return Reserve::Abort,
+    timeout(WRITE_TIME, async {
+        if frames.needs_chunk() {
+            tokio::select! {
+                biased;
+                _read = frames.read_chunk() => { _read?; },
+                _permit = send.reserve() => return _permit.ok(),
+            }
         }
-    }
-    send.reserve()
-        .await
-        .map_or(Reserve::Closed, Reserve::Permit)
+        send.reserve().await.ok()
+    })
+    .await
+    .ok()
+    .flatten()
 }

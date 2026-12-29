@@ -29,27 +29,27 @@ const allowed = [
   /^\/v1\/integrations(\?(?:limit=(?:[1-9]|[1-4][0-9]|50)(?:&cursor=[A-Za-z0-9_-]+)?|cursor=[A-Za-z0-9_-]+(?:&limit=(?:[1-9]|[1-4][0-9]|50))?))?$/,
 ];
 
-const checkedRules = [
-  {re: re(`^/v1/projects[?](?:state=archived|cursor=${CUR})(&(?:state=archived|cursor=${CUR}))?$`)},
-  {re: re(`^/v1/projects/${PROJ}/triages${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "triage_id=[^&]*", "state=past", "text=[^&]*")}`)},
-  {re: re(`^/v1/projects/${PROJ}/epics${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "epic_id=[^&]*", "text=[^&]*", "archived=(true|false)")}`)},
-  {re: re(`^/v1/projects/${PROJ}/history${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "task_id=[^&]*", "triage_id=[^&]*")}`), xor: ["task_id", "triage_id"]},
-  {re: re(`^/v1/projects/${PROJ}/requests/${SEG}(/answers${q(`limit=${LIM}`, `cursor=${CUR}`)}|/files[?](?:(?:limit=${LIM}|cursor=${CUR})&){0,2}kind=(submitted|earlier_request|earlier_review)(?:&(?:limit=${LIM}|cursor=${CUR})){0,2}|/recipients[?](?:(?:limit=${LIM}|cursor=${CUR})&){0,2}answer=[^&;]+(?:&(?:limit=${LIM}|cursor=${CUR})){0,2})$`)},
-  {re: re(`^/v1/projects/${PROJ}/tickets/${SEG}/attachments[?](?:limit=${LIM}|cursor=${CUR}|more=1)(&(?:limit=${LIM}|cursor=${CUR}|more=1)){0,2}$`)},
-  {re: re(`^/v1/projects/${PROJ}/triages/${SEG}(/stays([?](?:state=(current|past)|limit=${LIM}|cursor=${CUR})(&(?:state=(current|past)|limit=${LIM}|cursor=${CUR})){0,2})?|/batches([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?)$`)},
-  {re: re(`^/v1/projects/${PROJ}/tickets/${SEG}/(requests|submissions|sources|earlier-files)([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?$`)},
-  {re: re(`^/v1/projects/${PROJ}/messages/${SEG}/deliveries([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?$`)},
-  {re: re(`^/v1/workspace/activity${q(`project_id=${PROJ}`, "text=[^&;]*", `limit=${LIM}`, `cursor=${CUR}`)}`)},
-  {re: re(`^/v1/workspace/overview[?](?:surface=${OV_SURF}|project_id=${PROJ}|since=${SINCE}|limit=${LIM}|cursor=${CUR})(&(?:surface=${OV_SURF}|project_id=${PROJ}|since=${SINCE}|limit=${LIM}|cursor=${CUR}))*$`), overview: true},
-  {re: re(`^/v1/workspace/overview/summary${q(`project_id=${PROJ}`, "text=[^&;]*", `limit=${LIM}`, `cursor=${CUR}`)}`)},
-  {re: re(`^/v1/agents/roster${q("project_id=[^&]*", "include_quiet=true", "view=work", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`)},
-  {re: re(`^/v1/agents${q("project_id=[^&]*", "machine_id=[^&]*", "include_ended=true", "view=work", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`)},
+const uniqueRules = [
+  {re: re(`^/v1/projects[?](?:state=archived|cursor=${CUR})(&(?:state=archived|cursor=${CUR}))?$`), unique: ["state", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/triages${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "triage_id=[^&]*", "state=(current|past|all)", "text=[^&]*")}`), unique: ["limit", "cursor", "triage_id", "state", "text"]},
+  {re: re(`^/v1/projects/${PROJ}/epics${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "epic_id=[^&]*", "text=[^&]*", "archived=(true|false)")}`), unique: ["limit", "cursor", "epic_id", "text", "archived"]},
+  {re: re(`^/v1/projects/${PROJ}/history${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`, "task_id=[^&]*", "triage_id=[^&]*", "kind=(event|message)")}`), unique: ["limit", "cursor", "task_id", "triage_id", "kind"], xor: ["task_id", "triage_id"]},
+  {re: re(`^/v1/projects/${PROJ}/requests/${SEG}(/answers${q(`limit=${LIM}`, `cursor=${CUR}`)}|/files[?](?:(?:limit=${LIM}|cursor=${CUR})&){0,2}kind=(submitted|earlier_request|earlier_review)(?:&(?:limit=${LIM}|cursor=${CUR})){0,2}|/recipients[?](?:(?:limit=${LIM}|cursor=${CUR})&){0,2}answer=[^&;]+(?:&(?:limit=${LIM}|cursor=${CUR})){0,2})$`), unique: ["limit", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/tickets/${SEG}/attachments[?](?:limit=${LIM}|cursor=${CUR}|more=1)(&(?:limit=${LIM}|cursor=${CUR}|more=1)){0,2}$`), unique: ["limit", "cursor", "more"]},
+  {re: re(`^/v1/projects/${PROJ}/triages/${SEG}(/stays([?](?:state=(current|past)|limit=${LIM}|cursor=${CUR})(&(?:state=(current|past)|limit=${LIM}|cursor=${CUR})){0,2})?|/batches([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?)$`), unique: ["state", "limit", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/tickets/${SEG}/(requests|submissions|sources|earlier-files)([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?$`), unique: ["limit", "cursor"]},
+  {re: re(`^/v1/projects/${PROJ}/messages/${SEG}/deliveries([?](?:limit=${LIM}|cursor=${CUR})(&(?:limit=${LIM}|cursor=${CUR}))?)?$`), unique: ["limit", "cursor"]},
+  {re: re(`^/v1/workspace/activity${q(`project_id=${PROJ}`, "text=[^&;]*", `limit=${LIM}`, `cursor=${CUR}`)}`), unique: ["project_id", "text", "limit", "cursor"]},
+  {re: re(`^/v1/workspace/overview[?](?:surface=${OV_SURF}|project_id=${PROJ}|since=${SINCE}|limit=${LIM}|cursor=${CUR})(&(?:surface=${OV_SURF}|project_id=${PROJ}|since=${SINCE}|limit=${LIM}|cursor=${CUR}))*$`), unique: ["surface", "project_id", "since", "limit", "cursor"], overview: true},
+  {re: re(`^/v1/workspace/overview/summary${q(`project_id=${PROJ}`, "text=[^&;]*", `limit=${LIM}`, `cursor=${CUR}`)}`), unique: ["project_id", "text", "limit", "cursor"]},
+  {re: re(`^/v1/agents/roster${q("project_id=[^&]*", "include_quiet=(true|false)", "view=work", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`), unique: ["project_id", "include_quiet", "view", "limit", "cursor"]},
+  {re: re(`^/v1/agents${q("project_id=[^&]*", "machine_id=[^&]*", "include_ended=(true|false)", "view=work", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`), unique: ["project_id", "machine_id", "include_ended", "view", "limit", "cursor"]},
 ];
 
 const PFX = `^/v1/projects/${PROJ}/media`;
 const mediaRules = [
   {re: re(`${PFX}/types${q("limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`)},
-  {re: re(`${PFX}/rounds${q("type_id=[^&]*", "state=(live|earlier)", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`)},
+  {re: re(`${PFX}/rounds${q("type_id=[^&]*", "state=(live|earlier|draft|open|closed|canceled|archived)", "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`)},
   {re: re(`${PFX}/rounds/${SEG}([?](?:directions|tickets)=${CUR})?$`)},
   {re: re(`${PFX}/rounds/${SEG}/items${q(`filter=${B64}`, "limit=[1-9][0-9]{0,2}", `cursor=${CUR}`)}`), bounded: ["filter", 10923]},
   {re: re(`${PFX}/rounds/${SEG}/counts${q(`filter=${B64}`, "item_id=[^&;]*")}`), bounded: ["filter", 10923]},
@@ -59,17 +59,15 @@ const mediaRules = [
 
 const queryParts = path => (path.includes("?") ? path.slice(path.indexOf("?") + 1).split("&") : []);
 
-const isBounded = (path, [name, max]) => queryParts(path).every(part => !part.startsWith(`${name}=`) || part.length - name.length - 1 <= max);
-
-/** No read may name one thing twice. */
-const isDoubled = path => {
-  const names = queryParts(path).map(part => part.split("=")[0]);
-  return new Set(names).size < names.length;
+const singleBounded = (path, [name, max]) => {
+  const hits = queryParts(path).filter(part => part.startsWith(`${name}=`));
+  return hits.length <= 1 && (hits.length === 0 || hits[0].length - name.length - 1 <= max);
 };
 
-function passesChecked(path, {re: pattern, xor, overview}) {
+function passesUnique(path, {re: pattern, unique, xor, overview}) {
   if (!pattern.test(path)) return false;
   const parts = queryParts(path);
+  if (unique.some(name => parts.filter(part => part.startsWith(`${name}=`)).length > 1)) return false;
   if (xor && xor.every(name => parts.some(part => part.startsWith(`${name}=`)))) return false;
   if (overview) {
     const surface = parts.find(part => part.startsWith("surface="))?.slice(8);
@@ -86,7 +84,6 @@ function passesChecked(path, {re: pattern, xor, overview}) {
 export const passesEdge = path =>
   ASCII_TARGET.test(path) &&
   Buffer.byteLength(path, "utf8") <= 16384 &&
-  !isDoubled(path) &&
   (allowed.some(rule => rule.test(path))
-    || checkedRules.some(rule => passesChecked(path, rule))
-    || mediaRules.some(r => r.re.test(path) && (!r.bounded || isBounded(path, r.bounded))));
+    || uniqueRules.some(rule => passesUnique(path, rule))
+    || mediaRules.some(r => r.re.test(path) && (!r.bounded || singleBounded(path, r.bounded))));

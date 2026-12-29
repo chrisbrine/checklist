@@ -28,17 +28,7 @@ fn write_user_attachment_file(fixture: &Fixture, bytes: &[u8]) -> String {
 
 fn capture_catalog(workspace: &BoundWorkspace, additional: &[String]) -> Value {
     let mut bytes = Vec::new();
-    capture(
-        workspace,
-        CaptureSelection {
-            include_paths: &[],
-            additional_paths: additional,
-        },
-        &mut bytes,
-        || Ok(()),
-        Git::select,
-    )
-    .unwrap();
+    capture(workspace, additional, &mut bytes, || Ok(()), Git::select).unwrap();
     catalog(&bytes).1
 }
 

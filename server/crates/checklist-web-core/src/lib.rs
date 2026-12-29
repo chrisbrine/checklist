@@ -30,13 +30,13 @@ pub fn decode_tickets(response: &str, project_id: &str) -> Result<String, JsErro
     reads::tickets(response, project_id).map_err(JsError::new)
 }
 
-// Every build has these decoders, so that the server suites read an answer as the page does (CL-993).
+#[cfg(any(target_arch = "wasm32", test))]
 mod rich;
 
-// One function for each read of the page.
+#[cfg(any(target_arch = "wasm32", test))]
 pub use rich::*;
 
-// The limits that they check.
+#[cfg(any(target_arch = "wasm32", test))]
 pub use checklist_domain::protocol;
 
 /// Decode an owner write receipt for the selected project, method and command ID.

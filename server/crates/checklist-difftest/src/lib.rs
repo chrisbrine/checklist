@@ -1,7 +1,6 @@
 //! Support for comparing the Rust and Swift services.
 
 pub mod invocation;
-pub mod pages;
 
 /// Shared dev/test feature-unification Cargo flags (CL-850).
 pub const DEV_FEATURES_ARGS: [&str; 4] = [

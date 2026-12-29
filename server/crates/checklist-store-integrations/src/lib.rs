@@ -14,9 +14,8 @@ mod store;
 pub mod types;
 
 pub use actions::{
-    ActionContextBatch, EnqueueActionInput, RETRY_BACKOFF_SECONDS, enqueue_action,
-    lease_due_actions, list_ticket_actions, load_action_contexts, record_action_receipt,
-    record_action_retry, renew_action_leases, retry_backoff_seconds,
+    EnqueueActionInput, RETRY_BACKOFF_SECONDS, enqueue_action, lease_due_actions,
+    list_ticket_actions, record_action_receipt, record_action_retry, retry_backoff_seconds,
 };
 pub use checklist_domain::protocol::dto::{
     ProviderProjectionMeta, register_provider_projection_meta, registered_provider_meta,
@@ -27,14 +26,12 @@ pub use checklist_integration_core::{
 pub use codec::deterministic_intake_command_id;
 pub use connections::{
     CreateConnectionInput, EditConnectionInput, RevokeConnectionOutcome, create_connection,
-    create_connection_with_id, edit_connection, get_connection, get_connections_by_ids,
-    has_eligible_active_link, list_all_connections, list_connections, load_connection_credential,
-    revoke_connection, set_connection_health,
+    create_connection_with_id, edit_connection, get_connection, list_connections,
+    load_connection_credential, revoke_connection, set_connection_health,
 };
 pub use error::IntegrationStoreError;
 pub use intake::{
     AtomicIntakeInput, IntakeOutcome, IntakeTxResult, import_item_atomic, import_item_in_tx,
-    lock_intake_order,
 };
 pub use items::{
     LinkExistingTicketInput, RecordSkippedItemInput, UpdateItemObservationInput,
@@ -53,11 +50,10 @@ pub use restore::{
     reconcile_incarnation, resume_paused_links,
 };
 pub use runs::{
-    ORPHAN_RUNNING_STALE_SECONDS, StartCheckRunInput, StartCheckRunOutcome, finish_check_run,
-    get_check_run, get_installation_settings, get_observer_by_operation, latest_check_run,
-    latest_finished_check_run, list_active_check_runs, list_run_observers, mark_check_run_running,
-    mark_check_run_waiting, reclaim_orphaned_running_runs, reconcile_unattached_check_observers,
-    save_installation_settings, start_or_join_check_run, update_check_run_progress,
+    StartCheckRunInput, StartCheckRunOutcome, finish_check_run, get_check_run,
+    get_installation_settings, latest_check_run, latest_finished_check_run, list_run_observers,
+    mark_check_run_running, mark_check_run_waiting, save_installation_settings,
+    start_or_join_check_run, update_check_run_progress,
 };
 pub use store::IntegrationStore;
 pub use types::{

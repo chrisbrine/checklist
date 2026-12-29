@@ -8,11 +8,7 @@ import {anchorCount, noteOf} from "./place-note.js";
 const restTime = 120;
 const ownMoves = ["wheel", "touchmove", "pointerdown", "keydown"];
 /** The parts with a place of their own: the items of the cards and of the table, and the eight directions, whatever take one shows. */
-export const parts = () => [...ui.list.querySelectorAll(":is(.card, tr)[data-item], .cell[data-place]")];
-export const itemOf = node => node.dataset.item ?? node.querySelector(".cell-press")?.dataset.item ?? null;
-export const partOf = item => parts().find(node => itemOf(node) === item) ?? null;
-/** The part of the window that shows items. In the narrow layout the head leaves the window too. */
-export const viewOf = () => ({top: Math.max(0, ui.toolbar.parentNode.getBoundingClientRect().bottom), bottom: Math.min(window.innerHeight, ui.main.getBoundingClientRect().bottom)});
+const parts = () => [...ui.list.querySelectorAll(":is(.card, tr)[data-item], .cell[data-place]")];
 const nameOf = ({dataset: {item, place}}) => (place ? {place} : {item});
 const find = ({item, place}) => ui.list.querySelector(place ? `.cell[data-place="${place}"]` : `:is(.card, tr)[data-item="${CSS.escape(item)}"]`);
 
@@ -21,8 +17,6 @@ export class PlaceKeeper {
   scroller = null;
   #before = [];
   #held = null;
-  /** Where the owner rested last, for an app that asks what is on the screen. */
-  #kept = null;
   #pinned = null;
   #seen = [];
   #told = null;
@@ -39,31 +33,24 @@ export class PlaceKeeper {
   }
 
   /** The part that scrolls: the pane, or in the narrow layout the window. */
-  scrollPart() { return getComputedStyle(ui.main).overflowY === "visible" ? document.scrollingElement : ui.main; }
+  #scrollPart() { return getComputedStyle(ui.main).overflowY === "visible" ? document.scrollingElement : ui.main; }
 
   /** Another layout scrolls another part. While a place is held, it counts there too. */
-  get isLost() { return !this.#held && this.scrollPart() !== this.scroller; }
+  get isLost() { return !this.#held && this.#scrollPart() !== this.scroller; }
 
-  /** The parts on the screen with their places. That of the current item counts first. */
+  /** The parts on the screen with their places. That of the current item counts first. In the narrow layout the head leaves the window too. */
   #onScreen() {
-    const {currentId} = this.rounds, {top} = viewOf();
-    const shown = parts().map(node => ({node, box: node.getBoundingClientRect()})).filter(({box}) => box.bottom > top && box.top < window.innerHeight);
-    const isCurrent = ({node}) => Number(itemOf(node) === currentId);
+    const {currentId} = this.rounds, start = Math.max(0, ui.toolbar.parentNode.getBoundingClientRect().bottom);
+    const shown = parts().map(node => ({node, box: node.getBoundingClientRect()})).filter(({box}) => box.bottom > start && box.top < window.innerHeight);
+    const isCurrent = ({node}) => Number((node.dataset.item ?? node.querySelector(".cell-press")?.dataset.item) === currentId);
     return shown.sort((a, b) => isCurrent(b) - isCurrent(a)).map(({node, box}) => ({...nameOf(node), top: box.top}));
   }
 
   /** Before a new drawing. */
-  look() { this.#before = this.#isKept ? this.#kept.anchors : this.#onScreen(); }
+  look() { this.#before = this.#onScreen(); }
 
   /** After a new drawing. */
-  drawn() { this.scroller = this.scrollPart(); }
-
-  /** The owner rests here. While they do not scroll, a page that changes its height does not move what they look at. */
-  keep() { this.#kept = this.#held ? null : {anchors: this.#onScreen(), scrollTop: this.scrollPart().scrollTop}; }
-  leave() { this.#kept = null; }
-  /** False after a scroll, also one of a browser that already moved the page along. */
-  get #isKept() { return Boolean(this.#kept) && this.scroller === this.scrollPart() && Math.abs(this.scroller.scrollTop - this.#kept.scrollTop) <= 1; }
-  regain() { if (!this.#held && this.#isKept) this.#pin(this.#kept.anchors); }
+  drawn() { this.scroller = this.#scrollPart(); }
 
   /** What the owner looks at stays where it is, also when items above it come or go. When it left the list itself, the next one on the screen counts. */
   stay() { this.#pin(this.#held ?? this.#before); }
@@ -121,7 +108,6 @@ export class PlaceKeeper {
   clear() {
     clearTimeout(this.#rest);
     this.release();
-    this.leave();
     Object.assign(this, {scroller: null});
     this.#before = this.#seen = [];
     this.#told = null;

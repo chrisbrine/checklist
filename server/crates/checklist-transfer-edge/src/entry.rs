@@ -18,28 +18,8 @@ use {
         sync::Arc,
         time::Duration,
     },
-    tokio::{
-        net::{TcpStream, UnixListener, UnixStream},
-        sync::Semaphore,
-    },
+    tokio::net::{UnixListener, UnixStream},
 };
-
-#[cfg(target_os = "linux")]
-const HANDOFF_CONNECTIONS: usize = 40;
-#[cfg(target_os = "linux")]
-const HANDOFF_TIMEOUT: Duration = Duration::from_millis(250);
-#[cfg(target_os = "linux")]
-const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
-#[cfg(target_os = "linux")]
-const ACCEPT_BACKOFF_MAX: Duration = Duration::from_millis(250);
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AcceptFailure {
-    RetryNow,
-    Backoff,
-    Fatal,
-}
 
 #[cfg(target_os = "linux")]
 #[tokio::main(worker_threads = 2)]
@@ -97,96 +77,17 @@ async fn run() -> Result<(), Error> {
     let (listener, _runtime_lock) = bind_control(Path::new(&path))
         .await
         .map_err(|_| Error::Unavailable)?;
-    let handoffs = Arc::new(Semaphore::new(HANDOFF_CONNECTIONS));
-    serve_control(
-        || async { listener.accept().await.map(|(control, _)| control) },
-        caddy_uid,
-        handoffs,
-        move |socket| edge.accept(socket),
-    )
-    .await
-}
-
-#[cfg(target_os = "linux")]
-async fn serve_control<F, Fut, S>(
-    mut accept_next: F,
-    caddy_uid: u32,
-    handoffs: Arc<Semaphore>,
-    on_socket: S,
-) -> Result<(), Error>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = io::Result<UnixStream>>,
-    S: Fn(TcpStream) + Clone + Send + 'static,
-{
-    let mut backoff = ACCEPT_BACKOFF_MIN;
     loop {
-        match accept_next().await {
-            Ok(control) => {
-                backoff = ACCEPT_BACKOFF_MIN;
-                spawn_handoff(control, caddy_uid, &handoffs, on_socket.clone());
-            }
-            Err(error) => {
-                handle_accept_error(&error, &mut backoff).await?;
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-async fn handle_accept_error(error: &io::Error, backoff: &mut Duration) -> Result<(), Error> {
-    match classify_accept_error(error) {
-        AcceptFailure::RetryNow => Ok(()),
-        AcceptFailure::Backoff => {
-            eprintln!("Checklist transfer edge: control accept error: {error}");
-            tokio::time::sleep(*backoff).await;
-            *backoff = next_accept_backoff(*backoff);
-            Ok(())
-        }
-        AcceptFailure::Fatal => {
-            eprintln!("Checklist transfer edge: fatal control accept error: {error}");
-            Err(Error::Unavailable)
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn classify_accept_error(error: &io::Error) -> AcceptFailure {
-    match error.kind() {
-        io::ErrorKind::ConnectionAborted
-        | io::ErrorKind::ConnectionReset
-        | io::ErrorKind::Interrupted
-        | io::ErrorKind::WouldBlock => AcceptFailure::RetryNow,
-        _ => match error.raw_os_error() {
-            Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK | libc::EOPNOTSUPP) => {
-                AcceptFailure::Fatal
-            }
-            _ => AcceptFailure::Backoff,
-        },
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn next_accept_backoff(current: Duration) -> Duration {
-    current.saturating_mul(2).min(ACCEPT_BACKOFF_MAX)
-}
-
-#[cfg(target_os = "linux")]
-fn spawn_handoff<S>(control: UnixStream, caddy_uid: u32, handoffs: &Arc<Semaphore>, on_socket: S)
-where
-    S: Fn(TcpStream) + Send + 'static,
-{
-    let Ok(permit) = handoffs.clone().try_acquire_owned() else {
-        return;
-    };
-    tokio::spawn(async move {
-        let _permit = permit;
-        if let Ok(Ok(socket)) =
-            tokio::time::timeout(HANDOFF_TIMEOUT, accept_caddy_socket(control, caddy_uid)).await
+        let (control, _) = listener.accept().await.map_err(|_| Error::Unavailable)?;
+        if let Ok(Ok(socket)) = tokio::time::timeout(
+            Duration::from_millis(250),
+            accept_caddy_socket(control, caddy_uid),
+        )
+        .await
         {
-            on_socket(socket);
+            edge.accept(socket);
         }
-    });
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -248,7 +149,3 @@ async fn bind_control(path: &Path) -> io::Result<(UnixListener, fs::File)> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
     Ok((listener, runtime))
 }
-
-#[cfg(all(test, target_os = "linux"))]
-#[path = "entry_tests.rs"]
-mod tests;

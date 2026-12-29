@@ -3,31 +3,28 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use checklist_domain::identity::Digest;
-use checklist_integration_core::{ATTACHMENT_MAX_BYTES, DownloadedAttachment};
 use reqwest::{
     Certificate, Client, ClientBuilder, Method, Url, header::CONTENT_TYPE, redirect::Policy,
 };
-use ring::digest;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 
 use crate::auth::{BridgeSecret, EDGE_SIGNATURE_HEADER, EDGE_TIMESTAMP_HEADER};
 use crate::egress::read_bounded_bytes;
 use crate::error::{EdgeClientError, EgressError};
 use crate::protocol::{
-    ATTACHMENT_MEDIA_TYPE_HEADER, ATTACHMENT_SHA256_HEADER, ConsumeHandleRequest,
-    ConsumeHandleResponse, EdgeErrorBody, EdgeErrorEnvelope, EdgeExecuteRequest,
-    EdgeExecuteResponse, EdgeHealthResponse, EdgeOperation, ManagedAttachmentTarget,
-    ProvisionWebhookSecretRequest, ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE,
-    ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
-    ROUTE_WEBHOOK_VERIFY, StageCredentialRequest, StageCredentialResponse,
-    VerifyWebhookNudgeRequest, VerifyWebhookNudgeResponse,
+    ConsumeHandleRequest, ConsumeHandleResponse, EdgeErrorEnvelope, EdgeExecuteRequest,
+    EdgeExecuteResponse, EdgeHealthResponse, ProvisionWebhookSecretRequest,
+    ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
+    ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY,
+    StageCredentialRequest, StageCredentialResponse, VerifyWebhookNudgeRequest,
+    VerifyWebhookNudgeResponse,
 };
 
 const MAX_BRIDGE_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_BRIDGE_ERROR_BYTES: u64 = 256 * 1024;
 
+/// Configuration for connecting to `checklist-integration-edge` over the private bridge.
 #[derive(Clone, Debug)]
 pub struct EdgeClientConfig {
     pub base_url: String,
@@ -38,6 +35,7 @@ pub struct EdgeClientConfig {
 }
 
 impl EdgeClientConfig {
+    /// Construct a client configuration with standard 10s connect and 60s request timeouts.
     pub fn new(base_url: impl Into<String>, bridge_secret: BridgeSecret) -> Self {
         Self {
             base_url: base_url.into(),
@@ -49,15 +47,8 @@ impl EdgeClientConfig {
     }
 }
 
-macro_rules! bridge_post_methods {
-    ($(pub async fn $name:ident(&self, req: &$req:ty) -> $resp:ty => $route:expr;)*) => {$(
-        pub async fn $name(&self, req: &$req) -> Result<$resp, EdgeClientError> {
-            self.send_signed(Method::POST, $route, Some(req)).await
-        }
-    )*};
-}
-
 /// Authenticated HTTP client calling `checklist-integration-edge` over the private bridge.
+/// Never contacts the public internet and holds zero credential decryption keys.
 #[derive(Clone)]
 pub struct IntegrationEdgeClient {
     base_url: Url,
@@ -66,9 +57,12 @@ pub struct IntegrationEdgeClient {
 }
 
 impl IntegrationEdgeClient {
+    /// Create a private bridge client targeting `config.base_url`.
     pub fn new(config: EdgeClientConfig) -> Result<Self, EdgeClientError> {
         let base_url = parse_internal_url(&config.base_url, false).map_err(|()| {
-            EdgeClientError::InvalidConfig("edge URL must use https or loopback http")
+            EdgeClientError::InvalidConfig(
+                "integration edge URL must use https (or loopback http for local fixtures)",
+            )
         })?;
         let mut builder = base_http_client_builder(config.connect_timeout)
             .timeout(config.request_timeout)
@@ -89,69 +83,56 @@ impl IntegrationEdgeClient {
     }
 
     pub async fn health(&self) -> Result<EdgeHealthResponse, EdgeClientError> {
-        self.send_signed::<(), _>(Method::GET, ROUTE_HEALTH, None)
+        self.send_signed::<(), EdgeHealthResponse>(Method::GET, ROUTE_HEALTH, None)
             .await
     }
 
-    bridge_post_methods! {
-        pub async fn stage_credential(&self, req: &StageCredentialRequest) -> StageCredentialResponse => ROUTE_STAGE_CREDENTIAL;
-        pub async fn consume_handle(&self, req: &ConsumeHandleRequest) -> ConsumeHandleResponse => ROUTE_CONSUME_HANDLE;
-        pub async fn execute(&self, req: &EdgeExecuteRequest) -> EdgeExecuteResponse => ROUTE_EXECUTE;
-        pub async fn provision_webhook_secret(&self, req: &ProvisionWebhookSecretRequest) -> ProvisionWebhookSecretResponse => ROUTE_WEBHOOK_SECRET_PROVISION;
-        pub async fn verify_webhook_nudge(&self, req: &VerifyWebhookNudgeRequest) -> VerifyWebhookNudgeResponse => ROUTE_WEBHOOK_VERIFY;
+    pub async fn stage_credential(
+        &self,
+        req: &StageCredentialRequest,
+    ) -> Result<StageCredentialResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_STAGE_CREDENTIAL, Some(req))
+            .await
     }
 
-    pub async fn download_attachment_bytes(
+    pub async fn consume_handle(
+        &self,
+        req: &ConsumeHandleRequest,
+    ) -> Result<ConsumeHandleResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_CONSUME_HANDLE, Some(req))
+            .await
+    }
+
+    pub async fn execute(
         &self,
         req: &EdgeExecuteRequest,
-        max_bytes: u64,
-    ) -> Result<(DownloadedAttachment, Vec<u8>), EdgeClientError> {
-        let EdgeOperation::DownloadAttachment {
-            attachment,
-            destination: ManagedAttachmentTarget::BridgeResponse,
-            ..
-        } = &req.operation
-        else {
-            return Err(EdgeClientError::InvalidConfig("requires BridgeResponse"));
-        };
-        let resp = self
-            .send_signed_raw(Method::POST, ROUTE_EXECUTE, Some(req))
-            .await?;
-        let status = resp.status();
-        if !status.is_success() {
-            let err = read_bridge_bytes(resp, MAX_BRIDGE_ERROR_BYTES).await?;
-            return Err(parse_edge_refusal(status.as_u16(), &err));
-        }
-        let hdr = |k| {
-            resp.headers()
-                .get(k)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
-        };
-        let header_sha = hdr(ATTACHMENT_SHA256_HEADER).ok_or(EdgeClientError::InvalidResponse)?;
-        let header_media = hdr(ATTACHMENT_MEDIA_TYPE_HEADER).filter(|v| !v.is_empty());
-        let bytes = read_bridge_bytes(resp, max_bytes.min(ATTACHMENT_MAX_BYTES)).await?;
-        let computed = Digest::from_slice(digest::digest(&digest::SHA256, &bytes).as_ref())
-            .map_err(|_| EdgeClientError::InvalidResponse)?
-            .to_string();
-        if computed != header_sha {
-            return Err(EdgeClientError::InvalidResponse);
-        }
-        let meta = DownloadedAttachment {
-            filename: attachment.filename.clone(),
-            media_type: header_media.or_else(|| attachment.media_type.clone()),
-            bytes_written: bytes.len() as u64,
-            sha256_hex: Some(computed),
-        };
-        Ok((meta, bytes))
+    ) -> Result<EdgeExecuteResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_EXECUTE, Some(req))
+            .await
     }
 
-    async fn send_signed_raw<Req: Serialize>(
+    pub async fn provision_webhook_secret(
+        &self,
+        req: &ProvisionWebhookSecretRequest,
+    ) -> Result<ProvisionWebhookSecretResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_WEBHOOK_SECRET_PROVISION, Some(req))
+            .await
+    }
+
+    pub async fn verify_webhook_nudge(
+        &self,
+        req: &VerifyWebhookNudgeRequest,
+    ) -> Result<VerifyWebhookNudgeResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_WEBHOOK_VERIFY, Some(req))
+            .await
+    }
+
+    async fn send_signed<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         method: Method,
         raw_path: &str,
         body: Option<&Req>,
-    ) -> Result<reqwest::Response, EdgeClientError> {
+    ) -> Result<Resp, EdgeClientError> {
         let payload = match body {
             Some(v) => serde_json::to_vec(v)
                 .map_err(|_| EdgeClientError::InvalidConfig("failed to serialize request"))?,
@@ -171,20 +152,17 @@ impl IntegrationEdgeClient {
         if body.is_some() {
             req = req.header(CONTENT_TYPE, "application/json").body(payload);
         }
-        req.send()
+        let resp = req
+            .send()
             .await
-            .map_err(|_| EdgeClientError::TransportUnavailable)
-    }
-
-    async fn send_signed<Req: Serialize, Resp: DeserializeOwned>(
-        &self,
-        method: Method,
-        raw_path: &str,
-        body: Option<&Req>,
-    ) -> Result<Resp, EdgeClientError> {
-        let resp = self.send_signed_raw(method, raw_path, body).await?;
+            .map_err(|_| EdgeClientError::TransportUnavailable)?;
         let status = resp.status();
-        let bytes = read_bridge_bytes(resp, MAX_BRIDGE_RESPONSE_BYTES).await?;
+        let bytes = read_bounded_bytes(resp, MAX_BRIDGE_RESPONSE_BYTES)
+            .await
+            .map_err(|e| match e {
+                EgressError::ResponseTooLarge { .. } => EdgeClientError::ResponseTooLarge,
+                _ => EdgeClientError::TransportUnavailable,
+            })?;
         if !status.is_success() {
             return Err(parse_edge_refusal(status.as_u16(), &bytes));
         }
@@ -192,13 +170,7 @@ impl IntegrationEdgeClient {
     }
 }
 
-async fn read_bridge_bytes(resp: reqwest::Response, max: u64) -> Result<Vec<u8>, EdgeClientError> {
-    read_bounded_bytes(resp, max).await.map_err(|e| match e {
-        EgressError::ResponseTooLarge { .. } => EdgeClientError::ResponseTooLarge,
-        _ => EdgeClientError::TransportUnavailable,
-    })
-}
-
+/// Parse an internal Fleet/bridge service URL (https, or loopback http for local fixtures).
 pub(crate) fn parse_internal_url(raw: &str, allow_query: bool) -> Result<Url, ()> {
     let url = Url::parse(raw).map_err(|_| ())?;
     let loopback = url.host_str().is_some_and(|h| {
@@ -219,11 +191,16 @@ pub(crate) fn parse_internal_url(raw: &str, allow_query: bool) -> Result<Url, ()
     Ok(url)
 }
 
+/// Parse a non-empty PEM CA certificate bundle.
 pub(crate) fn parse_ca_pem_bundle(pem: &[u8]) -> Result<Vec<Certificate>, ()> {
     let certs = Certificate::from_pem_bundle(pem).map_err(|_| ())?;
-    (!certs.is_empty()).then_some(certs).ok_or(())
+    if certs.is_empty() {
+        return Err(());
+    }
+    Ok(certs)
 }
 
+/// Shared hardened `reqwest::ClientBuilder` for edge HTTP clients.
 pub(crate) fn base_http_client_builder(connect_timeout: Duration) -> ClientBuilder {
     Client::builder()
         .no_proxy()
@@ -236,21 +213,17 @@ pub(crate) fn base_http_client_builder(connect_timeout: Duration) -> ClientBuild
         .connect_timeout(connect_timeout)
 }
 
-pub(crate) fn simple_edge_error(code: &str, msg: &str, cid: &str) -> EdgeErrorBody {
-    EdgeErrorBody {
-        code: code.to_owned(),
-        reason_code: None,
-        missing_permissions: Vec::new(),
-        retry_after_at: None,
-        message: msg.to_owned(),
-        correlation_id: cid.to_owned(),
-    }
-}
-
 fn parse_edge_refusal(status: u16, bytes: &[u8]) -> EdgeClientError {
     let err = serde_json::from_slice::<EdgeErrorEnvelope>(bytes)
         .map(|env| env.error)
-        .unwrap_or_else(|_| simple_edge_error("EDGE_REFUSED", "edge refused request", ""));
+        .unwrap_or_else(|_| crate::protocol::EdgeErrorBody {
+            code: "EDGE_REFUSED".to_owned(),
+            reason_code: None,
+            missing_permissions: Vec::new(),
+            retry_after_at: None,
+            message: "integration edge refused request".to_owned(),
+            correlation_id: String::new(),
+        });
     EdgeClientError::EdgeRefused {
         status,
         code: err.code,

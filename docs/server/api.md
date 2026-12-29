@@ -740,19 +740,7 @@ An integer-valued `limit` such as `1.0` or `-0` counts as that integer; any othe
 value returns `INVALID_INPUT` with `details.field` `limit`.
 Return `has_more,next_cursor` in addition to the compatibility fields. Reuse the
 same project and attempt selectors with the cursor. The cursor is bound to the
-recipient and current grant generations and expires after 24 hours. On the
-deduplicated `view=actionable|history|all` surface (CL-1024), never emit
-`message_ack` `next_actions` or unread counts for deliveries whose
-`recipient_authorization_generation` differs from the caller's current
-generation or whose project denies `message_ack`: suppress un-ackable stale
-deliveries from `view=actionable` (surfacing `resume_required`,
-`stale_generation_pending_resume`, `native_recovery` and safe `work_resume` /
-`triage_orchestrate(action="resume")` `next_actions` while carry-over waits on
-resuming an orchestration or attempt, and carrying newly unblocked receipts on
-resume pickup), keep prior-generation deliveries truthfully visible in
-`view=history` and `view=all` without `message_ack` or current-generation
-`notification_ref`, and keep `message_ack` refusing stale-generation delivery
-IDs with `FORBIDDEN` and zero writes.
+recipient and current grant generations and expires after 24 hours.
 
 ### Agents roster
 
@@ -1590,34 +1578,15 @@ signature and further reads. An exact replay uses the original selector.
 `attempt_id` must be a canonical nonzero UUID. Both revisions must be positive
 integers. A different active attempt gives `STALE_CLAIM`.
 
-`include_paths` is optional (CL-994). When omitted, capture archives the whole
-working tree. When supplied, pass a non-empty array of 1–1,000 workspace-relative
-file or directory paths (same lexical rules as `additional_paths`; matched with
-Git `--literal-pathspecs` so wildcards are never expanded) for a bounded scoped
-capture inside a large shared repository. Scoped capture preserves exact
-`base_revision`, `index_sha256`, new/changed/deleted files, executable bits,
-symlink/path safety (including internal symlink targets up to 32 hops), and
-automatically captures every project instruction file (`AGENTS.md`, `CLAUDE.md`,
-and `docs/agents/*.md` at any depth) alongside an explicit `relevance` record
-(`mode: "scoped"`, sorted `include_paths`, `captured_file_count`, and
-`excluded_unrelated_edits` with `tracked_changed_count`, `untracked_count`,
-`total_count`, up to 50 sorted `sample_paths`, and `sample_truncated`). Unmatched
-`include_paths` return `INVALID_INPUT` (`details.field: "include_paths"`).
-
 `additional_paths` is optional. Supply an array of individual files under the
 enrolled workspace, for example `["src/generated/version.rs"]`. Each path must
 be 1–1,024 UTF-8 bytes, relative to that root, with forward slashes and no empty,
 `.`, `..` or `.git` components, backslashes, colons or control characters.
-The helper checks filesystem confinement, verifies limits before writing archive
-bytes, streams each captured file once, and rechecks `HEAD`, `.git/index`,
-captured file/symlink observations (re-hashing racily-fresh entries), and the
-whole or scoped untracked set so concurrent edits to captured paths fail with
-`SOURCE_CHANGED` while concurrent unrelated edits outside `include_paths` do not
-invalidate a scoped capture.
+The helper checks filesystem confinement and verifies the inventory twice.
 A malformed selection or a missing or unsupported explicit file gives
 `INVALID_INPUT` with `details.field` and `details.expected`. Input values stay
 out of the diagnostic. The broker uses the normal ticket-scoped upload reservation and
-commit with `kind=source_capture` and a new object series. A `source_capture` object may be up to 1 GiB (1,073,741,824 bytes) and the capture up to 50,000 files; every other object kind keeps its own limit (500 MiB, project icons 5 MiB). Any limit violation (`archive_bytes`, `file_count`, `tracked_files_count`, `untracked_files_count`, `additional_paths_count`, `include_paths_count`, `git_index_bytes` 24 MiB, `git_stdout_bytes` 24 MiB, `git_stderr_bytes` 64 KiB, `instruction_refs_bytes` 32 KiB, or `scope_metadata_bytes` 24 KiB) fails before upload with `SOURCE_LIMIT_EXCEEDED`, `write_outcome: "rejected_before_execution"`, zero partial writes, and structured `details` (`dimension`, `unit`, `measured`, `limit`, optional `measured_at_least` and `git_command`, and `next_action`); a larger reservation or registration is refused. The archive bytes
+commit with `kind=source_capture` and a new object series. A `source_capture` object may be up to 1 GiB (1,073,741,824 bytes) and the capture up to 50,000 files; every other object kind keeps its own limit (500 MiB, project icons 5 MiB). A larger capture gives `SOURCE_LIMIT_EXCEEDED` before upload; a larger reservation or registration is refused. The archive bytes
 move only through the object transfer edge. The broker then sends
 `POST /v1/commands/source_capture_register` with an agent bearer, command
 admission and the machine's signature. This command uses the worker's
@@ -1628,13 +1597,11 @@ The signed `report` includes `task_id`, `attempt_id`, `ticket_revision`,
 `attempt_revision`, `workspace_id`, `root_fingerprint`, `object_id`,
 `object_version` and `capture`. The last field contains `bytes`,
 `archive_sha256`, `sha256`, `base_revision`, `index_sha256`, `git_path`,
-`git_version`, `instruction_refs`, and (for scoped captures) `relevance`.
-`base_revision` is null for an unborn
+`git_version` and `instruction_refs`. `base_revision` is null for an unborn
 repository. The archive SHA-256 covers the uploaded bytes. The source SHA-256
-covers the canonical catalog and its file hashes (plus `scope` when scoped). A receipt returns
-`capture_id`, `sha256`, `archive_attachment_id`, `archive_object_version`,
-`archive_sha256`, and (when scoped) `relevance`, which `review_context` exposes
-as `source_relevance`. A replay of the same admitted command returns its
+covers the canonical catalog and its file hashes. A receipt returns
+`capture_id`, `sha256`, `archive_attachment_id`, `archive_object_version`
+and `archive_sha256`. A replay of the same admitted command returns its
 receipt. If the capture is still running near the MCP cutoff, the broker returns
 `command_outcome:"accepted"` with the registration ID as both `command_id` and
 `operation_id`. The broker continues staging, upload, publication and registration

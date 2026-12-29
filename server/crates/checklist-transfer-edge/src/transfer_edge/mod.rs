@@ -1,6 +1,5 @@
 //! Serving edge and dedicated client-facing guard. They share one admission in
 //! one process, have no inter-hop network queue, and fence each handoff separately.
-mod admission_end;
 mod db;
 mod download;
 mod http;
@@ -16,7 +15,6 @@ pub use db::{Authority, DEADLINE, GLOBAL_LIMIT, ISSUER_LIMIT};
 pub use listener::accept_caddy_socket;
 
 use crate::backend::BucketNames;
-use admission_end::{END_POLICY, finish_admission_with};
 use http::{Head, Request, client_response};
 use rustls::ServerConfig;
 use std::{
@@ -179,14 +177,7 @@ impl Edge {
             }
         }
         drop(client);
-        finish_admission_with(
-            admission.id,
-            admission.grant.id,
-            admission.deadline,
-            END_POLICY,
-            || self.authority.end(&admission),
-        )
-        .await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.authority.end(&admission)).await;
     }
 
     async fn transfer(
@@ -222,12 +213,12 @@ impl Edge {
             return Err(Error::BadRequest);
         }
 
-        let (result, response) = match pipe.read_garage_response(&mut garage).await {
+        let result = pipe.wait(Head::read(&mut garage)).await?;
+        let response = match http::check_response(result.fields(), &pipe.admission.grant) {
             Ok(value) => value,
-            Err(err @ Error::Backend) => {
+            Err(err) => {
                 return pipe.to_client(client, client_response(err)).await;
             }
-            Err(err) => return Err(err),
         };
         if req.put {
             if !result.tail().is_empty() {
@@ -252,12 +243,6 @@ struct Pipe<'a> {
 }
 
 impl Pipe<'_> {
-    async fn read_garage_response(&self, garage: &mut Socket) -> Result<(Head, String), Error> {
-        let head = self.wait(Head::read(garage)).await?;
-        let response = http::check_response(head.fields(), &self.admission.grant)?;
-        Ok((head, response))
-    }
-
     async fn check(&self) -> Result<(), Error> {
         self.authority.recheck(self.admission, || Ok(())).await
     }
@@ -328,7 +313,3 @@ impl Pipe<'_> {
             .await
     }
 }
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;

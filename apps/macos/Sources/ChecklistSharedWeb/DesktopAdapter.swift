@@ -31,18 +31,11 @@ struct PagePress {
 /// WebKit may not open a separate surface over the host buttons.
 final class MediaBrowser: WKWebView {
     var press = PagePress()
-    /// The owner did something in the page that can change what it shows.
-    var stirred: () -> Void = {}
 
-    override func mouseDown(with event: NSEvent) { press.began(event); stirred(); super.mouseDown(with: event) }
-    override func mouseUp(with event: NSEvent) { press.ended(event); stirred(); super.mouseUp(with: event) }
-    override func keyDown(with event: NSEvent) { press.began(event); stirred(); super.keyDown(with: event) }
+    override func mouseDown(with event: NSEvent) { press.began(event); super.mouseDown(with: event) }
+    override func mouseUp(with event: NSEvent) { press.ended(event); super.mouseUp(with: event) }
+    override func keyDown(with event: NSEvent) { press.began(event); super.keyDown(with: event) }
     override func keyUp(with event: NSEvent) { press.ended(event); super.keyUp(with: event) }
-    /// The end of a swipe comes as an event without a distance.
-    override func scrollWheel(with event: NSEvent) {
-        if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 { stirred() }
-        super.scrollWheel(with: event)
-    }
 
     static let isolation = """
         for (const name of ["dragstart", "contextmenu"]) {

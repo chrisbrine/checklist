@@ -2,14 +2,34 @@
 
 use checklist_integration_core::IntegrationRefusalCode;
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, postgres::PgRow};
+use sqlx::{FromRow, PgConnection};
+use time::OffsetDateTime;
 
-use crate::codec::{col_enum, col_json, col_opt_enum};
+use crate::codec::enum_from_wire;
 use crate::error::IntegrationStoreError;
 use crate::types::{
     CheckRunCounts, CheckRunLinkResult, CheckRunRecord, CheckRunScopeKind,
     InstallationIntegrationSettings,
 };
+
+#[derive(FromRow)]
+pub(super) struct CheckRunRow {
+    id: String,
+    scope_kind: String,
+    project_id: Option<String>,
+    trigger: String,
+    triggered_by: String,
+    state: String,
+    wait_reason: Option<String>,
+    links_total: i32,
+    links_done: i32,
+    current_scope: Option<String>,
+    counts: Value,
+    per_link_results: Value,
+    started_at: Option<OffsetDateTime>,
+    finished_at: Option<OffsetDateTime>,
+    created_at: OffsetDateTime,
+}
 
 macro_rules! run_columns {
     () => {
@@ -20,40 +40,33 @@ macro_rules! run_columns {
 }
 pub(super) use run_columns;
 
-#[derive(FromRow)]
-struct RunCore {
-    id: String,
-    project_id: Option<String>,
-    triggered_by: String,
-    links_total: i32,
-    links_done: i32,
-    current_scope: Option<String>,
-    started_at: Option<time::OffsetDateTime>,
-    finished_at: Option<time::OffsetDateTime>,
-    created_at: time::OffsetDateTime,
-}
-
-impl<'r> FromRow<'r, PgRow> for CheckRunRecord {
-    fn from_row(r: &'r PgRow) -> Result<Self, sqlx::Error> {
-        let c = RunCore::from_row(r)?;
-        Ok(Self {
-            id: c.id,
-            scope_kind: col_enum(r, "scope_kind")?,
-            project_id: c.project_id,
-            trigger: col_enum(r, "trigger")?,
-            triggered_by: c.triggered_by,
-            state: col_enum(r, "state")?,
-            wait_reason: col_opt_enum(r, "wait_reason")?,
-            links_total: c.links_total,
-            links_done: c.links_done,
-            current_scope: c.current_scope,
-            counts: col_json(r, "counts")?,
-            per_link_results: col_json(r, "per_link_results")?,
-            started_at: c.started_at,
-            finished_at: c.finished_at,
-            created_at: c.created_at,
-        })
-    }
+pub(super) fn decode_run(row: CheckRunRow) -> Result<CheckRunRecord, IntegrationStoreError> {
+    let wait_reason = row
+        .wait_reason
+        .as_deref()
+        .map(|w| enum_from_wire(w, "wait_reason"))
+        .transpose()?;
+    let counts: CheckRunCounts = serde_json::from_value(row.counts)
+        .map_err(|_| IntegrationStoreError::conflict("invalid counts jsonb"))?;
+    let per_link_results: Vec<CheckRunLinkResult> = serde_json::from_value(row.per_link_results)
+        .map_err(|_| IntegrationStoreError::conflict("invalid per_link_results jsonb"))?;
+    Ok(CheckRunRecord {
+        id: row.id,
+        scope_kind: enum_from_wire(&row.scope_kind, "scope_kind")?,
+        project_id: row.project_id,
+        trigger: enum_from_wire(&row.trigger, "trigger")?,
+        triggered_by: row.triggered_by,
+        state: enum_from_wire(&row.state, "state")?,
+        wait_reason,
+        links_total: row.links_total,
+        links_done: row.links_done,
+        current_scope: row.current_scope,
+        counts,
+        per_link_results,
+        started_at: row.started_at,
+        finished_at: row.finished_at,
+        created_at: row.created_at,
+    })
 }
 
 pub(super) fn serialize_run_payload(
@@ -74,15 +87,18 @@ pub(super) fn validate_scope(
     match (scope_kind, project_id) {
         (CheckRunScopeKind::Global, None) => Ok(()),
         (CheckRunScopeKind::Project, Some(pid)) if !pid.trim().is_empty() => Ok(()),
-        _ => Err(IntegrationStoreError::invalid("invalid check run scope")),
+        _ => Err(IntegrationStoreError::invalid(
+            "project check runs require project_id; global check runs forbid project_id",
+        )),
     }
 }
 
+/// Fetch one check run by primary key.
 pub async fn get_check_run(
     db: &mut PgConnection,
     run_id: &str,
 ) -> Result<CheckRunRecord, IntegrationStoreError> {
-    sqlx::query_as::<_, CheckRunRecord>(concat!(
+    let row = sqlx::query_as::<_, CheckRunRow>(concat!(
         "SELECT ",
         run_columns!(),
         " FROM checklist.integration_check_runs WHERE id = $1"
@@ -90,9 +106,11 @@ pub async fn get_check_run(
     .bind(run_id)
     .fetch_optional(db)
     .await?
-    .ok_or(IntegrationStoreError::NotFound)
+    .ok_or(IntegrationStoreError::NotFound)?;
+    decode_run(row)
 }
 
+/// Fetch the newest check run for a global or project scope (`integration_check_runs_scope_created_idx`).
 pub async fn latest_check_run(
     db: &mut PgConnection,
     scope_kind: CheckRunScopeKind,
@@ -101,6 +119,7 @@ pub async fn latest_check_run(
     query_latest_check_run(db, scope_kind, project_id, false).await
 }
 
+/// Fetch the newest finished (`succeeded` or `failed`) check run for a global or project scope.
 pub async fn latest_finished_check_run(
     db: &mut PgConnection,
     scope_kind: CheckRunScopeKind,
@@ -108,27 +127,6 @@ pub async fn latest_finished_check_run(
 ) -> Result<Option<CheckRunRecord>, IntegrationStoreError> {
     query_latest_check_run(db, scope_kind, project_id, true).await
 }
-
-const LATEST_GLOBAL_SQL: &str = concat!(
-    "SELECT ",
-    run_columns!(),
-    " FROM checklist.integration_check_runs WHERE scope_kind = 'global' AND project_id IS NULL ORDER BY created_at DESC, id LIMIT 1"
-);
-const LATEST_GLOBAL_FINISHED_SQL: &str = concat!(
-    "SELECT ",
-    run_columns!(),
-    " FROM checklist.integration_check_runs WHERE scope_kind = 'global' AND project_id IS NULL AND state IN ('succeeded', 'failed') ORDER BY created_at DESC, id LIMIT 1"
-);
-const LATEST_PROJECT_SQL: &str = concat!(
-    "SELECT ",
-    run_columns!(),
-    " FROM checklist.integration_check_runs WHERE scope_kind = 'project' AND project_id = $1 ORDER BY created_at DESC, id LIMIT 1"
-);
-const LATEST_PROJECT_FINISHED_SQL: &str = concat!(
-    "SELECT ",
-    run_columns!(),
-    " FROM checklist.integration_check_runs WHERE scope_kind = 'project' AND project_id = $1 AND state IN ('succeeded', 'failed') ORDER BY created_at DESC, id LIMIT 1"
-);
 
 async fn query_latest_check_run(
     db: &mut PgConnection,
@@ -138,19 +136,46 @@ async fn query_latest_check_run(
 ) -> Result<Option<CheckRunRecord>, IntegrationStoreError> {
     validate_scope(scope_kind, project_id)?;
     let query = match (scope_kind, project_id, finished_only) {
-        (CheckRunScopeKind::Global, None, false) => sqlx::query_as(LATEST_GLOBAL_SQL),
-        (CheckRunScopeKind::Global, None, true) => sqlx::query_as(LATEST_GLOBAL_FINISHED_SQL),
+        (CheckRunScopeKind::Global, None, false) => sqlx::query_as::<_, CheckRunRow>(concat!(
+            "SELECT ",
+            run_columns!(),
+            " FROM checklist.integration_check_runs
+                  WHERE scope_kind = 'global' AND project_id IS NULL
+                  ORDER BY created_at DESC, id LIMIT 1"
+        )),
+        (CheckRunScopeKind::Global, None, true) => sqlx::query_as::<_, CheckRunRow>(concat!(
+            "SELECT ",
+            run_columns!(),
+            " FROM checklist.integration_check_runs
+                  WHERE scope_kind = 'global' AND project_id IS NULL
+                    AND state IN ('succeeded', 'failed')
+                  ORDER BY created_at DESC, id LIMIT 1"
+        )),
         (CheckRunScopeKind::Project, Some(pid), false) => {
-            sqlx::query_as(LATEST_PROJECT_SQL).bind(pid)
+            sqlx::query_as::<_, CheckRunRow>(concat!(
+                "SELECT ",
+                run_columns!(),
+                " FROM checklist.integration_check_runs
+                  WHERE scope_kind = 'project' AND project_id = $1
+                  ORDER BY created_at DESC, id LIMIT 1"
+            ))
+            .bind(pid)
         }
-        (CheckRunScopeKind::Project, Some(pid), true) => {
-            sqlx::query_as(LATEST_PROJECT_FINISHED_SQL).bind(pid)
-        }
+        (CheckRunScopeKind::Project, Some(pid), true) => sqlx::query_as::<_, CheckRunRow>(concat!(
+            "SELECT ",
+            run_columns!(),
+            " FROM checklist.integration_check_runs
+                  WHERE scope_kind = 'project' AND project_id = $1
+                    AND state IN ('succeeded', 'failed')
+                  ORDER BY created_at DESC, id LIMIT 1"
+        ))
+        .bind(pid),
         _ => return Err(IntegrationStoreError::invalid("invalid scope")),
     };
-    Ok(query.fetch_optional(db).await?)
+    query.fetch_optional(db).await?.map(decode_run).transpose()
 }
 
+/// Read installation-wide integration schedule settings from `checklist.installation` (§2.1 #6).
 pub async fn get_installation_settings(
     db: &mut PgConnection,
 ) -> Result<InstallationIntegrationSettings, IntegrationStoreError> {
@@ -162,6 +187,7 @@ pub async fn get_installation_settings(
     .await?)
 }
 
+/// Revision-checked save of `checklist.installation.integration_check_interval_hours` (§2.1 #6, §3.1).
 pub async fn save_installation_settings(
     db: &mut PgConnection,
     check_interval_hours: Option<f64>,

@@ -28,8 +28,8 @@ pub use model::{
 };
 pub use service::IntegrationActivityService;
 pub use snapshot::{
-    ExternalSnapshotDocument, NoopSnapshotStore, PgDetailsSnapshotStore, PreparedSnapshotTarget,
-    SNAPSHOT_FILENAME, SkippedSnapshotAttachment, SnapshotAttachmentStore, SnapshotFuture,
-    SnapshotObjectLocator, SnapshotObjectWrite, SnapshotWriteRequest, StoredSnapshotAttachment,
-    compute_content_sha256, parse_prior_snapshot, serialize_snapshot_bounded,
+    ExternalSnapshotDocument, NoopSnapshotStore, PgDetailsSnapshotStore, SNAPSHOT_FILENAME,
+    SkippedSnapshotAttachment, SnapshotAttachmentStore, SnapshotFuture, SnapshotWriteRequest,
+    StoredSnapshotAttachment, compute_content_sha256, parse_prior_snapshot,
+    serialize_snapshot_bounded,
 };

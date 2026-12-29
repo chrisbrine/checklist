@@ -1,6 +1,6 @@
 //! Staging and atomic commit types for external item intake (§4–§5).
 
-use checklist_integration_core::{DownloadedAttachment, IntegrationReasonCode};
+use checklist_integration_core::IntegrationReasonCode;
 use checklist_integration_edge::ManagedAttachmentTarget;
 use checklist_store_events::EventDraft;
 use checklist_store_integrations::{AtomicIntakeInput, IntakeOutcome};
@@ -20,13 +20,6 @@ pub struct SkippedAttachment {
 pub struct PreparedDownloadTarget {
     pub attachment_id: String,
     pub target: ManagedAttachmentTarget,
-}
-
-/// Downloaded attachment metadata plus raw bytes when transferred over the bridge.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DownloadedAttachmentBytes {
-    pub metadata: DownloadedAttachment,
-    pub bytes: Option<Vec<u8>>,
 }
 
 /// Backing managed S3 object metadata for a staged attachment (§4.3).

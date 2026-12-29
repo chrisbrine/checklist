@@ -65,12 +65,10 @@ pub(super) async fn assert_wal_snapshot_row(pool: &PgPool, op: Uuid) {
 }
 
 pub(super) async fn seed_wal_ledger_covering_current_lsn(g: &Gear) -> PathBuf {
-    let (sysid, timeline, current_lsn, lsn_bytes): (String, i32, String, i64) = sqlx::query_as(
+    let (sysid, timeline, current_lsn): (String, i32, String) = sqlx::query_as(
         "SELECT (pg_control_system()).system_identifier::text,
                 (pg_control_checkpoint()).timeline_id::int,
-                lsn::text,
-                (lsn - '0/0'::pg_lsn)::bigint
-         FROM (SELECT pg_current_wal_insert_lsn() AS lsn) s",
+                pg_current_wal_insert_lsn()::text",
     )
     .fetch_one(&g.f.pool)
     .await
@@ -83,32 +81,15 @@ pub(super) async fn seed_wal_ledger_covering_current_lsn(g: &Gear) -> PathBuf {
     )
     .await
     .unwrap();
-    let seg_bytes: u64 = 16 * 1024 * 1024;
-    let first_seg = u64::try_from(lsn_bytes).unwrap() / seg_bytes;
-    let base_start = first_seg * seg_bytes;
     let base_line = json!({"kind": "base", "base_type": "full", "name": "base-fixture-1",
         "key": "system/base/base-fixture-1/base.tar.gz.seal", "timeline": timeline,
-        "start_lsn": format!("{:X}/{:X}", base_start >> 32, base_start & 0xFFFF_FFFF),
-        "stop_lsn": current_lsn, "system_identifier": sysid});
-    let chain = "a".repeat(64);
-    let wal_lines: String = (first_seg..first_seg + 16)
-        .map(|seg| {
-            let start = seg * seg_bytes;
-            let name = format!(
-                "{timeline:08X}{:08X}{:08X}",
-                start >> 32,
-                (start >> 24) & 0xFF
-            );
-            let start_lsn = format!("{:X}/{:X}", start >> 32, start & 0xFFFF_FFFF);
-            let line = json!({"kind": "wal", "name": name, "timeline": timeline,
-                "start_lsn": start_lsn, "system_identifier": sysid, "chain": &chain});
-            format!("{line}\n")
-        })
-        .collect();
+        "start_lsn": "0/1000000", "stop_lsn": current_lsn, "system_identifier": sysid});
+    let wal_line = json!({"kind": "wal", "name": format!("{timeline:08X}000000FF00000000"),
+        "timeline": timeline, "start_lsn": "FF/00000000", "system_identifier": sysid, "chain": "a".repeat(64)});
     tokio::fs::write(dir.join("base-ledger.jsonl"), format!("{base_line}\n"))
         .await
         .unwrap();
-    tokio::fs::write(dir.join("wal-ledger.jsonl"), wal_lines)
+    tokio::fs::write(dir.join("wal-ledger.jsonl"), format!("{wal_line}\n"))
         .await
         .unwrap();
     dir

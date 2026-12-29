@@ -95,7 +95,6 @@ fn stager_refuses_a_workspace_replaced_after_admission() {
 
 #[test]
 fn staging_refuses_a_changed_provider_group_before_opening_the_workspace() {
-    let _guard = helper::SOURCE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = std::env::temp_dir().join(format!("cl-stager-ids-{}", Uuid::new_v4()));
     let (pid, stat) = own();
     let provider = root.join(pid.to_string());
@@ -130,18 +129,5 @@ fn staging_refuses_a_changed_provider_group_before_opening_the_workspace() {
             "FILE_ACCESS_REQUIRED"
         );
     }
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn stager_stage_scoped_reports_scope_metadata_limit_for_over_64kib_include_paths() {
-    use checklist_cli_capture::evidence_ops::extract_limit_details;
-    let _guard = helper::SOURCE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((stager, root)) = stager(|seen| (seen.dev(), seen.ino())) else { return };
-    let big: Vec<String> = (0..650).map(|i| format!("Assets/Scripts/Module_{i:04}/{}", "p".repeat(80))).collect();
-    let err = stager.stage_scoped(&big, &[], Instant::now()).expect_err("oversize scope metadata");
-    let details = extract_limit_details(&err).expect("structured details");
-    assert_eq!((err.to_string().as_str(), details.dimension.as_str(), details.limit), ("SOURCE_LIMIT_EXCEEDED", "scope_metadata_bytes", 24_576));
-    assert!(details.measured > 65_536 && details.next_action.contains("include_paths"));
     fs::remove_dir_all(root).unwrap();
 }

@@ -102,7 +102,7 @@ extension SharedDeskTests {
                 try await Task.sleep(for: .milliseconds(5))
             }
             XCTAssertTrue(card.state.isSending)
-            session.display(try selection(1), client: fixture.client)
+            session.propose(try selection(1), client: fixture.client)
             while card.state.isBusy { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
             XCTAssertTrue(network.decisions.values.isEmpty)

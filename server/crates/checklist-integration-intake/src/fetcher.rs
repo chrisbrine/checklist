@@ -6,8 +6,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use checklist_integration_core::{
-    ATTACHMENT_MAX_BYTES, ChangedItemsPage, ExternalAttachmentRef, ExternalItem, ExternalScope,
-    LinkCursorState, LinkFilterConfig,
+    ATTACHMENT_MAX_BYTES, ChangedItemsPage, DownloadedAttachment, ExternalAttachmentRef,
+    ExternalItem, ExternalScope, LinkCursorState, LinkFilterConfig,
 };
 use checklist_integration_edge::{
     EdgeCredentialInput, EdgeExecuteRequest, EdgeOperation, EdgeOperationResult,
@@ -17,7 +17,6 @@ use checklist_store_integrations::{ConnectionRecord, CredentialStorage};
 use time::OffsetDateTime;
 
 use crate::error::IntakeError;
-use crate::types::DownloadedAttachmentBytes;
 
 pub use source_adapter::IssueSourceFetcher;
 
@@ -60,7 +59,7 @@ pub trait EdgeItemFetcher: Send + Sync {
         attachment: &'a ExternalAttachmentRef,
         max_bytes: u64,
         destination: &'a ManagedAttachmentTarget,
-    ) -> IntakeFuture<'a, Result<DownloadedAttachmentBytes, IntakeError>>;
+    ) -> IntakeFuture<'a, Result<DownloadedAttachment, IntakeError>>;
 }
 
 /// Build the opaque edge credential descriptor from stored connection metadata and storage.
@@ -103,66 +102,24 @@ impl EdgeClientFetcher {
         Self { client }
     }
 
-    fn build_request(ctx: FetchLinkContext<'_>, operation: EdgeOperation) -> EdgeExecuteRequest {
-        EdgeExecuteRequest {
-            correlation_id: ctx.correlation_id.to_owned(),
-            provider_id: ctx.provider_id.to_owned(),
-            scope_key: Some(ctx.scope.canonical_id.clone()),
-            credential: ctx.credential.clone(),
-            operation,
-        }
-    }
-
     async fn execute_op(
         &self,
         ctx: FetchLinkContext<'_>,
         operation: EdgeOperation,
     ) -> Result<EdgeOperationResult, IntakeError> {
-        let req = Self::build_request(ctx, operation);
+        let req = EdgeExecuteRequest {
+            correlation_id: ctx.correlation_id.to_owned(),
+            provider_id: ctx.provider_id.to_owned(),
+            scope_key: Some(ctx.scope.canonical_id.clone()),
+            credential: ctx.credential.clone(),
+            operation,
+        };
         let resp = self
             .client
             .execute(&req)
             .await
             .map_err(IntakeError::from_edge_client_error)?;
         Ok(resp.result)
-    }
-
-    async fn download_attachment_inner(
-        &self,
-        ctx: FetchLinkContext<'_>,
-        attachment: &ExternalAttachmentRef,
-        max_bytes: u64,
-        destination: &ManagedAttachmentTarget,
-    ) -> Result<DownloadedAttachmentBytes, IntakeError> {
-        let cap = max_bytes.min(ATTACHMENT_MAX_BYTES);
-        let op = EdgeOperation::DownloadAttachment {
-            scope: ctx.scope.clone(),
-            attachment: attachment.clone(),
-            max_bytes: cap,
-            destination: destination.clone(),
-            use_egress_stream: false,
-        };
-        if matches!(destination, ManagedAttachmentTarget::BridgeResponse) {
-            let req = Self::build_request(ctx, op);
-            let (metadata, bytes) = self
-                .client
-                .download_attachment_bytes(&req, cap)
-                .await
-                .map_err(IntakeError::from_edge_client_error)?;
-            return Ok(DownloadedAttachmentBytes {
-                metadata,
-                bytes: Some(bytes),
-            });
-        }
-        match self.execute_op(ctx, op).await? {
-            EdgeOperationResult::DownloadAttachment(metadata) => Ok(DownloadedAttachmentBytes {
-                metadata,
-                bytes: None,
-            }),
-            _ => Err(IntakeError::EdgeUnavailable(
-                "edge returned unexpected response for download_attachment".to_owned(),
-            )),
-        }
     }
 }
 
@@ -215,7 +172,21 @@ impl EdgeItemFetcher for EdgeClientFetcher {
         attachment: &'a ExternalAttachmentRef,
         max_bytes: u64,
         destination: &'a ManagedAttachmentTarget,
-    ) -> IntakeFuture<'a, Result<DownloadedAttachmentBytes, IntakeError>> {
-        Box::pin(self.download_attachment_inner(ctx, attachment, max_bytes, destination))
+    ) -> IntakeFuture<'a, Result<DownloadedAttachment, IntakeError>> {
+        Box::pin(async move {
+            let op = EdgeOperation::DownloadAttachment {
+                scope: ctx.scope.clone(),
+                attachment: attachment.clone(),
+                max_bytes: max_bytes.min(ATTACHMENT_MAX_BYTES),
+                destination: destination.clone(),
+                use_egress_stream: false,
+            };
+            match self.execute_op(ctx, op).await? {
+                EdgeOperationResult::DownloadAttachment(downloaded) => Ok(downloaded),
+                _ => Err(IntakeError::EdgeUnavailable(
+                    "edge returned unexpected response for download_attachment".to_owned(),
+                )),
+            }
+        })
     }
 }

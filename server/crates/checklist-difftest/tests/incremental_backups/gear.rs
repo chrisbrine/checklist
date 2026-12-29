@@ -333,33 +333,38 @@ async fn finish_capture_op(g: &Gear, op: Uuid, lease: &Lease, run: &OperationRun
 pub(crate) async fn seed_wal_ledger(g: &Gear) -> PathBuf {
     let dir = g.scratch.join(format!("wal-state-{}", Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await.unwrap();
-    let (tli, sysid, lsn, offset): (i32, String, String, i64) = sqlx::query_as(
-        "SELECT (pg_control_checkpoint()).timeline_id::int, (pg_control_system()).system_identifier::text,
-                cur::text, (cur - '0/0'::pg_lsn)::bigint FROM (SELECT pg_current_wal_lsn() AS cur) q",
+    let (tli, sysid, lsn): (i32, String, String) = sqlx::query_as(
+        "SELECT (pg_control_checkpoint()).timeline_id::int,
+                (pg_control_system()).system_identifier::text,
+                pg_current_wal_lsn()::text",
     )
     .fetch_one(&g.f.pool)
     .await
     .unwrap();
-    let seg0 = u64::try_from(offset).unwrap() >> 24;
-    let base_lsn = format!("{:X}/{:X}", seg0 >> 8, (seg0 & 0xFF) << 24);
-    let mut wal_body = String::new();
-    for seg in seg0..seg0 + 16 {
-        let entry = json!({
-            "kind": "wal", "name": format!("{tli:08X}{:08X}{:08X}", seg >> 8, seg & 0xFF),
-            "timeline": tli, "start_lsn": format!("{:X}/{:X}", seg >> 8, (seg & 0xFF) << 24),
-            "system_identifier": sysid, "chain": "a".repeat(64),
-        });
-        wal_body.push_str(&format!("{entry}\n"));
-    }
-    let base_body = format!("{}\n", json!({
-        "kind": "base", "base_type": "full", "name": "base-fixture-1",
-        "key": "system/base/base-fixture-1/base.tar.gz.seal", "timeline": tli,
-        "start_lsn": base_lsn, "stop_lsn": lsn, "system_identifier": sysid,
-    }));
     let files = [
         ("config.json", format!("{}\n", json!({"system_identifier": sysid}))),
-        ("base-ledger.jsonl", base_body),
-        ("wal-ledger.jsonl", wal_body),
+        (
+            "base-ledger.jsonl",
+            format!(
+                "{}\n",
+                json!({
+                    "kind": "base", "base_type": "full", "name": "base-fixture-1",
+                    "key": "system/base/base-fixture-1/base.tar.gz.seal", "timeline": tli,
+                    "start_lsn": "0/1000000", "stop_lsn": lsn, "system_identifier": sysid,
+                })
+            ),
+        ),
+        (
+            "wal-ledger.jsonl",
+            format!(
+                "{}\n",
+                json!({
+                    "kind": "wal", "name": format!("{tli:08X}000000FF00000000"),
+                    "timeline": tli, "start_lsn": "FF/00000000",
+                    "system_identifier": sysid, "chain": "a".repeat(64),
+                })
+            ),
+        ),
     ];
     for (name, body) in files {
         tokio::fs::write(dir.join(name), body).await.unwrap();

@@ -43,7 +43,7 @@ test("TicketTestServer answers all CL-864 T0 reads, enforces edge rules and hono
   const cacheablePaths = [
     ticketReads.projects({archived: true}),
     ticketReads.projectMore(defaultProject),
-    ticketReads.history(defaultProject, {triageId: "triage-1"}),
+    ticketReads.history(defaultProject, {triageId: "triage-1", kind: "message"}),
     ticketReads.triageStays(defaultProject, "triage-1", {state: "current"}),
     ticketReads.triageBatches(defaultProject, "triage-1"),
     ticketReads.batchDetail(defaultProject, "batch-1"),

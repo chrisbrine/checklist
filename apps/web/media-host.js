@@ -20,7 +20,7 @@ export const roundSheets = {
 };
 export const generalSheets = [["new_round", "New round…"], ["review_types", "Review types…"]];
 
-const kinds = new Set(["open_ticket", "round_sheet", "closer_look", "frames", "selection", "deselect", "sight", "place"]);
+const kinds = new Set(["open_ticket", "round_sheet", "closer_look", "frames", "selection", "deselect", "place"]);
 
 class DesktopHost {
   #port;

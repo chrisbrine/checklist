@@ -1,7 +1,6 @@
 use crate::fixtures::{Fixture, Key};
 use crate::net::Http;
 use crate::reader::{self, LOGIN, ORIGIN, Reader};
-use crate::shared_pages;
 use checklist_api_identity::owner_workspace;
 use checklist_domain::browser_selector;
 use checklist_domain::identity::BrowserCapability;
@@ -26,7 +25,7 @@ pub(crate) fn owner_web_get(http: &Http, fixture: &Fixture, path: &str) -> Reque
 
 pub(crate) async fn get_no_store_data(request: RequestBuilder) -> Value {
     let response = request.send().await.expect("send request");
-    let (status, url) = (response.status(), response.url().to_string());
+    let status = response.status();
     let cache = response
         .headers()
         .get("cache-control")
@@ -39,13 +38,12 @@ pub(crate) async fn get_no_store_data(request: RequestBuilder) -> Value {
     assert_eq!(cache, "no-store", "workspace snapshot must be no-store");
     assert!(!etag, "workspace snapshot must not emit ETag");
     let body: Value = serde_json::from_str(&text).expect("json response");
-    shared_pages::check(&url, &body);
     body["data"].clone()
 }
 
 pub(crate) async fn get_json_with_etag(request: RequestBuilder) -> (Value, Option<String>) {
     let response = request.send().await.expect("send request");
-    let (status, url) = (response.status(), response.url().to_string());
+    let status = response.status();
     let etag = response
         .headers()
         .get("etag")
@@ -54,7 +52,6 @@ pub(crate) async fn get_json_with_etag(request: RequestBuilder) -> (Value, Optio
     let text = response.text().await.expect("response body");
     assert_eq!(status, StatusCode::OK, "unexpected status: {text}");
     let body: Value = serde_json::from_str(&text).expect("json response");
-    shared_pages::check(&url, &body);
     (body["data"].clone(), etag)
 }
 

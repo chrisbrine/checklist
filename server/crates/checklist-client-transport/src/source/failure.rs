@@ -2,10 +2,7 @@ use crate::{
     Error,
     mcp::{tool_error, unknown_outcome},
 };
-use checklist_domain::{
-    evidence_wire::{self, AssetWireError},
-    source_capture::{SourceLimitDetails, extract_limit_details},
-};
+use checklist_domain::evidence_wire::{self, AssetWireError};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::io;
@@ -55,11 +52,11 @@ pub fn refusal(code: &str) -> CaptureFailure {
 }
 
 fn refusal_with_details(code: &str, message: impl Into<String>, details: Value) -> CaptureFailure {
-    CaptureFailure::RefusedDetailed { code: code.into(), message: message.into(), details }
-}
-
-pub fn limit_exceeded(details: SourceLimitDetails) -> CaptureFailure {
-    refusal_with_details("SOURCE_LIMIT_EXCEEDED", details.message(), details.to_json())
+    CaptureFailure::RefusedDetailed {
+        code: code.into(),
+        message: message.into(),
+        details,
+    }
 }
 
 pub(super) fn check_source_attempt(
@@ -193,23 +190,19 @@ pub fn failure_reply(id: Value, failure: CaptureFailure) -> Value {
 }
 
 pub fn stage_failure(error: io::Error) -> CaptureFailure {
-    if let Some(details) = extract_limit_details(&error) {
-        return limit_exceeded(details.clone());
-    }
     let code = error.to_string();
-    match code.as_str() {
-        "SOURCE_ADDITIONAL_FILE_REQUIRED" => refusal_with_details(
+    if code == "SOURCE_ADDITIONAL_FILE_REQUIRED" {
+        return refusal_with_details(
             "INVALID_INPUT",
             "Use existing individual workspace-relative files for additional_paths. Check for missing files, folders or unsupported entries.",
             json!({"field":"additional_paths","expected":"existing individual files under the workspace root"}),
-        ),
-        "SOURCE_SCOPE_PATH_NOT_FOUND" => refusal_with_details(
-            "INVALID_INPUT",
-            "Use existing tracked, deleted-tracked, or nonignored untracked files or directories for include_paths.",
-            json!({"field":"include_paths","expected":"existing tracked, deleted-tracked, or nonignored untracked files or directories under the workspace root"}),
-        ),
-        _ => refusal(if short_code(&code) { &code } else { "SOURCE_CAPTURE_FAILED" }),
+        );
     }
+    refusal(if short_code(&code) {
+        &code
+    } else {
+        "SOURCE_CAPTURE_FAILED"
+    })
 }
 
 pub fn receipt_failure(reply: &Value, fallback: &str) -> CaptureFailure {

@@ -1,4 +1,7 @@
-//! Root-side wait for the staging helper (pidfd/group signal + permit retention).
+//! The root side's wait for the helper. The helper leads its own process group, so Git
+//! and any process it starts are in that group. Root signals the helper through its
+//! pidfd and the group while the helper is not reaped: its PID, and so the group ID,
+//! cannot name another process until the reap.
 
 use std::{
     io,
@@ -9,37 +12,24 @@ use std::{
 use tokio::sync::OwnedSemaphorePermit;
 
 pub(super) fn retain_until_exit(mut child: Child, reservation: OwnedSemaphorePermit) {
-    if matches!(retry_eintr(|| child.try_wait()), Ok(Some(_))) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
     let pending = Arc::new(Mutex::new(Some((child, reservation))));
     let worker = Arc::clone(&pending);
-    let reap = |p: Arc<Mutex<Option<(Child, OwnedSemaphorePermit)>>>| {
-        let (mut c, r) = p.lock().unwrap().take().unwrap();
-        reap_with(|| c.wait(), r);
+    let reap = |pending: Arc<Mutex<Option<(Child, OwnedSemaphorePermit)>>>| {
+        let (mut child, reservation) = pending.lock().unwrap().take().unwrap();
+        if let Err(error) = child.wait()
+            && error.raw_os_error() != Some(libc::ECHILD)
+        {
+            reservation.forget();
+        }
     };
     if std::thread::Builder::new()
         .spawn(move || reap(worker))
         .is_err()
     {
         reap(pending);
-    }
-}
-
-fn retry_eintr<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    loop {
-        match op() {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            other => return other,
-        }
-    }
-}
-
-fn reap_with(wait: impl FnMut() -> io::Result<ExitStatus>, reservation: OwnedSemaphorePermit) {
-    if let Err(e) = retry_eintr(wait)
-        && e.raw_os_error() != Some(libc::ECHILD)
-    {
-        reservation.forget();
     }
 }
 

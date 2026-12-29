@@ -1,11 +1,6 @@
 //! Exact scoped notification pointer sealing, validation, and single-message inbox reads (CL-650).
 
-use super::{
-    generation_guard::{is_current_generation_delivery, sanitize_item},
-    inbox_page::Scope,
-    resume_guidance::load_access,
-    *,
-};
+use super::{inbox_page::Scope, *};
 pub(super) use checklist_domain::communication::inbox_projection::NotificationRefPayload;
 use checklist_domain::communication::inbox_projection::{
     build_inbox_item, exact_envelope, read_route,
@@ -83,159 +78,78 @@ pub(super) async fn read_exact(
     .await?;
     let (target_project, delivery_id, message_id) =
         resolve_target(scope, explicit_project, &req, (incarnation, now))?;
-    let rows = load_exact_rows(
-        db,
-        scope,
-        &target_project,
-        delivery_id.as_deref(),
-        message_id.as_deref(),
-    )
-    .await?;
-    if rows.is_empty()
-        || message_id
-            .as_deref()
-            .is_some_and(|m| rows.iter().all(|r| r.message_id != m))
-    {
+    let rows = load_exact_rows(db, scope, &target_project, delivery_id.as_deref(), message_id.as_deref()).await?;
+    if rows.is_empty() || message_id.as_deref().is_some_and(|m| rows.iter().all(|r| r.message_id != m)) {
         return Err(Error::NotFound.into());
     }
-    let item = build_exact_item(db, scope, &rows, (incarnation, now, req.key)).await?;
-    let text = serde_json::to_string(&exact_envelope(item, native_recovery, carry_deferred))
-        .map_err(|_| Error::Conflict)?;
-    budget.charge(&text)?;
-    RawValue::from_string(text).map_err(|_| Error::Conflict.into())
-}
-
-async fn build_exact_item(
-    db: &mut PgConnection,
-    scope: &Scope<'_>,
-    rows: &[ExactRow],
-    (incarnation, now, key): (Uuid, i64, &[u8]),
-) -> Result<Value, ReadError> {
     let first = &rows[0];
     let raw_msg = raw_message(first.message.clone(), first.content_source.as_deref())?;
     let parsed_msg: Value = serde_json::from_str(raw_msg.get()).map_err(|_| Error::Conflict)?;
     let deliveries: Vec<Value> = rows
         .iter()
-        .map(|row| {
-            decorate_delivery(
-                row,
-                &first.message["subject"],
-                (incarnation, now, scope, key),
-            )
-        })
+        .map(|row| decorate_delivery(row, &first.message["subject"], (incarnation, now, scope, req.key)))
         .collect();
-    let access = load_access(db, scope).await?;
-    let roles = ReplyRoles::load(
-        db,
-        scope.caller.id.as_str(),
-        scope.caller.generation,
-        std::iter::once((
-            first.project_id.as_str(),
-            first.message_id.as_str(),
-            &parsed_msg["expected_response"],
-        )),
-    )
-    .await?;
-    let (mut item, mut reasons) = build_inbox_item(
-        &first.project_id,
-        &first.message_id,
-        parsed_msg,
-        deliveries,
-        scope.caller.id.as_str(),
-        roles.get(&first.project_id, &first.message_id),
-    );
-    sanitize_item(
-        &mut item,
-        &mut reasons,
-        scope.caller.generation,
-        Some(&access.ack_projects),
-    );
-    Ok(item)
+    let roles = ReplyRoles::load(db, scope.caller.id.as_str(), scope.caller.generation,
+        std::iter::once((first.project_id.as_str(),first.message_id.as_str(),&parsed_msg["expected_response"])),
+    ).await?;
+    let (item, _) = build_inbox_item(&first.project_id, &first.message_id, parsed_msg, deliveries, scope.caller.id.as_str(), roles.get(&first.project_id, &first.message_id));
+    let text = serde_json::to_string(&exact_envelope(item, native_recovery, carry_deferred)).map_err(|_| Error::Conflict)?;
+    budget.charge(&text)?;
+    RawValue::from_string(text).map_err(|_| Error::Conflict.into())
 }
 
 fn resolve_target(
-    scope: &Scope<'_>,
-    explicit_project: Option<&str>,
-    req: &PointerRequest<'_>,
-    (incarnation, now): (Uuid, i64),
+    scope: &Scope<'_>, explicit_project: Option<&str>, req: &PointerRequest<'_>, (incarnation, now): (Uuid, i64),
 ) -> Result<(String, Option<String>, Option<String>), ReadError> {
-    use checklist_domain::communication::inbox_query::{
-        PointerError, select_pointer_project, validate_opened_pointer,
-    };
-    let map_err = |err: PointerError| match err {
-        PointerError::Forbidden(reason) => ReadError::Rule("FORBIDDEN", json!({"reason": reason})),
-        PointerError::InvalidInput => Error::InvalidInput.into(),
-        PointerError::MissingProject => {
-            ReadError::Rule("INVALID_INPUT", json!({"field": "project_id"}))
-        }
-        PointerError::Unauthorized => Error::Unauthorized.into(),
-    };
     if let Some(token) = req.notification_ref {
-        let binding = ref_binding(incarnation, scope.caller.id.as_str())?;
-        let clear = checklist_store_cursors::open_payload(token, &binding, now, req.key)?;
-        let opened: NotificationRefPayload = serde_json::from_slice(&clear)
-            .map_err(|_| ReadError::Auth(AuthError::Store(Error::CursorReset)))?;
-        return validate_opened_pointer(
-            opened,
-            scope.caller.generation,
-            scope.projects,
-            (explicit_project, req.delivery_id, req.message_id),
-        )
-        .map_err(map_err);
+        let clear = checklist_store_cursors::open_payload(token, &ref_binding(incarnation, scope.caller.id.as_str())?, now, req.key)?;
+        let opened: NotificationRefPayload = serde_json::from_slice(&clear).map_err(|_| ReadError::Auth(AuthError::Store(Error::CursorReset)))?;
+        if opened.g != scope.caller.generation {
+            return Err(ReadError::Rule("FORBIDDEN", json!({"reason": "notification_ref belongs to a stale session generation."})));
+        }
+        if explicit_project.is_some_and(|p| p != opened.p)
+            || req.delivery_id.is_some_and(|d| d != opened.d)
+            || req.message_id.is_some_and(|m| m != opened.m)
+        {
+            return Err(Error::InvalidInput.into());
+        }
+        if !scope.projects.iter().any(|p| p == &opened.p) {
+            return Err(Error::Unauthorized.into());
+        }
+        return Ok((opened.p, Some(opened.d), Some(opened.m)));
     }
-    let project = select_pointer_project(scope.projects, explicit_project).map_err(map_err)?;
-    Ok((
-        project,
-        req.delivery_id.map(str::to_owned),
-        req.message_id.map(str::to_owned),
-    ))
+    let project = explicit_project
+        .map(str::to_owned)
+        .or_else(|| (scope.projects.len() == 1).then(|| scope.projects[0].clone()))
+        .ok_or_else(|| ReadError::Rule("INVALID_INPUT", json!({"field": "project_id"})))?;
+    if !scope.projects.iter().any(|p| p == &project) {
+        return Err(Error::Unauthorized.into());
+    }
+    Ok((project, req.delivery_id.map(str::to_owned), req.message_id.map(str::to_owned)))
 }
 
 async fn load_exact_rows(
-    db: &mut PgConnection,
-    scope: &Scope<'_>,
-    project: &str,
-    delivery_id: Option<&str>,
-    message_id: Option<&str>,
+    db: &mut PgConnection, scope: &Scope<'_>, project: &str, delivery_id: Option<&str>, message_id: Option<&str>,
 ) -> Result<Vec<ExactRow>, ReadError> {
     let direct = scope.eligible.iter().any(|p| p == project);
-    let by_del = EXACT_DELIVERY_SQL
-        .get_or_init(|| build_exact_sql("d.id=$7", ""))
-        .as_str();
-    let by_msg = EXACT_MESSAGE_SQL
-        .get_or_init(|| build_exact_sql("d.message_id=$7", "ORDER BY d.storage_order LIMIT 50"))
-        .as_str();
+    let by_del = EXACT_DELIVERY_SQL.get_or_init(|| build_exact_sql("d.id=$7", "")).as_str();
+    let by_msg = EXACT_MESSAGE_SQL.get_or_init(|| build_exact_sql("d.message_id=$7", "ORDER BY d.storage_order LIMIT 50")).as_str();
     let target_msg = if let Some(delivery) = delivery_id {
-        let initial = query_exact_rows(db, by_del, scope, (project, direct, delivery)).await?;
-        let Some(first) = initial.first() else {
-            return Ok(Vec::new());
-        };
+        let initial: Vec<ExactRow> = sqlx::query_as(by_del)
+            .bind(project).bind(scope.caller.id.as_str()).bind(scope.caller.generation)
+            .bind(direct).bind(scope.designation.map(|d| d.0)).bind(scope.designation.map(|d| d.1))
+            .bind(delivery).fetch_all(&mut *db).await?;
+        let Some(first) = initial.first() else { return Ok(Vec::new()) };
         first.message_id.clone()
     } else if let Some(msg) = message_id {
         msg.to_owned()
     } else {
         return Err(Error::InvalidInput.into());
     };
-    query_exact_rows(db, by_msg, scope, (project, direct, &target_msg)).await
-}
-
-async fn query_exact_rows(
-    db: &mut PgConnection,
-    sql: &'static str,
-    scope: &Scope<'_>,
-    (project, direct, key): (&str, bool, &str),
-) -> Result<Vec<ExactRow>, ReadError> {
-    let (des_id, des_gen) = scope.designation.unzip();
-    Ok(sqlx::query_as(sql)
-        .bind(project)
-        .bind(scope.caller.id.as_str())
-        .bind(scope.caller.generation)
-        .bind(direct)
-        .bind(des_id)
-        .bind(des_gen)
-        .bind(key)
-        .fetch_all(db)
-        .await?)
+    Ok(sqlx::query_as(by_msg)
+        .bind(project).bind(scope.caller.id.as_str()).bind(scope.caller.generation)
+        .bind(direct).bind(scope.designation.map(|d| d.0)).bind(scope.designation.map(|d| d.1))
+        .bind(target_msg).fetch_all(db).await?)
 }
 
 fn decorate_delivery(
@@ -261,9 +175,6 @@ pub(super) fn attach_delivery_pointer(
     (incarnation, now, scope, key): (Uuid, i64, &Scope<'_>, &[u8]),
 ) {
     del["subject"] = subject.clone();
-    if !is_current_generation_delivery(del, scope.caller.generation) {
-        return;
-    }
     let payload = NotificationRefPayload {
         p: project_id.to_owned(),
         d: delivery_id.to_owned(),

@@ -38,7 +38,7 @@ final class MediaSurface: HomeSurface {
         }
         return route
     }
-    let capabilities = ["chrome", "open_ticket", "frames", "round_sheets", "closer_look", "strip", "sight", "place"]
+    let capabilities = ["chrome", "open_ticket", "frames", "round_sheets", "closer_look", "strip", "place"]
     var cursorNames: [String: String] { Self.cursorNames }
     var routes: [PageRoute] { Self.routes }
     var replyFields: Set<String> { Self.fields }
@@ -51,7 +51,6 @@ final class MediaSurface: HomeSurface {
         "sheet": .init(["sheet", "round", "item"]), "inspect": .init(["round", "item", "target", "reference"]),
         "select": .init(["item"]),
         "proposal": .init(["round", "item", "target", "revision"]), "deselect": .init(),
-        "sight": .init(["round", "item", "target", "state", "next", "heard"], immediate: true),
     ]
 
     nonisolated static let routes: [PageRoute] = [
@@ -82,13 +81,10 @@ final class MediaSurface: HomeSurface {
         ProjectionInvalidationRules.changesMedia(change.family, kind: change.kind) ? ["needs_you", "media"] : []
     }
 
-    func opened(_ page: WKWebView) {
-        strip?.page = page
-        (page as? MediaBrowser)?.stirred = { [weak strip] in strip?.stirred() }
-    }
+    func opened(_ page: WKWebView) { strip?.page = page }
     func changed() { strip?.change() }
     func scope(to projects: [PageProject]) { if !projects.contains(where: { $0.id.opaqueID == project.id.opaqueID }) { end() } }
-    func end() { displayed = DisplayedFiles(); strip?.end() }
+    func end() { displayed = DisplayedFiles(); strip?.clear() }
 
     /// A note can only name the round that this page shows. Anything else is ignored, and the last good note stays.
     func kept(of place: PageValue) -> String? {
@@ -97,7 +93,6 @@ final class MediaSurface: HomeSurface {
     }
 
     func received(_ request: PageRequest) -> [String: String]? {
-        if request.kind == "sight" { return strip?.see(request.fields) ?? [:] }
         if ["proposal", "deselect"].contains(request.kind) {
             latest = request.number
             strip?.willSelect(request.fields)

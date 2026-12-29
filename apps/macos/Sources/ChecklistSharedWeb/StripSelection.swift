@@ -60,12 +60,6 @@ final class StripPermission: @unchecked Sendable {
     var closedRound: String?
     @ObservationIgnored weak var pendingReceipt: StripCard?
     private(set) var selected: StripSelection?
-    private(set) var sight = StripSight()
-    /// Rises with everything that the owner does in the page. Only a word that answers the newest number says how the page is now.
-    @ObservationIgnored var inputs = 0
-    @ObservationIgnored private var answered = 0
-    var isStale: Bool { answered != inputs }
-    @ObservationIgnored var asking: Task<Void, Never>?
     private var generation = UUID()
     weak var page: WKWebView?
     private var reading: Task<Void, Never>?
@@ -83,24 +77,6 @@ final class StripPermission: @unchecked Sendable {
         notice = nil
         selected = nil
     }
-
-    /// The page is gone, and with it all that it said.
-    func end() {
-        clear()
-        asking?.cancel()
-        asking = nil
-        inputs = 0
-        look(StripSight(), answering: "0")
-    }
-
-    func look(_ next: StripSight, answering number: String?) {
-        answered = number.flatMap { Int($0) } ?? -1
-        if sight != next { sight = next }
-    }
-
-    /// The next take is on its way into the strip. Until then the strip keeps its height, so that the page does not move.
-    var isChecking: Bool { card.map { $0.review == nil && $0.state.isReading } ?? (notice == Self.checking) }
-    static let checking = "Checking the selected item…"
 
     func willSelect(_ fields: [String: String]) {
         guard let active = card else { return }
@@ -141,7 +117,7 @@ final class StripPermission: @unchecked Sendable {
             return
         }
         let token = generation
-        notice = Self.checking
+        notice = "Checking the selected item…"
         reading = Task {
             do {
                 let scope = try await client.currentProjectScope(next.project)

@@ -178,7 +178,6 @@ fn source_request(path: &str, pin: (u64, u64)) -> SourceRequest {
         user: USER,
         workspace_path: path.to_owned(),
         pin,
-        include_paths: Vec::new(),
         additional_paths: Vec::new(),
         budget_ms: 20_000,
     }

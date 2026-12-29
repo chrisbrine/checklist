@@ -66,12 +66,9 @@ final class MediaPageNetwork: @unchecked Sendable {
 
     var downloads: Int { leases.values.count }
 
-    /// `first` may answer a request in the place of this network.
-    @MainActor func open(windows: Int, first: @escaping OwnerFixture.Route = { _, _, _ in false },
-                         _ test: ([HostedView], OwnerFixture) async throws -> Void) async throws {
+    @MainActor func open(windows: Int, _ test: ([HostedView], OwnerFixture) async throws -> Void) async throws {
         precondition(windows == 0, "The caller hosts the trusted control under test")
         let fixture = try OwnerFixture { [self] request, reply, service in
-            if first(request, reply, service) { return true }
             guard let delay = delay(request.path) else { return respond(request, reply, service) }
             DispatchQueue.global().asyncAfter(deadline: .now() + delay) { _ = self.respond(request, reply, service) }
             return true

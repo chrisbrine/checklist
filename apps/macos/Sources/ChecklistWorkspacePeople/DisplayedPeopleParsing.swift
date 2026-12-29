@@ -42,7 +42,7 @@ extension DisplayedPeople {
 
     private func parseComputer(_ row: PageValue, addressProject: PageID?, projects: Set<PageID>,
                                into staged: inout PeoplePage) throws -> ScopedKey {
-        guard let project = row["project_id"].id,
+        guard row.names.isSubset(of: PeopleReads.computerFields), let project = row["project_id"].id,
               projects.contains(project),
               addressProject == nil || addressProject == project,
               let id = row["id"].validID,
@@ -69,7 +69,7 @@ extension DisplayedPeople {
 
     private func parseAgent(_ row: PageValue, expectedProject: PageID?, expectedMachine: PageID?,
                             projects: Set<PageID>, into staged: inout PeoplePage) throws -> ScopedKey {
-        guard let project = row["project_id"].id,
+        guard row.names.isSubset(of: PeopleReads.sessionFields), let project = row["project_id"].id,
               projects.contains(project),
               expectedProject == nil || expectedProject == project,
               let id = row["id"].validID,
@@ -97,7 +97,8 @@ extension DisplayedPeople {
         try validateOptionalActivity(row["activity"])
         let stated = row["stated_role"]
         if !PeopleReads.isAbsent(stated) {
-            guard stated["role"].validID != nil, stated["stated_at"].text != "" else { throw PageRefusal() }
+            guard stated.names.isSubset(of: PeopleReads.statedFields), stated["role"].validID != nil,
+                  stated["stated_at"].text != "" else { throw PageRefusal() }
         }
     }
 
@@ -137,7 +138,8 @@ extension DisplayedPeople {
     }
 
     private func validateWork(_ item: PageValue) throws {
-        guard item["key"].validID != nil, item["state"].validID != nil,
+        guard item.names.isSubset(of: PeopleReads.workFields),
+              item["key"].validID != nil, item["state"].validID != nil,
               let title = item["title"].text, !title.isEmpty,
               let role = item["role"].text, Self.workRoles.contains(role)
         else { throw PageRefusal() }
@@ -164,7 +166,8 @@ extension DisplayedPeople {
     }
 
     private func validateDelivery(_ row: PageValue) throws {
-        guard row["sender"].text != nil, row["origin"].validID != nil,
+        guard row.names.isSubset(of: PeopleReads.receivedFields),
+              row["sender"].text != nil, row["origin"].validID != nil,
               row["kind"].validID != nil, row["delivery_state"].validID != nil,
               row["created_at"].validID != nil,
               validPreview(row) else { throw PageRefusal() }
@@ -192,7 +195,7 @@ extension DisplayedPeople {
     }
 
     private func validatedPageRows(_ reply: PageValue, expectedProject: PageID?, expectedParent: PageID?) throws -> [PageValue] {
-        guard reply.names.contains("rows"),
+        guard reply.names.isSubset(of: PeopleReads.pageFields), reply.names.contains("rows"),
               reply["schema_version"].number == 1,
               reply["project_id"].id == expectedProject,
               reply["parent_id"].id == expectedParent

@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use std::{fs::File, io, path::Path};
 
 const MAX_WARNINGS: usize = 50;
-const MAX_WARNINGS_BYTES: usize = 16 * 1024;
 
 struct DirOp<'a> {
     dir: &'a File,
@@ -111,28 +110,13 @@ pub fn evidence_workspace_reply(
 
 pub fn detect_accidental_ticket_outputs(untracked_paths: &[&str]) -> Vec<Value> {
     const GUIDANCE: &str = "Keep ticket reports, screenshots, and logs in your attempt evidence_dir (outside tracked sources) or use attachment_add source.kind=\"report_text\".";
-    let mut warnings = Vec::new();
-    let mut bytes = 2usize;
-    for path in untracked_paths.iter().copied().filter(|p| is_accidental_output(p)) {
-        if warnings.len() >= MAX_WARNINGS {
-            break;
-        }
-        let item = json!({"code": "ACCIDENTAL_TICKET_OUTPUT", "path": path, "guidance": GUIDANCE});
-        let item_len = serde_json::to_vec(&item).map_or(usize::MAX, |v| v.len());
-        let added = item_len.saturating_add(usize::from(!warnings.is_empty()));
-        if bytes.saturating_add(added) > MAX_WARNINGS_BYTES {
-            break;
-        }
-        bytes += added;
-        warnings.push(item);
-    }
-    warnings
-}
-
-fn is_accidental_output(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let base = lower.rsplit('/').next().unwrap_or(&lower);
-    let ext = [".log", ".png", ".jpg", ".jpeg", ".webp", ".pdf"].iter().any(|e| base.ends_with(e));
-    let pfx = ["tmp/", "artifacts/", "output/"].iter().any(|p| lower.starts_with(p)) || base.starts_with(".checklist-");
-    ext || pfx || (base.ends_with(".md") && base.contains("report")) || lower.contains("evidence")
+    untracked_paths.iter().filter(|path| {
+        let lower = path.to_ascii_lowercase();
+        let base = lower.rsplit('/').next().unwrap_or(&lower);
+        let ext = [".log", ".png", ".jpg", ".jpeg", ".webp", ".pdf"].iter().any(|e| base.ends_with(e));
+        let pfx = ["tmp/", "artifacts/", "output/"].iter().any(|p| lower.starts_with(p)) || base.starts_with(".checklist-");
+        ext || pfx || (base.ends_with(".md") && base.contains("report")) || lower.contains("evidence")
+    }).take(MAX_WARNINGS)
+        .map(|path| json!({"code": "ACCIDENTAL_TICKET_OUTPUT", "path": path, "guidance": GUIDANCE}))
+        .collect()
 }

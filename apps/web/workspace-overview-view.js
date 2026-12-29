@@ -10,7 +10,6 @@ const list = rows => el("ul", {className: "ov-rows"}, ...rows.map(row => el("li"
 const keyed = (surface, row) => surface + scopedKey(row.project_id, row.id);
 const readable = word => word?.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
 const status = (text, tone) => label(text, "ov-state " + tone);
-const projectName = (ctx, id) => ctx.projects?.get(id)?.name ?? "";
 
 function section(key, title, count, tools, ...content) {
   const h = heading(2, title, "heading:" + key);
@@ -26,7 +25,7 @@ function showAll(ctx, key, page, rows) {
 
 function requestRow(ctx, row) {
   const key = keyed("requests", row), current = key === ctx.selected;
-  const project = projectName(ctx, row.project_id);
+  const project = ctx.projects.get(row.project_id).name;
   return el("button", {className: "ov-row ov-request", data: {key},
     attrs: {type: "button", "aria-expanded": String(current), "aria-current": current ? "true" : null},
     on: {click: () => ctx.preview(row, key)}},
@@ -46,7 +45,7 @@ function requests(ctx, page) {
 function projectRow(ctx, row) {
   return el("button", {className: "ov-row", attrs: {type: "button"}, data: {key: keyed("project", row)},
     on: {click: () => ctx.openProject(row.project_id)}},
-  label(projectName(ctx, row.project_id) || "Project", "ov-title"), label(row.ticket_count, "ov-number"));
+  label(ctx.projects.get(row.project_id).name, "ov-title"), label(row.ticket_count, "ov-number"));
 }
 
 const stateByGroup = {
@@ -80,7 +79,7 @@ function ticketDetail(row) {
 }
 
 function ticketRow(ctx, row, group) {
-  const project = projectName(ctx, row.project_id);
+  const project = ctx.projects.get(row.project_id).name;
   return el("button", {className: "ov-row ov-ticket", data: {key: keyed(group, row)}, attrs: {type: "button"},
     on: {click: () => ctx.openTicket(row.project_id, row.task_id ?? row.id)}},
   label([project, row.key].filter(Boolean).join(" · ")), ticketState(row, group),
@@ -152,7 +151,6 @@ export function overviewFailure(retry, key, message) {
 }
 
 export function overviewView(ctx, parts) {
-  if (!parts) return [];
   const nodes = overviewSections(ctx, parts);
   if (parts.stale) nodes.unshift(overviewFailure(ctx.retry, "stale", "Showing earlier information. Some updates couldn’t load."));
   return nodes;

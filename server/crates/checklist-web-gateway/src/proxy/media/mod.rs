@@ -11,7 +11,7 @@ use super::{BAD_GATEWAY, Gateway, Receipt, UNAVAILABLE, failure, page};
 use crate::{admission, config::Config, sessions::Session, transport::Peer, upstream};
 use axum::{
     extract::ConnectInfo,
-    http::{StatusCode, header, request::Parts},
+    http::{StatusCode, request::Parts},
     response::Response,
 };
 use checklist_domain::browser_media::{
@@ -79,11 +79,10 @@ impl Gateway {
     pub(super) async fn serve_media(
         &self,
         parts: &Parts,
-        receipt: &mut Receipt,
+        receipt: &Receipt,
     ) -> Result<Response, StatusCode> {
         let media = self.media.as_ref().ok_or(UNAVAILABLE)?;
         admission::browser_peer(&parts.headers, &self.config)?;
-        receipt.caller = admission::Caller::Owner.label();
         let request = MediaRequest::parse(parts)?;
         let cookie = admission::session_cookie(&parts.headers)?;
         let session = self
@@ -110,27 +109,11 @@ impl Gateway {
                 _response.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?,
         };
         match result {
-            Ok(response) => {
-                receipt.bytes = response_bytes(&response);
-                Ok(response)
-            }
-            Err(StatusCode::FORBIDDEN) => {
-                receipt.bytes = page::CAPABILITY_FORBIDDEN_BYTES;
-                Ok(page::capability_forbidden())
-            }
+            Err(StatusCode::FORBIDDEN) => Ok(page::capability_forbidden()),
             Err(status @ StatusCode::UNAUTHORIZED) => Err(failure(&session, status)),
-            Err(status) => Err(status),
+            result => result,
         }
     }
-}
-
-fn response_bytes(response: &Response) -> usize {
-    response
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|text| text.parse::<usize>().ok())
-        .unwrap_or(0)
 }
 
 struct Attempt<'a> {

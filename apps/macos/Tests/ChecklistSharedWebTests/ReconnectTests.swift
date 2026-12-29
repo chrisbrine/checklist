@@ -258,9 +258,7 @@ extension WebPageTests {
             try await window.settles()
             let after = try await Sight(window)
             XCTAssertNotEqual(after.places, before.places)
-            XCTAssertEqual(after.words.prefix(2), before.words.prefix(2))
-            // The selected one goes with the owner (CL-1023).
-            XCTAssertNotNil(after.places[after.words[2].replacing("Look 10", with: "i")], "\(after)")
+            XCTAssertEqual(after.words, before.words)
         }
     }
 

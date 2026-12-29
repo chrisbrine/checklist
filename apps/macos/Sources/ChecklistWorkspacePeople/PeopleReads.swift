@@ -13,16 +13,16 @@ package enum PeopleReads {
         "project_id": .project, "limit": .number(1...maxRows), "cursor": .cursor,
     ]
 
-    private static func paged(_ path: String, _ extra: [String: PageRule], _ fields: Set<String>? = nil) -> PageRoute {
-        PageRoute(path, query: pageQuery.merging(extra) { original, _ in original }, fields: fields)
+    private static func paged(_ path: String, _ extra: [String: PageRule]) -> PageRoute {
+        PageRoute(path, query: pageQuery.merging(extra) { original, _ in original })
     }
 
     package static let agentsRoutes: [PageRoute] = [
-        paged("agents/roster", ["include_quiet": .words(["true", "false"]), "view": .words(["work"])], rosterFields),
+        paged("agents/roster", ["include_quiet": .words(["true", "false"]), "view": .words(["work"])]),
         paged("agents", [
             "machine_id": .id, "include_ended": .words(["true", "false"]), "view": .words(["work"]),
-        ], listFields),
-        PageRoute("agents/{id}/received", query: pageQuery, required: ["project_id"], fields: panelFields),
+        ]),
+        PageRoute("agents/{id}/received", query: pageQuery, required: ["project_id"]),
         PageRoute("agents/{id}/received", query: ["project_id": .project, "message_id": .id],
                   required: ["project_id", "message_id"], plainText: true),
     ]
@@ -49,22 +49,15 @@ package enum PeopleReads {
         "purpose", "action_requested", "expected_response_state",
     ]
 
-    /// The names of each kind of row. One that is right for another kind does not pass, and it does not end the page either.
-    private static let page = PageRoute.names(pageFields, below: [""])
-    private static let sessionParts = PageRoute.names(statedFields, below: ["stated_role"]).union(PageRoute.names(workFields, below: ["work"]))
-    static let rosterFields = page.union(PageRoute.names(computerFields, below: ["rows"]))
-        .union(PageRoute.names(sessionFields, below: ["sessions"])).union(sessionParts)
-    static let listFields = page.union(PageRoute.names(sessionFields, below: ["rows"])).union(sessionParts)
-    static let panelFields = page.union(PageRoute.names(receivedFields, below: ["rows"]))
-    package static let agentsFields = rosterFields.union(listFields).union(panelFields)
+    package static let agentsFields = pageFields.union(computerFields).union(sessionFields).union(statedFields)
+        .union(workFields.subtracting(["key"])).union(["work.key"]).union(receivedFields)
 
     static let activityPageFields: Set<String> = [
         "schema_version", "workspace_version", "surface", "project_id",
         "rows", "total", "has_more", "next_cursor", "previous_cursor",
     ]
     static let eventFields: Set<String> = ["id", "project_id", "kind", "created_at", "data", "task_id"]
-    package static let activityFields = PageRoute.names(activityPageFields, below: [""])
-        .union(PageRoute.names(eventFields, below: ["rows"])).union(["data.reason"])
+    package static let activityFields = activityPageFields.union(eventFields).union(["data.reason"])
 
     package static let agentsCursors: [String: String] = ["next_cursor": "cursor"]
     package static let activityCursors: [String: String] = [

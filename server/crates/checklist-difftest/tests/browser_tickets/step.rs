@@ -11,7 +11,6 @@ use checklist_store_runtime::{
     },
 };
 use pg_counter::Measured;
-use reqwest::Method;
 use serde_json::{Value, json};
 
 #[path = "../browser_ticket_records/pg_counter.rs"]
@@ -89,15 +88,6 @@ async fn read_step(env: &TestEnv, id: &str) -> Value {
     get_browser(&env.http, &env.reader, &path).await["data"]["item"]["step"].clone()
 }
 
-/// This test alone writes a status of the category `closed`. No command can, and the page refuses such a ticket.
-async fn read_impossible_step(env: &TestEnv, id: &str) -> Value {
-    let path = format!("/v1/projects/{}/tickets/{id}", env.sel);
-    let request = env
-        .http
-        .browser_request(&env.http.gateway, Method::GET, &path, &env.reader);
-    super::net::body(request).await["data"]["item"]["step"].clone()
-}
-
 async fn verify_life_and_prerequisites(env: &TestEnv) {
     let nobrief = read_step(env, "s-nobrief").await;
     assert_eq!(
@@ -105,9 +95,8 @@ async fn verify_life_and_prerequisites(env: &TestEnv) {
         (&json!("draft"), &json!(false))
     );
     assert_eq!(read_step(env, "s-arch-done").await["closed_as"], "done");
-    let archived_other = read_impossible_step(env, "s-arch-other").await;
-    assert_eq!(archived_other["closed_as"], "other");
-    let closed_other = read_impossible_step(env, "s-closed-other").await;
+    assert_eq!(read_step(env, "s-arch-other").await["closed_as"], "other");
+    let closed_other = read_step(env, "s-closed-other").await;
     assert_eq!(
         (&closed_other["life"], &closed_other["closed_as"]),
         (&json!("closed"), &json!("other"))

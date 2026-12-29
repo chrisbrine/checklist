@@ -7,7 +7,6 @@ installDom();
 const {detailSegments} = await import("./detail-segments.js");
 const {TicketHost} = await import("./ticket-intents.js");
 const {openNewTriage, renderTriageDetail, requestTriageAction, triageMenuItems, triagePaths} = await import("./triage-detail.js");
-const {ticketReads} = await import("./ticket-routes.js");
 const {appendBatchMembers, batchDetailPath, renderBatchDetail} = await import("./batch-view.js");
 const {passesEdge} = await import("./testing/edge.js");
 const {TicketTestServer} = await import("./testing/ticket-server.js");
@@ -49,17 +48,18 @@ test("all four Triage segments register with T0 detailSegments and all Triage/Ba
   }
   const routes = [
     triagePaths.members("proj-demo", "triage-1"),
-    ticketReads.history("proj-demo", {triageId: "triage-1"}), // What the Notes segment asks for.
+    triagePaths.notes("proj-demo", "triage-1"),
     triagePaths.batches("proj-demo", "triage-1"),
     triagePaths.stays("proj-demo", "triage-1", "current"),
     triagePaths.stays("proj-demo", "triage-1", "past"),
+    triagePaths.events("proj-demo", "triage-1"),
     batchDetailPath("proj-demo", "batch-1"),
     batchDetailPath("proj-demo", "batch-1", "cursor_2"),
   ];
   for (const route of routes) assert.ok(passesEdge(route), route);
 
   const server = new TicketTestServer({project: "proj-demo"});
-  assert.equal(server.answer(ticketReads.history("proj-demo", {triageId: "triage-1"})).status, 200);
+  assert.equal(server.answer(triagePaths.notes("proj-demo", "triage-1")).status, 200);
   assert.equal(server.answer(triagePaths.batches("proj-demo", "triage-1")).status, 200);
   assert.equal(server.answer(triagePaths.stays("proj-demo", "triage-1", "current")).status, 200);
   assert.equal(server.answer(batchDetailPath("proj-demo", "batch-1")).status, 200);

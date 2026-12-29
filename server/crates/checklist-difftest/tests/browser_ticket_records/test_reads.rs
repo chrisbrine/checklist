@@ -9,7 +9,6 @@ use crate::{
     },
     net::Http,
     reader::Reader,
-    shared_pages,
 };
 use axum::http::{StatusCode, header};
 use checklist_domain::browser_selector;
@@ -20,8 +19,6 @@ pub(crate) async fn run() {
     let other = browser_selector::encode(OTHER_PROJECT).unwrap();
 
     assert_all_eleven_browser_and_owner_web(&env.http, &env.f, &env.full, &env.sel).await;
-    let owner = &env.f.owner.access_token;
-    shared_pages::read_examples("browser_ticket_records", &env.http, owner, &env.sel).await;
     assert_caching_rules(&env.http, &env.full, &env.sel).await;
     assert_missing_and_trashed_targets_404(&env.http, &env.full, &env.sel).await;
     let project_only = enroll_caps(

@@ -133,7 +133,7 @@ package final class ActivitySurface: PeopleSurface {
 
     private func validatedHeader(_ reply: PageValue, expectedProject: PageID?) throws -> [PageValue] {
         let rows = reply["rows"].rows
-        guard reply.names.contains("rows"),
+        guard reply.names.isSubset(of: PeopleReads.activityPageFields), reply.names.contains("rows"),
               reply["schema_version"].number == 1,
               reply["workspace_version"].number == 1,
               reply["surface"].text == "activity",
@@ -152,7 +152,8 @@ package final class ActivitySurface: PeopleSurface {
     }
 
     private func parseRow(_ row: PageValue, allowed: Set<PageID>) throws -> (ScopedKey, ScopedKey?) {
-        guard let id = row["id"].validID,
+        guard row.names.isSubset(of: PeopleReads.eventFields), row["data"].names.isSubset(of: ["reason"]),
+              let id = row["id"].validID,
               let project = row["project_id"].id,
               allowed.contains(project),
               row["kind"].boundedText(PeopleReads.maxKindChars), row["created_at"].validID != nil

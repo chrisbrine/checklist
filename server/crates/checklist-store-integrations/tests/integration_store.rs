@@ -2,7 +2,6 @@
 
 mod integration_store {
     mod actions_purge;
-    mod cl997_regressions;
     mod connections_links;
     mod fixture;
     mod intake_items;

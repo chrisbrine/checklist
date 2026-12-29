@@ -6,12 +6,10 @@ pub const RESTORE_SQL: &str = include_str!("restore.sql");
 pub const INTEGRATIONS_RESTORE_SQL: &str = include_str!("restore_integrations.sql");
 
 pub mod attention;
-mod generation_plan;
 pub mod generations;
 mod production_prune;
 mod publish;
 pub mod restore;
-mod retired_locators;
 pub mod scratch;
 pub mod validation;
 
@@ -30,7 +28,6 @@ pub use publish::{
     RETENTION_JOB_KIND, VerifiedBackup, enqueue_retention, publish_verified_backup,
     retention_completed_event,
 };
-pub use retired_locators::prune_retired_capture_locators;
 
 /// Mark a complete, verified, published backup generation from the current installation
 /// incarnation as `upgrade_protection = 'prepared'` under the backup record lock without

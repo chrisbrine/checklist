@@ -31,14 +31,3 @@ WHERE d.recipient_session_id=$1 AND d.recipient_generation<$2
     WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id
       AND cp.session_id=$1 AND cp.generation IN ($2,d.recipient_generation)
     HAVING count(DISTINCT cp.generation)=2))
-  AND (d.recipient_role IS DISTINCT FROM 'triage_orchestrator' OR NOT EXISTS (
-    SELECT 1 FROM checklist.triage_orchestrations o
-    WHERE o.project_id=d.project_id AND o.session_id=$1 AND o.ended_at IS NULL AND o.state='active'
-      AND (COALESCE(d.details->>'triage_id',m.triage_id) IS NULL
-           OR o.triage_id=COALESCE(d.details->>'triage_id',m.triage_id))
-      AND (o.authorization_generation<$2
-           OR COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation)) IS DISTINCT FROM to_jsonb($2::bigint))))
-  AND (d.recipient_attempt_id IS NULL OR NOT EXISTS (
-    SELECT 1 FROM checklist.attempts att
-    WHERE att.project_id=d.project_id AND att.id=d.recipient_attempt_id
-      AND att.session_id=$1 AND att.state='active' AND att.authorization_generation<$2))

@@ -6,11 +6,11 @@
 use std::collections::HashSet;
 
 use checklist_store_integrations::{
-    CheckRunRecord, CheckRunScopeKind, CheckRunState, CheckRunTrigger, CheckRunWaitReason,
-    ConnectionRecord, ConnectionState, InstallationIntegrationSettings, IntegrationLinkRecord,
-    IntegrationStore, LinkState, ORPHAN_RUNNING_STALE_SECONDS,
+    CheckRunRecord, CheckRunScopeKind, CheckRunTrigger, CheckRunWaitReason, ConnectionRecord,
+    ConnectionState, InstallationIntegrationSettings, IntegrationLinkRecord, IntegrationStore,
+    LinkState,
 };
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 use crate::admission::{WriteAdmissionGate, WriteAdmissionStatus};
 use crate::admit::{CheckScope, CheckStartRequest, start_or_join_check};
@@ -84,7 +84,7 @@ pub fn compute_next_automatic_run_at(
         return Some(now);
     };
     if is_active_run_state(last.state) {
-        return is_stale_running_run(last, now).then_some(now);
+        return None;
     }
     Some(last.next_automatic_check(hours))
 }
@@ -122,9 +122,6 @@ fn evaluate_against_latest(
         return ScheduleEvaluation::DueNow;
     };
     if is_active_run_state(last.state) {
-        if is_stale_running_run(last, now) {
-            return ScheduleEvaluation::DueNow;
-        }
         return ScheduleEvaluation::Skip(ScheduleSkipReason::AlreadyActive);
     }
     let due_at = last.next_automatic_check(interval_hours);
@@ -135,14 +132,6 @@ fn evaluate_against_latest(
             next_run_at: due_at,
         })
     }
-}
-
-fn is_stale_running_run(run: &CheckRunRecord, now: OffsetDateTime) -> bool {
-    if run.state != CheckRunState::Running {
-        return false;
-    }
-    let anchor = run.started_at.unwrap_or(run.created_at);
-    now >= anchor + Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS)
 }
 
 fn valid_interval_hours(hours: Option<f64>) -> Option<f64> {
@@ -170,15 +159,6 @@ pub async fn maybe_enqueue_scheduled_global_check(
     let latest_global = store
         .latest_check_run(CheckRunScopeKind::Global, None)
         .await?;
-    if latest_global
-        .as_ref()
-        .is_some_and(|run| is_stale_running_run(run, now))
-    {
-        let stale_before = now - Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS);
-        let _ = store
-            .reclaim_orphaned_running_runs(&[], Some(stale_before))
-            .await?;
-    }
     match evaluate_global_schedule(
         settings,
         latest_global.as_ref(),
@@ -192,7 +172,17 @@ pub async fn maybe_enqueue_scheduled_global_check(
 }
 
 async fn has_eligible_active_link(store: &IntegrationStore) -> Result<bool, RunnerError> {
-    Ok(store.has_eligible_active_link().await?)
+    let links = store.list_active_links().await?;
+    if links.is_empty() {
+        return Ok(false);
+    }
+    let active_conns = store
+        .list_connections(None, Some(ConnectionState::Active), 200)
+        .await?;
+    Ok(has_active_link_with_active_connection(
+        &links,
+        &active_conns,
+    ))
 }
 
 async fn enqueue_automatic_global(

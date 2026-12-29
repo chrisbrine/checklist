@@ -5,12 +5,6 @@ use crate::browser_protocol::cursor_valid;
 
 const MAX_FRAME: usize = 8 * 1024;
 
-pub(super) enum FrameOutcome {
-    Frame(Bytes),
-    Eof,
-    Invalid,
-}
-
 pub(super) struct Frames {
     upstream: Response,
     chunk: Bytes,
@@ -32,63 +26,26 @@ impl Frames {
         self.chunk.is_empty()
     }
 
-    pub(super) fn at_boundary(&self) -> bool {
-        self.frame.is_empty()
+    pub(super) async fn read_chunk(&mut self) -> Option<()> {
+        self.chunk = self.upstream.chunk().await.ok()??;
+        Some(())
     }
 
-    pub(super) async fn read_chunk(&mut self) -> Result<bool, ()> {
-        loop {
-            match self.upstream.chunk().await {
-                Ok(Some(chunk)) if chunk.is_empty() => continue,
-                Ok(Some(chunk)) => return self.store_chunk(chunk),
-                Ok(None) => return Ok(false),
-                Err(_) => return Err(()),
-            }
-        }
-    }
-
-    fn store_chunk(&mut self, chunk: Bytes) -> Result<bool, ()> {
-        self.chunk = chunk;
-        Ok(true)
-    }
-
-    pub(super) async fn next(&mut self) -> FrameOutcome {
-        if let Some(done) = self.ensure_start().await {
-            return done;
-        }
-        if !self.read_frame_lines().await {
-            return FrameOutcome::Invalid;
+    pub(super) async fn next(&mut self) -> Option<Bytes> {
+        self.ensure_chunk().await?;
+        while !self.line()? {
+            self.ensure_chunk().await?;
         }
         let frame = std::mem::take(&mut self.frame);
         self.line_start = 0;
-        if valid_frame(&frame) {
-            FrameOutcome::Frame(Bytes::from(frame))
-        } else {
-            FrameOutcome::Invalid
-        }
+        valid_frame(&frame).then(|| Bytes::from(frame))
     }
 
-    async fn ensure_start(&mut self) -> Option<FrameOutcome> {
-        if !self.needs_chunk() {
-            return None;
+    async fn ensure_chunk(&mut self) -> Option<()> {
+        if self.needs_chunk() {
+            self.read_chunk().await?;
         }
-        match self.read_chunk().await {
-            Ok(true) => None,
-            Ok(false) if self.frame.is_empty() => Some(FrameOutcome::Eof),
-            Ok(false) | Err(()) => Some(FrameOutcome::Invalid),
-        }
-    }
-
-    async fn read_frame_lines(&mut self) -> bool {
-        loop {
-            match self.line() {
-                None => return false,
-                Some(true) => return true,
-                Some(false) if !self.needs_chunk() => continue,
-                Some(false) if !matches!(self.read_chunk().await, Ok(true)) => return false,
-                Some(false) => continue,
-            }
-        }
+        Some(())
     }
 
     fn line(&mut self) -> Option<bool> {

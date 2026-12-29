@@ -25,16 +25,12 @@ export class MediaKeys {
   #rests({target, defaultPrevented, repeat, metaKey, ctrlKey, altKey}) {
     const {rounds, isShown} = this.page;
     return !isShown || !rounds.header || !rounds.settings.hasKeys || defaultPrevented || repeat || metaKey || ctrlKey || altKey
-      || Boolean(target.closest?.(typing)) || this.hasOverlay;
+      || Boolean(target.closest?.(typing)) || this.#overlayOpen();
   }
 
-  /** Whether a menu, Quick details or a dialog stands over the page. */
-  get hasOverlay() { return this.page.quick.isOpen || this.hasMenu; }
-
-  /** A menu or a dialog belongs to the whole page and stays until the owner closes it. Quick details belong to one take and go away with it (sight.js). */
-  get hasMenu() {
-    const {menus} = this.page;
-    return menus.rounds.isOpen || menus.options.isOpen || Boolean(document.querySelector("dialog[open]"));
+  #overlayOpen() {
+    const {quick, menus} = this.page;
+    return quick.isOpen || menus.rounds.isOpen || menus.options.isOpen || Boolean(document.querySelector("dialog[open]"));
   }
 
   press(event) {

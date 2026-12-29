@@ -262,9 +262,9 @@ let package = Package(
         .testTarget(
             name: "ChecklistWorkspacePagesTests",
             dependencies: ["ChecklistWorkspacePages", "ChecklistWorkspacePeople", "ChecklistWorkspaceSummary",
-                           "ChecklistWorkspaceSettings", "ChecklistSharedWeb", "ChecklistSharedNeedsYou", "ChecklistSharedTickets", "ChecklistWatchCore", "ChecklistTransport",
+                           "ChecklistWorkspaceSettings", "ChecklistSharedWeb", "ChecklistWatchCore", "ChecklistTransport",
                            "ChecklistOverview", "ChecklistTestFixtures", "ChecklistStyle", "ChecklistWorkspaceAdminHost",
-                           "ChecklistWorkspaceMediaIntake", "ChecklistWorkspaceMediaLifecycle", "ChecklistTicketIntents", "ChecklistTestViews"]
+                           "ChecklistWorkspaceMediaIntake", "ChecklistWorkspaceMediaLifecycle"]
         ),
         .testTarget(
             name: "ChecklistWorkspacePeopleTests",

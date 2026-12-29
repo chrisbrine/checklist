@@ -212,9 +212,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         } catch {
             if let (status, code) = refusal(error) { return ["status": status, "body": #"{"error":{"code":"\#(code)"}}"#] }
             if let ended = error as? ProjectEnded { end(ended.project) }
-            // Only the service can end access. An open page loses this one read. One that still starts waits for all its first answers.
-            else if error is ClientError { if WatchIssue(error) == .denied { fail(.revoked) } }
-            else if !ready, DesktopReads.isUnusable(error) { fail(.mismatch) }
+            else if WatchIssue(error) == .denied { fail(.revoked) }
             throw error
         }
     }
@@ -285,13 +283,12 @@ extension DesktopHost {
     /// The window shows other projects now. One that ended here cannot come back with an older list.
     func follow(_ projects: [PageProject]) {
         if surface.installationOnly {
-            if !projects.isEmpty { fail(.projects) }
+            if !projects.isEmpty { fail(.revoked) }
             return
         }
         let before = scope.ids
         guard !closed, scope.replace(with: projects) else { return }
         cancelOffer()
-        guard !scope.overflows(projects) else { return fail(.scope) }
         guard scope.ids == before, let first = scope.projects.first else { return adopt(lost: !before.isSubset(of: scope.ids)) }
         // Only names changed. The page reads them again and keeps everything else.
         surface.scope(to: scope.projects)

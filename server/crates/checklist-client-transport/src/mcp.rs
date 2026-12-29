@@ -189,7 +189,7 @@ pub const SOURCE_TOOL: &str = "work_source_capture";
 pub fn source_tool() -> Value {
     json!({
             "name":SOURCE_TOOL,
-            "description":instructions::labelled(SOURCE_TOOL, "Capture the enrolled Git workspace for your implementation attempt (ticket key or task ID, attempt UUID and both current revisions) and return the capture_id and sha256 that work_submit cites. Nonignored untracked files are included; pass include_paths for a bounded scoped capture in a large shared repository (preserving project instructions and disclosing excluded edits). Unlike attachment_add, it records the source tree."),
+            "description":instructions::labelled(SOURCE_TOOL, "Capture the enrolled Git workspace for your implementation attempt (ticket key or task ID, attempt UUID and both current revisions) and return the capture_id and sha256 that work_submit cites. Nonignored untracked files are included. Unlike attachment_add, it records the source tree."),
             "inputSchema":{"type":"object","additionalProperties":false,
                 "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
                 "properties":{
@@ -198,9 +198,6 @@ pub fn source_tool() -> Value {
                     "attempt_id":{"type":"string","format":"uuid"},
                     "ticket_revision":{"type":"integer","minimum":1},
                     "attempt_revision":{"type":"integer","minimum":1},
-                    "include_paths":{"type":"array","minItems":1,"maxItems":crate::source::MAX_INCLUDE_PATHS,
-                        "description":"Optional workspace-relative file or directory paths for a bounded scoped capture in a large shared repository. Project instruction files are always included and excluded unrelated edits are disclosed.",
-                        "items":{"type":"string","minLength":1,"maxLength":1024}},
                     "additional_paths":{"type":"array","maxItems":crate::source::MAX_SOURCE_FILES,
                         "description":"Optional extra files, including ignored files. Use workspace-relative paths such as src/file.rs, with / separators and no empty, dot, parent or .git components.",
                         "items":{"type":"string","minLength":1,"maxLength":1024}}

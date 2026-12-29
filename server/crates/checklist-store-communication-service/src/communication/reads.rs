@@ -1,6 +1,5 @@
 mod actionable;
 mod actionable_sql;
-use checklist_domain::communication::inbox_generation_guard as generation_guard;
 mod inbox_cursor;
 mod inbox_page;
 mod inbox_projects;
@@ -9,7 +8,6 @@ mod pending_notes;
 mod phases;
 mod pointer;
 mod received;
-mod resume_guidance;
 use super::{routing, *};
 use checklist_domain::{
     communication::{delivery_timeline::zero_copy_timeline, explicitly_received, preview},

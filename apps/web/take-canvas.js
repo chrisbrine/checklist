@@ -12,12 +12,6 @@ const keptBytes = 48 * 1024 * 1024;
 const idleCanvases = 3;
 /** The owner has seen a take after one whole loop and at least this long. */
 const watchSeconds = 1;
-let releasePlayerSurface = null;
-
-/** Zero any shared OffscreenCanvas allocated by the take player without loading it on demand. */
-export function clearTakeCanvasSurface() {
-  (releasePlayerSurface ?? globalThis[Symbol.for("checklist.webcodecs.clear")])?.();
-}
 
 /** Whether the shared player may try this file. The app around the page can decode more than a browser. */
 export const isClip = ({name, size}) => (/\.mp4$/i.test(name) || (desktop().can("frames") && /\.(mov|m4v)$/i.test(name))) && Number(size) <= maxClipBytes;
@@ -31,12 +25,6 @@ class Missing extends Error {
 }
 
 const hex = buffer => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-const clipCount = (times, players) => Math.max(1, ...times.map(time => time.count || 0), ...players.map(player => player.count || 0));
-async function loadTakeModules() {
-  const [playerMod, core] = await Promise.all([import("./webcodecs-player.js"), import("./checklist_web_core.js")]);
-  releasePlayerSurface = playerMod.clearSharedSurface ?? releasePlayerSurface;
-  return [playerMod.createTakePlayer, core];
-}
 
 /** The whole file, only when it has the size and the digest that the list names. */
 async function fetched({src, size, sha256}, signal) {
@@ -139,7 +127,7 @@ export class CanvasStage extends TakeStage {
     if (!this.visible || this.#reel || this.#building || !clips.length || clips.some(piece => piece.state !== "ready")) return;
     const turn = this.#building = {};
     try {
-      const [createTakePlayer, core] = await loadTakeModules();
+      const [{createTakePlayer}, core] = await Promise.all([import("./webcodecs-player.js"), import("./checklist_web_core.js")]);
       const times = clips.map(piece => timing(core, piece)), rate = this.rate ?? times[0].rate;
       if (!rate) throw new Error("The clip has no even rate");
       this.shape(Math.min(...times.map(time => time.ratio ?? 1)));
@@ -147,8 +135,7 @@ export class CanvasStage extends TakeStage {
       const players = await this.#players(createTakePlayer, clips, rate);
       if (turn !== this.#building) return players.forEach(player => player.dispose());
       this.#building = null;
-      const count = clipCount(times, players);
-      this.#reel = {players, rate, count, at: 0, since: null};
+      this.#reel = {players, rate, count: Math.max(...times.map(time => time.count ?? 1)), at: 0, since: null};
       for (const piece of clips) this.say(piece, null);
       this.#fit();
       this.deck.together(this);
@@ -187,7 +174,7 @@ export class CanvasStage extends TakeStage {
   }
 
   /** The picture that the clock shows now. The player counts in the same way. */
-  #frame({at, since, rate}) { return since === null ? at : at + Math.max(0, Math.floor((performance.now() - since) * rate / 1000)); }
+  #frame({at, since, rate}) { return since === null ? at : at + Math.floor((performance.now() - since) * rate / 1000); }
 
   /** The canvas has as many pixels as the screen has in its place, so that each pixel of the file stays sharp. */
   #fit() {
@@ -201,7 +188,7 @@ export class CanvasStage extends TakeStage {
       [node.width, node.height] = size;
       isChanged = true;
     }
-    if (isChanged) this.#seek(this.#frame(this.#reel));
+    if (isChanged) this.#seek(this.#frame(this.#reel) % this.#reel.count);
   }
 
   #seek(frame) {
@@ -236,7 +223,7 @@ export class CanvasStage extends TakeStage {
     if (start) this.restart();
     if (this.runs === (reel.since !== null)) return;
     if (this.runs) reel.since = performance.now();
-    else Object.assign(reel, {at: this.#frame(reel), since: null});
+    else Object.assign(reel, {at: this.#frame(reel) % reel.count, since: null});
     for (const player of reel.players) player[this.runs ? "play" : "pause"]();
     this.element.classList.toggle("running", this.runs);
   }

@@ -2,7 +2,6 @@
 import {clockwise, compassPlaces, directionNames, factsOf} from "./direction-groups.js";
 import {button, el, note} from "./dom.js";
 import {adviceMark, choiceWord, glyph, stateMark} from "./glyphs.js";
-import {takesPress} from "./media-cards.js";
 import {arrangement, smallSlot} from "./media-pieces.js";
 
 const groupKey = "directions";
@@ -74,7 +73,7 @@ function noteOf({decision, review}) {
 function tableRow(row, columns, ctx) {
   const {rounds, core, layout} = ctx, shown = arrangement(core, row, layout), facts = factsOf(row), piece = shown.main.find(one => one.file), advice = row.review.suggestion;
   const open = () => { rounds.select(row.id); return rounds.show("cards"); };
-  return el("tr", {data: {item: row.id}, attrs: {"aria-selected": row.id === rounds.currentId ? "true" : "false"}, on: {click: event => { if (takesPress(event)) rounds.select(row.id); }, dblclick: open}},
+  return el("tr", {data: {item: row.id}, attrs: {"aria-selected": row.id === rounds.currentId ? "true" : "false"}, on: {click: event => { if (!event.target.closest("button, a")) rounds.select(row.id); }, dblclick: open}},
     el("td", {className: "thumb"}, piece ? smallSlot(row, piece, ctx, {key: "thumb", name: shown.label, rate: shown.rate}) : null),
     el("td", {}, button(shown.label, open, {className: "link item-name", data: {key: `row:${row.id}`}})),
     el("td", {}, stateMark(row.disposition)),

@@ -95,20 +95,6 @@ final class NeedsYouNetwork: @unchecked Sendable {
          "blocking": blocks.contains(number), "created_at": "2026-12-26T12:00:00Z"]
     }
 
-    /// The answer of the real server for a ticket of the owner in a Triage, with artificial values. The Triage comes first.
-    private let ownTicket = (try? JSONSerialization.jsonObject(with: Data("""
-        [{"kind":"triage","triage":{"archived":false,"id":"batch","key":"PX-T9","matched_counts":[{"category":"queued","count":"1","name":"Queued"}],
-          "member_count":"1","name":"Batch","orchestration":{"connection":"current","progress":null,"started_at":"2026-12-28T10:00:00+00:00","state":"active"},
-          "orchestrator":{"current":true,"label":"Lead","provider":"claude"},"project_id":"p","purpose":"","revision":"1",
-          "status_counts":[{"category":"queued","count":"1","name":"Queued"}],"status_name":"Queued","status_state":"uniform"}},
-         {"kind":"ticket","ticket":{"active_progress":null,"active_progress_truncated":null,"actual_assignee":null,"archived":false,
-          "created_at":"2026-12-28T10:00:00+00:00","entered_at":"2026-12-28T10:00:00+00:00","epic_id":null,"file_count":"1","id":"lamp","key":"PX-7",
-          "kind":"work","order":null,"planned_assignee":"Owner","planned_kind":"human","priority":"normal","project_id":"p","readiness":"ready",
-          "request_count":"0","revision":"1","status_category":"queued","status_id":"queued","status_name":"Queued","tags":[],"title":"Hang the new lamp",
-          "trashed":false,"triage_id":"batch","updated_at":"2026-12-28T10:00:00+00:00","waiting_for_resource":null,"waits_count":"0","waits_ids":[],
-          "waits_more":false}}]
-        """.utf8)) as? [Any]) ?? []
-
     private func web(_ path: [String], from start: Int) -> [String: Any]? {
         if path == ["workspace"] {
             let order: [(project: String, number: Int)] = count > 0 ? rows.reversed() : rows
@@ -118,9 +104,8 @@ final class NeedsYouNetwork: @unchecked Sendable {
                     "review_type_count": "0"]
         }
         if path == ["tickets"] {
-            let units = projects.contains("p") ? ownTicket : [], count = String(units.count / 2)
             return ["schema_version": 1, "tickets_page": [
-                "project_id": NSNull(), "units": units, "counts": ["scoped": count, "matched": count, "categories": []],
+                "project_id": NSNull(), "units": [], "counts": ["scoped": "0", "matched": "0", "categories": []],
                 "facets": ["statuses": [], "tags": [], "epics": [], "triages": []], "has_more": false, "next_cursor": NSNull(),
             ]]
         }

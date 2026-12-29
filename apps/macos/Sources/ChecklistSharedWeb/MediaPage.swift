@@ -16,7 +16,7 @@ package struct MediaTakeCommands {
 
     private var current: StripCard? {
         guard let card, card.session?.card === card, !card.state.isBusy, !card.state.isReading,
-              card.state.outdated == nil, !card.state.decision.isUnknown, !card.inspecting, card.onScreen else { return nil }
+              card.state.outdated == nil, !card.state.decision.isUnknown, !card.inspecting else { return nil }
         return card
     }
 

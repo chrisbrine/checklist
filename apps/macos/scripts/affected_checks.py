@@ -15,8 +15,6 @@ SHARED_CASES = {
     PurePosixPath("Tests/Shared/workspace-summary-cases.json"): (
         "ChecklistWorkspaceSummaryTests", "ChecklistWorkspacePagesTests"),
     PurePosixPath("Tests/Shared/workspace-admin-cases.json"): ("ChecklistWorkspaceAdminHostTests",),
-    PurePosixPath("Tests/Shared/page-names.json"): ("ChecklistWorkspacePagesTests",),
-    PurePosixPath("Tests/Shared/page-answers.json"): ("ChecklistWorkspacePagesTests",),
 }
 
 

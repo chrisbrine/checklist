@@ -1,7 +1,7 @@
 use super::{Fixture, catalog};
 use crate::source_capture::{
     paths::open_git_root as open_root,
-    snapshot::{CaptureSelection, CapturedSource, sha, stage, stage_into},
+    snapshot::{CapturedSource, sha, stage, stage_into},
     workspace::{BoundWorkspace, identity, unnamed_stage},
 };
 use std::{
@@ -17,7 +17,7 @@ fn pin(path: &Path) -> (u64, u64) {
 
 fn capture_into(workspace: &BoundWorkspace) -> io::Result<(Vec<u8>, CapturedSource)> {
     let mut output = unnamed_stage()?;
-    let captured = stage_into(workspace, CaptureSelection::default(), &mut output, || Ok(()))?;
+    let captured = stage_into(workspace, &[], &mut output, || Ok(()))?;
     output.rewind()?;
     let mut archive = Vec::new();
     output.read_to_end(&mut archive)?;
@@ -45,8 +45,7 @@ fn pinned_root_captures_into_a_caller_file() {
 
     // The native entry point gives the same archive for the same workspace.
     let observed = BoundWorkspace::from_observed_root(&fixture.repo, &fixture.binding()).unwrap();
-    let (mut native, native_capture) =
-        stage(&observed, CaptureSelection::default(), || Ok(())).unwrap();
+    let (mut native, native_capture) = stage(&observed, &[], || Ok(())).unwrap();
     let mut native_archive = Vec::new();
     native.read_to_end(&mut native_archive).unwrap();
     assert_eq!(native_archive, archive);
@@ -160,15 +159,7 @@ fn additional_paths_include_ignored_files_and_require_existing_entries() {
     fixture.setup();
     let workspace = BoundWorkspace::from_pinned_root(&fixture.repo, pin(&fixture.repo)).unwrap();
     let paths = ["extra.txt".to_owned(), "private.txt".to_owned()];
-    let (mut file, capture) = stage(
-        &workspace,
-        CaptureSelection {
-            include_paths: &[],
-            additional_paths: &paths,
-        },
-        || Ok(()),
-    )
-    .unwrap();
+    let (mut file, capture) = stage(&workspace, &paths, || Ok(())).unwrap();
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).unwrap();
     let (manifest, index) = catalog(&bytes);
@@ -183,16 +174,8 @@ fn additional_paths_include_ignored_files_and_require_existing_entries() {
         sha(b"untracked bytes\n")
     );
     for path in ["manual", "missing.txt"] {
-        let extra = [path.into()];
         assert_eq!(
-            refusal(stage(
-                &workspace,
-                CaptureSelection {
-                    include_paths: &[],
-                    additional_paths: &extra,
-                },
-                || Ok(()),
-            )),
+            refusal(stage(&workspace, &[path.into()], || Ok(()))),
             "SOURCE_ADDITIONAL_FILE_REQUIRED"
         );
     }

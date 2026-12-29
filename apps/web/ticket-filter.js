@@ -255,7 +255,7 @@ export class FilterPopoverController {
       if (caret && typeof next?.setSelectionRange === "function") next.setSelectionRange(caret[0], caret[1]);
     }
   }
-  clear() { clearTimeout(this.debounce.timer); this.#pop?.clear(); this.#latest = null; this.#searchMap.clear(); }
+  clear() { clearTimeout(this.debounce.timer); this.close(); this.#searchMap.clear(); }
 
   /** Current rendered popover options for a section (`status`, `epic`, `triage`, `tags`), usable in tests and accessibility checks. */
   choiceLabels(section) {

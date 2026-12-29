@@ -1,6 +1,6 @@
 //! Checklist domain rules and types.
 
-pub use checklist_wire::{acceptance, browser_media, browser_selector, browser_write, error_recovery, evidence_wire, json_input, protocol, source_capture};
+pub use checklist_wire::{acceptance, browser_media, browser_selector, browser_write, error_recovery, evidence_wire, json_input, protocol};
 pub mod mcp_result_format;
 #[cfg(feature = "native")]
 pub mod catalog_rules;

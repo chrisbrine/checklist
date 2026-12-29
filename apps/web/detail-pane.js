@@ -21,8 +21,6 @@ import {ticketReads} from "./ticket-routes.js";
 const sameRecord = (current, view) => current?.project === view.project && current.kind === view.kind && current.id === view.id;
 const placeholder = "Select a ticket, request or agent to see its details.";
 const emptyPage = () => ({rows: [], next: null, status: "loading", error: null});
-const sectionPath = (id, cursor, {project, id: ticket}) => id === "history" ? paths.history(project, ticket, cursor)
-  : id === "attachments" ? ticketReads.attachmentsMore(project, ticket, cursor) : paths.section(project, ticket, id, cursor);
 
 /** The detail pane: one ticket, request or agent session at a time, with 16-record Back stack and live dependency tracking. */
 export class DetailPane {
@@ -31,7 +29,8 @@ export class DetailPane {
   textInspector = new TextFileInspector(); notesState = new NotesPanelState(); data = null; message = null; received = null;
   extras = {requests: null, earlierFiles: null, submissions: null, submission: null, selectedSubmissionId: null, handles: null};
   flags = {meta: false, briefSource: false, earlier: false, menu: false, submissionLoading: false};
-  #quietTimer = null; #selectionPending = false;
+  #quietTimer = null;
+  #selectionPending = false;
 
   constructor(app) {
     this.app = app;
@@ -81,7 +80,12 @@ export class DetailPane {
     if (group) return group.paths();
     if (this.data?.summary.trashed) return [paths.ticket(v.project, v.id)];
     return [paths.ticket(v.project, v.id), ...panelPaths(v, this.segmentState.activeFor("ticket")), paths.section(v.project, v.id, "relations", null),
-      ...[...this.#activeSectionIds()].map(id => sectionPath(id, null, v)), ...this.#workPaths(v)];
+      ...[...this.#activeSectionIds()].map(id => this.#sectionPath(id, null)), ...this.#workPaths(v)];
+  }
+
+  #sectionPath(id, cursor) {
+    const {project, id: ticket} = this.view;
+    return id === "history" ? paths.history(project, ticket, cursor) : id === "attachments" ? ticketReads.attachmentsMore(project, ticket, cursor) : paths.section(project, ticket, id, cursor);
   }
 
   show(view, trigger, {pushHistory = false, preserveHistory = false, defer = false} = {}) {
@@ -99,14 +103,21 @@ export class DetailPane {
   back() { const prev = this.history.pop(); return prev ? this.show(prev.view, prev.trigger, {preserveHistory: true}) : (this.close(), null); }
   openRelated(ref) { return ref?.id && ref?.project_id ? this.show({kind: "ticket", project: ref.project_id, id: ref.id, title: ref.title || ref.key || "Ticket", row: ref}, this.trigger, {pushHistory: true}) : null; }
 
-  close() { this.clear(); this.app.state.selected = null; this.app.onViewChanged?.(); showList(this.trigger); this.app.main?.rememberWindow?.(); this.app.main?.render?.("passive"); }
+  close() {
+    this.clear(); this.app.state.selected = null; showList(this.trigger);
+    this.app.main?.rememberWindow?.();
+    this.app.main?.render?.("passive");
+  }
 
   clear() { this.host.deselect(this.view); this.history.clear(); this.#reset(); this.view = null; ui.detailHeading.textContent = "Details"; ui.detailBody.replaceChildren(note(placeholder, "hint")); }
 
   selectSegment(id) {
     if (this.view?.kind === "triage") return groupFor(this).select(id);
-    if (this.view?.kind !== "ticket" || this.data?.summary.trashed || !this.segmentState.select("ticket", id)) return;
-    this.app.main?.rememberWindow?.(); this.#ensureSegment(id); this.repaint();
+    if (this.view?.kind !== "ticket" || this.data?.summary.trashed) return;
+    if (!this.segmentState.select("ticket", id)) return;
+    this.app.main?.rememberWindow?.();
+    this.#ensureSegment(id);
+    this.repaint();
   }
 
   #ensureSegment(id) {
@@ -118,29 +129,28 @@ export class DetailPane {
 
   openEmbeddedMedia(ref, trigger) { return openEmbeddedMedia(this, ref, trigger, announce); }
 
-  #lane(key) { let lane = this.lanes.get(key); if (!lane) { lane = new Lane(); this.lanes.set(key, lane); } return lane; }
-  async #runFor(lane, view, work) {
-    let sig = null;
-    try { return {ok: true, value: await this.app.run(lane, s => { sig = s; return work(s); }), live: this.view === view && !sig?.aborted}; }
-    catch (error) { return {ok: false, error, live: !interrupted(error) && this.view === view && !sig?.aborted}; }
-  }
-
   async loadWork(more = false) {
-    const view = this.view; if (view?.kind !== "ticket") return;
+    const view = this.view, lane = this.lanes.get("extra:work") ?? new Lane();
+    if (view?.kind !== "ticket") return;
+    this.lanes.set("extra:work", lane);
     this.flags.submissionLoading = true;
     this.extras.submissions = {...(this.extras.submissions ?? emptyPage()), status: "loading", error: null};
     this.repaint();
-    const res = await this.#runFor(this.#lane("extra:work"), view, signal => loadWorkSubmissions(this, more, signal));
-    if (!res.live) return;
-    this.flags.submissionLoading = false;
-    if (res.ok && res.value) this.app.onFailed?.(res.value);
-    this.repaint();
+    try {
+      const fail = await this.app.run(lane, signal => loadWorkSubmissions(this, more, signal));
+      if (fail) this.app.onFailed?.(fail);
+    } catch (error) { if (interrupted(error)) return; }
+    finally { if (this.view === view) this.flags.submissionLoading = false; }
+    if (this.view === view) this.repaint();
   }
 
   async #loadExtra(kind) {
-    const view = this.view; if (view?.kind !== "ticket") return;
-    const res = await this.#runFor(this.#lane(`extra:${kind}`), view, signal => loadOptionalTicketReads(this, kind, signal));
-    if (res.live) this.repaint();
+    const view = this.view, lane = this.lanes.get(`extra:${kind}`) ?? new Lane();
+    if (view?.kind !== "ticket") return;
+    this.lanes.set(`extra:${kind}`, lane);
+    try { await this.app.run(lane, signal => loadOptionalTicketReads(this, kind, signal)); }
+    catch (error) { if (interrupted(error)) return; }
+    if (this.view === view) this.repaint();
   }
 
   #handleLoadError(view, error, mode) {
@@ -209,31 +219,28 @@ export class DetailPane {
     return settledFailure(error) ? null : error;
   }
 
-  #syncRelations() { const rel = this.sections.get("relations"); this.deps.updateRelations(rel?.rows ?? [], Boolean(rel?.next)); }
-
-  async #readRelations(signal, view = this.view) {
-    this.lanes.get("relations")?.abort();
-    try { await this.#readSection("relations", false, signal, view); this.#syncRelations(); return null; }
+  async #readRelations(signal) {
+    try { await this.#readSection("relations", false, signal); const rel = this.sections.get("relations"); this.deps.updateRelations(rel?.rows ?? [], Boolean(rel?.next)); return null; }
     catch (error) { if (interrupted(error)) throw error; return this.#sectionError("relations", error); }
   }
 
   async #ticket(signal, mode) {
-    const view = this.view, {project, id} = view;
+    const {project, id} = this.view;
     const reply = await this.app.reader.json(paths.ticket(project, id), "decodeTicketDetail", {project_id: project, parent_id: id}, signal);
     signal.throwIfAborted();
     this.data = reply.data.item;
     this.#selectionPending = !this.readOnly;
     this.deps.updateDetail(this.data);
     if (this.data.summary.trashed) {
-      this.host.deselect(view);
+      this.host.deselect(this.view);
       this.#abortSections();
       return;
     }
-    if (this.readOnly) this.host.deselect(view);
+    if (this.readOnly) this.host.deselect(this.view);
     this.#scheduleQuietCheck();
-    const relFailure = await this.#readRelations(signal, view);
+    const relFailure = await this.#readRelations(signal);
     await loadOptionalTicketReads(this, "ticket", signal);
-    const failure = (await this.#loadActiveSegment(signal, mode, view)) ?? relFailure;
+    const failure = (await this.#loadActiveSegment(signal, mode)) ?? relFailure;
     signal.throwIfAborted();
     if (failure && mode === "passive") { this.#renderTicket(mode); throw failure; }
     if (failure) this.app.onFailed?.(failure);
@@ -249,11 +256,10 @@ export class DetailPane {
     this.notesState.reset(); this.textInspector.teardown();
   }
 
-  async #loadActiveSegment(signal, mode, view = this.view) {
+  async #loadActiveSegment(signal, mode) {
     let failure = null;
     for (const section of this.#activeSectionIds(mode === "passive")) {
-      this.lanes.get(section)?.abort();
-      try { await this.#readSection(section, false, signal, view); }
+      try { await this.#readSection(section, false, signal); }
       catch (error) { if (interrupted(error)) throw error; failure ??= this.#sectionError(section, error); }
     }
     const seg = this.segmentState.activeFor("ticket");
@@ -267,37 +273,37 @@ export class DetailPane {
     return ticketDetail(this.data, {...buildTicketPaneContext(this, repaint, announce), ...bindNotesContext(this, repaint, announce)});
   }
 
-  async #readSection(id, more, signal, view = this.view) {
+  async #readSection(id, more, signal) {
     const section = sections.find(item => item.id === id), current = this.sections.get(id) ?? emptyPage();
-    const result = await this.app.reader.page(cursor => sectionPath(id, cursor, view), more ? current.next : null,
-      section.decoder, {project_id: view.project, parent_id: view.id}, signal);
+    const result = await this.app.reader.page(cursor => this.#sectionPath(id, cursor), more ? current.next : null,
+      section.decoder, {project_id: this.view.project, parent_id: this.view.id}, signal);
     signal.throwIfAborted();
-    if (this.view !== view) return;
     const rows = more && !result.reset ? [...current.rows, ...result.data.rows] : result.data.rows;
     this.sections.set(id, {rows, next: result.data.has_more ? result.data.next_cursor : null, status: "ready", error: null});
     if (id === "attachments") await refreshHandles(this, signal);
-    if (id === "history" && this.view === view) await this.notesState.reconcileHistory(rows, {reader: this.app.reader, project: view.project, parentKind: "ticket", parentId: view.id, signal, more});
+    if (id === "history") await this.notesState.reconcileHistory(rows, {reader: this.app.reader, project: this.view.project, parentKind: "ticket", parentId: this.view.id, signal, more});
   }
 
   toggleSection(id) {
-    if (this.open.has(id)) { this.open.delete(id); this.lanes.get(id)?.abort(); this.sections.delete(id); return this.data ? this.#renderTicket("passive") : null; }
+    if (this.open.has(id)) { this.open.delete(id); this.lanes.get(id)?.abort(); this.sections.delete(id); return this.#renderTicket("passive"); }
     this.open.add(id); return this.loadSection(id, false);
   }
 
   async loadSection(id, more) {
-    const view = this.view; if (view?.kind !== "ticket") return;
-    this.sections.set(id, {...(this.sections.get(id) ?? emptyPage()), status: "loading"});
-    if (this.data) this.#renderTicket("passive");
-    const res = await this.#runFor(this.#lane(id), view, signal => this.#readSection(id, more, signal, view));
-    if (!res.live) return;
-    if (res.ok && id === "relations") this.#syncRelations();
-    if (!res.ok) { const fail = this.#sectionError(id, res.error); if (fail) this.app.onFailed?.(fail); }
-    if (this.data) this.#renderTicket("passive");
+    const view = this.view, lane = this.lanes.get(id) ?? new Lane();
+    this.lanes.set(id, lane); this.sections.set(id, {...(this.sections.get(id) ?? emptyPage()), status: "loading"});
+    this.#renderTicket("passive");
+    try {
+      await this.app.run(lane, signal => this.#readSection(id, more, signal));
+      if (id === "relations") { const rel = this.sections.get("relations"); this.deps.updateRelations(rel?.rows ?? [], Boolean(rel?.next)); }
+    } catch (error) { if (interrupted(error)) return; const fail = this.#sectionError(id, error); if (fail) this.app.onFailed?.(fail); }
+    if (this.view === view) this.#renderTicket("passive");
   }
 
   repaint() {
-    const kind = this.view?.kind, group = groupFor(this);
+    const kind = this.view?.kind;
     if (kind === "ticket" && this.data) this.#renderTicket("passive");
+    const group = groupFor(this);
     if (group) this.#render(group.nodes(), "passive");
     if (kind === "session") this.#render(this.#sessionNodes(), "passive");
   }
@@ -317,24 +323,21 @@ export class DetailPane {
   }
 
   async moreReceived() {
-    const view = this.view; if (view?.kind !== "session" || !this.received?.next) return;
-    const {project, id} = view;
-    const res = await this.#runFor(this.lane, view, signal => this.app.reader.page(cursor => paths.received(project, id, cursor), this.received.next, "decodeAgentReceived", {project_id: project, parent_id: id}, signal));
-    if (!res.live) return;
-    if (!res.ok) this.received = {...(this.received ?? emptyPage()), error: failureText(res.error)};
-    else if (this.received) this.received = {rows: res.value.reset ? res.value.data.rows : [...this.received.rows, ...res.value.data.rows], next: res.value.data.has_more ? res.value.data.next_cursor : null, status: "ready"};
-    else return;
-    this.#render(this.#sessionNodes(), "passive");
+    const {project, id} = this.view, view = this.view;
+    try {
+      const result = await this.app.run(this.lane, signal => this.app.reader.page(cursor => paths.received(project, id, cursor), this.received.next, "decodeAgentReceived", {project_id: project, parent_id: id}, signal));
+      this.received = {rows: result.reset ? result.data.rows : [...this.received.rows, ...result.data.rows], next: result.data.has_more ? result.data.next_cursor : null, status: "ready"};
+    } catch (error) { if (interrupted(error)) return; this.received = {...this.received, error: failureText(error)}; }
+    if (this.view === view) this.#render(this.#sessionNodes(), "passive");
   }
 
   async openMessage(row) {
-    const view = this.view; if (view?.kind !== "session") return;
-    this.message = {text: null}; this.#render(this.#sessionNodes(), "passive");
-    const res = await this.#runFor(this.#lane("message"), view, signal => this.app.reader.text(paths.message(view.project, view.id, row.message_id), signal));
-    if (!res.live) return;
-    this.message = res.ok ? {text: res.value} : {error: failureText(res.error)};
-    this.#render(this.#sessionNodes(), "passive"); ui.detailBody.querySelector("[data-key='message:full']")?.focus();
+    const {project, id} = this.view, view = this.view, lane = this.lanes.get("message") ?? new Lane();
+    this.message = {text: null}; this.#render(this.#sessionNodes(), "passive"); this.lanes.set("message", lane);
+    try { this.message = {text: await this.app.run(lane, signal => this.app.reader.text(paths.message(project, id, row.message_id), signal))}; }
+    catch (error) { if (interrupted(error)) return; this.message = {error: failureText(error)}; }
+    if (this.view === view) { this.#render(this.#sessionNodes(), "passive"); ui.detailBody.querySelector("[data-key='message:full']")?.focus(); }
   }
 
-  closeMessage() { this.lanes.get("message")?.abort(); this.message = null; if (this.view?.kind === "session") { this.#render(this.#sessionNodes(), "passive"); ui.detailBody.querySelector("[data-key='more:received'], .records button")?.focus(); } }
+  closeMessage() { this.message = null; this.#render(this.#sessionNodes(), "passive"); ui.detailBody.querySelector("[data-key='more:received'], .records button")?.focus(); }
 }

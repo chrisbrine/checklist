@@ -97,10 +97,7 @@ final class AdminWebKitTests: XCTestCase {
         try await waitFor("document.body?.innerText.includes('ready Initial')", on: page)
         XCTAssertTrue(host.ready)
         XCTAssertTrue(host.scope.ids.isEmpty)
-        var failure: DesktopFailure?
-        host.onFailure = { failure = $0 }
         host.follow([PageProject(id: "p", name: "First")])
-        XCTAssertEqual(failure, .projects)
         XCTAssertTrue(host.closed)
         XCTAssertTrue(host.scope.ids.isEmpty)
         XCTAssertEqual(desk.ends, 1)

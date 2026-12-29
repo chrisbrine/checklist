@@ -27,9 +27,6 @@ const kinds = {
 export class PageHost {
   #port;
   #can;
-  #previous = null;
-  #offered = null;
-  #scope = null;
 
   constructor(scope = globalThis.window) {
     const port = scope?.__checklistHost;
@@ -54,17 +51,8 @@ export class PageHost {
   /** The few things that the app may ask of the page, and the draft that it tells. None of them decides anything. */
   offer({refresh, move, select, find, showField, draft}, scope = globalThis.window) {
     if (!this.#port) return;
-    if (scope.__checklistPage && scope.__checklistPage !== this.#offered) this.#previous = scope.__checklistPage;
-    this.#scope = scope;
     offerPage(scope, {refresh, move, select});
     const {setTextScale, version} = scope.__checklistPage;
-    this.#offered = Object.freeze({version, refresh, move, select, find, show_field: showField, draft, setTextScale});
-    scope.__checklistPage = this.#offered;
-  }
-
-  /** Restore the previous desktop command surface when leaving Needs You in a shared workspace. */
-  restore(scope = this.#scope ?? globalThis.window) {
-    if (this.#previous && scope?.__checklistPage === this.#offered) scope.__checklistPage = this.#previous;
-    this.#previous = this.#offered = this.#scope = null;
+    scope.__checklistPage = Object.freeze({version, refresh, move, select, find, show_field: showField, draft, setTextScale});
   }
 }
