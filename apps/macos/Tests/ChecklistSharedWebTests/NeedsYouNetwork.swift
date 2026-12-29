@@ -24,6 +24,8 @@ final class NeedsYouNetwork: @unchecked Sendable {
     let tickets = Record<Int>()
     /// The reads of single requests, the native ones and those of the page.
     let reads = HeldReplies(), pageReads = HeldReplies()
+    /// The commands of the owner, and the replies to them.
+    let sent = Record<String>(), replies = HeldReplies()
     private let gone = Record<String>()
     private let count: Int
     /// One question with a text as its answer, so the strip has a field at once.
@@ -55,6 +57,11 @@ final class NeedsYouNetwork: @unchecked Sendable {
 
     func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
         if streams.open(request, reply) { return true }
+        if request.path.hasPrefix("/v1/commands/"), let id = request.fields["request_id"] as? String {
+            _ = sent.add(request.path)
+            replies.answer { OwnerFixture.accept(request, using: service, reply, data: ["request": ["id": id, "state": "answered"]]) }
+            return true
+        }
         let parts = request.path.split(separator: "/").map(String.init)
         let items = URLComponents(string: "?" + (request.query ?? ""))?.queryItems ?? []
         let start = items.first { $0.name == "cursor" }?.value.flatMap { Int($0.dropFirst(6)) } ?? 0

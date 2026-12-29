@@ -182,7 +182,10 @@ holds the keyboard for the window: the sidebar at the start or after a click in
 it, and a strip that rests on its title. A page that opens takes it from there,
 so its keys work at once. The page always moves its own place along, so a click
 or Tab leads back to where you are. A strip that appears or changes by itself
-leaves a field alone in which you type. All shared pages use one web view class
+leaves a field alone in which you type. After you sent an answer, the page goes
+on to the next request and gets the keyboard. If you already type somewhere else
+when the reply arrives, that field keeps it. If you have opened another request
+by then, the page stays there. All shared pages use one web view class
 with this rule (`MediaBrowser` in `ChecklistPageBrowser`). It uses a switch of
 WebKit that has no public name, because the public ways come too late. If a
 macOS does not have it, the app works as before and says so in its log

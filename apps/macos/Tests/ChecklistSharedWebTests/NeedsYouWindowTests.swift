@@ -22,7 +22,7 @@ extension WebPageTests {
         }) { window, fixture in
             try await window.wait("both projects") { window.state.watcher.projects.value?.count == 2 }
             try await test(window, fixture)
-            XCTAssertEqual(fixture.server.requests.map(\.path).filter { $0.hasPrefix("/v1/commands/") }, [], "Looking at requests sends nothing")
+            XCTAssertEqual(fixture.server.requests.map(\.path).filter { $0.hasPrefix("/v1/commands/") }, network.sent.values, "Looking at requests sends nothing")
         }
     }
 

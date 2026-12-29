@@ -47,6 +47,7 @@ package final class AnswerSession {
     package var openProject: () -> Void = {}
     package var move: (Int) -> Void = { _ in }
     let gate: StripGuard
+    package var isTyping: Bool { gate.isTyping }
     let writer = NativeDraftSource()
     var expanded = false
     var note = false

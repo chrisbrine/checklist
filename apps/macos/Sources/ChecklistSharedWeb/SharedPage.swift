@@ -95,7 +95,7 @@ package final class PageCommands {
 
     weak var page: WKWebView? { didSet { isOpen = false } }
     @ObservationIgnored private var isOpen = false
-    @ObservationIgnored private(set) var waiting: [(call: Call, json: String)] = []
+    @ObservationIgnored private(set) var waiting: [(call: Call, json: String, isQuiet: Bool)] = []
     package var window: NSWindow? { page?.window }
     var finding = false
     var query = ""
@@ -107,10 +107,10 @@ package final class PageCommands {
     package func find() { if hasSearch { ask(.find) } else { finding = true } }
 
     /// `json`: the one argument. A page that is still opening gets the call when it stands on the screen: a script that comes
-    /// earlier runs in the empty document before the page and is lost with it.
-    package func ask(_ call: Call, _ json: String = "null") {
-        guard isOpen, let page else { return waiting.append((call, json)) }
-        if call.leads { page.window?.makeFirstResponder(page) }
+    /// earlier runs in the empty document before the page and is lost with it. `isQuiet`: the keyboard stays where it is.
+    package func ask(_ call: Call, _ json: String = "null", isQuiet: Bool = false) {
+        guard isOpen, let page else { return waiting.append((call, json, isQuiet)) }
+        if call.leads, !isQuiet { page.window?.makeFirstResponder(page) }
         page.callAsyncJavaScript("globalThis.__checklistPage?.[name]?.(JSON.parse(json))", arguments: ["name": call.rawValue, "json": json],
                                  in: nil, in: .page, completionHandler: nil)
     }
@@ -120,7 +120,7 @@ package final class PageCommands {
         isOpen = true
         let calls = waiting
         waiting = []
-        calls.forEach { ask($0.call, $0.json) }
+        calls.forEach { ask($0.call, $0.json, isQuiet: $0.isQuiet) }
     }
 
     func disconnected() {

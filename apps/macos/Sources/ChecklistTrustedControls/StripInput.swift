@@ -157,9 +157,9 @@ struct ClickHistory {
 
     /// The strip comes to rest by itself: it has just appeared, or the state of its record changed. Nobody pressed anything, so a field in
     /// which somebody types keeps the keyboard, also one that is not in the strip.
-    package func rest() {
-        if (surface?.window?.firstResponder as? NSTextView)?.isEditable != true { neutral() }
-    }
+    package func rest() { if !isTyping { neutral() } }
+    /// Somebody types in a text of the window, on this strip or anywhere else.
+    package var isTyping: Bool { (surface?.window?.firstResponder as? NSTextView)?.isEditable == true }
     package var receiptFocused: Bool { (surface?.window?.firstResponder as? DecisionButton)?.key == "previous" }
 
     private func observe(_ event: NSEvent) {
