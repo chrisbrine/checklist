@@ -78,12 +78,13 @@ extension WebPageTests {
     @MainActor
     func testALateReplyMovesNobodyWhoIsInAnotherRequest() async throws {
         try await sending { keyboard, network in
-            try await openRequest(1, keyboard)
+            // Another one follows in the list, so a wrong step would be seen.
+            try await openRequest(2, keyboard)
             try keyboard.begin(try XCTUnwrap(keyboard.field))
             try await keyboard.type("n")
             network.replies.goOn()
             try await Task.sleep(for: .milliseconds(1_200))
-            try await assertShows(1, keyboard)
+            try await assertShows(2, keyboard)
             XCTAssertEqual(keyboard.holder, .field)
             try await keyboard.type("v")
             XCTAssertEqual(keyboard.field?.stringValue, "nv")

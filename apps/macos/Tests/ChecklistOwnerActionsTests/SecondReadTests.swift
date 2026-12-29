@@ -106,7 +106,7 @@ final class SecondReadTests: XCTestCase {
     private nonisolated static func saveOther(_ place: Place, _ model: MediaFixture, _ permits: Int, _ request: LoopbackHTTPS.Request,
                                               _ reply: LoopbackHTTPS.Reply) -> Bool {
         if permits == 2 { model.changes.add(place == .take ? "wrong-lease-version" : "same-bytes-replacement") }
-        guard place == .ticket, permits == 1, request.path == "/v1/queries/attachment_read" else { return false }
+        guard place == .ticket, permits >= 1, request.path == "/v1/queries/attachment_read" else { return false }
         OwnerFixture.respond(reply, data: ["id": "proof", "project_id": "p", "task_id": "t", "name": "proof.txt", "mode": "managed",
                                            "availability": "available", "revision": 6, "object_version": 4,
                                            "size": MediaFixture.attached.count, "sha256": MediaFixture.attached.ownerDigest])
