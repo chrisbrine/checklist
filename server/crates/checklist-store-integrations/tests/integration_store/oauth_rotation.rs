@@ -51,8 +51,68 @@ async fn rotate_connection_credential_cas_keeps_revision_and_skips_stale_or_revo
     );
 
     let (rev, ct3) = assert_owner_reconnect_blocks_stale_cas(&fx, &conn.id, &ct2, exp1).await;
-    assert_revoked_and_vault_return_none(&fx, &conn.id, rev, &ct3).await;
+    let (rev, ct_pat) = assert_kind_switch_skips_oauth_rotation(&fx, &conn.id, rev, &ct3).await;
+    assert_revoked_and_vault_return_none(&fx, &conn.id, rev, &ct_pat).await;
     fx.teardown().await;
+}
+
+async fn assert_kind_switch_skips_oauth_rotation(
+    fx: &PgFixture,
+    conn_id: &str,
+    rev: i64,
+    prev_oauth_ct: &[u8],
+) -> (i64, Vec<u8>) {
+    let pat_ct = b"OWNER-SWITCHED-TO-FINE-GRAINED-PAT".to_vec();
+    let edited = fx
+        .store
+        .edit_connection(&EditConnectionInput {
+            id: conn_id.into(),
+            expected_revision: rev,
+            account_display: None,
+            credential: Some((
+                CredentialKind::FineGrainedPat,
+                CredentialStorage::Ciphertext {
+                    ciphertext: pat_ct.clone(),
+                    key_version: 2,
+                },
+            )),
+            granted_scopes: None,
+            missing_permissions: None,
+            permission_summary: None,
+            expires_at: Some(None),
+            last_checked_at: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        fx.store
+            .load_connection_ciphertext_meta(conn_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for expected in [prev_oauth_ct, pat_ct.as_slice()] {
+        assert!(
+            !fx.store
+                .rotate_connection_credential(conn_id, expected, b"BAD-OAUTH-OVERWRITE", 2, None)
+                .await
+                .unwrap()
+        );
+    }
+    let stored = fx
+        .store
+        .load_connection_credential(conn_id)
+        .await
+        .unwrap()
+        .expect("owner PAT ciphertext preserved");
+    assert_eq!(
+        stored,
+        CredentialStorage::Ciphertext {
+            ciphertext: pat_ct.clone(),
+            key_version: 2,
+        }
+    );
+    (edited.revision, pat_ct)
 }
 
 async fn assert_owner_reconnect_blocks_stale_cas(

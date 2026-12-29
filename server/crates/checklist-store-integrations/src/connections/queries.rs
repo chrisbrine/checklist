@@ -63,23 +63,22 @@ pub async fn load_connection_credential(
     decode_credential_storage(ct, kv, vault)
 }
 type CiphertextRow = (Option<Vec<u8>>, Option<i16>, Option<OffsetDateTime>);
-
 pub async fn load_connection_ciphertext_meta(
     db: &mut PgConnection,
     id: &str,
 ) -> Result<Option<StoredCiphertextMeta>, IntegrationStoreError> {
     let row: Option<CiphertextRow> = sqlx::query_as(
-        "SELECT credential_ciphertext, credential_key_version, expires_at
-         FROM checklist.integration_connections WHERE id = $1 AND state <> 'revoked'",
+        "SELECT credential_ciphertext, credential_key_version, expires_at \
+         FROM checklist.integration_connections WHERE id = $1 AND state <> 'revoked' AND credential_kind = 'oauth_token'",
     )
     .bind(id)
     .fetch_optional(db)
     .await?;
-    Ok(row.and_then(|(ct, kv, expires_at)| {
+    Ok(row.and_then(|(c, k, e)| {
         Some(StoredCiphertextMeta {
-            ciphertext: ct?,
-            key_version: kv?,
-            expires_at,
+            ciphertext: c?,
+            key_version: k?,
+            expires_at: e,
         })
     }))
 }
@@ -97,10 +96,9 @@ pub async fn rotate_connection_credential(
         ));
     }
     let res = sqlx::query(
-        "UPDATE checklist.integration_connections
-         SET credential_ciphertext = $2, credential_key_version = $3,
-             expires_at = $4, updated_at = clock_timestamp()
-         WHERE id = $1 AND state <> 'revoked' AND credential_ciphertext = $5",
+        "UPDATE checklist.integration_connections \
+         SET credential_ciphertext = $2, credential_key_version = $3, expires_at = $4, updated_at = clock_timestamp() \
+         WHERE id = $1 AND state <> 'revoked' AND credential_kind = 'oauth_token' AND credential_ciphertext = $5",
     )
     .bind(id)
     .bind(new_ciphertext)

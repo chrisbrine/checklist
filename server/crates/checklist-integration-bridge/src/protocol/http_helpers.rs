@@ -11,6 +11,7 @@ use reqwest::header::{
 };
 use reqwest::{Certificate, Client, ClientBuilder, Method, StatusCode as S, Url, redirect::Policy};
 use time::OffsetDateTime;
+use zeroize::Zeroize;
 
 use crate::error::{EdgeClientError, EgressError};
 use crate::protocol::{EdgeErrorBody, EdgeErrorEnvelope};
@@ -168,6 +169,14 @@ pub struct RedirectHopState {
     pub body: Option<Vec<u8>>,
 }
 
+impl Drop for RedirectHopState {
+    fn drop(&mut self) {
+        if let Some(body) = &mut self.body {
+            body.zeroize();
+        }
+    }
+}
+
 pub fn apply_redirect_hop(
     cur: HostPort<'_>,
     next: HostPort<'_>,
@@ -188,6 +197,9 @@ pub fn apply_redirect_hop(
     }
     let to_get = matches!(status, S::MOVED_PERMANENTLY | S::FOUND | S::SEE_OTHER);
     if to_get && !matches!(hop.method, Method::GET | Method::HEAD) {
+        if let Some(body) = &mut hop.body {
+            body.zeroize();
+        }
         (hop.method, hop.body) = (Method::GET, None);
         for h in [CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING] {
             hop.headers.remove(h);

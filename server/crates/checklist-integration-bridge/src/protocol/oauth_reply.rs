@@ -87,20 +87,20 @@ impl OAuthTokenReply {
 }
 
 fn stage_device_bundle(
-    (access_token, refresh_token): (String, Option<String>),
+    (mut access_token, mut refresh_token): (Zeroizing<String>, Option<Zeroizing<String>>),
     client_id: &str,
     (access_expires_at, refresh_expires_at): (Option<OffsetDateTime>, Option<OffsetDateTime>),
 ) -> Result<(Zeroizing<String>, Option<OffsetDateTime>), EdgeError> {
     let has_refresh = refresh_token.is_some();
     if !has_refresh && !access_token.starts_with('{') {
-        return Ok((Zeroizing::new(access_token), access_expires_at));
+        return Ok((access_token, access_expires_at));
     }
     if has_refresh && !is_valid_oauth_client_id(client_id) {
         return Err(DEVICE_INVALID);
     }
     let bundle = OAuthTokenBundle {
-        access_token,
-        refresh_token,
+        access_token: std::mem::take(&mut *access_token),
+        refresh_token: refresh_token.as_mut().map(|rt| std::mem::take(&mut **rt)),
         client_id: has_refresh.then(|| client_id.to_owned()),
         access_expires_at,
         refresh_expires_at: has_refresh.then_some(refresh_expires_at).flatten(),
@@ -196,21 +196,21 @@ fn build_rotated_bundle(
         parse_ttl_expiry(reply.expires_in, provider_id == "github", now, invalid())?;
     let parsed_refresh_exp =
         parse_ttl_expiry(reply.refresh_token_expires_in, true, now, invalid())?;
-    let access_token = take_valid_token(&mut reply.access_token, invalid())?;
+    let mut access_token = take_valid_token(&mut reply.access_token, invalid())?;
     let prior_rt = prior.refresh_token.as_deref().ok_or_else(invalid)?;
-    let (refresh_token, rotated) = match take_opt_valid_token(&mut reply.refresh_token, invalid())?
-    {
-        Some(new_rt) => {
-            let changed = new_rt != prior_rt;
-            (new_rt, changed)
-        }
-        None => (prior_rt.to_owned(), false),
-    };
+    let (mut refresh_token, rotated) =
+        match take_opt_valid_token(&mut reply.refresh_token, invalid())? {
+            Some(new_rt) => {
+                let changed = new_rt.as_str() != prior_rt;
+                (new_rt, changed)
+            }
+            None => (Zeroizing::new(prior_rt.to_owned()), false),
+        };
     let refresh_expires_at =
         parsed_refresh_exp.or_else(|| (!rotated).then_some(prior.refresh_expires_at).flatten());
     Ok(OAuthTokenBundle {
-        access_token,
-        refresh_token: Some(refresh_token),
+        access_token: std::mem::take(&mut *access_token),
+        refresh_token: Some(std::mem::take(&mut *refresh_token)),
         client_id: Some(client_id.to_owned()),
         access_expires_at,
         refresh_expires_at,
@@ -262,17 +262,21 @@ fn parse_ttl_expiry(
     }
 }
 
-fn take_valid_token(slot: &mut Option<String>, err: EdgeError) -> Result<String, EdgeError> {
+fn take_valid_token(
+    slot: &mut Option<String>,
+    err: EdgeError,
+) -> Result<Zeroizing<String>, EdgeError> {
     take_opt_valid_token(slot, err.clone())?.ok_or(err)
 }
 
 fn take_opt_valid_token(
     slot: &mut Option<String>,
     err: EdgeError,
-) -> Result<Option<String>, EdgeError> {
-    let Some(token) = slot.take() else {
+) -> Result<Option<Zeroizing<String>>, EdgeError> {
+    let Some(raw) = slot.take() else {
         return Ok(None);
     };
+    let token = Zeroizing::new(raw);
     is_valid_oauth_token(&token)
         .then_some(Some(token))
         .ok_or(err)

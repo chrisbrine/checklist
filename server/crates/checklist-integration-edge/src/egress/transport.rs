@@ -2,7 +2,7 @@
 use std::{sync::Arc, time::Instant};
 
 use checklist_integration_core::{IntegrationProviderManifest, SourceError};
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{Client, Response, StatusCode, Url, header::AUTHORIZATION};
 use time::OffsetDateTime;
 
 use super::{
@@ -13,12 +13,19 @@ use crate::client::{base_http_client_builder, parse_ca_pem_bundle};
 use crate::logging::{EdgeAuditRecord, EdgeOperationLabel, EdgeRouteLabel, emit_audit_log};
 use crate::{error::EgressError, rate_limit::RateLimitScheduler, rate_limit::ResponseRateHeaders};
 
+pub(super) struct RedirectOutcome {
+    pub(super) resp: Response,
+    pub(super) final_host: String,
+    pub(super) redirects_followed: usize,
+    pub(super) sent_auth_on_final_hop: bool,
+}
+
 pub(super) async fn run_redirect_chain(
     client: &EgressHttpClient,
     manifest: &IntegrationProviderManifest,
     req: &EgressRequest,
     rl: &RateLimitScheduler,
-) -> Result<(Response, String, usize), EgressError> {
+) -> Result<RedirectOutcome, EgressError> {
     let cfg_host = req.configured_host.as_deref();
     let mut url = Url::parse(&req.url).map_err(|_| EgressError::InvalidUrl)?;
     let (mut host, mut port) =
@@ -36,14 +43,25 @@ pub(super) async fn run_redirect_chain(
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(EgressError::RateLimited { retry_after_at });
         }
+        let sent_auth_on_final_hop = hop.headers.contains_key(AUTHORIZATION);
         if !redirect::is_redirect_status(status) {
-            return Ok((resp, host, hops));
+            return Ok(RedirectOutcome {
+                resp,
+                final_host: host,
+                redirects_followed: hops,
+                sent_auth_on_final_hop,
+            });
         }
         if req.reject_redirects {
             return Err(EgressError::InvalidRedirect);
         }
         if req.pass_through_redirects {
-            return Ok((resp, host, hops));
+            return Ok(RedirectOutcome {
+                resp,
+                final_host: host,
+                redirects_followed: hops,
+                sent_auth_on_final_hop,
+            });
         }
         let cur = redirect::HostPort { host: &host, port };
         (url, host, port) = advance_redirect(
@@ -142,7 +160,13 @@ fn find_egress_cause(err: &(dyn std::error::Error + 'static)) -> Option<EgressEr
 pub(super) fn check_attachment_status(
     status: StatusCode,
     filename: &str,
+    sent_auth_on_final_hop: bool,
 ) -> Result<(), SourceError> {
+    if status == StatusCode::UNAUTHORIZED && sent_auth_on_final_hop {
+        return Err(SourceError::CredentialRejected {
+            message: "provider rejected credential during attachment download".to_owned(),
+        });
+    }
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Err(SourceError::AttachmentAccessDenied {
             filename: filename.to_owned(),

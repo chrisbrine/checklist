@@ -1,5 +1,9 @@
 //! Owner-only RFC 8628 grants. Device secrets never cross the private edge boundary.
 #[cfg(test)]
+mod attachment_refresh_fixture;
+#[cfg(test)]
+mod attachment_refresh_tests;
+#[cfg(test)]
 mod bundle_tests;
 mod device;
 mod refresh;

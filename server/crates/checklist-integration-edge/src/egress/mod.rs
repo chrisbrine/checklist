@@ -21,6 +21,7 @@ use checklist_integration_core::{
     SourceError,
 };
 use reqwest::{Client, Method, Url, header::HeaderMap};
+use zeroize::Zeroize;
 
 use crate::{
     config::PinnedGiteaTarget,
@@ -59,6 +60,13 @@ pub struct EgressRequest {
     pub configured_host: Option<String>,
     pub scope_key: Option<String>,
     pub correlation_id: String,
+}
+impl Drop for EgressRequest {
+    fn drop(&mut self) {
+        if let Some(body) = &mut self.body {
+            body.zeroize();
+        }
+    }
 }
 impl std::fmt::Debug for EgressRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -179,16 +187,15 @@ impl EgressHttpClient {
         req: &EgressRequest,
         rl: &RateLimitScheduler,
     ) -> Result<EgressResponse, EgressError> {
-        let (resp, final_host, redirects_followed) =
-            transport::run_redirect_chain(self, m, req, rl).await?;
-        let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
-        let body = streaming::read_bounded_body(resp, req.max_response_bytes).await?;
+        let out = transport::run_redirect_chain(self, m, req, rl).await?;
+        let (status, headers) = (out.resp.status().as_u16(), out.resp.headers().clone());
+        let body = streaming::read_bounded_body(out.resp, req.max_response_bytes).await?;
         Ok(EgressResponse {
             status,
             headers,
             body,
-            final_host,
-            redirects_followed,
+            final_host: out.final_host,
+            redirects_followed: out.redirects_followed,
         })
     }
     pub async fn stream_attachment(
@@ -225,16 +232,16 @@ impl EgressHttpClient {
         sink: &mut dyn AttachmentSink,
         rl: &RateLimitScheduler,
     ) -> Result<DownloadedAttachment, SourceError> {
-        let (resp, _, _) = transport::run_redirect_chain(self, m, req, rl)
+        let out = transport::run_redirect_chain(self, m, req, rl)
             .await
             .map_err(|e| {
                 transport::log_egress_err(m, &req.correlation_id, started, &e);
                 e.into_attachment_source_error(filename, host)
             })?;
-        let status = resp.status();
-        transport::check_attachment_status(status, filename)?;
+        let status = out.resp.status();
+        transport::check_attachment_status(status, filename, out.sent_auth_on_final_hop)?;
         let dl =
-            streaming::stream_attachment_response(resp, filename, req.max_response_bytes, sink)
+            streaming::stream_attachment_response(out.resp, filename, req.max_response_bytes, sink)
                 .await?;
         let rec = (status.as_u16(), dl.bytes_written);
         transport::emit_egress_ok(
