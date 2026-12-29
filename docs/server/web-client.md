@@ -428,19 +428,35 @@ foreign projects and unlisted routes. Filters and example matches use
 canonical unpadded base64url with decoded limits of 8,192 and 2,048 bytes.
 
 The host filters response fields: a name that the page does not list is left
-out with all below it, so a newer server cannot close a page. Agents and
-Activity list the names of each kind of row. The app’s log notes an unlisted
-name once in a run and never its value, unless the page names it as unused.
-It also notes a read that the page may not ask, without its IDs. The host
-scopes cursors and validators to the view and supports conditional reads.
+out with all below it, so a newer server cannot close a page. Overview,
+Agents, Activity and project info list the names by their place, because
+their decoders refuse a known name in a new place. The app’s log notes an
+unlisted name once in a run and never its value, unless the page names it as
+unused. It also notes a read that the page may not ask, without its IDs. The
+host scopes cursors and validators to the view and supports conditional reads.
+
+An answer that the app cannot use, such as one with a row of another project,
+fails that read alone in an open page, as when the decoder refuses one. Only
+a refusal by the service ends access. A page that still starts follows live
+changes only after all its first lists, so one unreadable list keeps it from
+opening. The app then names the reason, except when the decoder refused the
+answer: that ends in “took too long to open”.
 
 [`page-names.json`](../../apps/macos/Tests/Shared/page-names.json) holds what
 each shared page reads, shows and leaves out on purpose. `PageNamesTests`
 keeps it equal to the app. The six browser suites of the server compare every
 answer with it and read each address once
-([`page_names.rs`](../../server/crates/checklist-difftest/tests/browser_support/page_names.rs)).
+([`pages`](../../server/crates/checklist-difftest/src/pages/mod.rs)).
+They also send each answer through the list and then through the decoder of the
+page, whose table is
+[`page_names.rs`](../../server/crates/checklist-difftest/tests/browser_support/page_names.rs).
 A new field or a new read therefore fails a test on either side until
-somebody shows it or leaves it out on purpose. The app’s existing event stream supplies
+somebody shows it or leaves it out on purpose, and a list cannot drop a name
+that the page needs. [`page-answers.json`](../../apps/macos/Tests/Shared/page-answers.json)
+keeps one real answer for each address. The suites compare its shape with the
+answer of today and print the new line when it differs. `RealAnswerTests`
+sends each one through the app’s own checks, which can refuse an answer too,
+and opens every packaged page on them. The app’s existing event stream supplies
 reconciled changes for `needs_you` and `media`, plus heartbeats. File
 requests must match displayed metadata. The host checks the exact target
 and original again for decided items and model sheets. Historical winners

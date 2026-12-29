@@ -39,15 +39,16 @@ final class PageAnswerTests: XCTestCase {
         }
     }
 
-    /// A page that stands on the screen and then reads `path`. The answer, and why the page ended.
-    private func read(_ path: String, _ fetch: @escaping @Sendable (ProjectionQuery) throws -> String) async -> (Wire?, DesktopFailure?) {
+    /// A page that stands on the screen and then reads `path`, or that still starts. The answer, and why the page ended.
+    private func read(_ path: String, starting: Bool = false,
+                      _ fetch: @escaping @Sendable (ProjectionQuery) throws -> String) async -> (Wire?, DesktopFailure?) {
         let host = host { (Data(try fetch($0).utf8), nil) }
         defer { host.close() }
         var failure: DesktopFailure?
         host.onFailure = { failure = $0 }
         _ = await ask(host, "open")
-        _ = await ask(host, "subscribe", ["after": "view_0"])
-        XCTAssertTrue(host.ready && !host.closed)
+        if !starting { _ = await ask(host, "subscribe", ["after": "view_0"]) }
+        XCTAssertTrue(host.ready != starting && !host.closed)
         let reply = await ask(host, "read", ["path": path, "validator": ""])
         XCTAssertEqual(host.closed, failure != nil)
         return (reply, failure)
@@ -102,13 +103,16 @@ final class PageAnswerTests: XCTestCase {
         }
     }
 
-    func testAnAnswerAboutSomethingElseEndsThePageWithItsOwnReason() async {
+    /// Every other list of an open page stays, and this one says that it could not be loaded. A page that still starts needs them all.
+    func testAnAnswerThatTheAppCannotUseCostsThePageOnlyThatRead() async {
         let foreign = linkedTake().replacingOccurrences(of: #""project_id":"p""#, with: #""project_id":"q""#)
         let other = #"{"data":{"item":{"summary":{"id":"s","project_id":"p"}}}}"#
-        for (path, answer) in [(waiting, foreign), (round, other)] {
-            let (reply, failure) = await read(path) { _ in answer }
-            XCTAssertEqual(failure, .mismatch)
-            XCTAssertNil(reply)
+        for (path, answer) in [(waiting, foreign), (round, other), (waiting, #"{"data":[]}"#), (waiting, "no JSON")] {
+            for starting in [false, true] {
+                let (reply, failure) = await read(path, starting: starting) { _ in answer }
+                XCTAssertEqual(failure, starting ? .mismatch : nil, answer)
+                XCTAssertNil(reply)
+            }
         }
     }
 

@@ -12,6 +12,9 @@ enum PageLog {
     /// The page asked for something that its surface or its cursor does not allow now.
     static func refused(_ read: NativeProjection.Route) { note("Refused a read of the page: " + read.shape) }
 
+    /// The answer does not fit the read, or a change made the read old. The page shows that in its own part.
+    static func unusable(_ read: NativeProjection.Route) { note("Could not use the answer to a read of the page: " + read.shape) }
+
     private static func note(_ text: String) {
         if isFirst(text, in: noted) { log.notice("\(text, privacy: .public)") }
     }

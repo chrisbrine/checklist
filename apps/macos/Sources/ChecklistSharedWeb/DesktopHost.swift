@@ -212,8 +212,9 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         } catch {
             if let (status, code) = refusal(error) { return ["status": status, "body": #"{"error":{"code":"\#(code)"}}"#] }
             if let ended = error as? ProjectEnded { end(ended.project) }
-            // Only the service can end access. The own checks of the app refuse an answer that does not fit.
-            else if WatchIssue(error) == .denied { fail(error is ClientError ? .revoked : .mismatch) }
+            // Only the service can end access. An open page loses this one read. One that still starts waits for all its first answers.
+            else if error is ClientError { if WatchIssue(error) == .denied { fail(.revoked) } }
+            else if !ready, DesktopReads.isUnusable(error) { fail(.mismatch) }
             throw error
         }
     }

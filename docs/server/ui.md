@@ -23,8 +23,9 @@ are missing or damaged, startup times out, the handshake fails or the web
 process stops, the page stays closed. The app shows **Page unavailable**,
 explains why and offers **Retry**. **Access to this project changed** stands
 there only when the service refused the read or the project left the window.
-An answer about another project or record closes the page as an answer that it
-can’t use. Retry opens the same page and checks its
+An answer that the app can’t use, such as one about another project, closes
+only a page that still starts, with that reason. In an open page it fails its
+own list, and the rest stays. Retry opens the same page and checks its
 files again. It cannot bypass verification or resend a command.
 
 A hidden Tickets or Epics window can wait for WebKit to resume before the
