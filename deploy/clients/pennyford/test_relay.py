@@ -167,10 +167,11 @@ class Releases(unittest.TestCase):
         self.switch(self.pin)
         saved = release.active(self.root)
         registry = self.registry({"unrelated": {}})
+        registry.docker.return_value = str(registry.path.stat().st_ino).encode()
         self.service.restart.side_effect = [RuntimeError("host failed"), None]
         with self.assertRaisesRegex(RuntimeError, "host failed"):
             release.switch(self.root, self.source, SETTINGS, self.publish(b"new"), self.service, registry)
-        registry.docker.assert_not_called()
+        registry.docker.assert_called_once_with("stat", "-c", "%i", "/shared/mcp.json")
         self.assertEqual(release.active(self.root), saved)
         self.assertFalse((self.root / "pending").exists())
 
@@ -194,12 +195,16 @@ class Releases(unittest.TestCase):
     def test_stale_bind_mount_aborts_before_mutating_and_avoids_recovery_loop(self):
         self.switch(self.pin)
         saved = release.active(self.root)
+        self.service.reset_mock()
         before = {"existing": {"command": "keep"}}
         registry = self.registry(before)
         registry.docker.return_value = b"999999999"
         with self.assertRaisesRegex(RuntimeError, "stale MCP file mount"):
             release.switch(self.root, self.source, SETTINGS, self.publish(b"next"), self.service, registry)
         self.assertEqual(release.active(self.root), saved)
+        self.assertEqual(list(self.root.glob("release-*")), [saved])
+        self.service.restart.assert_not_called()
+        self.service.stop.assert_not_called()
         self.assertFalse((self.root / "pending").exists())
         self.assertEqual(json.loads(registry.path.read_bytes())["mcpServers"], before)
         self.assertEqual(registry.docker.call_count, 1)

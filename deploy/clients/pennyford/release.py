@@ -178,9 +178,6 @@ def _activate(root, candidate, unchanged, prior, record, transaction, service, r
         service.restart()
     if registry is None:
         return
-    # Verify the container bind-mount is live before recording registration
-    # recovery state or mutating mcp.json, avoiding stale-mount recovery loops.
-    registry.check_mount()
     # A Fleet kit refresh can drop the registry entry while the old
     # release still serves every provider. Restore it on any upgrade.
     transaction["restore_registration"] = registry.inspect() or prior is not None
@@ -197,6 +194,7 @@ def switch(root, source, profile, pin, service, registry=None):
     verify(source, pin)
     if registry is not None:
         registry.inspect()  # Reject conflicts before changing the active service.
+        registry.check_mount()  # Fail fast on stale bind-mount before staging/restarting.
     unchanged = False
     if prior and source.samefile(prior / "checklist"):
         current = config(prior)

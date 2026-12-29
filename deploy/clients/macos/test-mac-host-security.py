@@ -1,8 +1,10 @@
 """Unit tests for shared Mac host security helpers and installer safety invariants."""
 
 import argparse
+import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,10 +12,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
-
-import mac_host_security as security
+_SPEC = importlib.util.spec_from_file_location("mac_host_security", HERE / "mac_host_security.py")
+security = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(security)
 
 PINNED_ROOT = """-----BEGIN CERTIFICATE-----
 MIIBojCCAUigAwIBAgIPIgSqaxsDr6MYqHdCPPalMAoGCCqGSM49BAMCMDAxLjAs
@@ -183,20 +184,58 @@ class InstallerSafetyTests(unittest.TestCase):
         stop.assert_not_called()
         start.assert_not_called()
 
-    def test_upgrade_post_stop_failure_restarts_supervisor(self):
-        root = scratch()
-        ctx = self._ctx(root)
-        order = []
-        with patch.dict(INSTALLER, {
-            "service_loaded": MagicMock(return_value=True),
-            "client": MagicMock(side_effect=lambda *a, **kw: order.append("client")),
-            "stop_service": MagicMock(side_effect=lambda: order.append("stop")),
-            "_publish_machine_state": MagicMock(side_effect=RuntimeError("init failed")),
-            "start_service": MagicMock(side_effect=lambda d: order.append(("start", d))),
-        }):
-            with self.assertRaisesRegex(RuntimeError, "init failed"):
-                INSTALLER["apply_installation"](ctx)
-        self.assertEqual(order, ["client", "stop", ("start", ctx["daemon"])])
+    def test_upgrade_post_stop_and_polling_failures_restart_supervisor(self):
+        cases = (
+            ("publish_error", "_publish_machine_state", RuntimeError("init failed"), ["client", "stop"]),
+            ("stop_poll_timeout", "stop_service", subprocess.TimeoutExpired(["/bin/launchctl", "print"], 10), ["client"]),
+            ("stop_poll_interrupt", "stop_service", KeyboardInterrupt(), ["client"]),
+        )
+        for name, failing_step, error, prefix in cases:
+            with self.subTest(case=name):
+                ctx = self._ctx(scratch())
+                order = []
+                hooks = {
+                    "service_loaded": MagicMock(return_value=True),
+                    "client": MagicMock(side_effect=lambda *a, **kw: order.append("client")),
+                    "stop_service": MagicMock(side_effect=lambda: order.append("stop")),
+                    "start_service": MagicMock(side_effect=lambda d: order.append(("start", d))),
+                }
+                hooks[failing_step] = MagicMock(side_effect=error)
+                with patch.dict(INSTALLER, hooks), self.assertRaises(type(error)):
+                    INSTALLER["apply_installation"](ctx)
+                self.assertEqual(order, [*prefix, ("start", ctx["daemon"])])
+
+    def test_scripts_do_not_prepend_script_dir_or_shadow_stdlib(self):
+        sandbox = scratch()
+        for name in (
+            "mac_host_security.py",
+            "prepare-mac-host-pairing.py",
+            "retire-fenced-host.py",
+            "install-mac-host.sh",
+        ):
+            shutil.copy2(HERE / name, sandbox / name)
+        for shadowed in ("base64.py", "uuid.py"):
+            (sandbox / shadowed).write_text("raise RuntimeError('stdlib shadowed!')\n", encoding="utf-8")
+        probe = (
+            "import pathlib, runpy, sys\n"
+            "sandbox = pathlib.Path(sys.argv[1])\n"
+            "for name in ('prepare-mac-host-pairing.py', 'retire-fenced-host.py'):\n"
+            "    ns = runpy.run_path(str(sandbox / name))\n"
+            "    assert str(sandbox) not in sys.path, (name, sys.path)\n"
+            "    assert ns['ORIGIN'].startswith('https://')\n"
+            "text = (sandbox / 'install-mac-host.sh').read_text(encoding='utf-8')\n"
+            "source = text.split(\"<<'PY'\\n\", 1)[1].rsplit('\\nPY', 1)[0]\n"
+            "ns = {'__name__': 'install_probe', '__file__': str(sandbox / 'install-mac-host.sh')}\n"
+            "exec(compile(source, str(sandbox / 'install-mac-host.sh'), 'exec'), ns)\n"
+            "assert str(sandbox) not in sys.path, sys.path\n"
+            "assert ns['ORIGIN'].startswith('https://')\n"
+        )
+        subprocess.run(
+            [sys.executable, "-I", "-B", "-c", probe, str(sandbox)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
 
 if __name__ == "__main__":

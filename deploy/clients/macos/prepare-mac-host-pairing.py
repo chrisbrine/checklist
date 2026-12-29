@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -12,11 +13,11 @@ import stat
 import subprocess
 import sys
 
-_HERE = str(pathlib.Path(__file__).resolve().parent)
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
-
-import mac_host_security as security
+_SPEC = importlib.util.spec_from_file_location(
+    "mac_host_security", pathlib.Path(__file__).resolve(strict=True).with_name("mac_host_security.py")
+)
+security = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(security)
 
 ORIGIN = security.ORIGIN
 SCOPES = {"claude": ("claude", "claude_desktop"), "codex": ("codex", "codex_desktop"),

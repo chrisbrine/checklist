@@ -33,11 +33,11 @@ pub fn valid_tool_use_id(id: &str) -> bool {
 /// `tool_use_id` matching `expected_sid` and root/sidechain expectations.
 pub fn tail_holds_call(tail: &[u8], tool_use_id: &str, expected_sid: &str, is_root: bool) -> bool {
     let needle = tool_use_id.as_bytes();
-    if !contains_bytes(tail, needle) {
+    if needle.is_empty() || memchr::memmem::find(tail, needle).is_none() {
         return false;
     }
     tail.split(|byte| *byte == b'\n')
-        .filter(|line| contains_bytes(line, needle))
+        .filter(|line| memchr::memmem::find(line, needle).is_some())
         .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
         .any(|line| line_holds_call(&line, tool_use_id, expected_sid, is_root))
 }
@@ -96,30 +96,6 @@ pub fn open_recent_file(
     }
     let changed = metadata.modified()?;
     Ok(is_recent(changed, now, window).then_some((file, changed)))
-}
-
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else {
-        return false;
-    };
-    let Some(last_start) = haystack.len().checked_sub(needle.len()) else {
-        return false;
-    };
-    let mut cursor = 0;
-    while cursor <= last_start {
-        let Some(offset) = haystack[cursor..=last_start]
-            .iter()
-            .position(|&b| b == first)
-        else {
-            return false;
-        };
-        let pos = cursor + offset;
-        if haystack[pos + 1..pos + needle.len()] == *rest {
-            return true;
-        }
-        cursor = pos + 1;
-    }
-    false
 }
 
 fn line_holds_call(
@@ -181,16 +157,16 @@ pub fn parse_uuid(stem: &str) -> Option<Uuid> {
 
 #[cfg(test)]
 mod search_tests {
-    use super::contains_bytes;
+    use super::tail_holds_call;
 
     #[test]
-    fn fast_byte_search_matches_edges_and_repeated_prefixes() {
-        assert!(!contains_bytes(b"abc", b""));
-        assert!(!contains_bytes(b"ab", b"abc"));
-        assert!(contains_bytes(b"abc", b"a"));
-        assert!(contains_bytes(b"abc", b"c"));
-        assert!(contains_bytes(b"aaab", b"aab"));
-        assert!(contains_bytes(b"{\"id\":\"toolu_01XYZ\"}", b"toolu_01XYZ"));
-        assert!(!contains_bytes(b"{\"id\":\"toolu_01XY\"}", b"toolu_01XYZ"));
+    fn tail_holds_call_uses_memmem_and_handles_empty_or_partial_ids() {
+        let line = br#"{"type":"assistant","sessionId":"sid-1","message":{"content":[{"type":"tool_use","id":"toolu_01XYZ","name":"mcp__checklist__task_list"}]}}"#;
+        let tail = [b"aaab\n".as_slice(), line.as_slice(), b"\n"].concat();
+        assert!(!tail_holds_call(&tail, "", "sid-1", true));
+        assert!(!tail_holds_call(&tail, "toolu_01XY", "sid-1", true));
+        assert!(!tail_holds_call(&tail, "toolu_01XYZZ", "sid-1", true));
+        assert!(tail_holds_call(&tail, "toolu_01XYZ", "sid-1", true));
+        assert!(!tail_holds_call(&tail, "toolu_01XYZ", "sid-2", true));
     }
 }

@@ -4,6 +4,7 @@
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,11 +13,11 @@ import stat
 import subprocess
 import sys
 
-_HERE = str(Path(__file__).resolve().parent)
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
-
-import mac_host_security as security
+_SEC = importlib.util.spec_from_file_location(
+    "mac_host_security", Path(__file__).resolve(strict=True).with_name("mac_host_security.py")
+)
+security = importlib.util.module_from_spec(_SEC)
+_SEC.loader.exec_module(security)
 
 MACHINE = Path("/Library/ChecklistMachine")
 LABEL = "system/com.checklist.mac-supervisor"

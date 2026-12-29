@@ -6,6 +6,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec /usr/bin/python3 -I -B - "$SCRIPT_DIR" "$@" <<'PY'
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -17,12 +18,17 @@ import subprocess
 import sys
 import time
 
-if __name__ == "__main__" and len(sys.argv) > 1:
-    _script_dir = str(pathlib.Path(sys.argv[1]).resolve(strict=True))
-    if _script_dir not in sys.path:
-        sys.path.insert(0, _script_dir)
-
-import mac_host_security as security
+_security_dir = (
+    pathlib.Path(sys.argv[1])
+    if __name__ == "__main__" and len(sys.argv) > 1
+    else pathlib.Path(__file__).parent
+)
+_security_path = _security_dir.resolve(strict=True) / "mac_host_security.py"
+_security_spec = importlib.util.spec_from_file_location("mac_host_security", _security_path)
+if _security_spec is None or _security_spec.loader is None:
+    raise ImportError(f"cannot load {_security_path}")
+security = importlib.util.module_from_spec(_security_spec)
+_security_spec.loader.exec_module(security)
 
 ORIGIN = security.ORIGIN
 CLI = "/Library/ChecklistMachine/checklist"
@@ -477,10 +483,10 @@ def apply_installation(ctx):
         write_client()
     stopped = False
     started = False
-    if was_loaded:
-        stop_service()
-        stopped = True
     try:
+        if was_loaded:
+            stopped = True
+            stop_service()
         _publish_machine_state(ctx)
         if not was_loaded:
             write_client()
