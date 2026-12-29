@@ -1,6 +1,7 @@
 //! Select the held Antigravity conversation whose log matches the MCP request.
 
 mod fallback;
+mod poll;
 
 use crate::{
     Refusal,
@@ -8,8 +9,10 @@ use crate::{
     gemini_paths::transcript_timestamp,
 };
 use fallback::{CompactPlanner, full_fallback_match, needs_full_fallback};
+use poll::{FileStamp, PollState, scan_held};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs::File,
     io, thread,
     time::{Duration, Instant, SystemTime},
@@ -28,7 +31,6 @@ pub enum TranscriptFile {
 }
 
 impl TranscriptFile {
-    /// Fixed leaf filename inside `<brain>/<conversation>/.system_generated/logs/`.
     pub const fn file_name(self) -> &'static str {
         match self {
             Self::Compact => "transcript.jsonl",
@@ -58,16 +60,16 @@ pub fn select(
     let params = &request["params"];
     let name = params["name"].as_str().ok_or(Refusal::AmbiguousSession)?;
     let empty = Value::Object(Default::default());
-    let arguments = args_or_empty(&params["arguments"], &empty);
     let target = CallTarget {
         name,
-        arguments,
+        arguments: args_or_empty(&params["arguments"], &empty),
         empty: &empty,
     };
     let deadline = (!budget.is_zero()).then(|| Instant::now() + budget);
     let reserve = FINAL_SCAN_RESERVE.min(budget / 2);
+    let mut cache: BTreeMap<Uuid, PollState> = BTreeMap::new();
     loop {
-        let matches = scan_held(held, &open, &target, deadline)?;
+        let matches = scan_held(held, &open, &target, deadline, &mut cache)?;
         let now = SystemTime::now();
         if let Some(id) = pending_match(&matches, now)? {
             check_deadline(deadline)?;
@@ -77,7 +79,6 @@ pub fn select(
             return unique_recent(&matches, now).ok_or(Refusal::AmbiguousSession);
         };
         let remaining = end.saturating_duration_since(Instant::now());
-        // Keep the final scan inside the caller's deadline before falling back.
         if remaining <= reserve {
             let chosen = unique_recent(&matches, now).ok_or(Refusal::AmbiguousSession)?;
             check_deadline(deadline)?;
@@ -87,37 +88,18 @@ pub fn select(
     }
 }
 
-fn scan_held(
-    held: &[Uuid],
-    open: &impl Fn(Uuid, TranscriptFile) -> io::Result<File>,
-    target: &CallTarget<'_>,
-    deadline: Option<Instant>,
-) -> Result<Vec<(Uuid, TranscriptMatch)>, Refusal> {
-    let mut matches = Vec::new();
-    for &id in held {
-        check_deadline(deadline)?;
-        if let Some(matched) = transcript_match(id, open, target, deadline)? {
-            matches.push((id, matched));
-        }
-    }
-    check_deadline(deadline)?;
-    Ok(matches)
-}
-
 pub(super) fn check_deadline(deadline: Option<Instant>) -> Result<(), Refusal> {
-    if deadline.is_some_and(|end| Instant::now() >= end) {
-        return Err(Refusal::AmbiguousSession);
-    }
-    Ok(())
+    deadline
+        .is_none_or(|end| Instant::now() < end)
+        .then_some(())
+        .ok_or(Refusal::AmbiguousSession)
 }
 
 fn pending_match(
     matches: &[(Uuid, TranscriptMatch)],
     now: SystemTime,
 ) -> Result<Option<Uuid>, Refusal> {
-    let mut pending = matches
-        .iter()
-        .filter(|(_, found)| found.in_flight && found.recent(now));
+    let mut pending = matches.iter().filter(|(_, m)| m.in_flight && m.recent(now));
     match (pending.next(), pending.next()) {
         (Some((id, _)), None) => Ok(Some(*id)),
         (Some(_), Some(_)) => Err(Refusal::AmbiguousSession),
@@ -125,24 +107,24 @@ fn pending_match(
     }
 }
 
-struct TranscriptMatch {
+#[derive(Clone)]
+pub(super) struct TranscriptMatch {
     in_flight: bool,
     planner_time: SystemTime,
     mtime: SystemTime,
     full_mtime: Option<SystemTime>,
 }
-
 impl TranscriptMatch {
     fn recent(&self, now: SystemTime) -> bool {
         [Some(self.mtime), Some(self.planner_time), self.full_mtime]
             .into_iter()
             .flatten()
-            .all(|time| now.duration_since(time).is_ok_and(|age| age <= RECENT))
+            .all(|t| now.duration_since(t).is_ok_and(|age| age <= RECENT))
     }
 }
 
 fn unique_recent(matches: &[(Uuid, TranscriptMatch)], now: SystemTime) -> Option<Uuid> {
-    let mut recent = matches.iter().filter(|(_, found)| found.recent(now));
+    let mut recent = matches.iter().filter(|(_, m)| m.recent(now));
     match (recent.next(), recent.next()) {
         (Some((id, _)), None) => Some(*id),
         _ => None,
@@ -159,21 +141,12 @@ struct CompactRead {
 }
 
 fn read_compact_planner(
-    id: Uuid,
-    open: &impl Fn(Uuid, TranscriptFile) -> io::Result<File>,
+    file: &mut File,
+    stamp: FileStamp,
     deadline: Option<Instant>,
 ) -> Result<Option<CompactRead>, Refusal> {
     check_deadline(deadline)?;
-    let Ok(mut file) = open(id, TranscriptFile::Compact) else {
-        return Ok(None);
-    };
-    let Ok(meta) = file.metadata() else {
-        return Ok(None);
-    };
-    let Ok(mtime) = meta.modified() else {
-        return Ok(None);
-    };
-    let tail = match read_tail_until(&mut file, deadline) {
+    let tail = match read_tail_until(file, deadline) {
         Ok(tail) => tail,
         Err(Refusal::AmbiguousSession) => return Err(Refusal::AmbiguousSession),
         Err(_) => return Ok(None),
@@ -184,54 +157,53 @@ fn read_compact_planner(
     let Some(planner_time) = planner_time(&planner) else {
         return Ok(None);
     };
-    let complete = covers_whole_file(meta.len(), &tail);
+    let complete = covers_whole_file(stamp.len, &tail);
     Ok(Some(CompactRead {
         line_index,
         following,
         planner,
         planner_time,
-        mtime,
+        mtime: stamp.mtime,
         complete,
     }))
 }
 
 fn transcript_match(
     id: Uuid,
+    compact_file: &mut File,
+    compact_stamp: FileStamp,
     open: &impl Fn(Uuid, TranscriptFile) -> io::Result<File>,
     target: &CallTarget<'_>,
     deadline: Option<Instant>,
-) -> Result<Option<TranscriptMatch>, Refusal> {
-    let Some(read) = read_compact_planner(id, open, deadline)? else {
-        return Ok(None);
+) -> Result<(Option<TranscriptMatch>, bool, Option<FileStamp>), Refusal> {
+    let Some(read) = read_compact_planner(compact_file, compact_stamp, deadline)? else {
+        return Ok((None, false, None));
     };
     let Some(calls) = read.planner["tool_calls"].as_array() else {
-        return Ok(None);
+        return Ok((None, false, None));
+    };
+    let make = |full_mtime| TranscriptMatch {
+        in_flight: read.following == 0,
+        planner_time: read.planner_time,
+        mtime: read.mtime,
+        full_mtime,
     };
     if calls.iter().any(|call| call_matches(call, target, false)) {
-        return Ok(Some(TranscriptMatch {
-            in_flight: read.following == 0,
-            planner_time: read.planner_time,
-            mtime: read.mtime,
-            full_mtime: None,
-        }));
+        return Ok((Some(make(None)), false, None));
     }
     if !needs_full_fallback(&read.planner, calls, target.name) {
-        return Ok(None);
+        return Ok((None, false, None));
     }
+    let full_stamp = open(id, TranscriptFile::Full)
+        .ok()
+        .and_then(|f| FileStamp::of(&f));
     let compact = CompactPlanner {
         value: read.planner,
         time: read.planner_time,
         line_index: read.complete.then_some(read.line_index),
     };
-    let Some(full_mtime) = full_fallback_match(id, open, &compact, target, deadline)? else {
-        return Ok(None);
-    };
-    Ok(Some(TranscriptMatch {
-        in_flight: read.following == 0,
-        planner_time: read.planner_time,
-        mtime: read.mtime,
-        full_mtime: Some(full_mtime),
-    }))
+    let matched = full_fallback_match(id, open, &compact, target, deadline)?.map(|m| make(Some(m)));
+    Ok((matched, true, full_stamp))
 }
 
 pub(super) fn latest_planner(
@@ -245,9 +217,8 @@ fn latest_planner_with(
     tail: &[u8],
     mut check: impl FnMut() -> Result<(), Refusal>,
 ) -> Result<Option<(usize, usize, Value)>, Refusal> {
-    let mut following = 0usize;
-    let mut end = tail.len();
-    for line in tail.rsplit(|byte| *byte == b'\n') {
+    let (mut following, mut end) = (0usize, tail.len());
+    for line in tail.rsplit(|&b| b == b'\n') {
         check()?;
         let start = end - line.len();
         end = start.saturating_sub(1);
@@ -255,7 +226,7 @@ fn latest_planner_with(
             continue;
         };
         if value["type"] == "PLANNER_RESPONSE" {
-            let line_index = tail[..start].iter().filter(|&&byte| byte == b'\n').count();
+            let line_index = tail[..start].iter().filter(|&&b| b == b'\n').count();
             return Ok(Some((line_index, following, value)));
         }
         following += 1;
@@ -276,12 +247,14 @@ pub(super) fn call_matches(call: &Value, target: &CallTarget<'_>, full: bool) ->
         return call["name"] == target.name
             && args_or_empty(args, target.empty) == target.arguments;
     }
-    let server = decode_name(&args["ServerName"], full);
-    let tool = decode_name(&args["ToolName"], full);
+    let (server, tool) = (
+        decode_name(&args["ServerName"], full),
+        decode_name(&args["ToolName"], full),
+    );
     let Some(parsed) = decode_arguments(&args["Arguments"], full) else {
         return false;
     };
-    server.is_some_and(|server| is_checklist_server(&server))
+    server.is_some_and(|s| is_checklist_server(&s))
         && tool.as_deref() == Some(target.name)
         && args_or_empty(&parsed, target.empty) == target.arguments
 }
@@ -292,20 +265,19 @@ pub(super) fn is_checklist_server(server: &str) -> bool {
 
 pub(super) fn decode_name(value: &Value, full: bool) -> Option<String> {
     let text = value.as_str()?;
-    if let Ok(unquoted) = serde_json::from_str::<String>(text) {
-        return Some(unquoted);
-    }
-    full.then(|| text.to_owned())
+    serde_json::from_str::<String>(text)
+        .ok()
+        .or_else(|| full.then(|| text.to_owned()))
 }
 
 fn decode_arguments(value: &Value, full: bool) -> Option<Value> {
     if let Some(text) = value.as_str() {
-        return serde_json::from_str(text).ok();
+        serde_json::from_str(text).ok()
+    } else if value.is_null() {
+        Some(Value::Null)
+    } else {
+        (full && value.is_object()).then(|| value.clone())
     }
-    if value.is_null() {
-        return Some(Value::Null);
-    }
-    (full && value.is_object()).then(|| value.clone())
 }
 
 fn args_or_empty<'a>(args: &'a Value, empty: &'a Value) -> &'a Value {

@@ -1,11 +1,12 @@
 //! Workspace catalogs in `<dir>/catalog.json` (0600); equal catalogs share one `Arc`.
+use crate::declared::VersionedStore;
 use checklist_client::commands::mcp::WORKSPACE_ADAPTED;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use uuid::Uuid;
 
@@ -31,7 +32,6 @@ const OPEN_FLAGS: (i32, i32) = (0o104_000, 40);
     ))
 ))]
 const OPEN_FLAGS: (i32, i32) = (0o404_000, 40);
-
 type Entries = BTreeMap<String, Arc<[Value]>>;
 static SHARED: Mutex<Vec<Weak<[Value]>>> = Mutex::new(Vec::new());
 #[cfg(test)]
@@ -47,7 +47,6 @@ pub enum CatalogMode {
 pub struct Tools {
     pub shared: Arc<[Value]>,
     pub host: Vec<Value>,
-    /// Why the conversation's folder gives it no binding; `None` when it has one.
     pub folder: Option<crate::FolderNotice>,
 }
 impl Tools {
@@ -58,8 +57,8 @@ impl Tools {
 fn intern(schemas: Vec<Value>) -> Arc<[Value]> {
     let mut live = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     live.retain(|c| c.strong_count() > 0);
-    let mut iter = live.iter().filter_map(Weak::upgrade);
-    if let Some(c) = iter.find(|c| same_catalog(c, &schemas)) {
+    let mut up = live.iter().filter_map(Weak::upgrade);
+    if let Some(c) = up.find(|c| same_catalog(c, &schemas)) {
         return c;
     }
     let catalog = Arc::from(schemas);
@@ -75,9 +74,9 @@ fn same_catalog(shared: &[Value], schemas: &[Value]) -> bool {
     DEEP_COMPARISONS.with(|c| c.set(c.get() + 1));
     shared == schemas
 }
+#[derive(Clone)]
 pub struct Catalogs {
-    dir: PathBuf,
-    entries: Mutex<Entries>,
+    store: VersionedStore<Entries>,
 }
 impl Catalogs {
     pub fn open(dir: &Path, owner_uid: u32) -> Self {
@@ -91,42 +90,69 @@ impl Catalogs {
         };
         let entries = stored.into_iter().map(|(w, s)| (w, intern(s))).collect();
         Self {
-            dir: dir.to_owned(),
-            entries: Mutex::new(entries),
+            store: VersionedStore::new(dir, entries),
         }
     }
     pub fn get(&self, ws: &str) -> Arc<[Value]> {
-        let guard = self.entries.lock().ok();
-        guard.and_then(|e| e.get(ws).cloned()).unwrap_or_default()
+        self.store
+            .entries
+            .lock()
+            .ok()
+            .and_then(|e| e.get(ws).cloned())
+            .unwrap_or_default()
     }
     pub fn remember(&self, ws: &str, schemas: Vec<Value>) -> Arc<[Value]> {
         self.remember_with_mode(ws, schemas, CatalogMode::Full)
     }
     pub fn remember_with_mode(&self, ws: &str, s: Vec<Value>, mode: CatalogMode) -> Arc<[Value]> {
+        let (own, dirty) = self.stage_remember(ws, s, mode);
+        if let Some((v, snap)) = dirty {
+            self.store
+                .persist_sync(FILE, "tool catalog", v, || encode_catalog(&snap));
+        }
+        own
+    }
+    pub async fn remember_async(&self, ws: &str, s: Vec<Value>, mode: CatalogMode) -> Arc<[Value]> {
+        let (own, dirty) = self.stage_remember(ws, s, mode);
+        if let Some((v, snap)) = dirty {
+            let _ = self
+                .store
+                .persist_bg(FILE, "tool catalog", v, move || encode_catalog(&snap))
+                .await;
+        }
+        own
+    }
+    fn stage_remember(
+        &self,
+        ws: &str,
+        s: Vec<Value>,
+        m: CatalogMode,
+    ) -> (Arc<[Value]>, Option<(u64, Entries)>) {
         let own = intern(s);
-        let Ok(mut entries) = self.entries.lock() else {
-            return own;
+        let Ok(mut entries) = self.store.entries.lock() else {
+            return (own, None);
         };
         let prev = entries.get(ws);
-        let persisted = match prev {
-            Some(p) if mode == CatalogMode::PreserveCapture && !p.is_empty() => {
+        let kept = match prev {
+            Some(p) if m == CatalogMode::PreserveCapture && !p.is_empty() => {
                 intern(merge_catalog(p, &own))
             }
             _ => Arc::clone(&own),
         };
-        if prev.is_some_and(|k| Arc::ptr_eq(k, &persisted)) {
-            return own;
+        if prev.is_some_and(|k| Arc::ptr_eq(k, &kept)) {
+            return (own, None);
         }
-        entries.insert(ws.to_owned(), persisted);
-        save_entries(&self.dir, &entries);
-        own
+        entries.insert(ws.to_owned(), kept);
+        (own, Some((self.store.next_version(), entries.clone())))
     }
 }
 fn merge_catalog(existing: &[Value], fresh: &[Value]) -> Vec<Value> {
-    let old: BTreeMap<&str, &Value> = existing
-        .iter()
-        .filter_map(|t| Some((t["name"].as_str()?, t)))
-        .collect();
+    let mut old = BTreeMap::new();
+    for t in existing {
+        if let Some(n) = t["name"].as_str() {
+            old.insert(n, t);
+        }
+    }
     let mut out = Vec::with_capacity(fresh.len());
     for tool in fresh {
         let name = tool["name"]
@@ -158,20 +184,20 @@ fn is_ws_adapted(tool: &Value) -> bool {
         _ => false,
     }
 }
-fn save_entries(dir: &Path, entries: &Entries) {
+fn encode_catalog(entries: &Entries) -> serde_json::Result<Vec<u8>> {
     let stored: BTreeMap<&str, &[Value]> = entries
         .iter()
         .map(|(w, s)| (w.as_str(), s.as_ref()))
         .collect();
-    let raw = serde_json::to_vec(&stored).map_err(io::Error::other);
-    if let Err(e) = raw.and_then(|b| write_private(dir, FILE, &b)) {
-        eprintln!("checklist-container-host: tool catalog not saved: {e}");
-    }
+    serde_json::to_vec(&stored)
 }
 pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temp = dir.join(format!(".{name}.{}", Uuid::new_v4()));
-    let mut opt = OpenOptions::new();
-    let mut file = opt.write(true).create_new(true).mode(0o600).open(&temp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
     let res = (|| {
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.write_all(bytes)?;

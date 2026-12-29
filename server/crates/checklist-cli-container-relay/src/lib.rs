@@ -29,15 +29,15 @@ mod supervisor;
 mod t3;
 
 pub use catalog::{CatalogMode, Catalogs, Tools, write_private};
-pub use consumer::{HintMachine, MachineSource, hint_renewal_window, spawn};
-pub use declared::{DeclaredCatalogs, channel_key};
 pub use checklist_cli_container_folder::{EnrollRefusal, FolderNotice, bind as workspace_bind};
+pub use consumer::{HintMachine, MachineSource, hint_renewal_window, spawn_on};
+pub use declared::{DeclaredCatalogs, channel_key};
 pub use refusal::{Refusal, retry_transient_holder, unavailable};
 pub use registry::{Provider, Registration, Registry, Serving};
 pub use session_cache::{ConversationTarget, SessionCache, SessionKey};
 pub use session_reuse::{
     ActiveSession, EnrollmentFailure, ReuseTarget, accept_loop, read_only_socket_path,
-    resume_or_enroll, spawn_accept,
+    resume_or_enroll,
 };
 pub use supervisor::{RECHECK_BOUND, Supervisor};
 pub use t3::ProcessProbe;

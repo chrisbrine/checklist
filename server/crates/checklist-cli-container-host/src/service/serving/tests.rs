@@ -13,6 +13,7 @@ use std::os::{
     unix::fs::{PermissionsExt, symlink},
 };
 use std::path::PathBuf;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
 
 const ORIGIN: &str = "https://checklist.example.test";
@@ -89,17 +90,16 @@ impl Fixture {
         let proc = self.dir.join("proc");
         let cwd = fixture_cwd(&Process::new(&proc, 40)).unwrap();
         let routes = [Cwd::exact, Cwd::subdir, Cwd::linked, Cwd::fallback];
-        let route = routes.into_iter().find_map(|r| r(&cwd, &issuer).unwrap());
+        let route = routes
+            .into_iter()
+            .find_map(|r| r(&cwd, &issuer).unwrap())
+            .unwrap();
         let mut cfg = vec![("synthetic".to_owned(), APPROVED.to_owned())];
         if sibling {
             cfg.push(("other".into(), SIBLING.into()));
         }
-        let ch = fake_channel(proc, issuer, read_only, cfg);
-        (
-            ch,
-            route.unwrap(),
-            Arc::new(MachineStore::open(&self.dir.join("state")).unwrap()),
-        )
+        let store = Arc::new(MachineStore::open(&self.dir.join("state")).unwrap());
+        (fake_channel(proc, issuer, read_only, cfg), route, store)
     }
     async fn initial_tools(&self, serving: &Serving, can_cap: fn() -> bool) -> Vec<String> {
         let (issuers, reg) = (Issuers::new(&self.dir), Registry::default());
@@ -108,11 +108,11 @@ impl Fixture {
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}});
         let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
         let replies = exchange(&mut host, &[init, list]).await;
-        let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        tools
+        replies[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter_map(|t| t["name"].as_str())
-            .map(str::to_owned)
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
             .collect()
     }
 }
@@ -135,7 +135,7 @@ fn sessions<'a>(
         issuers,
         registry,
         supervisor,
-        claude: ClaudeCalls::default(),
+        claude: Arc::new(ClaudeCalls::default()),
         host_can_capture,
         read_cwd: fixture_cwd,
     }
@@ -201,18 +201,36 @@ fn fake_channel(
     })
 }
 async fn exchange(host: &mut impl Host, requests: &[Value]) -> Vec<Value> {
+    exchange_frames(host, requests, false).await
+}
+async fn read_replies(replies: tokio::io::DuplexStream, limit: Option<usize>) -> Vec<Value> {
+    let (mut lines, mut seen) = (BufReader::new(replies).lines(), Vec::new());
+    while limit.is_none_or(|n| seen.len() < n) {
+        let Some(line) = lines.next_line().await.unwrap() else {
+            break;
+        };
+        seen.push(serde_json::from_str(&line).unwrap());
+    }
+    seen
+}
+async fn exchange_frames(
+    host: &mut impl Host,
+    requests: &[Value],
+    close_early: bool,
+) -> Vec<Value> {
     let ((mut client, input), (output, replies)) = (duplex(64 * 1024), duplex(64 * 1024));
     let provider = async move {
-        for request in requests {
-            let frame = format!("{request}\n");
-            client.write_all(frame.as_bytes()).await.unwrap();
+        for req in requests {
+            client
+                .write_all(format!("{req}\n").as_bytes())
+                .await
+                .unwrap();
         }
-        let mut lines = BufReader::new(replies).lines();
-        let mut seen = Vec::new();
-        while seen.len() < requests.len() {
-            let line = lines.next_line().await.unwrap().expect("a reply line");
-            seen.push(serde_json::from_str(&line).unwrap());
+        if close_early {
+            drop(client);
+            return read_replies(replies, None).await;
         }
+        let seen = read_replies(replies, Some(requests.len())).await;
         drop(client);
         seen
     };
@@ -220,7 +238,6 @@ async fn exchange(host: &mut impl Host, requests: &[Value]) -> Vec<Value> {
     served.unwrap();
     seen
 }
-
 fn catalog(tool: &str) -> Vec<Value> {
     vec![
         json!({"name":tool,"annotations":{"readOnlyHint":true}}),
@@ -233,7 +250,7 @@ fn remember_everywhere(store: &MachineStore, paths: &[&str], tools: &[Value]) {
     }
 }
 fn lists(tools: &[String], name: &str) -> bool {
-    tools.iter().any(|tool| tool == name)
+    tools.iter().any(|t| t == name)
 }
 #[tokio::test]
 async fn a_bindable_folder_lists_its_catalog_and_work_source_capture_before_any_call() {
@@ -273,30 +290,31 @@ async fn a_bindable_folder_without_its_own_catalog_lists_the_approved_workspace_
 #[tokio::test]
 async fn read_only_channels_and_other_folders_list_no_work_source_capture() {
     let fixture = Fixture::new();
-    let cases = [
-        ("read-only bindable folder", FOLDER, true, false),
-        ("read-only approved workspace", APPROVED, true, false),
-        ("linked worktree outside /workspaces", LINKED, false, false),
-        ("scratch folder outside /workspaces", SCRATCH, false, false),
+    for (label, cwd, ro, sibling) in [
+        ("ro bindable", FOLDER, true, false),
+        ("ro approved", APPROVED, true, false),
+        ("linked outside", LINKED, false, false),
+        ("scratch outside", SCRATCH, false, false),
         (
-            "folder nested in a bindable folder",
+            "nested bindable",
             "/workspaces/project/nested",
             false,
             false,
         ),
-        ("the /workspaces root", "/workspaces", false, false),
-        ("folder that another issuer approved", SIBLING, false, true),
-    ];
-    for (label, cwd, read_only, sibling) in cases {
-        let serving = fixture.channel(cwd, read_only, sibling);
+        ("/workspaces root", "/workspaces", false, false),
+        ("sibling issuer", SIBLING, false, true),
+    ] {
+        let serving = fixture.channel(cwd, ro, sibling);
         remember_everywhere(
             &serving.2,
             &[APPROVED, FOLDER, SIBLING, cwd],
             &catalog("tool"),
         );
         let tools = fixture.initial_tools(&serving, || true).await;
-        assert!(lists(&tools, "tool"), "{label}");
-        assert!(!lists(&tools, "work_source_capture"), "{label}");
+        assert!(
+            lists(&tools, "tool") && !lists(&tools, "work_source_capture"),
+            "{label}"
+        );
     }
     let serving = fixture.channel(APPROVED, false, false);
     serving.2.catalogs.remember(APPROVED, catalog("tool"));
@@ -335,12 +353,12 @@ fn host_capture_probe(available: bool) -> fn() -> bool {
 #[tokio::test]
 async fn stored_catalog_recovers_work_source_capture_for_capture_capable_channels_only() {
     let fixture = Fixture::new();
-    let worker_without_capture = [
+    let worker = [
         json!({"name":"work_submit","annotations":{"readOnlyHint":false}}),
         json!({"name":"attachment_add","annotations":{"readOnlyHint":false}}),
         json!({"name":"task_get","annotations":{"readOnlyHint":true}}),
     ];
-    for (label, cwd, read_only, sibling, host_can, expected) in [
+    for (label, cwd, ro, sibling, host_can, expected) in [
         ("approved writable", APPROVED, false, false, true, true),
         ("bindable writable", FOLDER, false, false, true, true),
         ("no host git", APPROVED, false, false, false, false),
@@ -350,9 +368,9 @@ async fn stored_catalog_recovers_work_source_capture_for_capture_capable_channel
         ("scratch outside", SCRATCH, false, false, true, false),
         ("sibling-approved folder", SIBLING, false, true, true, false),
     ] {
-        let serving = fixture.channel(cwd, read_only, sibling);
-        assert_catalog_mode(label, read_only, serving.1.git_capture_allowed());
-        remember_everywhere(&serving.2, &[APPROVED, FOLDER], &worker_without_capture);
+        let serving = fixture.channel(cwd, ro, sibling);
+        assert_catalog_mode(label, ro, serving.1.git_capture_allowed());
+        remember_everywhere(&serving.2, &[APPROVED, FOLDER], &worker);
         let tools = fixture
             .initial_tools(&serving, host_capture_probe(host_can))
             .await;
@@ -363,14 +381,15 @@ async fn stored_catalog_recovers_work_source_capture_for_capture_capable_channel
 async fn restricted_stored_catalog_does_not_gain_work_source_capture() {
     let fixture = Fixture::new();
     let restricted = fixture.channel(APPROVED, false, false);
-    let only_get = vec![json!({"name":"task_get","annotations":{"readOnlyHint":true}})];
-    restricted.2.catalogs.remember(APPROVED, only_get);
+    restricted.2.catalogs.remember(
+        APPROVED,
+        vec![json!({"name":"task_get","annotations":{"readOnlyHint":true}})],
+    );
     assert!(!lists(
         &fixture.initial_tools(&restricted, || true).await,
         "work_source_capture"
     ));
 }
-
 mod ended_tests;
 mod proof_tests;
 mod relay_tests;

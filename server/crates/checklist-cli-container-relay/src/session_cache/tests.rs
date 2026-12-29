@@ -214,11 +214,11 @@ async fn child_waits_for_verified_parent_enrollment() {
     let (before, mut received) = tokio::sync::oneshot::channel();
     let mut pending = std::pin::pin!(cache.enroll_child(
         &key,
-        async || {
+        || async {
             before.send(()).unwrap();
             Ok::<_, &str>(parent)
         },
-        async |id| Ok(id),
+        |id| async move { Ok(id) },
         |_| true,
     ));
     tokio::select! {
@@ -239,8 +239,10 @@ async fn child_cannot_get_a_parent_id_when_bootstrap_refuses() {
     let failed = cache
         .enroll_child(
             &key,
-            async || Err("parent enrollment refused"),
-            async |_| -> Result<(), &str> { panic!("child enrolled without a parent") },
+            || async { Err("parent enrollment refused") },
+            |_| -> std::future::Ready<Result<(), &str>> {
+                panic!("child enrolled without a parent")
+            },
             |_| true,
         )
         .await;
@@ -256,20 +258,17 @@ async fn child_retries_once_with_a_fresh_root_after_cached_parent_refusal() {
     let fresh = Uuid::new_v4();
     cache.remember_parent(&key, (stale, 5));
     let mut attempts = Vec::new();
+    let bootstrap = || async {
+        assert_eq!(cache.parent_session(&key), None);
+        cache.remember_parent(&key, (fresh, 1));
+        Ok(fresh)
+    };
+    let mut try_child = |parent| {
+        attempts.push(parent);
+        std::future::ready((parent != stale).then_some(parent).ok_or("revoked parent"))
+    };
     let result = cache
-        .enroll_child(
-            &key,
-            async || {
-                assert_eq!(cache.parent_session(&key), None);
-                cache.remember_parent(&key, (fresh, 1));
-                Ok(fresh)
-            },
-            async |parent| {
-                attempts.push(parent);
-                (parent != stale).then_some(parent).ok_or("revoked parent")
-            },
-            |err| *err == "revoked parent",
-        )
+        .enroll_child(&key, bootstrap, &mut try_child, |e| *e == "revoked parent")
         .await;
     assert_eq!(attempts, [stale, fresh]);
     assert_eq!(result, Ok(fresh));
@@ -283,17 +282,14 @@ async fn unrelated_child_failure_preserves_healthy_cached_parent() {
     let parent = Uuid::new_v4();
     cache.remember_parent(&key, (parent, 3));
     let mut attempts = 0usize;
-    let result: Result<Uuid, &str> = cache
-        .enroll_child(
-            &key,
-            async || panic!("healthy cached parent should not re-bootstrap"),
-            async |id| {
-                attempts += 1;
-                assert_eq!(id, parent);
-                Err("tool_catalog: temporary failure")
-            },
-            |err| *err == "revoked parent",
-        )
+    let bootstrap = || async { panic!("healthy cached parent should not re-bootstrap") };
+    let mut try_child = |id| {
+        attempts += 1;
+        assert_eq!(id, parent);
+        std::future::ready(Err::<Uuid, _>("tool_catalog: temporary failure"))
+    };
+    let result = cache
+        .enroll_child(&key, bootstrap, &mut try_child, |e| *e == "revoked parent")
         .await;
     assert_eq!(attempts, 1);
     assert_eq!(result, Err("tool_catalog: temporary failure"));

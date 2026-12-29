@@ -2,7 +2,7 @@
 
 use crate::{
     MAX_DIR_ENTRIES, file_id,
-    parent::{inspect_parent, matches_parent, probe_fork_parent, read_exact_slice},
+    parent::{cached_fork_parent, inspect_parent, matches_parent, read_exact_slice},
     scan::{ChildCompaction, inspect_child},
 };
 use std::{
@@ -92,11 +92,12 @@ fn inspect_and_match_hop(
     child_file: &mut File,
     child_id: Uuid,
 ) -> Option<(ChildCompaction, FileStamp)> {
-    probe_fork_parent(child_file, child_id).ok()??;
+    cached_fork_parent(child_file, child_id).ok()??;
     let child = inspect_child(child_file, child_id).ok()??;
     let mut parent_file = open_regular(open, &dir.join(format!("{}.jsonl", child.parent_id)))?;
     let parent_meta = FileStamp::of(&parent_file).ok()?;
-    let parent = inspect_parent(&mut parent_file, child.parent_id).ok()??;
+    let wanted: Vec<&str> = child.tail_forks.iter().map(|s| s.uuid.as_str()).collect();
+    let parent = inspect_parent(&mut parent_file, child.parent_id, &wanted).ok()??;
     if !matches_parent(&child, &parent) || !unique_successor(open, dir, child.parent_id, child_id) {
         return None;
     }
@@ -236,7 +237,7 @@ fn sibling_allows(
     let Some(mut other_file) = open_regular(open, &dir.join(&name)) else {
         return false;
     };
-    let Ok(fork_parent) = probe_fork_parent(&mut other_file, other_id) else {
+    let Ok(fork_parent) = cached_fork_parent(&mut other_file, other_id) else {
         return false;
     };
     if fork_parent != Some(parent_id) {
@@ -252,7 +253,8 @@ fn open_regular(open: &impl Fn(&Path) -> Option<File>, path: &Path) -> Option<Fi
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_child, probe_fork_parent};
+    use super::inspect_child;
+    use crate::parent::probe_fork_parent;
     use std::fs::{self, OpenOptions};
     use uuid::Uuid;
 

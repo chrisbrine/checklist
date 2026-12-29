@@ -1,61 +1,89 @@
 //! Parent-transcript head/tail inspection and parent-child lineage matching (CL-839).
 
+mod tail;
+
 use crate::scan::{
     ChildCompaction, EventStamp, LineFields, LineRead, MAX_LINE_BYTES, is_non_bg_title,
     line_identity_ok, parse_distinct_uuid, parse_nonblank, read_bounded_line,
 };
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
 };
+pub(crate) use tail::cached_fork_parent;
+use tail::{SMALL_TAIL, read_bounded_parent_tail};
 use uuid::Uuid;
 
 const HEAD_SCAN_LIMIT: u64 = 4 * 1024 * 1024;
-const SMALL_TAIL: u64 = 4 * 1024 * 1024;
-const LARGE_TAIL: u64 = 16 * 1024 * 1024;
 
 pub(crate) struct ParentSummary {
     pub(crate) first: EventStamp,
     pub(crate) last: EventStamp,
-    pub(crate) tail_stamps: BTreeMap<String, EventStamp>,
+    pub(crate) tail_stamps: Vec<EventStamp>,
+    pub(crate) tail_unique_count: usize,
     pub(crate) tail_complete: bool,
     pub(crate) cwd: Option<String>,
     pub(crate) entrypoint: Option<String>,
     pub(crate) has_custom_title: bool,
 }
 
-/// Fast head check: returns `Some(parent_uuid)` only when the first `uuid`-bearing event
-/// carries `forkedFrom.sessionId` for a distinct valid UUID and consistent `sessionId`.
-pub(crate) fn probe_fork_parent(file: &mut File, expected_id: Uuid) -> io::Result<Option<Uuid>> {
+/// Outcome of probing a transcript's immutable fork header.
+pub(crate) enum ForkProbe {
+    /// Saw a `forkedFrom` or `uuid`-bearing line ending at `header_end`.
+    Decided {
+        fork_parent: Option<Uuid>,
+        header_end: u64,
+    },
+    /// No decisive line yet (e.g. empty file or still being written).
+    Undecided,
+}
+
+/// Fast head check: returns `Decided { fork_parent, header_end }` when the first
+/// `uuid`-bearing or `forkedFrom` event is seen with consistent `sessionId`.
+pub(crate) fn probe_fork_parent(file: &mut File, expected_id: Uuid) -> io::Result<ForkProbe> {
     let expected = expected_id.to_string();
     let mut found = None;
-    scan_head(file, &expected, |line| {
+    let mut decided = false;
+    let Some(header_end) = scan_head(file, &expected, |line| {
         if let Some(ff) = &line.forked_from {
             found = parse_distinct_uuid(&ff.session_id, expected_id);
+            decided = true;
             return HeadStep::Done;
         }
         if line.uuid.is_some() {
+            decided = true;
             HeadStep::Done
         } else {
             HeadStep::Next
         }
-    })?;
-    Ok(found)
+    })?
+    else {
+        return Ok(ForkProbe::Undecided);
+    };
+    if decided && header_end > 0 {
+        Ok(ForkProbe::Decided {
+            fork_parent: found,
+            header_end,
+        })
+    } else {
+        Ok(ForkProbe::Undecided)
+    }
 }
 
 /// Inspect `parent_id.jsonl` head and bounded tail without loading huge files into RAM.
+/// Retains only tail stamps matching `wanted_tail_uuids` (the <= 4 child `tail_forks`).
 pub(crate) fn inspect_parent(
     file: &mut File,
     parent_id: Uuid,
+    wanted_tail_uuids: &[&str],
 ) -> io::Result<Option<ParentSummary>> {
     let (file_len, expected) = (file.metadata()?.len(), parent_id.to_string());
     let Some((first, cwd, entrypoint, titled)) = read_parent_head(file, &expected)? else {
         return Ok(None);
     };
     let tail_complete = file_len <= SMALL_TAIL;
-    let Some((last, tail_stamps, tail_titled)) =
-        read_bounded_parent_tail(file, &expected, file_len, tail_complete)?
+    let Some((last, tail_stamps, tail_unique_count, tail_titled)) =
+        read_bounded_parent_tail(file, &expected, file_len, tail_complete, wanted_tail_uuids)?
     else {
         return Ok(None);
     };
@@ -63,6 +91,7 @@ pub(crate) fn inspect_parent(
         first,
         last,
         tail_stamps,
+        tail_unique_count,
         tail_complete,
         cwd,
         entrypoint,
@@ -74,7 +103,7 @@ type ParentHead = (EventStamp, Option<String>, Option<String>, bool);
 
 fn read_parent_head(file: &mut File, expected: &str) -> io::Result<Option<ParentHead>> {
     let (mut first, mut cwd, mut entrypoint, mut titled) = (None, None, None, false);
-    if !scan_head(file, expected, |line| {
+    if scan_head(file, expected, |line| {
         titled |= is_non_bg_title(&line);
         cwd = cwd.take().or(line.cwd);
         entrypoint = entrypoint.take().or(line.entrypoint);
@@ -86,25 +115,12 @@ fn read_parent_head(file: &mut File, expected: &str) -> io::Result<Option<Parent
             return HeadStep::Done;
         }
         HeadStep::Next
-    })? {
+    })?
+    .is_none()
+    {
         return Ok(None);
     }
     Ok(first.map(|f| (f, cwd, entrypoint, titled)))
-}
-
-fn read_bounded_parent_tail(
-    file: &mut File,
-    expected: &str,
-    file_len: u64,
-    tail_complete: bool,
-) -> io::Result<Option<ParentTail>> {
-    if tail_complete {
-        return read_parent_tail(file, expected, 0);
-    }
-    match read_parent_tail(file, expected, file_len.saturating_sub(SMALL_TAIL))? {
-        Some(found) => Ok(Some(found)),
-        None => read_parent_tail(file, expected, file_len.saturating_sub(LARGE_TAIL)),
-    }
 }
 
 enum HeadStep {
@@ -116,13 +132,13 @@ fn scan_head(
     file: &mut File,
     expected: &str,
     mut on_line: impl FnMut(LineFields) -> HeadStep,
-) -> io::Result<bool> {
+) -> io::Result<Option<u64>> {
     file.seek(SeekFrom::Start(0))?;
     let (mut reader, mut buf, mut read_total) = (BufReader::new(file), Vec::new(), 0u64);
     while read_total < HEAD_SCAN_LIMIT {
         let n = match read_bounded_line(&mut reader, &mut buf)? {
-            LineRead::Eof => return Ok(true),
-            LineRead::TooLong => return Ok(false),
+            LineRead::Eof => return Ok(Some(read_total)),
+            LineRead::TooLong => return Ok(None),
             LineRead::Line(n) => n,
         };
         read_total += n as u64;
@@ -130,60 +146,13 @@ fn scan_head(
             continue;
         };
         let Some(line) = parsed.filter(|l| line_identity_ok(l, expected)) else {
-            return Ok(false);
+            return Ok(None);
         };
         if matches!(on_line(line), HeadStep::Done) {
-            return Ok(true);
+            return Ok(Some(read_total));
         }
     }
-    Ok(true)
-}
-
-type ParentTail = (EventStamp, BTreeMap<String, EventStamp>, bool);
-
-fn read_parent_tail(file: &mut File, expected: &str, start: u64) -> io::Result<Option<ParentTail>> {
-    file.seek(SeekFrom::Start(start))?;
-    let (mut reader, mut buf) = (BufReader::new(file), Vec::new());
-    if start > 0 && !matches!(read_bounded_line(&mut reader, &mut buf)?, LineRead::Line(_)) {
-        return Ok(None);
-    }
-    let (mut last, mut stamps, mut titled) = (None, BTreeMap::new(), false);
-    loop {
-        match read_bounded_line(&mut reader, &mut buf)? {
-            LineRead::Eof => break,
-            LineRead::TooLong => return Ok(None),
-            LineRead::Line(_) => {}
-        }
-        if !record_parent_tail_line(&buf, expected, &mut last, &mut stamps, &mut titled) {
-            return Ok(None);
-        }
-    }
-    Ok(last.map(|end| (end, stamps, titled)))
-}
-
-fn record_parent_tail_line(
-    buf: &[u8],
-    expected: &str,
-    last: &mut Option<EventStamp>,
-    stamps: &mut BTreeMap<String, EventStamp>,
-    titled: &mut bool,
-) -> bool {
-    let Some(parsed) = parse_nonblank(buf) else {
-        return true;
-    };
-    let Some(line) = parsed.filter(|l| line_identity_ok(l, expected)) else {
-        return false;
-    };
-    *titled |= is_non_bg_title(&line);
-    if let Some(uuid) = line.uuid.filter(|u| !u.is_empty()) {
-        let stamp = EventStamp {
-            uuid: uuid.clone(),
-            kind: line.kind,
-        };
-        stamps.insert(uuid, stamp.clone());
-        *last = Some(stamp);
-    }
-    true
+    Ok(Some(read_total))
 }
 
 /// Cross-verify that `child` is a linear background-compaction continuation of `parent`.
@@ -202,11 +171,11 @@ pub(crate) fn matches_parent(child: &ChildCompaction, parent: &ParentSummary) ->
     let required = if parent.tail_complete {
         total
     } else {
-        total.min(parent.tail_stamps.len())
+        total.min(parent.tail_unique_count)
     };
     let must_exist_from = total.saturating_sub(required);
     child.tail_forks.iter().enumerate().all(|(idx, sample)| {
-        match parent.tail_stamps.get(&sample.uuid) {
+        match parent.tail_stamps.iter().find(|s| s.uuid == sample.uuid) {
             Some(found) => same(found, sample),
             None => idx < must_exist_from,
         }

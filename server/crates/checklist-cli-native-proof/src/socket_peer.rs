@@ -5,26 +5,52 @@
 //! machine broker and the container host both pin a peer endpoint with this query.
 //!
 //! The kernel looks a Unix socket inode up only in the network namespace of the asking
-//! netlink socket. A container's sockets therefore need `peer_inode_in`, which makes the
-//! netlink socket inside the container's network namespace.
+//! netlink socket. A container's sockets therefore need `peer_inode_in`, which caches
+//! one netlink socket per container network namespace.
 //!
 //! `peer_credentials` and `peer_pidfd` read what the kernel recorded about the peer
 //! process when it connected.
 
+mod netlink;
+
+use netlink::{diag_socket, diag_socket_in, query_netns};
 use std::{
     fs, io,
-    mem::{size_of, size_of_val, zeroed},
+    mem::{size_of, zeroed},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
         unix::fs::MetadataExt,
     },
+    path::Path,
 };
 
-const SOCK_DIAG_BY_FAMILY: u16 = 20;
-const SHOW_PEER: u32 = 4;
-const PEER_ATTRIBUTE: u16 = 2;
-const HEADER_SIZE: usize = 16;
-const MESSAGE_SIZE: usize = 16;
+/// Read `/proc/self/fdinfo/<fd>` for a held pidfd.
+pub fn fdinfo_text(pidfd: BorrowedFd<'_>) -> io::Result<String> {
+    fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()))
+}
+
+/// Read the `pipe:[N]` target link of a descriptor owned by this process.
+pub fn own_pipe_link(fd: BorrowedFd<'_>) -> io::Result<Option<String>> {
+    let link = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::other("descriptor link is not UTF-8"))?;
+    Ok(link.starts_with("pipe:[").then_some(link))
+}
+
+/// Open `provider`'s network namespace when `shim`, `provider`, and `expected` all match.
+pub fn open_peer_net_ns(
+    proc: &Path,
+    (shim, provider): (i32, i32),
+    expected: &str,
+) -> io::Result<Option<OwnedFd>> {
+    let shim_net = fs::read_link(proc.join(shim.to_string()).join("ns/net"))?;
+    let net = OwnedFd::from(fs::File::open(
+        proc.join(provider.to_string()).join("ns/net"),
+    )?);
+    let opened = fs::read_link(format!("/proc/self/fd/{}", net.as_raw_fd()))?;
+    Ok((shim_net.as_os_str() == expected && opened == shim_net).then_some(net))
+}
 
 /// The inode of a socket that this process holds, from its `socket:[N]` link.
 pub fn socket_inode(fd: BorrowedFd<'_>) -> io::Result<u32> {
@@ -39,46 +65,49 @@ pub fn socket_inode(fd: BorrowedFd<'_>) -> io::Result<u32> {
         .ok_or_else(unavailable)
 }
 
-fn unavailable() -> io::Error {
+pub(super) fn unavailable() -> io::Error {
     io::Error::other("Unix socket peer endpoint unavailable")
 }
 
 /// The inode of the connected peer endpoint of the local `AF_UNIX` stream socket
 /// `local`. A socket of another type, or one whose peer closed, refuses.
 pub fn peer_inode(local: u32) -> io::Result<u32> {
-    query(&diag_socket()?, local)
+    query_netns(own_netns_id()?, local, diag_socket)
 }
 
 /// `peer_inode` for a socket of the network namespace `net` (an open `ns/net` file).
-/// For another namespace, a short-lived thread enters `net` and makes the netlink socket
-/// there; the socket keeps that namespace. The calling thread never changes namespace.
+/// One `NETLINK_SOCK_DIAG` socket is cached per network namespace `(dev, ino)` so
+/// repeated rechecks reuse it without spawning OS threads or calling `setns`.
 /// Entering another namespace needs `CAP_SYS_ADMIN`.
 pub fn peer_inode_in(net: BorrowedFd<'_>, local: u32) -> io::Result<u32> {
-    let own = fs::File::open("/proc/thread-self/ns/net")?;
-    if identity(own.as_fd())? == identity(net)? {
-        return peer_inode(local);
-    }
-    // A thread that cannot start (for example at the unit's task limit) is an error, not a panic.
-    let socket = std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new().spawn_scoped(scope, || diag_socket_in(net))?;
-        thread.join().map_err(|_| unavailable())
-    });
-    query(&socket??, local)
+    let target = identity(net)?;
+    query_netns(target, local, || {
+        if target == own_netns_id()? {
+            return diag_socket();
+        }
+        // A thread that cannot start (for example at the unit's task limit) is an error, not a panic.
+        let socket = std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new().spawn_scoped(scope, || diag_socket_in(net))?;
+            thread.join().map_err(|_| unavailable())
+        });
+        socket?
+    })
 }
 
-/// Run on a short-lived thread only: enter `net`, then make the netlink socket there.
-fn diag_socket_in(net: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    // SAFETY: `net` is an open namespace file; only the calling thread changes namespace.
-    if unsafe { libc::setns(net.as_raw_fd(), libc::CLONE_NEWNET) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    diag_socket()
+fn own_netns_id() -> io::Result<(u64, u64)> {
+    let meta = fs::metadata("/proc/thread-self/ns/net")?;
+    Ok((meta.dev(), meta.ino()))
 }
 
 /// The device and inode of an open descriptor.
 pub fn identity(fd: BorrowedFd<'_>) -> io::Result<(u64, u64)> {
-    let meta = fs::File::from(fd.try_clone_to_owned()?).metadata()?;
-    Ok((meta.dev(), meta.ino()))
+    // SAFETY: zeroed `libc::stat` is initialized by `fstat` on success.
+    let mut stat: libc::stat = unsafe { zeroed() };
+    // SAFETY: `fd` is a valid open descriptor and `stat` is valid writable storage.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((stat.st_dev, stat.st_ino))
 }
 
 /// The peer process of a connected socket, as the kernel recorded it at `connect`.
@@ -137,143 +166,6 @@ fn option<T>(socket: BorrowedFd<'_>, name: libc::c_int, value: &mut T) -> io::Re
     Ok(())
 }
 
-fn query(socket: &OwnedFd, local: u32) -> io::Result<u32> {
-    let request = diag_request(local);
-    // SAFETY: the connected kernel socket and request buffer are valid.
-    let wrote = unsafe {
-        libc::send(
-            socket.as_raw_fd(),
-            request.as_ptr().cast(),
-            request.len(),
-            0,
-        )
-    };
-    if wrote != request.len() as isize {
-        return Err(unavailable());
-    }
-    let mut reply = [0_u8; 128];
-    let len = recv_kernel(socket.as_raw_fd(), &mut reply)?;
-    parse_peer(&reply[..len], local).ok_or_else(unavailable)
-}
-
-fn recv_kernel(raw: RawFd, reply: &mut [u8]) -> io::Result<usize> {
-    // SAFETY: zero initializes the source address and recvfrom fills it in.
-    let mut sender: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-    let mut addr_len = size_of_val(&sender) as libc::socklen_t;
-    // SAFETY: the descriptor and output buffers stay live for the call.
-    let len = unsafe {
-        libc::recvfrom(
-            raw,
-            reply.as_mut_ptr().cast(),
-            reply.len(),
-            libc::MSG_TRUNC,
-            (&raw mut sender).cast(),
-            &mut addr_len,
-        )
-    };
-    if addr_len as usize != size_of_val(&sender)
-        || sender.nl_family != libc::AF_NETLINK as libc::sa_family_t
-        || sender.nl_pid != 0
-    {
-        return Err(unavailable());
-    }
-    usize::try_from(len)
-        .ok()
-        .filter(|len| *len <= reply.len())
-        .ok_or_else(unavailable)
-}
-
-fn diag_socket() -> io::Result<OwnedFd> {
-    // SAFETY: standard protocol constants. The descriptor is adopted on success.
-    let raw = unsafe {
-        libc::socket(
-            libc::AF_NETLINK,
-            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-            libc::NETLINK_SOCK_DIAG,
-        )
-    };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: socket returned this new descriptor.
-    let socket = unsafe { OwnedFd::from_raw_fd(raw) };
-    configure_socket(raw)?;
-    Ok(socket)
-}
-
-fn configure_socket(raw: RawFd) -> io::Result<()> {
-    // SAFETY: all-zero is a valid sockaddr_nl with a kernel destination.
-    let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-    address.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    let timeout = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 250_000,
-    };
-    let status = |result| {
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    };
-    // SAFETY: address and timeout are initialized and their lengths are exact.
-    unsafe {
-        status(libc::setsockopt(
-            raw,
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            (&raw const timeout).cast(),
-            size_of_val(&timeout) as libc::socklen_t,
-        ))?;
-        status(libc::connect(
-            raw,
-            (&raw const address).cast(),
-            size_of_val(&address) as libc::socklen_t,
-        ))
-    }
-}
-
-fn diag_request(inode: u32) -> [u8; 40] {
-    let mut message = [0_u8; 40];
-    message[..4].copy_from_slice(&40_u32.to_ne_bytes());
-    message[4..6].copy_from_slice(&SOCK_DIAG_BY_FAMILY.to_ne_bytes());
-    message[6..8].copy_from_slice(&(libc::NLM_F_REQUEST as u16).to_ne_bytes());
-    message[8..12].copy_from_slice(&1_u32.to_ne_bytes());
-    message[16] = libc::AF_UNIX as u8;
-    message[24..28].copy_from_slice(&inode.to_ne_bytes());
-    message[28..32].copy_from_slice(&SHOW_PEER.to_ne_bytes());
-    message[32..40].fill(u8::MAX); // No cookie. The local endpoint remains open.
-    message
-}
-
-fn parse_peer(message: &[u8], inode: u32) -> Option<u32> {
-    let offset = HEADER_SIZE + MESSAGE_SIZE;
-    if message.len() < offset
-        || u32::from_ne_bytes(message[..4].try_into().ok()?) as usize != message.len()
-        || u16::from_ne_bytes(message[4..6].try_into().ok()?) != SOCK_DIAG_BY_FAMILY
-        || u32::from_ne_bytes(message[8..12].try_into().ok()?) != 1
-        || message[16] != libc::AF_UNIX as u8
-        || message[17] != libc::SOCK_STREAM as u8
-        || u32::from_ne_bytes(message[20..24].try_into().ok()?) != inode
-    {
-        return None;
-    }
-    let mut attributes = &message[offset..];
-    while attributes.len() >= 4 {
-        let len = u16::from_ne_bytes(attributes[..2].try_into().ok()?) as usize;
-        let kind = u16::from_ne_bytes(attributes[2..4].try_into().ok()?);
-        if len < 4 {
-            return None;
-        }
-        if kind == PEER_ATTRIBUTE {
-            let value = u32::from_ne_bytes(attributes.get(4..len)?.try_into().ok()?);
-            return (value != 0).then_some(value);
-        }
-        attributes = attributes.get(len.next_multiple_of(4)..)?;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,9 +182,21 @@ mod tests {
             socket_inode(provider.as_fd()).unwrap(),
         );
         assert_eq!(peer_inode(local).unwrap(), remote);
+        let first_fd = netlink::cached_fd_for(own_netns_id().unwrap()).unwrap();
         assert_eq!(peer_inode(remote).unwrap(), local);
+        assert_eq!(
+            netlink::cached_fd_for(own_netns_id().unwrap()),
+            Some(first_fd),
+            "repeated queries in the same netns reuse the cached netlink socket"
+        );
+        let own_ns = fs::File::open("/proc/self/ns/net").unwrap();
+        assert_eq!(peer_inode_in(own_ns.as_fd(), local).unwrap(), remote);
+        assert_eq!(
+            netlink::cached_fd_for(own_netns_id().unwrap()),
+            Some(first_fd),
+            "peer_inode_in reuses the cached netlink socket for the same netns"
+        );
         drop(provider);
-        // A child that another test starts holds a copy of the socket until its `exec` is done.
         let deadline = Instant::now() + Duration::from_secs(5);
         while peer_inode(local).is_ok() {
             assert!(Instant::now() < deadline, "the peer is still there");

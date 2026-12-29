@@ -54,7 +54,7 @@ struct Fake {
 impl Host for Fake {
     type Session = ConversationTarget;
 
-    fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
+    async fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
         let meta = &request["params"]["_meta"];
         let conversation = meta["conversation"]
             .as_str()
@@ -143,12 +143,10 @@ impl Host for Fake {
             return Ok(BeforeDispatch::Cancelled);
         }
         self.enrolls.push(conversation.clone());
-        if self.fail_enroll
-            || self
-                .fail_after
-                .is_some_and(|after| self.enrolls.len() > after)
-        {
-            return Ok(BeforeDispatch::Finished(Err(EnrollRefusal::other("test_enrollment"))));
+        let fail = self.fail_after.is_some_and(|n| self.enrolls.len() > n);
+        if self.fail_enroll || fail {
+            let err = EnrollRefusal::other("test_enrollment");
+            return Ok(BeforeDispatch::Finished(Err(err)));
         }
         let number = self.enrolls.len().min(self.discovered.len());
         let mut tools = number.checked_sub(1).map_or_else(
@@ -171,8 +169,11 @@ impl Host for Fake {
             None => Arc::from(tools),
         };
         self.handed.push(Arc::clone(&shared));
-        let host = self.host_tools.clone();
-        let tools = Tools { shared, host, ..Tools::default() };
+        let mut tools = Tools {
+            shared,
+            ..Tools::default()
+        };
+        tools.host = self.host_tools.clone();
         Ok(BeforeDispatch::Finished(Ok((conversation.clone(), tools))))
     }
 

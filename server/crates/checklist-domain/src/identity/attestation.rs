@@ -4,6 +4,7 @@ use ring::{
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -30,7 +31,8 @@ pub struct Installation {
     pub incarnation: Uuid,
 }
 
-pub struct Attestor(EcdsaKeyPair);
+#[derive(Clone)]
+pub struct Attestor(Arc<EcdsaKeyPair>);
 
 impl Attestor {
     pub fn generate_key() -> Result<Vec<u8>, AttestationError> {
@@ -45,7 +47,7 @@ impl Attestor {
             bytes,
             &SystemRandom::new(),
         )
-        .map(Self)
+        .map(|pair| Self(Arc::new(pair)))
         .map_err(|_| AttestationError::Invalid("invalid machine attestor"))
     }
 

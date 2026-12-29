@@ -37,14 +37,18 @@ pub(crate) use checklist_cli_container_relay::unavailable;
 #[cfg(target_os = "linux")]
 pub fn run_from_config(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load(path)?;
+    let runtime = service::build_runtime()?;
     let issuers = config.issuers.iter().map(|issuer| issuer.name.as_str());
-    let stores = service::serving::Stores::open(
+    let stores = std::sync::Arc::new(service::serving::Stores::open(
         std::path::Path::new(service::serving::STATE_ROOT),
         issuers,
         config.uid,
-    );
-    service::run_with_registry(config, stores.registry(), move |channel| {
-        stores.serve(channel)
+        runtime.handle(),
+    ));
+    let registry = stores.registry();
+    service::run_on_runtime(runtime, config, registry, move |channel| {
+        let stores = std::sync::Arc::clone(&stores);
+        async move { stores.serve_async(channel).await }
     })?;
     Ok(())
 }

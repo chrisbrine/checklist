@@ -240,7 +240,7 @@ struct ResumingHost {
 impl Host for ResumingHost {
     type Session = CachedSlot;
 
-    fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
+    async fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
         let id = request["params"]["_meta"]["conversation"]
             .as_str()
             .and_then(|value| Uuid::parse_str(value).ok())

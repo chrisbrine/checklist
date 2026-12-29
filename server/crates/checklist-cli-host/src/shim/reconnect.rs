@@ -1,9 +1,4 @@
-//! A supervised shim that started before its machine host could admit it
-//! connects again before a later request, at most once in `RETRY_SPACING`.
-//! A container channel, whose broker runs in the host process, connects again
-//! before the next request after it lost its broker connection (CL-742), or after
-//! its broker closed the connection behind a reply that it sent (CL-791).
-
+//! Shim reconnect logic for supervised macOS shims and in-process container channels (CL-742, CL-791).
 use super::{Channel, DISCONNECTED, StdioInput, unsent::unavailable};
 use checklist_cli_skill_status::disconnected;
 use checklist_client::commands::mcp::{channel::requested_write_id, unknown_outcome};
@@ -12,19 +7,15 @@ use std::{future::Future, io, os::fd::AsRawFd, pin::Pin, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 const RETRY_SPACING: Duration = Duration::from_secs(30);
-
-type Attempt = Pin<Box<dyn Future<Output = io::Result<Option<Channel>>>>>;
-type Connector = Box<dyn FnMut() -> Attempt>;
+type Attempt = Pin<Box<dyn Future<Output = io::Result<Option<Channel>>> + Send>>;
+type Connector = Box<dyn FnMut() -> Attempt + Send>;
 
 pub(super) struct Reconnect {
     connect: Option<Connector>,
-    // The start-up connection counts as the first attempt.
     last_attempt: Instant,
     spacing: Duration,
-    /// Replace a channel whose broker closed it before the next request (CL-791).
     replace_closed: bool,
 }
-
 impl Reconnect {
     pub(super) fn disabled() -> Self {
         Self {
@@ -34,7 +25,6 @@ impl Reconnect {
             replace_closed: false,
         }
     }
-
     fn with(connect: Connector) -> Self {
         Self {
             connect: Some(connect),
@@ -43,23 +33,16 @@ impl Reconnect {
             replace_closed: false,
         }
     }
-
-    /// An in-process broker hands out a new socket pair at once, so the shim connects
-    /// again before the first request after a loss, with no spacing. A broker that ends
-    /// its connection after a reply without a refusal (a late dispatch acknowledgment)
-    /// closes its end before that reply reaches the shim, so the shim replaces the closed
-    /// pair before its next request instead of failing that request once (CL-791).
-    pub(super) fn in_process(mut connect: impl FnMut() -> io::Result<Channel> + 'static) -> Self {
-        let mut reconnect = Self::with(Box::new(move || {
+    pub(super) fn in_process(
+        mut connect: impl FnMut() -> io::Result<Channel> + Send + 'static,
+    ) -> Self {
+        let mut r = Self::with(Box::new(move || {
             Box::pin(std::future::ready(connect().map(Some)))
         }));
-        reconnect.spacing = Duration::ZERO;
-        reconnect.replace_closed = true;
-        reconnect
+        r.spacing = Duration::ZERO;
+        r.replace_closed = true;
+        r
     }
-
-    /// Only the macOS supervisor socket can admit a shim later. A shim that
-    /// got its channel as an inherited descriptor has no socket to dial.
     pub(super) fn supervised(origin: &str, tool_timeout: u32) -> Self {
         if !cfg!(target_os = "macos") || std::env::var_os("CHECKLIST_BROKER_FD").is_some() {
             return Self::disabled();
@@ -69,11 +52,9 @@ impl Reconnect {
             Box::pin(Channel::reconnect_supervised(origin.clone(), tool_timeout))
         }))
     }
-
     pub(super) fn enabled(&self) -> bool {
         self.connect.is_some()
     }
-
     async fn restore(&mut self, channel: &mut Option<Channel>, deadline: Instant) {
         if self.replace_closed && channel.as_ref().is_some_and(Channel::broker_closed) {
             eprintln!("Checklist broker closed the channel; connecting again");
@@ -99,21 +80,15 @@ impl Reconnect {
         }
     }
 }
-
 impl Channel {
-    /// The broker ended this connection between requests: its socket reads end of file
-    /// or fails now. No frame is due between requests, so a buffered or stray frame also
-    /// ends it. The check asks the kernel, not the runtime's cached readiness, peeks
-    /// without taking a byte and never waits.
     fn broker_closed(&self) -> bool {
         if !self.input.buffer().is_empty() {
             return true;
         }
         let fd = self.input.get_ref().as_ref().as_raw_fd();
         let mut byte = 0_u8;
-        // SAFETY: `fd` is this channel's socket, open while `self` is borrowed, and the
-        // buffer is one writable byte; `MSG_PEEK` leaves any data in the socket.
-        let peeked = unsafe {
+        // SAFETY: `fd` is this channel's live socket; `MSG_PEEK` leaves buffered data intact.
+        let n = unsafe {
             libc::recv(
                 fd,
                 (&raw mut byte).cast(),
@@ -121,15 +96,12 @@ impl Channel {
                 libc::MSG_PEEK | libc::MSG_DONTWAIT,
             )
         };
-        let kind = (peeked < 0).then(|| io::Error::last_os_error().kind());
+        let kind = (n < 0).then(|| io::Error::last_os_error().kind());
         !matches!(
             kind,
             Some(io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
         )
     }
-
-    /// Connect a running supervised shim again. It never execs, because the
-    /// shim already answers its MCP client on this process's stdio.
     async fn reconnect_supervised(origin: String, tool_timeout: u32) -> io::Result<Option<Self>> {
         #[cfg(target_os = "macos")]
         {
@@ -144,10 +116,6 @@ impl Channel {
         }
     }
 }
-
-/// Connect again if the channel is missing, then forward the request once. A new channel
-/// sets the stdio policy before the request is sent, so frames that arrive during this
-/// exchange are decoded under it (CL-742).
 pub(super) async fn route(
     channel: &mut Option<Channel>,
     reconnect: &mut Reconnect,
@@ -161,9 +129,6 @@ pub(super) async fn route(
     }
     forward(channel, request, deadline, input).await
 }
-
-/// Send one request to the channel, or answer it without one. `route`
-/// reconnects only before this step, so a dispatched request is never sent again.
 async fn forward(
     channel: &mut Option<Channel>,
     request: &Value,
@@ -194,29 +159,17 @@ async fn forward(
         DISCONNECTED,
     ))
 }
-
-/// What the stdio side of a shim takes from its broker channel (CL-742): the raw-wire
-/// `_meta.threadId` check of a shared channel and the attachment byte budget of a channel
-/// without resources (a container channel). Both stay as they were while a lost channel
-/// waits for its reconnect, and the reconnected channel refreshes them before its first
-/// call is sent, so a reconnect never loosens the frame check or shortens an attachment
-/// call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct StdioPolicy {
-    /// Decode each stdio frame with the shared channel's raw duplicate-thread check.
     pub(super) shared_proof: bool,
-    /// Give attachment byte calls the attachment budget instead of the tool timeout.
     pub(super) attachments: bool,
 }
-
 impl StdioPolicy {
     pub(super) fn of(channel: Option<&Channel>) -> Self {
         let mut policy = Self::default();
         policy.observe(channel);
         policy
     }
-
-    /// Take the policy of the connected channel; keep the last one while none is connected.
     pub(super) fn observe(&mut self, channel: Option<&Channel>) {
         if let Some(channel) = channel {
             self.shared_proof = channel.shared_proof;
@@ -233,7 +186,10 @@ mod tests {
         mcp::channel::{decode_frame, read_frame_into, write_frame},
     };
     use serde_json::json;
-    use std::{cell::Cell, rc::Rc};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     use tokio::{io::BufReader, net::UnixStream};
 
     const ORIGIN: &str = "https://proof.test";
@@ -246,12 +202,11 @@ mod tests {
         Ok(Some(Channel::from_verified_stream(shim, ORIGIN)))
     }
 
-    fn counting(results: Vec<bool>) -> (Reconnect, Rc<Cell<usize>>) {
-        let calls = Rc::new(Cell::new(0));
-        let seen = calls.clone();
+    fn counting(results: Vec<bool>) -> (Reconnect, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
         let mut reconnect = Reconnect::with(Box::new(move || {
-            let index = seen.get();
-            seen.set(index + 1);
+            let index = seen.fetch_add(1, Ordering::SeqCst);
             Box::pin(fixture_channel(
                 results.get(index).copied().unwrap_or(false),
             ))
@@ -270,13 +225,13 @@ mod tests {
         let mut channel = None;
         reconnect.restore(&mut channel, deadline()).await;
         reconnect.restore(&mut channel, deadline()).await;
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         reconnect.last_attempt -= RETRY_SPACING - Duration::from_secs(1);
         reconnect.restore(&mut channel, deadline()).await;
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         reconnect.last_attempt -= Duration::from_secs(1);
         reconnect.restore(&mut channel, deadline()).await;
-        assert_eq!(calls.get(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(channel.is_none());
     }
 
@@ -288,7 +243,7 @@ mod tests {
         assert!(channel.is_none());
         reconnect.last_attempt -= RETRY_SPACING;
         reconnect.restore(&mut channel, deadline()).await;
-        assert_eq!(calls.get(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(
             channel
                 .as_ref()
@@ -296,7 +251,11 @@ mod tests {
         );
         reconnect.last_attempt -= RETRY_SPACING;
         reconnect.restore(&mut channel, deadline()).await;
-        assert_eq!(calls.get(), 2, "a connected shim does not connect again");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "a connected shim does not connect again"
+        );
     }
 
     #[test]
@@ -341,7 +300,11 @@ mod tests {
         let reply = reply.unwrap();
         assert_eq!(reply["result"]["structuredContent"]["command_id"], command);
         assert!(channel.is_none());
-        assert_eq!(calls.get(), 0, "the lost call did not trigger a reconnect");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the lost call did not trigger a reconnect"
+        );
     }
 
     /// CL-791: an open, quiet broker end keeps the channel; a closed end or a stray frame

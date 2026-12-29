@@ -17,7 +17,6 @@ pub enum Mode {
     Pair,
     CodexExec,
 }
-
 pub async fn run(origin: &str, mode: Mode) -> io::Result<()> {
     // SAFETY: these calls operate on the current process.
     require_root(unsafe { libc::geteuid() }, unsafe { libc::getegid() })?;
@@ -71,6 +70,7 @@ async fn listen(store: provision::Store) -> io::Result<()> {
     let creds = Arc::clone(&store);
     let _file_proofs = checklist_cli_file_proof::mac_socket::spawn_mac_file_proofs(
         store.origin().to_owned(),
+        store.attestor()?,
         Arc::new(move || {
             let s = Arc::clone(&creds);
             Box::pin(async move { s.credentials().await })
@@ -89,8 +89,6 @@ async fn listen(store: provision::Store) -> io::Result<()> {
     .await;
     Ok(())
 }
-
-/// A failed accept is transient: keep the socket, wait briefly and accept again.
 async fn accepted_stream(
     accepted: io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
 ) -> Option<tokio::net::UnixStream> {
@@ -103,15 +101,11 @@ async fn accepted_stream(
         }
     }
 }
-
 async fn serve(stream: tokio::net::UnixStream, store: Arc<provision::Store>) {
     if let Err(error) = launch::serve(stream, store).await {
         log_event("workload refused or ended", &error);
     }
 }
-
-/// Replace the protected CLI from the signed app when a newer verified copy exists and
-/// no workload is live, then execute it in place.
 fn update(updater: &mut Updater, idle: bool) {
     if updater.check(idle) == UpdateOutcome::Installed {
         updater.restart();

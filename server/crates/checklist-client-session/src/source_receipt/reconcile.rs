@@ -46,15 +46,18 @@ pub fn parse_operation_read(req: &Value) -> Option<OperationRead> {
 
 /// Reconcile a server `NOT_FOUND` / `OPERATION_NOT_FOUND` on `operation_get` or `operation_wait`
 /// against `/v1/commands/{id}` for source captures evicted from local memory or reconnected.
-pub async fn reconcile_missing(
+pub async fn reconcile_missing<F>(
     op: OperationRead,
     reply: Value,
-    fetch: impl AsyncFnOnce(Uuid, Option<&str>) -> Result<Value, Error>,
-) -> Value {
+    fetch: impl FnOnce(Uuid, Option<String>) -> F,
+) -> Value
+where
+    F: std::future::Future<Output = Result<Value, Error>>,
+{
     let Some(op_nf) = missing_op_not_found(&reply) else {
         return reply;
     };
-    let rec = fetch(op.cmd, op.proj.as_deref()).await;
+    let rec = fetch(op.cmd, op.proj.clone()).await;
     finish_reconciliation(op, op_nf, reply, rec)
 }
 

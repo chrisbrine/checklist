@@ -9,7 +9,10 @@ use checklist_cli_container_relay::{
     ConversationTarget, RECHECK_BOUND, Refusal, Supervisor, Tools,
     broker::{Enrollment, Host, serve},
 };
-use checklist_cli_host::shim::{CallRefused, container::serve_channel};
+use checklist_cli_host::shim::{
+    CallRefused,
+    container::{ConnectionBroker, serve_channel},
+};
 use checklist_client::commands::mcp::channel::{
     BeforeDispatch, BrokerIo, BrokerReply, Disposition,
 };
@@ -95,7 +98,7 @@ impl Host for RecoveringHost {
         !matches!(state, Err(refusal) if refusal != Refusal::Unavailable)
     }
 
-    fn conversation(&self, _: &Value) -> Result<ConversationTarget, Refusal> {
+    async fn conversation(&self, _: &Value) -> Result<ConversationTarget, Refusal> {
         self.proofs.set(self.proofs.get() + 1);
         Ok(ConversationTarget::root(Uuid::from_u128(742)))
     }
@@ -153,6 +156,19 @@ impl Host for RecoveringHost {
     }
 }
 
+struct TestBroker<'a>(&'a mut RecoveringHost);
+
+impl ConnectionBroker for TestBroker<'_> {
+    async fn serve(&mut self, stream: UnixStream) -> io::Result<bool> {
+        let (read, mut write) = stream.into_split();
+        let outcome = serve(self.0, ORIGIN, &mut BufReader::new(read), &mut write).await;
+        match outcome {
+            Err(_) if self.0.recovers() => Ok(true),
+            ended => ended.map(|()| self.0.recovers()),
+        }
+    }
+}
+
 /// The container host's channel (`serve_channel`, as in `serve_io`): a new relay broker
 /// connection for each pair that the front end takes, until the host no longer recovers.
 async fn serve_host(
@@ -160,20 +176,7 @@ async fn serve_host(
     stdio: (DuplexStream, DuplexStream),
 ) -> io::Result<()> {
     let budget: (u32, CallRefused) = (60, Box::new(|_, _, _| ()));
-    serve_channel(
-        (ORIGIN, false),
-        budget,
-        stdio,
-        async |stream: UnixStream| {
-            let (read, mut write) = stream.into_split();
-            let outcome = serve(&mut *host, ORIGIN, &mut BufReader::new(read), &mut write).await;
-            match outcome {
-                Err(_) if host.recovers() => Ok(true),
-                ended => ended.map(|()| host.recovers()),
-            }
-        },
-    )
-    .await
+    serve_channel((ORIGIN, false), budget, stdio, TestBroker(host)).await
 }
 
 /// The provider sends each call and reads its reply in turn, then closes its stdin; its

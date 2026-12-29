@@ -1,65 +1,95 @@
 //! Sibling container-host broker listener for `checklist integration connect|edit --token-stdin`.
 use super::{Host, IO_TIMEOUT, admission_key, log_refusal, peer};
-use crate::{
-    Refusal,
-    admission::{Admission, Policy},
-    gate::{Gate, Permit},
-    journal::log,
-    procfs::Process,
-    unavailable,
-};
+use crate::admission::{Admission, Policy, ProviderKind};
+use crate::container::LiveContainer;
+use crate::gate::{Gate, Permit};
+use crate::journal::log;
+use crate::procfs::{Process, Stat};
+use crate::{Refusal, unavailable};
 use checklist_cli_container_relay::Registry;
+use checklist_cli_host::shim::container::run_live_session;
 use checklist_cli_native_proof::integration_stdin::{
     error_reply, prepare_guarded_request, write_reply,
 };
-use checklist_client::commands::{ParsedIntegrationStdin, channel_verification_error};
+use checklist_client::commands::Session;
 use serde_json::Value;
-use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
-use tokio::sync::watch;
+use std::io;
+use std::os::unix::net::UnixStream as StdUnixStream;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::{net::UnixStream, sync::watch};
+use uuid::Uuid;
 
 const EXEC_TIMEOUT: Duration = Duration::from_secs(65);
-
-pub(super) fn start(host: &Arc<Host>, registry: &Registry, gate: &Arc<Gate>, stream: UnixStream) {
+struct Prepared {
+    container: LiveContainer,
+    provider: ProviderKind,
+    shim: (i32, Stat),
+    parent: (i32, Stat),
+    sid: Uuid,
+    id: Value,
+    req: Value,
+    live: watch::Receiver<Session>,
+    _slot: Permit,
+}
+pub(super) fn start(host: &Arc<Host>, reg: &Registry, gate: &Arc<Gate>, stream: UnixStream) {
     let key = admission_key(&host.proc, &stream);
     let Some(permit) = gate.try_acquire(&key) else {
         log(format_args!("integration_stdin busy ({key:.12})"));
         log_refusal(Refusal::Busy);
-        let _ = stream.set_nonblocking(true);
-        let _ = write_reply(
-            &stream,
-            &error_reply(Value::Null, Refusal::Busy.code(), "host busy"),
-        );
+        if let Ok(s) = stream.into_std() {
+            let _ = s.set_nonblocking(true);
+            let _ = write_reply(
+                &s,
+                &error_reply(Value::Null, Refusal::Busy.code(), "host busy"),
+            );
+        }
         return;
     };
-    let (host, reg) = (Arc::clone(host), registry.clone());
-    let res = std::thread::Builder::new()
-        .name("checklist-int-stdin".into())
-        .spawn(move || {
-            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-            let reply = admit_and_run(&host, &reg, &stream, permit).unwrap_or_else(|r| {
-                log_refusal(r);
-                error_reply(Value::Null, r.code(), r.code())
-            });
-            let _ = write_reply(&stream, &reply);
-        });
-    if let Err(err) = res {
-        log(format_args!("no integration_stdin thread: {err}"));
-    }
+    let (host, reg) = (Arc::clone(host), reg.clone());
+    tokio::spawn(async move { serve_connection(host, reg, stream, permit).await });
 }
-fn admit_and_run(
+async fn serve_connection(host: Arc<Host>, reg: Registry, stream: UnixStream, permit: Permit) {
+    let Ok(s) = stream.into_std() else {
+        return;
+    };
+    let (h, r) = (Arc::clone(&host), reg.clone());
+    let Ok((s, outcome)) = tokio::task::spawn_blocking(move || {
+        let _ = (
+            s.set_nonblocking(false),
+            s.set_read_timeout(Some(IO_TIMEOUT)),
+            s.set_write_timeout(Some(IO_TIMEOUT)),
+        );
+        let res = admit_and_prepare(&h, &r, &s, permit);
+        (s, res)
+    })
+    .await
+    else {
+        return;
+    };
+    let reply = match outcome {
+        Ok(Ok(prep)) => execute_prepared(host, reg, prep).await,
+        Ok(Err(early)) => early,
+        Err(r) => {
+            log_refusal(r);
+            error_reply(Value::Null, r.code(), r.code())
+        }
+    };
+    let _ = tokio::task::spawn_blocking(move || write_reply(&s, &reply)).await;
+}
+fn admit_and_prepare(
     host: &Host,
     reg: &Registry,
-    stream: &UnixStream,
+    mut stream: &StdUnixStream,
     permit: Permit,
-) -> Result<Value, Refusal> {
+) -> Result<Result<Prepared, Value>, Refusal> {
     let cred = peer::credentials(stream)?;
     if (cred.uid, cred.gid) != (host.config.uid, host.config.gid) {
         return Err(Refusal::WrongUser);
     }
     let (pidfd, live, providers) = (
         peer::pidfd(stream)?,
-        host.live_containers()?,
+        host.live_containers_for(Some(cred.pid))?,
         host.config.provider_paths(),
     );
     let policy = Policy {
@@ -68,138 +98,79 @@ fn admit_and_run(
         shims: &host.shims,
         providers: &providers,
     };
-    let admission = policy.admit_ancestor(&host.proc, &live, cred.pid)?;
+    let adm = policy.admit_ancestor(&host.proc, &live, cred.pid)?;
     if peer::pidfd_pid(&pidfd)? != cred.pid {
         return Err(Refusal::UnknownProcess);
     }
-    let _slot = host.slot(&admission.container.name, true)?;
+    let _slot = host.slot(&adm.container.name, true)?;
     drop(permit);
-    run_admitted(&host.proc, reg, &admission, stream)
-}
-fn run_admitted(
-    proc: &Path,
-    reg: &Registry,
-    adm: &Admission<'_>,
-    mut stream: &UnixStream,
-) -> Result<Value, Refusal> {
-    let cwd = Process::new(proc, adm.shim.0).cwd().ok();
-    let (cid, ppid, pstart) = (&adm.container.id, adm.parent.0, adm.parent.1.start);
-    let sessions = reg.live_sessions_for_provider(cid, ppid, pstart);
+    let cwd = Process::new(&host.proc, adm.shim.0).cwd().ok();
+    let sessions =
+        reg.live_sessions_for_provider(&adm.container.id, adm.parent.0, adm.parent.1.start);
     let pairs: Vec<_> = sessions.iter().map(|(s, w, _)| (*s, w.clone())).collect();
     let (mut guard, id, idx) = match prepare_guarded_request(&mut stream, &pairs, cwd.as_deref()) {
         Ok(ok) => ok,
-        Err(reply) => return Ok(reply),
+        Err(reply) => return Ok(Err(reply)),
     };
     let (sid, _, live) = &sessions[idx];
     log(format_args!(
         "integration_stdin container={} provider={:?} session={sid}",
         adm.container.name, adm.provider
     ));
-    let sid = *sid;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| unavailable(format_args!("integration_stdin runtime: {e}")))?;
-    let req = guard.take();
-    let reply = rt.block_on(async {
-        let mut verify = async || {
-            adm.recheck(proc).map_err(|r| io::Error::other(r.code()))?;
-            reg.live_sessions_for_provider(cid, ppid, pstart)
-                .iter()
-                .any(|(s, _, _)| *s == sid)
-                .then_some(())
-                .ok_or_else(|| io::Error::other("SESSION_CLOSED"))
-        };
-        let fut = run_live_session(
-            live,
-            req,
-            &mut verify,
-            |p, s| async move { p.stage(&s).await },
-            |st, s| async move { st.submit(&s).await },
-        );
-        tokio::time::timeout(EXEC_TIMEOUT, fut)
-            .await
-            .unwrap_or_else(|_| error_reply(id, "CHECKLIST_UNAVAILABLE", "timed out"))
-    });
-    rt.shutdown_timeout(Duration::from_millis(100));
-    Ok(reply)
+    Ok(Ok(Prepared {
+        container: adm.container.clone(),
+        provider: adm.provider,
+        shim: adm.shim,
+        parent: adm.parent,
+        sid: *sid,
+        id,
+        req: guard.take(),
+        live: live.clone(),
+        _slot,
+    }))
 }
-async fn run_live_session<
-    S: Clone,
-    St,
-    F1: Future<Output = Result<St, Value>>,
-    F2: Future<Output = Value>,
->(
-    live: &watch::Receiver<S>,
-    request: Value,
-    verify: &mut impl AsyncFnMut() -> io::Result<()>,
-    mut stage: impl FnMut(ParsedIntegrationStdin, S) -> F1,
-    mut submit: impl FnMut(St, S) -> F2,
-) -> Value {
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let parsed = match ParsedIntegrationStdin::parse(request) {
-        Ok(p) => p,
-        Err(reply) => return reply,
-    };
-    if let Err(err) = verify().await {
-        return channel_verification_error(parsed.into_id(), &err.to_string());
+fn verify_prepared(
+    proc: &std::path::Path,
+    c: &LiveContainer,
+    (provider, shim, parent, sid): (ProviderKind, (i32, Stat), (i32, Stat), Uuid),
+    reg: &Registry,
+) -> io::Result<()> {
+    Admission {
+        container: c,
+        provider,
+        shim,
+        parent,
     }
-    let session = live.borrow().clone();
-    let staged = match stage(parsed, session).await {
-        Ok(st) => st,
-        Err(reply) => return reply,
-    };
-    if let Err(err) = verify().await {
-        return channel_verification_error(id, &err.to_string());
-    }
-    let session = live.borrow().clone();
-    submit(staged, session).await
+    .recheck(proc)
+    .map_err(|e| io::Error::other(e.code()))?;
+    reg.live_sessions_for_provider(&c.id, parent.0, parent.1.start)
+        .iter()
+        .any(|(s, _, _)| *s == sid)
+        .then_some(())
+        .ok_or_else(|| io::Error::other("SESSION_CLOSED"))
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use checklist_client::commands::INTEGRATION_STDIN_METHOD;
-    use serde_json::json;
-    use std::{future::ready, sync::Mutex};
-    type Log = Mutex<Vec<(&'static str, String)>>;
-    fn req(id: i64) -> Value {
-        json!({"jsonrpc": "2.0", "id": id, "method": INTEGRATION_STDIN_METHOD,
-               "params": {"action": "connect", "provider_id": "gitea", "secret_payload": "sample"}})
-    }
-    fn rec_stage(log: &Log, tx: &watch::Sender<String>, s: String) -> Result<(), Value> {
-        log.lock().unwrap().push(("stage", s));
-        tx.send("token-v3".into()).unwrap();
-        Ok(())
-    }
-    fn rec_submit(log: &Log, s: String) -> Value {
-        log.lock().unwrap().push(("submit", s));
-        json!({"jsonrpc": "2.0", "id": 42, "result": {"ok": true}})
-    }
-    fn fail_second(calls: &mut usize) -> io::Result<()> {
-        *calls += 1;
-        (*calls != 2)
-            .then_some(())
-            .ok_or_else(|| io::Error::other("SESSION_CLOSED"))
-    }
-    #[tokio::test]
-    async fn reads_fresh_bearer_session_and_aborts_on_verify_failure() {
-        let (tx, rx) = watch::channel("token-v1".to_owned());
-        let seen = Mutex::new(Vec::new());
-        tx.send("token-v2".into()).unwrap();
-        let (mut ok, mut calls) = (async || Ok(()), 0usize);
-        let st = |_, s| ready(rec_stage(&seen, &tx, s));
-        let sub = |(), s| ready(rec_submit(&seen, s));
-        let reply = run_live_session(&rx, req(42), &mut ok, st, sub).await;
-        assert_eq!(reply["result"]["ok"], true);
-        let want = [("stage", "token-v2".into()), ("submit", "token-v3".into())];
-        assert_eq!(*seen.lock().unwrap(), want);
-        let mut verify = async || fail_second(&mut calls);
-        let (st2, sub2) = (|_, _| ready(Ok(())), |(), _| ready(json!({"bad": true})));
-        let aborted = run_live_session(&rx, req(7), &mut verify, st2, sub2).await;
-        assert_eq!(aborted["id"], 7);
-        assert_eq!(
-            aborted["result"]["error"]["code"],
-            "CHANNEL_VERIFICATION_FAILED"
-        );
-    }
+async fn execute_prepared(host: Arc<Host>, reg: Registry, p: Prepared) -> Value {
+    let (id, c, meta) = (
+        p.id.clone(),
+        p.container,
+        (p.provider, p.shim, p.parent, p.sid),
+    );
+    let mut verify = move || {
+        let (proc, c, r) = (host.proc.clone(), c.clone(), reg.clone());
+        async move {
+            tokio::task::spawn_blocking(move || verify_prepared(&proc, &c, meta, &r))
+                .await
+                .unwrap_or_else(|e| Err(io::Error::other(unavailable(e).code())))
+        }
+    };
+    let fut = run_live_session(
+        &p.live,
+        p.req,
+        &mut verify,
+        |req, s| async move { req.stage(&s).await },
+        |st, s| async move { st.submit(&s).await },
+    );
+    tokio::time::timeout(EXEC_TIMEOUT, fut)
+        .await
+        .unwrap_or_else(|_| error_reply(id, "CHECKLIST_UNAVAILABLE", "timed out"))
 }

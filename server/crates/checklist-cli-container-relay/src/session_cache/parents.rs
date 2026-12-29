@@ -18,13 +18,17 @@ impl SessionCache {
     /// Enroll a child with a verified root. Only when a cached root fails with a
     /// stale-parent error, clear it and its cached enrollment, then bootstrap
     /// and retry once under the root lease.
-    pub async fn enroll_child<T, E>(
+    pub async fn enroll_child<T, E, FRoot, FChild>(
         &self,
         root_key: &SessionKey,
-        enroll_root: impl AsyncFnOnce() -> Result<Uuid, E>,
-        mut enroll_child: impl AsyncFnMut(Uuid) -> Result<T, E>,
+        enroll_root: impl FnOnce() -> FRoot,
+        mut enroll_child: impl FnMut(Uuid) -> FChild,
         may_be_stale_parent: impl Fn(&E) -> bool,
-    ) -> Result<T, E> {
+    ) -> Result<T, E>
+    where
+        FRoot: std::future::Future<Output = Result<Uuid, E>>,
+        FChild: std::future::Future<Output = Result<T, E>>,
+    {
         let _lease = self.acquire_parent_lease(root_key).await;
         if let Some(identity) = self.parents.get(root_key) {
             match enroll_child(identity.0).await {

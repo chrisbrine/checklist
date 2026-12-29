@@ -21,7 +21,7 @@ struct LateHost {
 impl Host for LateHost {
     type Session = ();
 
-    fn conversation(&self, _request: &Value) -> Result<ConversationTarget, Refusal> {
+    async fn conversation(&self, _request: &Value) -> Result<ConversationTarget, Refusal> {
         self.steps.borrow_mut().push("look");
         self.looks.set(self.looks.get() + 1);
         if self.looks.get() == self.proved {

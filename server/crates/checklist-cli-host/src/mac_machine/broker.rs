@@ -3,23 +3,26 @@ use crate::mac_session_pool::evict_for_capacity;
 use crate::shim::supervised::{LOCAL_PROVIDER, write_mode};
 use checklist_cli_native_proof::macos::conversation::Conversation;
 use checklist_client::broker_catalog::{self as cat, mac_unavailable};
-use checklist_client::commands::mcp::{channel as ch, host_thread, listing::Announced, rpc_error};
+use checklist_client::commands::mcp::{
+    channel as ch, host_thread_value, listing::Announced, rpc_error,
+};
 use checklist_client::commands::{BrokerBinding, Machine};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, btree_map::Entry};
+use std::future::Future;
 use std::time::{Duration, Instant};
 use std::{io, sync::Arc};
 use tokio::{io::BufReader, net::UnixStream, time::timeout};
 use uuid::Uuid;
 
-pub trait Peer: Sync {
-    fn check(&self) -> io::Result<()>;
+pub trait Peer: Send + Sync {
+    fn check(&self) -> impl Future<Output = io::Result<()>> + Send;
     fn conversation(&self, thread: Option<Uuid>) -> Option<Conversation>;
     fn source(&self, binding: &BrokerBinding) -> io::Result<Option<Arc<dyn ch::SourceCapture>>>;
 }
-struct Channel<'a> {
+struct Channel<'a, P: Peer> {
     store: &'a MacStore,
-    peer: &'a dyn Peer,
+    peer: &'a P,
     initial: BrokerBinding,
 }
 struct Active<'a> {
@@ -48,7 +51,9 @@ pub async fn serve_provider(
         initial,
         peer,
     };
-    write_mode(&stream, LOCAL_PROVIDER, || peer.check()).await?;
+    peer.check().await?;
+    write_mode(&stream, LOCAL_PROVIDER, || Ok(())).await?;
+    peer.check().await?;
     let (input, mut output) = stream.split();
     let mut input = BufReader::new(input);
     let hello = timeout(Duration::from_secs(30), ch::read_value(&mut input)).await??;
@@ -57,7 +62,7 @@ pub async fn serve_provider(
     rpc.reply(&json!({"ready":true})).await?;
     channel.run(&mut rpc).await
 }
-impl<'a> Channel<'a> {
+impl<'a, P: Peer> Channel<'a, P> {
     async fn run(&self, rpc: &mut Rpc<'_, '_>) -> io::Result<()> {
         let (mut sessions, mut ann) = (BTreeMap::new(), Announced::default());
         while let Some(req) = rpc.next_request().await? {
@@ -65,7 +70,7 @@ impl<'a> Channel<'a> {
                 ann.reply_dropped(&req["cancel_request_id"]);
                 continue;
             }
-            self.peer.check()?;
+            self.peer.check().await?;
             let id = req["id"].clone();
             let reply = match req["method"].as_str() {
                 Some("tools/list") => self.catalog((&mut sessions, &mut ann), &req, id).await?,
@@ -80,7 +85,7 @@ impl<'a> Channel<'a> {
         Ok(())
     }
     async fn catalog(&self, (s, a): State<'a, '_>, req: &Value, id: Value) -> io::Result<Value> {
-        let thread = host_thread(&serde_json::to_vec(req)?)?;
+        let thread = host_thread_value(req)?;
         let pin = self
             .peer
             .conversation(thread)
@@ -112,7 +117,7 @@ impl<'a> Channel<'a> {
     async fn call(&self, rpc: &mut Rpc<'_, '_>, (s, a): State<'a, '_>, req: Value) -> Out {
         let id = req["id"].clone();
         let deadline = ch::broker_deadline(&req).ok_or_else(mac_unavailable)?;
-        let thread = host_thread(&serde_json::to_vec(&req)?)?;
+        let thread = host_thread_value(&req)?;
         let Some(pin) = self.peer.conversation(thread) else {
             return Ok(Some(cat::no_mac_session_error(id)));
         };
@@ -158,7 +163,7 @@ impl<'a> Channel<'a> {
         } else {
             None
         };
-        self.peer.check()?;
+        self.peer.check().await?;
         let matched = self.peer.conversation(t) == Some(pin);
         matched.then_some(creds).ok_or_else(mac_unavailable)
     }
@@ -174,7 +179,7 @@ impl<'a> Channel<'a> {
             .await
             .map_err(err)?;
         let tools = cat::sanitize_tools(sess.discover(&mut v).await.map_err(err)?);
-        self.peer.check()?;
+        self.peer.check().await?;
         cat::cache_workspace_tools(&self.store.catalogs, binding.workspace_id, tools.clone())?;
         Ok(Active {
             _lease: lease,

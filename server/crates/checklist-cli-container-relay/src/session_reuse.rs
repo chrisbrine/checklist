@@ -164,7 +164,7 @@ pub async fn resume_or_enroll(
                 fresh,
             })?,
     };
-    let schemas = catalogs.remember_with_mode(&key.0, schemas, catalog_mode);
+    let schemas = catalogs.remember_async(&key.0, schemas, catalog_mode).await;
     let registration = register(&session);
     let active = ActiveSession {
         parent_identity: None,
@@ -207,34 +207,21 @@ pub fn read_only_socket_path(main_socket: &std::path::Path) -> io::Result<std::p
     Ok(sibling)
 }
 
-/// Accept Unix streams on `listener`, calling `on_stream` for each peer.
-pub fn accept_loop(
-    listener: &std::os::unix::net::UnixListener,
+/// Accept Unix streams asynchronously on `listener`, calling `on_stream` for each peer.
+pub async fn accept_loop(
+    listener: tokio::net::UnixListener,
     pause: std::time::Duration,
-    on_stream: &(impl Fn(std::os::unix::net::UnixStream) + Send + Sync),
+    on_stream: impl Fn(tokio::net::UnixStream),
 ) {
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => on_stream(stream),
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => on_stream(stream),
             Err(error) => {
                 eprintln!("checklist-container-host: accept failed: {error}");
-                std::thread::sleep(pause);
+                tokio::time::sleep(pause).await;
             }
         }
     }
-}
-
-/// Spawn a background thread running `accept_loop` on `listener`.
-pub fn spawn_accept(
-    name: &str,
-    listener: std::os::unix::net::UnixListener,
-    pause: std::time::Duration,
-    on_stream: impl Fn(std::os::unix::net::UnixStream) + Send + Sync + 'static,
-) -> io::Result<()> {
-    std::thread::Builder::new()
-        .name(name.into())
-        .spawn(move || accept_loop(&listener, pause, &on_stream))?;
-    Ok(())
 }
 
 async fn try_resume(

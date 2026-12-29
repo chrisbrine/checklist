@@ -70,7 +70,7 @@ fn a_catalog_file_that_is_not_private_or_not_json_is_ignored() {
     );
 }
 fn stored(catalogs: &Catalogs, ws: &str) -> Arc<[Value]> {
-    Arc::clone(&catalogs.entries.lock().unwrap()[ws])
+    Arc::clone(&catalogs.store.entries.lock().unwrap()[ws])
 }
 fn discovered(marker: &str) -> Vec<Value> {
     vec![

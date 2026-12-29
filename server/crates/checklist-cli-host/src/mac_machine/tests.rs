@@ -98,3 +98,31 @@ fn mac_provider_grants_do_not_substitute_for_desktop_or_other_workspaces() {
         assert!(config.grant(launch).is_err());
     }
 }
+
+#[test]
+fn mac_rotation_checks_expiry_and_validates_fresh_credentials_without_building_machine() {
+    let origin = "https://checklist.example.test";
+    let now = 1_700_000_000;
+    assert!(!rotation::needs_rotation(now + 120, now));
+    assert!(rotation::needs_rotation(now + 60, now));
+    assert!(rotation::needs_rotation(now + 601, now));
+
+    let valid = json!({
+        "issuer_id": "issuer-1",
+        "issuer_generation": "3",
+        "audience": "machine",
+        "access_token": "sample-access",
+        "refresh_token": "sample-refresh",
+        "expires_in": 300
+    });
+    assert_eq!(
+        rotation::validate_fresh_credentials(origin, origin, valid.clone()).unwrap(),
+        valid
+    );
+    assert!(
+        rotation::validate_fresh_credentials(origin, "https://other.test", valid.clone()).is_err()
+    );
+    let mut wrong_aud = valid.clone();
+    wrong_aud["audience"] = json!("agent");
+    assert!(rotation::validate_fresh_credentials(origin, origin, wrong_aud).is_err());
+}

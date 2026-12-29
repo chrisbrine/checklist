@@ -60,9 +60,68 @@ fn forged_target_id_under_unrelated_filename_still_refuses() {
     let forged = fixture.rollout_path(sibling);
     fs::write(&forged, meta_line(target, "/workspaces/darklord")).unwrap();
     fixture.attach("10", &forged);
+    // Unrelated filenames are skipped without opening so other threads' FDs stay untouched.
+    assert_eq!(
+        fixture.prove_default(target, "/workspaces/darklord"),
+        Err(Refusal::Missing)
+    );
+    // A matching filename whose header names a different thread ID still refuses Unproven.
+    let mismatch = fixture.rollout_path(target);
+    fs::write(&mismatch, meta_line(sibling, "/workspaces/darklord")).unwrap();
+    fixture.attach("11", &mismatch);
     assert_eq!(
         fixture.prove_default(target, "/workspaces/darklord"),
         Err(Refusal::Unproven)
+    );
+}
+
+fn attach_rollout(fixture: &Fixture, fd: &str, thread: Uuid, cwd: &str) -> PathBuf {
+    let path = fixture.rollout_path(thread);
+    fs::write(&path, meta_line(thread, cwd)).unwrap();
+    fixture.attach(fd, &path);
+    path
+}
+
+#[test]
+fn skips_unrelated_sibling_fds_without_opening_and_caches_unchanged_rollout() {
+    let fixture = Fixture::new();
+    let (target, sibling) = (Uuid::new_v4(), Uuid::new_v4());
+    let _sibling_path = attach_rollout(&fixture, "10", sibling, "/workspaces/other");
+    let target_path = attach_rollout(&fixture, "11", target, "/workspaces/darklord");
+
+    let opened = std::cell::RefCell::new(Vec::<String>::new());
+    let prove_recording = || {
+        fixture.prove_with(target, "/workspaces/darklord", |path| {
+            opened.borrow_mut().push(path.to_owned());
+            File::open(path)
+        })
+    };
+    assert_eq!(prove_recording(), Ok(()));
+    assert!(
+        opened.borrow().iter().all(|path| path == &target_path),
+        "unrelated sibling FD should never be opened: {:?}",
+        opened.borrow()
+    );
+    let meta = fs::metadata(&target_path).unwrap();
+    assert_eq!(
+        cached_cwd(&meta, target).as_deref(),
+        Some("/workspaces/darklord")
+    );
+    assert_eq!(prove_recording(), Ok(()));
+    append_bytes(
+        target_path.to_str().unwrap(),
+        turn_line("/workspaces/other").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.prove_default(target, "/workspaces/darklord"),
+        Err(Refusal::WorkspaceMismatch)
+    );
+    assert_eq!(fixture.prove_default(target, "/workspaces/other"), Ok(()));
+    let updated_meta = fs::metadata(&target_path).unwrap();
+    assert_eq!(
+        cached_cwd(&updated_meta, target).as_deref(),
+        Some("/workspaces/other")
     );
 }
 

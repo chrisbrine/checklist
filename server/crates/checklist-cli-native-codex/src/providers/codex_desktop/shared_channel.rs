@@ -9,7 +9,7 @@ use checklist_client::commands::{
             BeforeDispatch, BrokerIo, BrokerReply, CONVERSATION_PROOF_TOOL, Disposition,
             SharedEnrollment, SourceCapture, broker_deadline, cancel_request,
         },
-        host_thread, rpc_error, tool_error,
+        host_thread_value, rpc_error, tool_error,
     },
 };
 use serde_json::{Value, json};
@@ -110,8 +110,7 @@ impl Threads {
             ));
         };
         let proof = is_call(&request, CONVERSATION_PROOF_TOOL);
-        let bytes = serde_json::to_vec(&request)?;
-        let Ok(thread) = host_thread(&bytes) else {
+        let Ok(thread) = host_thread_value(&request) else {
             return respond(unauthorized(id));
         };
         if request["method"] == "tools/list" {

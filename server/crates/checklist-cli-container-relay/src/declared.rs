@@ -1,17 +1,13 @@
-//! Declared tool listings per live container channel, persisted across host restarts (CL-701).
-//!
-//! Each issuer keeps `<dir>/declared.json` (mode 0600) mapping live shim channels to
-//! the tool fingerprints that the channel and its conversations listed. Unique listings
-//! are deduplicated into a small table so pooled channels stay compact.
-
+//! Declared tool listings per live container channel, persisted in `<dir>/declared.json` (CL-701).
 use crate::catalog::{read_private, write_private};
 use checklist_client::commands::mcp::listing::{DeclaredSnapshot, Listing};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    io::{self, ErrorKind},
-    path::{Path, PathBuf},
-    sync::Mutex,
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicU64, Ordering},
 };
 use uuid::Uuid;
 
@@ -19,17 +15,14 @@ const FILE: &str = "declared.json";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CHANNELS: usize = 512;
 const MAX_CONVERSATIONS: usize = 64;
-
 type Entries = BTreeMap<String, DeclaredSnapshot>;
 
-/// Stable channel identity across container host restarts (same container, shim and provider).
 pub fn channel_key(container: &str, shim: (i32, u64), parent: (i32, u64)) -> String {
     format!(
         "{container}:{}:{}:{}:{}",
         shim.0, shim.1, parent.0, parent.1
     )
 }
-
 #[derive(Default, Serialize, Deserialize)]
 struct StoredFile {
     #[serde(default)]
@@ -37,7 +30,6 @@ struct StoredFile {
     #[serde(default)]
     channels: BTreeMap<String, StoredChannel>,
 }
-
 #[derive(Default, Serialize, Deserialize)]
 struct StoredChannel {
     #[serde(default)]
@@ -45,99 +37,156 @@ struct StoredChannel {
     #[serde(default)]
     conversations: BTreeMap<String, usize>,
 }
-
-/// Persisted declared tool listings for one issuer, shared by all channels of that issuer.
-pub struct DeclaredCatalogs {
-    dir: PathBuf,
-    entries: Mutex<Entries>,
+#[derive(Clone)]
+pub(crate) struct VersionedStore<T> {
+    dir: Arc<PathBuf>,
+    pub(crate) entries: Arc<Mutex<T>>,
+    generation: Arc<AtomicU64>,
+    saved_gen: Arc<Mutex<u64>>,
 }
-
+impl<T> VersionedStore<T> {
+    pub(crate) fn new(dir: &Path, entries: T) -> Self {
+        Self {
+            dir: Arc::new(dir.to_owned()),
+            entries: Arc::new(Mutex::new(entries)),
+            generation: Arc::new(AtomicU64::new(0)),
+            saved_gen: Arc::new(Mutex::new(0)),
+        }
+    }
+    pub(crate) fn next_version(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+    pub(crate) fn persist_sync(
+        &self,
+        file: &str,
+        label: &str,
+        version: u64,
+        encode: impl FnOnce() -> serde_json::Result<Vec<u8>>,
+    ) {
+        persist_versioned(&self.dir, &self.saved_gen, file, label, version, encode);
+    }
+    pub(crate) fn persist_bg(
+        &self,
+        file: &'static str,
+        label: &'static str,
+        version: u64,
+        encode: impl FnOnce() -> serde_json::Result<Vec<u8>> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let (dir, saved) = (Arc::clone(&self.dir), Arc::clone(&self.saved_gen));
+        tokio::task::spawn_blocking(move || {
+            persist_versioned(&dir, &saved, file, label, version, encode)
+        })
+    }
+}
+fn persist_versioned(
+    dir: &Path,
+    saved_gen: &Mutex<u64>,
+    file: &str,
+    label: &str,
+    version: u64,
+    encode: impl FnOnce() -> serde_json::Result<Vec<u8>>,
+) {
+    let raw = match encode() {
+        Ok(b) => b,
+        Err(e) => return eprintln!("checklist-container-host: {label} not saved: {e}"),
+    };
+    let mut saved = saved_gen.lock().unwrap_or_else(PoisonError::into_inner);
+    if version <= *saved {
+        return;
+    }
+    match write_private(dir, file, &raw) {
+        Ok(()) => *saved = version,
+        Err(e) => eprintln!("checklist-container-host: {label} not saved: {e}"),
+    }
+}
+#[derive(Clone)]
+pub struct DeclaredCatalogs {
+    store: VersionedStore<Entries>,
+}
 impl DeclaredCatalogs {
-    /// Read `<dir>/declared.json`. A missing, non-private or malformed file starts empty.
     pub fn open(dir: &Path, owner_uid: u32) -> Self {
         let entries = match read(&dir.join(FILE), owner_uid) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
-            Err(error) => {
-                eprintln!("checklist-container-host: declared catalog not read: {error}");
+            Ok(e) => e,
+            Err(e) if e.kind() == ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => {
+                eprintln!("checklist-container-host: declared catalog not read: {e}");
                 BTreeMap::new()
             }
         };
         Self {
-            dir: dir.to_owned(),
-            entries: Mutex::new(entries),
+            store: VersionedStore::new(dir, entries),
         }
     }
-
-    /// Previously declared tool listings for `channel`, or an empty snapshot.
     pub fn get(&self, channel: &str) -> DeclaredSnapshot {
-        self.entries
+        self.store
+            .entries
             .lock()
             .ok()
-            .and_then(|entries| entries.get(channel).cloned())
+            .and_then(|e| e.get(channel).cloned())
             .unwrap_or_default()
     }
-
-    /// Persist `snapshot` for `channel` when it changed; an empty snapshot removes it.
-    pub fn remember(&self, channel: &str, mut snapshot: DeclaredSnapshot) {
-        trim_conversations(&mut snapshot.conversations);
-        if snapshot.channel.is_none() && snapshot.conversations.is_empty() {
-            self.remove(channel);
-            return;
+    pub fn remember(&self, channel: &str, snapshot: DeclaredSnapshot) {
+        if let Some((v, s)) = self.stage_remember(channel, snapshot) {
+            self.store
+                .persist_sync(FILE, "declared catalog", v, || encode_json(&s));
         }
-        let Ok(mut entries) = self.entries.lock() else {
-            return;
-        };
-        if entries.get(channel) == Some(&snapshot) {
-            return;
+    }
+    pub fn remember_background(&self, channel: &str, snapshot: DeclaredSnapshot) {
+        if let Some((v, s)) = self.stage_remember(channel, snapshot) {
+            drop(
+                self.store
+                    .persist_bg(FILE, "declared catalog", v, move || encode_json(&s)),
+            );
         }
-        while entries.len() >= MAX_CHANNELS && !entries.contains_key(channel) {
+    }
+    pub fn remove(&self, channel: &str) {
+        if let Some((v, s)) = self.stage_remove(channel) {
+            self.store
+                .persist_sync(FILE, "declared catalog", v, || encode_json(&s));
+        }
+    }
+    pub async fn remove_async(&self, channel: &str) {
+        if let Some((v, s)) = self.stage_remove(channel) {
+            let _ = self
+                .store
+                .persist_bg(FILE, "declared catalog", v, move || encode_json(&s))
+                .await;
+        }
+    }
+    fn stage_remember(&self, ch: &str, mut snap: DeclaredSnapshot) -> Option<(u64, Entries)> {
+        while snap.conversations.len() > MAX_CONVERSATIONS {
+            snap.conversations.pop_first();
+        }
+        if snap.channel.is_none() && snap.conversations.is_empty() {
+            return self.stage_remove(ch);
+        }
+        let mut entries = self.store.entries.lock().ok()?;
+        if entries.get(ch) == Some(&snap) {
+            return None;
+        }
+        while entries.len() >= MAX_CHANNELS && !entries.contains_key(ch) {
             entries.pop_first();
         }
-        entries.insert(channel.to_owned(), snapshot);
-        save_entries(&self.dir, &entries);
+        entries.insert(ch.to_owned(), snap);
+        Some((self.store.next_version(), entries.clone()))
     }
-
-    /// Remove `channel` once its shim closes normally and cannot reconnect.
-    pub fn remove(&self, channel: &str) {
-        let Ok(mut entries) = self.entries.lock() else {
-            return;
-        };
-        if entries.remove(channel).is_some() {
-            save_entries(&self.dir, &entries);
-        }
+    fn stage_remove(&self, ch: &str) -> Option<(u64, Entries)> {
+        let mut entries = self.store.entries.lock().ok()?;
+        entries.remove(ch)?;
+        Some((self.store.next_version(), entries.clone()))
     }
 }
-
-fn trim_conversations(conversations: &mut BTreeMap<Uuid, Listing>) {
-    while conversations.len() > MAX_CONVERSATIONS {
-        conversations.pop_first();
-    }
-}
-
-fn save_entries(dir: &Path, entries: &Entries) {
-    let stored = encode(entries);
-    let saved = serde_json::to_vec(&stored)
-        .map_err(io::Error::other)
-        .and_then(|bytes| write_private(dir, FILE, &bytes));
-    if let Err(error) = saved {
-        eprintln!("checklist-container-host: declared catalog not saved: {error}");
-    }
-}
-
-fn encode(entries: &Entries) -> StoredFile {
-    let mut listings = Vec::new();
-    let mut channels = BTreeMap::new();
-    for (key, snapshot) in entries {
-        let channel = snapshot
+fn encode_json(entries: &Entries) -> serde_json::Result<Vec<u8>> {
+    let (mut listings, mut channels) = (Vec::new(), BTreeMap::new());
+    for (key, snap) in entries {
+        let channel = snap
             .channel
             .as_ref()
-            .map(|listing| intern_listing(&mut listings, listing));
-        let conversations = snapshot
-            .conversations
-            .iter()
-            .map(|(id, listing)| (id.to_string(), intern_listing(&mut listings, listing)))
-            .collect();
+            .map(|l| intern_listing(&mut listings, l));
+        let mut conversations = BTreeMap::new();
+        for (id, l) in &snap.conversations {
+            conversations.insert(id.to_string(), intern_listing(&mut listings, l));
+        }
         channels.insert(
             key.clone(),
             StoredChannel {
@@ -146,34 +195,28 @@ fn encode(entries: &Entries) -> StoredFile {
             },
         );
     }
-    StoredFile { listings, channels }
+    serde_json::to_vec(&StoredFile { listings, channels })
 }
-
 fn intern_listing(listings: &mut Vec<Listing>, listing: &Listing) -> usize {
-    if let Some(index) = listings.iter().position(|known| known == listing) {
-        return index;
+    if let Some(i) = listings.iter().position(|known| known == listing) {
+        return i;
     }
     listings.push(listing.clone());
     listings.len() - 1
 }
-
 fn read(path: &Path, owner_uid: u32) -> io::Result<Entries> {
     let bytes = read_private(path, owner_uid, MAX_BYTES)?;
     let stored: StoredFile = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    decode(stored)
-}
-
-fn decode(stored: StoredFile) -> io::Result<Entries> {
     let mut entries = BTreeMap::new();
-    for (key, record) in stored.channels.into_iter().take(MAX_CHANNELS) {
-        let channel = record
+    for (key, rec) in stored.channels.into_iter().take(MAX_CHANNELS) {
+        let channel = rec
             .channel
-            .map(|index| listing_at(&stored.listings, index))
+            .map(|i| listing_at(&stored.listings, i))
             .transpose()?;
         let mut conversations = BTreeMap::new();
-        for (id, index) in record.conversations.into_iter().take(MAX_CONVERSATIONS) {
+        for (id, i) in rec.conversations.into_iter().take(MAX_CONVERSATIONS) {
             let uuid = Uuid::parse_str(&id).map_err(io::Error::other)?;
-            conversations.insert(uuid, listing_at(&stored.listings, index)?);
+            conversations.insert(uuid, listing_at(&stored.listings, i)?);
         }
         entries.insert(
             key,
@@ -185,13 +228,9 @@ fn decode(stored: StoredFile) -> io::Result<Entries> {
     }
     Ok(entries)
 }
-
 fn listing_at(listings: &[Listing], index: usize) -> io::Result<Listing> {
-    listings
-        .get(index)
-        .cloned()
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "invalid declared listing index"))
+    let bad = || io::Error::new(ErrorKind::InvalidData, "invalid declared listing index");
+    listings.get(index).cloned().ok_or_else(bad)
 }
-
 #[cfg(test)]
 mod tests;

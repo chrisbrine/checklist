@@ -1,9 +1,11 @@
 mod worker;
 
-use super::{Kernel, ObservedShim, Store};
+use super::{ObservedShim, Store};
 use crate::machine_host::mac_channel::local_workspace;
-use checklist_cli_host::mac_machine::Provider;
-use checklist_cli_host::mac_machine::broker::{Peer, serve_provider};
+use checklist_cli_host::mac_machine::{
+    Provider,
+    broker::{Peer, serve_provider},
+};
 use checklist_cli_native_proof::macos::conversation::Conversation;
 use checklist_client::commands::{BrokerBinding, mcp::channel::SourceCapture};
 use std::{io, os::fd::AsFd, sync::Arc};
@@ -11,11 +13,11 @@ use tokio::{net::UnixStream, sync::Notify};
 use uuid::Uuid;
 pub(super) use worker::Worker;
 
-struct Channel<'a> {
-    stream: &'a UnixStream,
-    store: &'a Store,
-    shim: ObservedShim,
-    worker: Worker,
+struct Channel {
+    stream: Arc<UnixStream>,
+    store: Arc<Store>,
+    shim: Arc<ObservedShim>,
+    worker: Arc<Worker>,
     generation: Uuid,
     initial: BrokerBinding,
     claude: std::sync::OnceLock<Uuid>,
@@ -23,32 +25,42 @@ struct Channel<'a> {
 
 pub(super) async fn serve(
     stream: UnixStream,
-    store: &Store,
+    store: Arc<Store>,
     shim: ObservedShim,
     worker: Worker,
 ) -> io::Result<()> {
-    let generation = worker.generation(store)?;
-    let initial = worker.binding(store, generation)?;
+    let generation = worker.generation(&store)?;
+    let initial = worker.binding(&store, generation)?;
     let peer = UnixStream::from_std(stream.as_fd().try_clone_to_owned()?.into())?;
     let channel = Channel {
-        stream: &peer,
-        store,
-        shim,
-        worker,
+        stream: Arc::new(peer),
+        store: Arc::clone(&store),
+        shim: Arc::new(shim),
+        worker: Arc::new(worker),
         generation,
         initial: initial.clone(),
         claude: Default::default(),
     };
-    serve_provider(stream, store, initial, &channel).await
+    serve_provider(stream, &store, initial, &channel).await
 }
 
-impl Peer for Channel<'_> {
-    fn check(&self) -> io::Result<()> {
-        self.worker.check(self.stream, &self.shim)?;
-        if self.worker.binding(self.store, self.generation)? != self.initial {
-            return Err(io::Error::other("Mac workspace grant changed"));
-        }
-        Ok(())
+impl Peer for Channel {
+    async fn check(&self) -> io::Result<()> {
+        let (stream, store, shim, worker) = (
+            Arc::clone(&self.stream),
+            Arc::clone(&self.store),
+            Arc::clone(&self.shim),
+            Arc::clone(&self.worker),
+        );
+        let (generation, initial) = (self.generation, self.initial.clone());
+        tokio::task::spawn_blocking(move || {
+            worker.check(&stream, &shim)?;
+            (worker.binding(&store, generation)? == initial)
+                .then_some(())
+                .ok_or_else(|| io::Error::other("Mac workspace grant changed"))
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     fn conversation(&self, thread: Option<Uuid>) -> Option<Conversation> {

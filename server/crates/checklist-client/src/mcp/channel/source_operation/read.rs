@@ -72,8 +72,8 @@ pub(in crate::commands::mcp::channel) async fn reconcile_missing(
     reply: Value,
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Value {
-    source_receipt::reconcile_missing(op, reply, async |cmd, proj| {
-        fetch_command_receipt(session, cmd, proj, true, check).await
+    source_receipt::reconcile_missing(op, reply, move |cmd, proj| async move {
+        fetch_command_receipt(session, cmd, proj.as_deref(), true, check).await
     })
     .await
 }

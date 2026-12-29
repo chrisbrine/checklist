@@ -52,10 +52,14 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 pub type CredentialsFn =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<Value>> + Send>> + Send + Sync>;
 
-pub fn spawn_mac_file_proofs(origin: String, get_credentials: CredentialsFn) -> JoinHandle<()> {
+pub fn spawn_mac_file_proofs(
+    origin: String,
+    attestor: Attestor,
+    get_credentials: CredentialsFn,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let dir = PathBuf::from(DIRECTORY);
-        if let Err(error) = serve_loop(&dir, &origin, get_credentials).await {
+        if let Err(error) = serve_loop(&dir, &origin, attestor, get_credentials).await {
             log_event("file proof listener stopped", &error);
         }
     })
@@ -64,6 +68,7 @@ pub fn spawn_mac_file_proofs(origin: String, get_credentials: CredentialsFn) -> 
 async fn serve_loop(
     dir: &Path,
     expected_origin: &str,
+    attestor: Attestor,
     get_credentials: CredentialsFn,
 ) -> io::Result<()> {
     let bytes = read_root_file(dir, "config.json")?;
@@ -88,8 +93,11 @@ async fn serve_loop(
         };
         let dir = dir.to_path_buf();
         let origin = expected_origin.to_owned();
+        let attestor = attestor.clone();
         let creds = Arc::clone(&get_credentials);
-        workers.spawn(serve_connection(stream, dir, origin, account, creds));
+        workers.spawn(serve_connection(
+            stream, dir, origin, account, attestor, creds,
+        ));
     }
 }
 
@@ -98,9 +106,10 @@ async fn serve_connection(
     dir: PathBuf,
     origin: String,
     account: (u32, u32),
+    attestor: Attestor,
     creds: CredentialsFn,
 ) {
-    if let Err(error) = handle_stream(stream, &dir, &origin, account, &creds).await {
+    if let Err(error) = handle_stream(stream, &dir, &origin, account, &attestor, &creds).await {
         log_event("file proof refused", &error);
     }
 }
@@ -110,6 +119,7 @@ async fn handle_stream(
     dir: &Path,
     expected_origin: &str,
     account: (u32, u32),
+    attestor: &Attestor,
     get_credentials: &CredentialsFn,
 ) -> io::Result<()> {
     let peer = app_signer_peer(&stream, account)?;
@@ -122,9 +132,16 @@ async fn handle_stream(
     if !reader.buffer().is_empty() || app_signer_peer(reader.get_ref(), account)? != peer {
         return Err(io::Error::other("file proof peer changed"));
     }
-    let reply = sign_from_host(dir, expected_origin, account, &frame, get_credentials)
-        .await
-        .unwrap_or_else(|error| WireSignReply::Err(WireError::from(error)));
+    let reply = sign_from_host(
+        dir,
+        expected_origin,
+        account,
+        &frame,
+        attestor,
+        get_credentials,
+    )
+    .await
+    .unwrap_or_else(|error| WireSignReply::Err(WireError::from(error)));
     let mut stream = reader.into_inner();
     if app_signer_peer(&stream, account)? != peer {
         return Err(io::Error::other("file proof peer changed before reply"));
@@ -156,6 +173,7 @@ async fn sign_from_host(
     expected_origin: &str,
     account: (u32, u32),
     frame: &[u8],
+    attestor: &Attestor,
     get_credentials: &CredentialsFn,
 ) -> Result<WireSignReply, ProofError> {
     let (config_bytes, owner_bytes) = read_workspace_configs(dir)?;
@@ -186,14 +204,12 @@ async fn sign_from_host(
         limits: HashLimits::default(),
     };
     let hashed = run_helper_blocking(helper_req).await?;
-    // Read attestor key strictly in the root parent only after the unprivileged child exits.
-    let key_bytes = read_root_file(dir, "attestor.pkcs8").map_err(|_| ProofError::Signing)?;
-    let attestor = Attestor::from_pkcs8(&key_bytes).map_err(|_| ProofError::Signing)?;
+    // Sign in the root parent with its pre-parsed attestor only after the unprivileged child exits.
     let signed = finalize_wire_reply(
         hashed,
         &req,
         &workspace.workspace_path,
-        &attestor,
+        attestor,
         current_unix_secs()?,
     )?;
     Ok(WireSignReply::Ok(Box::new(signed)))

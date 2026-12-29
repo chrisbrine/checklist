@@ -19,7 +19,7 @@ struct RelayShimHost {
 
 impl Host for RelayShimHost {
     type Session = Uuid;
-    fn conversation(&self, _: &Value) -> Result<ConversationTarget, Refusal> {
+    async fn conversation(&self, _: &Value) -> Result<ConversationTarget, Refusal> {
         Ok(ConversationTarget::root(Uuid::from_u128(701)))
     }
     async fn recheck(&self) -> Result<(), Refusal> {
@@ -77,25 +77,7 @@ impl Host for RelayShimHost {
 }
 
 async fn exchange_all(host: &mut impl Host, requests: &[Value]) -> Vec<Value> {
-    let ((mut client, input), (output, replies)) = (duplex(64 * 1024), duplex(64 * 1024));
-    let provider = async move {
-        for req in requests {
-            client
-                .write_all(format!("{req}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-        drop(client);
-        let mut lines = BufReader::new(replies).lines();
-        let mut seen = Vec::new();
-        while let Some(line) = lines.next_line().await.unwrap() {
-            seen.push(serde_json::from_str(&line).unwrap());
-        }
-        seen
-    };
-    let (seen, served) = tokio::join!(provider, serve_io(host, (ORIGIN, false), input, output));
-    served.unwrap();
-    seen
+    super::exchange_frames(host, requests, true).await
 }
 
 /// CL-701 end-to-end through `serve_io` (`shim::container::run_on` + `broker::serve`).
@@ -160,6 +142,7 @@ async fn serve_io_completes_mcp_call_without_waiting_for_three_second_recheck_st
         Condvar::new(),
     ));
     let probe = Arc::clone(&gate);
+    let bound = Duration::from_secs(2);
     let mut host = RelayShimHost {
         tools: Vec::new(),
         declared: checklist_cli_container_relay::DeclaredCatalogs::open(&state, uid),
@@ -176,10 +159,11 @@ async fn serve_io_completes_mcp_call_without_waiting_for_three_second_recheck_st
                 probe.1.store(true, Ordering::SeqCst);
                 Ok(())
             },
-            RECHECK_BOUND,
+            bound,
             true,
         ),
     };
+    tokio::time::sleep(bound / 2 + Duration::from_millis(50)).await;
     let ((client, input), (output, replies)) = (duplex(64 * 1024), duplex(64 * 1024));
     let ((), served) = tokio::join!(
         drive_stalled_recheck_client(client, replies, gate),

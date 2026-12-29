@@ -12,7 +12,7 @@ use crate::commands::{Admission, Digest, Error, REQUEST_TIME, Session, known_out
 use channel::LiveBinding;
 use checklist_client_session::open_command::{leaves_command_open, no_replay_settles};
 pub(crate) use checklist_client_transport::call_metadata::CallMetadata;
-pub use checklist_client_transport::call_metadata::host_thread;
+pub use checklist_client_transport::call_metadata::{host_thread, host_thread_value};
 pub use checklist_client_transport::frames::{
     CATALOG_CHANGED, PROOF_PENDING, take_catalog_mark, take_proof_mark,
 };

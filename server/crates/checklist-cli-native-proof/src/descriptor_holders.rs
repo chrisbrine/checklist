@@ -11,6 +11,9 @@
 //! required holder refuses only after every process was read. A scan that runs out of
 //! time twice fails as an operating error, never as a pass.
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 use std::{
     fs::{self, ReadDir},
     io,
@@ -40,9 +43,9 @@ pub enum Scope<'a> {
 const SCAN_PASSES: usize = 2;
 
 /// The clock of a scan; tests pass a fake one.
-type Clock<'a> = &'a dyn Fn() -> Instant;
+pub(super) type Clock<'a> = &'a dyn Fn() -> Instant;
 /// The kind of file behind a descriptor link; tests pass a file system that answers with an error.
-type Stat = fn(&Path) -> io::Result<fs::FileType>;
+pub(super) type Stat = fn(&Path) -> io::Result<fs::FileType>;
 
 /// Refuse when a process outside `allowed` holds the object, or `required` does not hold it.
 pub fn verify_holders(proc: &Path, rule: &HolderRule<'_>, budget: Duration) -> io::Result<()> {
@@ -167,7 +170,7 @@ pub fn is_refusal(error: &io::Error) -> bool {
 
 /// The payload of a pass that ran out of its time budget.
 #[derive(Debug)]
-struct OutOfTime;
+pub(super) struct OutOfTime;
 
 impl std::fmt::Display for OutOfTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -212,6 +215,10 @@ fn process_holds(
     Ok(held)
 }
 
+#[cfg(target_os = "linux")]
+use linux::scan_thread_table;
+
+#[cfg(not(target_os = "linux"))]
 fn scan_thread_table(
     proc: &Path,
     thread_dir: &Path,
@@ -233,12 +240,15 @@ fn next_entry(entry: io::Result<fs::DirEntry>) -> io::Result<Option<fs::DirEntry
     }
 }
 
-enum DescriptorRead {
+pub(super) enum DescriptorRead {
+    #[cfg(not(target_os = "linux"))]
     Target(std::path::PathBuf),
     Skip,
+    #[cfg(not(target_os = "linux"))]
     ThreadVanished,
 }
 
+#[cfg(not(target_os = "linux"))]
 fn table_holds(
     proc: &Path,
     descriptors: ReadDir,
@@ -265,6 +275,7 @@ fn table_holds(
     Ok(true)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn read_descriptor_target(
     proc: &Path,
     path: &Path,
@@ -293,7 +304,7 @@ fn read_descriptor_target(
 /// reads on, as for a descriptor that was closed. Any other error, for example `EIO`, ends the scan
 /// with the first error, so the host refuses.
 #[cfg(target_os = "linux")]
-fn check_long_non_ipc(
+pub(super) fn check_long_non_ipc(
     (proc, path): (&Path, &Path),
     error: &io::Error,
     links: &[&str],
@@ -325,12 +336,12 @@ fn check_long_non_ipc(
     None
 }
 
-fn vanished(error: &io::Error) -> bool {
+pub(super) fn vanished(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || is_esrch(error)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn is_esrch(error: &io::Error) -> bool {
+pub(super) fn is_esrch(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::ESRCH)
 }
 

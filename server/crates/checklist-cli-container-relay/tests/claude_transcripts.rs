@@ -192,3 +192,51 @@ fn a_later_look_reads_the_new_lines_and_a_line_that_was_not_complete() {
     let anew = look();
     assert_eq!(anew, Ok(ConversationTarget::root(fixture.a)));
 }
+
+#[test]
+fn non_recent_subagents_directory_is_skipped_without_reading_stale_children() {
+    let fixture = PairFixture::new("cl-stale-sub");
+    let stale_root = Uuid::new_v4();
+    let stale_time = fixture.now - Duration::from_secs(3600);
+    let stale_jsonl = fixture.dir.join(format!("{stale_root}.jsonl"));
+    let stale_dir = fixture.dir.join(stale_root.to_string());
+    let stale_sub = stale_dir.join("subagents");
+    fs::create_dir_all(&stale_sub).unwrap();
+    let stale_child = stale_sub.join("agent-stale.jsonl");
+    write_timed(
+        &stale_jsonl,
+        &call_line("toolu_stale_root", "Bash"),
+        stale_time,
+    );
+    // Even if a child file carries the target tool_use, a non-recent parent tree is skipped.
+    write_timed(
+        &stale_child,
+        &call_line("toolu_stale_sub", "mcp__checklist__task_list"),
+        stale_time,
+    );
+    let times = fs::FileTimes::new().set_modified(stale_time);
+    fs::File::open(&stale_sub)
+        .unwrap()
+        .set_times(times)
+        .unwrap();
+    fs::File::open(&stale_dir)
+        .unwrap()
+        .set_times(times)
+        .unwrap();
+
+    let access = HookAccess(|path: &Path| {
+        assert_ne!(
+            path, stale_child,
+            "stale <uuid>/subagents child should never be opened"
+        );
+        File::open(path).ok()
+    });
+    assert_eq!(
+        first_look(&access, &fixture.dir, "toolu_01", fixture.now),
+        Ok(ConversationTarget::root(fixture.a))
+    );
+    assert_eq!(
+        first_look(&access, &fixture.dir, "toolu_stale_sub", fixture.now),
+        Err(Refusal::NoSessionId)
+    );
+}

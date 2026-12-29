@@ -10,7 +10,10 @@ use checklist_client::commands::mcp::{
     tool_error,
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex},
     net::UnixStream,
@@ -92,17 +95,20 @@ async fn serve(
 ) -> (Vec<String>, Reports) {
     let (connect, mut backs) = socket_pairs(ORIGIN, false);
     let ((provider_in, shim_in), (shim_out, provider_out)) = (duplex(65536), duplex(65536));
-    let reports = Rc::new(RefCell::new(Reports::new()));
-    let seen = Rc::clone(&reports);
+    let reports = Arc::new(Mutex::new(Reports::new()));
+    let seen = Arc::clone(&reports);
     let report = Box::new(move |code: &str, waited, reason: &str| {
-        seen.borrow_mut().push((code.into(), waited, reason.into()));
+        seen.lock()
+            .unwrap()
+            .push((code.into(), waited, reason.into()));
     });
     let shim = run_on(connect, (window, report), shim_in, shim_out);
     let client = client(provider_in, BufReader::new(provider_out).lines());
     let broker = async { broker(backs.recv().await.unwrap(), proved).await };
     let (served, (), asked) = tokio::join!(shim, client, broker);
     served.unwrap();
-    (asked, reports.take())
+    let taken = std::mem::take(&mut *reports.lock().unwrap());
+    (asked, taken)
 }
 
 async fn send(input: &mut DuplexStream, frame: &Value) {

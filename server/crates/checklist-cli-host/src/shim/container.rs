@@ -1,52 +1,36 @@
-//! The container host front end: the shim loop on a provider's own stdio pipes or sockets.
-//!
-//! The root container host runs this loop on the stdio that it received from the
-//! container shim. The broker enrolls a conversation at its first call, so the
-//! channel offers `service_info` until then and asks the provider to list the tools
-//! again after each reply that the broker marks because the listed tools changed.
-//!
-//! A container channel needs no `initialize`. The shim connects again with the same
-//! stdio after a host restart, and the provider finished its `initialize` with the
-//! earlier host. The kernel admission of each connection is the proof, not the MCP
-//! handshake, so a new and a reconnected shim get the same service.
-//!
-//! The front end reaches its broker over a socket pair in the same process. After an
-//! exchange that lost the broker (a reply that did not come in time, or a broken pair),
-//! the front end drops the pair, answers that call with `CHECKLIST_UNAVAILABLE` (or the
-//! unknown outcome of a dispatched write), and asks `connect` for a new pair before the
-//! next call (CL-742). The broker rechecks the channel and proves the conversation again
-//! on the new pair before any dispatch, so the stdio stays open without a skipped check.
-//!
-//! A call whose conversation proof is not there yet waits in the front end, and the other calls
-//! go on (`proof_wait`, CL-820).
+//! Container host front end: shim loop on provider stdio over in-process broker socket pairs.
+//! Drops broken pairs, answers lost calls, requests a new pair before the next call (CL-742),
+//! and holds proof-pending calls while other calls proceed (`proof_wait`, CL-820).
 
 pub mod control;
 
 use super::{
     CallRefused, Channel, Reconnect, Request, ServeMode, StdioPolicy, serve_on, to_stderr,
 };
-use checklist_client::commands::mcp::channel::{ATTACHMENT_BUDGET, attachment_byte_call};
-use checklist_client::commands::mcp::take_catalog_mark;
+use checklist_client::commands::{
+    ParsedIntegrationStdin, channel_verification_error,
+    mcp::{
+        channel::{ATTACHMENT_BUDGET, attachment_byte_call},
+        take_catalog_mark,
+    },
+};
 use serde_json::Value;
-use std::{io, pin::pin, time::Duration};
+use std::{io, path::Path, pin::pin, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::UnixStream,
-    sync::mpsc::{self, UnboundedReceiver},
+    net::{UnixListener, UnixStream},
+    sync::{
+        mpsc::{self, UnboundedReceiver},
+        watch,
+    },
     time::{Instant, timeout},
 };
 
-/// How long the front end may still answer the provider after the broker side ended the
-/// channel, so the provider gets the refusal that closed it.
 const CLOSING_GRACE: Duration = Duration::from_secs(1);
 
 impl Channel {
     /// A channel to the container broker over a stream that the host made itself.
-    pub fn from_container_stream(
-        socket: tokio::net::UnixStream,
-        origin: &str,
-        shared_codex: bool,
-    ) -> Self {
+    pub fn from_container_stream(socket: UnixStream, origin: &str, shared_codex: bool) -> Self {
         let mut channel = Self::from_verified_stream(socket, origin);
         channel.resources = false;
         channel.refresh_on_call = true;
@@ -54,19 +38,13 @@ impl Channel {
         channel
     }
 
-    /// A `list_changed` notice follows a catalog change, a reply that the broker marked
-    /// (the shim strips the mark), or the first successful call on an older broker that
-    /// does not mark catalog changes (one-shot fallback; cleared on the first mark).
     pub(super) fn notice_due(&mut self, reply: Option<&mut Value>) -> bool {
         let Some(reply) = reply else {
             return std::mem::take(&mut self.refresh_catalog);
         };
-        // Of the replies, only a `tools/call` result has `content`.
-        let successful_call =
-            reply["result"]["content"].is_array() && reply["result"]["isError"] != true;
+        let ok_call = reply["result"]["content"].is_array() && reply["result"]["isError"] != true;
         let marked = take_catalog_mark(reply);
-        // A broker that marks decides every notice, so its first mark ends the fallback.
-        let first = (successful_call || marked) && std::mem::take(&mut self.refresh_on_call);
+        let first = (ok_call || marked) && std::mem::take(&mut self.refresh_on_call);
         std::mem::take(&mut self.refresh_catalog) || marked || first
     }
 }
@@ -86,11 +64,12 @@ pub async fn run_diagnostics_on(
     .await
 }
 
-/// Serve a container channel on the provider's stdio: the front end with in-process broker
-/// connections, and each connection with `serve`, which returns whether the channel may go
-/// on with a new one (see the module notes). When the broker side ends the channel, the
-/// front end gets `CLOSING_GRACE` to deliver the reply that the broker already sent. `refused`
-/// logs each call that the front end refuses.
+/// Broker-side handler for one in-process socket pair at a time (`serve_channel`).
+pub trait ConnectionBroker {
+    fn serve(&mut self, connection: UnixStream) -> impl Future<Output = io::Result<bool>>;
+}
+
+/// Serve a container channel on the provider's stdio with in-process broker socket pairs.
 pub async fn serve_channel(
     (origin, shared_codex): (&str, bool),
     (tool_timeout_secs, refused): (u32, CallRefused),
@@ -98,12 +77,11 @@ pub async fn serve_channel(
         impl AsyncRead + Unpin + Send + 'static,
         impl AsyncWrite + Unpin,
     ),
-    serve: impl AsyncFnMut(UnixStream) -> io::Result<bool>,
+    mut broker: impl ConnectionBroker,
 ) -> io::Result<()> {
     let (connect, connections) = socket_pairs(origin, shared_codex);
-    let budget = (tool_timeout_secs, refused);
-    let mut front_end = pin!(run_on(connect, budget, input, output));
-    let back_end = serve_connections(connections, serve);
+    let mut front_end = pin!(run_on(connect, (tool_timeout_secs, refused), input, output));
+    let back_end = serve_broker_connections(connections, &mut broker);
     tokio::select! {
         _front = &mut front_end => _front,
         _back = back_end => {
@@ -113,11 +91,86 @@ pub async fn serve_channel(
     }
 }
 
-/// Make a new broker connection for a container channel (see the module notes).
-pub(super) type Connect = Box<dyn FnMut() -> io::Result<Channel>>;
+async fn serve_broker_connections(
+    mut connections: UnboundedReceiver<UnixStream>,
+    broker: &mut impl ConnectionBroker,
+) -> io::Result<()> {
+    while let Some(mut connection) = connections.recv().await {
+        while let Ok(newer) = connections.try_recv() {
+            connection = newer;
+        }
+        if !broker.serve(connection).await? {
+            break;
+        }
+    }
+    Ok(())
+}
 
-/// A connector whose every connection is a new socket pair in this process. The broker
-/// end of each pair goes to the returned receiver, in order.
+/// Build the shared bounded multi-threaded Tokio runtime for a container host process.
+pub fn build_host_runtime(max_blocking_threads: usize) -> io::Result<tokio::runtime::Runtime> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(max_blocking_threads)
+        .thread_name("checklist-host")
+        .enable_all()
+        .build()
+}
+
+/// Bind a world-writable Unix listener socket after removing any stale socket at `path`.
+pub fn bind_world_unix_listener(path: &Path) -> io::Result<UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(path)?;
+    }
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    listener.set_nonblocking(true)?;
+    UnixListener::from_std(listener)
+}
+
+/// Whether `error` indicates a normal client disconnect on a recoverable channel.
+pub fn client_left(error: &io::Error, recovers: bool) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    recovers && matches!(error.kind(), BrokenPipe | ConnectionReset | UnexpectedEof)
+}
+
+/// Execute one integration-stdin request against a watched live session, verifying twice.
+pub async fn run_live_session<S, St, FV, F1, F2>(
+    live: &watch::Receiver<S>,
+    request: Value,
+    verify: &mut impl FnMut() -> FV,
+    mut stage: impl FnMut(ParsedIntegrationStdin, S) -> F1,
+    mut submit: impl FnMut(St, S) -> F2,
+) -> Value
+where
+    S: Clone,
+    FV: Future<Output = io::Result<()>>,
+    F1: Future<Output = Result<St, Value>>,
+    F2: Future<Output = Value>,
+{
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let parsed = match ParsedIntegrationStdin::parse(request) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if let Err(err) = verify().await {
+        return channel_verification_error(parsed.into_id(), &err.to_string());
+    }
+    let session = live.borrow().clone();
+    let staged = match stage(parsed, session).await {
+        Ok(st) => st,
+        Err(r) => return r,
+    };
+    if let Err(err) = verify().await {
+        return channel_verification_error(id, &err.to_string());
+    }
+    let session = live.borrow().clone();
+    submit(staged, session).await
+}
+
+pub(super) type Connect = Box<dyn FnMut() -> io::Result<Channel> + Send>;
+
 pub(super) fn socket_pairs(
     origin: &str,
     shared_codex: bool,
@@ -134,9 +187,7 @@ pub(super) fn socket_pairs(
     (connect, receiver)
 }
 
-/// Serve the broker end of each connection in turn with `serve`, which returns whether
-/// the channel may go on with a new connection. Only the newest waiting connection is
-/// served: the front end dropped each older one before it asked for a new pair.
+#[cfg(test)]
 pub(super) async fn serve_connections(
     mut connections: UnboundedReceiver<UnixStream>,
     mut serve: impl AsyncFnMut(UnixStream) -> io::Result<bool>,
@@ -152,9 +203,6 @@ pub(super) async fn serve_connections(
     Ok(())
 }
 
-/// Serve MCP on `input` and `output` in place of the process's own stdin and stdout,
-/// with the first broker connection from `connect` and a new one after a lost exchange.
-/// The client may skip `initialize` (see the module notes).
 pub(super) async fn run_on(
     mut connect: Connect,
     (tool_timeout_secs, refused): (u32, CallRefused),
@@ -162,22 +210,78 @@ pub(super) async fn run_on(
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
     let channel = connect()?;
-    let reconnect = Reconnect::in_process(connect);
-    let stdio = (input, output);
     let mode = ServeMode::ContainerHost(refused);
-    serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, mode).await
+    serve_on(
+        Some(channel),
+        tool_timeout_secs,
+        Reconnect::in_process(connect),
+        (input, output),
+        mode,
+    )
+    .await
 }
 
-/// The deadline of `request`: an attachment byte call on a channel without resources gets
-/// the attachment budget, also while a lost channel waits for its reconnect (CL-742).
-pub(super) fn attachment_deadline(
-    policy: StdioPolicy,
-    request: &Request,
-    budget: Duration,
-) -> Instant {
-    if policy.attachments && request.value.as_ref().is_ok_and(attachment_byte_call) {
-        request.arrived + ATTACHMENT_BUDGET.max(budget)
+pub(super) fn attachment_deadline(policy: StdioPolicy, req: &Request, budget: Duration) -> Instant {
+    if policy.attachments && req.value.as_ref().is_ok_and(attachment_byte_call) {
+        req.arrived + ATTACHMENT_BUDGET.max(budget)
     } else {
-        request.arrived + budget
+        req.arrived + budget
+    }
+}
+
+#[cfg(test)]
+mod live_session_tests {
+    use super::run_live_session;
+    use checklist_client::commands::INTEGRATION_STDIN_METHOD;
+    use serde_json::{Value, json};
+    use std::{future::ready, io, sync::Mutex};
+    use tokio::sync::watch;
+
+    fn req(id: i64) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":INTEGRATION_STDIN_METHOD,"params":{"action":"connect","provider_id":"gitea","secret_payload":"sample"}})
+    }
+
+    fn rec_stage(
+        seen: &Mutex<Vec<(&'static str, String)>>,
+        tx: &watch::Sender<String>,
+        s: String,
+    ) -> Result<(), Value> {
+        seen.lock().unwrap().push(("stage", s));
+        tx.send("token-v3".into()).unwrap();
+        Ok(())
+    }
+
+    fn rec_submit(seen: &Mutex<Vec<(&'static str, String)>>, s: String) -> Value {
+        seen.lock().unwrap().push(("submit", s));
+        json!({"jsonrpc":"2.0","id":42,"result":{"ok":true}})
+    }
+
+    fn fail_second(calls: &mut usize) -> io::Result<()> {
+        *calls += 1;
+        (*calls != 2)
+            .then_some(())
+            .ok_or_else(|| io::Error::other("SESSION_CLOSED"))
+    }
+
+    #[tokio::test]
+    async fn reads_fresh_bearer_session_and_aborts_on_verify_failure() {
+        let (tx, rx) = watch::channel("token-v1".to_owned());
+        let seen = Mutex::new(Vec::new());
+        tx.send("token-v2".into()).unwrap();
+        let (mut ok, mut calls) = (|| ready(Ok(())), 0usize);
+        let st = |_, s| ready(rec_stage(&seen, &tx, s));
+        let sub = |(), s| ready(rec_submit(&seen, s));
+        let reply = run_live_session(&rx, req(42), &mut ok, st, sub).await;
+        assert_eq!(reply["result"]["ok"], true);
+        let want = [("stage", "token-v2".into()), ("submit", "token-v3".into())];
+        assert_eq!(*seen.lock().unwrap(), want);
+        let mut verify = || ready(fail_second(&mut calls));
+        let bad = |(), _| ready(json!({"bad":true}));
+        let aborted = run_live_session(&rx, req(7), &mut verify, |_, _| ready(Ok(())), bad).await;
+        assert_eq!(aborted["id"], 7);
+        assert_eq!(
+            aborted["result"]["error"]["code"],
+            "CHANNEL_VERIFICATION_FAILED"
+        );
     }
 }

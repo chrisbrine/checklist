@@ -116,6 +116,7 @@ async fn a_three_second_stalled_recheck_does_not_block_mcp_calls_on_the_same_cha
         RECHECK_BOUND,
         true,
     );
+    supervisor.age_verified_by(RECHECK_BOUND / 2);
     run_with_supervisor(supervisor, |mut io| async move {
         assert_first_call_enters(&mut io, &gate).await;
 
@@ -163,6 +164,7 @@ async fn an_unverified_failed_recheck_closes_before_dispatch() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_background_failed_recheck_closes_the_channel_on_next_call() {
     let supervisor = Supervisor::new(|| Err(Refusal::UnknownProcess), RECHECK_BOUND, true);
+    supervisor.age_verified_by(RECHECK_BOUND / 2);
     let observed = supervisor.clone();
     run_with_supervisor(supervisor, |mut io| async move {
         let _ = send_and_read(&mut io, &request(1, "tools/call", Some(A))).await;
@@ -218,6 +220,7 @@ async fn an_overdue_unverified_recheck_closes_before_dispatch() {
 async fn an_overdue_verified_recheck_closes_and_ignores_late_success() {
     let bound = Duration::from_millis(120);
     let (gate, supervisor) = gated_supervisor(bound, true);
+    supervisor.age_verified_by(bound / 2);
     let observed = supervisor.clone();
     run_with_supervisor(supervisor, |mut io| async move {
         assert_first_call_enters(&mut io, &gate).await;

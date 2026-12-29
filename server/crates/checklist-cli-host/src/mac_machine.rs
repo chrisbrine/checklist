@@ -6,11 +6,11 @@ use checklist_client::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::{
-        fd::AsFd,
+        fd::{AsFd, AsRawFd},
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
@@ -42,7 +42,6 @@ pub enum Provider {
     CodexMac,
     GeminiMac,
 }
-
 impl Provider {
     fn binding(self) -> (&'static str, &'static str) {
         match self {
@@ -95,16 +94,11 @@ impl Config {
     fn pairing_account(&self) -> io::Result<(u32, u32)> {
         self.grants
             .first()
-            .map(|grant| (grant.uid, grant.gid))
-            .filter(|&(uid, gid)| uid != 0 && gid != 0)
-            .filter(|&account| {
-                self.grants
-                    .iter()
-                    .all(|grant| (grant.uid, grant.gid) == account)
-            })
+            .map(|g| (g.uid, g.gid))
+            .filter(|&(u, g)| u != 0 && g != 0)
+            .filter(|&acct| self.grants.iter().all(|g| (g.uid, g.gid) == acct))
             .ok_or_else(|| io::Error::other("Mac pairing needs one installing account"))
     }
-
     fn check_origin(&self, origin: &str) -> io::Result<()> {
         if self.origin != origin {
             return Err(io::Error::other(
@@ -118,33 +112,20 @@ impl Config {
         }
         Ok(())
     }
-
     fn grant(&self, launch: ObservedWorkspace<'_>) -> io::Result<BrokerBinding> {
-        let mut matches = self.grants.iter().filter(|grant| grant.matches(launch));
-        let grant = matches
+        let mut m = self.grants.iter().filter(|g| g.matches(launch));
+        let grant = m
             .next()
-            .filter(|_| matches.next().is_none())
+            .filter(|_| m.next().is_none())
             .ok_or_else(|| io::Error::other("Mac launch has no unique workspace grant"))?;
         grant.binding(launch.conversation)
     }
-
-    fn desktop_grant(
-        &self,
-        owner: (u32, u32),
-        provider: Provider,
-        workspace: &Path,
-    ) -> io::Result<&Grant> {
-        let mut matches = self.grants.iter().filter(|grant| {
-            (
-                grant.provider,
-                grant.uid,
-                grant.gid,
-                grant.workspace_path.as_path(),
-            ) == (provider, owner.0, owner.1, workspace)
+    fn desktop_grant(&self, owner: (u32, u32), p: Provider, ws: &Path) -> io::Result<&Grant> {
+        let mut m = self.grants.iter().filter(|g| {
+            (g.provider, g.uid, g.gid, g.workspace_path.as_path()) == (p, owner.0, owner.1, ws)
         });
-        matches
-            .next()
-            .filter(|_| matches.next().is_none())
+        m.next()
+            .filter(|_| m.next().is_none())
             .ok_or_else(|| io::Error::other("Mac app has no unique workspace grant"))
     }
 }
@@ -173,12 +154,11 @@ impl Grant {
             .map_err(|_| io::Error::other("invalid Mac workspace grant"))?;
         Ok(binding)
     }
-
-    fn matches(&self, launch: ObservedWorkspace<'_>) -> bool {
-        (self.uid, self.gid) == launch.owner
-            && self.provider == launch.provider
-            && self.native_installation == launch.installation
-            && self.workspace_path == launch.path
+    fn matches(&self, l: ObservedWorkspace<'_>) -> bool {
+        (self.uid, self.gid) == l.owner
+            && self.provider == l.provider
+            && self.native_installation == l.installation
+            && self.workspace_path == l.path
     }
 }
 
@@ -190,7 +170,6 @@ struct Saved {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     credentials: Option<Value>,
 }
-
 impl Saved {
     fn new(origin: &str, machine: &Machine) -> io::Result<Self> {
         let credentials = machine.machine_enrollment().map_err(io::Error::other)?;
@@ -210,9 +189,11 @@ pub struct MacStore {
     config: Config,
     host: HostIdentity,
     key: Vec<u8>,
+    server: PeerMutex<Option<Server>>,
+    attestor: PeerMutex<Option<Attestor>>,
     rotation: Arc<Mutex<()>>,
     peers: PeerMutex<BTreeSet<Uuid>>,
-    catalogs: PeerMutex<std::collections::BTreeMap<String, Vec<Value>>>,
+    catalogs: PeerMutex<BTreeMap<String, Vec<Value>>>,
 }
 
 impl MacStore {
@@ -225,12 +206,13 @@ impl MacStore {
             config,
             host: HostIdentity::load()?,
             key: key(initialize)?,
+            server: PeerMutex::default(),
+            attestor: PeerMutex::default(),
             rotation: Arc::default(),
             peers: PeerMutex::default(),
             catalogs: PeerMutex::default(),
         })
     }
-
     pub fn claim_peer(&self, conversation: Uuid) -> io::Result<Workload<'_>> {
         let mut peers = self
             .peers
@@ -244,43 +226,37 @@ impl MacStore {
             conversation,
         })
     }
-
     pub fn origin(&self) -> &str {
         &self.config.origin
     }
-
     pub fn fingerprint(&self) -> io::Result<Digest> {
         Ok(self.attestor()?.fingerprint())
     }
-
     pub fn grant(&self, launch: ObservedWorkspace<'_>) -> io::Result<BrokerBinding> {
         self.current_config()?.grant(launch)
     }
-
     pub fn desktop_installation(
         &self,
         provider: Provider,
-        (uid, gid): (u32, u32),
+        owner: (u32, u32),
         workspace: &Path,
     ) -> io::Result<Uuid> {
         Ok(self
             .current_config()?
-            .desktop_grant((uid, gid), provider, workspace)?
+            .desktop_grant(owner, provider, workspace)?
             .native_installation)
     }
-
     fn current_config(&self) -> io::Result<Config> {
-        let current: Config = read_json("config.json")?;
-        if current.project_id != self.config.project_id
-            || current.origin != self.origin()
-            || current.installation != self.config.installation
-            || current.ca_pem != self.config.ca_pem
+        let cur: Config = read_json("config.json")?;
+        if cur.project_id != self.config.project_id
+            || cur.origin != self.origin()
+            || cur.installation != self.config.installation
+            || cur.ca_pem != self.config.ca_pem
         {
             return Err(io::Error::other("Mac supervisor installation changed"));
         }
-        Ok(current)
+        Ok(cur)
     }
-
     pub async fn wake_machine(&self) -> io::Result<Machine> {
         let mut machine = Machine::resume(
             self.server()?,
@@ -293,11 +269,9 @@ impl MacStore {
         self.host.configure(&mut machine).await?;
         Ok(machine)
     }
-
     pub fn wake_project(&self) -> io::Result<Option<String>> {
         Ok(self.current_config()?.project_id)
     }
-
     pub async fn provision(&self, credentials: Value, action: Value) -> Value {
         let Installation {
             server_id,
@@ -316,29 +290,12 @@ impl MacStore {
         }
         provision
     }
-
-    fn server(&self) -> io::Result<Server> {
-        Server::new(self.origin(), self.trust()).map_err(io::Error::other)
-    }
-
-    /// A pinned `ca_pem` is the only trusted root; without it the platform roots apply.
-    fn trust(&self) -> Trust<'_> {
-        self.config
-            .ca_pem
-            .as_ref()
-            .map_or(Trust::Platform, |pem| Trust::PemRoots(pem.as_bytes()))
-    }
-
-    fn attestor(&self) -> io::Result<Attestor> {
-        Attestor::from_pkcs8(&self.key).map_err(io::Error::other)
-    }
 }
 
 pub struct Workload<'a> {
     peers: &'a PeerMutex<BTreeSet<Uuid>>,
     conversation: Uuid,
 }
-
 impl Drop for Workload<'_> {
     fn drop(&mut self) {
         if let Ok(mut peers) = self.peers.lock() {
@@ -350,13 +307,11 @@ impl Drop for Workload<'_> {
 fn now() -> io::Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_secs())
+        .map(|v| v.as_secs())
         .map_err(io::Error::other)
 }
 
 fn lock() -> io::Result<File> {
-    use std::os::fd::AsRawFd;
-
     protected_path(Path::new(DIRECTORY), true)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -376,11 +331,10 @@ fn lock() -> io::Result<File> {
 }
 
 fn key(initialize: bool) -> io::Result<Vec<u8>> {
-    let name = "attestor.pkcs8";
-    match read(name) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && initialize => {
+    match read("attestor.pkcs8") {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && initialize => {
             let key = Attestor::generate_key().map_err(io::Error::other)?;
-            write_private(name, &key)?;
+            write_private("attestor.pkcs8", &key)?;
             Ok(key)
         }
         result => result,
@@ -407,12 +361,8 @@ fn read(name: &str) -> io::Result<Vec<u8>> {
 }
 
 fn check_file(file: &File, owner: u32) -> io::Result<()> {
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != owner
-        || metadata.mode() & 0o077 != 0
-        || metadata.nlink() != 1
-    {
+    let m = file.metadata()?;
+    if !m.is_file() || m.uid() != owner || m.mode() & 0o077 != 0 || m.nlink() != 1 {
         return Err(io::Error::other("unprotected Mac supervisor file"));
     }
     reject_extended_acl(file.as_fd())
@@ -427,17 +377,17 @@ fn persist(saved: &Saved) -> io::Result<()> {
 fn write_private(name: &str, bytes: &[u8]) -> io::Result<()> {
     let root = Path::new(DIRECTORY);
     let temporary = root.join(format!(".pending-{}", Uuid::new_v4()));
-    let mut file = OpenOptions::new()
+    let result = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&temporary)?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, root.join(name))?;
-        File::open(root)?.sync_all()
-    })();
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            fs::rename(&temporary, root.join(name))?;
+            File::open(root)?.sync_all()
+        });
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

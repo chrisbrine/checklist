@@ -1,14 +1,4 @@
-//! Off-thread bounded supervisor recheck for container host channels (CL-710).
-//!
-//! `Channel::recheck` walks cgroups, `/proc` descriptor tables and `sock_diag`.
-//! Running it synchronously on a channel's single-thread Tokio runtime stalls
-//! MCP calls and prevents the runtime from reading closed upstream sockets.
-//! This supervisor runs each recheck on Tokio's blocking pool with a hard wall
-//! bound so a slow scan never stalls the channel or silently extends trust. A
-//! refusal of the channel latches fail-closed. An operating error (`Unavailable`:
-//! a failed, overdue or panicked scan) refuses only the waiting calls (CL-742):
-//! an overdue recheck keeps the one slot until it ends, its late result never
-//! verifies, and a later call starts a fresh recheck.
+//! Off-thread bounded supervisor recheck for container host channels (CL-710, CL-742).
 
 use crate::{Refusal, unavailable};
 use std::{
@@ -18,8 +8,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-/// Maximum time a passing verification remains fresh and maximum wall time one
-/// off-thread recheck may run before the channel treats the peer as unverified.
+/// Maximum time a passing verification stays fresh and maximum wall time for one recheck.
 pub const RECHECK_BOUND: Duration = Duration::from_secs(5);
 
 type RecheckFn = Arc<dyn Fn() -> Result<(), Refusal> + Send + Sync>;
@@ -43,16 +32,12 @@ struct Inner {
 pub struct Supervisor {
     recheck: RecheckFn,
     bound: Duration,
+    refresh_after: Duration,
     inner: Arc<Mutex<Inner>>,
     updates: watch::Sender<u64>,
 }
 
 impl Supervisor {
-    /// Create a supervisor for `recheck` with wall bound `bound`.
-    ///
-    /// Pass `initially_verified = true` only after admission already passed a
-    /// synchronous recheck on the channel; pass `false` to require a fresh pass
-    /// before the first call can proceed.
     pub fn new(
         recheck: impl Fn() -> Result<(), Refusal> + Send + Sync + 'static,
         bound: Duration,
@@ -69,13 +54,20 @@ impl Supervisor {
         Self {
             recheck: Arc::new(recheck),
             bound,
+            refresh_after: bound / 2,
             inner: Arc::new(Mutex::new(inner)),
             updates,
         }
     }
 
-    /// Ensure the channel is verified within `bound`, running `recheck` on a
-    /// blocking thread off the channel's Tokio runtime.
+    #[cfg(test)]
+    pub(crate) fn age_verified_by(&self, age: Duration) {
+        let mut inner = lock_state(&self.inner);
+        if let Some(at) = inner.verified_at.as_mut() {
+            *at = Instant::now().checked_sub(age).unwrap_or(*at);
+        }
+    }
+
     pub async fn check(&self) -> Result<(), Refusal> {
         let outcome = self.verified().await;
         if let (Err(Refusal::Unavailable), Some(time)) = (outcome, self.unfinished()) {
@@ -87,7 +79,7 @@ impl Supervisor {
         outcome
     }
 
-    /// The channel ended (CL-830). Every later check is refused. A recheck that still runs changes nothing.
+    /// The channel ended (CL-830). Every later check is refused.
     pub fn close(&self) {
         let mut inner = lock_state(&self.inner);
         inner.in_flight = None;
@@ -101,10 +93,10 @@ impl Supervisor {
         self.wait_for(generation, rx, deadline).await
     }
 
-    /// How long a recheck has run that did not finish yet. A finished one logged its own reason.
     fn unfinished(&self) -> Option<Duration> {
-        let inner = lock_state(&self.inner);
-        inner.in_flight.map(|flight| flight.started_at.elapsed())
+        lock_state(&self.inner)
+            .in_flight
+            .map(|f| f.started_at.elapsed())
     }
 
     fn check_live_state(&self, inner: &Inner, now: Instant) -> Result<(), Refusal> {
@@ -123,10 +115,14 @@ impl Supervisor {
         let mut inner = lock_state(&self.inner);
         let now = Instant::now();
         self.check_live_state(&inner, now)?;
-        if inner.in_flight.is_none() {
+        let age = inner
+            .verified_at
+            .map(|at| now.saturating_duration_since(at));
+        let fresh = age.is_some_and(|e| e < self.bound);
+        if age.is_none_or(|e| e >= self.refresh_after) && inner.in_flight.is_none() {
             self.start_in_flight(&mut inner, now);
         }
-        if is_fresh(inner.verified_at, now, self.bound) {
+        if fresh {
             return Ok(None);
         }
         let flight = inner.in_flight.expect("recheck started");
@@ -140,14 +136,13 @@ impl Supervisor {
         )))
     }
 
-    /// Non-blocking check for catalog discovery: fails closed on any recorded
-    /// refusal, overdue in-flight recheck, or stale verification.
     pub fn is_verified_nonblocking(&self) -> Result<(), Refusal> {
         let inner = lock_state(&self.inner);
         let now = Instant::now();
         self.check_live_state(&inner, now)?;
-        let fresh = is_fresh(inner.verified_at, now, self.bound);
-        fresh.then_some(()).ok_or(Refusal::Unavailable)
+        is_fresh(inner.verified_at, now, self.bound)
+            .then_some(())
+            .ok_or(Refusal::Unavailable)
     }
 
     fn start_in_flight(&self, inner: &mut Inner, now: Instant) {
@@ -157,17 +152,8 @@ impl Supervisor {
             started_at: now,
             generation,
         });
-        let recheck = Arc::clone(&self.recheck);
-        let state = Arc::clone(&self.inner);
-        let updates = self.updates.clone();
-        let bound = self.bound;
-        tokio::task::spawn_blocking(move || {
-            let result = match catch_unwind(AssertUnwindSafe(|| (recheck)())) {
-                Ok(outcome) => outcome,
-                Err(_) => Err(unavailable("the recheck of a channel panicked")),
-            };
-            finish_in_flight(&state, &updates, generation, bound, result);
-        });
+        let sup = self.clone();
+        tokio::task::spawn_blocking(move || run_recheck(&sup, generation));
     }
 
     async fn wait_for(
@@ -176,12 +162,11 @@ impl Supervisor {
         mut rx: watch::Receiver<u64>,
         deadline: tokio::time::Instant,
     ) -> Result<(), Refusal> {
-        loop {
-            match self.step_wait(generation, &mut rx, deadline).await {
-                Some(outcome) => return outcome,
-                None => continue,
-            }
+        let mut outcome = None;
+        while outcome.is_none() {
+            outcome = self.step_wait(generation, &mut rx, deadline).await;
         }
+        outcome.expect("loop exits with outcome")
     }
 
     async fn step_wait(
@@ -210,29 +195,27 @@ impl Supervisor {
 
     fn timeout_generation(&self, generation: u64) -> Result<(), Refusal> {
         let inner = lock_state(&self.inner);
-        let finished = || self.finished(&inner, generation);
-        let outcome = inner.failed.map(Err).or_else(finished);
-        outcome.unwrap_or(Err(Refusal::Unavailable))
+        inner
+            .failed
+            .map(Err)
+            .or_else(|| self.finished(&inner, generation))
+            .unwrap_or(Err(Refusal::Unavailable))
     }
 
-    /// The outcome of a finished recheck generation: only a fresh pass verified it.
     fn finished(&self, inner: &Inner, generation: u64) -> Option<Result<(), Refusal>> {
         let fresh = is_fresh(inner.verified_at, Instant::now(), self.bound);
-        let done = inner
-            .in_flight
-            .is_none_or(|flight| flight.generation != generation);
+        let done = inner.in_flight.is_none_or(|f| f.generation != generation);
         done.then_some(fresh.then_some(()).ok_or(Refusal::Unavailable))
     }
 }
 
-fn finish_in_flight(
-    state: &Mutex<Inner>,
-    updates: &watch::Sender<u64>,
-    generation: u64,
-    bound: Duration,
-    result: Result<(), Refusal>,
-) {
-    let mut inner = lock_state(state);
+fn run_recheck(sup: &Supervisor, generation: u64) {
+    let result = catch_unwind(AssertUnwindSafe(|| (sup.recheck)()))
+        .unwrap_or_else(|_| Err(unavailable("the recheck of a channel panicked")));
+    finish_in_flight(sup, generation, result);
+}
+fn finish_in_flight(sup: &Supervisor, generation: u64, result: Result<(), Refusal>) {
+    let mut inner = lock_state(&sup.inner);
     if inner.failed.is_some() {
         return;
     }
@@ -241,41 +224,32 @@ fn finish_in_flight(
     };
     let time = flight.started_at.elapsed();
     match result {
-        Ok(()) if time < bound => inner.verified_at = Some(Instant::now()),
-        Ok(()) => log(format_args!(
-            "the recheck of a channel passed too late, after {time:.1?} (limit {bound:?})"
-        )),
+        Ok(()) if time < sup.bound => inner.verified_at = Some(Instant::now()),
+        Ok(()) => eprintln!(
+            "checklist-container-host: the recheck of a channel passed too late, after {time:.1?} (limit {:?})",
+            sup.bound
+        ),
         Err(Refusal::Unavailable) => {}
         Err(refusal) => {
-            log(format_args!(
-                "the recheck of a channel refused {}; it closes",
+            eprintln!(
+                "checklist-container-host: the recheck of a channel refused {}; it closes",
                 refusal.code()
-            ));
+            );
             inner.failed = Some(refusal);
         }
     }
-    notify(&mut inner, updates);
-}
-
-fn log(text: std::fmt::Arguments<'_>) {
-    eprintln!("checklist-container-host: {text}");
+    inner.notice = inner.notice.wrapping_add(1);
+    let _ = sup.updates.send(inner.notice);
 }
 
 fn is_fresh(verified_at: Option<Instant>, now: Instant, bound: Duration) -> bool {
     verified_at.is_some_and(|at| now.saturating_duration_since(at) < bound)
 }
-
 fn is_overdue(in_flight: Option<InFlight>, now: Instant, bound: Duration) -> bool {
-    in_flight.is_some_and(|flight| now.saturating_duration_since(flight.started_at) >= bound)
+    in_flight.is_some_and(|f| now.saturating_duration_since(f.started_at) >= bound)
 }
-
 fn lock_state(state: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn notify(inner: &mut Inner, updates: &watch::Sender<u64>) {
-    inner.notice = inner.notice.wrapping_add(1);
-    let _ = updates.send(inner.notice);
 }
 
 #[cfg(test)]

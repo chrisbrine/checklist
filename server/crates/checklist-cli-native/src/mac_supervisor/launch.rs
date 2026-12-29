@@ -15,8 +15,7 @@ use checklist_cli_host::shim::supervised::{
 use checklist_cli_native_codex::mac_exec::Launch;
 use checklist_client::commands::mcp::channel::write_frame;
 use serde_json::json;
-use std::{io, path::Path};
-use std::{sync::Arc, time::Duration};
+use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::{
     net::UnixStream,
     time::{Instant, timeout},
@@ -30,75 +29,63 @@ pub(super) struct Kernel;
 
 impl PeerSource for Kernel {
     fn observe(&self, stream: &UnixStream) -> io::Result<(SignedProcess, [u32; 8])> {
-        let process = isolated_workload_peer(stream)?;
-        let audit = audited_peer(
-            stream,
-            process.pid,
-            (process.uid, process.gid),
-            process.started,
-        )?;
-        Ok((process, audit))
+        let p = isolated_workload_peer(stream)?;
+        let audit = audited_peer(stream, p.pid, (p.uid, p.gid), p.started)?;
+        Ok((p, audit))
     }
 }
-
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ObservedShim {
     pub(super) process: SignedProcess,
     pub(super) channel_pin: (i32, u64),
     pub(super) audit_token: [u32; 8],
 }
-
 struct Admission {
     shim: ObservedShim,
     launch: VerifiedLaunch,
 }
-
 impl Admission {
     fn check(
-        channel: &UnixStream,
-        source: &dyn PeerSource,
+        ch: &UnixStream,
+        src: &dyn PeerSource,
         proof: &dyn ProviderLaunchProof,
     ) -> io::Result<Self> {
-        let shim = ObservedShim::observe(channel, source)?;
-        Self::from_shim(shim, proof)
+        Self::from_shim(ObservedShim::observe(ch, src)?, proof)
     }
-
     fn from_shim(shim: ObservedShim, proof: &dyn ProviderLaunchProof) -> io::Result<Self> {
         let launch = proof.verify_launch(&shim)?;
-        let process = &launch.process;
-        if (process.uid, process.gid) != (shim.process.uid, shim.process.gid)
-            || process.pid <= 1
-            || process.pid == shim.process.pid
-            || process.started.0 == 0
-            || !process.executable.is_absolute()
+        let p = &launch.process;
+        let bad = (p.uid, p.gid) != (shim.process.uid, shim.process.gid)
+            || p.pid <= 1
+            || p.pid == shim.process.pid
+            || p.started.0 == 0
+            || !p.executable.is_absolute()
             || !launch.workspace.is_absolute()
             || launch.conversation.is_nil()
-            || launch.installation.is_nil()
-        {
+            || launch.installation.is_nil();
+        if bad {
             return Err(io::Error::other(
                 "Mac provider launch does not match this workload",
             ));
         }
         Ok(Self { shim, launch })
     }
-
     fn verify(
         &self,
-        channel: &UnixStream,
-        source: &dyn PeerSource,
+        ch: &UnixStream,
+        src: &dyn PeerSource,
         proof: &dyn ProviderLaunchProof,
     ) -> io::Result<()> {
-        let current = Self::check(channel, source, proof)?;
-        if current.shim != self.shim || current.launch != self.launch {
+        let cur = Self::check(ch, src, proof)?;
+        if cur.shim != self.shim || cur.launch != self.launch {
             return Err(io::Error::other("Mac conversation launch changed"));
         }
         Ok(())
     }
 }
-
 impl ObservedShim {
-    fn observe(channel: &UnixStream, source: &dyn PeerSource) -> io::Result<Self> {
-        let (shim, audit_token) = source.observe(channel)?;
+    fn observe(ch: &UnixStream, src: &dyn PeerSource) -> io::Result<Self> {
+        let (shim, audit_token) = src.observe(ch)?;
         if shim.uid == 0
             || shim.gid == 0
             || shim.pid <= 1
@@ -109,18 +96,12 @@ impl ObservedShim {
         }
         Ok(Self {
             process: shim,
-            channel_pin: mac_channel::socket_pin(channel)?,
+            channel_pin: mac_channel::socket_pin(ch)?,
             audit_token,
         })
     }
-
     fn wire(&self) -> serde_json::Value {
-        json!({
-            "channel_pin": self.channel_pin,
-            "gid": self.process.gid,
-            "start": self.process.started,
-            "code_hash": self.process.code_hash,
-        })
+        json!({"channel_pin": self.channel_pin, "gid": self.process.gid, "start": self.process.started, "code_hash": self.process.code_hash})
     }
 }
 
@@ -130,15 +111,12 @@ pub(super) async fn serve(channel: UnixStream, store: Arc<Store>) -> io::Result<
     if let Some(app) = shared::identify(&shim) {
         return shared::serve(channel, &store, &source, shim, app).await;
     }
-    if let Some(worker) = local::Worker::identify(&shim) {
-        // Keep the shared MCP exchange on one thread. The supervisor's
-        // existing worker limit and join set still bound its lifetime.
-        let runtime = tokio::runtime::Handle::current();
-        return tokio::task::spawn_blocking(move || {
-            runtime.block_on(local::serve(channel, &store, shim, worker))
-        })
+    let identify = shim.clone();
+    if let Some(w) = tokio::task::spawn_blocking(move || local::Worker::identify(&identify))
         .await
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)?
+    {
+        return local::serve(channel, store, shim, w).await;
     }
     let proof = Desktop(&store);
     let admission = Admission::from_shim(shim, &proof).map_err(at_step("provider launch proof"))?;

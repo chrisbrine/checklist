@@ -46,7 +46,7 @@ impl Default for TestHost {
 impl Host for TestHost {
     type Session = ();
 
-    fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
+    async fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
         let id = request["params"]["_meta"]["conversation"]
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())

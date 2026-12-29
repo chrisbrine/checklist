@@ -1,16 +1,18 @@
 //! Check the file and workspace evidence for one Codex app-server thread.
 
+mod cache;
 mod records;
 mod scan;
 mod scope;
 
 pub use scope::{WorkspaceScope, clean_absolute};
 
+use cache::{cached_cwd, identity, remember_cwd, revision};
 use records::header;
+use scope::in_scope;
 use std::{
     collections::BTreeSet,
     fs::{self, File, Metadata},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -83,17 +85,34 @@ pub fn prove_scoped(
         Ok(())
     })?;
     let mut selected = selected.ok_or(Refusal::Missing)?;
-    scan::match_workspace(
-        &mut selected.file,
-        selected.metadata.len(),
-        &selected.cwd,
-        scope,
-        deadline,
-    )?;
+    let mut effective_cwd = resolve_or_cached_cwd(&mut selected, thread, deadline)?;
+    if !in_scope(&effective_cwd, scope) {
+        return Err(MISMATCH);
+    }
     if Instant::now() >= deadline {
         return Err(UNPROVEN);
     }
-    recheck(&mut selected, &open, scope, deadline)
+    recheck(&mut selected, &open, scope, deadline, &mut effective_cwd)?;
+    remember_cwd(&selected.metadata, thread, effective_cwd);
+    Ok(())
+}
+
+fn resolve_or_cached_cwd(
+    selected: &mut Candidate,
+    thread: Uuid,
+    deadline: Instant,
+) -> Result<String, Refusal> {
+    if let Some(cwd) = cached_cwd(&selected.metadata, thread) {
+        return Ok(cwd);
+    }
+    let cwd = scan::resolve_workspace(
+        &mut selected.file,
+        selected.metadata.len(),
+        &selected.cwd,
+        deadline,
+    )?;
+    remember_cwd(&selected.metadata, thread, cwd.clone());
+    Ok(cwd)
 }
 
 /// List threads with rollout names still held by the provider, including deleted
@@ -173,16 +192,23 @@ fn candidate(
     let Some(named) = rollout_thread(&path) else {
         return Ok(None);
     };
-    let Some((file, metadata)) = open_candidate(open, &path, &held, named == thread)? else {
-        return Ok(None);
-    };
-    let Some(record) = header(&file, named == thread)? else {
-        return Ok(None);
-    };
-    if record.id != thread && named != thread {
+    if named != thread {
         return Ok(None);
     }
-    if record.id != thread || named != thread {
+    let (file, metadata) = open_rollout(open, &path, &held).map_err(|_| UNPROVEN)?;
+    if let Some(cwd) = cached_cwd(&metadata, thread) {
+        return Ok(Some(Candidate {
+            held,
+            path,
+            file,
+            metadata,
+            cwd,
+        }));
+    }
+    let Some(record) = header(&file, true)? else {
+        return Err(UNPROVEN);
+    };
+    if record.id != thread {
         return Err(UNPROVEN);
     }
     Ok(Some(Candidate {
@@ -192,23 +218,6 @@ fn candidate(
         metadata,
         cwd: record.cwd,
     }))
-}
-
-fn open_candidate(
-    open: &impl Fn(&str) -> std::io::Result<File>,
-    path: &str,
-    held: &Path,
-    is_target: bool,
-) -> Result<Option<(File, Metadata)>, Refusal> {
-    let (file, metadata) = match open_rollout(open, path, held) {
-        Ok(opened) => opened,
-        Err(true) if !is_target => return Ok(None),
-        Err(_) => return Err(UNPROVEN),
-    };
-    if !is_target && metadata.len() == 0 {
-        return Ok(None);
-    }
-    Ok(Some((file, metadata)))
 }
 
 fn open_rollout(
@@ -247,6 +256,7 @@ impl Candidate {
         open: &impl Fn(&str) -> std::io::Result<File>,
         scope: WorkspaceScope<'_>,
         deadline: Instant,
+        effective_cwd: &mut String,
     ) -> Result<bool, Refusal> {
         if Instant::now() >= deadline {
             return Err(UNPROVEN);
@@ -260,7 +270,11 @@ impl Candidate {
                 .then_some(true)
                 .ok_or(UNPROVEN);
         }
-        scan::check_appended(&mut file, self.metadata.len(), now.len(), scope, deadline)?;
+        if let Some(updated) =
+            scan::check_appended_cwd(&mut file, self.metadata.len(), now.len(), scope, deadline)?
+        {
+            *effective_cwd = updated;
+        }
         self.metadata = now;
         self.file = file;
         Ok(false)
@@ -272,9 +286,10 @@ fn recheck(
     open: &impl Fn(&str) -> std::io::Result<File>,
     scope: WorkspaceScope<'_>,
     deadline: Instant,
+    effective_cwd: &mut String,
 ) -> Result<(), Refusal> {
     for attempt in 0..RECHECK_TRIES {
-        if candidate.recheck_growth(open, scope, deadline)? {
+        if candidate.recheck_growth(open, scope, deadline, effective_cwd)? {
             return Ok(());
         }
         if attempt + 1 >= RECHECK_IMMEDIATE {
@@ -298,20 +313,6 @@ fn pause_recheck(deadline: Instant) -> Result<(), Refusal> {
 
 #[cfg(test)]
 mod tests;
-
-fn identity(meta: &Metadata) -> (u64, u64) {
-    (meta.dev(), meta.ino())
-}
-
-fn revision(meta: &Metadata) -> (u64, i64, i64, i64, i64) {
-    (
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ctime(),
-        meta.ctime_nsec(),
-    )
-}
 
 /// Return the UUID suffix of a Codex rollout filename.
 pub fn rollout_thread(relative: &str) -> Option<Uuid> {

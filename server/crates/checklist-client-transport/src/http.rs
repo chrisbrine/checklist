@@ -1,5 +1,4 @@
-use crate::health::Trust;
-use crate::{Error, FRAME_BYTES, REQUEST_TIME};
+use crate::{Error, FRAME_BYTES, REQUEST_TIME, health::Trust};
 use reqwest::{
     Certificate, Client, Method, RequestBuilder, Response, StatusCode, Url, header,
     redirect::Policy,
@@ -12,59 +11,67 @@ mod read_only;
 use read_only::is_read_only_mcp_post;
 
 const INITIAL_JSON_RESERVE: usize = 4 * 1024 * 1024;
-
-/// The server closes an idle keep-alive connection 3 s after its last response
-/// (its HTTP/1 header read timeout). Reuse a pooled connection only well inside
-/// that window, so a request never races the server's close (CL-708).
 const POOL_IDLE: Duration = Duration::from_millis(1500);
-
-/// The clients of one server origin, all with the same transport policy.
+const REPEATABLE_MINTS: [&str; 3] = [
+    "/v1/command-admissions",
+    "/v1/auth/token/challenge",
+    "/v1/auth/agents/challenge",
+];
 #[derive(Clone)]
 pub struct Clients {
-    /// Bounded requests on pooled connections.
     pub pooled: Client,
-    /// Object transfers, with no read timeout.
     pub object: Client,
-    /// A new connection for every request. Use it for a request that must never
-    /// be sent twice, such as a token refresh: it cannot meet a pooled
-    /// connection that the server has already closed (CL-708).
     pub single_use: Client,
 }
-
 impl Clients {
     pub fn new(trust: &Trust<'_>, https_only: bool) -> Result<Self, Error> {
+        let roots = parse_roots(trust)?;
+        let r = roots.as_deref();
         Ok(Self {
-            pooled: server_client(trust, https_only, Some(REQUEST_TIME))?,
-            object: server_client(trust, https_only, None)?,
-            single_use: single_use_client(trust, https_only)?,
+            pooled: build_client(r, https_only, Some(REQUEST_TIME), false)?,
+            object: build_client(r, https_only, None, false)?,
+            single_use: build_client(r, https_only, Some(REQUEST_TIME), true)?,
         })
     }
 }
 
-/// Build an origin client or an upload client with the same transport policy.
+#[cfg(test)]
 pub(crate) fn server_client(
     trust: &Trust<'_>,
     https_only: bool,
     read_timeout: Option<Duration>,
 ) -> Result<Client, Error> {
-    client_builder(trust, https_only, read_timeout)?
-        .build()
-        .map_err(|_| Error::Invalid("could not configure endpoint TLS"))
+    build_client(
+        parse_roots(trust)?.as_deref(),
+        https_only,
+        read_timeout,
+        false,
+    )
 }
 
+#[cfg(test)]
 fn single_use_client(trust: &Trust<'_>, https_only: bool) -> Result<Client, Error> {
-    client_builder(trust, https_only, Some(REQUEST_TIME))?
-        .pool_max_idle_per_host(0)
-        .build()
-        .map_err(|_| Error::Invalid("could not configure endpoint TLS"))
+    Ok(Clients::new(trust, https_only)?.single_use)
 }
 
-fn client_builder(
-    trust: &Trust<'_>,
+fn parse_roots(trust: &Trust<'_>) -> Result<Option<Vec<Certificate>>, Error> {
+    let Trust::PemRoots(pem) = trust else {
+        return Ok(None);
+    };
+    let bad = Error::Invalid("invalid endpoint CA roots");
+    if pem.len() > 1024 * 1024 {
+        return Err(bad);
+    }
+    let roots = Certificate::from_pem_bundle(pem).map_err(|_| bad.clone())?;
+    (!roots.is_empty()).then_some(Some(roots)).ok_or(bad)
+}
+fn build_client(
+    roots: Option<&[Certificate]>,
     https_only: bool,
     read_timeout: Option<Duration>,
-) -> Result<reqwest::ClientBuilder, Error> {
-    let builder = Client::builder()
+    single_use: bool,
+) -> Result<Client, Error> {
+    let mut b = Client::builder()
         .https_only(https_only)
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
@@ -75,24 +82,18 @@ fn client_builder(
         .no_zstd()
         .pool_idle_timeout(Some(POOL_IDLE))
         .connect_timeout(Duration::from_secs(5));
-    let mut builder = match read_timeout {
-        Some(timeout) => builder.read_timeout(timeout),
-        None => builder,
-    };
-    if let Trust::PemRoots(pem) = trust {
-        let invalid = Error::Invalid("invalid endpoint CA roots");
-        if pem.len() > 1024 * 1024 {
-            return Err(invalid);
-        }
-        let roots = Certificate::from_pem_bundle(pem).map_err(|_| invalid.clone())?;
-        if roots.is_empty() {
-            return Err(invalid);
-        }
-        builder = builder.tls_certs_only(roots);
+    if let Some(t) = read_timeout {
+        b = b.read_timeout(t);
     }
-    Ok(builder)
+    if single_use {
+        b = b.pool_max_idle_per_host(0);
+    }
+    if let Some(r) = roots {
+        b = b.tls_certs_only(r.to_vec());
+    }
+    b.build()
+        .map_err(|_| Error::Invalid("could not configure endpoint TLS"))
 }
-
 pub fn with_json<T: Serialize + ?Sized>(
     request: RequestBuilder,
     value: &T,
@@ -112,10 +113,6 @@ pub async fn send(request: RequestBuilder) -> Result<Response, Error> {
     if request.url().as_str().len() > 16 * 1024 {
         return Err(Error::Invalid("request URL exceeds the limit"));
     }
-    // Only reads (CL-672) and repeatable mints (CL-708) are cloned for the one
-    // transport retry, for example after the server closed a pooled connection
-    // as the request arrived. A write is not retried here: it returns
-    // Error::Network, and the caller replays it with its own admission.
     let retry = is_retryable_request(&request)
         .then(|| request.try_clone())
         .flatten();
@@ -131,21 +128,7 @@ pub async fn send(request: RequestBuilder) -> Result<Response, Error> {
 fn is_retryable_request(request: &reqwest::Request) -> bool {
     matches!(*request.method(), Method::GET | Method::HEAD)
         || is_read_only_mcp_post(request)
-        || is_repeatable_mint(request)
-}
-
-/// POSTs that only mint a fresh command admission or challenge. A repeat leaves
-/// one more unused value that expires, and changes nothing else. The token
-/// refresh and enrollment finishes are not here: a repeated refresh fences the
-/// whole token family, so those use `single_use_client` instead.
-const REPEATABLE_MINTS: [&str; 3] = [
-    "/v1/command-admissions",
-    "/v1/auth/token/challenge",
-    "/v1/auth/agents/challenge",
-];
-
-fn is_repeatable_mint(request: &reqwest::Request) -> bool {
-    *request.method() == Method::POST && REPEATABLE_MINTS.contains(&request.url().path())
+        || (*request.method() == Method::POST && REPEATABLE_MINTS.contains(&request.url().path()))
 }
 
 fn can_retry_transport(error: &reqwest::Error) -> bool {
@@ -153,29 +136,39 @@ fn can_retry_transport(error: &reqwest::Error) -> bool {
 }
 
 pub fn media_type(response: &Response, expected: &str) -> bool {
-    response.headers().get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next())
+    response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case(expected))
 }
 
 pub(crate) fn check_encoding(response: &Response) -> Result<(), Error> {
-    if response.headers().get_all(header::CONTENT_ENCODING).iter().any(|v| v != "identity") {
+    if response
+        .headers()
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|v| v != "identity")
+    {
         return Err(Error::Protocol("compressed Checklist response refused"));
     }
     Ok(())
 }
 
 fn bounded_json_capacity(content_length: Option<u64>) -> Result<usize, Error> {
-    let Some(len) = content_length else { return Ok(0); };
-    if len > FRAME_BYTES as u64 { return Err(Error::Protocol("response exceeds the frame limit")); }
+    let Some(len) = content_length else {
+        return Ok(0);
+    };
+    if len > FRAME_BYTES as u64 {
+        return Err(Error::Protocol("response exceeds the frame limit"));
+    }
     Ok((len as usize).min(INITIAL_JSON_RESERVE))
 }
-
 fn parse_json_bytes(bytes: &[u8]) -> Result<Value, Error> {
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::Protocol("invalid JSON response"))?;
-    serde_json::from_str(text).map_err(|_| Error::Protocol("invalid JSON response"))
+    let bad = || Error::Protocol("invalid JSON response");
+    serde_json::from_str(std::str::from_utf8(bytes).map_err(|_| bad())?).map_err(|_| bad())
 }
-
 async fn collect_rest(
     mut response: Response,
     first: &[u8],
@@ -202,7 +195,6 @@ async fn collect_rest(
     }
     Ok(bytes)
 }
-
 pub async fn read_json(mut response: Response) -> Result<Value, Error> {
     check_encoding(&response)?;
     if !media_type(&response, "application/json") {
@@ -223,19 +215,15 @@ pub async fn read_json(mut response: Response) -> Result<Value, Error> {
 
 pub async fn read_command_reply(request: RequestBuilder) -> Result<Value, Error> {
     let response = send(request.timeout(REQUEST_TIME)).await?;
-    let status = response.status();
-    if status.is_server_error()
-        || matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-    {
-        return Err(Error::Http(status));
+    let s = response.status();
+    if s.is_server_error() || matches!(s, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return Err(Error::Http(s));
     }
     reply_value(response).await
 }
-
 pub async fn read_reply(request: RequestBuilder) -> Result<Value, Error> {
     reply_value(send(request.timeout(REQUEST_TIME)).await?).await
 }
-
 pub async fn read_issuer_reply(request: RequestBuilder) -> Result<Value, Error> {
     let response = send(request.timeout(REQUEST_TIME)).await?;
     if response.status() == StatusCode::UNAUTHORIZED {
@@ -243,7 +231,6 @@ pub async fn read_issuer_reply(request: RequestBuilder) -> Result<Value, Error> 
     }
     reply_value(response).await
 }
-
 async fn reply_value(response: Response) -> Result<Value, Error> {
     let status = response.status();
     if status.is_success() {
@@ -252,14 +239,13 @@ async fn reply_value(response: Response) -> Result<Value, Error> {
     if status.is_redirection() || !media_type(&response, "application/json") {
         return Err(Error::Http(status));
     }
-    // Preserve typed outcomes for callers, including refusal receipts.
     let value = read_json(response).await?;
-    if value.get("error").is_none() {
-        return Err(Error::Http(status));
-    }
-    Ok(value)
+    value
+        .get("error")
+        .is_some()
+        .then_some(value)
+        .ok_or(Error::Http(status))
 }
-
 pub async fn read_success<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
     let response = send(request.timeout(REQUEST_TIME)).await?;
     if !response.status().is_success() {
@@ -269,8 +255,6 @@ pub async fn read_success<T: DeserializeOwned>(request: RequestBuilder) -> Resul
     let data = value.get_mut("data").map(Value::take).unwrap_or(value);
     serde_json::from_value(data).map_err(|_| Error::Protocol("invalid Checklist success envelope"))
 }
-
-/// Build a bounded protocol request at the configured origin.
 pub fn origin_request(
     client: &Client,
     origin: &Url,
@@ -294,6 +278,5 @@ pub fn origin_request(
 
 #[cfg(test)]
 mod stale_tests;
-
 #[cfg(test)]
 mod tests;

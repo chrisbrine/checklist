@@ -1,4 +1,7 @@
-//! Bind-mount path selection for container workspace host-path resolution.
+//! Bind-mount path selection and short-TTL caching for container host-path resolution.
+
+mod cache;
+pub use cache::{MountsCache, SnapshotCache, cached_slot};
 
 use serde::Deserialize;
 

@@ -2,12 +2,12 @@
 
 use crate::{container::docker_id, machine::Issuers, procfs::Process};
 use checklist_cli_container_relay::{
-    HintMachine, MachineSource, ProcessProbe, Registry, Serving, spawn,
+    HintMachine, MachineSource, ProcessProbe, Registry, Serving, spawn_on,
 };
 use checklist_client::commands::Machine;
 use std::{io, path::Path, sync::Arc};
+use tokio::runtime::Handle;
 
-/// One issuer's machine, read at each use, so a later pairing needs no restart.
 struct IssuerMachine {
     issuers: Arc<Issuers>,
     issuer: String,
@@ -20,7 +20,6 @@ impl MachineSource for IssuerMachine {
             None => Ok(None),
         }
     }
-
     async fn hint_machine(&self) -> io::Result<Option<HintMachine>> {
         match self.issuers.get(&self.issuer)? {
             Some(store) => store.hint_machine().await.map(Some),
@@ -29,16 +28,19 @@ impl MachineSource for IssuerMachine {
     }
 }
 
-/// Start one hint consumer for each configured issuer.
-pub(crate) fn start(issuers: &Arc<Issuers>, names: &[&str], registry: &Registry, uid: u32) {
+pub(crate) fn start(
+    handle: &Handle,
+    issuers: &Arc<Issuers>,
+    names: &[&str],
+    registry: &Registry,
+    uid: u32,
+) {
     for &issuer in names {
         let source = IssuerMachine {
             issuers: Arc::clone(issuers),
             issuer: issuer.to_owned(),
         };
-        if let Err(error) = spawn(issuer, source, registry.clone(), HostProc(uid)) {
-            eprintln!("checklist-container-host: issuer {issuer}: no hint consumer: {error}");
-        }
+        spawn_on(handle, issuer, source, registry.clone(), HostProc(uid));
     }
 }
 
@@ -53,9 +55,8 @@ impl ProcessProbe for HostProc {
         check_process(&process, serving, self.0)?;
         let thread = process.environment("T3CODE_THREAD_ID")?;
         check_process(&process, serving, self.0)?;
-        Ok(thread.filter(|thread| !thread.is_empty()))
+        Ok(thread.filter(|t| !t.is_empty()))
     }
-
     fn container_uid(&self) -> u32 {
         self.0
     }
@@ -103,8 +104,10 @@ mod tests {
             provider: Provider::Claude,
             generation: 1,
         };
-        let matched = check_process(&process, &s, 1000);
-        let wrong_uid = check_process(&process, &s, 2042);
+        let (matched, wrong_uid) = (
+            check_process(&process, &s, 1000),
+            check_process(&process, &s, 2042),
+        );
         s.container_id = "b".repeat(64);
         let different = check_process(&process, &s, 1000);
         fs::remove_dir_all(&root).unwrap();

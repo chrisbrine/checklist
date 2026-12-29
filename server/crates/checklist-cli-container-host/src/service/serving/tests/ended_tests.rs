@@ -46,9 +46,11 @@ async fn a_recheck_that_ends_after_its_client_closed_refuses_nothing() {
         std::thread::sleep(Duration::from_millis(150));
         Err(Refusal::ExtraHolder)
     };
-    let supervisor = Supervisor::new(recheck, RECHECK_BOUND, true);
+    let bound = Duration::from_millis(600);
+    let supervisor = Supervisor::new(recheck, bound, true);
     let (issuers, registry) = (Issuers::new(&fixture.dir), Registry::default());
     let mut host = sessions(&serving, (&issuers, &registry), supervisor, || false);
+    tokio::time::sleep(bound / 2 + Duration::from_millis(20)).await;
     let (mut client, input) = duplex(64 * 1024);
     let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_list"}});
     client
