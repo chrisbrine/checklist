@@ -139,11 +139,12 @@ export class Sight {
     return true;
   }
 
-  /** After a drawing. Details has just closed. The takes stand where they were, and there another one than that of the strip shows more of itself. */
+  /** After a drawing. Details has just closed. The takes stand where they were, and there another one than that of the strip shows more of itself. Closing it is
+   * no scroll, so a take that is still whole stays, also when another whole one stands nearer to the middle. */
   isLeftBehind() {
     const hadDetails = this.#hasDetails;
     this.#hasDetails = Boolean(this.page.app.detail.view);
-    return hadDetails && !this.#hasDetails && this.#isOn && Boolean(this.page.rounds.currentId) && this.#next() !== this.page.rounds.currentId;
+    return hadDetails && !this.#hasDetails && this.#isOn && Boolean(this.page.rounds.currentId) && this.#next(true) !== this.page.rounds.currentId;
   }
 
   #stay() {
@@ -200,10 +201,10 @@ export class Sight {
   }
 
   /** The take that the owner looks at now. How it became the current one matters only among whole takes. */
-  #next() {
+  #next(isKept = false) {
     const {rounds: {currentId, lookedAt: last}, place} = this.page, view = viewOf();
     const takes = parts().map(node => ({item: itemOf(node), ...boxOf(node)})).filter(({item}) => item);
-    return lookedAt(takes, view, lineOf(place.scrollPart(), view), currentId, last !== currentId);
+    return lookedAt(takes, view, lineOf(place.scrollPart(), view), currentId, isKept || last !== currentId);
   }
 
   /** The app can say no while the owner writes a note there, and later while it sends a decision. */

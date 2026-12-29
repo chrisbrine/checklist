@@ -122,6 +122,22 @@ test("Back moves nothing while the take of the strip is still on the screen", {s
   assert.ok(Math.abs((await placeOf())[0] - top) <= 2, `${top} became ${(await placeOf())[0]}`);
 });
 
+test("Back moves nothing while the take of the strip is still whole, also when another whole one stands nearer to the middle", {skip}, async () => {
+  await open(players(clip, 9), {width: 1700, height: 1_700});
+  await wheel(tab, 1_500, over);
+  const {marked} = await agrees("two whole takes"), placeOf = () => look(tab).then(({all}) => all.find(({item}) => item === marked));
+  await tab.run(() => document.querySelector('[data-key="round:about"]').click());
+  await tab.until("Details of the round", () => document.getElementById("shell").dataset.view === "detail");
+  await wait(400);
+  await wheel(tab, (await placeOf()).top - 90, {...over, step: 40});
+  const before = await look(tab), {top} = await placeOf();
+  assert.ok(before.all.filter(({share}) => share >= .9).length >= 2, `two whole ones: ${JSON.stringify(before)}`);
+  assert.deepEqual([before.marked, before.decides], [marked, marked], JSON.stringify(before));
+  await tab.run(() => document.getElementById("back").click());
+  await alone("after Back", marked);
+  assert.ok(Math.abs((await placeOf()).top - top) <= 2, `${top} became ${(await placeOf()).top}`);
+});
+
 test("List and Directions follow the same rule", {skip}, async () => {
   const compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], facing = players(clip, 8, at => ({facts: {character: "Juniper", animation_label: "Jump", direction: compass[at], take: 1}}));
   for (const [view, round, next, name] of [["list", players(clip, 40), "t01", "Player 00"], ["directions", facing, "t02", "Juniper · Jump · North · Take 1"]]) {
