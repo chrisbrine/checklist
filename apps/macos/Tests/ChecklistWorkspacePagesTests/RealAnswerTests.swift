@@ -90,7 +90,10 @@ private final class QuietApp: NeedsYouDesk, OverviewDesk, TicketIntentSink, Tick
 final class RealAnswerTests: XCTestCase {
     private let app = QuietApp()
     private let bridge = WorkspaceDeskBridge(handlers: .init())
+    private let suite = "checklist.test.real-answers.\(UUID().uuidString)"
     private let pages = ["media", "needs_you", "tickets", "overview", "agents", "activity", "project_info"]
+
+    override func tearDown() async throws { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
     private func surface(_ page: String, _ answers: RealAnswers, _ reader: any PageReader) throws -> any PageSurface {
         let own = answers.rows[0].data.fields["project_id"]?.string
@@ -100,7 +103,7 @@ final class RealAnswerTests: XCTestCase {
         case "needs_you": return NeedsYouSurface(projects: answers.projects, desk: app)
         case "tickets": return TicketsSurface(reader, projects: answers.projects, start: .init(projectID: first.id), sink: app, window: app)
         case "overview":
-            return OverviewSurface(projects: answers.projects, desk: app, defaults: try XCTUnwrap(UserDefaults(suiteName: "checklist.test.real-answers")))
+            return OverviewSurface(projects: answers.projects, desk: app, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         default:
             let info = answers.projects.first { answers.rows[0].address.contains($0.selector) } ?? first
             let reader = try XCTUnwrap([WorkspaceReader.agents, .activity, .projectInfo(info)].first { $0.name == page })
