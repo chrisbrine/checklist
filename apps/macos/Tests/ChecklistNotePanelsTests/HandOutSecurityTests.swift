@@ -11,7 +11,7 @@ import XCTest
 @testable import ChecklistTestViews
 @testable import ChecklistTransport
 
-private final class RecordingHandOutPerformer: HandOutPerforming, @unchecked Sendable {
+final class RecordingHandOutPerformer: HandOutPerforming, @unchecked Sendable {
     let urls = Record<String>()
     let files = Record<String>()
     let revealed = Record<String>()

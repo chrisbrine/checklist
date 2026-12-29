@@ -25,6 +25,9 @@ package final class HandOutPanelModel {
     package private(set) var isRepeated = false
     package private(set) var issue: String?
     package private(set) var copied = false
+    private var isClosed = false
+    private var readTask: Task<EvidenceFile?, Never>?
+    private var readGeneration = 0
 
     package init(intent: HandOutIntent, client: ChecklistClient, performer: any HandOutPerforming = LiveHandOutPerformer()) {
         self.intent = intent
@@ -43,41 +46,44 @@ package final class HandOutPanelModel {
 
     /// Read-only metadata lookup for a file target; downloads zero bytes and launches nothing.
     package func loadFileMetadata() async {
-        guard case .file(let target) = intent.target, metadata == nil else { return }
+        guard !isClosed, case .file(let target) = intent.target, metadata == nil else { return }
         do {
             let evidence = try Self.evidenceTarget(for: target, name: target.attachment.rawValue)
-            metadata = try await EvidenceReader(client: client).metadata(evidence, representation: .original)
+            let loaded = try await EvidenceReader(client: client).metadata(evidence, representation: .original)
+            guard !isClosed else { return }
+            metadata = loaded
         } catch is CancellationError { return }
-        catch { issue = ownerIssue(error) }
+        catch { if !isClosed { issue = ownerIssue(error) } }
     }
 
     /// Triggered ONLY by a fresh guarded press on `Quick Look`.
     package func performQuickLook() async {
-        guard let file = await verifySelectedFile() else { return }
+        guard !isClosed, let file = await verifySelectedFile(), !isClosed else { return }
         verifiedFile = file
         showingQuickLook = true
     }
 
     /// Triggered ONLY by a fresh guarded press on `Open in…`.
     package func performOpenIn(application: URL? = nil) async {
-        guard let file = await verifySelectedFile() else { return }
+        guard !isClosed, let file = await verifySelectedFile(), !isClosed else { return }
         performer.openFile(file.url, application: application)
     }
 
     /// Triggered ONLY by a fresh guarded press on `Show in Finder`.
     package func performRevealInFinder() async {
-        guard let file = await verifySelectedFile() else { return }
+        guard !isClosed, let file = await verifySelectedFile(), !isClosed else { return }
         performer.revealInFinder(file.url)
     }
 
     /// Triggered ONLY by a fresh guarded press on `Open link`.
     package func performOpenLink() {
-        guard case .link(_, _, let link) = intent.target else { return }
+        guard !isClosed, case .link(_, _, let link) = intent.target else { return }
         performer.openURL(link.url)
     }
 
     /// Triggered ONLY by a fresh guarded press on `Copy`.
     package func performCopy() {
+        guard !isClosed else { return }
         switch intent.target {
         case .file:
             performer.copyText(displayName)
@@ -87,26 +93,62 @@ package final class HandOutPanelModel {
         copied = true
     }
 
-    /// Releases the verified temporary copy once when the panel or Quick Look closes (908a96b9).
+    /// Ends an in-flight read without closing the panel, so another press can try again later.
+    package func stop() {
+        readGeneration += 1
+        readTask?.cancel()
+        readTask = nil
+        busy = false
+        isRepeated = false
+        issue = nil
+    }
+
+    /// Closes the panel's file lifecycle: cancels any read, discards any copy, and blocks later opens (908a96b9, CL-1023).
     package func releaseFile() {
+        isClosed = true
+        stop()
         showingQuickLook = false
         verifiedFile?.discard()
         verifiedFile = nil
     }
 
     private func verifySelectedFile() async -> EvidenceFile? {
-        guard case .file(let target) = intent.target, !busy else { return nil }
+        guard !isClosed, case .file(let target) = intent.target, !busy else { return nil }
         if let verifiedFile { return verifiedFile }
-        busy = true
-        defer { (busy, isRepeated) = (false, false) }
-        issue = nil
+        (busy, isRepeated, issue) = (true, false, nil)
+        readGeneration += 1
+        let generation = readGeneration
+        let task = Task { [weak self] () -> EvidenceFile? in
+            guard let self else { return nil }
+            return await self.readFile(target, generation: generation)
+        }
+        readTask = task
+        let file = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if readGeneration == generation { (readTask, busy, isRepeated) = (nil, false, false) }
+        guard !isClosed, readGeneration == generation, let file else {
+            file?.discard()
+            return nil
+        }
+        verifiedFile = file
+        return file
+    }
+
+    private func readFile(_ target: DisplayedFileTarget, generation: Int) async -> EvidenceFile? {
         do {
             let evidence = try Self.evidenceTarget(for: target, name: displayName)
-            let file = try await readTwice { try await EvidenceReader(client: client).read(evidence, as: .original) } before: { isRepeated = true }
-            verifiedFile = file
+            let file = try await readTwice {
+                try await EvidenceReader(client: client).read(evidence, as: .original)
+            } before: {
+                guard !Task.isCancelled, !isClosed, readGeneration == generation else { throw CancellationError() }
+                isRepeated = true
+            }
+            guard !Task.isCancelled, !isClosed, readGeneration == generation else { file.discard(); return nil }
             return file
-        } catch {
-            issue = FileIssue(error, isRepeated: isRepeated).text
+        } catch is CancellationError { return nil }
+        catch {
+            if !Task.isCancelled, !isClosed, readGeneration == generation {
+                issue = FileIssue(error, isRepeated: isRepeated).text
+            }
             return nil
         }
     }
@@ -184,7 +226,7 @@ package struct HandOutPanelView: View {
                 .checklistFont(.caption)
                 .foregroundStyle(Color.checklistSecondaryText)
             if model.busy {
-                FileProgress("Verifying file…", isRepeated: model.isRepeated, size: model.metadata?["size"].integer ?? 0)
+                FileProgress("Verifying file…", isRepeated: model.isRepeated, size: model.metadata?["size"].integer ?? 0, stop: model.stop)
             }
             fileActionsRow
             if model.showingQuickLook, let verified = model.verifiedFile {
