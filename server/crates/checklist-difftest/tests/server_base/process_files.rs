@@ -95,3 +95,8 @@ pub(super) fn toml_path(path: &Path) -> String {
     // Cargo and Linux fixture directories contain no TOML quote characters.
     format!("'{}'", path.display())
 }
+
+pub(super) fn http_client_builder() -> reqwest::ClientBuilder {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+}

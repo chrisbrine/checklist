@@ -20,3 +20,8 @@ pub(crate) fn has_4a_services() -> bool {
         _ => panic!("set both disposable PostgreSQL and Garage service-gate endpoints"),
     }
 }
+
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+}

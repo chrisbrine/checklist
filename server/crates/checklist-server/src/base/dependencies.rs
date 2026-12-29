@@ -192,6 +192,7 @@ async fn object_transport(
     settings: &Settings,
     endpoint: &reqwest::Url,
 ) -> Result<Client, &'static str> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())

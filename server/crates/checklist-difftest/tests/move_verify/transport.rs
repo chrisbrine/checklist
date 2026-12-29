@@ -120,6 +120,7 @@ async fn garage(db: &mut PgConnection) {
         "fixture Garage key is outside the admitted destination scope"
     );
     let profile = GarageFixture::from_gate(bucket);
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let store = AmazonS3Builder::new()
         .with_endpoint(profile.endpoint)
         .with_allow_http(true)

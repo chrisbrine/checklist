@@ -45,7 +45,7 @@ tower = { version = "=0.5.3", features = ["util"] }
 tracing-subscriber.workspace = true
 
 [target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
-tikv-jemallocator = { workspace = true, features = ["background_threads"] }
+tikv-jemallocator = { workspace = true, features = ["background_threads_runtime_support"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 tikv-jemallocator.workspace = true

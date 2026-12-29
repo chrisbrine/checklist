@@ -21,7 +21,7 @@ pub(super) async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, up
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let client = reqwest::Client::new();
+    let client = crate::http_client_builder().build().unwrap();
     let id = upload.object_series_id.to_string();
     let mut url = Url::parse(&format!("http://{address}{ATTACHMENT_METADATA_PATH}")).unwrap();
     url.query_pairs_mut()

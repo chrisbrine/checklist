@@ -152,6 +152,7 @@ impl LoopbackServer {
     }
 
     pub(crate) fn client(&self) -> Client {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         Client::builder().no_proxy().build().unwrap()
     }
 }
@@ -175,14 +176,11 @@ fn check_auth(headers: &HeaderMap) -> Result<(), StatusCode> {
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    let expected = format!("Bearer {VALID_BEARER}");
-    match headers
+    let ok = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-    {
-        Some(v) if v == expected => Ok(()),
-        _ => Err(StatusCode::UNAUTHORIZED),
-    }
+        .is_some_and(|v| v == format!("Bearer {VALID_BEARER}"));
+    ok.then_some(()).ok_or(StatusCode::UNAUTHORIZED)
 }
 
 fn resolve_mode_format(

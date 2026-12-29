@@ -119,7 +119,7 @@ async fn liveness_and_operator_ingress_are_separate_during_dependency_failure() 
     let mut server = ServerTestChild::start(client_addr, operator_addr, postgres_addr, s3_addr);
     let client_url = format!("http://{client_addr}");
     server.wait_live(&client_url).await;
-    let client = reqwest::Client::builder()
+    let client = process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
@@ -242,7 +242,7 @@ async fn check_stalled_operator_peers(
     client_url: &str,
     operator_addr: SocketAddr,
 ) {
-    let client = reqwest::Client::builder()
+    let client = process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
@@ -306,7 +306,7 @@ async fn measure_ingress_memory() {
     .unwrap();
     server.wait_endpoint(&endpoint).await;
     let pid = server.0.id();
-    let client = reqwest::Client::builder()
+    let client = process_files::http_client_builder()
         .no_proxy()
         .http1_only()
         .tls_certs_only(reqwest::Certificate::from_pem_bundle(certificate.ca.as_bytes()).unwrap())

@@ -146,7 +146,7 @@ async fn check_https_ingress(
             .is_err()
     );
 
-    let trusted = reqwest::Client::builder()
+    let trusted = super::process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .tls_certs_only(reqwest::Certificate::from_pem_bundle(ca.as_bytes()).unwrap())
@@ -307,7 +307,7 @@ async fn settings_take_toml_then_environment_and_reject_unsafe_dependencies_with
     let mut child = ServerTestChild(build_command().spawn().unwrap());
     child.wait_live(&format!("http://{client}")).await;
     assert_eq!(
-        reqwest::Client::builder()
+        super::process_files::http_client_builder()
             .no_proxy()
             .build()
             .unwrap()
@@ -417,7 +417,7 @@ async fn s3_readiness_verifies_the_endpoint_ca_and_name() {
             .env("CHECKLIST_SERVER_S3_CA_FILE", files.put("s3-ca.pem", ca));
         let mut server = ServerTestChild(command.spawn().unwrap());
         server.wait_live(&format!("http://{client}")).await;
-        let admin = reqwest::Client::builder()
+        let admin = super::process_files::http_client_builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
@@ -478,7 +478,7 @@ async fn s3_readiness_closes_overlong_chunked_reply_before_its_deadline() {
             .expect("SDK closed a reply past 16 KiB");
         assert!(closed.is_err() || closed.unwrap() == 0);
     };
-    let req = reqwest::Client::builder()
+    let req = super::process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()

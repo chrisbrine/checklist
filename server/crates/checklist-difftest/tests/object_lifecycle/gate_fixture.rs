@@ -250,7 +250,7 @@ impl Fixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let runner = tokio::spawn(serve_edge(listener, edge));
-        let client = reqwest::Client::builder()
+        let client = crate::http_client_builder()
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())

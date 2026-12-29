@@ -77,7 +77,7 @@ async fn check_slow_readers() {
 
     let stalled = hold_output_sockets(addr).await;
 
-    let client = reqwest::Client::builder()
+    let client = super::process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()

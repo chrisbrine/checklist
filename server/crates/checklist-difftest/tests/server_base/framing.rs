@@ -267,7 +267,7 @@ pub(super) async fn production_router_bounds_projection_and_retains_queued_bytes
     let mut server = ServerTestChild::start(client_addr, operator_addr, dep, dep);
     let url = format!("http://{client_addr}");
     server.wait_live(&url).await;
-    let client = reqwest::Client::builder()
+    let client = super::process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()
