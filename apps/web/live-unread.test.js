@@ -2,6 +2,7 @@
  * lost with it, and it never looks current while it is old. The server and the page are those of testing/live-model.js. */
 import assert from "node:assert/strict";
 import {describe, test} from "node:test";
+import {host, useHost} from "./host.js";
 import {lists, model} from "./testing/live-model.js";
 
 const all = Object.keys(lists), others = name => all.filter(one => one !== name);
@@ -49,6 +50,23 @@ describe("a list that failed shows the newest state afterwards, without a press"
       });
     }
   }
+});
+
+test("a page of a desktop app opens in time although nothing answers, and asks no server for its stream", async t => {
+  const prior = host();
+  t.after(() => useHost(prior));
+  const {server, later, shown, start} = model(t);
+  // The app gives the stream itself. The answers come over its bridge.
+  useHost({kind: "desktop", openSession: async () => null, fetch: (path, init) => globalThis.fetch(path, init)});
+  server.faults = {rules: "hangs", words: "hangs", detail: "hangs"};
+  await start();
+  await later(7000);
+  assert.equal(server.streams, 0);
+  await later(600);
+  assert.equal(server.streams, 1, "after half of the deadline, before the app gives the page up");
+  server.faults = {};
+  await later(30000);
+  assert.deepEqual(shown(), {rules: 1, words: 1, detail: 1});
 });
 
 test("a change that comes while the read is under way marks the list again, whichever arrives first", async t => {

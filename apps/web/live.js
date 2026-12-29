@@ -196,11 +196,13 @@ export class Workspace {
     return new Map([["main", failure], ...(detail.view ? [["detail", await this.#detailAfter(failure, before)]] : [])]);
   }
 
-  /** The end of the first round, or of half its time when one list takes too long and the server has answered something else. That list then comes later. */
+  /**
+   * The end of the first round, or of half its time when one list takes too long. That list then comes later. A browser page waits on while the server has answered nothing else.
+   */
   #enough(round, before) {
     const {cache} = this.app;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { if (cache.answers !== before) resolve({away: null}); }, firstWait);
+      const timer = setTimeout(() => { if (cache.answers !== before || host().kind === "desktop") resolve({away: null}); }, firstWait);
       round.then(resolve, reject).finally(() => clearTimeout(timer));
     });
   }
