@@ -107,7 +107,7 @@ package enum TicketsReads {
         "schema_version", "project_id", "parent_id", "rows", "has_more", "next_cursor", "item",
         "tickets_page", "units", "counts", "facets", "triage",
         // Parent-qualified display keys only
-        "ticket.key", "summary.key", "triage.key", "rows.key", "item.key",
+        "ticket.key", "summary.key", "triage.key", "rows.key",
         "other.key", "canonical.key", "waits_for.key", "related.key",
         // Ticket summary and list facets
         "id", "title", "revision", "status_id", "status_name", "status_category", "kind", "readiness",
