@@ -3,9 +3,6 @@ use crate::versions::Kind;
 use checklist_store_media_inspection::{IconError, PreparedProjectIcon};
 use ring::digest::{SHA256, digest};
 use tokio::sync::OwnedSemaphorePermit;
-
-type ReservedThumbnail = (Vec<u8>, OwnedSemaphorePermit);
-
 pub(super) async fn copy<'a>(
     maintenance: &backend::Maintenance,
     commit: &'a Commit,
@@ -25,8 +22,7 @@ pub(super) async fn copy<'a>(
         Err(backend::Error::Unverified | backend::Error::Missing) => return Ok(copied),
         Err(error) => return Err(error.into()),
     };
-    let normalized = decode(bytes, reserve).await?;
-    let (thumbnail, permit) = match normalized {
+    let thumbnail = match decode(bytes, reserve).await? {
         Ok(thumbnail) => thumbnail,
         Err(error) => {
             copied.state = Some(CopyState::InvalidIcon(error));
@@ -47,7 +43,6 @@ pub(super) async fn copy<'a>(
             thumbnail,
         )
         .await;
-    drop(permit);
     let state = match finalized {
         Ok(()) => CopyState::Verified,
         Err(backend::Error::Unverified) => CopyState::Unusable,
@@ -60,33 +55,31 @@ pub(super) async fn copy<'a>(
     copied.normalized = Some(proof);
     Ok(copied)
 }
-
 async fn decode(
     bytes: Vec<u8>,
     reserve: impl FnOnce(usize) -> Option<OwnedSemaphorePermit>,
-) -> Result<Result<ReservedThumbnail, IconError>, Error> {
+) -> Result<Result<Vec<u8>, IconError>, Error> {
     let prepared = tokio::task::spawn_blocking(move || PreparedProjectIcon::prepare(bytes))
         .await
         .map_err(|_| backend::Error::Store)?;
-    let icon = match prepared {
-        Ok(icon) => icon,
-        Err(error) => return Ok(Err(error)),
-    };
-    decode_reserved(icon, reserve).await
+    match prepared {
+        Ok(icon) => decode_reserved(icon, reserve).await,
+        Err(error) => Ok(Err(error)),
+    }
 }
 
 async fn decode_reserved(
     icon: PreparedProjectIcon,
     reserve: impl FnOnce(usize) -> Option<OwnedSemaphorePermit>,
-) -> Result<Result<ReservedThumbnail, IconError>, Error> {
+) -> Result<Result<Vec<u8>, IconError>, Error> {
     let permit = reserve(icon.decoded_bytes()).ok_or(Error::Rule("OBJECT_WORK_BUSY"))?;
     tokio::task::spawn_blocking(move || {
-        // A dropped request cannot release memory still in use by the decoder.
-        icon.normalize().map(|thumbnail| (thumbnail, permit))
+        // Keep the decode-memory permit live only while decoding; release before DB/S3 I/O.
+        let _permit = permit;
+        icon.normalize()
     })
     .await
     .map_err(|_| backend::Error::Store.into())
 }
-
 #[cfg(test)]
 mod tests;

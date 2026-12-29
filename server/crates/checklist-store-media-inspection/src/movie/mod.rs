@@ -1,40 +1,79 @@
-use super::{HEADER_LIMIT, MovieIssue, Source, be32, read};
+use super::{HEADER_LIMIT, MovieIssue, Source, Window, be32, read};
 use std::ops::Range;
 
 mod codecs;
+mod samples;
+
+use samples::{Samples, chunk_end, chunk_offset, mapped_samples, table_rows, timed_samples};
 
 const METADATA_LIMIT: u64 = 4 * 1024 * 1024;
 
+/// Bounded `moov` payload and `mdat` ranges fetched asynchronously so CPU-heavy
+/// ISO BMFF box/sample validation can run on a blocking worker thread.
+pub struct FetchedMovie {
+    moov: Vec<u8>,
+    data: Vec<Range<u64>>,
+}
+
+impl FetchedMovie {
+    pub fn validate(&self) -> Result<(), MovieIssue> {
+        Movie::validate(&self.moov, &self.data)
+    }
+}
+
 impl Source<'_> {
-    pub async fn movie(&self) -> Option<Result<(), MovieIssue>> {
-        let mut offset = 0;
-        let mut movie: Option<Vec<u8>> = None;
-        let mut data = Vec::new();
+    pub async fn fetch_movie(&self, beginning: &[u8]) -> Option<FetchedMovie> {
+        let mut window = Window::new(self, beginning);
+        let (mut offset, mut movie, mut data) = (0, None, Vec::new());
         for _ in 0..HEADER_LIMIT {
             if offset == self.size {
-                return Some(Movie::validate(&movie?, &data));
+                return Some(FetchedMovie { moov: movie?, data });
             }
-            let header = self.read(offset, (self.size - offset).min(16)).await?;
-            let info = BoxInfo::parse(&header, self.size - offset, true)?;
-            let body = offset.checked_add(info.header)?;
-            let length = info.length - info.header;
-            if offset == 0
-                && (&info.kind != b"ftyp" || length < 8 || !valid_brand(&self.read(body, 4).await?))
-            {
-                return None;
-            }
-            match &info.kind {
-                b"moov" if movie.is_none() && length <= METADATA_LIMIT => {
-                    movie = Some(self.read(body, length).await?);
-                }
-                b"moov" | b"rmra" | b"rmda" | b"cmov" | b"moof" | b"mvex" | b"sidx" => return None,
-                b"mdat" if length != 0 => data.push(body..body.checked_add(length)?),
-                _ => (),
-            }
-            offset = offset.checked_add(info.length)?;
+            offset = read_top_box(&mut window, self.size, offset, &mut movie, &mut data).await?;
         }
         None
     }
+}
+
+async fn read_top_box(
+    window: &mut Window<'_>,
+    total: u64,
+    offset: u64,
+    movie: &mut Option<Vec<u8>>,
+    data: &mut Vec<Range<u64>>,
+) -> Option<u64> {
+    let header = window.read(offset, (total - offset).min(16)).await?;
+    let info = BoxInfo::parse(&header, total - offset, true)?;
+    let body = offset.checked_add(info.header)?;
+    let length = info.length - info.header;
+    if offset == 0 {
+        let valid_ftyp =
+            &info.kind == b"ftyp" && length >= 8 && valid_brand(&window.read(body, 4).await?);
+        if !valid_ftyp {
+            return None;
+        }
+    }
+    classify_top_box(window, &info.kind, body, length, movie, data).await?;
+    offset.checked_add(info.length)
+}
+
+async fn classify_top_box(
+    window: &mut Window<'_>,
+    kind: &[u8; 4],
+    body: u64,
+    length: u64,
+    movie: &mut Option<Vec<u8>>,
+    data: &mut Vec<Range<u64>>,
+) -> Option<()> {
+    match kind {
+        b"moov" if movie.is_none() && length <= METADATA_LIMIT => {
+            *movie = Some(window.read(body, length).await?);
+        }
+        b"moov" | b"rmra" | b"rmda" | b"cmov" | b"moof" | b"mvex" | b"sidx" => return None,
+        b"mdat" if length != 0 => data.push(body..body.checked_add(length)?),
+        _ => (),
+    }
+    Some(())
 }
 
 fn valid_brand(brand: &[u8]) -> bool {
@@ -57,9 +96,8 @@ fn valid_brand(brand: &[u8]) -> bool {
 
 #[derive(Default)]
 struct Track<'a> {
-    handler: [u8; 4],
-    width: u32,
-    height: u32,
+    handler: Option<[u8; 4]>,
+    dimensions: Option<(u32, u32)>,
     descriptions: Option<&'a [u8]>,
     sizes: Option<&'a [u8]>,
     timing: Option<&'a [u8]>,
@@ -109,22 +147,7 @@ impl<'a> Movie<'a> {
             return Err(Malformed);
         }
         for track in &movie.tracks {
-            let descriptions = track.validate_descriptions()?;
-            let samples = track
-                .validate_samples(data, descriptions)
-                .ok_or(Malformed)?;
-            match &track.handler {
-                b"vide"
-                    if (1..=8192).contains(&track.width)
-                        && (1..=8192).contains(&track.height)
-                        && track.width <= 8_294_400 / track.height
-                        && samples <= 36_000 =>
-                {
-                    video = true;
-                }
-                b"soun" => (),
-                _ => return Err(Malformed),
-            }
+            video |= validate_track(track, data)?;
         }
         video.then_some(()).ok_or(Malformed)
     }
@@ -159,7 +182,7 @@ impl<'a> Movie<'a> {
                 self.duration = Some(movie_duration(part)?);
             }
             (b"trak", b"tkhd") => self.tracks.last_mut()?.dimensions(part)?,
-            (b"mdia", b"hdlr") => self.tracks.last_mut()?.handler = read(part, 8)?,
+            (b"mdia", b"hdlr") => self.tracks.last_mut()?.set_handler(part)?,
             (b"stbl", b"stsd" | b"stsz" | b"stts" | b"stsc" | b"stco" | b"co64") => {
                 self.tracks.last_mut()?.table(kind, part)?;
             }
@@ -203,11 +226,23 @@ impl<'a> Track<'a> {
         previous.is_none().then_some(())
     }
 
+    fn set_handler(&mut self, part: &[u8]) -> Option<()> {
+        let handler = read(part, 8)?;
+        self.handler.replace(handler).is_none().then_some(())
+    }
+
     fn dimensions(&mut self, part: &[u8]) -> Option<()> {
-        let offset = if *part.first()? == 1 { 88 } else { 76 };
-        self.width = be32(part, offset)? >> 16;
-        self.height = be32(part, offset + 4)? >> 16;
-        Some(())
+        let offset = match *part.first()? {
+            0 => 76,
+            1 => 88,
+            _ => return None,
+        };
+        let width = be32(part, offset)? >> 16;
+        let height = be32(part, offset + 4)? >> 16;
+        self.dimensions
+            .replace((width, height))
+            .is_none()
+            .then_some(())
     }
 
     fn local_references(&mut self, part: &[u8]) -> Option<()> {
@@ -270,7 +305,7 @@ impl<'a> Track<'a> {
         (consumed == samples.count && maps.next().is_none()).then_some(())
     }
 
-    fn validate_descriptions(&self) -> Result<u32, MovieIssue> {
+    fn validate_descriptions(&self, handler: &[u8; 4]) -> Result<u32, MovieIssue> {
         use MovieIssue::Malformed;
         let descriptions = self.descriptions.ok_or(Malformed)?;
         let mut entries = descriptions.get(8..).ok_or(Malformed)?;
@@ -287,91 +322,31 @@ impl<'a> Track<'a> {
             if entry.get(..6) != Some(&[0; 6]) || !(1..=local).contains(&reference) {
                 return Err(Malformed);
             }
-            codecs::validate(&self.handler, &info.kind, entry)?;
+            codecs::validate(handler, &info.kind, entry)?;
             entries = rest;
         }
         entries.is_empty().then_some(count).ok_or(Malformed)
     }
 }
 
-struct Samples<'a> {
-    count: u32,
-    fixed_size: u32,
-    sizes: &'a [u8],
-}
-
-impl<'a> Samples<'a> {
-    fn parse(bytes: &'a [u8]) -> Option<Self> {
-        let fixed_size = be32(bytes, 4)?;
-        let count = be32(bytes, 8)?;
-        let sizes = bytes.get(12..)?;
-        let expected = if fixed_size == 0 {
-            (count as usize).checked_mul(4)?
-        } else {
-            0
-        };
-        // Bound even default-size audio tables by the source length budget.
-        if count == 0 || count > 500 * 1024 * 1024 || sizes.len() != expected {
-            return None;
+fn validate_track(track: &Track<'_>, data: &[Range<u64>]) -> Result<bool, MovieIssue> {
+    use MovieIssue::Malformed;
+    let handler = track.handler.ok_or(Malformed)?;
+    let (width, height) = track.dimensions.ok_or(Malformed)?;
+    let descriptions = track.validate_descriptions(&handler)?;
+    let samples = track
+        .validate_samples(data, descriptions)
+        .ok_or(Malformed)?;
+    match &handler {
+        b"vide"
+            if (1..=8192).contains(&width)
+                && (1..=8192).contains(&height)
+                && width <= 8_294_400 / height
+                && samples <= 36_000 =>
+        {
+            Ok(true)
         }
-        Some(Self {
-            count,
-            fixed_size,
-            sizes,
-        })
+        b"soun" => Ok(false),
+        _ => Err(Malformed),
     }
-
-    fn byte_length(&self, range: Range<u32>) -> Option<u64> {
-        if self.fixed_size != 0 {
-            return Some(u64::from(self.fixed_size) * u64::from(range.end - range.start));
-        }
-        self.sizes[(range.start as usize) * 4..(range.end as usize) * 4]
-            .chunks_exact(4)
-            .try_fold(0u64, |sum, row| {
-                let size = be32(row, 0)?;
-                (size > 0).then_some(sum + u64::from(size))
-            })
-    }
-}
-
-fn timed_samples(bytes: &[u8]) -> Option<u32> {
-    table_rows(bytes, 8)?
-        .chunks_exact(8)
-        .try_fold(0u32, |sum, row| {
-            let run = be32(row, 0)?;
-            let delta = be32(row, 4)?;
-            if run == 0 || delta == 0 {
-                return None;
-            }
-            sum.checked_add(run)
-        })
-}
-
-fn mapped_samples(row: &[u8], descriptions: u32) -> Option<u32> {
-    let samples = be32(row, 4)?;
-    (1..=descriptions)
-        .contains(&be32(row, 8)?)
-        .then_some(samples)
-}
-
-fn chunk_offset(offset: &[u8], width: usize) -> Option<u64> {
-    if width == 4 {
-        be32(offset, 0).map(u64::from)
-    } else {
-        read(offset, 0).map(u64::from_be_bytes)
-    }
-}
-
-fn chunk_end(start: u64, length: u64, last_end: u64, data: &[Range<u64>]) -> Option<u64> {
-    let end = start.checked_add(length)?;
-    let region = data.get(
-        data.partition_point(|range| range.start <= start)
-            .checked_sub(1)?,
-    )?;
-    (start >= last_end && end <= region.end).then_some(end)
-}
-
-fn table_rows(bytes: &[u8], width: usize) -> Option<&[u8]> {
-    let rows = bytes.get(8..)?;
-    (rows.len() == (be32(bytes, 4)? as usize).checked_mul(width)?).then_some(rows)
 }

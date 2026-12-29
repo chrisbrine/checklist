@@ -13,7 +13,7 @@ use std::{
     process::Stdio,
     task::{Context, Poll},
 };
-use tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
 /// The snapshot token is valid only while the same primary transaction lives.
@@ -61,8 +61,9 @@ impl SnapshotWriter for PgDump {
             .kill_on_drop(true)
             .spawn()
             .map_err(unproved)?;
-        let mut stdout = child.stdout.take().ok_or(Error::Unproved)?;
-        tokio::io::copy(&mut stdout, output)
+        let stdout = child.stdout.take().ok_or(Error::Unproved)?;
+        let mut reader = BufReader::with_capacity(MANIFEST_BUFFER_BYTES, stdout);
+        tokio::io::copy_buf(&mut reader, output)
             .await
             .map_err(unproved)?;
         let ok = child.wait().await.map_err(unproved)?.success();
@@ -164,7 +165,7 @@ impl Captures {
 }
 
 struct DumpProofWriter<W> {
-    inner: BufWriter<W>,
+    inner: W,
     hash: ring::digest::Context,
     bytes: u64,
     magic: [u8; 5],
@@ -173,7 +174,7 @@ struct DumpProofWriter<W> {
 impl<W: AsyncWrite + Unpin> DumpProofWriter<W> {
     fn new(inner: W) -> Self {
         Self {
-            inner: BufWriter::with_capacity(MANIFEST_BUFFER_BYTES, inner),
+            inner,
             hash: ring::digest::Context::new(&ring::digest::SHA256),
             bytes: 0,
             magic: [0; 5],

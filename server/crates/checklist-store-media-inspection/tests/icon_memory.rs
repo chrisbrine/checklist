@@ -325,3 +325,6 @@ mod webp_prefix;
 
 #[path = "icon_memory/jpeg_layout.rs"]
 mod jpeg_layout;
+
+#[path = "icon_memory/png_bomb.rs"]
+mod png_bomb;

@@ -115,11 +115,12 @@ pub(crate) fn parse_manifest(
     exact.then_some(objects).ok_or(Error::Unproved)
 }
 
-pub(crate) fn encode_manifest(
+pub(crate) fn encode_manifest_to(
     delta: Uuid,
     request: &DeltaRequest,
     sealed: &[ManifestObject],
-) -> Res<Vec<u8>> {
+    mut writer: impl std::io::Write,
+) -> Res<u64> {
     let logical_bytes = sealed
         .iter()
         .try_fold(0u64, |sum, o| sum.checked_add(o.backup.proof.bytes))
@@ -133,12 +134,55 @@ pub(crate) fn encode_manifest(
         objects: sealed.len() as u64,
         logical_bytes,
     };
-    let mut bytes = serde_json::to_vec(&header).map_err(unproved)?;
+    let mut bounded = BoundedWriter {
+        inner: &mut writer,
+        written: 0,
+        limit: MAX_DELTA_MANIFEST,
+    };
+    serde_json::to_writer(&mut bounded, &header).map_err(unproved)?;
+    std::io::Write::write_all(&mut bounded, b"\n").map_err(unproved)?;
     for object in sealed {
-        bytes.push(b'\n');
-        bytes.extend(serde_json::to_vec(object).map_err(unproved)?);
+        serde_json::to_writer(&mut bounded, object).map_err(unproved)?;
+        std::io::Write::write_all(&mut bounded, b"\n").map_err(unproved)?;
     }
-    bytes.push(b'\n');
+    Ok(bounded.written)
+}
+
+struct BoundedWriter<W> {
+    inner: W,
+    written: u64,
+    limit: u64,
+}
+
+impl<W: std::io::Write> std::io::Write for BoundedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self
+            .written
+            .checked_add(buf.len() as u64)
+            .filter(|&n| n <= self.limit)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WriteZero))?;
+        self.inner.write_all(buf)?;
+        self.written = next;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+pub(crate) fn encode_manifest(
+    delta: Uuid,
+    request: &DeltaRequest,
+    sealed: &[ManifestObject],
+) -> Res<Vec<u8>> {
+    let cap = sealed
+        .len()
+        .saturating_mul(256)
+        .saturating_add(256)
+        .min(MAX_DELTA_MANIFEST as usize);
+    let mut bytes = Vec::with_capacity(cap);
+    encode_manifest_to(delta, request, sealed, &mut bytes)?;
     Ok(bytes)
 }
 
@@ -149,8 +193,7 @@ pub(crate) async fn write_manifest(
     sealed: &[ManifestObject],
 ) -> Res<(Locator, FileProof)> {
     let locator = manifest_locator(recovery, delta)?;
-    let proof = recovery
-        .upload_bytes(&locator, &encode_manifest(delta, request, sealed)?)
-        .await?;
+    let bytes = encode_manifest(delta, request, sealed)?;
+    let proof = recovery.upload_bytes(&locator, &bytes).await?;
     Ok((locator, proof))
 }

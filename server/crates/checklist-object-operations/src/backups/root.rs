@@ -58,7 +58,11 @@ impl BackupRoot {
             return Err(Error::Unproved);
         }
         let recipient: Arc<dyn age::Recipient + Send + Sync> = Arc::new(identity.to_public());
-        Ok(Self { directory: Arc::new(directory), identity: Arc::new(identity), recipient })
+        Ok(Self {
+            directory: Arc::new(directory),
+            identity: Arc::new(identity),
+            recipient,
+        })
     }
     fn parents(&self, key: &BackupKey, create: bool) -> Res<Option<Vec<StdFile>>> {
         let mut parents = Vec::with_capacity(key.parents.len());
@@ -73,11 +77,9 @@ impl BackupRoot {
     }
     pub(super) async fn absent(&self, locator: &Locator) -> Res<bool> {
         let (key, root) = (BackupKey::new(locator)?, self.clone());
-        disk(move || {
-            let Some(parents) = root.parents(&key, false)? else {
-                return Ok(true);
-            };
-            Ok(file_at(last_parent(&parents), &key.name)?.is_none())
+        disk(move || match root.parents(&key, false)? {
+            Some(parents) => Ok(file_at(last_parent(&parents), &key.name)?.is_none()),
+            None => Ok(true),
         })
         .await
     }
@@ -88,16 +90,16 @@ impl BackupRoot {
             file_at(last_parent(&parents), &key.name)?.ok_or(Error::Missing)
         })
         .await?;
-        async_decrypt_reader(&self.identity, File::from_std(file)).await
+        async_decrypt_reader(self.identity.clone(), File::from_std(file)).await
     }
     pub(super) async fn spool_reader(&self, file: File) -> Res<impl AsyncRead + Unpin + use<>> {
-        async_decrypt_reader(&self.identity, file).await
+        async_decrypt_reader(self.identity.clone(), file).await
     }
     pub(super) async fn spool_writer<'a>(
         &self,
         f: &'a mut File,
     ) -> Res<impl AsyncWrite + Unpin + use<'a>> {
-        async_encrypt_writer(self.recipient.as_ref(), f).await
+        async_encrypt_writer(self.recipient.clone(), f).await
     }
     pub(super) async fn verify(&self, object: &StoredObject) -> Res<()> {
         let (key, expected, root) = (BackupKey::new(&object.locator)?, object.proof, self.clone());
@@ -126,7 +128,15 @@ impl BackupRoot {
         if keys.iter().any(|k| k.parents != keys[0].parents) {
             return Err(Error::Forbidden);
         }
-        disk(move || remove_same_parent(&root, &keys)).await
+        disk(move || {
+            let Some(parents) = root.parents(&keys[0], false)? else {
+                return Ok(());
+            };
+            let parent = last_parent(&parents);
+            keys.iter().try_for_each(|key| remove_entry(parent, key))?;
+            sync(parent)
+        })
+        .await
     }
     pub(super) async fn finish_retirement(&self, generation: Uuid, manifest: &Locator) -> Res<()> {
         let key = BackupKey::new(manifest)?;
@@ -187,31 +197,25 @@ fn load_identity(path: &Path) -> Res<x25519::Identity> {
     if read.map_err(unproved)? > 4096 {
         return Err(Error::Forbidden);
     }
-    let keys = text.expose_secret().lines().map(str::trim);
-    let mut keys = keys.filter(|l| !l.is_empty() && !l.starts_with('#'));
-    let id = keys.next().ok_or(Error::Forbidden)?;
-    keys.next()
-        .is_none()
-        .then(|| id.parse().map_err(|_| Error::Forbidden))
-        .ok_or(Error::Forbidden)?
+    let id =
+        checklist_store_media_inspection::s3_key::parse_single_age_key_line(text.expose_secret())
+            .ok_or(Error::Forbidden)?;
+    id.parse().map_err(|_| Error::Forbidden)
 }
 fn remove_entry(parent: &StdFile, key: &BackupKey) -> Res<()> {
     remove_file(parent, &key.pending)?;
     remove_file(parent, &key.name)?;
-    file_at(parent, &key.name)?.is_none().then_some(()).ok_or(Error::Unproved)
-}
-fn remove_same_parent(root: &BackupRoot, keys: &[BackupKey]) -> Res<()> {
-    let Some(parents) = root.parents(&keys[0], false)? else { return Ok(()) };
-    let parent = last_parent(&parents);
-    for key in keys {
-        remove_entry(parent, key)?;
-    }
-    sync(parent)
+    file_at(parent, &key.name)?
+        .is_none()
+        .then_some(())
+        .ok_or(Error::Unproved)
 }
 fn remove_sealed_keys(root: &BackupRoot, keys: &[BackupKey]) -> Res<()> {
     let mut objects_dir = None;
     for key in keys {
-        let Some(parents) = root.parents(key, false)? else { continue };
+        let Some(parents) = root.parents(key, false)? else {
+            continue;
+        };
         let parent = last_parent(&parents);
         remove_entry(parent, key)?;
         sync(parent)?;
@@ -227,27 +231,18 @@ struct BackupKey {
 }
 impl BackupKey {
     fn new(locator: &Locator) -> Res<Self> {
-        let key = locator.key();
-        if let Some(path) = key.strip_prefix("system/backups/") {
-            return Self::parse_backup_path(path);
-        }
-        let path = key.strip_prefix("system/objects/").ok_or(Error::Forbidden)?;
-        Self::parse_object_path(path)
-    }
-    fn parse_backup_path(path: &str) -> Res<Self> {
-        let (gen_id, rest) = path.split_once('/').ok_or(Error::Forbidden)?;
-        let (kind, name) = rest.split_once('/').ok_or(Error::Forbidden)?;
-        let ok = uuid_segment(gen_id) && uuid_segment(name)
-            && matches!(kind, "database" | "managed" | "manifest");
-        if !ok { return Err(Error::Forbidden); }
-        let parents = vec![c"system".into(), c"backups".into(), cstr_part(gen_id)?, cstr_part(kind)?];
-        Ok(Self { parents, name: cstr_part(name)?, pending: cstr_part(&format!("{name}.pending"))? })
-    }
-    fn parse_object_path(path: &str) -> Res<Self> {
-        let (object_id, digest) = path.split_once('/').ok_or(Error::Forbidden)?;
-        if !uuid_segment(object_id) || !sha256_segment(digest) { return Err(Error::Forbidden); }
-        let parents = vec![c"system".into(), c"objects".into(), cstr_part(object_id)?];
-        Ok(Self { parents, name: cstr_part(digest)?, pending: cstr_part(&format!("{digest}.pending"))? })
+        let (parts, count, name) =
+            checklist_store_media_inspection::s3_key::parse_backup_key(locator.key())
+                .ok_or(Error::Forbidden)?;
+        let parents = parts[..count]
+            .iter()
+            .map(|p| cstr_part(p))
+            .collect::<Res<Vec<_>>>()?;
+        Ok(Self {
+            parents,
+            name: cstr_part(name)?,
+            pending: cstr_part(&format!("{name}.pending"))?,
+        })
     }
     pub(super) fn is_sealed_object(&self) -> bool {
         self.parents.len() == 3 && self.parents[1].as_c_str() == c"objects"
@@ -266,12 +261,6 @@ impl BackupKey {
 }
 fn cstr_part(part: &str) -> Res<CString> {
     CString::new(part).map_err(|_| Error::Forbidden)
-}
-fn uuid_segment(part: &str) -> bool {
-    Uuid::parse_str(part).is_ok_and(|id| id.to_string() == part)
-}
-fn sha256_segment(part: &str) -> bool {
-    part.len() == 64 && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 #[cfg(test)]
 mod tests;

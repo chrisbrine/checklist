@@ -82,13 +82,6 @@ struct RetirementRun<'a> {
     intent: &'a Value,
 }
 
-struct RetireWindow {
-    next: i64,
-    start: i64,
-    objects: i64,
-    items: Vec<Locator>,
-}
-
 impl Captures {
     /// Reconcile the already-admitted intent. Keep the manifest until the
     /// managed bytes and dump are gone. An uncertain effect stays retiring.
@@ -105,9 +98,15 @@ impl Captures {
         let deadline = Instant::now() + budget;
         let binding: RetirementBinding =
             serde_json::from_value(intent.clone()).map_err(unproved)?;
-        let source = binding.manifest.source(generation, self.recovery.bucket())?;
+        let source = binding
+            .manifest
+            .source(generation, self.recovery.bucket())?;
         let receipt = format!("backup-trash:{}", binding.intent_id);
-        let run = RetirementRun { generation, receipt, intent };
+        let run = RetirementRun {
+            generation,
+            receipt,
+            intent,
+        };
         let mut db = ExplicitEffect::new(
             acquire_effect_within(&self.primary, generation, deadline, Error::Unproved).await?,
         );
@@ -138,7 +137,9 @@ impl Captures {
         .bind(objects + 2)
         .execute(&mut *db)
         .await?;
-        (rows.rows_affected() == 1).then_some(()).ok_or(Error::Unproved)
+        (rows.rows_affected() == 1)
+            .then_some(())
+            .ok_or(Error::Unproved)
     }
 
     async fn retire_steps(
@@ -161,9 +162,12 @@ impl Captures {
         }
         if next <= objects + 1 {
             let one = std::slice::from_ref(&source.locator);
-            self.retire_batch(db, run, objects + 1, one, objects).await?;
+            self.retire_batch(db, run, objects + 1, one, objects)
+                .await?;
         }
-        self.recovery.finish_retirement(run.generation, &source.locator).await?;
+        self.recovery
+            .finish_retirement(run.generation, &source.locator)
+            .await?;
         Ok(Some(objects))
     }
 
@@ -175,9 +179,10 @@ impl Captures {
         next: i64,
         expected: Option<i64>,
     ) -> Res<i64> {
-        self.recovery.verify(manifest).await?;
         let file = self.recovery.open_backup_file(&manifest.locator).await?;
-        let mut input = BufReader::with_capacity(MANIFEST_BUFFER_BYTES, file);
+        let reader =
+            checklist_object_delta::verified_reader::VerifiedReader::new(file, manifest.proof);
+        let mut input = BufReader::with_capacity(MANIFEST_BUFFER_BYTES, reader);
         let mut line = Vec::with_capacity(512);
         expect_line(&mut input, &mut line).await?;
         let header = ManifestHeader::parse(&line, run.generation, MAX_CAPTURE_OBJECTS)?;
@@ -185,34 +190,16 @@ impl Captures {
             return Err(Error::Unproved);
         }
         if header.version == 2 {
+            checklist_object_delta::verified_reader::finish_verified(input).await?;
             let db_loc = &header.database.locator;
-            return self.retire_incremental_payload(db, run, db_loc, next, expected).await;
+            return self
+                .retire_incremental_payload(db, run, db_loc, next, expected)
+                .await;
         }
         if !(0..=header.objects).contains(&next) || expected.is_some_and(|n| header.objects != n) {
             return Err(Error::Unproved);
         }
-        self.retire_v1_payload(db, run, &header, &mut input, next).await
-    }
-
-    async fn push_retire_item(
-        &self,
-        db: &mut PgConnection,
-        run: &RetirementRun<'_>,
-        win: &mut RetireWindow,
-        (ordinal, loc): (i64, Locator),
-    ) -> Res<()> {
-        if ordinal < win.next {
-            return Ok(());
-        }
-        if win.items.is_empty() {
-            win.start = ordinal;
-        }
-        win.items.push(loc);
-        if win.items.len() == RETIRE_BATCH {
-            self.retire_batch(db, run, win.start, &win.items, win.objects).await?;
-            win.items.clear();
-        }
-        Ok(())
+        self.retire_v1_payload(db, run, &header, input, next).await
     }
 
     async fn retire_batch(

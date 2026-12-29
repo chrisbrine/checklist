@@ -1,6 +1,8 @@
 use super::{MovieIssue, be32, image, movie::Movie, read};
 use std::ops::Range;
 
+mod window;
+
 #[test]
 fn image_validation_does_not_parse_png_metadata_payloads() {
     const COLOR_AND_TEXT: &[u8] =
@@ -247,4 +249,70 @@ fn movie_accepts_local_hevc_with_aac() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn movie_rejects_invalid_tkhd_version_and_duplicate_tkhd_or_hdlr() {
+    const FILE: &[u8] = include_bytes!("../../checklist-difftest/fixtures/3Gb/selected-avc.mp4");
+    let movie = top(FILE, b"moov");
+    let payload = top(FILE, b"mdat");
+    let range = payload.start as u64..payload.end as u64;
+    let data = [range];
+    let original = &FILE[movie];
+
+    for bad_version in [2u8, 255u8] {
+        let mut bad = original.to_vec();
+        let tkhd_at = bad.windows(4).position(|b| b == b"tkhd").unwrap();
+        bad[tkhd_at + 4] = bad_version;
+        assert_eq!(
+            Movie::validate(&bad, &data),
+            Err(MovieIssue::Malformed),
+            "tkhd version {bad_version} must fail"
+        );
+    }
+
+    let dup_tkhd = duplicate_box_in(original, b"trak", b"tkhd");
+    assert_eq!(
+        Movie::validate(&dup_tkhd, &data),
+        Err(MovieIssue::Malformed),
+        "duplicate tkhd must fail"
+    );
+
+    let dup_hdlr = duplicate_box_in(original, b"mdia", b"hdlr");
+    assert_eq!(
+        Movie::validate(&dup_hdlr, &data),
+        Err(MovieIssue::Malformed),
+        "duplicate hdlr must fail"
+    );
+}
+
+fn duplicate_box_in(moov: &[u8], parent: &[u8; 4], child: &[u8; 4]) -> Vec<u8> {
+    let child_kind = moov.windows(4).position(|b| b == child).unwrap();
+    let child_start = child_kind - 4;
+    let child_len = be32(moov, child_start).unwrap() as usize;
+    let child_bytes = &moov[child_start..child_start + child_len];
+
+    let mut out = Vec::with_capacity(moov.len() + child_len);
+    out.extend_from_slice(&moov[..child_start + child_len]);
+    out.extend_from_slice(child_bytes);
+    out.extend_from_slice(&moov[child_start + child_len..]);
+
+    for ancestor in [b"trak", parent] {
+        grow_ancestor_box(&mut out, ancestor, child_start, child_len as u32);
+        if ancestor == parent {
+            break;
+        }
+    }
+    out
+}
+
+fn grow_ancestor_box(out: &mut [u8], ancestor: &[u8; 4], before: usize, delta: u32) {
+    let Some(pos) = out.windows(4).position(|b| b == ancestor) else {
+        return;
+    };
+    let start = pos - 4;
+    if start < before {
+        let old_len = be32(out, start).unwrap();
+        out[start..start + 4].copy_from_slice(&(old_len + delta).to_be_bytes());
+    }
 }

@@ -9,6 +9,7 @@ pub struct FileProof {
     pub bytes: u64,
     pub sha256: [u8; 32],
 }
+
 impl From<FileProof> for ObjectProof {
     fn from(v: FileProof) -> Self {
         Self {
@@ -17,6 +18,7 @@ impl From<FileProof> for ObjectProof {
         }
     }
 }
+
 impl FileProof {
     pub fn of(bytes: &[u8]) -> Self {
         let sha256 = finish(digest::digest(&digest::SHA256, bytes));
@@ -26,11 +28,13 @@ impl FileProof {
         }
     }
 }
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredObject {
     pub locator: Locator,
     pub proof: FileProof,
 }
+
 pub(in crate::backups) async fn copy_verified(
     mut r: impl AsyncRead + Unpin,
     mut w: impl AsyncWrite + Unpin,
@@ -54,18 +58,7 @@ pub(in crate::backups) async fn copy_verified(
     }
     w.flush().await.map_err(err)
 }
+
 pub(in crate::backups) fn finish(digest: digest::Digest) -> [u8; 32] {
     digest.as_ref().try_into().expect("SHA-256")
-}
-pub(super) fn encoded_route(locator: &Locator) -> String {
-    use std::fmt::Write;
-    let mut path = format!("{}/", locator.bucket());
-    for b in locator.key().bytes() {
-        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
-            path.push(char::from(b));
-        } else {
-            write!(&mut path, "%{b:02X}").expect("write to string");
-        }
-    }
-    path
 }

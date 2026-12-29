@@ -10,6 +10,8 @@
 pub mod incremental;
 mod manifest;
 mod operator;
+pub mod portable;
+pub mod verified_reader;
 
 pub use operator::{parse_request, run};
 

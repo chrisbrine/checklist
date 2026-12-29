@@ -19,6 +19,29 @@ pub enum IconError {
     Malformed,
 }
 
+impl IconError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::TooLarge => "FILE_TOO_LARGE",
+            Self::Dimensions => "ICON_DIMENSIONS",
+            Self::Animated => "ICON_ANIMATED",
+            Self::Unsupported => "ICON_FORMAT_UNSUPPORTED",
+            Self::Malformed => "ICON_INVALID_IMAGE",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "FILE_TOO_LARGE" => Some(Self::TooLarge),
+            "ICON_DIMENSIONS" => Some(Self::Dimensions),
+            "ICON_ANIMATED" => Some(Self::Animated),
+            "ICON_FORMAT_UNSUPPORTED" => Some(Self::Unsupported),
+            "ICON_INVALID_IMAGE" => Some(Self::Malformed),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for IconError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
@@ -34,28 +57,34 @@ impl fmt::Display for IconError {
 
 impl std::error::Error for IconError {}
 
+pub(super) fn check_jpeg_budget(frame: &super::JpegFrame<'_>) -> Result<usize, IconError> {
+    decode::check_jpeg_budget(frame)
+}
+
 /// Validate the container and charge the decoder's simultaneous image buffers.
 pub fn project_icon_decoded_bytes(bytes: &[u8]) -> Result<usize, IconError> {
-    decode::working_bytes(bytes)
+    decode::inspect(bytes).map(|(_, decoded_bytes)| decoded_bytes)
 }
 
 /// Decode one size-bounded still image into a PNG with no source metadata.
 pub fn normalize_project_icon(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
-    project_icon_decoded_bytes(bytes)?;
-    normalize(bytes)
+    let (format, _) = decode::inspect(bytes)?;
+    decode::decode_with(bytes, format)?.thumbnail()
 }
 
-/// An icon checked against decoder limits, paired with the input that was measured.
+/// An icon checked against decoder limits, paired with the input and cached header.
 pub struct PreparedProjectIcon {
     bytes: Vec<u8>,
+    format: decode::IconFormat,
     decoded_bytes: usize,
 }
 
 impl PreparedProjectIcon {
     pub fn prepare(bytes: Vec<u8>) -> Result<Self, IconError> {
-        let decoded_bytes = project_icon_decoded_bytes(&bytes)?;
+        let (format, decoded_bytes) = decode::inspect(&bytes)?;
         Ok(Self {
             bytes,
+            format,
             decoded_bytes,
         })
     }
@@ -65,21 +94,8 @@ impl PreparedProjectIcon {
     }
 
     pub fn normalize(self) -> Result<Vec<u8>, IconError> {
-        normalize(&self.bytes)
+        decode::decode_with(&self.bytes, self.format)?.thumbnail()
     }
-}
-
-fn normalize(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
-    let image = if let Some(chunks) = bytes.strip_prefix(PNG) {
-        decode::png(bytes, chunks)?
-    } else if bytes.starts_with(b"\xff\xd8") {
-        decode::jpeg(bytes)?
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        decode::webp(bytes)?
-    } else {
-        return Err(IconError::Unsupported);
-    };
-    image.thumbnail()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

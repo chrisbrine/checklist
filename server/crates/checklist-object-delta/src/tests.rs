@@ -164,3 +164,13 @@ fn a_live_row_with_a_malformed_digest_is_unproved() {
     assert!(matches!(object.proof(), Err(Error::Unproved)));
     assert!(matches!(live(1, -1, 7).proof(), Err(Error::Unproved)));
 }
+
+#[test]
+fn encode_manifest_to_streams_exact_bytes() {
+    let rows = [sealed(&live(1, 3, 7), DELTA), sealed(&live(2, 5, 9), DELTA)];
+    let expected = encode_manifest(DELTA, &request(), &rows).unwrap();
+    let mut streamed = Vec::new();
+    let written = encode_manifest_to(DELTA, &request(), &rows, &mut streamed).unwrap();
+    assert_eq!(written, expected.len() as u64);
+    assert_eq!(streamed, expected);
+}

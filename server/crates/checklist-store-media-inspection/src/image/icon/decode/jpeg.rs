@@ -1,10 +1,17 @@
 use super::{DECODE_BUDGET, IconError, MIB, Size, jpeg_frame};
+use crate::image::JpegFrame;
 
 const DCT_EDGE: usize = 8;
 
-pub(super) fn working_bytes(bytes: &[u8]) -> Result<usize, IconError> {
+pub(super) fn inspect(bytes: &[u8]) -> Result<(Size, usize), IconError> {
     let frame = jpeg_frame(bytes).ok_or(IconError::Malformed)?;
-    let Size(width, height) = Size(frame.size.0, frame.size.1).checked()?;
+    let size = Size(frame.size.0, frame.size.1).checked()?;
+    let budget = check_budget(&frame)?;
+    Ok((size, budget))
+}
+
+pub(in crate::image) fn check_budget(frame: &JpegFrame<'_>) -> Result<usize, IconError> {
+    let (width, height) = frame.size;
     let (components, _) = frame.components.as_chunks::<3>();
     if !matches!(components.len(), 1 | 3 | 4) || !sampling(components).all(valid_sampling) {
         return Err(IconError::Malformed);
@@ -64,7 +71,7 @@ fn decoder_samples(
             0
         } else {
             let doubled = (first_h == 2 || first_v == 2) && index != 0 && (h, v) != (1, 1);
-            upsample_samples(stride, v, (max_h / h, max_v / v), doubled)?
+            upsample_samples(stride, v, (max_h.div_ceil(h), max_v.div_ceil(v)), doubled)?
         };
         row_samples = row_samples.checked_add(rows)?.checked_add(work)?;
         blocks = blocks.checked_add(h.checked_mul(v)?)?;
@@ -123,4 +130,26 @@ fn sampling(components: &[[u8; 3]]) -> impl Iterator<Item = (usize, usize)> {
 
 fn valid_sampling((h, v): (usize, usize)) -> bool {
     h.is_power_of_two() && h <= 4 && (1..=4).contains(&v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_divisible_vertical_sampling_uses_div_ceil() {
+        // Component 0: 1x4, Component 1: 1x3 => max_v=4, v=3 => ceil(4/3) = 2 (not 1).
+        let mixed = [[1, 0x14, 0], [2, 0x13, 1]];
+        let stride = 512usize;
+        let expected_c0 =
+            stride * 4 * DCT_EDGE + upsample_samples(stride, 4, (1, 1), false).unwrap();
+        let expected_c1_ceil =
+            stride * 3 * DCT_EDGE + upsample_samples(stride, 3, (1, 2), false).unwrap();
+        let expected_c1_trunc =
+            stride * 3 * DCT_EDGE + upsample_samples(stride, 3, (1, 1), false).unwrap();
+        let scan_scratch = stride * (DCT_EDGE + 1);
+        let observed = decoder_samples(512, 512, &mixed, false).unwrap();
+        assert_eq!(observed, expected_c0 + expected_c1_ceil + scan_scratch);
+        assert!(observed > expected_c0 + expected_c1_trunc + scan_scratch);
+    }
 }

@@ -1,8 +1,31 @@
-use super::super::keys::push_encoded_key;
 use super::{Error, Locator, Maintenance, ObjectProof};
 use ring::digest;
-
 impl Maintenance {
+    pub async fn bucket_ready(&self) -> Result<(), Error> {
+        let req = self.client.head_bucket().bucket(self.buckets.managed());
+        req.send().await.map_err(|_| Error::Store)?;
+        Ok(())
+    }
+    pub(crate) async fn present_in_verified_bucket(
+        &self,
+        locator: &Locator,
+        catalog: bool,
+    ) -> Result<bool, Error> {
+        let object = locator.is_final_managed() || locator.staging_upload().is_some();
+        let allowed = (catalog && locator.is_import_blob()) || (!catalog && object);
+        if locator.bucket() != self.buckets.managed() || !allowed {
+            return Err(Error::InvalidKey);
+        }
+        Ok(!super::super::object_absent(&self.client, locator).await?)
+    }
+    pub async fn present(&self, locator: &Locator, catalog: bool) -> Result<bool, Error> {
+        if self.present_in_verified_bucket(locator, catalog).await? {
+            return Ok(true);
+        }
+        // HEAD can use the same 404 shape for a missing bucket and a missing key.
+        self.bucket_ready().await?;
+        Ok(false)
+    }
     pub async fn put_managed_final(
         &self,
         locator: &Locator,
@@ -14,11 +37,9 @@ impl Maintenance {
         }
         self.put_verified_if_absent(locator, proof, bytes).await
     }
-
     pub fn managed_bucket(&self) -> &str {
         self.buckets.managed()
     }
-
     pub(super) async fn put_verified_if_absent(
         &self,
         locator: &Locator,
@@ -38,12 +59,4 @@ impl Maintenance {
         }
         self.put_fresh(locator, proof, bytes.to_vec()).await
     }
-}
-
-pub(super) fn staging_path(locator: &Locator) -> String {
-    let mut path = String::with_capacity(locator.bucket().len() + locator.key().len() + 1);
-    path.push_str(locator.bucket());
-    path.push('/');
-    push_encoded_key(&mut path, locator.key());
-    path
 }

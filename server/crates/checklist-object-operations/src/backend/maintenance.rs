@@ -38,41 +38,19 @@ impl Maintenance {
     pub fn primary(&self) -> &PgPool {
         &self.primary
     }
-
     /// Plain HTTP requires numeric loopback. Other endpoints require verified HTTPS.
     pub fn new(
-        endpoint: MaintenanceEndpoint<'_>,
+        e: MaintenanceEndpoint<'_>,
         buckets: BucketNames,
         primary: PgPool,
     ) -> Result<Self, Error> {
-        let client = maintenance_client(
-            endpoint.url,
-            endpoint.region,
-            endpoint.key,
-            endpoint.secret,
-            endpoint.ca,
-        )?;
-        Ok(Self { client, buckets, primary })
+        let client = maintenance_client(e.url, e.region, e.key, e.secret, e.ca)?;
+        Ok(Self {
+            client,
+            buckets,
+            primary,
+        })
     }
-
-    pub async fn present(&self, locator: &Locator, catalog: bool) -> Result<bool, Error> {
-        let object = locator.is_final_managed() || locator.staging_upload().is_some();
-        let allowed = (catalog && locator.is_import_blob()) || (!catalog && object);
-        if locator.bucket() != self.buckets.managed() || !allowed {
-            return Err(Error::InvalidKey);
-        }
-        let observed = self.client.head_object().bucket(locator.bucket()).key(locator.key()).send().await;
-        match observed {
-            Ok(_) => Ok(true),
-            Err(e) if e.as_service_error().is_some_and(|e| e.is_not_found()) => {
-                // HEAD can use the same 404 shape for a missing bucket and a missing key.
-                self.client.head_bucket().bucket(locator.bucket()).send().await.map_err(|_| Error::Store)?;
-                Ok(false)
-            }
-            Err(_) => Err(Error::Store),
-        }
-    }
-
     /// Bind subsequent conditional metadata reads to the bytes that were just verified.
     pub async fn verified_etag(
         &self,
@@ -81,37 +59,32 @@ impl Maintenance {
     ) -> Result<String, Error> {
         self.verified(locator, expected).await
     }
-
     pub(crate) async fn put_report_staging(
         &self,
         locator: &Locator,
         proof: &ObjectProof,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        if locator.staging_upload().is_none() || proof.bytes > 64_000 {
-            return Err(Error::Unverified);
-        }
+        (locator.staging_upload().is_some() && proof.bytes <= 64_000)
+            .then_some(())
+            .ok_or(Error::Unverified)?;
         self.put_verified_if_absent(locator, proof, bytes).await
     }
-
     pub(crate) async fn read_staging(
         &self,
         locator: &Locator,
         proof: &ObjectProof,
         limit: u64,
     ) -> Result<Vec<u8>, Error> {
-        if locator.bucket() != self.buckets.managed()
-            || locator.staging_upload().is_none()
-            || proof.bytes > limit
-        {
-            return Err(Error::Unverified);
-        }
+        let ok = locator.bucket() == self.buckets.managed()
+            && locator.staging_upload().is_some()
+            && proof.bytes <= limit;
+        ok.then_some(()).ok_or(Error::Unverified)?;
         let mut bytes = Vec::with_capacity(proof.bytes as usize);
         self.verify_stream(locator, proof, |part| bytes.extend_from_slice(part))
             .await?;
         Ok(bytes)
     }
-
     pub(crate) async fn finalize_icon(
         &self,
         (staging, destination): (&Locator, &Locator),
@@ -123,14 +96,24 @@ impl Maintenance {
             .await?;
         self.put_fresh(destination, normalized, bytes).await
     }
-
-    async fn put_fresh(&self, locator: &Locator, proof: &ObjectProof, bytes: Vec<u8>) -> Result<(), Error> {
-        let _reply = self.client.put_object().bucket(locator.bucket()).key(locator.key())
-            .if_none_match("*").checksum_sha256(super::checksum(&proof.sha256))
-            .body(aws_sdk_s3::primitives::ByteStream::from(bytes)).send().await;
+    async fn put_fresh(
+        &self,
+        locator: &Locator,
+        proof: &ObjectProof,
+        bytes: Vec<u8>,
+    ) -> Result<(), Error> {
+        let _reply = self
+            .client
+            .put_object()
+            .bucket(locator.bucket())
+            .key(locator.key())
+            .if_none_match("*")
+            .checksum_sha256(super::checksum(&proof.sha256))
+            .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
+            .send()
+            .await;
         self.verify(locator, proof).await
     }
-
     /// Dispatch one final copy for the durably claimed upload. Package 4A owns authorization,
     /// the `copying` transition, reconciliation of `copy_dispatched`, and publication.
     /// An unknown dispatch consumes this key. Reconcile its exact bytes before publishing,
@@ -141,9 +124,10 @@ impl Maintenance {
         final_key: &Locator,
         expected: &ObjectProof,
     ) -> Result<(), Error> {
-        self.finalize_with_head(staging, final_key, expected, 0).await.map(|_| ())
+        self.finalize_with_head(staging, final_key, expected, 0)
+            .await
+            .map(|_| ())
     }
-
     pub async fn finalize_with_head(
         &self,
         staging: &Locator,
@@ -154,31 +138,15 @@ impl Maintenance {
         let upload = self.copy_upload(staging, final_key)?;
         self.dispatch_copy(upload, staging, final_key, expected, None)
             .await?;
-        let tag = self.verified(staging, expected).await?;
-        match self
-            .client
-            .head_object()
-            .bucket(final_key.bucket())
-            .key(final_key.key())
-            .send()
-            .await
-        {
-            Err(error) if error.as_service_error().is_some_and(|e| e.is_not_found()) => {}
-            Ok(_) => return Err(Error::Conflict),
-            Err(_) => return Err(Error::Store),
+        let tag =
+            super::head_verified_etag(&self.client, staging, expected.bytes, &expected.sha256)
+                .await?;
+        if !super::object_absent(&self.client, final_key).await? {
+            return Err(Error::Conflict);
         }
-        self.client
-            .copy_object()
-            .copy_source(managed::staging_path(staging))
-            .copy_source_if_match(tag)
-            .bucket(final_key.bucket())
-            .key(final_key.key())
-            .send()
-            .await
-            .map_err(|_| Error::Store)?;
+        super::copy_object_conditional(&self.client, staging, final_key, tag).await?;
         self.verify_with_head(final_key, expected, limit).await
     }
-
     fn copy_upload(&self, staging: &Locator, destination: &Locator) -> Result<uuid::Uuid, Error> {
         if staging.bucket() != self.buckets.managed()
             || destination.bucket() != self.buckets.managed()
@@ -197,11 +165,12 @@ impl Maintenance {
         expected: &ObjectProof,
         normalized: Option<&ObjectProof>,
     ) -> Result<(), Error> {
+        let store = |_| Error::Store;
         let bytes = i64::try_from(expected.bytes).map_err(|_| Error::Unverified)?;
         // Garage has no immutable provider version or destination create-only CopyObject.
         // The unique object locator and this durable one-shot update are the writer fence.
         // No SQL transaction is retained during Garage I/O.
-        let mut tx = self.primary.begin().await.map_err(|_| Error::Store)?;
+        let mut tx = self.primary.begin().await.map_err(store)?;
         let object = sqlx::query_scalar::<_, uuid::Uuid>(
             "SELECT o.id FROM checklist.objects o JOIN checklist.uploads u ON u.object_id=o.id
              WHERE u.id=$1 AND o.bucket=$2 AND o.object_key=$3 FOR UPDATE OF o",
@@ -211,43 +180,67 @@ impl Maintenance {
         .bind(final_key.key())
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|_| Error::Store)?
+        .map_err(store)?
         .ok_or(Error::Conflict)?;
-        let changed = sqlx::query(include_str!("copy_dispatch.sql"))
-            .bind(upload).bind(staging.key()).bind(final_key.bucket()).bind(final_key.key())
-            .bind(bytes).bind(expected.sha256.as_slice()).bind(object)
-            .execute(&mut *tx).await.map_err(|_| Error::Store)?;
-        if changed.rows_affected() != 1 {
-            return Err(Error::Conflict);
-        }
+        let n = sqlx::query(include_str!("copy_dispatch.sql"))
+            .bind(upload)
+            .bind(staging.key())
+            .bind(final_key.bucket())
+            .bind(final_key.key())
+            .bind(bytes)
+            .bind(expected.sha256.as_slice())
+            .bind(object)
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?
+            .rows_affected();
+        (n == 1).then_some(()).ok_or(Error::Conflict)?;
         if let Some(proof) = normalized {
             let bytes = i64::try_from(proof.bytes).map_err(|_| Error::Unverified)?;
-            let changed = sqlx::query(
+            let n = sqlx::query(
                 "UPDATE checklist.objects SET size=$2,sha256=$3,revision=revision+1,updated_at=clock_timestamp()
                  WHERE id=$1 AND kind='project_icon'",
             )
-            .bind(object).bind(bytes).bind(proof.sha256.as_slice())
-            .execute(&mut *tx).await.map_err(|_| Error::Store)?;
-            if changed.rows_affected() != 1 {
-                return Err(Error::Conflict);
-            }
+            .bind(object)
+            .bind(bytes)
+            .bind(proof.sha256.as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?
+            .rows_affected();
+            (n == 1).then_some(()).ok_or(Error::Conflict)?;
         }
-        tx.commit().await.map_err(|_| Error::Store)
+        tx.commit().await.map_err(store)
     }
-
     #[cfg(feature = "difftest-fixture")]
     pub async fn configure_released_trash_expiry(&self, days: i32) -> Result<(), Error> {
-        if days < 1 { return Err(Error::InvalidConfiguration); }
+        let err = |_| Error::InvalidConfiguration;
+        (days >= 1)
+            .then_some(())
+            .ok_or(Error::InvalidConfiguration)?;
         let rule = LifecycleRule::builder()
-            .id("checklist-released-trash").status(ExpirationStatus::Enabled)
-            .filter(LifecycleRuleFilter::builder().prefix(RELEASED_TRASH).build())
+            .id("checklist-released-trash")
+            .status(ExpirationStatus::Enabled)
+            .filter(
+                LifecycleRuleFilter::builder()
+                    .prefix(RELEASED_TRASH)
+                    .build(),
+            )
             .expiration(LifecycleExpiration::builder().days(days).build())
-            .build().map_err(|_| Error::InvalidConfiguration)?;
-        let config = BucketLifecycleConfiguration::builder().rules(rule).build()
-            .map_err(|_| Error::InvalidConfiguration)?;
-        self.client.put_bucket_lifecycle_configuration()
-            .bucket(self.buckets.managed()).lifecycle_configuration(config)
-            .send().await.map_err(|_| Error::Store)?;
-        Ok(())
+            .build()
+            .map_err(err)?;
+        let cfg = BucketLifecycleConfiguration::builder()
+            .rules(rule)
+            .build()
+            .map_err(err)?;
+        let req = self
+            .client
+            .put_bucket_lifecycle_configuration()
+            .bucket(self.buckets.managed());
+        req.lifecycle_configuration(cfg)
+            .send()
+            .await
+            .map_err(|_| Error::Store)
+            .map(|_| ())
     }
 }

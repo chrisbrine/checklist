@@ -91,12 +91,7 @@ impl Issuer<'_> {
     /// Role alternatives share the same capability and permission checks.
     /// Evidence reading and lease release never grant storage administration.
     pub fn roles(&self) -> &'static [&'static str] {
-        match self.capability {
-            "project_list" => &["worker", "reviewer", "orchestrator"],
-            "attachment_read" | "attachment_read_release" => &["worker", "reviewer"],
-            "review_evidence_add" => &["reviewer"],
-            _ => &["worker"],
-        }
+        checklist_store_media_inspection::s3_key::issuer_roles(self.capability)
     }
 
     async fn role(&self, db: &mut PgConnection) -> Result<&'static str, Error> {
@@ -174,22 +169,16 @@ impl Kind {
     }
 
     pub fn max_bytes(self) -> u64 {
-        match self {
-            Self::ProjectIcon => 5 * 1024 * 1024,
-            Self::SourceCapture => 1024 * 1024 * 1024,
-            _ => MAX_OBJECT_BYTES,
-        }
+        checklist_store_media_inspection::s3_key::kind_max_bytes(self.as_str(), MAX_OBJECT_BYTES)
     }
 
     pub(crate) fn valid_scope(self, ticket: Option<&str>, issuer: &Issuer<'_>) -> bool {
-        match self {
-            Self::Attachment | Self::Evidence | Self::SourceCapture => ticket.is_some(),
-            Self::ProjectIcon => {
-                ticket.is_none() && (issuer.owner || issuer.capability == "project_icon_import")
-            }
-            Self::ProjectImport => ticket.is_none(),
-            Self::Media => true,
-        }
+        checklist_store_media_inspection::s3_key::kind_valid_scope(
+            self.as_str(),
+            ticket.is_some(),
+            issuer.owner,
+            issuer.capability,
+        )
     }
 }
 
@@ -232,16 +221,15 @@ impl Objects {
         version: (Uuid, i64),
         name: &str,
     ) -> Result<Locator, Error> {
-        let (series, version) = version;
-        if project.contains('/') || ticket.is_some_and(|id| id.contains('/')) || name.contains('/')
-        {
-            return Err(Error::InvalidInput);
-        }
-        let scope = match ticket {
-            Some(ticket) => format!("projects/{project}/tickets/{ticket}"),
-            None => format!("projects/{project}/shared"),
-        };
-        let key = format!("{scope}/{}/{series}/v{version}/{name}", kind.as_str());
+        let key = checklist_store_media_inspection::s3_key::managed_final_key(
+            project,
+            ticket,
+            kind.as_str(),
+            &version.0.to_string(),
+            version.1,
+            name,
+        )
+        .ok_or(Error::InvalidInput)?;
         Locator::new(self.buckets.managed(), &key).map_err(|_| Error::InvalidInput)
     }
 }
@@ -265,29 +253,11 @@ pub(crate) fn timestamp(value: OffsetDateTime) -> String {
 }
 
 pub fn hash_text(digest: &[u8]) -> String {
-    use std::fmt::Write;
-    digest
-        .iter()
-        .fold(String::with_capacity(digest.len() * 2), |mut text, byte| {
-            write!(text, "{byte:02x}").expect("write to string");
-            text
-        })
+    checklist_store_media_inspection::s3_key::hex_encode(digest)
 }
 
 pub fn hash_bytes(digest: &str) -> Result<[u8; 32], Error> {
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(Error::InvalidInput);
-    }
-    let mut bytes = [0; 32];
-    for (i, value) in bytes.iter_mut().enumerate() {
-        *value =
-            u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).map_err(|_| Error::InvalidInput)?;
-    }
-    Ok(bytes)
+    checklist_store_media_inspection::s3_key::hex_decode_sha256(digest).ok_or(Error::InvalidInput)
 }
 
 pub async fn lock_series(db: &mut PgConnection, series: Uuid) -> Result<(), Error> {

@@ -2,15 +2,6 @@
 mod keys;
 mod maintenance;
 mod signing;
-
-pub use keys::{BucketNames, Locator, ReadRange, Transfer};
-pub use maintenance::{Maintenance, MaintenanceEndpoint, ObjectProof};
-pub use signing::checksum;
-pub use signing::{
-    AgentScope, BrowserParent, BrowserScope, CHECKSUM_HEADER, GRANT_HEADER, GrantBinding,
-    SignedTransfer, Signer,
-};
-
 use aws_sdk_s3::{
     Client,
     config::{
@@ -18,13 +9,15 @@ use aws_sdk_s3::{
         ResponseChecksumValidation, retry::RetryConfig, timeout::TimeoutConfig,
     },
 };
-use aws_smithy_http_client::{
-    Builder,
-    tls::{Provider, TlsContext, TrustStore, rustls_provider::CryptoMode},
-};
+use aws_smithy_http_client::tls::{Provider, TlsContext, TrustStore, rustls_provider::CryptoMode};
+pub use keys::{BucketNames, Locator, ReadRange, Transfer};
+pub use maintenance::{Maintenance, MaintenanceEndpoint, ObjectProof};
 use reqwest::Url;
+pub use signing::{
+    AgentScope, BrowserParent, BrowserScope, CHECKSUM_HEADER, GRANT_HEADER, GrantBinding,
+    SignedTransfer, Signer, checksum,
+};
 use std::{fmt, time::Duration};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidConfiguration,
@@ -36,7 +29,6 @@ pub enum Error {
     Unverified,
     Store,
 }
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // SDK errors may contain URLs, SDK headers and raw object names.
@@ -52,61 +44,135 @@ impl fmt::Display for Error {
         })
     }
 }
-
 impl std::error::Error for Error {}
-
 pub(super) fn origin(value: &str) -> Result<Url, Error> {
     let url = Url::parse(value).map_err(|_| Error::InvalidConfiguration)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.origin().ascii_serialization() != value.trim_end_matches('/')
-    {
-        return Err(Error::InvalidConfiguration);
-    }
-    Ok(url)
+    let clean = url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let ascii = url.origin().ascii_serialization();
+    checklist_store_media_inspection::s3_key::valid_origin_url(
+        url.scheme(),
+        url.path(),
+        &ascii,
+        value,
+        clean,
+    )
+    .then_some(url)
+    .ok_or(Error::InvalidConfiguration)
 }
 
 /// Connect a raw Garage client to a qualified maintenance endpoint.
 pub fn maintenance_client(
-    endpoint: &str,
+    ep: &str,
     region: &str,
     key: &str,
     secret: &str,
     ca: Option<&[u8]>,
 ) -> Result<Client, Error> {
-    client(&maintenance_origin(endpoint)?, region, key, secret, ca)
+    client(&maintenance_origin(ep)?, region, key, secret, ca)
 }
 
 pub(crate) fn maintenance_origin(endpoint: &str) -> Result<Url, Error> {
-    let endpoint = origin(endpoint)?;
-    if endpoint.scheme() == "http"
-        && !endpoint.host_str().is_some_and(|host| {
-            host.trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-        })
+    let ep = origin(endpoint)?;
+    if ep.scheme() == "http"
+        && !ep
+            .host_str()
+            .is_some_and(checklist_store_media_inspection::s3_key::is_loopback_host)
     {
         return Err(Error::InvalidConfiguration);
     }
-    Ok(endpoint)
+    Ok(ep)
 }
-
+fn timeout_config(read_secs: u64, op_secs: u64) -> TimeoutConfig {
+    TimeoutConfig::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .read_timeout(Duration::from_secs(read_secs))
+        .operation_timeout(Duration::from_secs(op_secs))
+        .build()
+}
+pub(crate) fn default_timeout_config() -> TimeoutConfig {
+    timeout_config(30, 300)
+}
+pub(crate) fn copy_timeout_config() -> TimeoutConfig {
+    timeout_config(300, 300)
+}
+pub(crate) async fn head_verified_etag(
+    client: &Client,
+    loc: &Locator,
+    bytes: u64,
+    sha256: &[u8; 32],
+) -> Result<String, Error> {
+    let req = client.head_object().bucket(loc.bucket()).key(loc.key());
+    let resp = req
+        .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
+        .send()
+        .await
+        .map_err(
+            |e| match e.as_service_error().is_some_and(|s| s.is_not_found()) {
+                true => Error::Missing,
+                false => Error::Store,
+            },
+        )?;
+    let ok = resp.content_length().and_then(|n| u64::try_from(n).ok()) == Some(bytes)
+        && resp
+            .checksum_sha256()
+            .is_none_or(|got| got == checksum(sha256));
+    ok.then_some(resp.e_tag())
+        .flatten()
+        .map(str::to_owned)
+        .ok_or(Error::Unverified)
+}
 pub(super) fn client(
-    endpoint: &Url,
+    ep: &Url,
     region: &str,
     key: &str,
     secret: &str,
     ca: Option<&[u8]>,
 ) -> Result<Client, Error> {
-    if [region, key, secret]
-        .into_iter()
-        .any(|value| value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()))
-    {
+    client_with_timeouts(ep, region, key, secret, ca, default_timeout_config())
+}
+pub(crate) async fn object_absent(client: &Client, loc: &Locator) -> Result<bool, Error> {
+    let req = client.head_object().bucket(loc.bucket()).key(loc.key());
+    match req.send().await {
+        Ok(_) => Ok(false),
+        Err(e) if e.as_service_error().is_some_and(|s| s.is_not_found()) => Ok(true),
+        Err(_) => Err(Error::Store),
+    }
+}
+
+pub(crate) async fn copy_object_conditional(
+    client: &Client,
+    src: &Locator,
+    dst: &Locator,
+    etag: String,
+) -> Result<(), Error> {
+    let cfg = aws_sdk_s3::Config::builder().timeout_config(copy_timeout_config());
+    client
+        .copy_object()
+        .copy_source(src.encoded_copy_source())
+        .copy_source_if_match(etag)
+        .bucket(dst.bucket())
+        .key(dst.key())
+        .customize()
+        .config_override(cfg)
+        .send()
+        .await
+        .map_err(|_| Error::Store)?;
+    Ok(())
+}
+
+pub(crate) fn client_with_timeouts(
+    ep: &Url,
+    region: &str,
+    key: &str,
+    secret: &str,
+    ca: Option<&[u8]>,
+    timeouts: TimeoutConfig,
+) -> Result<Client, Error> {
+    if !checklist_store_media_inspection::s3_key::valid_ascii_graphic(&[region, key, secret]) {
         return Err(Error::InvalidConfiguration);
     }
     let mut roots = TrustStore::default();
@@ -117,13 +183,13 @@ pub(super) fn client(
         .with_trust_store(roots)
         .build()
         .map_err(|_| Error::InvalidConfiguration)?;
-    let http = Builder::new()
+    let http = aws_smithy_http_client::Builder::new()
         .tls_provider(Provider::Rustls(CryptoMode::Ring))
         .tls_context(tls)
         .build_https();
-    let config = aws_sdk_s3::Config::builder()
+    let cfg = aws_sdk_s3::Config::builder()
         .behavior_version(BehaviorVersion::latest())
-        .endpoint_url(endpoint.as_str())
+        .endpoint_url(ep.as_str())
         .region(Region::new(region.to_owned()))
         .credentials_provider(Credentials::new(
             key,
@@ -135,14 +201,11 @@ pub(super) fn client(
         .http_client(http)
         .force_path_style(true)
         .retry_config(RetryConfig::disabled())
-        .timeout_config(
-            TimeoutConfig::builder()
-                .connect_timeout(Duration::from_secs(3))
-                .operation_timeout(Duration::from_secs(30))
-                .build(),
-        )
+        .timeout_config(timeouts)
         .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
         .response_checksum_validation(ResponseChecksumValidation::WhenRequired)
         .build();
-    Ok(Client::from_conf(config))
+    Ok(Client::from_conf(cfg))
 }
+#[cfg(test)]
+mod tests;

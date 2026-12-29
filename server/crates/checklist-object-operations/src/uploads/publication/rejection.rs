@@ -15,36 +15,16 @@ impl Rejection {
             Self::SourceChanged => Error::SourceChanged,
             Self::TargetChanged => Error::Conflict,
             Self::Expired => Error::Unavailable,
-            Self::InvalidIcon(error) => Error::Rule(Self::icon_code(error)),
+            Self::InvalidIcon(error) => Error::Rule(error.code()),
         }
     }
 
     pub(super) fn from_code(code: &str) -> Option<Self> {
-        const ICON_ERRORS: [IconError; 5] = [
-            IconError::TooLarge,
-            IconError::Dimensions,
-            IconError::Animated,
-            IconError::Unsupported,
-            IconError::Malformed,
-        ];
         match code {
             "SOURCE_CHANGED" => Some(Self::SourceChanged),
             "REVISION_CONFLICT" => Some(Self::TargetChanged),
             "OBJECT_UNAVAILABLE" => Some(Self::Expired),
-            code => ICON_ERRORS
-                .into_iter()
-                .find(|&error| Self::icon_code(error) == code)
-                .map(Self::InvalidIcon),
-        }
-    }
-
-    fn icon_code(error: IconError) -> &'static str {
-        match error {
-            IconError::TooLarge => "FILE_TOO_LARGE",
-            IconError::Dimensions => "ICON_DIMENSIONS",
-            IconError::Animated => "ICON_ANIMATED",
-            IconError::Unsupported => "ICON_FORMAT_UNSUPPORTED",
-            IconError::Malformed => "ICON_INVALID_IMAGE",
+            code => IconError::from_code(code).map(Self::InvalidIcon),
         }
     }
 }

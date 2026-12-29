@@ -4,6 +4,7 @@ use crate::{
     backups::{FileProof, StoredObject},
     cleanup::{exclusive_effect, lock, primary, schedule},
 };
+use checklist_object_delta::incremental::ExplicitEffect;
 use sqlx::{Connection, PgConnection, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -39,11 +40,7 @@ impl Cleanup {
             self.due_abandoned(*after).await?
         };
         for &(at, id) in page.iter().take(4) {
-            let result = if trash {
-                self.release(id).await
-            } else {
-                self.retire_abandoned(id).await
-            };
+            let result = self.sweep_item(trash, id).await;
             *after = Some((at, id));
             match result {
                 Ok(()) | Err(Error::Changed | Error::CaptureBlocked | Error::Busy) => (),
@@ -54,6 +51,14 @@ impl Cleanup {
             *after = None;
         }
         Ok(())
+    }
+
+    async fn sweep_item(&self, trash: bool, id: Uuid) -> Result<(), Error> {
+        if trash {
+            self.release(id).await
+        } else {
+            self.retire_abandoned(id).await
+        }
     }
 
     /// A bounded page for the existing maintenance dispatcher. Protected
@@ -69,7 +74,7 @@ impl Cleanup {
             "SELECT trash_expires_at,id FROM checklist.objects
              WHERE bucket_role='managed' AND state='trashed' AND trash_expires_at<=statement_timestamp()
                AND ($1::timestamptz IS NULL OR (trash_expires_at,id)>($1,$2::uuid))
-             ORDER BY trash_expires_at,id LIMIT 128",
+             ORDER BY trash_expires_at,id LIMIT 5",
         ).bind(time).bind(id).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         Ok(page)
@@ -89,7 +94,7 @@ impl Cleanup {
              WHERE state='abandoned' AND released_at IS NULL AND cleanup_worker_id IS NOT NULL
                AND finished_at IS NOT NULL
                AND ($1::timestamptz IS NULL OR (finished_at,id)>($1,$2::uuid))
-             ORDER BY finished_at,id LIMIT 128",
+             ORDER BY finished_at,id LIMIT 5",
         )
         .bind(time)
         .bind(id)
@@ -102,31 +107,20 @@ impl Cleanup {
     /// Retire the intent's private duplicate after its previous writer stops.
     /// A retry after a lost delete reply proves absence at the same locator.
     pub async fn retire_abandoned(&self, intent: Uuid) -> Result<(), Error> {
-        let mut db = exclusive_effect(&self.pool, intent).await?;
-        let mut tx = db.begin().await?;
-        primary(&mut tx, self.incarnation).await?;
-        let (object, Json(locator), retired): (Uuid, Json<Locator>, bool) = sqlx::query_as(
-            "SELECT i.object_id,i.trash_locator::jsonb,i.released_at IS NOT NULL
-             FROM checklist.object_removal_intents i
-             WHERE i.id=$1 AND i.state='abandoned' AND i.cleanup_worker_id IS NOT NULL
-              AND NOT EXISTS (SELECT FROM checklist.objects o
-                 WHERE o.bucket=i.trash_locator->>'bucket'
-                   AND (o.object_key=i.trash_locator->>'key' OR o.trash_key=i.trash_locator->>'key'))
-             FOR SHARE OF i",
-        ).bind(intent).fetch_optional(&mut *tx).await?.ok_or(Error::Changed)?;
-        tx.commit().await?;
-        if retired {
+        let mut db = ExplicitEffect::new(exclusive_effect(&self.pool, intent).await?);
+        let result = self.retire_abandoned_locked(db.conn_mut()?, intent).await;
+        db.release().await;
+        result
+    }
+
+    async fn retire_abandoned_locked(
+        &self,
+        db: &mut PgConnection,
+        intent: Uuid,
+    ) -> Result<(), Error> {
+        let Some(locator) = self.load_abandoned_locator(db, intent).await? else {
             return Ok(());
-        }
-        let exact = locator
-            .key()
-            .strip_prefix("trash/held/")
-            .and_then(|key| key.split_once('/'));
-        if locator.bucket() != self.managed.bucket()
-            || exact.is_none_or(|(_, tail)| tail != format!("{object}/{intent}"))
-        {
-            return Err(Error::Unproved);
-        }
+        };
         self.remove_then_prove_absent(&locator).await?;
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
@@ -140,41 +134,78 @@ impl Cleanup {
         tx.commit().await?;
         Ok(())
     }
-
+    async fn load_abandoned_locator(
+        &self,
+        db: &mut PgConnection,
+        intent: Uuid,
+    ) -> Result<Option<Locator>, Error> {
+        let mut tx = db.begin().await?;
+        primary(&mut tx, self.incarnation).await?;
+        let (object, Json(locator), retired): (Uuid, Json<Locator>, bool) = sqlx::query_as(
+            "SELECT i.object_id,i.trash_locator::jsonb,i.released_at IS NOT NULL
+             FROM checklist.object_removal_intents i
+             WHERE i.id=$1 AND i.state='abandoned' AND i.cleanup_worker_id IS NOT NULL
+              AND NOT EXISTS (SELECT FROM checklist.objects o
+                 WHERE o.bucket=i.trash_locator->>'bucket'
+                   AND (o.object_key=i.trash_locator->>'key' OR o.trash_key=i.trash_locator->>'key'))
+             FOR SHARE OF i",
+        )
+        .bind(intent)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Changed)?;
+        tx.commit().await?;
+        if retired {
+            return Ok(None);
+        }
+        let exact = locator
+            .key()
+            .strip_prefix("trash/held/")
+            .and_then(|k| k.split_once('/'));
+        if locator.bucket() != self.managed.bucket()
+            || exact.is_none_or(|(_, tail)| tail != format!("{object}/{intent}"))
+        {
+            return Err(Error::Unproved);
+        }
+        Ok(Some(locator))
+    }
     /// The lifecycle prefix has no readers and can expire independently. A
     /// documented repair case retains the original protected copy if its
     /// exact release cannot be proved after an unknown copy outcome.
     pub async fn release(&self, object: Uuid) -> Result<(), Error> {
-        let mut db = exclusive_effect(&self.pool, object).await?;
+        let mut db = ExplicitEffect::new(exclusive_effect(&self.pool, object).await?);
+        let result = self.release_locked(db.conn_mut()?, object).await;
+        db.release().await;
+        result
+    }
+    async fn release_locked(&self, db: &mut PgConnection, object: Uuid) -> Result<(), Error> {
         let mut tx = db.begin().await?;
         let entry = self.dispatch_release(&mut tx, object).await?;
         tx.commit().await?;
-        let Release {
-            id,
-            trash_locator: Json(locator),
-            size,
-            sha256,
-            verified,
-        } = entry;
-        let source = StoredObject {
-            locator,
-            proof: FileProof {
-                bytes: size.try_into().map_err(|_| Error::Unproved)?,
-                sha256: sha256.try_into().map_err(|_| Error::Unproved)?,
-            },
-        };
-        let target = self
-            .managed
-            .locator(&format!("trash/expire/{object}/{id}"))?;
+        let (id, verified, source) = release_source(entry)?;
         if !verified {
-            self.managed.ensure_local_copy(&source, target).await?;
-            let mut tx = db.begin().await?;
-            self.verify_release(&mut tx, object, id).await?;
-            tx.commit().await?;
+            self.copy_and_verify_release(db, object, id, &source)
+                .await?;
         }
         self.remove_then_prove_absent(&source.locator).await?;
         let mut tx = db.begin().await?;
         self.finish_release(&mut tx, object, id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn copy_and_verify_release(
+        &self,
+        db: &mut PgConnection,
+        object: Uuid,
+        id: Uuid,
+        source: &StoredObject,
+    ) -> Result<(), Error> {
+        let target = self
+            .managed
+            .locator(&format!("trash/expire/{object}/{id}"))?;
+        self.managed.ensure_local_copy(source, target).await?;
+        let mut tx = db.begin().await?;
+        self.verify_release(&mut tx, object, id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -256,4 +287,15 @@ impl Cleanup {
         ).bind(object).execute(&mut *db).await?;
         Ok(())
     }
+}
+
+fn release_source(entry: Release) -> Result<(Uuid, bool, StoredObject), Error> {
+    let source = StoredObject {
+        locator: entry.trash_locator.0,
+        proof: FileProof {
+            bytes: entry.size.try_into().map_err(|_| Error::Unproved)?,
+            sha256: entry.sha256.try_into().map_err(|_| Error::Unproved)?,
+        },
+    };
+    Ok((entry.id, entry.verified, source))
 }

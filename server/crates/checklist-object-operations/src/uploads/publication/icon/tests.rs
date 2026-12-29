@@ -17,16 +17,19 @@ async fn icon_parallel_max_lossless_commits_share_conversion_budget() {
     let capacity = 48 * 1024 * 1024;
     let budget = Arc::new(Semaphore::new(capacity));
     let reserve = |bytes| budget.clone().try_acquire_many_owned(bytes as u32).ok();
+    let first_icon = PreparedProjectIcon::prepare(LOSSLESS.into()).unwrap();
+    let second_icon = PreparedProjectIcon::prepare(LOSSLESS.into()).unwrap();
     let (first, second) = tokio::join!(
-        decode(LOSSLESS.into(), reserve),
-        decode(LOSSLESS.into(), reserve)
+        decode_reserved(first_icon, reserve),
+        decode_reserved(second_icon, reserve)
     );
     let thumbnail = match (first, second) {
         (Ok(result), Err(Error::Rule("OBJECT_WORK_BUSY")))
         | (Err(Error::Rule("OBJECT_WORK_BUSY")), Ok(result)) => result.unwrap(),
         _ => panic!("the arena must admit exactly one decode"),
     };
-    drop(thumbnail);
+    assert!(!thumbnail.is_empty());
+    assert_eq!(budget.available_permits(), capacity);
     assert!(decode(LOSSLESS.into(), reserve).await.unwrap().is_ok());
     assert_eq!(budget.available_permits(), capacity);
 }
@@ -43,8 +46,9 @@ async fn icon_decodes_only_after_reservation_and_releases_on_retry_and_failure()
     ));
     drop(competing);
     let thumbnail = decode(JPEG.into(), reserve).await.unwrap().unwrap();
-    assert_eq!(budget.available_permits(), 0);
-    drop(thumbnail);
+    assert!(!thumbnail.is_empty());
+    // Decode permit is released immediately after raster normalization, before DB/S3 I/O.
+    assert_eq!(budget.available_permits(), charge);
     let mut invalid_raster = JPEG.to_vec();
     let sof = JPEG
         .windows(2)

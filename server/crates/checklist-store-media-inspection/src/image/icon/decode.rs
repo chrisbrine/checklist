@@ -1,4 +1,7 @@
-use super::super::{jpeg_frame, jpeg_options, png::png_chunk};
+use super::super::{
+    JpegFrame, jpeg_frame, jpeg_options,
+    png::{png_chunk, png_chunk_unchecked},
+};
 use super::{IconError, MAX_BYTES, Orientation, PNG, Raster, Samples, Size, webp};
 use crate::{be32, read};
 use std::io::Cursor;
@@ -13,34 +16,55 @@ const DECODE_BUDGET: usize = 48 * MIB;
 // The thumbnail encoder runs after the source raster has been dropped.
 const THUMBNAIL_MEMORY: usize = MIB;
 
-pub(super) fn working_bytes(bytes: &[u8]) -> Result<usize, IconError> {
+#[derive(Clone, Copy)]
+pub(super) enum IconFormat {
+    Png(Size),
+    Jpeg(Size),
+    Webp(Size),
+}
+
+pub(in crate::image) fn check_jpeg_budget(frame: &JpegFrame<'_>) -> Result<usize, IconError> {
+    jpeg::check_budget(frame)
+}
+
+pub(super) fn inspect(bytes: &[u8]) -> Result<(IconFormat, usize), IconError> {
     if bytes.len() > MAX_BYTES {
         return Err(IconError::TooLarge);
     }
-    let decode = if let Some(chunks) = bytes.strip_prefix(PNG) {
+    let (format, decode) = if let Some(chunks) = bytes.strip_prefix(PNG) {
+        let size = png_size(chunks)?;
         // png 0.18.1: normalized output, Decoder::set_limits, and unfiltering rows.
-        4 * png_size(chunks)?.pixels() + (4 * bytes.len()).min(METADATA_MEMORY + 4 * MIB) + MIB
+        let mem = 4 * size.pixels() + (4 * bytes.len()).min(METADATA_MEMORY + 4 * MIB) + MIB;
+        (IconFormat::Png(size), mem)
     } else if bytes.starts_with(b"\xff\xd8") {
-        jpeg::working_bytes(bytes)?
+        let (size, mem) = jpeg::inspect(bytes)?;
+        (IconFormat::Jpeg(size), mem)
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        webp_working_bytes(webp_header(bytes)?, bytes.len())?
+        let header = webp_header(bytes)?;
+        let size = header.size;
+        (
+            IconFormat::Webp(size),
+            webp_working_bytes(header, bytes.len())?,
+        )
     } else {
         return Err(IconError::Unsupported);
     };
-    Ok(decode.max(THUMBNAIL_MEMORY))
+    Ok((format, decode.max(THUMBNAIL_MEMORY)))
+}
+
+pub(super) fn decode_with(bytes: &[u8], format: IconFormat) -> Result<Raster, IconError> {
+    match format {
+        IconFormat::Png(size) => png(bytes, size),
+        IconFormat::Jpeg(size) => jpeg(bytes, size),
+        IconFormat::Webp(size) => webp(bytes, size),
+    }
 }
 
 fn padded_area(Size(width, height): Size, block: u32) -> usize {
     (width.next_multiple_of(block) * height.next_multiple_of(block)) as usize
 }
 
-fn jpeg_size(bytes: &[u8]) -> Result<Size, IconError> {
-    let (width, height) = jpeg_frame(bytes).ok_or(IconError::Malformed)?.size;
-    Size(width, height).checked()
-}
-
-pub(super) fn png(bytes: &[u8], chunks: &[u8]) -> Result<Raster, IconError> {
-    let size = png_size(chunks)?;
+fn png(bytes: &[u8], size: Size) -> Result<Raster, IconError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_limits(png::Limits {
         bytes: METADATA_MEMORY,
@@ -84,7 +108,9 @@ fn png_size(mut chunks: &[u8]) -> Result<Size, IconError> {
     let width = be32(header, 0).ok_or(IconError::Malformed)?;
     let height = be32(header, 4).ok_or(IconError::Malformed)?;
     let size = Size(width, height).checked()?;
-    while let Some((kind, data)) = png_chunk(&mut chunks) {
+    // png::Decoder verifies chunk CRCs once during decode; check structural chunk framing,
+    // animation rejection, and IHDR/IEND CRCs here without repeating multi-MiB CRC32 passes.
+    while let Some((kind, data)) = png_chunk_unchecked(&mut chunks) {
         match &kind {
             b"acTL" | b"fcTL" | b"fdAT" => return Err(IconError::Animated),
             b"IEND" if chunks.is_empty() && data.is_empty() => return Ok(size),
@@ -95,8 +121,7 @@ fn png_size(mut chunks: &[u8]) -> Result<Size, IconError> {
     Err(IconError::Malformed)
 }
 
-pub(super) fn jpeg(bytes: &[u8]) -> Result<Raster, IconError> {
-    let size = jpeg_size(bytes)?;
+fn jpeg(bytes: &[u8], size: Size) -> Result<Raster, IconError> {
     let Size(width, height) = size;
     // JPEG has no alpha channel, so the resampler can supply opaque alpha.
     let options = jpeg_options(width, height).jpeg_set_out_colorspace(ColorSpace::RGB);
@@ -122,8 +147,7 @@ pub(super) fn jpeg(bytes: &[u8]) -> Result<Raster, IconError> {
     })
 }
 
-pub(super) fn webp(bytes: &[u8]) -> Result<Raster, IconError> {
-    let size = webp_header(bytes)?.size;
+fn webp(bytes: &[u8], size: Size) -> Result<Raster, IconError> {
     let mut decoder =
         image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|_| IconError::Malformed)?;
     decoder.set_memory_limit(METADATA_MEMORY);

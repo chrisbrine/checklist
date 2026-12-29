@@ -5,6 +5,7 @@ use super::{
     files::{FileVerifier, MediaFile, MediaInspection, SelectionRows},
     inspect, media, rule,
 };
+use checklist_domain::identity::identifier_valid;
 use checklist_object_operations::{
     backend::{BucketNames, Locator, Maintenance, ObjectProof, SignedTransfer, Signer, Transfer},
     s3::Bucket,
@@ -84,24 +85,22 @@ impl MediaObjects {
             serde_json::from_value(json!(file.sha256)).ok()?;
         let sha256 = digest.as_bytes().try_into().ok()?;
         let permit = self.inspections.clone().acquire_owned().await.ok()?;
+        let size = file.size;
+        let proof = ObjectProof {
+            bytes: size,
+            sha256,
+        };
         let etag = self
             .maintenance
-            .verified_etag(
-                &locator,
-                &ObjectProof {
-                    bytes: file.size,
-                    sha256,
-                },
-            )
+            .verified_etag(&locator, &proof)
             .await
             .ok()?;
-
         let path = Path::parse(file.key).ok()?;
         let source = inspect::Source {
             bucket: &self.bucket,
             path: &path,
             etag: &etag,
-            size: file.size,
+            size,
         };
         classify_verified(&source, file, permit).await
     }
@@ -233,49 +232,58 @@ async fn classify_verified(
     file: MediaFile<'_>,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Option<MediaInspection> {
+    use MediaInspection::{Audio, Image, Invalid};
     if file.text_candidate() {
-        let bytes = if file.size == 0 {
-            Vec::new()
-        } else {
-            source.read(0, file.size).await?
-        };
+        let bytes = source.read_all().await?;
         return file
             .inspect_text(&bytes)
-            .or(Some(MediaInspection::Invalid("MEDIA_INVALID_TEXT")));
+            .or(Some(Invalid("MEDIA_INVALID_TEXT")));
     }
-    let beginning = source.read(0, file.size.min(16)).await?;
-    if beginning.starts_with(b"\x89PNG\r\n\x1a\n") || beginning.starts_with(b"\xff\xd8") {
-        let bytes = source.read(0, file.size).await?;
-        return tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            inspect::image(&bytes).then_some(MediaInspection::Image)
-        })
-        .await
-        .ok()
-        .flatten();
+    let head = source.read_initial().await?;
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") || head.starts_with(b"\xff\xd8") {
+        let bytes = source.read_or_reuse(head).await?;
+        return with_permit(permit, move || inspect::image(&bytes))
+            .await?
+            .then_some(Image);
     }
-    if beginning.starts_with(b"RIFF") && beginning.get(8..12) == Some(b"WAVE") {
-        return Some(
-            source
-                .wave(&beginning)
-                .await
-                .map_or(MediaInspection::Invalid("MEDIA_INVALID_WAVE"), |()| {
-                    MediaInspection::Audio
-                }),
-        );
+    if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WAVE") {
+        let wave = source.wave(&head).await;
+        return Some(wave.map_or(Invalid("MEDIA_INVALID_WAVE"), |()| Audio));
     }
-    if beginning.get(4..8) == Some(b"ftyp") {
-        return Some(match source.movie().await {
-            Some(Ok(())) => MediaInspection::Video,
-            Some(Err(inspect::MovieIssue::UnsupportedCodec)) => {
-                MediaInspection::Invalid("MEDIA_UNSUPPORTED_CODEC")
-            }
-            Some(Err(inspect::MovieIssue::Malformed)) | None => {
-                MediaInspection::Invalid("MEDIA_INVALID_MOVIE")
-            }
-        });
+    if head.get(4..8) == Some(b"ftyp") {
+        return classify_movie(source, &head, permit).await;
     }
     None
+}
+
+async fn with_permit<T: Send + 'static>(
+    permit: tokio::sync::OwnedSemaphorePermit,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .ok()
+}
+
+async fn classify_movie(
+    source: &inspect::Source<'_>,
+    head: &[u8],
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Option<MediaInspection> {
+    use MediaInspection::{Invalid, Video};
+    let Some(fetched) = source.fetch_movie(head).await else {
+        return Some(Invalid("MEDIA_INVALID_MOVIE"));
+    };
+    Some(
+        match with_permit(permit, move || fetched.validate()).await? {
+            Ok(()) => Video,
+            Err(inspect::MovieIssue::UnsupportedCodec) => Invalid("MEDIA_UNSUPPORTED_CODEC"),
+            Err(inspect::MovieIssue::Malformed) => Invalid("MEDIA_INVALID_MOVIE"),
+        },
+    )
 }
 
 fn original_response(
@@ -333,22 +341,16 @@ pub struct OriginalRead {
 
 impl OriginalRead {
     pub(super) fn seconds(&self) -> Result<u64, Fault> {
-        if self
-            .representation
-            .as_deref()
-            .is_some_and(|mode| mode != "lease")
-        {
+        if self.representation.as_deref().is_some_and(|m| m != "lease") {
             return Err(rule("INVALID_INPUT"));
         }
-        reader_seconds(
-            [
-                &self.project_id,
-                &self.round_id,
-                &self.item_id,
-                &self.target_id,
-            ],
-            self.seconds,
-        )
+        let ids = [
+            &self.project_id,
+            &self.round_id,
+            &self.item_id,
+            &self.target_id,
+        ];
+        reader_seconds(ids, self.seconds)
     }
 }
 
@@ -365,15 +367,13 @@ pub struct ExampleRead {
 
 impl ExampleRead {
     pub fn seconds(&self) -> Result<u64, Fault> {
-        reader_seconds(
-            [
-                &self.project_id,
-                &self.round_id,
-                &self.target_id,
-                &self.decision_id,
-            ],
-            self.seconds,
-        )
+        let ids = [
+            &self.project_id,
+            &self.round_id,
+            &self.target_id,
+            &self.decision_id,
+        ];
+        reader_seconds(ids, self.seconds)
     }
 }
 
@@ -384,13 +384,9 @@ pub struct OriginalRelease {
     pub lease_id: Uuid,
 }
 
-fn reader_seconds(ids: [&str; 4], seconds: Option<u64>) -> Result<u64, Fault> {
+fn reader_seconds(ids: [&String; 4], seconds: Option<u64>) -> Result<u64, Fault> {
     let seconds = seconds.unwrap_or(300);
-    if !ids
-        .into_iter()
-        .all(checklist_domain::identity::identifier_valid)
-        || !(1..=300).contains(&seconds)
-    {
+    if !ids.into_iter().all(|id| identifier_valid(id)) || !(1..=300).contains(&seconds) {
         return Err(rule("INVALID_INPUT"));
     }
     Ok(seconds)

@@ -1,15 +1,15 @@
 mod cursor;
 mod inventory;
-
-pub use inventory::{INVENTORY_SQL, InventoryPage, Seek};
-
 use super::{Error, Objects, Requirement, Status};
 use crate::versions::{Authority, Issuer};
 use futures_util::StreamExt;
+pub use inventory::{INVENTORY_SQL, InventoryPage, Seek};
 use serde_json::Value;
 use std::{future::Future, time::Duration};
-use tokio::time::{Instant, timeout, timeout_at};
-
+use tokio::{
+    sync::OnceCell,
+    time::{Instant, timeout, timeout_at},
+};
 /// One authorized census window, shared by the original and storage routes.
 pub struct Census<'a> {
     project: &'a str,
@@ -18,7 +18,6 @@ pub struct Census<'a> {
     limit: usize,
     start: Seek,
 }
-
 impl<'a> Census<'a> {
     pub fn new(
         project: &'a str,
@@ -45,11 +44,9 @@ impl<'a> Census<'a> {
             start,
         })
     }
-
     pub fn start(&self) -> Seek {
         self.start.clone()
     }
-
     /// This phase owns only copied descriptors. A slow object store holds no SQL connection.
     pub async fn inspect(
         self,
@@ -57,13 +54,13 @@ impl<'a> Census<'a> {
         objects: &Objects,
     ) -> Result<(Vec<Value>, Option<String>, usize), Error> {
         let until = Instant::now() + Duration::from_millis(3200);
-        let mut issues = Vec::new();
-        let mut last = self.start.clone();
-        let candidates = inventory.rows.len();
-        let mut examined = 0;
-        let census = &self;
+        let (mut issues, mut last, mut examined) = (Vec::new(), self.start.clone(), 0);
+        let (candidates, census, bucket_checked) = (inventory.rows.len(), &self, OnceCell::new());
         let rows = futures_util::stream::iter(inventory.rows)
-            .map(|(seek, row)| async move { (seek, census.inspect_row(objects, row).await) })
+            .map(|(seek, row)| {
+                let checked = &bucket_checked;
+                async move { (seek, census.inspect_row(objects, row, checked).await) }
+            })
             .buffered(8);
         futures_util::pin_mut!(rows);
         while issues.len() < self.limit
@@ -83,15 +80,17 @@ impl<'a> Census<'a> {
         };
         Ok((issues, next, examined))
     }
-
-    async fn inspect_row(&self, objects: &Objects, row: Option<Requirement>) -> Option<Value> {
+    async fn inspect_row(
+        &self,
+        objects: &Objects,
+        row: Option<Requirement>,
+        bucket_checked: &OnceCell<bool>,
+    ) -> Option<Value> {
         let row = row?;
-        let status = timeout(
-            Duration::from_millis(1500),
-            row.status(objects, self.project),
-        )
-        .await
-        .unwrap_or(Status::Uncheckable);
+        let probe = row.status_with_bucket(objects, self.project, Some(bucket_checked));
+        let status = timeout(Duration::from_millis(1500), probe)
+            .await
+            .unwrap_or(Status::Uncheckable);
         let state = match status {
             Status::Present => return None,
             Status::Absent if row.settled() => "settled",
@@ -101,9 +100,7 @@ impl<'a> Census<'a> {
         Some(row.view(self.project, state))
     }
 }
-
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-
 pub async fn run_census<T, E: From<Error>>(
     request: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
@@ -112,7 +109,6 @@ pub async fn run_census<T, E: From<Error>>(
         .map_err(|_| Error::Rule("OBJECT_WORK_BUSY"))?;
     census_within(8, request).await
 }
-
 pub async fn census_within<T, E: From<Error>>(
     seconds: u64,
     work: impl Future<Output = Result<T, E>>,
@@ -121,6 +117,5 @@ pub async fn census_within<T, E: From<Error>>(
         .await
         .map_err(|_| Error::Rule("OBJECT_WORK_BUSY"))?
 }
-
 #[cfg(test)]
 mod tests;

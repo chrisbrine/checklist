@@ -1,5 +1,5 @@
 use super::{IMAGE_BYTES, read};
-use zune_core::{bytestream::ZCursor, options::DecoderOptions};
+use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 mod icon;
 mod png;
@@ -39,8 +39,10 @@ fn jpeg_options(width: u32, height: u32) -> DecoderOptions {
 }
 
 fn decode_jpeg(bytes: &[u8]) -> Option<()> {
-    let (width, height) = jpeg_frame(bytes)?.size;
-    let options = bounded_options(width, height, 1)?;
+    let frame = jpeg_frame(bytes)?;
+    let (width, height) = frame.size;
+    let options = bounded_options(width, height, 1)?.jpeg_set_out_colorspace(ColorSpace::RGB);
+    icon::check_jpeg_budget(&frame).ok()?;
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().ok()?;
     let info = decoder.info()?;
@@ -49,7 +51,7 @@ fn decode_jpeg(bytes: &[u8]) -> Option<()> {
     }
     let size = decoder
         .output_buffer_size()
-        .filter(|size| *size <= width as usize * height as usize * 4)?;
+        .filter(|size| *size <= width as usize * height as usize * 3)?;
     decoder.decode_into(&mut vec![0; size]).ok()
 }
 

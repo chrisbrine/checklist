@@ -255,6 +255,96 @@ async fn recovery_retry_replaces_only_encrypted_staging() {
     .unwrap();
 }
 
+struct SmallChunkReader {
+    data: Vec<u8>,
+    pos: usize,
+    step: usize,
+}
+
+impl tokio::io::AsyncRead for SmallChunkReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let rem = self.data.len() - self.pos;
+        let take = rem.min(self.step).min(buf.remaining());
+        buf.put_slice(&self.data[self.pos..self.pos + take]);
+        self.pos += take;
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn pump_reader_recycles_fixed_buffers_across_many_small_chunks() {
+    let payload: Vec<u8> = (0..(512 * 1024)).map(|i| (i % 251) as u8).collect();
+    let reader = SmallChunkReader {
+        data: payload.clone(),
+        pos: 0,
+        step: 512,
+    };
+    let (data_tx, mut data_rx) = tokio::sync::mpsc::channel(3);
+    let (recycle_tx, recycle_rx) = tokio::sync::mpsc::channel(3);
+    let mut initial_ptrs = std::collections::HashSet::new();
+    for _ in 0..3 {
+        let buf = vec![0u8; 64 * 1024];
+        initial_ptrs.insert(buf.as_ptr() as usize);
+        recycle_tx.try_send(buf).unwrap();
+    }
+    let producer = tokio::spawn(write::pump_reader(
+        reader,
+        data_tx,
+        recycle_rx,
+        payload.len() as u64,
+    ));
+    let mut received = Vec::with_capacity(payload.len());
+    let mut seen_ptrs = std::collections::HashSet::new();
+    let mut chunks = 0usize;
+    while let Some((buf, len)) = data_rx.recv().await
+        && len > 0
+    {
+        chunks += 1;
+        seen_ptrs.insert(buf.as_ptr() as usize);
+        received.extend_from_slice(&buf[..len]);
+        let _ = recycle_tx.try_send(buf);
+    }
+    producer.await.unwrap().unwrap();
+    assert_eq!(chunks, 1024);
+    assert_eq!(received, payload);
+    assert!(seen_ptrs.is_subset(&initial_ptrs));
+}
+
+#[tokio::test]
+async fn pending_file_drop_without_pub_ctx_offloads_and_cleans_up() {
+    let (path, locator) = fixture();
+    let root =
+        BackupRoot::new(open_private_directory(&path).unwrap(), synthetic_identity()).unwrap();
+    let key = BackupKey::new(&locator).unwrap();
+    let parents = Arc::new(root.parents(&key, true).unwrap().unwrap());
+    let pending_path = path.join(locator.key()).with_extension("pending");
+    let data = b"stage-me";
+    let staged = root
+        .stage_reader((parents, key, FileProof::of(data), None), &data[..])
+        .await
+        .unwrap();
+    assert!(pending_path.exists());
+    drop(staged);
+    wait_until_removed(&pending_path).await;
+    assert!(
+        !pending_path.exists(),
+        "dropping armed PendingFile without pub_ctx must remove .pending via spawn_blocking"
+    );
+}
+
+async fn wait_until_removed(path: &std::path::Path) {
+    for _ in 0..50 {
+        if !path.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 #[path = "batch_tests.rs"]
 mod batch_tests;
 #[path = "clone_tests.rs"]

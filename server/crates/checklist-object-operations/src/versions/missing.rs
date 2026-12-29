@@ -1,15 +1,12 @@
 //! Scope-bound inventory of exact live managed object locators.
 mod census;
-
 use super::{Error, Objects, timestamp};
 use crate::backend::Locator;
+pub use census::{Census, INVENTORY_SQL, InventoryPage, Seek, census_within, run_census};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
-
-pub use census::{Census, INVENTORY_SQL, InventoryPage, Seek, census_within, run_census};
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub enum Family {
@@ -21,7 +18,6 @@ pub enum Family {
     FinalizedAttachmentImport,
     HistoricalBackupCatalog,
 }
-
 impl Family {
     pub const PROJECT: [Self; 6] = [
         Self::AttachmentOriginal,
@@ -31,7 +27,6 @@ impl Family {
         Self::SourceExecutionOutput,
         Self::FinalizedAttachmentImport,
     ];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::AttachmentOriginal => "attachment_original",
@@ -44,7 +39,6 @@ impl Family {
         }
     }
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Requirement {
     pub family: Family,
@@ -64,12 +58,10 @@ pub struct Requirement {
     catalog_key: Option<String>,
     catalog_loss_id: Option<String>,
 }
-
 impl Requirement {
     pub fn decode(value: Value) -> Result<Self, Error> {
         serde_json::from_value(value).map_err(|_| Error::Rule("MANAGED_FILE_INSPECTION_FAILED"))
     }
-
     pub fn view(&self, project: &str, state: &str) -> Value {
         let global = self.family == Family::HistoricalBackupCatalog;
         let path = self.locator(project).and(self.relative_path.as_deref());
@@ -77,8 +69,7 @@ impl Requirement {
         let mut view = json!({
             "family":self.family, "record_id":self.record_id,"project_id":(!global).then_some(project),
             "task_id":self.task_id,"revision":(!global || catalog_eligible).then_some(self.revision),
-            "relative_path":path,
-            "state":state,
+            "relative_path":path, "state":state,
         });
         if let Some(authority) = self.authority_record_id.as_deref() {
             view["authority_record_id"] = json!(authority);
@@ -88,32 +79,34 @@ impl Requirement {
         }
         view
     }
-
     pub fn locator(&self, project: &str) -> Option<Locator> {
-        let key = self.relative_path.as_deref()?;
-        let bucket = self.bucket.as_deref()?;
-        if self.family == Family::HistoricalBackupCatalog {
-            key.strip_prefix("objects/backup-catalogs/")?;
+        let (key, bucket) = (self.relative_path.as_deref()?, self.bucket.as_deref()?);
+        let is_catalog = self.family == Family::HistoricalBackupCatalog;
+        let target = checklist_store_media_inspection::s3_key::managed_requirement_key(
+            project,
+            self.task_id.as_deref(),
+            key,
+            self.catalog_key.as_deref(),
+            is_catalog,
+        )?;
+        if is_catalog {
             Locator::new(bucket, key).ok()?;
-            return Locator::new(bucket, self.catalog_key.as_deref()?).ok();
         }
-        let mut parts = key.split('/');
-        if parts.next()? != "projects" || parts.next()? != project {
-            return None;
-        }
-        match self.task_id.as_deref() {
-            Some(ticket) if parts.next()? == "tickets" && parts.next()? == ticket => (),
-            None if parts.next()? == "shared" => (),
-            _ => return None,
-        }
-        Locator::new(bucket, key).ok()
+        Locator::new(bucket, target).ok()
     }
-
     pub async fn status(&self, objects: &Objects, project: &str) -> Status {
+        self.status_with_bucket(objects, project, None).await
+    }
+    pub(crate) async fn status_with_bucket(
+        &self,
+        objects: &Objects,
+        project: &str,
+        bucket_checked: Option<&tokio::sync::OnceCell<bool>>,
+    ) -> Status {
         let retained_loss = self
             .original_loss
             .as_ref()
-            .map(|loss| original_loss_valid(loss, self));
+            .map(|l| original_loss_valid(l, self));
         if retained_loss == Some(false) {
             return Status::Uncheckable;
         }
@@ -124,9 +117,13 @@ impl Requirement {
             };
         };
         let catalog = self.family == Family::HistoricalBackupCatalog;
-        match objects.maintenance.present(&locator, catalog).await {
+        match objects
+            .maintenance
+            .present_in_verified_bucket(&locator, catalog)
+            .await
+        {
             Ok(true) => Status::Present,
-            Ok(false) => Status::Absent,
+            Ok(false) => absence_status(objects, bucket_checked).await,
             Err(_) => Status::Uncheckable,
         }
     }
@@ -146,18 +143,16 @@ impl Requirement {
             super::hash_text(digest(&SHA256, &basis).as_ref())
         )
     }
-
     fn settled(&self) -> bool {
         if self.family == Family::HistoricalBackupCatalog {
             return self
                 .settled_loss
                 .as_ref()
-                .is_some_and(|loss| original_loss_valid(loss, self));
+                .is_some_and(|l| original_loss_valid(l, self));
         }
         self.settled_loss.is_some() || self.original_loss.is_some()
     }
 }
-
 /// Confirm the bytes for an already selected historical catalog are absent.
 pub async fn inspect_catalog(objects: &Objects, raw: Value) -> Result<(), &'static str> {
     let catalog = Requirement::decode(raw).map_err(|_| "MANAGED_FILE_INSPECTION_FAILED")?;
@@ -171,17 +166,15 @@ pub async fn inspect_catalog(objects: &Objects, raw: Value) -> Result<(), &'stat
         _ => Err("MANAGED_FILE_INSPECTION_FAILED"),
     }
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Present,
     Absent,
     Uncheckable,
 }
-
 pub fn original_loss_valid(loss: &Value, target: &Requirement) -> bool {
-    loss["found_at"].as_str().is_some_and(|time| {
-        OffsetDateTime::parse(time, &time::format_description::well_known::Rfc3339).is_ok()
+    loss["found_at"].as_str().is_some_and(|t| {
+        OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).is_ok()
     }) && target
         .sha256
         .as_deref()
@@ -190,7 +183,28 @@ pub fn original_loss_valid(loss: &Value, target: &Requirement) -> bool {
             .size
             .is_some_and(|size| loss["last_known_size"] == size)
 }
-
+async fn absence_status(
+    objects: &Objects,
+    checked: Option<&tokio::sync::OnceCell<bool>>,
+) -> Status {
+    let probe = || async {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(1500),
+            objects.maintenance.bucket_ready(),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok())
+    };
+    let ready = match checked {
+        Some(cell) => *cell.get_or_init(probe).await,
+        None => objects.maintenance.bucket_ready().await.is_ok(),
+    };
+    if ready {
+        Status::Absent
+    } else {
+        Status::Uncheckable
+    }
+}
 pub fn checked_now() -> String {
     timestamp(OffsetDateTime::now_utc())
 }
